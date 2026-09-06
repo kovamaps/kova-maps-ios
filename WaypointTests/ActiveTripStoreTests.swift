@@ -103,6 +103,56 @@ final class ActiveTripStoreTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(store.resumableTrip()).destinationName, "First")
     }
 
+    /// Where the stops fall along the route has to survive the relaunch too.
+    ///
+    /// Without it `NavigationViewModel.markPassedStops` has nothing to compare progress against
+    /// after a resume, so a stop reached since the app came back never gets ticked off and the
+    /// next reroute sends the driver back through it.
+    func testStopPositionsSurviveARelaunch() throws {
+        var route = drivingRoute()
+        route.stopIndices = [3, 7]
+        store.save(
+            route: route,
+            destinationName: "Home",
+            destinationCoordinate: route.coordinates.last!,
+            stops: [route.coordinates[3], route.coordinates[7]],
+            force: true
+        )
+
+        XCTAssertEqual(try XCTUnwrap(store.resumableTrip()).route.stopIndices, [3, 7])
+    }
+
+    /// Mid-drive the store is handed what's *left* while the route still carries an index for
+    /// every stop the trip began with. Saving the whole list would put an index behind the driver
+    /// on resume and mark the stop still ahead as already visited — worse than saving nothing.
+    func testOnlyTheRemainingStopsPositionsAreSaved() throws {
+        var route = drivingRoute()
+        route.stopIndices = [3, 7]
+        store.save(
+            route: route,
+            destinationName: "Home",
+            destinationCoordinate: route.coordinates.last!,
+            stops: [route.coordinates[7]],   // the first stop is already behind us
+            force: true
+        )
+
+        let restored = try XCTUnwrap(store.resumableTrip())
+        XCTAssertEqual(restored.stops.count, 1)
+        XCTAssertEqual(restored.route.stopIndices, [7], "The index kept must be the one still ahead")
+    }
+
+    /// Trips written before stop positions were saved still have to open.
+    func testATripSavedWithoutStopPositionsStillDecodes() throws {
+        store.save(
+            route: drivingRoute(),
+            destinationName: "Home",
+            destinationCoordinate: CLLocationCoordinate2D(latitude: 40.7, longitude: -73.9),
+            stops: [],
+            force: true
+        )
+        XCTAssertEqual(try XCTUnwrap(store.resumableTrip()).route.stopIndices, [])
+    }
+
     private func drivingRoute() -> RouteOption {
         let coordinates = (0..<10).map {
             CLLocationCoordinate2D(latitude: 40.700 + Double($0) * 0.001, longitude: -73.950)

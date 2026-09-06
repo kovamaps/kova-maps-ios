@@ -203,10 +203,15 @@ final class LaneGuidanceService {
         // A junction driven before answers from disk on this very fix — no four-second wait, no
         // request, and the arrows are up before the run-in rather than partway through it.
         let cacheKey = Self.cacheKey(at: coordinate, bearing: bearing)
-        if let cached = await Self.laneCache.value(forKey: cacheKey, allowingStale: true) {
+        var showingStale = false
+        if let cached = await Self.laneCache.cached(forKey: cacheKey) {
             loaded = key
-            lanes = cached.raw.map { Self.parse($0, for: maneuver) } ?? []
-            return
+            lanes = cached.value.raw.map { Self.parse($0, for: maneuver) } ?? []
+            // Fresh is the whole answer. An expired entry still goes up straight away — junctions
+            // get repainted far less often than they get driven — but it's refreshed underneath
+            // instead of being trusted forever, which is what reading it as stale amounted to.
+            if cached.isFresh { return }
+            showingStale = true
         }
 
         // Overpass is a free, shared, community-run endpoint; this keeps to one request every few
@@ -214,9 +219,13 @@ final class LaneGuidanceService {
         guard Date().timeIntervalSince(lastRequest) >= 4 else { return }
         lastRequest = Date()
         loaded = key
-        // The previous junction's arrows come down the moment a new one is being looked up, rather
-        // than hanging over the banner until the answer lands.
-        lanes = []
+        if !showingStale {
+            // The previous junction's arrows come down the moment a new one is being looked up,
+            // rather than hanging over the banner until the answer lands. Arrows already up from
+            // an expired entry stay put: blanking them to re-fetch what they probably still say
+            // would be a flicker for nothing.
+            lanes = []
+        }
 
         inFlight?.cancel()
         let task = Task { [weak self] in

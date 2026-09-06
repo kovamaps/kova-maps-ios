@@ -30,6 +30,26 @@ final class DiskCacheTests: XCTestCase {
         XCTAssertNil(value, "Expired entries must not be served")
     }
 
+    /// Static infrastructure — speed limits, lane markings — used to be read with
+    /// `allowingStale: true`, which meant a 30-day TTL that nothing ever acted on: the expired
+    /// copy was served indefinitely and never refreshed. `cached(forKey:)` hands back both halves
+    /// so a caller can show the old answer *and* go get a new one.
+    func testCachedReportsWhetherAnEntryIsStillFresh() async {
+        let name = "test-\(UUID().uuidString)"
+        let writer = DiskCache<[String]>(name: name, ttl: 3600)
+        await writer.store(["arrows"], forKey: "k")
+        await writer.flush()
+
+        let fresh = await DiskCache<[String]>(name: name, ttl: 3600).cached(forKey: "k")
+        XCTAssertEqual(fresh?.value, ["arrows"])
+        XCTAssertEqual(fresh?.isFresh, true)
+
+        // Same file, zero TTL — still usable, but due for a refresh.
+        let expired = await DiskCache<[String]>(name: name, ttl: 0).cached(forKey: "k")
+        XCTAssertEqual(expired?.value, ["arrows"], "An expired entry is still worth showing")
+        XCTAssertEqual(expired?.isFresh, false, "...but it must not claim to be current")
+    }
+
     /// The debounce must still land on its own, without anyone calling `flush()` — otherwise a
     /// session that never backgrounds cleanly would silently cache nothing to disk.
     func testDebouncedWriteLandsWithoutAnExplicitFlush() async throws {

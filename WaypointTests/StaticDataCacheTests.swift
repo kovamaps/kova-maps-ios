@@ -78,6 +78,115 @@ final class StaticDataCacheTests: XCTestCase {
         )
     }
 
+    /// The tile cache records an answer for ~1.1km of ground, so the query behind it has to cover
+    /// ~1.1km of ground. It used to ask Overpass only about 20m circles around the route's own
+    /// samples, which meant a drive down one street wrote "this is everything in the tile" while
+    /// holding one street's worth of roads — and the next drive down a parallel street in that
+    /// tile trusted it and showed no limit at all.
+    ///
+    /// The stub here answers by area like the real endpoint does, so a query that doesn't cover
+    /// the second street genuinely can't return it.
+    func testDrivingOneStreetCachesTheRestOfTheTileToo() async throws {
+        let origin = Self.randomTileOrigin()
+        let driven = Self.street(in: origin, lonOffset: 0.001)
+        let parallel = Self.street(in: origin, lonOffset: 0.006)   // ~400m east, same tile
+        CountingURLProtocol.handler = { request in
+            (200, Self.overpassResponse(for: request, roads: [(driven, "45 mph"), (parallel, "25 mph")]))
+        }
+
+        let firstDrive = service()
+        firstDrive.prefetch(along: driven, metresRemaining: 5_000)
+        try await settle()
+        let afterFirstDrive = CountingURLProtocol.count
+        XCTAssertGreaterThan(afterFirstDrive, 0, "The first drive has to actually ask Overpass")
+
+        let secondDrive = service()
+        secondDrive.prefetch(along: parallel, metresRemaining: 5_000)
+        try await settle()
+        await secondDrive.refreshIfNeeded(at: CLLocation(latitude: parallel[3].latitude,
+                                                         longitude: parallel[3].longitude))
+
+        XCTAssertEqual(
+            CountingURLProtocol.count, afterFirstDrive,
+            "The tile was already cached, so nothing here should reach the network"
+        )
+        XCTAssertEqual(
+            secondDrive.speedLimitKph, 40,
+            "25 mph on a street inside an already-cached tile has to come back from the cache"
+        )
+    }
+
+    /// A tile origin on the 0.01 grid, far from NYC so only Overpass runs, and different every run
+    /// so yesterday's cache file can't make this pass for the wrong reason.
+    private static func randomTileOrigin() -> CLLocationCoordinate2D {
+        CLLocationCoordinate2D(
+            latitude: Double(Int.random(in: 4_400...4_800)) * 0.01,
+            longitude: Double(Int.random(in: -11_000...(-10_000))) * 0.01
+        )
+    }
+
+    /// Ten points running north inside one tile, offset east by `lonOffset`.
+    private static func street(in origin: CLLocationCoordinate2D, lonOffset: Double) -> [CLLocationCoordinate2D] {
+        (0..<10).map {
+            CLLocationCoordinate2D(
+                latitude: origin.latitude + 0.001 + Double($0) * 0.0002,
+                longitude: origin.longitude + lonOffset
+            )
+        }
+    }
+
+    /// Answers an Overpass query the way Overpass does: only roads inside an area the query
+    /// actually asked about. A bbox-less query (the old `way(around:...)` form) matches nothing.
+    nonisolated private static func overpassResponse(
+        for request: URLRequest,
+        roads: [([CLLocationCoordinate2D], String)]
+    ) -> Data {
+        let boxes = queriedBoxes(in: request)
+        let elements = roads.filter { road, _ in
+            guard let point = road.first else { return false }
+            return boxes.contains { box in
+                point.latitude >= box.0 && point.latitude <= box.2
+                    && point.longitude >= box.1 && point.longitude <= box.3
+            }
+        }.map { road, maxspeed -> String in
+            let geometry = road.map { #"{"lat":\#($0.latitude),"lon":\#($0.longitude)}"# }.joined(separator: ",")
+            return #"{"type":"way","tags":{"maxspeed":"\#(maxspeed)"},"geometry":[\#(geometry)]}"#
+        }
+        return Data(#"{"elements":[\#(elements.joined(separator: ","))]}"#.utf8)
+    }
+
+    /// The `way(south,west,north,east)` clauses in the request body.
+    nonisolated private static func queriedBoxes(in request: URLRequest) -> [(Double, Double, Double, Double)] {
+        let body = requestBody(of: request).removingPercentEncoding ?? ""
+        let pattern = #"way\((-?\d+\.?\d*),(-?\d+\.?\d*),(-?\d+\.?\d*),(-?\d+\.?\d*)\)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let range = NSRange(body.startIndex..., in: body)
+        return regex.matches(in: body, range: range).compactMap { match in
+            let numbers = (1...4).compactMap { index -> Double? in
+                guard let sub = Range(match.range(at: index), in: body) else { return nil }
+                return Double(body[sub])
+            }
+            guard numbers.count == 4 else { return nil }
+            return (numbers[0], numbers[1], numbers[2], numbers[3])
+        }
+    }
+
+    /// `URLProtocol` gets the body as a stream rather than as `httpBody`.
+    nonisolated private static func requestBody(of request: URLRequest) -> String {
+        if let data = request.httpBody { return String(decoding: data, as: UTF8.self) }
+        guard let stream = request.httpBodyStream else { return "" }
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while stream.hasBytesAvailable {
+            let read = stream.read(&buffer, maxLength: buffer.count)
+            if read <= 0 { break }
+            data.append(buffer, count: read)
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     /// `prefetch` is fire-and-forget, so give its task room to finish before counting.
     private func settle() async throws {
         try await Task.sleep(for: .milliseconds(700))

@@ -76,6 +76,13 @@ final class ActiveTripStore {
         /// Which travel mode the trip was started in, as `DirectionsViewModel.Mode`'s raw value.
         /// Optional so trips saved before this existed still decode; those resume as driving.
         var travelMode: String? = nil
+        /// Where the rider's stops fall in `coordinates`.
+        ///
+        /// Without these a resumed trip can't tell a stop already reached from one still ahead:
+        /// `NavigationViewModel.markPassedStops` has nothing to compare progress against, so a
+        /// reroute after a relaunch routes back through a stop visited since. Optional so trips
+        /// saved before this existed still decode.
+        var stopIndices: [Int]? = nil
 
         var isResumable: Bool {
             Date().timeIntervalSince(savedAt) < ActiveTripStore.resumeWindow && coordinates.count > 1
@@ -95,7 +102,8 @@ final class ActiveTripStore {
                         startCoordinate: $0.start?.coordinate,
                         maneuver: $0.maneuver
                     )
-                }
+                },
+                stopIndices: stopIndices ?? []
             )
         }
     }
@@ -134,7 +142,13 @@ final class ActiveTripStore {
             distanceMeters: route.distanceMeters,
             summary: route.summary,
             savedAt: Date(),
-            travelMode: travelMode
+            travelMode: travelMode,
+            // `stops` is what's *left* — mid-drive it's `remainingStops`, while the route still
+            // carries an index for every stop the trip started with. Taking the tail lines the two
+            // up: the last N indices belong to the last N stops. Handing over the whole list would
+            // be worse than saving nothing, because on resume the first index would sit behind the
+            // driver, and the stop still ahead would be marked as already visited.
+            stopIndices: Array(route.stopIndices.suffix(stops.count))
         )
         write(trip)
     }

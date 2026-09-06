@@ -49,6 +49,19 @@ actor DiskCache<Value: Codable> {
         return allowingStale && isWorthKeeping(entry) ? entry.value : nil
     }
 
+    /// The value together with whether it's still inside the TTL.
+    ///
+    /// For callers that want both halves of the trade: put the old answer on screen instantly, and
+    /// go refresh it anyway. `value(forKey:allowingStale:)` collapses those into one boolean and
+    /// so can't express "show this, but it's past due" — which is exactly what lane arrows want,
+    /// since a junction whose markings were repainted last month should still draw immediately
+    /// while the new ones are fetched.
+    func cached(forKey key: String) -> (value: Value, isFresh: Bool)? {
+        loadIfNeeded()
+        guard let entry = memory[key], isWorthKeeping(entry) else { return nil }
+        return (entry.value, isFresh(entry))
+    }
+
     func store(_ value: Value, forKey key: String) {
         loadIfNeeded()
         memory[key] = Entry(value: value, cachedAt: Date())
