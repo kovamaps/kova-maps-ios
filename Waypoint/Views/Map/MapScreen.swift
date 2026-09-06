@@ -1314,7 +1314,7 @@ struct MapScreen: View {
                         Spacer()
                     }
                     .animation(.smooth(duration: 0.3), value: speedLimitService.display?.value)
-                    .animation(.smooth(duration: 0.25), value: laneGuidance.lanes.count)
+                    .animation(.smooth(duration: 0.25), value: laneGuidance.signature)
 
                     VStack {
                         Spacer()

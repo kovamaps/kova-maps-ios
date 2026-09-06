@@ -65,6 +65,50 @@ final class SpeedLimitService {
         }
     }
 
+    /// A posted speed limit is painted on a sign — it is the same tomorrow as it is today. So
+    /// unlike the route caches, this one is keyed by *place* rather than by trip: once a tile has
+    /// been driven, its limits are on disk and every later drive through it costs no network at
+    /// all. That's the difference between a daily commute re-querying Overpass every morning and
+    /// it querying nothing, and it's what lets the sign keep working in a dead zone on a road
+    /// already driven once.
+    private static let segmentCache = DiskCache<[CachedSegment]>(name: "speed-limits", ttl: 30 * 24 * 3600)
+
+    /// ~1.1km of latitude. Small enough that a short trip doesn't drag in half a borough, big
+    /// enough that a commute is a handful of keys rather than hundreds.
+    private static let tileDegrees = 0.01
+
+    private static func tile(for coordinate: CLLocationCoordinate2D) -> String {
+        let latitude = Int((coordinate.latitude / tileDegrees).rounded(.down))
+        let longitude = Int((coordinate.longitude / tileDegrees).rounded(.down))
+        return "\(latitude),\(longitude)"
+    }
+
+    /// Disk form of `RoadSegment`. Coordinates ride as two flat arrays rather than an array of
+    /// pairs — same numbers, a fraction of the JSON, and this file gets big.
+    private struct CachedSegment: Codable {
+        let latitudes: [Double]
+        let longitudes: [Double]
+        let kph: Int
+        let isAuthoritative: Bool
+
+        init(_ segment: RoadSegment) {
+            latitudes = segment.coordinates.map(\.latitude)
+            longitudes = segment.coordinates.map(\.longitude)
+            kph = segment.kph
+            isAuthoritative = segment.isAuthoritative
+        }
+
+        var roadSegment: RoadSegment {
+            RoadSegment(
+                coordinates: zip(latitudes, longitudes).map {
+                    CLLocationCoordinate2D(latitude: $0, longitude: $1)
+                },
+                kph: kph,
+                isAuthoritative: isAuthoritative
+            )
+        }
+    }
+
     /// Road ahead pulled per prefetch. Long enough to cover a motorway stretch between towns,
     /// short enough that one Overpass query answers it.
     private let prefetchWindowMetres: Double = 15_000
@@ -153,10 +197,7 @@ final class SpeedLimitService {
 
         prefetchTask = Task { [weak self] in
             guard let self else { return }
-            var segments = await openStreetMapSegments(around: samples)
-            if samples.contains(where: Self.isWithinNYC) {
-                segments += await nycSegments(covering: samples)
-            }
+            let segments = await loadSegments(around: samples)
             guard !Task.isCancelled, !segments.isEmpty else {
                 prefetchTask = nil
                 return
@@ -165,6 +206,76 @@ final class SpeedLimitService {
             tableValidUntilMetresRemaining = max(0, metresRemaining - prefetchWindowMetres)
             prefetchTask = nil
         }
+    }
+
+    /// Builds the road table for a stretch tile by tile: anything a previous drive already put on
+    /// disk costs nothing, and only tiles never seen before go to the network.
+    private func loadSegments(around samples: [CLLocationCoordinate2D]) async -> [RoadSegment] {
+        // Group the samples by tile first, so a tile the route crosses twenty times is one lookup
+        // and one cache entry rather than twenty of each.
+        var order: [String] = []
+        var samplesByTile: [String: [CLLocationCoordinate2D]] = [:]
+        for sample in samples {
+            let key = Self.tile(for: sample)
+            if samplesByTile[key] == nil { order.append(key) }
+            samplesByTile[key, default: []].append(sample)
+        }
+
+        var known: [RoadSegment] = []
+        var missing: [CLLocationCoordinate2D] = []
+        for key in order {
+            // `allowingStale` because a speed limit doesn't rot. Past the TTL it's still far more
+            // likely right than a blank sign is useful, and offline there's nothing to refresh from.
+            if let hit = await Self.segmentCache.value(forKey: key, allowingStale: true) {
+                known += hit.map(\.roadSegment)
+            } else {
+                missing += samplesByTile[key] ?? []
+            }
+        }
+
+        guard !missing.isEmpty else { return known }
+
+        let openStreetMap = await openStreetMapSegments(around: missing)
+        var fetched = openStreetMap ?? []
+        var complete = openStreetMap != nil
+        if missing.contains(where: Self.isWithinNYC) {
+            let city = await nycSegments(covering: missing)
+            fetched += city ?? []
+            complete = complete && city != nil
+        }
+        guard !Task.isCancelled else { return known }
+
+        // A timeout is not an answer. Caching a failed lookup as "no limits on this road" would
+        // blank the sign there for a month, so a partial result is used for this trip and thrown
+        // away rather than written down.
+        if complete { await Self.store(fetched, forTilesCovering: missing) }
+        return known + fetched
+    }
+
+    /// Files fetched roads under every tile they touch, and writes an empty entry for tiles that
+    /// came back with nothing.
+    ///
+    /// The empty entries matter: a stretch with no posted limit in either source is a real answer,
+    /// and without recording it, that stretch re-asks Overpass on every single drive — the exact
+    /// cost this cache exists to remove.
+    private static func store(
+        _ segments: [RoadSegment],
+        forTilesCovering samples: [CLLocationCoordinate2D]
+    ) async {
+        var byTile: [String: [CachedSegment]] = [:]
+        for sample in samples { byTile[tile(for: sample)] = [] }
+
+        for segment in segments {
+            let cacheable = CachedSegment(segment)
+            var touched: Set<String> = []
+            for coordinate in segment.coordinates { touched.insert(tile(for: coordinate)) }
+            // Only tiles we actually asked about get written. A road running off into a tile the
+            // query never covered would otherwise leave a half-filled entry there that later reads
+            // would trust as complete.
+            for key in touched where byTile[key] != nil { byTile[key]?.append(cacheable) }
+        }
+
+        for (key, value) in byTile { await segmentCache.store(value, forKey: key) }
     }
 
     /// Throws away the prefetched table without clearing the sign.
@@ -236,13 +347,15 @@ final class SpeedLimitService {
 
     /// Every OSM way with a `maxspeed` near any of the sample points, in one union query, with
     /// geometry so each answer stays attached to the road it belongs to.
-    private func openStreetMapSegments(around samples: [CLLocationCoordinate2D]) async -> [RoadSegment] {
+    /// nil means the query itself failed. That's kept distinct from an empty result — "this road
+    /// has no posted limit" is an answer worth caching for a month, "Overpass timed out" is not.
+    private func openStreetMapSegments(around samples: [CLLocationCoordinate2D]) async -> [RoadSegment]? {
         let clauses = samples
             .map { #"way(around:20,\#($0.latitude),\#($0.longitude))["maxspeed"];"# }
             .joined()
         let query = "[out:json][timeout:40];(\(clauses));out tags geom 800;"
 
-        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return [] }
+        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return nil }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         // A union over dozens of points is a bigger ask than the single-point lookups, and
@@ -254,8 +367,8 @@ final class SpeedLimitService {
 
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return [] }
-            guard !Task.isCancelled else { return [] }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+            guard !Task.isCancelled else { return nil }
             let decoded = try JSONDecoder().decode(GeometryResponse.self, from: data)
             return decoded.elements.compactMap { element in
                 guard let raw = element.tags?["maxspeed"],
@@ -268,13 +381,13 @@ final class SpeedLimitService {
                 )
             }
         } catch {
-            return []
+            return nil
         }
     }
 
     /// NYC DOT's centrelines for the box the route runs through — the source that actually covers
     /// the residential streets OSM leaves blank.
-    private func nycSegments(covering samples: [CLLocationCoordinate2D]) async -> [RoadSegment] {
+    private func nycSegments(covering samples: [CLLocationCoordinate2D]) async -> [RoadSegment]? {
         let inCity = samples.filter(Self.isWithinNYC)
         guard let first = inCity.first else { return [] }
         var minLat = first.latitude, maxLat = first.latitude
@@ -295,14 +408,14 @@ final class SpeedLimitService {
             URLQueryItem(name: "$select", value: "postvz_sl,the_geom"),
             URLQueryItem(name: "$limit", value: "2000")
         ]
-        guard let url = components?.url else { return [] }
+        guard let url = components?.url else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
 
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return [] }
-            guard !Task.isCancelled else { return [] }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+            guard !Task.isCancelled else { return nil }
             let collection = try JSONDecoder().decode(GeoJSONCollection.self, from: data)
             return collection.features.flatMap { feature -> [RoadSegment] in
                 guard let mph = Int(feature.properties.postvz_sl ?? ""), mph > 0 else { return [] }
@@ -317,7 +430,7 @@ final class SpeedLimitService {
                 }
             }
         } catch {
-            return []
+            return nil
         }
     }
 

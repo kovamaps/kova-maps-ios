@@ -100,6 +100,32 @@ final class LaneGuidanceService {
     private var lastRequest: Date = .distantPast
     private var inFlight: Task<Void, Never>?
 
+    /// Lane paint is as static as a speed limit sign — the arrows on the tarmac at a junction are
+    /// the same next week. Cached by junction and approach direction, so a road driven once puts
+    /// its arrows up instantly on every later drive instead of waiting on Overpass.
+    private static let laneCache = DiskCache<CachedLanes>(name: "lane-guidance", ttl: 30 * 24 * 3600)
+
+    /// `raw` is nil when the junction genuinely carries no lane tags — a real answer, worth
+    /// remembering so it isn't re-asked every drive. Failures aren't stored at all.
+    private struct CachedLanes: Codable {
+        let raw: String?
+    }
+
+    private enum Lookup {
+        case answered(String?)
+        case failed
+    }
+
+    /// ~11m of latitude, and 15° of approach. Fine enough that the two directions through a
+    /// junction stay separate answers, coarse enough that arriving a few metres off the last
+    /// drive's line still hits.
+    private static func cacheKey(at coordinate: CLLocationCoordinate2D, bearing: CLLocationDirection?) -> String {
+        let latitude = (coordinate.latitude * 10_000).rounded() / 10_000
+        let longitude = (coordinate.longitude * 10_000).rounded() / 10_000
+        let heading = bearing.map { Int(($0 / 15).rounded()) * 15 } ?? -1
+        return "\(latitude),\(longitude)|\(heading)"
+    }
+
     /// Far enough out to fetch and have an answer before it's needed, close enough that a motorway
     /// stretch isn't querying Overpass for a junction three minutes away.
     private let fetchWithinMetres: Double = 800
@@ -146,6 +172,17 @@ final class LaneGuidanceService {
 
     /// Whether the arrows should actually be on screen — fetched early so the answer is ready,
     /// shown only once the junction is close enough for "which lane" to be the live question.
+    /// Changes whenever the arrows themselves change, not just how many there are.
+    ///
+    /// The bar animated on `lanes.count`, so approaching a three-lane junction straight after
+    /// another three-lane junction swapped every arrow with no transition at all — and now that
+    /// cached junctions answer instantly, that swap lands sooner and reads more like a glitch.
+    var signature: String {
+        lanes.map { lane in
+            "\(lane.id):\(lane.indications.map(\.rawValue).joined(separator: "-")):\(lane.isRecommended)"
+        }.joined(separator: "|")
+    }
+
     func isVisible(distanceToManeuver: Double?) -> Bool {
         guard let distanceToManeuver else { return false }
         return distanceToManeuver <= showWithinMetres
@@ -163,6 +200,15 @@ final class LaneGuidanceService {
         at coordinate: CLLocationCoordinate2D,
         bearing: CLLocationDirection?
     ) async {
+        // A junction driven before answers from disk on this very fix — no four-second wait, no
+        // request, and the arrows are up before the run-in rather than partway through it.
+        let cacheKey = Self.cacheKey(at: coordinate, bearing: bearing)
+        if let cached = await Self.laneCache.value(forKey: cacheKey, allowingStale: true) {
+            loaded = key
+            lanes = cached.raw.map { Self.parse($0, for: maneuver) } ?? []
+            return
+        }
+
         // Overpass is a free, shared, community-run endpoint; this keeps to one request every few
         // seconds the same way the speed limit lookup does.
         guard Date().timeIntervalSince(lastRequest) >= 4 else { return }
@@ -175,9 +221,13 @@ final class LaneGuidanceService {
         inFlight?.cancel()
         let task = Task { [weak self] in
             guard let self else { return }
-            let found = await fetch(at: coordinate, bearing: bearing, maneuver: maneuver)
+            let lookup = await fetch(at: coordinate, bearing: bearing)
+            // Only a real answer gets written down. A timed-out Overpass isn't evidence that a
+            // junction has no lane markings.
+            guard case .answered(let raw) = lookup else { return }
+            await Self.laneCache.store(CachedLanes(raw: raw), forKey: cacheKey)
             guard !Task.isCancelled, loaded == key else { return }
-            lanes = found
+            lanes = raw.map { Self.parse($0, for: maneuver) } ?? []
         }
         inFlight = task
         await task.value
@@ -185,16 +235,15 @@ final class LaneGuidanceService {
 
     private func fetch(
         at coordinate: CLLocationCoordinate2D,
-        bearing: CLLocationDirection?,
-        maneuver: String?
-    ) async -> [Lane] {
+        bearing: CLLocationDirection?
+    ) async -> Lookup {
         // Every way within 30m of the junction carrying any flavour of turn:lanes, with its
         // geometry — the geometry is what says whether it's the road being driven or the one
         // crossing it.
         let query = """
         [out:json][timeout:10];way(around:30,\(coordinate.latitude),\(coordinate.longitude))[~"^turn:lanes"~"."];out geom 12;
         """
-        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return [] }
+        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return .failed }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 12
@@ -203,15 +252,14 @@ final class LaneGuidanceService {
 
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return [] }
-            guard !Task.isCancelled else { return [] }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
+            guard !Task.isCancelled else { return .failed }
             let decoded = try JSONDecoder().decode(OverpassResponse.self, from: data)
-            guard let raw = Self.approachLanes(
+            return .answered(Self.approachLanes(
                 in: decoded.elements, at: coordinate, travelling: bearing
-            ) else { return [] }
-            return Self.parse(raw, for: maneuver)
+            ))
         } catch {
-            return []
+            return .failed
         }
     }
 

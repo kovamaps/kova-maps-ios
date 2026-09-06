@@ -54,6 +54,7 @@ struct DirectionsCard: View {
         .animation(.smooth(duration: 0.3), value: viewModel.selectedRouteID)
         .animation(.smooth(duration: 0.3), value: viewModel.isCalculating)
         .animation(.smooth(duration: 0.3), value: isExpanded)
+        .animation(.smooth(duration: 0.3), value: showsTiming)
     }
 
     private var contentStack: some View {
@@ -62,16 +63,30 @@ struct DirectionsCard: View {
             endpointsCard
             optimizeStopsRow
             if showsTiming {
-                Picker("Timing", selection: $arriveBy) {
-                    Text("Leave at").tag(false)
-                    Text("Arrive by").tag(true)
-                }.pickerStyle(.segmented)
-                DatePicker("Travel time", selection: $chosenTime, in: Date()...)
-                Button("Apply time") {
-                    viewModel.departureDate = arriveBy ? nil : chosenTime
-                    viewModel.arrivalDate = arriveBy ? chosenTime : nil
-                    showsTiming = false
+                // Grouped and given a transition on purpose: three bare controls appearing
+                // instantly in the middle of the card shoved everything below them down a step,
+                // which reads as a glitch rather than a panel opening.
+                VStack(spacing: 10) {
+                    Picker("Timing", selection: $arriveBy) {
+                        Text("Leave at").tag(false)
+                        Text("Arrive by").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+
+                    DatePicker("Travel time", selection: $chosenTime, in: Date()...)
+                        .datePickerStyle(.compact)
+
+                    Button("Apply Time") {
+                        viewModel.departureDate = arriveBy ? nil : chosenTime
+                        viewModel.arrivalDate = arriveBy ? chosenTime : nil
+                        showsTiming = false
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
                 }
+                .padding(12)
+                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14))
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
             if viewModel.isCalculating {
