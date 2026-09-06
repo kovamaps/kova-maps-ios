@@ -582,6 +582,10 @@ struct AppleRoutesService {
         etaRequest.transportType = request.transportType
         etaRequest.tollPreference = request.tollPreference
         etaRequest.highwayPreference = request.highwayPreference
+        // Without these the factor measures traffic *right now* and then gets stamped on a trip
+        // being planned for tomorrow morning — a made-up delay on a route nobody has driven yet.
+        etaRequest.departureDate = request.departureDate
+        etaRequest.arrivalDate = request.arrivalDate
 
         guard let eta = try? await MKDirections(request: etaRequest).calculateETA() else { return 1 }
         let factor = eta.expectedTravelTime / primary.expectedTravelTime

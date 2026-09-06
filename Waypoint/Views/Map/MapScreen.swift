@@ -261,15 +261,6 @@ struct MapScreen: View {
                             )
                         }
                     }
-                    // Colored on top of the base line wherever Google's live traffic data says
-                    // this stretch is actually slower than free-flow — not just the whole-route
-                    // "has traffic" badge. Narrower than the route it sits on, so the route's own
-                    // edges still show through underneath and it reads as a stretch of this trip
-                    // rather than a second line laid alongside it.
-                    ForEach(selected.congestionSegments) { segment in
-                        MapPolyline(coordinates: segment.coordinates)
-                            .stroke(segment.severity.color, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
-                    }
                 }
                 ForEach(Array(directionsViewModel.routeOptions.enumerated()), id: \.element.id) { index, option in
                     routeTimeBubbleAnnotation(index: index, option: option)
@@ -311,12 +302,6 @@ struct MapScreen: View {
                                 width: piece.strokeStyle.lineWidth + 2,
                                 dash: piece.strokeStyle.dash
                             )
-                        }
-                    }
-                    if let route = navigationViewModel.route {
-                        ForEach(route.congestionSegments) { segment in
-                            MapPolyline(coordinates: segment.coordinates)
-                                .stroke(segment.severity.color, style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
                         }
                     }
                 }
@@ -449,7 +434,7 @@ struct MapScreen: View {
                             route: route,
                             destinationName: navigationViewModel.destinationName,
                             destinationCoordinate: navigationViewModel.destinationCoordinate,
-                            stops: navigationViewModel.intermediateStops,
+                            stops: navigationViewModel.remainingStops,
                             walking: directionsViewModel.mode == .walking
                         )
                     }
@@ -832,7 +817,7 @@ struct MapScreen: View {
             defer { isRerouting = false }
             guard let location = viewModel.currentLocation else { return }
             let destinationItem = MKMapItem(placemark: MKPlacemark(coordinate: navigationViewModel.destinationCoordinate))
-            let stopItems = navigationViewModel.intermediateStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
+            let stopItems = navigationViewModel.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
             let options: [RouteOption]?
             if directionsViewModel.mode == .transit {
                 options = try? await GoogleTransitService().routes(
@@ -869,7 +854,7 @@ struct MapScreen: View {
                 route: newRoute,
                 destinationName: navigationViewModel.destinationName,
                 destinationCoordinate: navigationViewModel.destinationCoordinate,
-                stops: navigationViewModel.intermediateStops,
+                stops: navigationViewModel.remainingStops,
                 force: true,
                         walking: directionsViewModel.mode == .walking
             )

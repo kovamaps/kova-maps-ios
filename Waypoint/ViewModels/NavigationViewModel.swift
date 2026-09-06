@@ -12,9 +12,17 @@ final class NavigationViewModel {
     private(set) var route: RouteOption?
     private(set) var destinationName: String = ""
     private(set) var destinationCoordinate: CLLocationCoordinate2D = CLLocationCoordinate2D()
-    /// Carried over so a reroute (drifting off path) recalculates through the same stops the
-    /// trip started with — including ones already passed, since this doesn't track visit state.
+    /// The stops this trip was started with, in trip order.
     private(set) var intermediateStops: [CLLocationCoordinate2D] = []
+    /// How many of those are already behind you. Without this, drifting off course after the
+    /// second stop recalculated a route back through the first one — sending you to the pharmacy
+    /// you'd just walked out of.
+    private var completedStopCount = 0
+
+    /// The stops still ahead, which is what a reroute should actually be routed through.
+    var remainingStops: [CLLocationCoordinate2D] {
+        Array(intermediateStops.dropFirst(completedStopCount))
+    }
     private(set) var currentStepIndex: Int = 0
     private(set) var remainingTime: TimeInterval = 0
     private(set) var remainingDistance: Double = 0
@@ -208,6 +216,7 @@ final class NavigationViewModel {
         self.destinationName = destinationName
         self.destinationCoordinate = destinationCoordinate
         self.intermediateStops = intermediateStops
+        completedStopCount = 0
         currentStepIndex = 0
         progressIndex = 0
         remainingTime = route.travelTime
@@ -227,10 +236,20 @@ final class NavigationViewModel {
         announceFirstStep(of: route)
     }
 
+    /// Walks the completed-stop count forward to wherever progress has reached. Both the stop
+    /// list and the route's stop indices run in trip order, so this only ever moves forwards.
+    private func markPassedStops(of route: RouteOption) {
+        while completedStopCount < route.stopIndices.count,
+              progressIndex >= route.stopIndices[completedStopCount] {
+            completedStopCount += 1
+        }
+    }
+
     func end() {
         route = nil
         destinationName = ""
         intermediateStops = []
+        completedStopCount = 0
         currentStepIndex = 0
         progressIndex = 0
         remainingTime = 0
@@ -250,6 +269,10 @@ final class NavigationViewModel {
     /// `start`, this doesn't touch destination bookkeeping — it's the same trip, just a new path
     /// to get there.
     func reroute(to newRoute: RouteOption) {
+        // The new route was computed through the stops still ahead, so the list we count against
+        // has to start from those too — otherwise the next reroute counts the wrong ones as done.
+        intermediateStops = remainingStops
+        completedStopCount = 0
         route = newRoute
         currentStepIndex = 0
         progressIndex = 0
@@ -315,6 +338,7 @@ final class NavigationViewModel {
 
         let movedToNewPoint = match.index != progressIndex
         progressIndex = match.index
+        markPassedStops(of: route)
         remainingDistance = match.metresRemaining
         remainingTime = estimatedRemainingTime(metresLeft: match.metresRemaining, of: route)
 

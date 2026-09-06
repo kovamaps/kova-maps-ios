@@ -6,14 +6,13 @@ import Observation
 @MainActor
 final class DirectionsViewModel {
     enum Mode: CaseIterable, Hashable {
-        case automobile, walking, transit, cycling
+        case automobile, walking, transit
 
         var symbolName: String {
             switch self {
             case .automobile: "car.fill"
             case .walking: "figure.walk"
             case .transit: "tram.fill"
-            case .cycling: "bicycle"
             }
         }
 
@@ -22,7 +21,6 @@ final class DirectionsViewModel {
             case .automobile: "Drive"
             case .walking: "Walk"
             case .transit: "Transit"
-            case .cycling: "Bike"
             }
         }
 
@@ -31,12 +29,7 @@ final class DirectionsViewModel {
             case .automobile: return .automobile
             case .walking: return .walking
             case .transit: return .transit
-            case .cycling: return .automobile // MapKit doesn't have cycling yet in older iOS
             }
-        }
-
-        var mapKitCanRoute: Bool {
-            self == .automobile || self == .walking || self == .transit
         }
     }
 
@@ -114,11 +107,7 @@ final class DirectionsViewModel {
     func start(destination: MKMapItem, from origin: CLLocation?) {
         self.destination = destination
         self.origin = origin
-        if !mode.mapKitCanRoute {
-            mode = .automobile
-        } else {
-            scheduleCalculation()
-        }
+        scheduleCalculation()
     }
 
     func updateOrigin(_ location: CLLocation) {

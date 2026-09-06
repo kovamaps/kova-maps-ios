@@ -115,6 +115,56 @@ final class RoutePlanningTests: XCTestCase {
 
     // MARK: Helpers
 
+    // MARK: Stops already behind you
+
+    /// Drifting off course after the first stop used to recalculate a route back through it,
+    /// because the trip kept routing through every stop it started with.
+    func testARerouteDoesNotSendYouBackToAStopYouAlreadyPassed() {
+        let navigation = NavigationViewModel()
+        var trip = route(from: 40.700, to: 40.710, longitude: -73.950)
+        // Two stops: one a third of the way along, one near the end.
+        let first = trip.coordinates[3]
+        let second = trip.coordinates[8]
+        trip.stopIndices = [3, 8]
+
+        navigation.start(
+            route: trip,
+            destinationName: "Home",
+            destinationCoordinate: trip.coordinates.last!,
+            intermediateStops: [first, second]
+        )
+        XCTAssertEqual(navigation.remainingStops.count, 2, "Nothing is behind you at the start")
+
+        // Drive past the first stop.
+        navigation.update(with: CLLocation(latitude: first.latitude, longitude: first.longitude))
+
+        XCTAssertEqual(navigation.remainingStops.count, 1, "The stop just passed drops off the list")
+        XCTAssertEqual(navigation.remainingStops.first?.latitude ?? 0, second.latitude, accuracy: 0.0001)
+    }
+
+    func testStopsSurviveARerouteWithoutBeingCountedTwice() {
+        let navigation = NavigationViewModel()
+        var trip = route(from: 40.700, to: 40.710, longitude: -73.950)
+        let first = trip.coordinates[3]
+        let second = trip.coordinates[8]
+        trip.stopIndices = [3, 8]
+
+        navigation.start(
+            route: trip,
+            destinationName: "Home",
+            destinationCoordinate: trip.coordinates.last!,
+            intermediateStops: [first, second]
+        )
+        navigation.update(with: CLLocation(latitude: first.latitude, longitude: first.longitude))
+
+        var fresh = route(from: 40.704, to: 40.710, longitude: -73.950)
+        fresh.stopIndices = [4]
+        navigation.reroute(to: fresh)
+
+        XCTAssertEqual(navigation.remainingStops.count, 1, "The passed stop stays passed across a reroute")
+        XCTAssertEqual(navigation.remainingStops.first?.latitude ?? 0, second.latitude, accuracy: 0.0001)
+    }
+
     private func route(from startLatitude: Double, to endLatitude: Double, longitude: Double) -> RouteOption {
         RouteOption(
             coordinates: stride(from: startLatitude, through: endLatitude, by: 0.001).map {

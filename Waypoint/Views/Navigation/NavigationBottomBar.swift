@@ -92,9 +92,21 @@ struct NavigationBottomBar: View {
             Spacer()
             stat(value: minutes, label: "min")
             Spacer()
-            stat(value: distance, label: "distance")
+            stat(value: distanceValue, label: distanceUnit)
         }
     }
+
+    /// `distance` arrives already formatted with its unit ("0.4 mi"), so it gets split back apart
+    /// to sit under the big number the way Apple stacks it. It used to be hardcoded to "mi",
+    /// which was simply wrong on a phone set to kilometres.
+    private var distanceParts: (value: String, unit: String) {
+        let parts = distance.split(separator: " ", maxSplits: 1)
+        guard parts.count == 2 else { return (distance, "") }
+        return (String(parts[0]), String(parts[1]))
+    }
+
+    private var distanceValue: String { distanceParts.value }
+    private var distanceUnit: String { distanceParts.unit }
 
     private func stat(value: String, label: String) -> some View {
         VStack(spacing: 0) {

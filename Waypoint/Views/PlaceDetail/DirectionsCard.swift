@@ -258,7 +258,7 @@ struct DirectionsCard: View {
                     isPlaceholder: false
                 )
                 
-                // Only driving supports waypoints — walking/cycling/transit routing can't
+                // Only driving supports waypoints — walking/transit routing can't
                 // honour a stop in the middle, and Apple leaves the row out in those modes too.
                 // Dropping it in transit also buys the route card the height it needs: with Add
                 // Stop present the card overflowed the sheet, and an overflowing top-aligned
@@ -395,7 +395,7 @@ struct DirectionsCard: View {
         .contentShape(Rectangle())
     }
 
-    // MARK: Drive / Walk / Bike — route options
+    // MARK: Drive / Walk / Transit — route options
 
     /// At rest the card shows one route at a time; swiping sideways moves through the
     /// alternates and re-highlights the matching line on the map, like Apple Maps.
@@ -485,27 +485,7 @@ struct DirectionsCard: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
 
-                if viewModel.mode == .cycling {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chart.line.uptrend.xyaxis")
-                            .font(.caption2)
-                        Text("Mostly flat")
-                            .font(.subheadline.weight(.regular))
-                    }
-                    .foregroundStyle(.secondary)
-
-                    HStack(spacing: 5) {
-                        Image(systemName: "figure.biking")
-                            .scaledFont(size: 9, weight: .bold, relativeTo: .caption2)
-                            .foregroundStyle(.white)
-                            .padding(3)
-                            .background(Color.blue, in: Circle())
-                        Text("Bike lanes and side roads")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                    }
-                    .padding(.top, 1)
-                } else if option.passesReportedIncident {
+                if option.passesReportedIncident {
                     // Only ever set when every alternate goes through the reported problem, so
                     // this is "there's no way round it", not "we picked the bad one".
                     HStack(spacing: 5) {
