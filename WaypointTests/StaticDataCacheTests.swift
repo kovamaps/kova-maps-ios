@@ -187,6 +187,39 @@ final class StaticDataCacheTests: XCTestCase {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Overpass stops at the element cap without saying so, so a reply sitting exactly on it is a
+    /// prefix rather than an answer. Filing it would rebuild the parallel-street bug inside one
+    /// dense tile: an entry claiming to hold everything while holding the first N roads.
+    func testATruncatedReplyIsNotFiledAsTheTilesWholeAnswer() async throws {
+        let saturated = Self.overpassElements(count: SpeedLimitService.overpassElementCap)
+        CountingURLProtocol.handler = { _ in (200, saturated) }
+        let road = freshRoad()
+
+        let firstDrive = service()
+        firstDrive.prefetch(along: road, metresRemaining: 5_000)
+        try await settle()
+        let afterFirstDrive = CountingURLProtocol.count
+        XCTAssertGreaterThan(afterFirstDrive, 0)
+
+        let secondDrive = service()
+        secondDrive.prefetch(along: road, metresRemaining: 5_000)
+        try await settle()
+
+        XCTAssertGreaterThan(
+            CountingURLProtocol.count, afterFirstDrive,
+            "A possibly-clipped reply must be re-asked, not trusted as the tile's full answer"
+        )
+    }
+
+    /// `count` ways, each a valid two-point road, to stand a reply up against the cap.
+    nonisolated private static func overpassElements(count: Int) -> Data {
+        let elements = (0..<count).map { index -> String in
+            let latitude = 45.0 + Double(index) * 0.00001
+            return #"{"type":"way","tags":{"maxspeed":"30"},"geometry":[{"lat":\#(latitude),"lon":-105.0},{"lat":\#(latitude + 0.00001),"lon":-105.0}]}"#
+        }
+        return Data(#"{"elements":[\#(elements.joined(separator: ","))]}"#.utf8)
+    }
+
     /// `prefetch` is fire-and-forget, so give its task room to finish before counting.
     private func settle() async throws {
         try await Task.sleep(for: .milliseconds(700))

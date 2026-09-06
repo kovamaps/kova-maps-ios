@@ -10,10 +10,14 @@ import OSLog
 ///
 /// Lives in `Caches/` deliberately — this is all re-fetchable, so the system is free to evict it
 /// under storage pressure rather than us holding space the user can't reclaim.
-/// How long past its TTL an entry is still worth holding on to for the offline case. It has to
-/// stop somewhere or the file grows forever; a month is far longer than any plausible stretch
-/// without signal, and this all lives in `Caches/` so the system can evict it anyway.
-private let diskCacheStaleFloor: TimeInterval = 30 * 24 * 3600
+/// Default retention: how long an entry is kept at all, whether or not it's still fresh.
+///
+/// This is a *different axis* from the TTL. The TTL says "go refresh this"; retention says "throw
+/// this away". A cache whose retention equals its TTL has no offline fallback at all — the entry
+/// stops being fresh and stops existing at the same instant — which is what the two 30-day
+/// infrastructure caches were doing until this was split out. Caches that want a fallback pass a
+/// retention longer than their TTL.
+private let diskCacheDefaultRetention: TimeInterval = 30 * 24 * 3600
 
 actor DiskCache<Value: Codable> {
     private struct Entry: Codable {
@@ -23,14 +27,19 @@ actor DiskCache<Value: Codable> {
 
     private let name: String
     private let ttl: TimeInterval
+    private let retention: TimeInterval
     private var memory: [String: Entry] = [:]
     private var loaded = false
     /// Coalesces writes — see `schedulePersist()`.
     private var pendingWrite: Task<Void, Never>?
 
-    init(name: String, ttl: TimeInterval) {
+    /// `retention` is how long an entry survives past its TTL to answer offline. Leave it at the
+    /// default for anything that's cheap to re-fetch; raise it for data that barely changes and is
+    /// wanted in a dead zone. It must be longer than `ttl` to have any effect at all.
+    init(name: String, ttl: TimeInterval, retention: TimeInterval = diskCacheDefaultRetention) {
         self.name = name
         self.ttl = ttl
+        self.retention = max(ttl, retention)
         DiskCacheRegistry.register { [weak self] in await self?.flush() }
     }
 
@@ -95,7 +104,7 @@ actor DiskCache<Value: Codable> {
     }
 
     private func isWorthKeeping(_ entry: Entry) -> Bool {
-        Date().timeIntervalSince(entry.cachedAt) < diskCacheStaleFloor
+        Date().timeIntervalSince(entry.cachedAt) < retention
     }
 
     // MARK: Disk

@@ -103,7 +103,13 @@ final class LaneGuidanceService {
     /// Lane paint is as static as a speed limit sign — the arrows on the tarmac at a junction are
     /// the same next week. Cached by junction and approach direction, so a road driven once puts
     /// its arrows up instantly on every later drive instead of waiting on Overpass.
-    private static let laneCache = DiskCache<CachedLanes>(name: "lane-guidance", ttl: 30 * 24 * 3600)
+    /// Fresh for 30 days, kept for 90, so an expired junction's arrows can go up immediately
+    /// while the current markings are fetched underneath them.
+    private static let laneCache = DiskCache<CachedLanes>(
+        name: "lane-guidance",
+        ttl: 30 * 24 * 3600,
+        retention: 90 * 24 * 3600
+    )
 
     /// `raw` is nil when the junction genuinely carries no lane tags — a real answer, worth
     /// remembering so it isn't re-asked every drive. Failures aren't stored at all.

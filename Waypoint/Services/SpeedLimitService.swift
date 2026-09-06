@@ -71,7 +71,15 @@ final class SpeedLimitService {
     /// all. That's the difference between a daily commute re-querying Overpass every morning and
     /// it querying nothing, and it's what lets the sign keep working in a dead zone on a road
     /// already driven once.
-    private static let segmentCache = DiskCache<[CachedSegment]>(name: "speed-limits", ttl: 30 * 24 * 3600)
+    ///
+    /// Fresh for 30 days, kept for 90. The gap is the point: past 30 days a tile goes back to the
+    /// network like one never seen, but the old copy stays on disk so a dead zone on a road driven
+    /// two months ago still shows a sign instead of a blank.
+    private static let segmentCache = DiskCache<[CachedSegment]>(
+        name: "speed-limits",
+        ttl: 30 * 24 * 3600,
+        retention: 90 * 24 * 3600
+    )
 
     /// ~1.1km of latitude. Small enough that a short trip doesn't drag in half a borough, big
     /// enough that a commute is a handful of keys rather than hundreds.
@@ -105,6 +113,26 @@ final class SpeedLimitService {
         let west = Double(longitude) * tileDegrees
         return TileBounds(south: south, west: west, north: south + tileDegrees, east: west + tileDegrees)
     }
+
+    /// One source's reply for a batch of tiles, and whether it can be trusted as the whole reply.
+    private struct Answer {
+        let segments: [RoadSegment]
+        /// False when the query failed outright, and — just as importantly — when the response
+        /// came back sitting exactly on its element cap. A clipped reply is indistinguishable from
+        /// a complete one, so writing it down would rebuild the parallel-street bug inside a
+        /// single dense tile: an entry that claims to hold everything while holding a prefix.
+        let isComplete: Bool
+
+        static let failed = Answer(segments: [], isComplete: false)
+        static let nothingToAsk = Answer(segments: [], isComplete: true)
+    }
+
+    /// Tiles per request. Small enough that a batch over dense city stays well under the element
+    /// caps, so a saturated reply — which can't be cached — stays rare and stays local to one
+    /// batch instead of throwing away a whole prefetch.
+    private static let tileBatchSize = 4
+    static let overpassElementCap = 4_000
+    static let nycFeatureCap = 5_000
 
     private static func tileTouchesNYC(_ key: String) -> Bool {
         guard let box = bounds(forTile: key) else { return false }
@@ -263,26 +291,34 @@ final class SpeedLimitService {
 
         guard !missing.isEmpty else { return known }
 
-        let openStreetMap = await openStreetMapSegments(coveringTiles: missing)
-        var fetched = openStreetMap ?? []
-        var complete = openStreetMap != nil
-        if missing.contains(where: Self.tileTouchesNYC) {
-            let city = await nycSegments(coveringTiles: missing)
-            fetched += city ?? []
-            complete = complete && city != nil
-        }
-        guard !Task.isCancelled else { return known }
+        var fetched: [RoadSegment] = []
+        for batch in Self.batches(of: missing) {
+            guard !Task.isCancelled else { return known + fetched }
 
-        // A timeout is not an answer. Caching a failed lookup as "no limits on this road" would
-        // blank the sign there for a month, so a partial result is used for this trip and thrown
-        // away rather than written down — and any expired copy still on disk is put back, because
-        // in a dead zone last month's limit beats no limit at all.
-        guard complete else {
-            return known + fetched + (await Self.staleSegments(forTiles: missing))
-        }
+            let openStreetMap = await openStreetMapSegments(coveringTiles: batch)
+            let city = batch.contains(where: Self.tileTouchesNYC)
+                ? await nycSegments(coveringTiles: batch)
+                : Answer.nothingToAsk
+            fetched += openStreetMap.segments + city.segments
 
-        await Self.store(fetched, forTiles: missing)
+            // A timeout is not an answer, and neither is a truncated one. Recording either as
+            // "these are the limits here" would blank signs on real roads for a month, so the
+            // partial result is used for this trip and thrown away rather than written down —
+            // and any expired copy still on disk is put back, because in a dead zone a
+            // two-month-old limit beats no limit at all.
+            if openStreetMap.isComplete && city.isComplete {
+                await Self.store(openStreetMap.segments + city.segments, forTiles: batch)
+            } else {
+                fetched += await Self.staleSegments(forTiles: batch)
+            }
+        }
         return known + fetched
+    }
+
+    private static func batches(of tiles: [String]) -> [[String]] {
+        stride(from: 0, to: tiles.count, by: tileBatchSize).map {
+            Array(tiles[$0..<min($0 + tileBatchSize, tiles.count)])
+        }
     }
 
     /// The expired copies for tiles the network couldn't refresh.
@@ -392,7 +428,7 @@ final class SpeedLimitService {
     /// geometry so each answer stays attached to the road it belongs to.
     /// nil means the query itself failed. That's kept distinct from an empty result — "this road
     /// has no posted limit" is an answer worth caching for a month, "Overpass timed out" is not.
-    private func openStreetMapSegments(coveringTiles tiles: [String]) async -> [RoadSegment]? {
+    private func openStreetMapSegments(coveringTiles tiles: [String]) async -> Answer {
         // Whole tiles, not small circles around the route's own samples. The tile is what gets
         // written to the cache, so the tile is what has to be asked about: querying 20m of one
         // road and then recording that answer for 1.1km of city meant the next drive down a
@@ -401,12 +437,12 @@ final class SpeedLimitService {
         let clauses = tiles.compactMap(Self.bounds(forTile:))
             .map { #"way(\#($0.south),\#($0.west),\#($0.north),\#($0.east))["maxspeed"];"# }
             .joined()
-        guard !clauses.isEmpty else { return [] }
+        guard !clauses.isEmpty else { return .nothingToAsk }
         // Covering whole tiles pulls in every marked-up road rather than a handful, so the element
-        // cap goes up to match; clipping the response would write a half-empty tile to disk.
-        let query = "[out:json][timeout:40];(\(clauses));out tags geom 4000;"
+        // cap goes up to match what a batch can plausibly contain.
+        let query = "[out:json][timeout:40];(\(clauses));out tags geom \(Self.overpassElementCap);"
 
-        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return nil }
+        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return .failed }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         // A union over dozens of points is a bigger ask than the single-point lookups, and
@@ -418,10 +454,10 @@ final class SpeedLimitService {
 
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
-            guard !Task.isCancelled else { return nil }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
+            guard !Task.isCancelled else { return .failed }
             let decoded = try JSONDecoder().decode(GeometryResponse.self, from: data)
-            return decoded.elements.compactMap { element in
+            let segments = decoded.elements.compactMap { element -> RoadSegment? in
                 guard let raw = element.tags?["maxspeed"],
                       let kph = Self.parseMaxspeed(raw),
                       let geometry = element.geometry, geometry.count > 1 else { return nil }
@@ -431,16 +467,19 @@ final class SpeedLimitService {
                     isAuthoritative: false
                 )
             }
+            // Counted before filtering: the cap applies to what Overpass sent, not to what
+            // survived parsing.
+            return Answer(segments: segments, isComplete: decoded.elements.count < Self.overpassElementCap)
         } catch {
-            return nil
+            return .failed
         }
     }
 
     /// NYC DOT's centrelines for the box the route runs through — the source that actually covers
     /// the residential streets OSM leaves blank.
-    private func nycSegments(coveringTiles tiles: [String]) async -> [RoadSegment]? {
+    private func nycSegments(coveringTiles tiles: [String]) async -> Answer {
         let boxes = tiles.compactMap(Self.bounds(forTile:)).filter { $0.corners.contains(where: Self.isWithinNYC) }
-        guard let first = boxes.first else { return [] }
+        guard let first = boxes.first else { return .nothingToAsk }
         var minLat = first.south, maxLat = first.north
         var minLon = first.west, maxLon = first.east
         for box in boxes {
@@ -457,18 +496,18 @@ final class SpeedLimitService {
                 value: "within_box(the_geom, \(maxLat + pad), \(minLon - pad), \(minLat - pad), \(maxLon + pad))"
             ),
             URLQueryItem(name: "$select", value: "postvz_sl,the_geom"),
-            URLQueryItem(name: "$limit", value: "2000")
+            URLQueryItem(name: "$limit", value: "\(Self.nycFeatureCap)")
         ]
-        guard let url = components?.url else { return nil }
+        guard let url = components?.url else { return .failed }
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
 
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
-            guard !Task.isCancelled else { return nil }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
+            guard !Task.isCancelled else { return .failed }
             let collection = try JSONDecoder().decode(GeoJSONCollection.self, from: data)
-            return collection.features.flatMap { feature -> [RoadSegment] in
+            let segments = collection.features.flatMap { feature -> [RoadSegment] in
                 guard let mph = Int(feature.properties.postvz_sl ?? ""), mph > 0 else { return [] }
                 let kph = Int((Double(mph) * 1.60934).rounded())
                 return feature.geometry.lineStrings.compactMap { line in
@@ -480,8 +519,11 @@ final class SpeedLimitService {
                     )
                 }
             }
+            // Socrata stops at `$limit` without saying so, so a reply sitting on it is a prefix,
+            // not an answer, and mustn't be filed as one.
+            return Answer(segments: segments, isComplete: collection.features.count < Self.nycFeatureCap)
         } catch {
-            return nil
+            return .failed
         }
     }
 
