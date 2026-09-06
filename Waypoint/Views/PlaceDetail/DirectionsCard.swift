@@ -33,8 +33,12 @@ struct DirectionsCard: View {
             // Header stays pinned so the close button is reachable at every detent height.
             header
                 .padding(.horizontal)
-                .padding(.top, 44)
-                .padding(.bottom, 4)
+                // Collapsed hugs its own content the way Apple's peek does. The 44pt clearance is
+                // sized for the taller detents, where content sits below the header — leaving it
+                // in place when there's nothing underneath is what left the dead band under
+                // "Options".
+                .padding(.top, isCollapsed ? 20 : 44)
+                .padding(.bottom, isCollapsed ? 8 : 4)
 
             // A ScrollView always fills its container regardless of how tall its content
             // actually is — that's what left dead space below the route card at rest. Only

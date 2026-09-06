@@ -46,7 +46,7 @@ extension PresentationDetent {
     static let directionsRest = PresentationDetent.fraction(0.46)
     /// Apple's collapsed directions peek: title, Options, share and close, and nothing else.
     /// Tall enough for exactly that header and no more.
-    static let directionsCollapsed = PresentationDetent.height(104)
+    static let directionsCollapsed = PresentationDetent.height(78)
 }
 
 struct SearchSheet: View {

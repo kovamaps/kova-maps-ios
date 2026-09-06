@@ -1034,7 +1034,7 @@ struct MapScreen: View {
         if searchDetent == .large {
             height = screenHeight * 0.92
         } else if directionsViewModel.isActive {
-            height = searchDetent == .directionsCollapsed ? 104 : screenHeight * 0.46
+            height = searchDetent == .directionsCollapsed ? 78 : screenHeight * 0.46
         } else if searchDetent == .height(collapsedHeight) {
             height = collapsedHeight
         } else {
@@ -1050,7 +1050,7 @@ struct MapScreen: View {
             return screenHeight - 140
         }
         if directionsViewModel.isActive {
-            if searchDetent == .directionsCollapsed { return 104 + 12 }
+            if searchDetent == .directionsCollapsed { return 78 + 12 }
             return screenHeight * 0.46 + 12
         }
         if searchDetent == .height(collapsedHeight) { return collapsedHeight + 12 }
