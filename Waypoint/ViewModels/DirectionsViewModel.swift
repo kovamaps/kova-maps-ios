@@ -5,14 +5,15 @@ import Observation
 @Observable
 @MainActor
 final class DirectionsViewModel {
-    enum Mode: CaseIterable, Hashable {
-        case automobile, walking, transit
+    enum Mode: String, CaseIterable, Hashable {
+        case automobile, walking, transit, cycling
 
         var symbolName: String {
             switch self {
             case .automobile: "car.fill"
             case .walking: "figure.walk"
             case .transit: "tram.fill"
+            case .cycling: "bicycle"
             }
         }
 
@@ -21,6 +22,7 @@ final class DirectionsViewModel {
             case .automobile: "Drive"
             case .walking: "Walk"
             case .transit: "Transit"
+            case .cycling: "Bike"
             }
         }
 
@@ -29,8 +31,15 @@ final class DirectionsViewModel {
             case .automobile: return .automobile
             case .walking: return .walking
             case .transit: return .transit
+            // Only ever used for the MapKit-backed modes. Cycling never reaches MapKit — it goes
+            // to Google, which is the only provider here that can actually route a bicycle.
+            case .cycling: return .walking
             }
         }
+
+        /// Driving and cycling both travel roads at speed, so they get the tilted, speed-linked
+        /// follow camera. Walking and transit get the flat overhead view instead.
+        var usesRoadCamera: Bool { self == .automobile || self == .cycling }
     }
 
     var mode: Mode = .automobile {
@@ -103,6 +112,7 @@ final class DirectionsViewModel {
     private var calcTask: Task<Void, Never>?
     private let routesService = AppleRoutesService()
     private let transitService = GoogleTransitService()
+    private let bicycleService = GoogleBicycleService()
 
     func start(destination: MKMapItem, from origin: CLLocation?) {
         self.destination = destination
@@ -203,7 +213,15 @@ final class DirectionsViewModel {
 
         do {
             let options: [RouteOption]
-            if mode == .transit {
+            if mode == .cycling {
+                // MapKit has no cycling transport type, so this is Google's bicycle routing or
+                // nothing — there's no car route standing in for a bike route any more.
+                options = try await bicycleService.routes(
+                    from: origin.coordinate,
+                    to: destination.placemark.coordinate,
+                    stops: stops.map(\.coordinate)
+                )
+            } else if mode == .transit {
                 // MapKit can't do this at all — `MKDirections.calculate()` never returns transit
                 // routes, so this mode always failed until it was moved to Google.
                 options = try await transitService.routes(
@@ -227,6 +245,15 @@ final class DirectionsViewModel {
             }
             guard !Task.isCancelled else { return }
             applyOptions(options, emptyMessage: "No \(mode.label.lowercased()) route found.")
+        } catch BicycleRoutingError.apiNotEnabled {
+            guard !Task.isCancelled else { return }
+            // Naming the actual cause beats a generic failure someone can't act on.
+            errorMessage = "Bike routing needs the Routes API enabled for this app's Google key."
+        } catch GooglePlacesError.missingAPIKey {
+            guard !Task.isCancelled else { return }
+            errorMessage = mode == .cycling
+                ? "Bike routing needs a Google API key."
+                : "Couldn't calculate a \(mode.label.lowercased()) route."
         } catch {
             guard !Task.isCancelled else { return }
             errorMessage = "Couldn't calculate a \(mode.label.lowercased()) route."

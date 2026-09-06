@@ -10,7 +10,7 @@ import XCTest
 final class FollowCameraTests: XCTestCase {
     func testPedestrianCameraStaysFlat() throws {
         let model = MapViewModel()
-        model.navigationIsDriving = false
+        model.navigationUsesRoadCamera = false
         model.followUser(at: CLLocation(latitude: 40.7, longitude: -73.9), heading: 90, speed: 2)
         XCTAssertEqual(try XCTUnwrap(model.cameraPosition.camera).pitch, 0)
     }

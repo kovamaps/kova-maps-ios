@@ -267,7 +267,10 @@ final class MapViewModel {
     ///
     /// `northUp` is the compass escape hatch: it keeps the offset and the tilt but stops the map
     /// spinning, for someone who'd rather read it like a paper map.
-    var navigationIsDriving = true
+    /// Whether the follow camera should behave like it's travelling a road — tilted into 3D with
+    /// the zoom tied to speed. True for driving and cycling; false on foot or on a train, where a
+    /// flat overhead view reads better and speed-based zoom just lurches.
+    var navigationUsesRoadCamera = true
 
     func followUser(
         at location: CLLocation,
@@ -276,7 +279,7 @@ final class MapViewModel {
         northUp: Bool = false
     ) {
         let course = heading >= 0 ? heading : 0
-        let distance = navigationIsDriving ? Self.followDistance(forSpeed: speed) : 700
+        let distance = navigationUsesRoadCamera ? Self.followDistance(forSpeed: speed) : 700
         cameraPosition = .camera(
             MapCamera(
                 centerCoordinate: Self.coordinate(
@@ -286,7 +289,7 @@ final class MapViewModel {
                 ),
                 distance: distance,
                 heading: commanding(northUp ? 0 : course),
-                pitch: navigationIsDriving ? 55 : 0
+                pitch: navigationUsesRoadCamera ? 55 : 0
             )
         )
     }

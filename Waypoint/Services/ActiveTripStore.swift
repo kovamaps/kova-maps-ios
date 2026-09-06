@@ -73,7 +73,9 @@ final class ActiveTripStore {
         let distanceMeters: Double
         let summary: String
         let savedAt: Date
-        var walking: Bool? = nil
+        /// Which travel mode the trip was started in, as `DirectionsViewModel.Mode`'s raw value.
+        /// Optional so trips saved before this existed still decode; those resume as driving.
+        var travelMode: String? = nil
 
         var isResumable: Bool {
             Date().timeIntervalSince(savedAt) < ActiveTripStore.resumeWindow && coordinates.count > 1
@@ -109,7 +111,7 @@ final class ActiveTripStore {
         destinationCoordinate: CLLocationCoordinate2D,
         stops: [CLLocationCoordinate2D],
         force: Bool = false,
-        walking: Bool = false
+        travelMode: String = "automobile"
     ) {
         guard route.transitSegments.isEmpty, route.transitSteps.isEmpty else { return }
         guard force || Date().timeIntervalSince(lastSave) >= Self.saveInterval else { return }
@@ -132,7 +134,7 @@ final class ActiveTripStore {
             distanceMeters: route.distanceMeters,
             summary: route.summary,
             savedAt: Date(),
-            walking: walking
+            travelMode: travelMode
         )
         write(trip)
     }

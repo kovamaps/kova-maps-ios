@@ -435,7 +435,7 @@ struct MapScreen: View {
                             destinationName: navigationViewModel.destinationName,
                             destinationCoordinate: navigationViewModel.destinationCoordinate,
                             stops: navigationViewModel.remainingStops,
-                            walking: directionsViewModel.mode == .walking
+                            travelMode: directionsViewModel.mode.rawValue
                         )
                     }
                     // Top the prefetched limits up as the driver eats through the stretch already
@@ -605,7 +605,7 @@ struct MapScreen: View {
                 directionsHeight: $directionsCardHeight,
                 isAddingStop: $isAddingDirectionsStop,
                 onStartNavigation: { route in
-                    viewModel.navigationIsDriving = directionsViewModel.mode == .automobile
+                    viewModel.navigationUsesRoadCamera = directionsViewModel.mode.usesRoadCamera
                     let name = searchViewModel.selectedResult?.title ?? directionsViewModel.destinationTitle
                     // The route's own endpoint is the most reliable destination coordinate —
                     // it's guaranteed to exist for any route that was actually computed, unlike
@@ -627,7 +627,7 @@ struct MapScreen: View {
                         destinationCoordinate: destinationCoordinate,
                         stops: directionsViewModel.stops.map(\.coordinate),
                         force: true,
-                        walking: directionsViewModel.mode == .walking
+                        travelMode: directionsViewModel.mode.rawValue
                     )
                     // Pull the posted limits for the road ahead now, while the phone still has
                     // signal and the driver hasn't moved — that's what keeps the sign up through
@@ -819,7 +819,13 @@ struct MapScreen: View {
             let destinationItem = MKMapItem(placemark: MKPlacemark(coordinate: navigationViewModel.destinationCoordinate))
             let stopItems = navigationViewModel.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
             let options: [RouteOption]?
-            if directionsViewModel.mode == .transit {
+            if directionsViewModel.mode == .cycling {
+                options = try? await GoogleBicycleService().routes(
+                    from: location.coordinate,
+                    to: navigationViewModel.destinationCoordinate,
+                    stops: navigationViewModel.remainingStops
+                )
+            } else if directionsViewModel.mode == .transit {
                 options = try? await GoogleTransitService().routes(
                     from: location.coordinate,
                     to: navigationViewModel.destinationCoordinate,
@@ -856,7 +862,7 @@ struct MapScreen: View {
                 destinationCoordinate: navigationViewModel.destinationCoordinate,
                 stops: navigationViewModel.remainingStops,
                 force: true,
-                        walking: directionsViewModel.mode == .walking
+                        travelMode: directionsViewModel.mode.rawValue
             )
             // A reroute changes the ETA/instruction enough that it's worth refreshing right
             // away rather than waiting out the normal GPS-driven throttle window.
@@ -894,9 +900,10 @@ struct MapScreen: View {
 
     /// Picks a trip back up after the app went away mid-drive.
     private func resume(_ trip: ActiveTripStore.SavedTrip) {
-        directionsViewModel.mode = trip.walking == true ? .walking : .automobile
-        navigationViewModel.isWalking = trip.walking == true
-        viewModel.navigationIsDriving = trip.walking != true
+        let mode = trip.travelMode.flatMap(DirectionsViewModel.Mode.init(rawValue:)) ?? .automobile
+        directionsViewModel.mode = mode
+        navigationViewModel.isWalking = mode == .walking
+        viewModel.navigationUsesRoadCamera = mode.usesRoadCamera
         let route = trip.route
         navigationViewModel.start(
             route: route,
@@ -904,10 +911,10 @@ struct MapScreen: View {
             destinationCoordinate: trip.destination.coordinate,
             intermediateStops: trip.stops.map(\.coordinate)
         )
-        if trip.walking != true {
+        if mode == .automobile {
             speedLimitService.prefetch(along: route.coordinates, metresRemaining: route.distanceMeters)
         }
-        viewModel.beginBackgroundTracking(driving: trip.walking != true)
+        viewModel.beginBackgroundTracking(driving: mode == .automobile)
         if let location = viewModel.currentLocation {
             navigationViewModel.update(with: location)
         }

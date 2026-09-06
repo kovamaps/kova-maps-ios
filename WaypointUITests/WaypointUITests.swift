@@ -347,12 +347,11 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(app.buttons["closeDirectionsButton"].isHittable, "Close button stays reachable when expanded")
         attachScreenshot("07g-route-list-expanded")
 
-        // Three modes we can actually route (Drive/Walk/Transit). Bike is deliberately absent
-        // until there's real bicycle routing behind it — see DirectionsViewModel.Mode.
+        // All four modes should be present (Drive/Walk/Transit/Bike).
         let driveButton = app.buttons["Drive"]
         let walkButton = app.buttons["Walk"]
         XCTAssertTrue(app.buttons["Transit"].exists, "Transit mode should exist")
-        XCTAssertFalse(app.buttons["Bike"].exists, "Bike must not be offered without real cycling routes")
+        XCTAssertTrue(app.buttons["Bike"].exists, "Bike mode should exist")
         XCTAssertTrue(driveButton.isSelected, "Drive should start selected")
 
         walkButton.tap()
@@ -360,6 +359,13 @@ final class WaypointUITests: XCTestCase {
         XCTAssertFalse(driveButton.isSelected, "Drive should no longer be selected")
         Thread.sleep(forTimeInterval: 2.0)
         attachScreenshot("07b-directions-walk")
+
+        // Bike is real Google bicycle routing; whether it returns routes or an honest "Routes API
+        // isn't enabled" notice, the app must stay foregrounded and not crash.
+        app.buttons["Bike"].tap()
+        Thread.sleep(forTimeInterval: 3.0)
+        XCTAssertEqual(app.state, .runningForeground, "Bike mode should be handled gracefully in-app")
+        attachScreenshot("07d-bike")
 
         app.buttons["closeDirectionsButton"].tap()
         XCTAssertTrue(app.buttons["closeDetailButton"].waitForExistence(timeout: 5), "Closing directions should return to the place card")
