@@ -220,6 +220,50 @@ final class StaticDataCacheTests: XCTestCase {
         return Data(#"{"elements":[\#(elements.joined(separator: ","))]}"#.utf8)
     }
 
+    /// The two sources fail independently, so they're cached independently. Filing the union
+    /// under one key meant a flaky Overpass threw away a good NYC DOT reply for the same ground —
+    /// safe, but it re-asked both on every drive through the city, which is where Overpass
+    /// rate-limits hardest and where DOT carries the residential streets OSM leaves blank.
+    func testOneSourceFailingDoesNotThrowAwayTheOthersAnswer() async throws {
+        let counts = HostCounts()
+        let road = Self.freshNYCStreet()
+        CountingURLProtocol.handler = { request in
+            counts.record(request.url?.host)
+            if request.url?.host?.contains("cityofnewyork") == true { return (500, Data()) }
+            return (200, Self.overpassResponse(for: request, roads: [(road, "25 mph")]))
+        }
+
+        let firstDrive = service()
+        firstDrive.prefetch(along: road, metresRemaining: 5_000)
+        try await settle()
+        let overpassAfterFirstDrive = counts.count(forHostContaining: "overpass")
+        let dotAfterFirstDrive = counts.count(forHostContaining: "cityofnewyork")
+        XCTAssertGreaterThan(overpassAfterFirstDrive, 0, "A NYC road has to ask Overpass")
+        XCTAssertGreaterThan(dotAfterFirstDrive, 0, "...and DOT")
+
+        let secondDrive = service()
+        secondDrive.prefetch(along: road, metresRemaining: 5_000)
+        try await settle()
+
+        XCTAssertEqual(
+            counts.count(forHostContaining: "overpass"), overpassAfterFirstDrive,
+            "Overpass answered, so its tiles stay cached even though DOT failed alongside it"
+        )
+        XCTAssertGreaterThan(
+            counts.count(forHostContaining: "cityofnewyork"), dotAfterFirstDrive,
+            "DOT failed, so only its tiles are re-asked"
+        )
+    }
+
+    /// A street inside NYC — so both sources are consulted — in a different tile every run.
+    private static func freshNYCStreet() -> [CLLocationCoordinate2D] {
+        let origin = CLLocationCoordinate2D(
+            latitude: Double(Int.random(in: 4_050...4_090)) * 0.01,
+            longitude: Double(Int.random(in: -7_420...(-7_380))) * 0.01
+        )
+        return street(in: origin, lonOffset: 0.005)
+    }
+
     /// `prefetch` is fire-and-forget, so give its task room to finish before counting.
     private func settle() async throws {
         try await Task.sleep(for: .milliseconds(700))
@@ -260,4 +304,20 @@ final class CountingURLProtocol: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+/// Requests per host, so "OSM was re-asked but DOT wasn't" is something a test can check.
+private final class HostCounts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts: [String: Int] = [:]
+
+    func record(_ host: String?) {
+        lock.lock(); defer { lock.unlock() }
+        counts[host ?? "", default: 0] += 1
+    }
+
+    func count(forHostContaining needle: String) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return counts.filter { $0.key.contains(needle) }.values.reduce(0, +)
+    }
 }

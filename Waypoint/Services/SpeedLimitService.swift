@@ -114,6 +114,20 @@ final class SpeedLimitService {
         return TileBounds(south: south, west: west, north: south + tileDegrees, east: west + tileDegrees)
     }
 
+    /// Where a cached tile's roads came from.
+    ///
+    /// Each source is filed under its own key, because they fail independently. Filing the union
+    /// under one key meant a flaky Overpass threw away a perfectly good NYC DOT reply for the same
+    /// ground — safe, but it re-asked both sources on every drive through the city, which is
+    /// exactly where Overpass rate-limits hardest and where DOT has the residential streets OSM
+    /// leaves blank. Entries written before this split are keyed differently and simply age out.
+    private enum Source: String {
+        case openStreetMap = "osm"
+        case nycDOT = "nyc"
+
+        func key(forTile tile: String) -> String { "\(rawValue):\(tile)" }
+    }
+
     /// One source's reply for a batch of tiles, and whether it can be trusted as the whole reply.
     private struct Answer {
         let segments: [RoadSegment]
@@ -277,42 +291,87 @@ final class SpeedLimitService {
         }
 
         var known: [RoadSegment] = []
-        var missing: [String] = []
-        for key in order {
-            // Fresh only. A limit doesn't rot the way an ETA does, but signs do get re-posted, and
-            // an entry past its TTL that we *could* refresh shouldn't be the one on the dash. The
-            // expired copy isn't discarded — if the network can't answer, it comes back below.
-            if let hit = await Self.segmentCache.value(forKey: key) {
-                known += hit.map(\.roadSegment)
-            } else {
-                missing.append(key)
+        var needed: [Source: [String]] = [:]
+        var cacheHits = 0
+        var requested = 0
+
+        // Spans the cache reads as well as the network, because the reads aren't free either —
+        // the first one decodes the whole cache file off disk.
+        let state = Signposts.speedLimit.beginInterval("prefetch tiles")
+        defer {
+            Signposts.speedLimit.endInterval(
+                "prefetch tiles", state,
+                "tiles=\(order.count) hits=\(cacheHits) fetched=\(requested)"
+            )
+        }
+
+        for tile in order {
+            // OSM covers everywhere; DOT only answers for NYC, so only NYC tiles wait on it.
+            let sources: [Source] = Self.tileTouchesNYC(tile) ? [.openStreetMap, .nycDOT] : [.openStreetMap]
+            for source in sources {
+                // Fresh only. A limit doesn't rot the way an ETA does, but signs do get re-posted,
+                // and an entry past its TTL that we *could* refresh shouldn't be the one on the
+                // dash. The expired copy isn't discarded — if the network can't answer, it comes
+                // back below.
+                if let hit = await Self.segmentCache.value(forKey: source.key(forTile: tile)) {
+                    known += hit.map(\.roadSegment)
+                    cacheHits += 1
+                } else {
+                    needed[source, default: []].append(tile)
+                    requested += 1
+                }
             }
         }
 
-        guard !missing.isEmpty else { return known }
-
         var fetched: [RoadSegment] = []
-        for batch in Self.batches(of: missing) {
-            guard !Task.isCancelled else { return known + fetched }
+        for (source, tiles) in needed {
+            for batch in Self.batches(of: tiles) {
+                guard !Task.isCancelled else { return known + fetched }
+                let answer = await segments(from: source, coveringTiles: batch)
+                fetched += answer.segments
 
-            let openStreetMap = await openStreetMapSegments(coveringTiles: batch)
-            let city = batch.contains(where: Self.tileTouchesNYC)
-                ? await nycSegments(coveringTiles: batch)
-                : Answer.nothingToAsk
-            fetched += openStreetMap.segments + city.segments
-
-            // A timeout is not an answer, and neither is a truncated one. Recording either as
-            // "these are the limits here" would blank signs on real roads for a month, so the
-            // partial result is used for this trip and thrown away rather than written down —
-            // and any expired copy still on disk is put back, because in a dead zone a
-            // two-month-old limit beats no limit at all.
-            if openStreetMap.isComplete && city.isComplete {
-                await Self.store(openStreetMap.segments + city.segments, forTiles: batch)
-            } else {
-                fetched += await Self.staleSegments(forTiles: batch)
+                // A timeout is not an answer, and neither is a truncated one. Recording either as
+                // "these are the limits here" would blank signs on real roads for a month, so the
+                // partial result is used for this trip and thrown away rather than written down —
+                // and any expired copy still on disk is put back, because in a dead zone a
+                // two-month-old limit beats no limit at all.
+                if answer.isComplete {
+                    await Self.store(answer.segments, forTiles: batch, from: source)
+                } else {
+                    fetched += await Self.staleSegments(forTiles: batch, from: source)
+                }
             }
         }
         return known + fetched
+    }
+
+    private func segments(from source: Source, coveringTiles tiles: [String]) async -> Answer {
+        let state = Signposts.speedLimit.beginInterval("speed limit batch")
+        let answer: Answer
+        switch source {
+        case .openStreetMap: answer = await openStreetMapSegments(coveringTiles: tiles)
+        case .nycDOT: answer = await nycSegments(coveringTiles: tiles)
+        }
+        Signposts.speedLimit.endInterval(
+            "speed limit batch", state,
+            "source=\(source.rawValue) tiles=\(tiles.count) roads=\(answer.segments.count) complete=\(answer.isComplete)"
+        )
+        return answer
+    }
+
+    /// The expired copies for tiles the network couldn't refresh.
+    ///
+    /// Only ever called for tiles that missed a fresh read, so nothing here duplicates what
+    /// `loadSegments` already has.
+    private static func staleSegments(forTiles tiles: [String], from source: Source) async -> [RoadSegment] {
+        var segments: [RoadSegment] = []
+        for tile in tiles {
+            guard let hit = await segmentCache.value(forKey: source.key(forTile: tile), allowingStale: true) else {
+                continue
+            }
+            segments += hit.map(\.roadSegment)
+        }
+        return segments
     }
 
     private static func batches(of tiles: [String]) -> [[String]] {
@@ -340,7 +399,7 @@ final class SpeedLimitService {
     /// The empty entries matter: a stretch with no posted limit in either source is a real answer,
     /// and without recording it, that stretch re-asks Overpass on every single drive — the exact
     /// cost this cache exists to remove.
-    private static func store(_ segments: [RoadSegment], forTiles tiles: [String]) async {
+    private static func store(_ segments: [RoadSegment], forTiles tiles: [String], from source: Source) async {
         var byTile: [String: [CachedSegment]] = [:]
         for key in tiles { byTile[key] = [] }
 
@@ -354,7 +413,7 @@ final class SpeedLimitService {
             for key in touched where byTile[key] != nil { byTile[key]?.append(cacheable) }
         }
 
-        for (key, value) in byTile { await segmentCache.store(value, forKey: key) }
+        for (key, value) in byTile { await segmentCache.store(value, forKey: source.key(forTile: key)) }
     }
 
     /// Throws away the prefetched table without clearing the sign.

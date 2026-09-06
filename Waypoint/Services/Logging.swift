@@ -14,3 +14,16 @@ extension Logger {
     /// Routing and active navigation.
     static let navigation = Logger(subsystem: subsystem, category: "navigation")
 }
+
+/// Signposters, for the things worth timing in Instruments rather than guessing at.
+///
+/// Separate from `Logger` on purpose: these are intervals and measurements to open a trace on,
+/// not messages to read. Signposts cost effectively nothing when nothing is recording.
+enum Signposts {
+    private static let subsystem = Bundle.main.bundleIdentifier ?? "com.danielguzman.waypoint"
+
+    /// Prefetching posted limits: how long a batch takes, how much comes back, how often the
+    /// cache answers, and how often a reply arrives truncated. All of that was guessed at when
+    /// the tile cache was written; this is what makes it measurable on a real drive.
+    static let speedLimit = OSSignposter(subsystem: subsystem, category: "speed-limit")
+}
