@@ -14,9 +14,14 @@ final class VoiceGuidanceService {
     }
 
     private let synthesizer = AVSpeechSynthesizer()
+    var alertsOnly = false
 
-    func speak(_ text: String) {
-        guard !isMuted else { return }
+    func stop() {
+        synthesizer.stopSpeaking(at: .immediate)
+    }
+
+    func speak(_ text: String, isAlert: Bool = false) {
+        guard !isMuted, !alertsOnly || isAlert else { return }
         // Apple's own API warns setActive can block for a while if called on the main thread —
         // it was doing exactly that here, causing a UI hitch right as navigation starts (the
         // same moment other nav UI is trying to animate in).

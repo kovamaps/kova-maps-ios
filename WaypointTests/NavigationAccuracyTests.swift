@@ -9,6 +9,22 @@ import XCTest
 /// which is fine on a dense city polyline and badly wrong on a highway.
 @MainActor
 final class NavigationAccuracyTests: XCTestCase {
+    func testProjectionNearEndDoesNotAnnounceArrivalFromAnotherStreet() {
+        let points = ladder(10)
+        let destination = points.last!
+        let navigation = NavigationViewModel()
+        var announcements: [String] = []
+        navigation.onAnnouncement = { announcements.append($0) }
+        navigation.start(route: route(points), destinationName: "End", destinationCoordinate: destination)
+        let away = offset(destination, metresEast: 200)
+        navigation.update(with: CLLocation(coordinate: away, altitude: 0,
+            horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: Date()))
+        XCTAssertFalse(navigation.hasArrived)
+        XCTAssertFalse(announcements.contains { $0.contains("You have arrived") })
+        navigation.update(with: CLLocation(coordinate: destination, altitude: 0,
+            horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: Date()))
+        XCTAssertTrue(navigation.hasArrived)
+    }
     /// ~111m per 0.001° of latitude, so a ladder of points is a ladder of known distances.
     private func ladder(_ count: Int, spacing: Double = 0.001) -> [CLLocationCoordinate2D] {
         (0..<count).map { CLLocationCoordinate2D(latitude: 40.70 + Double($0) * spacing, longitude: -73.90) }

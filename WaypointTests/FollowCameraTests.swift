@@ -8,6 +8,12 @@ import XCTest
 /// as you speed up — are pinned down here rather than judged by eye.
 @MainActor
 final class FollowCameraTests: XCTestCase {
+    func testPedestrianCameraStaysFlat() throws {
+        let model = MapViewModel()
+        model.navigationIsDriving = false
+        model.followUser(at: CLLocation(latitude: 40.7, longitude: -73.9), heading: 90, speed: 2)
+        XCTAssertEqual(try XCTUnwrap(model.cameraPosition.camera).pitch, 0)
+    }
     private let brooklyn = CLLocation(latitude: 40.7000, longitude: -73.9500)
 
     func testTurnsTheMapToPointTheWayYouAreGoing() throws {

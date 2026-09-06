@@ -73,6 +73,7 @@ final class ActiveTripStore {
         let distanceMeters: Double
         let summary: String
         let savedAt: Date
+        var walking: Bool? = nil
 
         var isResumable: Bool {
             Date().timeIntervalSince(savedAt) < ActiveTripStore.resumeWindow && coordinates.count > 1
@@ -107,7 +108,8 @@ final class ActiveTripStore {
         destinationName: String,
         destinationCoordinate: CLLocationCoordinate2D,
         stops: [CLLocationCoordinate2D],
-        force: Bool = false
+        force: Bool = false,
+        walking: Bool = false
     ) {
         guard route.transitSegments.isEmpty, route.transitSteps.isEmpty else { return }
         guard force || Date().timeIntervalSince(lastSave) >= Self.saveInterval else { return }
@@ -129,7 +131,8 @@ final class ActiveTripStore {
             travelTime: route.travelTime,
             distanceMeters: route.distanceMeters,
             summary: route.summary,
-            savedAt: Date()
+            savedAt: Date(),
+            walking: walking
         )
         write(trip)
     }

@@ -10,6 +10,9 @@ struct NavigationBottomBar: View {
     let destinationName: String
     var destinationPhone: String?
     var isMuted: Bool = false
+    var isDriving = true
+    var alertsOnly = false
+    var onToggleAlertsOnly: () -> Void = {}
     let onEndRoute: () -> Void
     var onAddStop: () -> Void = {}
     var onShowDetails: () -> Void = {}
@@ -89,7 +92,7 @@ struct NavigationBottomBar: View {
             Spacer()
             stat(value: minutes, label: "min")
             Spacer()
-            stat(value: distance, label: "mi")
+            stat(value: distance, label: "distance")
         }
     }
 
@@ -109,12 +112,16 @@ struct NavigationBottomBar: View {
             destinationRow
 
             VStack(spacing: 0) {
+                if isDriving {
                 actionRow(icon: "plus", tint: .blue, title: "Add Stop", action: onAddStop)
                 Divider().padding(.leading, 56)
+                }
                 shareETARow
                 Divider().padding(.leading, 56)
+                if isDriving {
                 actionRow(icon: "exclamationmark.bubble.fill", tint: .red, title: "Report an Incident", action: onReportIncident)
                 Divider().padding(.leading, 56)
+                }
                 actionRow(icon: "list.bullet", tint: .blue, title: "Details", action: onShowDetails)
                 Divider().padding(.leading, 56)
                 actionRow(
@@ -123,6 +130,11 @@ struct NavigationBottomBar: View {
                     title: isMuted ? "Sound Off" : "Sound On",
                     action: onToggleMute
                 )
+                if isDriving {
+                    actionRow(icon: "exclamationmark.bubble", tint: .secondary,
+                              title: alertsOnly ? "Alerts Only: On" : "Alerts Only: Off",
+                              action: onToggleAlertsOnly)
+                }
             }
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
 
@@ -177,7 +189,7 @@ struct NavigationBottomBar: View {
                     .scaledFont(size: 20, relativeTo: .title3)
                     .foregroundStyle(.green)
                     .frame(width: 30)
-                Text("Share ETA")
+                Text("Share Current ETA")
                     .font(.title3)
                     .foregroundStyle(.primary)
                 Spacer()

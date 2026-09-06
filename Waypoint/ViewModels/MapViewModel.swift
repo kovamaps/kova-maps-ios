@@ -267,6 +267,8 @@ final class MapViewModel {
     ///
     /// `northUp` is the compass escape hatch: it keeps the offset and the tilt but stops the map
     /// spinning, for someone who'd rather read it like a paper map.
+    var navigationIsDriving = true
+
     func followUser(
         at location: CLLocation,
         heading: CLLocationDirection,
@@ -274,7 +276,7 @@ final class MapViewModel {
         northUp: Bool = false
     ) {
         let course = heading >= 0 ? heading : 0
-        let distance = Self.followDistance(forSpeed: speed)
+        let distance = navigationIsDriving ? Self.followDistance(forSpeed: speed) : 700
         cameraPosition = .camera(
             MapCamera(
                 centerCoordinate: Self.coordinate(
@@ -284,7 +286,7 @@ final class MapViewModel {
                 ),
                 distance: distance,
                 heading: commanding(northUp ? 0 : course),
-                pitch: 55
+                pitch: navigationIsDriving ? 55 : 0
             )
         )
     }

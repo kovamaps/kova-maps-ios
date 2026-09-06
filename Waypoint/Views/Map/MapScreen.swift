@@ -443,18 +443,19 @@ struct MapScreen: View {
             viewModel.onLocationUpdate = { location in
                 if navigationViewModel.isActive {
                     navigationViewModel.update(with: location)
-                    Task { await speedLimitService.refreshIfNeeded(at: location) }
+                    if directionsViewModel.mode == .automobile { Task { await speedLimitService.refreshIfNeeded(at: location) } }
                     if let route = navigationViewModel.route {
                         ActiveTripStore.shared.save(
                             route: route,
                             destinationName: navigationViewModel.destinationName,
                             destinationCoordinate: navigationViewModel.destinationCoordinate,
-                            stops: navigationViewModel.intermediateStops
+                            stops: navigationViewModel.intermediateStops,
+                            walking: directionsViewModel.mode == .walking
                         )
                     }
                     // Top the prefetched limits up as the driver eats through the stretch already
                     // pulled; it no-ops until there's actually more road to cover.
-                    if let coordinates = navigationViewModel.route?.coordinates {
+                    if directionsViewModel.mode == .automobile, let coordinates = navigationViewModel.route?.coordinates {
                         speedLimitService.prefetch(
                             along: navigationViewModel.remainingCoordinates.isEmpty
                                 ? coordinates
@@ -464,7 +465,7 @@ struct MapScreen: View {
                     }
                     // Lane arrows only mean anything behind a wheel, so a transit trip skips the
                     // lookup entirely rather than querying Overpass from a subway car.
-                    if navigationViewModel.route?.transitSegments.isEmpty ?? false {
+                    if directionsViewModel.mode == .automobile {
                         let course = navigationViewModel.matchedCourse
                             ?? (location.course >= 0 ? location.course : nil)
                         Task {
@@ -567,6 +568,10 @@ struct MapScreen: View {
                 // NavigationNotificationService for why this isn't real push.
                 navigationNotifications.postNextTurn(text)
             }
+            navigationViewModel.onAlert = { text in
+                voiceGuidance.speak(text, isAlert: true)
+                navigationNotifications.postNextTurn(text)
+            }
             // The view model can tell us we've drifted off the path, or that a stop was added
             // mid-trip via search-along-route — either way it doesn't fetch routes itself,
             // that's recomputeActiveRoute()'s job.
@@ -615,6 +620,7 @@ struct MapScreen: View {
                 directionsHeight: $directionsCardHeight,
                 isAddingStop: $isAddingDirectionsStop,
                 onStartNavigation: { route in
+                    viewModel.navigationIsDriving = directionsViewModel.mode == .automobile
                     let name = searchViewModel.selectedResult?.title ?? directionsViewModel.destinationTitle
                     // The route's own endpoint is the most reliable destination coordinate —
                     // it's guaranteed to exist for any route that was actually computed, unlike
@@ -623,6 +629,7 @@ struct MapScreen: View {
                         ?? searchViewModel.selectedResult?.coordinate
                         ?? viewModel.currentLocation?.coordinate
                         ?? CLLocationCoordinate2D()
+                    navigationViewModel.isWalking = directionsViewModel.mode == .walking
                     navigationViewModel.start(
                         route: route,
                         destinationName: name,
@@ -634,20 +641,21 @@ struct MapScreen: View {
                         destinationName: name,
                         destinationCoordinate: destinationCoordinate,
                         stops: directionsViewModel.stops.map(\.coordinate),
-                        force: true
+                        force: true,
+                        walking: directionsViewModel.mode == .walking
                     )
                     // Pull the posted limits for the road ahead now, while the phone still has
                     // signal and the driver hasn't moved — that's what keeps the sign up through
                     // a tunnel later.
-                    speedLimitService.prefetch(
+                    if directionsViewModel.mode == .automobile { speedLimitService.prefetch(
                         along: route.coordinates,
                         metresRemaining: route.distanceMeters
-                    )
+                    ) }
                     // Kick off the first lookup here rather than waiting on a location update —
                     // starting from a standstill can otherwise leave the sign blank until the
                     // first 80m of movement.
                     if let location = viewModel.currentLocation {
-                        Task { await speedLimitService.refreshIfNeeded(at: location) }
+                        if directionsViewModel.mode == .automobile { Task { await speedLimitService.refreshIfNeeded(at: location) } }
                     }
                     let arrival = Date().addingTimeInterval(route.travelTime)
                     let minutes = max(1, Int((route.travelTime / 60).rounded()))
@@ -761,6 +769,7 @@ struct MapScreen: View {
         }
         .onChange(of: navigationViewModel.isActive) { oldValue, active in
             if !active && oldValue == true {
+                voiceGuidance.stop()
                 if let currentCamera, currentCamera.pitch > 1 {
                     viewModel.resetTo2D(from: currentCamera)
                 }
@@ -824,31 +833,45 @@ struct MapScreen: View {
             guard let location = viewModel.currentLocation else { return }
             let destinationItem = MKMapItem(placemark: MKPlacemark(coordinate: navigationViewModel.destinationCoordinate))
             let stopItems = navigationViewModel.intermediateStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
-            guard let options = try? await AppleRoutesService().computeRoutes(
+            let options: [RouteOption]?
+            if directionsViewModel.mode == .transit {
+                options = try? await GoogleTransitService().routes(
+                    from: location.coordinate,
+                    to: navigationViewModel.destinationCoordinate,
+                    departureDate: nil
+                )
+            } else {
+                options = try? await AppleRoutesService().computeRoutes(
                 from: location.coordinate,
                 to: destinationItem,
                 stops: stopItems,
-                transportType: .automobile,
+                transportType: directionsViewModel.mode == .walking ? .walking : .automobile,
                 avoidTolls: directionsViewModel.avoidTolls,
                 avoidHighways: directionsViewModel.avoidHighways,
                 avoiding: trafficReports.blockedCoordinates
-            ), let newRoute = options.first else {
+                )
+            }
+            guard navigationViewModel.isActive, let newRoute = options?.first else {
                 handleRerouteFailure()
                 return
             }
             needsRerouteRetry = false
+            voiceGuidance.stop()
             navigationViewModel.reroute(to: newRoute)
             // A new path means the prefetched limits are for roads that are no longer being
             // driven, so they're rebuilt for the new one — without clearing the sign, which is
             // still right for the road under the car.
             speedLimitService.invalidatePrefetch()
-            speedLimitService.prefetch(along: newRoute.coordinates, metresRemaining: newRoute.distanceMeters)
+            if directionsViewModel.mode == .automobile {
+                speedLimitService.prefetch(along: newRoute.coordinates, metresRemaining: newRoute.distanceMeters)
+            }
             ActiveTripStore.shared.save(
                 route: newRoute,
                 destinationName: navigationViewModel.destinationName,
                 destinationCoordinate: navigationViewModel.destinationCoordinate,
                 stops: navigationViewModel.intermediateStops,
-                force: true
+                force: true,
+                        walking: directionsViewModel.mode == .walking
             )
             // A reroute changes the ETA/instruction enough that it's worth refreshing right
             // away rather than waiting out the normal GPS-driven throttle window.
@@ -886,6 +909,9 @@ struct MapScreen: View {
 
     /// Picks a trip back up after the app went away mid-drive.
     private func resume(_ trip: ActiveTripStore.SavedTrip) {
+        directionsViewModel.mode = trip.walking == true ? .walking : .automobile
+        navigationViewModel.isWalking = trip.walking == true
+        viewModel.navigationIsDriving = trip.walking != true
         let route = trip.route
         navigationViewModel.start(
             route: route,
@@ -893,8 +919,10 @@ struct MapScreen: View {
             destinationCoordinate: trip.destination.coordinate,
             intermediateStops: trip.stops.map(\.coordinate)
         )
-        speedLimitService.prefetch(along: route.coordinates, metresRemaining: route.distanceMeters)
-        viewModel.beginBackgroundTracking(driving: true)
+        if trip.walking != true {
+            speedLimitService.prefetch(along: route.coordinates, metresRemaining: route.distanceMeters)
+        }
+        viewModel.beginBackgroundTracking(driving: trip.walking != true)
         if let location = viewModel.currentLocation {
             navigationViewModel.update(with: location)
         }
@@ -1267,7 +1295,7 @@ struct MapScreen: View {
 
                         // Which lane to be in, on the run-in to the junction — directly under the
                         // banner it belongs to, the way Apple stacks them.
-                        if !laneGuidance.lanes.isEmpty,
+                        if directionsViewModel.mode == .automobile, !laneGuidance.lanes.isEmpty,
                            laneGuidance.isVisible(distanceToManeuver: navigationViewModel.distanceToNextManeuver) {
                             LaneGuidanceBar(lanes: laneGuidance.lanes)
                                 .padding(.top, 6)
@@ -1281,7 +1309,7 @@ struct MapScreen: View {
                                 .padding(.top, 6)
                         }
 
-                        if let limit = speedLimitService.display {
+                        if directionsViewModel.mode == .automobile, let limit = speedLimitService.display {
                             HStack {
                                 SpeedLimitSign(speedLimit: limit.value, unitLabel: limit.unit)
                                     .padding(.leading, 16)
@@ -1304,6 +1332,13 @@ struct MapScreen: View {
                             distance: navigationViewModel.formattedRemainingDistance,
                             destinationName: navigationViewModel.destinationName,
                             isMuted: voiceGuidance.isMuted,
+                            isDriving: directionsViewModel.mode == .automobile,
+                            alertsOnly: voiceGuidance.alertsOnly,
+                            onToggleAlertsOnly: {
+                                voiceGuidance.stop()
+                                voiceGuidance.isMuted = false
+                                voiceGuidance.alertsOnly.toggle()
+                            },
                             onEndRoute: {
                                 navigationViewModel.end()
                                 speedLimitService.reset()
@@ -1754,7 +1789,9 @@ private struct TransitNavigationCardView: View {
             if let next = navigation.nextStopName { return "Next stop: \(next)" }
             return nil
         }
-        guard let minutes = route.firstWalkMinutes, upcoming != nil else { return nil }
+        guard let seconds = navigation.currentTransitSegment?.seconds,
+              navigation.currentTransitSegment?.isWalk == true else { return nil }
+        let minutes = max(1, Int(ceil(seconds / 60)))
         return "About \(minutes) min walk"
     }
 
@@ -1802,15 +1839,16 @@ private struct TransitNavigationCardView: View {
                                     .foregroundStyle(.secondary)
                             }
                         } else {
-                            if let departure = route.departureText {
-                                Text(departure)
+                            if let raw = upcoming?.departureISO, let departure = Formatters.iso8601.date(from: raw) {
+                                Text("Scheduled " + departure.formatted(date: .omitted, time: .shortened))
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
                             // Previously a hardcoded "Now 11:40 PM" next to a live-data wifi
                             // glyph, which implied realtime tracking we don't have.
-                            if let minutes = route.minutesUntilDeparture {
-                                Text(minutes <= 0 ? "Departing now" : "in \(minutes) min")
+                            if let raw = upcoming?.departureISO, let departure = Formatters.iso8601.date(from: raw) {
+                                let minutes = Int(ceil(departure.timeIntervalSinceNow / 60))
+                                Text(minutes < 0 ? "Scheduled departure passed" : "in \(minutes) min")
                                     .font(.subheadline.weight(.bold))
                                     .foregroundStyle(.orange)
                             }

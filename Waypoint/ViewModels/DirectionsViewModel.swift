@@ -220,7 +220,8 @@ final class DirectionsViewModel {
                 options = try await transitService.routes(
                     from: origin.coordinate,
                     to: destination.placemark.coordinate,
-                    departureDate: departureDate
+                    departureDate: departureDate,
+                    arrivalDate: arrivalDate
                 )
             } else {
                 options = try await routesService.computeRoutes(
@@ -235,8 +236,10 @@ final class DirectionsViewModel {
                     avoiding: reportedIncidentCoordinates?() ?? []
                 )
             }
+            guard !Task.isCancelled else { return }
             applyOptions(options, emptyMessage: "No \(mode.label.lowercased()) route found.")
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = "Couldn't calculate a \(mode.label.lowercased()) route."
         }
 

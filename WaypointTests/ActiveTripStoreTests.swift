@@ -53,6 +53,13 @@ final class ActiveTripStoreTests: XCTestCase {
         XCTAssertNil(store.resumableTrip())
     }
 
+    func testWalkingModeSurvivesRelaunch() throws {
+        store.save(route: drivingRoute(), destinationName: "Park",
+                   destinationCoordinate: CLLocationCoordinate2D(latitude: 40.7, longitude: -73.9),
+                   stops: [], force: true, walking: true)
+        XCTAssertEqual(try XCTUnwrap(store.resumableTrip()).walking, true)
+    }
+
     /// A transit itinerary's value is in departure times and live arrivals; handing one back
     /// twenty minutes later would put a rider on a train that's long gone.
     func testDoesNotSaveTransitTrips() {

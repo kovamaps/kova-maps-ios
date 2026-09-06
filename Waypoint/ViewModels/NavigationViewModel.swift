@@ -23,6 +23,8 @@ final class NavigationViewModel {
     /// Fired with the exact phrase to speak. Formatting (distance, wording) lives here so the
     /// speech service stays a dumb "speak this string" wrapper.
     var onAnnouncement: ((String) -> Void)?
+    var onAlert: ((String) -> Void)?
+    var isWalking = false
     /// Fired when the driver has drifted far enough from the route that it should be
     /// recalculated, or a stop was added mid-trip via search-along-route. Either way this view
     /// model doesn't know how to compute a new route itself — that's the routing service's job —
@@ -175,7 +177,11 @@ final class NavigationViewModel {
 
     /// The same 30m threshold `update(with:)` uses to announce arrival, exposed so CarPlay can
     /// finish its trip on the same condition the voice guidance calls it on.
-    var hasArrived: Bool { isActive && remainingDistance < 30 }
+    var hasArrived: Bool {
+        guard isActive, remainingDistance < 30, let location = currentLocation,
+              location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 50 else { return false }
+        return location.distance(from: CLLocation(latitude: destinationCoordinate.latitude, longitude: destinationCoordinate.longitude)) < 40
+    }
 
     var formattedArrival: String {
         Date().addingTimeInterval(remainingTime)
@@ -283,7 +289,7 @@ final class NavigationViewModel {
             // Behind the car, or too far off to have been passed yet.
             guard metresAhead > 0, metresAhead < 800 else { continue }
             warnedIncidents.insert(incident.id)
-            onAnnouncement?(incident.kind.spokenWarning)
+            onAlert?(incident.kind.spokenWarning)
         }
     }
 
@@ -335,7 +341,7 @@ final class NavigationViewModel {
 
         advanceSteps(of: route, metresLeft: match.metresRemaining)
 
-        if match.metresRemaining < 30, !hasAnnouncedArrival {
+        if hasArrived, !hasAnnouncedArrival {
             hasAnnouncedArrival = true
             onAnnouncement?("You have arrived at \(destinationName.isEmpty ? "your destination" : destinationName)")
         }
@@ -371,7 +377,8 @@ final class NavigationViewModel {
         // instruction describes the maneuver at the end of that step — the junction this distance
         // is counting down to — so pairing the countdown with the next step's wording named the
         // turn after the one being approached, out loud and on the banner.
-        if toNext < 150, announcedUpcomingForStep != currentStepIndex {
+        let announcementDistance = isWalking ? 40.0 : max(150, min(800, (currentLocation?.speed ?? 0) * 20))
+        if toNext < announcementDistance, announcedUpcomingForStep != currentStepIndex {
             announcedUpcomingForStep = currentStepIndex
             let distanceText = Measurement(value: toNext, unit: UnitLength.meters)
                 .formatted(.measurement(width: .wide, usage: .road))

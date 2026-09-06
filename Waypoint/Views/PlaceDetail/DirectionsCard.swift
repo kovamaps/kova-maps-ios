@@ -21,6 +21,9 @@ struct DirectionsCard: View {
     let onShowSteps: (RouteOption) -> Void
 
     @Namespace private var modeNamespace
+    @State private var showsTiming = false
+    @State private var arriveBy = false
+    @State private var chosenTime = Date().addingTimeInterval(3600)
 
     private var isExpanded: Bool { detent == .large }
 
@@ -58,6 +61,18 @@ struct DirectionsCard: View {
             modePicker
             endpointsCard
             optimizeStopsRow
+            if showsTiming {
+                Picker("Timing", selection: $arriveBy) {
+                    Text("Leave at").tag(false)
+                    Text("Arrive by").tag(true)
+                }.pickerStyle(.segmented)
+                DatePicker("Travel time", selection: $chosenTime, in: Date()...)
+                Button("Apply time") {
+                    viewModel.departureDate = arriveBy ? nil : chosenTime
+                    viewModel.arrivalDate = arriveBy ? chosenTime : nil
+                    showsTiming = false
+                }
+            }
 
             if viewModel.isCalculating {
                 ProgressView()
@@ -115,12 +130,18 @@ struct DirectionsCard: View {
     /// row in the card. The chip names the active preference so it's obvious when one is on.
     private var optionsMenu: some View {
         Menu {
+            if viewModel.mode == .automobile {
             Section("Avoid on driving routes") {
                 Toggle("Tolls", isOn: $viewModel.avoidTolls)
                 Toggle("Highways", isOn: $viewModel.avoidHighways)
-                Toggle("Ferries", isOn: $viewModel.avoidFerries)
+                Text("Ferry avoidance is unavailable.")
+            }
             }
             Section("Timing") {
+                Button("Choose departure or arrival time…") {
+                    detent = .large
+                    showsTiming = true
+                }
                 // A quick way to set departure time. A more robust UI would use a DatePicker in a sheet.
                 Button("Leave Now") {
                     viewModel.departureDate = nil
