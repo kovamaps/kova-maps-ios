@@ -742,6 +742,13 @@ struct MapScreen: View {
             searchViewModel.selectMapFeature(feature)
             selectedMapFeature = nil
         }
+        .onChange(of: searchDetent) { _, detent in
+            // Pulling the card down is how you ask to see the route, so give the whole thing back
+            // rather than leaving the map wherever the expanded card had it.
+            guard detent == .directionsCollapsed, !navigationViewModel.isActive,
+                  let selected = directionsViewModel.selectedRoute else { return }
+            viewModel.fitCamera(toRoute: selected.boundingMapRect)
+        }
         .onChange(of: directionsViewModel.isActive) { oldValue, active in
             if active {
                 searchDetent = .directionsRest
@@ -801,7 +808,7 @@ struct MapScreen: View {
             // identity mid-gesture and SwiftUI rebuilt the sheet's drag behaviour underneath the
             // user's finger. That's what made pulling the card down stick, jump, and land on a
             // height the content didn't fit. A stable set drags smoothly.
-            return [.height(190), .directionsRest, .large]
+            return [.directionsCollapsed, .directionsRest, .large]
         }
         return [.height(collapsedHeight), .home, .large]
     }
@@ -1027,7 +1034,7 @@ struct MapScreen: View {
         if searchDetent == .large {
             height = screenHeight * 0.92
         } else if directionsViewModel.isActive {
-            height = searchDetent == .height(190) ? 190 : screenHeight * 0.46
+            height = searchDetent == .directionsCollapsed ? 104 : screenHeight * 0.46
         } else if searchDetent == .height(collapsedHeight) {
             height = collapsedHeight
         } else {
@@ -1043,7 +1050,7 @@ struct MapScreen: View {
             return screenHeight - 140
         }
         if directionsViewModel.isActive {
-            if searchDetent == .height(190) { return 190 + 12 }
+            if searchDetent == .directionsCollapsed { return 104 + 12 }
             return screenHeight * 0.46 + 12
         }
         if searchDetent == .height(collapsedHeight) { return collapsedHeight + 12 }

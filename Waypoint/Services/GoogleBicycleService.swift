@@ -58,6 +58,9 @@ struct GoogleBicycleService {
                 "routes.legs.steps.navigationInstruction",
                 "routes.legs.steps.distanceMeters",
                 "routes.legs.steps.polyline.encodedPolyline",
+                // Google marks the legs of a bike route you're expected to walk; that's where
+                // "May require walking" comes from rather than a guess about the route's shape.
+                "routes.legs.steps.travelMode",
             ].joined(separator: ","),
             forHTTPHeaderField: "X-Goog-FieldMask"
         )
@@ -129,6 +132,7 @@ private struct RoutesResponse: Codable {
         let navigationInstruction: NavigationInstruction?
         let distanceMeters: Int?
         let polyline: Polyline?
+        let travelMode: String?
     }
 
     struct NavigationInstruction: Codable {
@@ -148,6 +152,7 @@ private struct ParsedRoute: Codable {
     let distanceMeters: Double
     let summary: String
     let steps: [Step]
+    let requiresWalking: Bool
 
     struct Coordinate: Codable {
         let latitude: Double
@@ -171,7 +176,9 @@ private struct ParsedRoute: Codable {
         seconds = Self.parseDuration(route.duration)
         distanceMeters = Double(route.distanceMeters ?? 0)
         summary = route.description ?? ""
-        steps = (route.legs ?? []).flatMap { $0.steps ?? [] }.compactMap { step in
+        let allSteps = (route.legs ?? []).flatMap { $0.steps ?? [] }
+        requiresWalking = allSteps.contains { $0.travelMode == "WALK" }
+        steps = allSteps.compactMap { step in
             guard let instruction = step.navigationInstruction?.instructions, !instruction.isEmpty else { return nil }
             let first = step.polyline?.encodedPolyline.flatMap { PolylineDecoder.decode($0).first }
             return Step(
@@ -203,7 +210,8 @@ private struct ParsedRoute: Codable {
                     startCoordinate: $0.start?.clLocation,
                     maneuver: $0.maneuver
                 )
-            }
+            },
+            requiresWalking: requiresWalking
         )
     }
 }

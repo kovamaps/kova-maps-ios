@@ -44,6 +44,9 @@ extension PresentationDetent {
     /// card down with it. Shrink the content first if you shrink this further; going tighter
     /// without that clips the route card and drops the page dots onto it.
     static let directionsRest = PresentationDetent.fraction(0.46)
+    /// Apple's collapsed directions peek: title, Options, share and close, and nothing else.
+    /// Tall enough for exactly that header and no more.
+    static let directionsCollapsed = PresentationDetent.height(104)
 }
 
 struct SearchSheet: View {

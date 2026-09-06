@@ -26,6 +26,7 @@ struct DirectionsCard: View {
     @State private var chosenTime = Date().addingTimeInterval(3600)
 
     private var isExpanded: Bool { detent == .large }
+    private var isCollapsed: Bool { detent == .directionsCollapsed }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,14 +40,20 @@ struct DirectionsCard: View {
             // actually is — that's what left dead space below the route card at rest. Only
             // scroll once genuinely expanded (a long alternates/transit list can overflow);
             // at rest the content sizes itself and the sheet detent is measured to match it.
-            if isExpanded {
-                ScrollView {
+            // Collapsed shows the header and nothing else. The full card used to stay mounted at
+            // this height, so ~400pt of content overflowed a short sheet and SwiftUI clipped the
+            // top off — which is how the mode picker ended up jammed under the grabber with the
+            // title, Options and close button pushed off screen entirely.
+            if !isCollapsed {
+                if isExpanded {
+                    ScrollView {
+                        contentStack
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollBounceBehavior(.basedOnSize)
+                } else {
                     contentStack
                 }
-                .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.basedOnSize)
-            } else {
-                contentStack
             }
         }
         .fixedSize(horizontal: false, vertical: !isExpanded)
@@ -55,6 +62,7 @@ struct DirectionsCard: View {
         .animation(.smooth(duration: 0.3), value: viewModel.isCalculating)
         .animation(.smooth(duration: 0.3), value: isExpanded)
         .animation(.smooth(duration: 0.3), value: showsTiming)
+        .animation(.smooth(duration: 0.3), value: isCollapsed)
     }
 
     private var contentStack: some View {
@@ -500,7 +508,18 @@ struct DirectionsCard: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
 
-                if option.passesReportedIncident {
+                if viewModel.mode == .cycling, option.requiresWalking {
+                    // Google's own step travel modes said so. Nothing here is inferred from the
+                    // shape of the route — if it doesn't say walk, this row doesn't appear.
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.caption2)
+                        Text("May require walking")
+                            .font(.subheadline.weight(.regular))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.orange)
+                } else if option.passesReportedIncident {
                     // Only ever set when every alternate goes through the reported problem, so
                     // this is "there's no way round it", not "we picked the bad one".
                     HStack(spacing: 5) {

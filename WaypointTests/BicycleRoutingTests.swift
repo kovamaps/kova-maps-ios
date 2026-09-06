@@ -38,6 +38,37 @@ final class BicycleRoutingTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(routes.first).transitSteps.isEmpty)
     }
 
+    /// "May require walking" is only ever shown because Google labelled a step WALK.
+    func testWalkingStepsAreReportedFromTheProviderNotGuessed() async throws {
+        StubbedURLProtocol.handler = { _ in (200, Self.responseWithWalkStep) }
+        let withWalk = try await service().routes(from: Self.randomCoordinate(), to: Self.randomCoordinate())
+        XCTAssertTrue(try XCTUnwrap(withWalk.first).requiresWalking)
+
+        StubbedURLProtocol.handler = { _ in (200, Self.sampleResponse) }
+        let allRiding = try await service().routes(from: Self.randomCoordinate(), to: Self.randomCoordinate())
+        XCTAssertFalse(
+            try XCTUnwrap(allRiding.first).requiresWalking,
+            "A route with no WALK step must not claim one"
+        )
+    }
+
+    /// Apple Maps says "0.3 mi" where a plain road-usage format says "1,750 ft".
+    func testDistanceSwitchesToTheLargeUnitLikeAppleMaps() {
+        let short = RouteOption(coordinates: [], travelTime: 0, distanceMeters: 150,
+                                summary: "", transitSteps: [])
+        let third = RouteOption(coordinates: [], travelTime: 0, distanceMeters: 533,
+                                summary: "", transitSteps: [])
+
+        if Locale.current.measurementSystem == .metric {
+            XCTAssertTrue(short.formattedDistance.contains("m"))
+            XCTAssertTrue(third.formattedDistance.contains("m"))
+        } else {
+            XCTAssertTrue(short.formattedDistance.contains("ft"), "Got \(short.formattedDistance)")
+            XCTAssertTrue(third.formattedDistance.contains("mi"), "Got \(third.formattedDistance)")
+            XCTAssertFalse(third.formattedDistance.contains("1,750"), "That's the number Apple doesn't show")
+        }
+    }
+
     func testAMissingKeyIsReportedRatherThanSilentlyFallingBack() async {
         let noKey = GoogleBicycleService(apiKey: "", session: .shared)
         do {
@@ -78,6 +109,20 @@ final class BicycleRoutingTests: XCTestCase {
             longitude: Double.random(in: -120...(-70))
         )
     }
+
+    private static let responseWithWalkStep = Data("""
+    {"routes":[{
+      "duration":"900s",
+      "distanceMeters":2000,
+      "polyline":{"encodedPolyline":"_p~iF~ps|U_ulLnnqC_mqNvxq`@"},
+      "legs":[{"steps":[
+        {"distanceMeters":500,"travelMode":"WALK",
+         "navigationInstruction":{"maneuver":"STRAIGHT","instructions":"Walk your bike"}},
+        {"distanceMeters":1500,"travelMode":"BICYCLE",
+         "navigationInstruction":{"maneuver":"TURN_LEFT","instructions":"Turn left"}}
+      ]}]
+    }]}
+    """.utf8)
 
     private static let sampleResponse = Data("""
     {"routes":[{
