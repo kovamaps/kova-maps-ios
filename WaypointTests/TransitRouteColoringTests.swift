@@ -22,6 +22,51 @@ final class TransitRouteColoringTests: XCTestCase {
         XCTAssertEqual(route.uniqueTransitStops.map(\.name), ["Broadway Junction", "Fulton St"])
     }
 
+    func testRealIntermediateStationsAreAddedOnlyWhenTheyMatchTheRideGeometry() throws {
+        let resolved = try XCTUnwrap(
+            MTASubwayData.intermediateStops(line: "J", from: "Flushing Av", to: "Fulton St")
+        )
+        var route = RouteOption(
+            coordinates: resolved.map(\.stop.coordinate), travelTime: 1_200,
+            distanceMeters: 8_000, summary: "J", transitSteps: [
+                TransitStep(lineName: "J", lineShortName: "J", vehicle: "SUBWAY",
+                            departureStop: "Flushing Av", arrivalStop: "Fulton St",
+                            numStops: resolved.count, headsign: "Broad St", color: nil)
+            ]
+        )
+        route.transitSegments = [
+            TransitSegment(coordinates: resolved.map(\.stop.coordinate),
+                           range: 0..<resolved.count, isWalk: false, lineLabel: "J",
+                           providerColor: nil, isSubway: true, rideIndex: 0)
+        ]
+
+        route.addResolvedIntermediateTransitStops()
+
+        let names = route.uniqueTransitStops.map(\.name)
+        XCTAssertTrue(names.contains("Marcy Av"))
+        XCTAssertTrue(names.contains("Canal St"))
+        XCTAssertEqual(names.last, "Fulton St")
+    }
+
+    func testIntermediateStationOffTheReturnedRideGeometryIsNotDrawn() {
+        var route = RouteOption(
+            coordinates: [.init(latitude: 41.5, longitude: -75)], travelTime: 1_200,
+            distanceMeters: 8_000, summary: "J", transitSteps: [
+                TransitStep(lineName: "J", lineShortName: "J", vehicle: "SUBWAY",
+                            departureStop: "Flushing Av", arrivalStop: "Fulton St",
+                            numStops: 8, headsign: "Broad St", color: nil)
+            ]
+        )
+        route.transitSegments = [
+            TransitSegment(coordinates: route.coordinates, range: 0..<1, isWalk: false,
+                           lineLabel: "J", providerColor: nil, isSubway: true, rideIndex: 0)
+        ]
+
+        route.addResolvedIntermediateTransitStops()
+
+        XCTAssertTrue(route.transitStops.isEmpty)
+    }
+
     /// Walk to the J, ride the J, transfer, ride the A. Coordinates are a simple ascending
     /// ladder — what's under test is the splitting, not the geometry.
     private func jToATrip() -> RouteOption {

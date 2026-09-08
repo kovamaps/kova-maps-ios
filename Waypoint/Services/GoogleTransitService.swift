@@ -39,7 +39,7 @@ struct GoogleTransitService {
         // minutes", and a four-minute-old answer served an hour later is worse than admitting we
         // don't know. Offline transit gets the offline banner, not a confidently wrong departure.
         if let cached = await Self.cache.value(forKey: key) {
-            return cached.routes.map(\.routeOption)
+            return await MainActor.run { cached.routes.map(\.routeOption) }
         }
 
         var request = URLRequest(url: URL(string: "https://routes.googleapis.com/directions/v2:computeRoutes")!)
@@ -88,7 +88,7 @@ struct GoogleTransitService {
         guard !parsed.isEmpty else { return [] }
 
         await Self.cache.store(CachedRoutes(routes: parsed), forKey: key)
-        return parsed.map(\.routeOption)
+        return await MainActor.run { parsed.map(\.routeOption) }
     }
 
     /// Rounded to ~100m and to the minute: finer precision would fragment the cache and re-bill
@@ -224,6 +224,7 @@ private struct ParsedRoute: Codable {
         return value
     }
 
+    @MainActor
     var routeOption: RouteOption {
         let transitSteps = steps.map(\.transitStep)
         let split = Self.split(stepGeometry, rides: transitSteps)
@@ -241,6 +242,7 @@ private struct ParsedRoute: Codable {
         option.transitSegments = split.segments
         option.fare = fare
         option.transitStops = steps.flatMap(\.namedStops)
+        option.addResolvedIntermediateTransitStops()
         // Walk legs first, then each ride, in the order Google returned them.
         option.transitLegs = zip(walkMinutes, transitSteps).flatMap {
             [DirectionsLeg.walk(minutes: $0.0), DirectionsLeg.transit($0.1)]

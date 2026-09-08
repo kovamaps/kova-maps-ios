@@ -68,6 +68,34 @@ struct RouteOption: Identifiable {
         return result
     }
 
+    /// Adds the real intermediate stations from the bundled MTA GTFS sequence. Google identifies
+    /// each ride's boarding and exit stops but omits the stations between them; those names join
+    /// the ride to the MTA sequence. A stop is accepted only when its published coordinate also
+    /// lies close to that ride's Google geometry, preventing a plausible name match from putting
+    /// a dot on the wrong branch or direction.
+    @MainActor
+    mutating func addResolvedIntermediateTransitStops() {
+        for segment in transitSegments {
+            guard let rideIndex = segment.rideIndex,
+                  transitSteps.indices.contains(rideIndex) else { continue }
+            let ride = transitSteps[rideIndex]
+            guard let stops = MTASubwayData.intermediateStops(
+                line: ride.displayLine,
+                from: ride.departureStop,
+                to: ride.arrivalStop
+            ) else { continue }
+
+            let geometry = segment.coordinates.map(MKMapPoint.init)
+            for candidate in stops {
+                let point = MKMapPoint(candidate.stop.coordinate)
+                guard geometry.contains(where: { point.distance(to: $0) < 400 }) else { continue }
+                transitStops.append(
+                    NamedStop(name: candidate.stop.name, coordinate: candidate.stop.coordinate)
+                )
+            }
+        }
+    }
+
     var formattedDuration: String {
         let formatter = travelTime >= 3600 ? Formatters.hoursAndMinutes : Formatters.minutesOnly
         return formatter.string(from: max(travelTime, 60)) ?? "—"
