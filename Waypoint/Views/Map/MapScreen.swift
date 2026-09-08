@@ -196,7 +196,10 @@ struct MapScreen: View {
                     }
                     ForEach(visibleBusStops) { stop in
                         Annotation("", coordinate: stop.coordinate) {
-                            TransitBusStopLabel(stop: stop)
+                            TransitBusStopLabel(
+                                stop: stop,
+                                showsRouteNumbers: (currentCamera?.distance ?? .greatestFiniteMagnitude) < 850
+                            )
                         }
                         .annotationTitles(.hidden)
                     }
@@ -870,7 +873,7 @@ struct MapScreen: View {
         guard shouldDrawTransitLines,
               let center = mapCenter,
               let distance = currentCamera?.distance,
-              distance < 3_000 else { return [] }
+              distance < 1_800 else { return [] }
         let centerLocation = CLLocation(latitude: center.latitude, longitude: center.longitude)
         let radius = max(450, distance * 0.7)
         return MTASubwayLines.busStops
@@ -883,7 +886,7 @@ struct MapScreen: View {
                 return separation <= radius ? (stop, separation) : nil
             }
             .sorted { $0.1 < $1.1 }
-            .prefix(24)
+            .prefix(distance < 850 ? 20 : 14)
             .map(\.0)
     }
 
@@ -2056,23 +2059,27 @@ private struct TransitStationLabel: View {
 
 private struct TransitBusStopLabel: View {
     let stop: MTASubwayLines.BusStop
+    let showsRouteNumbers: Bool
 
     var body: some View {
         HStack(spacing: 2) {
             Image(systemName: "bus.fill")
-                .font(.system(size: 9, weight: .bold))
+                .font(.system(size: 7, weight: .bold))
                 .foregroundStyle(.white)
-                .frame(width: 18, height: 18)
+                .frame(width: 14, height: 14)
                 .background(Color.indigo, in: RoundedRectangle(cornerRadius: 4))
                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.7), lineWidth: 0.6))
+                .opacity(showsRouteNumbers ? 1 : 0.78)
 
-            ForEach(Array(stop.routes.prefix(2)), id: \.self) { route in
-                Text(route)
-                    .font(.system(size: 9, weight: .semibold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 4)
-                    .frame(height: 16)
-                    .background(Color.blue, in: RoundedRectangle(cornerRadius: 3))
+            if showsRouteNumbers {
+                ForEach(Array(stop.routes.prefix(2)), id: \.self) { route in
+                    Text(route)
+                        .font(.system(size: 8, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .frame(height: 14)
+                        .background(Color.blue.opacity(0.9), in: RoundedRectangle(cornerRadius: 3))
+                }
             }
         }
         .fixedSize()
