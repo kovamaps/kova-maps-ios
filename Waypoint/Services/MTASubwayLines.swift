@@ -33,6 +33,12 @@ enum MTASubwayLines {
         let services: [String]
     }
 
+    struct BusStop: Identifiable {
+        let id: String
+        let coordinate: CLLocationCoordinate2D
+        let routes: [String]
+    }
+
     private struct Raw: Decodable {
         let color: String
         let points: [[Double]]
@@ -97,6 +103,37 @@ enum MTASubwayLines {
                 name: value.stop.name,
                 coordinate: CLLocationCoordinate2D(latitude: value.stop.lat, longitude: value.stop.lon),
                 services: value.services.sorted(by: serviceOrder)
+            )
+        }
+    }()
+
+    /// Bus-stop locations and route numbers from the same bundled MTA GTFS snapshot used for
+    /// transit navigation. Stop names are intentionally omitted from the map glyph: Apple uses
+    /// the compact bus symbol plus route tags at this zoom, and the GTFS route number is the
+    /// useful distinguishing information.
+    static let busStops: [BusStop] = {
+        struct Stop: Decodable { let id: String; let lat: Double; let lon: Double }
+        struct Pattern: Decodable { let stops: [Stop] }
+        guard let url = Bundle.main.url(forResource: "MTABusStops", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let routes = try? JSONDecoder().decode([String: [String: Pattern]].self, from: data)
+        else { return [] }
+
+        var values: [String: (stop: Stop, routes: Set<String>)] = [:]
+        for (route, directions) in routes {
+            for pattern in directions.values {
+                for stop in pattern.stops {
+                    var value = values[stop.id] ?? (stop, [])
+                    value.routes.insert(route)
+                    values[stop.id] = value
+                }
+            }
+        }
+        return values.map { id, value in
+            BusStop(
+                id: id,
+                coordinate: CLLocationCoordinate2D(latitude: value.stop.lat, longitude: value.stop.lon),
+                routes: value.routes.sorted()
             )
         }
     }()

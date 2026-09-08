@@ -194,6 +194,12 @@ struct MapScreen: View {
                         }
                         .annotationTitles(.hidden)
                     }
+                    ForEach(visibleBusStops) { stop in
+                        Annotation("", coordinate: stop.coordinate) {
+                            TransitBusStopLabel(stop: stop)
+                        }
+                        .annotationTitles(.hidden)
+                    }
                 }
 
                 if let result = searchViewModel.selectedResult, !directionsViewModel.isActive {
@@ -854,6 +860,30 @@ struct MapScreen: View {
             }
             .sorted { $0.1 < $1.1 }
             .prefix(18)
+            .map(\.0)
+    }
+
+    /// Bus stops only become useful at neighbourhood/street zoom. Restricting them here mirrors
+    /// Apple's progressive detail and avoids turning thousands of official MTA stops into map
+    /// noise at city scale.
+    private var visibleBusStops: [MTASubwayLines.BusStop] {
+        guard shouldDrawTransitLines,
+              let center = mapCenter,
+              let distance = currentCamera?.distance,
+              distance < 3_000 else { return [] }
+        let centerLocation = CLLocation(latitude: center.latitude, longitude: center.longitude)
+        let radius = max(450, distance * 0.7)
+        return MTASubwayLines.busStops
+            .compactMap { stop -> (MTASubwayLines.BusStop, CLLocationDistance)? in
+                let stopLocation = CLLocation(
+                    latitude: stop.coordinate.latitude,
+                    longitude: stop.coordinate.longitude
+                )
+                let separation = centerLocation.distance(from: stopLocation)
+                return separation <= radius ? (stop, separation) : nil
+            }
+            .sorted { $0.1 < $1.1 }
+            .prefix(24)
             .map(\.0)
     }
 
@@ -1989,14 +2019,17 @@ private struct TransitStationLabel: View {
     let station: MTASubwayLines.Station
 
     var body: some View {
-        VStack(spacing: 2) {
+        HStack(spacing: 3) {
+            Capsule()
+                .fill(.white)
+                .frame(width: 9, height: 6)
+                .overlay(Capsule().stroke(.black.opacity(0.45), lineWidth: 0.5))
+
             Text(station.name)
                 .font(.caption.weight(.bold))
-                .foregroundStyle(.primary)
+                .foregroundStyle(.white)
                 .lineLimit(1)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
-                .background(.thinMaterial, in: Capsule())
+                .shadow(color: .black, radius: 1.5)
 
             HStack(spacing: 2) {
                 ForEach(station.services, id: \.self) { service in
@@ -2018,6 +2051,33 @@ private struct TransitStationLabel: View {
 
     private func usesDarkBadgeText(_ service: String) -> Bool {
         ["N", "Q", "R", "W"].contains(service)
+    }
+}
+
+private struct TransitBusStopLabel: View {
+    let stop: MTASubwayLines.BusStop
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Image(systemName: "bus.fill")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 18, height: 18)
+                .background(Color.indigo, in: RoundedRectangle(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.7), lineWidth: 0.6))
+
+            ForEach(Array(stop.routes.prefix(2)), id: \.self) { route in
+                Text(route)
+                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4)
+                    .frame(height: 16)
+                    .background(Color.blue, in: RoundedRectangle(cornerRadius: 3))
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Bus stop, \(stop.routes.joined(separator: ", "))")
     }
 }
 
