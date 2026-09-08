@@ -182,7 +182,11 @@ struct MapScreen: View {
                     // coordinates form re-copied all 29 lines' points each time.
                     ForEach(MTASubwayLines.all) { line in
                         MapPolyline(line.polyline)
-                            .stroke(line.color, style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+                            // Apple's browsing transit map keeps rail lines narrow enough that
+                            // the street and neighbouring services remain readable. This is
+                            // deliberately separate from the selected route and its dotted
+                            // navigation stop treatment below.
+                            .stroke(line.color, style: StrokeStyle(lineWidth: 2.25, lineCap: .round, lineJoin: .round))
                     }
                 }
 

@@ -366,7 +366,7 @@ struct SearchSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader("Places") { activeSheet = .savedList(.places) }
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 18) {
+                HStack(alignment: .top, spacing: 8) {
                     ForEach(viewModel.favoritesStore.favorites) { favorite in
                         PlaceCircle(
                             title: favorite.displayTitle,
@@ -827,7 +827,7 @@ private struct PlaceCircle: View {
                             .foregroundStyle(isPlaceholder ? AnyShapeStyle(Color.secondary) : AnyShapeStyle(.white))
                     }
                 }
-                .frame(width: 68, height: 68)
+                .frame(width: 92, height: 92)
 
                 Text(title)
                     .font(.footnote.weight(.medium))
@@ -841,7 +841,7 @@ private struct PlaceCircle: View {
                         .lineLimit(1)
                 }
             }
-            .frame(width: 78)
+            .frame(width: 98)
         }
         .buttonStyle(.plain)
         .contextMenu {
