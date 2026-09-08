@@ -188,6 +188,12 @@ struct MapScreen: View {
                             // navigation stop treatment below.
                             .stroke(line.color, style: StrokeStyle(lineWidth: 2.25, lineCap: .round, lineJoin: .round))
                     }
+                    ForEach(visibleTransitStations) { station in
+                        Annotation("", coordinate: station.coordinate) {
+                            TransitStationLabel(station: station)
+                        }
+                        .annotationTitles(.hidden)
+                    }
                 }
 
                 if let result = searchViewModel.selectedResult, !directionsViewModel.isActive {
@@ -825,6 +831,30 @@ struct MapScreen: View {
             && (-74.35...(-73.6)).contains(center.longitude)
         let zoomedIn = (currentCamera?.distance ?? 0) < 45_000
         return inRegion && zoomedIn
+    }
+
+    /// Keep labels local and zoom-dependent so the transit map remains legible and does not
+    /// instantiate every NYC station on each camera update. Names and services are all sourced
+    /// from the bundled official MTA GTFS data.
+    private var visibleTransitStations: [MTASubwayLines.Station] {
+        guard shouldDrawTransitLines,
+              let center = mapCenter,
+              let distance = currentCamera?.distance,
+              distance < 9_000 else { return [] }
+        let centerLocation = CLLocation(latitude: center.latitude, longitude: center.longitude)
+        let radius = max(700, distance * 0.65)
+        return MTASubwayLines.stations
+            .compactMap { station -> (MTASubwayLines.Station, CLLocationDistance)? in
+                let stationLocation = CLLocation(
+                    latitude: station.coordinate.latitude,
+                    longitude: station.coordinate.longitude
+                )
+                let separation = centerLocation.distance(from: stationLocation)
+                return separation <= radius ? (station, separation) : nil
+            }
+            .sorted { $0.1 < $1.1 }
+            .prefix(18)
+            .map(\.0)
     }
 
     private var sheetDetents: Set<PresentationDetent> {
@@ -1950,6 +1980,44 @@ private struct TransitNavigationCardView: View {
                 }
         )
         .animation(.smooth(duration: 0.3), value: title)
+    }
+}
+
+/// Compact browsing-map station label. This intentionally is not reused by transit navigation:
+/// navigation's dotted selected route and stop markers have different semantics and styling.
+private struct TransitStationLabel: View {
+    let station: MTASubwayLines.Station
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Text(station.name)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .background(.thinMaterial, in: Capsule())
+
+            HStack(spacing: 2) {
+                ForEach(station.services, id: \.self) { service in
+                    Text(service.replacingOccurrences(of: "X", with: ""))
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .foregroundStyle(usesDarkBadgeText(service) ? Color.black : Color.white)
+                        .frame(width: 17, height: 17)
+                        .background(
+                            MTASubwayLines.officialColor(forLine: service) ?? Color.gray,
+                            in: Circle()
+                        )
+                }
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(station.name) station, \(station.services.joined(separator: ", ")) trains")
+    }
+
+    private func usesDarkBadgeText(_ service: String) -> Bool {
+        ["N", "Q", "R", "W"].contains(service)
     }
 }
 

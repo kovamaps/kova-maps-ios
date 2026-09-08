@@ -26,6 +26,13 @@ enum MTASubwayLines {
         let polyline: MKPolyline
     }
 
+    struct Station: Identifiable {
+        let id: String
+        let name: String
+        let coordinate: CLLocationCoordinate2D
+        let services: [String]
+    }
+
     private struct Raw: Decodable {
         let color: String
         let points: [[Double]]
@@ -43,16 +50,54 @@ enum MTASubwayLines {
                 let coordinates = raw.points.compactMap {
                     $0.count == 2 ? CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) : nil
                 }
+                let displayCoordinates = offset(
+                    coordinates,
+                    meters: displayOffsetMeters(for: id)
+                )
                 return Line(
                     id: id,
                     color: Color(hex: raw.color) ?? .gray,
                     coordinates: coordinates,
-                    polyline: MKPolyline(coordinates: coordinates, count: coordinates.count)
+                    polyline: MKPolyline(
+                        coordinates: displayCoordinates,
+                        count: displayCoordinates.count
+                    )
                 )
             }
         } catch {
             Logger.navigation.error("Subway lines failed to decode: \(error.localizedDescription)")
             return []
+        }
+    }()
+
+    /// Official GTFS stations and the services which stop there. These power browsing-map
+    /// labels only; transit navigation has its own selected-route stop presentation.
+    static let stations: [Station] = {
+        struct Stop: Decodable { let id: String; let name: String; let lat: Double; let lon: Double }
+        struct Pattern: Decodable { let stops: [Stop] }
+        guard let url = Bundle.main.url(forResource: "MTASubwayStops", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let routes = try? JSONDecoder().decode([String: [String: Pattern]].self, from: data)
+        else { return [] }
+
+        var values: [String: (stop: Stop, services: Set<String>)] = [:]
+        for (service, directions) in routes {
+            for pattern in directions.values {
+                for stop in pattern.stops {
+                    let key = stop.id
+                    var value = values[key] ?? (stop, [])
+                    value.services.insert(service)
+                    values[key] = value
+                }
+            }
+        }
+        return values.map { id, value in
+            Station(
+                id: id,
+                name: value.stop.name,
+                coordinate: CLLocationCoordinate2D(latitude: value.stop.lat, longitude: value.stop.lon),
+                services: value.services.sorted(by: serviceOrder)
+            )
         }
     }()
 
@@ -69,4 +114,50 @@ enum MTASubwayLines {
     private static let byID: [String: Color] = Dictionary(
         uniqueKeysWithValues: all.map { ($0.id, $0.color) }
     )
+
+    /// MapKit has no line-offset stroke. The official GTFS shapes for services sharing one
+    /// trunk therefore land directly on top of each other unless their colour families are
+    /// shifted to neighbouring tracks. The small geographic offset remains tied to real GTFS
+    /// geometry and makes the A/C and B/D families independently visible like Apple's map.
+    private static func displayOffsetMeters(for service: String) -> Double {
+        switch service {
+        case "A", "C", "E": -2.4
+        case "B", "D", "F", "FX", "M": 2.4
+        case "1", "2", "3": -2.4
+        case "4", "5", "6", "6X": 0
+        case "7", "7X": 2.4
+        case "N", "Q", "R", "W": 2.4
+        default: 0
+        }
+    }
+
+    private static func offset(
+        _ coordinates: [CLLocationCoordinate2D],
+        meters: Double
+    ) -> [CLLocationCoordinate2D] {
+        guard coordinates.count > 1, meters != 0 else { return coordinates }
+        return coordinates.indices.map { index in
+            let before = coordinates[max(0, index - 1)]
+            let after = coordinates[min(coordinates.count - 1, index + 1)]
+            let latitude = coordinates[index].latitude
+            let longitudeScale = max(cos(latitude * .pi / 180), 0.2)
+            let east = (after.longitude - before.longitude) * 111_320 * longitudeScale
+            let north = (after.latitude - before.latitude) * 111_320
+            let length = hypot(east, north)
+            guard length > 0 else { return coordinates[index] }
+            let offsetEast = -north / length * meters
+            let offsetNorth = east / length * meters
+            return CLLocationCoordinate2D(
+                latitude: latitude + offsetNorth / 111_320,
+                longitude: coordinates[index].longitude + offsetEast / (111_320 * longitudeScale)
+            )
+        }
+    }
+
+    nonisolated private static func serviceOrder(_ lhs: String, _ rhs: String) -> Bool {
+        let order = "1234567ABCDEFGJLMNQRSWZ"
+        let left = order.firstIndex(of: lhs.first ?? "Z") ?? order.endIndex
+        let right = order.firstIndex(of: rhs.first ?? "Z") ?? order.endIndex
+        return left < right
+    }
 }
