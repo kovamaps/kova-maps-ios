@@ -262,6 +262,7 @@ struct MapScreen: View {
                     }
                 }
                 if let selected = directionsViewModel.selectedRoute {
+                    congestionOverlay(for: selected, width: 7)
                     if selected.transitSegments.isEmpty {
                         // Transit rides draw in the operator's own line colour (the J's gold, the
                         // G's green) rather than generic blue, matching how Apple colours the route.
@@ -299,6 +300,9 @@ struct MapScreen: View {
                     // A transit trip in progress keeps its per-line colours — the leg you're on
                     // and the ones still ahead at full strength, the ones already ridden dimmed,
                     // so a glance tells you both where you are and which train you're on next.
+                    if let active = navigationViewModel.route {
+                        congestionOverlay(for: active, width: 9)
+                    }
                     ForEach(navigationViewModel.drawableSegments) { piece in
                         if piece.isTraveled {
                             // The road behind you is a faint trace, not a second bright line
@@ -1312,6 +1316,30 @@ struct MapScreen: View {
             )
         MapPolyline(coordinates: coordinates)
             .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
+    }
+
+    /// Apple's amber-and-red traffic colouring, painted over the route line.
+    ///
+    /// Drawn on top of the route rather than instead of it, which is both simpler and what Apple
+    /// does: the blue line is the route, and the colour is a warning laid over the stretches that
+    /// aren't moving. Anywhere the reading is `normal`, or missing entirely, nothing is drawn and
+    /// the route's own colour shows through — so partial data degrades into "no warning here"
+    /// rather than into a gap in the line.
+    ///
+    /// Narrower than the route underneath it on purpose. Apple insets the colour so the route's
+    /// own casing still reads as a continuous line running under the warning, instead of the
+    /// amber becoming a differently-coloured route of its own.
+    @MapContentBuilder
+    private func congestionOverlay(for route: RouteOption, width: CGFloat) -> some MapContent {
+        ForEach(route.congestionSpans) { span in
+            if let color = span.level.overlayColor {
+                MapPolyline(coordinates: span.coordinates)
+                    .stroke(
+                        color,
+                        style: StrokeStyle(lineWidth: width - 2, lineCap: .round, lineJoin: .round)
+                    )
+            }
+        }
     }
 
     /// The route line while a trip is actually running.

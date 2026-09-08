@@ -113,6 +113,10 @@ final class DirectionsViewModel {
     private let routesService = AppleRoutesService()
     private let transitService = GoogleTransitService()
     private let bicycleService = GoogleBicycleService()
+    private let trafficService = TrafficFlowService()
+    /// Cancelled and replaced whenever the routes change, so a slow traffic fetch for a route
+    /// the user has already navigated away from can't colour the one now on screen.
+    private var congestionTask: Task<Void, Never>?
 
     func start(destination: MKMapItem, from origin: CLLocation?) {
         self.destination = destination
@@ -127,6 +131,7 @@ final class DirectionsViewModel {
     }
 
     func stop() {
+        congestionTask?.cancel()
         calcTask?.cancel()
         destination = nil
         origin = nil
@@ -245,6 +250,11 @@ final class DirectionsViewModel {
             }
             guard !Task.isCancelled else { return }
             applyOptions(options, emptyMessage: "No \(mode.label.lowercased()) route found.")
+            // Deliberately after the routes are already on screen and not awaited: the line
+            // draws immediately in plain blue and the colouring arrives a moment later. Making
+            // the route wait on a second network call would trade a feature nobody asked to
+            // wait for against the thing everybody is waiting for.
+            if mode == .automobile { fetchCongestion() }
         } catch BicycleRoutingError.apiNotEnabled {
             guard !Task.isCancelled else { return }
             // Naming the actual cause beats a generic failure someone can't act on.
@@ -261,6 +271,40 @@ final class DirectionsViewModel {
 
         if Task.isCancelled { return }
         isCalculating = false
+    }
+
+    /// Fetches congestion for the routes currently on screen and paints it onto them.
+    ///
+    /// One request covers every alternative, because they all start and end in the same place and
+    /// Google's readings come back as points on the ground rather than as an index into any one
+    /// route — so the same set of readings can be laid onto each alternative in turn. Three
+    /// alternatives cost one call, not three.
+    private func fetchCongestion() {
+        congestionTask?.cancel()
+        guard let origin, let destination else { return }
+        let stopCoordinates = stops.map(\.coordinate)
+        let routeIDs = routeOptions.map(\.id)
+
+        congestionTask = Task { [weak self] in
+            guard let self else { return }
+            let samples = (try? await trafficService.congestion(
+                from: origin.coordinate,
+                to: destination.placemark.coordinate,
+                stops: stopCoordinates
+            )) ?? []
+            guard !Task.isCancelled, !samples.isEmpty else { return }
+            // The routes may have been recalculated while this was in flight; colouring a route
+            // that's no longer the one on screen is worse than not colouring at all.
+            guard routeOptions.map(\.id) == routeIDs else { return }
+
+            for index in routeOptions.indices {
+                routeOptions[index].congestionSpans = CongestionMatcher.spans(
+                    onRoute: routeOptions[index].coordinates,
+                    from: samples
+                )
+            }
+            onRoutesChanged?(routeOptions, selectedRoute)
+        }
     }
 
     private func applyOptions(_ options: [RouteOption], emptyMessage: String) {
