@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import MapKit
 import OSLog
 
 /// Intermediate subway stops, from the MTA's own GTFS feed.
@@ -52,6 +53,75 @@ enum MTASubwayData {
         }
         return merged
     }()
+
+    /// Every subway station, deduplicated across the lines that serve it.
+    ///
+    /// The browse map needs stations, not rides: Apple names each stop along a line and shows
+    /// which services call there, and ours drew bare coloured polylines with nothing on them.
+    /// GTFS gives a station the same stop id on every route that serves it, so 145 St collapses
+    /// to one entry carrying A, B, C, D rather than four stacked markers.
+    struct Station: Identifiable {
+        let id: String
+        let name: String
+        let coordinate: CLLocationCoordinate2D
+        /// The services calling here, in the MTA's own published reading order.
+        let lines: [String]
+    }
+
+    static let subwayStations: [Station] = {
+        var byStop: [String: (stop: Stop, lines: Set<String>)] = [:]
+        for (route, directions) in patterns where subwayRoutes.contains(route) {
+            for pattern in directions.values {
+                for stop in pattern.stops {
+                    byStop[stop.id, default: (stop, [])].lines.insert(route)
+                }
+            }
+        }
+
+        // A stop id is per *trunk*, not per complex: A and C share "A12" at 145 St while B and D
+        // sit on "D13" a few metres away, and drawing both would put two identical labels on top
+        // of each other. Same name and close enough to be the same station means one marker
+        // carrying every service, which is what Apple shows.
+        var merged: [(name: String, point: MKMapPoint, id: String, lines: Set<String>)] = []
+        for entry in byStop.values.sorted(by: { $0.stop.id < $1.stop.id }) {
+            let point = MKMapPoint(entry.stop.coordinate)
+            if let index = merged.firstIndex(where: {
+                $0.name == entry.stop.name && $0.point.distance(to: point) < complexRadius
+            }) {
+                merged[index].lines.formUnion(entry.lines)
+            } else {
+                merged.append((entry.stop.name, point, entry.stop.id, entry.lines))
+            }
+        }
+
+        return merged.map { entry in
+            Station(
+                id: entry.id,
+                name: entry.name,
+                coordinate: entry.point.coordinate,
+                lines: entry.lines.sorted { rank(of: $0) < rank(of: $1) }
+            )
+        }
+    }()
+
+    /// Two platforms this close under the same name are one station to a rider. Wide enough for
+    /// a full crosstown complex, tight enough not to swallow the separate "23 St" stops that sit
+    /// a few avenues apart on different trunks.
+    private static let complexRadius: CLLocationDistance = 250
+
+    /// Bus routes live in the same `patterns` table; only these draw on the subway overlay.
+    private static let subwayRoutes: Set<String> = [
+        "1", "2", "3", "4", "5", "6", "6X", "7", "7X", "A", "B", "C", "D", "E", "F", "FS", "FX",
+        "G", "GS", "H", "J", "L", "M", "N", "Q", "R", "SI", "W", "Z",
+    ]
+
+    /// Numbered lines first, then the lettered trunks in the order the MTA prints them, so a
+    /// station's bullets read "A C" and "B D" rather than alphabetically.
+    private static func rank(of line: String) -> Int {
+        let order = ["1", "2", "3", "4", "5", "6", "6X", "7", "7X", "A", "C", "E", "B", "D", "F",
+                     "FX", "M", "G", "J", "Z", "L", "N", "Q", "R", "W", "S", "FS", "GS", "H", "SI"]
+        return order.firstIndex(of: line) ?? order.count
+    }
 
     /// The stops between boarding and exit, exclusive of both, each with minutes from boarding.
     ///

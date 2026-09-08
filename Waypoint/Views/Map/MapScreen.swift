@@ -193,6 +193,22 @@ struct MapScreen: View {
                         MapPolyline(line.polyline)
                             .stroke(line.color, style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
                     }
+                    // Apple's line roundels — the "A" in its blue circle, stacked where
+                    // services share a corridor. A coloured line with nothing on it doesn't say
+                    // which train it is, which was the whole point of drawing it.
+                    ForEach(visibleSubwayBullets) { cluster in
+                        Annotation("", coordinate: cluster.coordinate) {
+                            SubwayBulletStack(bullets: cluster.bullets)
+                        }
+                        .annotationTitles(.hidden)
+                    }
+                }
+                // Stations come in later than the lines: at the zoom where you're reading
+                // street names, not the one where you're seeing the system.
+                ForEach(visibleSubwayStations) { station in
+                    Annotation(station.name, coordinate: station.coordinate) {
+                        SubwayStationMarker()
+                    }
                 }
 
                 if let result = searchViewModel.selectedResult {
@@ -926,6 +942,33 @@ struct MapScreen: View {
     /// Transit lines are only drawn in transit mode, inside the region they describe, and only
     /// once zoomed in enough for them to mean anything — at state level 29 overlapping polylines
     /// are just noise.
+    /// Roundels and station markers are annotations, not polylines: unlike the 29 prebuilt
+    /// `MKPolyline`s, MapKit lays out a SwiftUI view for each one. Both lists are filtered to
+    /// what the camera can actually see so panning across the city doesn't hand MapKit hundreds
+    /// of off-screen views to keep alive.
+    private var visibleSubwayBullets: [MTASubwayLines.BulletCluster] {
+        guard (currentCamera?.distance ?? .greatestFiniteMagnitude) < 22_000,
+              let region = visibleTransitRegion
+        else { return [] }
+        return MTASubwayLines.bulletClusters.filter { region.contains($0.coordinate) }
+    }
+
+    private var visibleSubwayStations: [MTASubwayData.Station] {
+        guard mapMode.showsTransitLines,
+              (currentCamera?.distance ?? .greatestFiniteMagnitude) < 9_000,
+              let region = visibleTransitRegion
+        else { return [] }
+        return MTASubwayData.subwayStations.filter { region.contains($0.coordinate) }
+    }
+
+    /// A generous box around the camera centre. Deliberately wider than the screen so markers
+    /// are already in place at the edge of a pan rather than popping in behind the user's thumb.
+    private var visibleTransitRegion: MKCoordinateRegion? {
+        guard let center = mapCenter, let distance = currentCamera?.distance else { return nil }
+        let span = max(distance, 1_000) * 1.6
+        return MKCoordinateRegion(center: center, latitudinalMeters: span, longitudinalMeters: span)
+    }
+
     private var shouldDrawTransitLines: Bool {
         guard mapMode.showsTransitLines, let center = mapCenter else { return false }
         let inRegion = (40.4...41.1).contains(center.latitude)
@@ -1978,6 +2021,37 @@ private struct TransitStationBead: View {
             )
             // Enough to lift the bead off the line it sits on, without the halo Apple's don't have.
             .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
+    }
+}
+
+/// The line roundels for one spot on the map, stacked the way Apple stacks a shared corridor.
+private struct SubwayBulletStack: View {
+    let bullets: [MTASubwayLines.Bullet]
+
+    var body: some View {
+        VStack(spacing: 1) {
+            ForEach(bullets) { bullet in
+                Text(bullet.id)
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 16, height: 16)
+                    .background(bullet.color, in: Circle())
+            }
+        }
+        // Purely decorative: the station markers carry the names VoiceOver needs.
+        .accessibilityHidden(true)
+    }
+}
+
+/// A station on the browse map. Small and neutral on purpose — the line underneath already
+/// carries the colour, and Apple's station dots don't compete with it.
+private struct SubwayStationMarker: View {
+    var body: some View {
+        Circle()
+            .fill(.white)
+            .frame(width: 7, height: 7)
+            .overlay(Circle().stroke(Color(.systemGray), lineWidth: 1.5))
+            .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
     }
 }
 

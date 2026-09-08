@@ -70,6 +70,67 @@ enum MTASubwayLines {
         uniqueKeysWithValues: all.map { ($0.id, $0.color) }
     )
 
+    /// One of Apple's line-letter roundels — the "A" in a blue circle sitting on the line.
+    struct Bullet: Identifiable, Equatable {
+        let id: String
+        let color: Color
+    }
+
+    /// A place on the map where one or more lines announce themselves.
+    ///
+    /// Apple stacks the roundels where services share a corridor — the "D B C A" column over
+    /// Eighth Avenue — rather than scattering four separate badges down four overlapping lines,
+    /// so candidates within `bulletClusterRadius` of each other are merged into one marker.
+    struct BulletCluster: Identifiable {
+        let id: String
+        let coordinate: CLLocationCoordinate2D
+        let bullets: [Bullet]
+    }
+
+    /// Roughly a mile between roundels: often enough to identify a line while panning, sparse
+    /// enough that the map isn't a chain of badges.
+    private static let bulletSpacing: CLLocationDistance = 1_600
+    private static let bulletClusterRadius: CLLocationDistance = 220
+
+    static let bulletClusters: [BulletCluster] = {
+        var candidates: [(point: MKMapPoint, line: String, color: Color)] = []
+        for line in all {
+            let points = line.coordinates.map(MKMapPoint.init)
+            guard points.count > 2 else { continue }
+            var travelled: CLLocationDistance = 0
+            // Half a spacing in, so a line's first roundel isn't stranded at its terminal.
+            var nextMark = bulletSpacing / 2
+            for (previous, current) in zip(points, points.dropFirst()) {
+                travelled += previous.distance(to: current)
+                if travelled >= nextMark {
+                    candidates.append((current, line.id, line.color))
+                    nextMark += bulletSpacing
+                }
+            }
+        }
+
+        var clusters: [BulletCluster] = []
+        var claimed = [Bool](repeating: false, count: candidates.count)
+        for (index, candidate) in candidates.enumerated() where !claimed[index] {
+            claimed[index] = true
+            var bullets = [Bullet(id: candidate.line, color: candidate.color)]
+            for (other, neighbour) in candidates.enumerated()
+            where !claimed[other] && candidate.point.distance(to: neighbour.point) < bulletClusterRadius {
+                claimed[other] = true
+                guard !bullets.contains(where: { $0.id == neighbour.line }) else { continue }
+                bullets.append(Bullet(id: neighbour.line, color: neighbour.color))
+            }
+            clusters.append(
+                BulletCluster(
+                    id: "\(candidate.point.x)-\(candidate.point.y)",
+                    coordinate: candidate.point.coordinate,
+                    bullets: bullets
+                )
+            )
+        }
+        return clusters
+    }()
+
     private static let pointsByID: [String: [MKMapPoint]] = Dictionary(
         uniqueKeysWithValues: all.map { ($0.id, $0.coordinates.map(MKMapPoint.init)) }
     )
