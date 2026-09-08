@@ -12,6 +12,12 @@ struct PlaceDetailContent: View {
     @State private var viewModel = PlaceDetailViewModel()
     @State private var lightbox: LightboxSelection?
     @State private var lookAroundScene: MKLookAroundScene?
+    @State private var isShowingLookAround = false
+    /// Apple's own record of this place, resolved on demand for `mapItemDetailSheet`. Nil until
+    /// someone asks for it — it costs a network round trip and most people never will.
+    @State private var appleMapItem: MKMapItem?
+    @State private var isShowingAppleCard = false
+    @State private var isResolvingAppleCard = false
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -89,6 +95,26 @@ struct PlaceDetailContent: View {
                 startIndex: selection.index,
                 urlProvider: { viewModel.photoURL(for: $0, maxWidthPx: 1600) }
             )
+        }
+        .mapItemDetailSheet(isPresented: $isShowingAppleCard, item: appleMapItem)
+        .fullScreenCover(isPresented: $isShowingLookAround) {
+            if let lookAroundScene {
+                // Navigation on here, unlike the inline preview: this is the actual Look Around,
+                // and walking down the street is the entire point of opening it.
+                ZStack(alignment: .topTrailing) {
+                    LookAroundPreview(initialScene: lookAroundScene, badgePosition: .bottomTrailing)
+                        .ignoresSafeArea()
+                    Button {
+                        isShowingLookAround = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title)
+                            .foregroundStyle(.white, .black.opacity(0.4))
+                            .padding()
+                    }
+                    .accessibilityLabel("Close Look Around")
+                }
+            }
         }
     }
 
@@ -242,7 +268,41 @@ struct PlaceDetailContent: View {
                     UIApplication.shared.open(website)
                 }
             }
+            // Apple's own place card, drawn by MapKit rather than by us: their photography,
+            // their hours, their Look Around entry, in a sheet we don't lay out a pixel of.
+            // It's the one piece of genuinely first-party Apple Maps UI a third-party app can
+            // put on screen, and it stays a second opinion rather than the default because
+            // Google's reviews, photos and opening hours are richer in most of the places
+            // anyone actually searches for. Both, not either.
+            secondaryAction(
+                symbol: isResolvingAppleCard ? "ellipsis" : "map.fill",
+                title: "Apple"
+            ) {
+                Task { await showAppleCard() }
+            }
         }
+    }
+
+    /// Resolves and presents Apple's card for this place.
+    ///
+    /// The pin the rest of the card is built from is usually synthetic — a name and a coordinate
+    /// we made an `MKMapItem` out of — and handed one of those, Apple's sheet can only show a
+    /// street address, because there's no Apple place behind it. A tight local search around the
+    /// coordinate is what turns it into Apple's actual record. If that finds nothing we present
+    /// the synthetic item anyway: an address and a Directions button beats a dead button.
+    private func showAppleCard() async {
+        if appleMapItem == nil {
+            isResolvingAppleCard = true
+            let request = MKLocalSearch.Request()
+            request.naturalLanguageQuery = result.title
+            request.region = MKCoordinateRegion(
+                center: result.coordinate, latitudinalMeters: 300, longitudinalMeters: 300
+            )
+            let matches = try? await MKLocalSearch(request: request).start().mapItems
+            appleMapItem = matches?.first ?? result.mapItem
+            isResolvingAppleCard = false
+        }
+        isShowingAppleCard = true
     }
 
     private func secondaryAction(symbol: String, title: String, action: @escaping () -> Void) -> some View {
@@ -340,14 +400,44 @@ struct PlaceDetailContent: View {
         }
     }
 
+    /// Apple's Look Around block, as it appears on their own place cards.
+    ///
+    /// This used to be a bare 150pt preview with nothing around it, which read as a photo of the
+    /// street rather than something you could walk down. Three things make the difference, and
+    /// all three are how Apple presents it: a titled section so it's announced like every other
+    /// block on the card, a taller frame so the street is actually legible, and tapping it going
+    /// full screen. Navigation is off in the inline preview on purpose — dragging to look around
+    /// inside a 200pt window sitting in a scroll view fights the scroll for the same gesture,
+    /// and Apple doesn't let you steer the thumbnail either. You tap, then you look around.
     @ViewBuilder
     private func lookAroundSection() -> some View {
         if let scene = lookAroundScene {
-            LookAroundPreview(initialScene: scene)
-                .frame(height: 150)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-                .padding(.horizontal)
-                .padding(.top, 20)
+            sectionContainer(title: "Look Around") {
+                Button {
+                    isShowingLookAround = true
+                } label: {
+                    LookAroundPreview(
+                        initialScene: scene,
+                        allowsNavigation: false,
+                        badgePosition: .bottomTrailing
+                    )
+                    .frame(height: 200)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .allowsHitTesting(false)
+                    .overlay(alignment: .topLeading) {
+                        Label(result.title, systemImage: "binoculars.fill")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(.black.opacity(0.45), in: Capsule())
+                            .padding(10)
+                    }
+                }
+                .buttonStyle(PressableCardStyle())
+                .accessibilityIdentifier("placeLookAround")
+                .accessibilityLabel("Look Around \(result.title)")
+            }
         }
     }
 

@@ -106,8 +106,18 @@ struct MapScreen: View {
     /// earlier hasn't been applied yet. The result was launching zoomed out to North America with
     /// the tracking arrow lit.
     @State private var pendingInitialCentering = false
-    /// A built-in map POI (restaurant, shop, landmark) the user tapped directly on the map.
-    @State private var selectedMapFeature: MapFeature?
+    /// Everything selectable on the map funnels through one binding: a built-in Apple POI
+    /// (restaurant, shop, landmark) *and* our own pins — the search result, and the pins a
+    /// category browse drops. It used to be a bare `MapFeature?`, which only Apple's own POIs
+    /// can ever fill, so our pins were decoration you couldn't tap. `MapSelection` carries
+    /// either kind, which is what lets one tap handler open the same card for both.
+    @State private var mapSelection: MapSelection<MKMapItem>?
+    /// The flight currently in the air, and the counter that fires it. See `MapCameraFlight`.
+    @State private var cameraFlight: MapCameraFlight?
+    @State private var cameraFlightToken = 0
+    /// While a flight is in the air, nothing else is allowed to command the camera — a GPS fix
+    /// landing mid-arc would otherwise yank the map back to the user and abort the animation.
+    @State private var cameraFlightEndsAt: Date = .distantPast
     @Namespace private var mapScope
 
     /// Runs whatever Siri or a Shortcut asked for, once the map is actually on screen.
@@ -147,7 +157,7 @@ struct MapScreen: View {
 
     var body: some View {
         ZStack {
-            Map(position: $viewModel.cameraPosition, selection: $selectedMapFeature, scope: mapScope) {
+            Map(position: $viewModel.cameraPosition, selection: $mapSelection, scope: mapScope) {
                 // We draw the location indicator ourselves so it reads like Apple's: a blue dot
                 // in a white ring with a heading wedge, and a chevron puck while navigating.
                 // MapKit's stock dot picks up the map tint and looks washed out.
@@ -186,23 +196,31 @@ struct MapScreen: View {
                 }
 
                 if let result = searchViewModel.selectedResult {
-                    Marker(result.title, coordinate: result.coordinate)
+                    // `Marker(item:)` rather than `Marker(_:coordinate:)`: the item form is what
+                    // MapKit can tie to a `MapSelection`, so this pin is now tappable instead of
+                    // being a shape drawn on the map.
+                    Marker(item: result.mapItem)
                         .tint(.indigo)
                 }
                 // Browsing a category drops a pin for every hit, the way Apple fills the map
                 // when you tap "Restaurants" — the list alone told you what was nearby without
                 // showing you where any of it actually was.
-                if searchViewModel.selectedResult == nil {
-                    ForEach(searchViewModel.categoryResults) { place in
-                        if let coordinate = place.coordinate {
-                            Marker(
-                                place.displayName?.text ?? "Place",
-                                systemImage: searchViewModel.categorySymbol,
-                                coordinate: coordinate
-                            )
-                            .tint(.orange)
-                            .annotationTitles(.hidden)
-                        }
+                //
+                // These stay on screen once you pick one, which they didn't before: selecting a
+                // hit used to make every other pin vanish, so tapping a restaurant to check it
+                // threw away the search you'd just run and left you to run it again. Apple keeps
+                // the set up and just brings the one you tapped forward, so the pin you selected
+                // is skipped here and redrawn above in its selected tint.
+                ForEach(searchViewModel.categoryPins) { pin in
+                    if pin.mapItem !== searchViewModel.selectedResult?.mapItem {
+                        Marker(
+                            pin.mapItem.name ?? "Place",
+                            systemImage: searchViewModel.categorySymbol,
+                            coordinate: pin.coordinate
+                        )
+                        .tint(.orange)
+                        .annotationTitles(.hidden)
+                        .tag(MapSelection(pin.mapItem))
                     }
                 }
                 // Numbered rather than three identical pins: the whole point of a stop list is the
@@ -296,7 +314,7 @@ struct MapScreen: View {
                                     )
                                 )
                         } else {
-                            routeStroke(
+                            navigationRouteStroke(
                                 coordinates: piece.coordinates,
                                 color: piece.color,
                                 width: piece.strokeStyle.lineWidth + 2,
@@ -308,6 +326,47 @@ struct MapScreen: View {
             }
             .mapStyle(activeMapStyle)
             .mapControls { MapScaleView(scope: mapScope) }
+            // Apple's signature move: the camera lifts, carries you over the ground, and sets
+            // down on the new place, instead of cutting there. `MapCameraFlight` explains why
+            // that's worth doing and `MapCameraFlightPlan` sizes the arc; this is just the
+            // tracks. Fired by `flyCamera(to:...)` bumping the token.
+            .mapCameraKeyframeAnimator(trigger: cameraFlightToken) { camera in
+                let target = cameraFlight?.coordinate ?? camera.centerCoordinate
+                let endDistance = cameraFlight?.distance ?? camera.distance
+                let endPitch = cameraFlight?.pitch ?? camera.pitch
+                let travel = MapCameraFlightPlan.travelMetres(
+                    from: camera.centerCoordinate, to: target
+                )
+                let duration = MapCameraFlightPlan.duration(travelMetres: travel)
+                let apex = MapCameraFlightPlan.apexDistance(
+                    travelMetres: travel, start: camera.distance, end: endDistance
+                )
+                // Rephrased to the equivalent angle nearest where the map already is, so a
+                // flight that ends facing north from a map sitting at 350° turns ten degrees
+                // instead of spinning almost the whole way round. Same fix, and the same reason,
+                // as `MapViewModel.commanding(_:)`.
+                let endHeading = MapViewModel.shortWay(
+                    to: cameraFlight?.heading ?? 0, from: camera.heading
+                )
+
+                KeyframeTrack(\MapCamera.centerCoordinate) {
+                    CubicKeyframe(target, duration: duration)
+                }
+                // Two segments, and this is the arc: up to the apex over the first part of the
+                // trip, down to the resting height over the rest. On a short hop the apex works
+                // out to the height it is already at, so it holds and descends rather than
+                // bouncing for no reason.
+                KeyframeTrack(\MapCamera.distance) {
+                    CubicKeyframe(apex, duration: duration * 0.45)
+                    CubicKeyframe(endDistance, duration: duration * 0.55)
+                }
+                KeyframeTrack(\MapCamera.heading) {
+                    CubicKeyframe(endHeading, duration: duration)
+                }
+                KeyframeTrack(\MapCamera.pitch) {
+                    CubicKeyframe(endPitch, duration: duration)
+                }
+            }
             // Deliberately no bottom `safeAreaPadding` here. MapKit pins its own mandatory
             // attribution ("Maps · Legal") to the bottom of the *map's safe area*, so insetting
             // the bottom by the sheet's height lifted that text off the bottom edge and parked it
@@ -673,9 +732,20 @@ struct MapScreen: View {
                             ?? (location.course >= 0 ? location.course : nil)
                             ?? viewModel.currentHeading
                             ?? 0
-                        animateCamera(duration: 0.6) {
-                            viewModel.followUser(at: location, heading: heading, speed: location.speed)
-                        }
+                        // Flown rather than cut. Apple's GO drops the camera out of the flat
+                        // overview and tilts it into the road in one continuous move, and that
+                        // descent is what tells you the map has changed job — from something you
+                        // were reading to something you're driving. Aimed at the exact camera the
+                        // trip then holds, so the first fix has nothing left to correct.
+                        let entry = viewModel.followCamera(
+                            at: location, heading: heading, speed: location.speed
+                        )
+                        flyCamera(
+                            to: entry.centerCoordinate,
+                            distance: entry.distance,
+                            pitch: entry.pitch,
+                            heading: entry.heading
+                        )
                     }
                 },
                 onShowSteps: { route in stepsRoute = route }
@@ -730,17 +800,29 @@ struct MapScreen: View {
         }
         .onChange(of: searchViewModel.selectedResult) { _, newValue in
             guard let newValue else { return }
-            viewModel.centerCamera(on: newValue.coordinate)
+            // 1200m is roughly the 0.01° span the old `centerCamera` call framed this at, so the
+            // place lands at the zoom it always did — what changed is how the map gets there.
+            flyCamera(to: newValue.coordinate, distance: 1200)
         }
         .onChange(of: viewModel.currentLocation) { _, newValue in
             if let newValue { directionsViewModel.updateOrigin(newValue) }
         }
-        // Tapping a built-in map POI (a restaurant, shop, landmark) opens the same rich place
-        // card you'd get by searching for it.
-        .onChange(of: selectedMapFeature) { _, feature in
-            guard let feature else { return }
-            searchViewModel.selectMapFeature(feature)
-            selectedMapFeature = nil
+        // One handler for everything tappable on the map. A built-in Apple POI arrives as a
+        // `feature`; one of our own pins arrives as a `value` (the map item it was built from).
+        // Either way it opens the same Google-backed place card, which is the point of having a
+        // single selection binding — before this, only Apple's POIs could be tapped at all.
+        //
+        // The selection is cleared straight after: the card *is* the selected state as far as
+        // the user is concerned, and leaving MapKit's own selection set meant tapping the same
+        // pin again after closing the card was a no-op, because the value hadn't changed.
+        .onChange(of: mapSelection) { _, selection in
+            guard let selection else { return }
+            if let feature = selection.feature {
+                searchViewModel.selectMapFeature(feature)
+            } else if let item = selection.value {
+                searchViewModel.selectMapItem(item)
+            }
+            mapSelection = nil
         }
         .onChange(of: searchDetent) { _, detent in
             // Pulling the card down is how you ask to see the route, so give the whole thing back
@@ -787,8 +869,25 @@ struct MapScreen: View {
     private var activeMapStyle: MapStyle {
         guard navigationViewModel.isActive else { return mapMode.style }
         let isDriving = directionsViewModel.mode == .automobile
-        return .standard(elevation: .realistic, pointsOfInterest: .all, showsTraffic: isDriving)
+        return .standard(
+            elevation: .realistic,
+            pointsOfInterest: isDriving ? Self.drivingPointsOfInterest : .all,
+            showsTraffic: isDriving
+        )
     }
+
+    /// What's still worth labelling on the map once you're actually driving.
+    ///
+    /// Apple thins the map right out under navigation, and the reason is legibility at a glance:
+    /// the label you need at 50mph is the one for the thing you might have to pull over for. Ours
+    /// kept every POI Explore shows, so the route line was threaded through a wall of nail salons
+    /// and phone shops — dozens of labels competing with the one piece of information that
+    /// matters, which is the road ahead. These are the categories a driver actually stops for.
+    /// Walking and transit keep the full set, where the shops *are* the landmarks you navigate by.
+    private static let drivingPointsOfInterest: PointOfInterestCategories = .including([
+        .gasStation, .evCharger, .parking, .restroom,
+        .restaurant, .cafe, .hospital, .pharmacy, .police, .hotel
+    ])
 
     /// Transit lines are only drawn in transit mode, inside the region they describe, and only
     /// once zoomed in enough for them to mean anything — at state level 29 overlapping polylines
@@ -928,10 +1027,55 @@ struct MapScreen: View {
         Haptics.commit()
     }
 
+    /// Sends the camera on an Apple-style arc to somewhere new, rather than cutting to it.
+    ///
+    /// The arc itself is described by the keyframe animator on the map; this sets the target and
+    /// bumps the trigger that fires it. Two bits of bookkeeping go with that. The flight window
+    /// is recorded so the fix- and compass-driven camera paths stand down until it lands, and
+    /// once it has, the camera it came to rest at is handed back to the view model — the flight
+    /// moved the map without going through `cameraPosition`, so without that the binding holds
+    /// a stale camera and the next command that happens to match it does nothing at all.
+    private func flyCamera(
+        to coordinate: CLLocationCoordinate2D,
+        distance: Double,
+        pitch: Double = 0,
+        heading: CLLocationDirection = 0
+    ) {
+        // Panning is the user taking the camera; a flight is the app taking it back, so this
+        // clears that flag rather than being blocked by it.
+        isCameraUserControlled = false
+        cameraFlightToken += 1
+        let token = cameraFlightToken
+        cameraFlight = MapCameraFlight(
+            token: token,
+            coordinate: coordinate,
+            distance: distance,
+            pitch: pitch,
+            heading: heading
+        )
+        let travel = MapCameraFlightPlan.travelMetres(
+            from: currentCamera?.centerCoordinate ?? coordinate,
+            to: coordinate
+        )
+        let duration = MapCameraFlightPlan.duration(travelMetres: travel)
+        cameraFlightEndsAt = Date().addingTimeInterval(duration)
+        Task {
+            try? await Task.sleep(for: .seconds(duration + 0.05))
+            // A newer flight took off while this one was in the air; it owns the camera now and
+            // will do its own reconciling.
+            guard cameraFlightToken == token, let landed = currentCamera else { return }
+            viewModel.adoptCamera(landed)
+        }
+    }
+
     /// Throttles the GPS-fix-driven camera moves so two fixes arriving close together don't
     /// stack animations on the same camera.
     private func animateCamera(duration: Double, linear: Bool = false, _ body: () -> Void) {
         let now = Date()
+        // A keyframe flight owns the camera outright until it lands. Fixes keep arriving during
+        // one, and letting a fix re-command the camera mid-arc snapped the map back to the user
+        // halfway through the flight — the animation visibly gave up partway.
+        guard now >= cameraFlightEndsAt else { return }
         guard now.timeIntervalSince(lastCameraAnimation) > duration * 0.6 else { return }
         lastCameraAnimation = now
         withAnimation(linear ? .linear(duration: duration) : .smooth(duration: duration)) {
@@ -947,6 +1091,9 @@ struct MapScreen: View {
     /// actually moving. Two clocks means neither can starve the other.
     private func animateHeading(duration: Double, linear: Bool = false, _ body: () -> Void) {
         let now = Date()
+        // Same reason as `animateCamera`: the compass fires several times a second and would
+        // otherwise fight a flight for the camera the whole way through it.
+        guard now >= cameraFlightEndsAt else { return }
         guard now.timeIntervalSince(lastHeadingAnimation) > duration * 0.6 else { return }
         lastHeadingAnimation = now
         withAnimation(linear ? .linear(duration: duration) : .smooth(duration: duration)) {
@@ -1144,6 +1291,35 @@ struct MapScreen: View {
             .stroke(
                 color.mix(with: .black, by: 0.45).opacity(0.85),
                 style: StrokeStyle(lineWidth: width + 3, lineCap: .round, lineJoin: .round, dash: dash)
+            )
+        MapPolyline(coordinates: coordinates)
+            .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
+    }
+
+    /// The route line while a trip is actually running.
+    ///
+    /// `routeStroke`'s two layers with a third underneath: a soft white edge separating the
+    /// route from whatever it happens to be crossing. Apple's navigation line reads as sitting
+    /// *above* the map rather than being drawn into it, and that outer edge is the whole trick —
+    /// without it a blue route crossing a blue-grey arterial, or running along water, loses its
+    /// own boundary at exactly the moment you're trying to follow it at speed. The casing is
+    /// darker and wider here than when you're only previewing a route, for the same reason.
+    @MapContentBuilder
+    private func navigationRouteStroke(
+        coordinates: [CLLocationCoordinate2D],
+        color: Color,
+        width: CGFloat,
+        dash: [CGFloat] = []
+    ) -> some MapContent {
+        MapPolyline(coordinates: coordinates)
+            .stroke(
+                .white.opacity(0.55),
+                style: StrokeStyle(lineWidth: width + 8, lineCap: .round, lineJoin: .round, dash: dash)
+            )
+        MapPolyline(coordinates: coordinates)
+            .stroke(
+                color.mix(with: .black, by: 0.5).opacity(0.95),
+                style: StrokeStyle(lineWidth: width + 4, lineCap: .round, lineJoin: .round, dash: dash)
             )
         MapPolyline(coordinates: coordinates)
             .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))

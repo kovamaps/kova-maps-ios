@@ -176,6 +176,20 @@ final class MapViewModel {
         )
     }
 
+    /// Adopts a camera the map arrived at on its own, rather than one we commanded.
+    ///
+    /// The keyframe flights in `MapScreen` drive the camera directly and leave `cameraPosition`
+    /// holding whatever it said before the flight took off. Two things go wrong if that's left
+    /// alone: the next write of that same stale value is a no-op, so the map refuses to move;
+    /// and `lastCommandedHeading` still describes the old rotation, so the first heading command
+    /// after a flight takes the long way round the compass — the exact lurch `commanding(_:)`
+    /// exists to prevent. Calling this once a flight lands puts both back in step with what's
+    /// actually on screen.
+    func adoptCamera(_ camera: MapCamera) {
+        lastCommandedHeading = camera.heading
+        cameraPosition = .camera(camera)
+    }
+
     /// The location button's first tap: put me back on screen.
     ///
     /// Apple recenters at the zoom you were already at — coming back to yourself after panning
@@ -272,24 +286,46 @@ final class MapViewModel {
     /// flat overhead view reads better and speed-based zoom just lurches.
     var navigationUsesRoadCamera = true
 
+    /// The camera a trip is followed from, as a value.
+    ///
+    /// Split out of `followUser` so the flight that drops you into navigation can aim at exactly
+    /// the camera the trip will then hold. Two descriptions of "the driving camera" drifting
+    /// apart is how you get a swoop that lands somewhere the first GPS fix immediately corrects.
+    ///
+    /// The heading here is the raw course; `followUser` is what rephrases it for continuity.
+    func followCamera(
+        at location: CLLocation,
+        heading: CLLocationDirection,
+        speed: CLLocationSpeed = 0,
+        northUp: Bool = false
+    ) -> MapCamera {
+        let course = heading >= 0 ? heading : 0
+        let distance = navigationUsesRoadCamera ? Self.followDistance(forSpeed: speed) : 700
+        return MapCamera(
+            centerCoordinate: Self.coordinate(
+                from: location.coordinate,
+                bearing: course,
+                metres: distance * Self.lookAheadFraction
+            ),
+            distance: distance,
+            heading: northUp ? 0 : course,
+            pitch: navigationUsesRoadCamera ? 55 : 0
+        )
+    }
+
     func followUser(
         at location: CLLocation,
         heading: CLLocationDirection,
         speed: CLLocationSpeed = 0,
         northUp: Bool = false
     ) {
-        let course = heading >= 0 ? heading : 0
-        let distance = navigationUsesRoadCamera ? Self.followDistance(forSpeed: speed) : 700
+        let camera = followCamera(at: location, heading: heading, speed: speed, northUp: northUp)
         cameraPosition = .camera(
             MapCamera(
-                centerCoordinate: Self.coordinate(
-                    from: location.coordinate,
-                    bearing: course,
-                    metres: distance * Self.lookAheadFraction
-                ),
-                distance: distance,
-                heading: commanding(northUp ? 0 : course),
-                pitch: navigationUsesRoadCamera ? 55 : 0
+                centerCoordinate: camera.centerCoordinate,
+                distance: camera.distance,
+                heading: commanding(camera.heading),
+                pitch: camera.pitch
             )
         )
     }
