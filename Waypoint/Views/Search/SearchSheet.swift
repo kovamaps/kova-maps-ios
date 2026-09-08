@@ -19,7 +19,7 @@ private let categories: [(title: String, emoji: String, symbol: String, types: [
 extension PresentationDetent {
     /// Where the card rests when the app opens: search bar, the Places row, and the top of
     /// Recents — the same partial height Apple Maps starts at before you pull it up.
-    static let home = PresentationDetent.fraction(0.47)
+    static let home = PresentationDetent.fraction(0.43)
 
     /// Where the directions card rests. A fixed fraction rather than a measured content height:
     /// a detent whose value moves makes the whole detent set unstable and breaks the drag.
@@ -43,10 +43,10 @@ extension PresentationDetent {
     /// aligned, so lowering the card's top edge carries the mode picker, endpoints and route
     /// card down with it. Shrink the content first if you shrink this further; going tighter
     /// without that clips the route card and drops the page dots onto it.
-    static let directionsRest = PresentationDetent.fraction(0.46)
+    static let directionsRest = PresentationDetent.fraction(0.44)
     /// Apple's collapsed directions peek: title, Options, share and close, and nothing else.
     /// Tall enough for exactly that header and no more.
-    static let directionsCollapsed = PresentationDetent.height(78)
+    static let directionsCollapsed = PresentationDetent.height(72)
 }
 
 struct SearchSheet: View {
@@ -215,6 +215,9 @@ struct SearchSheet: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .containerRelativeFrame(.horizontal) { width, _ in
+            detent == .large ? width : max(320, width - 56)
+        }
         .animation(.smooth(duration: 0.3), value: directionsViewModel.isActive)
         .animation(.smooth(duration: 0.3), value: viewModel.selectedResult)
         .animation(.smooth(duration: 0.3), value: isSearching)

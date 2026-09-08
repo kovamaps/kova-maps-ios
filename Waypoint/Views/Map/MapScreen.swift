@@ -1058,11 +1058,11 @@ struct MapScreen: View {
         if searchDetent == .large {
             height = screenHeight * 0.92
         } else if directionsViewModel.isActive {
-            height = searchDetent == .directionsCollapsed ? 78 : screenHeight * 0.46
+            height = searchDetent == .directionsCollapsed ? 72 : screenHeight * 0.44
         } else if searchDetent == .height(collapsedHeight) {
             height = collapsedHeight
         } else {
-            height = screenHeight * 0.47
+            height = screenHeight * 0.43
         }
         return min(max(height / max(screenHeight, 1), 0), 0.9)
     }
@@ -1074,11 +1074,11 @@ struct MapScreen: View {
             return screenHeight - 140
         }
         if directionsViewModel.isActive {
-            if searchDetent == .directionsCollapsed { return 78 + 12 }
-            return screenHeight * 0.46 + 12
+            if searchDetent == .directionsCollapsed { return 72 + 12 }
+            return screenHeight * 0.44 + 12
         }
         if searchDetent == .height(collapsedHeight) { return collapsedHeight + 12 }
-        return screenHeight * 0.47 + 12
+        return screenHeight * 0.43 + 12
     }
 
     private var mapControlsOverlay: some View {
