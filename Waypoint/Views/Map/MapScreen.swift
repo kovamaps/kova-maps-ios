@@ -250,15 +250,26 @@ struct MapScreen: View {
                     }
                     .annotationTitles(.hidden)
                 }
-                // Draw alternates first (under), selected route last (on top). Alternates keep a
-                // muted blue rather than gray so every option reads as a route you can take.
-                ForEach(directionsViewModel.routeOptions) { option in
-                    if option.id != directionsViewModel.selectedRoute?.id {
-                        routeStroke(
-                            coordinates: option.coordinates,
-                            color: Color.blue.opacity(0.55),
-                            width: 5
-                        )
+                // Apple draws alternates for the modes where you're picking between roads, and
+                // exactly one itinerary for transit — you swipe between transit options in the
+                // card and the map follows you. Drawing all five at once was the single biggest
+                // reason ours didn't read like theirs: with every option on screen together, in
+                // colours that all mean something, you can't tell which line is the one you
+                // actually chose, and the two that share a street sit on top of each other.
+                //
+                // The alternates that do stay are grey now rather than a muted blue. Blue is the
+                // selected route's colour, and painting the roads you *didn't* pick in a lighter
+                // version of it made them read as part of the same route rather than as
+                // rejected options.
+                if directionsViewModel.mode != .transit {
+                    ForEach(directionsViewModel.routeOptions) { option in
+                        if option.id != directionsViewModel.selectedRoute?.id {
+                            routeStroke(
+                                coordinates: option.coordinates,
+                                color: Color(.systemGray2),
+                                width: 5
+                            )
+                        }
                     }
                 }
                 if let selected = directionsViewModel.selectedRoute {
@@ -271,28 +282,39 @@ struct MapScreen: View {
                         // A trip with a transfer isn't one colour. Each leg draws in the colour of
                         // the service you're on for it — the J brown up to the transfer, the A blue
                         // after — with the walks between them dotted grey, the way Apple does it.
+                        // Flat, not cased. `routeStroke` lays a dark edge under the line, which
+                        // is right for a driving route sitting on a road but wrong here: a
+                        // subway line is drawn *as* the line's colour, and the dark edge under
+                        // ours was darkening the J's gold and the A's blue into something
+                        // muddier and much heavier than what Apple draws.
                         ForEach(selected.transitSegments) { segment in
-                            routeStroke(
-                                coordinates: segment.coordinates,
-                                color: segment.color,
-                                width: segment.strokeStyle.lineWidth,
-                                dash: segment.strokeStyle.dash
-                            )
+                            MapPolyline(coordinates: segment.coordinates)
+                                .stroke(segment.color, style: segment.strokeStyle)
                         }
                     }
                 }
-                ForEach(Array(directionsViewModel.routeOptions.enumerated()), id: \.element.id) { index, option in
-                    routeTimeBubbleAnnotation(index: index, option: option)
+                // No bubbles on a transit map. Apple puts the times in the card for transit,
+                // not on the line, and with one itinerary drawn there's nothing left for a
+                // bubble to disambiguate — it would just be a label sitting on the route.
+                if directionsViewModel.mode != .transit {
+                    ForEach(Array(directionsViewModel.routeOptions.enumerated()), id: \.element.id) { index, option in
+                        routeTimeBubbleAnnotation(index: index, option: option)
+                    }
                 }
-                // Transit stops for the selected transit route.
+                // Every station the itinerary calls at, beaded along the line. See
+                // `TransitStationDot` for why this replaced the two-dots-per-leg version.
                 if directionsViewModel.mode == .transit, let selected = directionsViewModel.selectedRoute {
-                    ForEach(selected.transitStops) { stop in
-                        Annotation(stop.name, coordinate: stop.coordinate) {
-                            Circle()
-                                .fill(.white)
-                                .frame(width: 10, height: 10)
-                                .overlay(Circle().stroke(.blue, lineWidth: 3))
+                    ForEach(selected.transitStationDots) { dot in
+                        Annotation(dot.name, coordinate: dot.coordinate) {
+                            TransitStationBead(
+                                color: transitLineColor(for: dot),
+                                isMajor: dot.isMajor
+                            )
                         }
+                        // Only the ends of a ride are named. Apple can label every station
+                        // because it places labels itself; ours hang off the dot, and twenty of
+                        // them down Eighth Avenue collide into an unreadable stack.
+                        .annotationTitles(dot.isMajor ? .automatic : .hidden)
                     }
                 }
                 // Active navigation route: dim the traveled portion, keep the road ahead bright.
@@ -1318,6 +1340,16 @@ struct MapScreen: View {
             .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
     }
 
+    /// The published colour of the service a station is being used on, so a J stop is ringed in
+    /// the J's gold and an A stop in the A's blue — the thing that makes a two-line trip legible
+    /// at a glance. Falls back to the route's own tint for anything the MTA bundle doesn't cover.
+    private func transitLineColor(for dot: TransitStationDot) -> Color {
+        guard let label = dot.lineLabel,
+              let official = MTASubwayLines.officialColor(forLine: label)
+        else { return .blue }
+        return official
+    }
+
     /// Apple's amber-and-red traffic colouring, painted over the route line.
     ///
     /// Drawn on top of the route rather than instead of it, which is both simpler and what Apple
@@ -1920,6 +1952,29 @@ private struct LookAroundScenePresenter: View {
                     .padding()
             }
         }
+    }
+}
+
+/// A station on a transit line, drawn the way Apple beads them.
+///
+/// Two sizes, and the difference carries meaning: a solid disc is somewhere you do something —
+/// get on, change trains, get off — and a small hollow bead is a station you ride through. Ours
+/// used to draw both at the same 10pt with a 3pt blue ring regardless of the line, which made a
+/// two-line trip look like one continuous service and the stops you pass look as important as
+/// the one you're changing at.
+private struct TransitStationBead: View {
+    let color: Color
+    let isMajor: Bool
+
+    var body: some View {
+        Circle()
+            .fill(isMajor ? color : Color(.systemBackground))
+            .frame(width: isMajor ? 13 : 8, height: isMajor ? 13 : 8)
+            .overlay(
+                Circle().stroke(isMajor ? Color(.systemBackground) : color, lineWidth: isMajor ? 2.5 : 2)
+            )
+            // Enough to lift the bead off the line it sits on, without the halo Apple's don't have.
+            .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
     }
 }
 

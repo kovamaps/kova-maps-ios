@@ -312,8 +312,16 @@ final class DirectionsViewModel {
             errorMessage = emptyMessage
             return
         }
-        routeOptions = options
-        selectedRouteID = options.first?.id
-        onRoutesChanged?(options, options.first)
+        routeOptions = options.map { option in
+            guard !option.transitSteps.isEmpty else { return option }
+            var beaded = option
+            beaded.transitStationDots = TransitStationDotBuilder.dots(
+                steps: option.transitSteps,
+                fallbackStops: option.transitStops
+            )
+            return beaded
+        }
+        selectedRouteID = routeOptions.first?.id
+        onRoutesChanged?(routeOptions, routeOptions.first)
     }
 }

@@ -26,6 +26,11 @@ struct RouteOption: Identifiable {
     var departureText: String?
     /// Named stops along the selected transit ride, for drawing on the map.
     var transitStops: [NamedStop] = []
+    /// Every station this itinerary calls at, beaded for the map. Built once when the route
+    /// lands rather than in the map's content closure, which re-runs on every location fix —
+    /// resolving a dozen MTA station chains a second to draw dots that haven't moved would be
+    /// pure waste. See `TransitStationDotBuilder`.
+    var transitStationDots: [TransitStationDot] = []
     /// Where each rider-added stop falls in `coordinates`, so the map can pin it on the line and
     /// navigation knows which arrival is a stop rather than the end of the trip. Empty for a trip
     /// with no stops.

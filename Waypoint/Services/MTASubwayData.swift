@@ -79,6 +79,23 @@ enum MTASubwayData {
         return nil
     }
 
+    /// Every station a ride calls at, boarding and exit included.
+    ///
+    /// `intermediateStops` deliberately drops the boarding station because the itinerary list
+    /// already names it above the ride. The map wants the opposite: Apple beads *every* stop
+    /// along the line, with solid dots at the ends and small hollow ones between, so drawing it
+    /// needs the whole chain in one piece. Same name-matching and same nil-on-doubt rule.
+    static func rideStops(line: String, from boardingStop: String, to exitStop: String) -> [Stop]? {
+        guard let directions = patterns[normalizedLine(line)] else { return nil }
+        for pattern in directions.values {
+            guard let start = index(of: boardingStop, in: pattern.stops),
+                  let end = index(of: exitStop, in: pattern.stops),
+                  start < end else { continue }
+            return Array(pattern.stops[start...end])
+        }
+        return nil
+    }
+
     /// GTFS station ids for a ride, so realtime feeds can be matched to it. Returns nil when
     /// either end can't be resolved, same as `intermediateStops`.
     static func stationIDs(line: String, from boardingStop: String, to exitStop: String) -> (boarding: String, exit: String)? {
