@@ -366,7 +366,10 @@ struct SearchSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader("Places") { activeSheet = .savedList(.places) }
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 18) {
+                // Tighter than it looks: the discs got big enough that 18pt of gap pushed the
+                // fourth favourite off screen, and Apple's own row sits nearly shoulder to
+                // shoulder.
+                HStack(alignment: .top, spacing: 8) {
                     ForEach(viewModel.favoritesStore.favorites) { favorite in
                         PlaceCircle(
                             title: favorite.displayTitle,
@@ -820,14 +823,17 @@ private struct PlaceCircle: View {
                         Circle().fill(tint.gradient)
                     }
                     if let emoji, !emoji.isEmpty {
-                        Text(emoji).scaledFont(size: 28, relativeTo: .title)
+                        Text(emoji).scaledFont(size: 38, relativeTo: .title)
                     } else {
                         Image(systemName: symbol)
-                            .scaledFont(size: 28, weight: .semibold, relativeTo: .title)
+                            .scaledFont(size: 38, weight: .semibold, relativeTo: .title)
                             .foregroundStyle(isPlaceholder ? AnyShapeStyle(Color.secondary) : AnyShapeStyle(.white))
                     }
                 }
-                .frame(width: 68, height: 68)
+                // Apple's Places discs are large enough to read as buttons rather than bullets.
+                // The glyph grows with them: held at 28pt it floated in the middle of the disc
+                // instead of filling it the way Apple's does.
+                .frame(width: 92, height: 92)
 
                 Text(title)
                     .font(.footnote.weight(.medium))
@@ -841,7 +847,7 @@ private struct PlaceCircle: View {
                         .lineLimit(1)
                 }
             }
-            .frame(width: 78)
+            .frame(width: 98)
         }
         .buttonStyle(.plain)
         .contextMenu {
