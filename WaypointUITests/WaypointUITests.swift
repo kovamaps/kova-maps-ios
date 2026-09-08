@@ -408,6 +408,25 @@ final class WaypointUITests: XCTestCase {
         muteButton.tap()
         XCTAssertEqual(app.state, .runningForeground, "Unmuting mid-navigation should not crash the app")
         attachScreenshot("10b-mute-toggled")
+
+        let cardToggle = app.buttons["navigationBottomBarToggle"]
+        XCTAssertTrue(cardToggle.waitForExistence(timeout: 5))
+        cardToggle.tap()
+        let endRoute = app.buttons["endRouteButton"]
+        XCTAssertTrue(endRoute.waitForExistence(timeout: 5))
+        let soundAction = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Sound On'")).firstMatch
+        XCTAssertTrue(soundAction.waitForExistence(timeout: 5))
+        soundAction.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Sound Off'")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(endRoute.isHittable, "An action must not collapse the navigation card")
+        attachScreenshot("10c-navigation-card-action")
+        endRoute.tap()
+        // Ending a trip preserves the selected place; closing that card returns to search.
+        let closePlace = app.buttons["closeDetailButton"]
+        XCTAssertTrue(closePlace.waitForExistence(timeout: 5))
+        XCTAssertFalse(endRoute.exists)
+        closePlace.tap()
+        XCTAssertTrue(searchField.waitForExistence(timeout: 5))
     }
 
     // Add Stop should insert a real waypoint the route is recalculated through, not just a

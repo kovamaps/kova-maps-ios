@@ -21,6 +21,7 @@ enum UserTrackingMode {
 }
 
 struct MapScreen: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var viewModel = MapViewModel()
     @State private var searchViewModel = SearchViewModel()
     @State private var directionsViewModel = DirectionsViewModel()
@@ -239,7 +240,9 @@ struct MapScreen: View {
                         routeStroke(
                             coordinates: option.coordinates,
                             color: Color.blue.opacity(0.55),
-                            width: 5
+                            width: directionsViewModel.mode == .walking ? 3.5 : 5,
+                            dash: directionsViewModel.mode == .walking ? [1, 10] : [],
+                            casingWidth: directionsViewModel.mode == .walking ? 1.5 : 3
                         )
                     }
                 }
@@ -247,7 +250,12 @@ struct MapScreen: View {
                     if selected.transitSegments.isEmpty {
                         // Transit rides draw in the operator's own line colour (the J's gold, the
                         // G's green) rather than generic blue, matching how Apple colours the route.
-                        routeStroke(coordinates: selected.coordinates, color: selected.routeTint, width: 7)
+                        routeStroke(
+                            coordinates: selected.coordinates, color: selected.routeTint,
+                            width: directionsViewModel.mode == .walking ? 4.5 : 7,
+                            dash: directionsViewModel.mode == .walking ? [1, 12] : [],
+                            casingWidth: directionsViewModel.mode == .walking ? 1.5 : 3
+                        )
                     } else {
                         // A trip with a transfer isn't one colour. Each leg draws in the colour of
                         // the service you're on for it — the J brown up to the transfer, the A blue
@@ -300,7 +308,8 @@ struct MapScreen: View {
                                 coordinates: piece.coordinates,
                                 color: piece.color,
                                 width: piece.strokeStyle.lineWidth + 2,
-                                dash: piece.strokeStyle.dash
+                                dash: piece.strokeStyle.dash,
+                                casingWidth: navigationViewModel.isWalking ? 1.5 : 3
                             )
                         }
                     }
@@ -392,8 +401,14 @@ struct MapScreen: View {
         .onChange(of: sheetCoveredFraction, initial: true) { _, fraction in
             viewModel.bottomInsetFraction = fraction
         }
-        .animation(.smooth(duration: 0.4), value: navigationViewModel.isActive)
-        .animation(.smooth(duration: 0.3), value: networkMonitor.isConnected)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: navigationViewModel.isActive)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: networkMonitor.isConnected)
+        .transaction { transaction in
+            if reduceMotion {
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+        }
         .mapScope(mapScope)
         // `.task` covers a cold launch from Siri; the `onChange` covers an intent firing while
         // the app is already open, which `.task` alone would miss.
@@ -510,7 +525,8 @@ struct MapScreen: View {
                             at: followFrom,
                             heading: heading,
                             speed: location.speed,
-                            northUp: isNavigationNorthUp
+                            northUp: isNavigationNorthUp,
+                            distanceToManeuver: navigationViewModel.distanceToNextManeuver
                         )
                     }
                 } else if trackingMode == .follow, !isCameraUserControlled {
@@ -572,6 +588,7 @@ struct MapScreen: View {
         .onChange(of: viewModel.currentHeading) { _, newHeading in
             guard let newHeading, let location = viewModel.currentLocation else { return }
             guard trackingMode == .followHeading else { return }
+            guard !isCameraUserControlled else { return }
             // Rotation runs on its own throttle. It shares nothing with the GPS-follow path any
             // more: the compass fires far more often than fixes arrive, and on one shared clock
             // it was eating the budget and leaving the map trailing behind a moving rider.
@@ -588,7 +605,8 @@ struct MapScreen: View {
                         ),
                         heading: navigationViewModel.matchedCourse ?? newHeading,
                         speed: location.speed,
-                        northUp: isNavigationNorthUp
+                        northUp: isNavigationNorthUp,
+                        distanceToManeuver: navigationViewModel.distanceToNextManeuver
                     )
                 } else {
                     viewModel.orientToHeading(at: location, heading: newHeading, camera: currentCamera)
@@ -606,6 +624,7 @@ struct MapScreen: View {
                 isAddingStop: $isAddingDirectionsStop,
                 onStartNavigation: { route in
                     viewModel.navigationUsesRoadCamera = directionsViewModel.mode.usesRoadCamera
+                    viewModel.navigationIsWalking = directionsViewModel.mode == .walking
                     let name = searchViewModel.selectedResult?.title ?? directionsViewModel.destinationTitle
                     // The route's own endpoint is the most reliable destination coordinate —
                     // it's guaranteed to exist for any route that was actually computed, unlike
@@ -674,7 +693,8 @@ struct MapScreen: View {
                             ?? viewModel.currentHeading
                             ?? 0
                         animateCamera(duration: 0.6) {
-                            viewModel.followUser(at: location, heading: heading, speed: location.speed)
+                            viewModel.followUser(at: location, heading: heading, speed: location.speed,
+                                                 distanceToManeuver: navigationViewModel.distanceToNextManeuver)
                         }
                     }
                 },
@@ -911,6 +931,7 @@ struct MapScreen: View {
         directionsViewModel.mode = mode
         navigationViewModel.isWalking = mode == .walking
         viewModel.navigationUsesRoadCamera = mode.usesRoadCamera
+        viewModel.navigationIsWalking = mode == .walking
         let route = trip.route
         navigationViewModel.start(
             route: route,
@@ -934,7 +955,7 @@ struct MapScreen: View {
         let now = Date()
         guard now.timeIntervalSince(lastCameraAnimation) > duration * 0.6 else { return }
         lastCameraAnimation = now
-        withAnimation(linear ? .linear(duration: duration) : .smooth(duration: duration)) {
+        withAnimation(reduceMotion ? nil : (linear ? .linear(duration: duration) : .smooth(duration: duration))) {
             body()
         }
     }
@@ -949,7 +970,7 @@ struct MapScreen: View {
         let now = Date()
         guard now.timeIntervalSince(lastHeadingAnimation) > duration * 0.6 else { return }
         lastHeadingAnimation = now
-        withAnimation(linear ? .linear(duration: duration) : .smooth(duration: duration)) {
+        withAnimation(reduceMotion ? nil : (linear ? .linear(duration: duration) : .smooth(duration: duration))) {
             body()
         }
     }
@@ -978,7 +999,8 @@ struct MapScreen: View {
                     longitude: puckCoordinate(for: location).longitude
                 )
                 animateCamera(duration: 0.5) {
-                    viewModel.followUser(at: followFrom, heading: heading, speed: location.speed)
+                    viewModel.followUser(at: followFrom, heading: heading, speed: location.speed,
+                                         distanceToManeuver: navigationViewModel.distanceToNextManeuver)
                 }
             }
             return
@@ -1138,12 +1160,13 @@ struct MapScreen: View {
         coordinates: [CLLocationCoordinate2D],
         color: Color,
         width: CGFloat,
-        dash: [CGFloat] = []
+        dash: [CGFloat] = [],
+        casingWidth: CGFloat = 3
     ) -> some MapContent {
         MapPolyline(coordinates: coordinates)
             .stroke(
                 color.mix(with: .black, by: 0.45).opacity(0.85),
-                style: StrokeStyle(lineWidth: width + 3, lineCap: .round, lineJoin: .round, dash: dash)
+                style: StrokeStyle(lineWidth: width + casingWidth, lineCap: .round, lineJoin: .round, dash: dash)
             )
         MapPolyline(coordinates: coordinates)
             .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))

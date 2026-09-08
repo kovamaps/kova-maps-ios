@@ -271,15 +271,19 @@ final class MapViewModel {
     /// the zoom tied to speed. True for driving and cycling; false on foot or on a train, where a
     /// flat overhead view reads better and speed-based zoom just lurches.
     var navigationUsesRoadCamera = true
+    var navigationIsWalking = false
 
     func followUser(
         at location: CLLocation,
         heading: CLLocationDirection,
         speed: CLLocationSpeed = 0,
-        northUp: Bool = false
+        northUp: Bool = false,
+        distanceToManeuver: CLLocationDistance? = nil
     ) {
         let course = heading >= 0 ? heading : 0
-        let distance = navigationUsesRoadCamera ? Self.followDistance(forSpeed: speed) : 700
+        let distance = navigationUsesRoadCamera
+            ? Self.followDistance(forSpeed: speed, distanceToManeuver: distanceToManeuver)
+            : (navigationIsWalking ? 300 : 700)
         cameraPosition = .camera(
             MapCamera(
                 centerCoordinate: Self.coordinate(
@@ -307,12 +311,23 @@ final class MapViewModel {
     /// Apple pulls the camera back as you speed up — at 70mph the next turn is half a mile away
     /// and a 400m camera shows you nothing but tarmac, while in town that same camera is exactly
     /// right. Clamped at both ends so a bad speed reading can't throw the zoom.
-    static func followDistance(forSpeed speed: CLLocationSpeed) -> Double {
+    static func followDistance(
+        forSpeed speed: CLLocationSpeed,
+        distanceToManeuver: CLLocationDistance? = nil
+    ) -> Double {
         let slow = 3.0    // ~7mph
         let fast = 30.0   // ~67mph
         let clamped = min(max(speed.isFinite && speed > 0 ? speed : slow, slow), fast)
         let t = (clamped - slow) / (fast - slow)
-        return 350 + t * 750
+        let cruisingDistance = 350 + t * 750
+        guard let remaining = distanceToManeuver, remaining.isFinite, remaining >= 0 else {
+            return cruisingDistance
+        }
+        // Product tuning, not a measured reproduction of Apple's camera. Retain speed-based
+        // framing on long stretches; ease toward junction detail over the final 300 metres.
+        let approach = min(remaining / 300, 1)
+        let eased = approach * approach * (3 - 2 * approach)
+        return 350 + (cruisingDistance - 350) * eased
     }
 
     /// The point `metres` along `bearing` from a coordinate, on a sphere.

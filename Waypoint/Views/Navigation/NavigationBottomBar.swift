@@ -4,6 +4,7 @@ import SwiftUI
 /// into the destination row plus Add Stop, Share ETA, Report an Incident, Voice Controls, and
 /// End Route — matching Apple Maps' navigation sheet.
 struct NavigationBottomBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let arrival: String
     let minutes: String
     let distance: String
@@ -22,7 +23,6 @@ struct NavigationBottomBar: View {
     var onHeightChange: (CGFloat) -> Void = { _ in }
 
     @State private var isExpanded = false
-    @State private var dragTranslation: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -31,13 +31,12 @@ struct NavigationBottomBar: View {
             // an actual control with a real activate action — a bare .onTapGesture on a shape
             // isn't reliably exposed as one.
             Button {
-                withAnimation(.smooth(duration: 0.35)) { isExpanded.toggle() }
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded.toggle() }
             } label: {
                 Capsule()
                     .fill(.secondary.opacity(0.5))
                     .frame(width: 40, height: 5)
-                    .padding(.top, 8)
-                    .padding(.bottom, 4)
+                    .frame(width: 80, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -53,28 +52,21 @@ struct NavigationBottomBar: View {
                 expandedContent
                     .padding(.horizontal, 14)
                     .padding(.bottom, 16)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
             }
         }
         .frame(maxWidth: .infinity)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28))
         .padding(.horizontal, 10)
         .contentShape(Rectangle())
-        .onTapGesture {
-            withAnimation(.smooth(duration: 0.35)) { isExpanded.toggle() }
-        }
-        // simultaneousGesture, not gesture: chaining a plain .gesture(DragGesture(...)) after
-        // .onTapGesture on the same view lets the two recognizers compete instead of coexist,
-        // which made a tap sometimes get eaten trying to resolve against the drag's
-        // minimumDistance — the same class of bug fixed in the search bar's glass capsule.
+        // Dragging can start anywhere on the card, but tap-to-expand belongs only to the
+        // summary/grabber. Tapping a voice or route action must not also collapse its parent.
         .simultaneousGesture(
             DragGesture(minimumDistance: 8)
-                .onChanged { value in dragTranslation = value.translation.height }
                 .onEnded { value in
-                    withAnimation(.smooth(duration: 0.35)) {
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
                         if value.translation.height < -40 { isExpanded = true }
                         else if value.translation.height > 40 { isExpanded = false }
-                        dragTranslation = 0
                     }
                 }
         )
@@ -83,6 +75,7 @@ struct NavigationBottomBar: View {
         } action: { newValue in
             onHeightChange(newValue)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("navigationBottomBar")
     }
 
@@ -93,6 +86,10 @@ struct NavigationBottomBar: View {
             stat(value: minutes, label: "min")
             Spacer()
             stat(value: distanceValue, label: distanceUnit)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded.toggle() }
         }
     }
 
