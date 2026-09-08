@@ -9,6 +9,19 @@ import XCTest
 /// cleanly, and getting that offset wrong silently dims or brightens the wrong half of a leg.
 @MainActor
 final class TransitRouteColoringTests: XCTestCase {
+    func testTransferStopAtSamePhysicalStationIsDrawnOnce() {
+        var route = jToATrip()
+        let transfer = CLLocationCoordinate2D(latitude: 40.71, longitude: -73.9)
+        route.transitStops = [
+            NamedStop(name: "Broadway Junction", coordinate: transfer),
+            NamedStop(name: "Broadway Junction", coordinate: .init(latitude: 40.71001, longitude: -73.9)),
+            NamedStop(name: "Fulton St", coordinate: .init(latitude: 40.72, longitude: -73.9)),
+        ]
+
+        XCTAssertEqual(route.uniqueTransitStops.count, 2)
+        XCTAssertEqual(route.uniqueTransitStops.map(\.name), ["Broadway Junction", "Fulton St"])
+    }
+
     /// Walk to the J, ride the J, transfer, ride the A. Coordinates are a simple ascending
     /// ladder — what's under test is the splitting, not the geometry.
     private func jToATrip() -> RouteOption {

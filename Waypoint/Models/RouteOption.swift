@@ -56,6 +56,18 @@ struct RouteOption: Identifiable {
         return coordinates[coordinates.count / 2]
     }
 
+    /// Google repeats a transfer station as the arrival of one ride and departure of the next.
+    /// Draw that physical station once instead of stacking two circles at the same coordinate.
+    var uniqueTransitStops: [NamedStop] {
+        var result: [NamedStop] = []
+        for stop in transitStops where !result.contains(where: {
+            MKMapPoint($0.coordinate).distance(to: MKMapPoint(stop.coordinate)) < 10
+        }) {
+            result.append(stop)
+        }
+        return result
+    }
+
     var formattedDuration: String {
         let formatter = travelTime >= 3600 ? Formatters.hoursAndMinutes : Formatters.minutesOnly
         return formatter.string(from: max(travelTime, 60)) ?? "—"

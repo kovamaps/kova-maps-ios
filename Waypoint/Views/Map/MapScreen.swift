@@ -186,7 +186,7 @@ struct MapScreen: View {
                     }
                 }
 
-                if let result = searchViewModel.selectedResult {
+                if let result = searchViewModel.selectedResult, !directionsViewModel.isActive {
                     Marker(result.title, coordinate: result.coordinate)
                         .tint(.indigo)
                 }
@@ -233,19 +233,8 @@ struct MapScreen: View {
                     }
                     .annotationTitles(.hidden)
                 }
-                // Draw alternates first (under), selected route last (on top). Alternates keep a
-                // muted blue rather than gray so every option reads as a route you can take.
-                ForEach(directionsViewModel.routeOptions) { option in
-                    if option.id != directionsViewModel.selectedRoute?.id {
-                        routeStroke(
-                            coordinates: option.coordinates,
-                            color: Color.blue.opacity(0.55),
-                            width: directionsViewModel.mode == .walking ? 3.5 : 5,
-                            dash: directionsViewModel.mode == .walking ? [1, 10] : [],
-                            casingWidth: directionsViewModel.mode == .walking ? 1.5 : 3
-                        )
-                    }
-                }
+                // The route card is the map selection: swiping to another option replaces the
+                // line instead of leaving every alternate tangled together on the map.
                 if let selected = directionsViewModel.selectedRoute {
                     if selected.transitSegments.isEmpty {
                         // Transit rides draw in the operator's own line colour (the J's gold, the
@@ -265,22 +254,35 @@ struct MapScreen: View {
                                 coordinates: segment.coordinates,
                                 color: segment.color,
                                 width: segment.strokeStyle.lineWidth,
-                                dash: segment.strokeStyle.dash
+                                dash: segment.strokeStyle.dash,
+                                casingWidth: segment.isWalk ? 1.5 : 2
                             )
                         }
                     }
-                }
-                ForEach(Array(directionsViewModel.routeOptions.enumerated()), id: \.element.id) { index, option in
-                    routeTimeBubbleAnnotation(index: index, option: option)
-                }
-                // Transit stops for the selected transit route.
-                if directionsViewModel.mode == .transit, let selected = directionsViewModel.selectedRoute {
-                    ForEach(selected.transitStops) { stop in
-                        Annotation(stop.name, coordinate: stop.coordinate) {
-                            Circle()
-                                .fill(.white)
-                                .frame(width: 10, height: 10)
-                                .overlay(Circle().stroke(.blue, lineWidth: 3))
+                    routeTimeBubbleAnnotation(
+                        index: directionsViewModel.routeOptions.firstIndex(where: { $0.id == selected.id }) ?? 0,
+                        option: selected
+                    )
+
+                    if let destination = selected.coordinates.last {
+                        Annotation(directionsViewModel.destinationTitle, coordinate: destination) {
+                            RouteEndpointMarker()
+                        }
+                        .annotationTitles(.hidden)
+                    }
+
+                    // Google exposes the boarding, transfer and arrival coordinates. Render
+                    // those real points once each; it does not expose every intermediate station.
+                    if directionsViewModel.mode == .transit {
+                        ForEach(selected.uniqueTransitStops) { stop in
+                            if selected.coordinates.last.map({
+                                MKMapPoint($0).distance(to: MKMapPoint(stop.coordinate)) >= 10
+                            }) ?? true {
+                                Annotation(stop.name, coordinate: stop.coordinate) {
+                                    TransitRouteStopMarker(color: transitColor(at: stop.coordinate, route: selected))
+                                }
+                                .annotationTitles(.hidden)
+                            }
                         }
                     }
                 }
@@ -1467,6 +1469,19 @@ struct MapScreen: View {
         }
     }
 
+    /// Colour a real boarding/transfer point from the ride geometry it lies nearest to. This
+    /// keeps a J-to-A transfer on the appropriate service colour without inventing stop data.
+    private func transitColor(at coordinate: CLLocationCoordinate2D, route: RouteOption) -> Color {
+        let point = MKMapPoint(coordinate)
+        let ride = route.transitSegments
+            .filter { !$0.isWalk }
+            .min { lhs, rhs in
+                lhs.coordinates.map { point.distance(to: MKMapPoint($0)) }.min() ?? .greatestFiniteMagnitude
+                    < rhs.coordinates.map { point.distance(to: MKMapPoint($0)) }.min() ?? .greatestFiniteMagnitude
+            }
+        return ride?.color ?? .blue
+    }
+
     private var originRegionForAddStop: MKCoordinateRegion? {
         guard let coordinate = viewModel.currentLocation?.coordinate else { return nil }
         return MKCoordinateRegion(center: coordinate, latitudinalMeters: 8000, longitudinalMeters: 8000)
@@ -1573,6 +1588,32 @@ private struct RouteTimeBubble: View {
             .shadow(radius: 2)
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Selected route destination. The user's location puck already represents the origin.
+private struct RouteEndpointMarker: View {
+    var body: some View {
+        Circle()
+            .fill(.blue)
+            .frame(width: 22, height: 22)
+            .overlay(Circle().stroke(.white, lineWidth: 3))
+            .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A boarding or transfer stop whose coordinate came from the transit provider.
+private struct TransitRouteStopMarker: View {
+    let color: Color
+
+    var body: some View {
+        Circle()
+            .fill(.white)
+            .frame(width: 10, height: 10)
+            .overlay(Circle().stroke(color, lineWidth: 2.5))
+            .shadow(color: .black.opacity(0.2), radius: 1, y: 1)
+            .accessibilityHidden(true)
     }
 }
 
