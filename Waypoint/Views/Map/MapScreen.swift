@@ -1967,11 +1967,14 @@ private struct TransitStationBead: View {
     let isMajor: Bool
 
     var body: some View {
+        // White, not `systemBackground`: Apple's transit beads stay white in dark mode, and
+        // `systemBackground` resolves to black there, which turned every pass-through station
+        // into a hole punched in the line.
         Circle()
-            .fill(isMajor ? color : Color(.systemBackground))
+            .fill(isMajor ? color : .white)
             .frame(width: isMajor ? 13 : 8, height: isMajor ? 13 : 8)
             .overlay(
-                Circle().stroke(isMajor ? Color(.systemBackground) : color, lineWidth: isMajor ? 2.5 : 2)
+                Circle().stroke(isMajor ? Color.white : color, lineWidth: isMajor ? 2.5 : 1.5)
             )
             // Enough to lift the bead off the line it sits on, without the halo Apple's don't have.
             .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
