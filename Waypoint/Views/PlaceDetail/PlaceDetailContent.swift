@@ -268,18 +268,6 @@ struct PlaceDetailContent: View {
                     UIApplication.shared.open(website)
                 }
             }
-            // Apple's own place card, drawn by MapKit rather than by us: their photography,
-            // their hours, their Look Around entry, in a sheet we don't lay out a pixel of.
-            // It's the one piece of genuinely first-party Apple Maps UI a third-party app can
-            // put on screen, and it stays a second opinion rather than the default because
-            // Google's reviews, photos and opening hours are richer in most of the places
-            // anyone actually searches for. Both, not either.
-            secondaryAction(
-                symbol: isResolvingAppleCard ? "ellipsis" : "map.fill",
-                title: "Apple"
-            ) {
-                Task { await showAppleCard() }
-            }
         }
     }
 
@@ -526,6 +514,25 @@ struct PlaceDetailContent: View {
                 }
                 if let address = place.formattedAddress {
                     detailRow(label: "Address", value: address, isLink: false, action: nil)
+                    Divider()
+                }
+                // Apple's own place card, drawn by MapKit rather than by us: their photography,
+                // their hours, their Look Around entry, in a sheet we don't lay out a pixel of.
+                // It's the one piece of genuinely first-party Apple Maps UI a third-party app
+                // can put on screen.
+                //
+                // A row down here rather than a chip in the action row at the top, because that
+                // row sizes its buttons equally and a fifth one squeezed "Directions" — the one
+                // thing everybody opens this card to press — down to a truncated stub. It also
+                // belongs here on the merits: Google's reviews, photos and hours are richer in
+                // most places anyone actually searches for, so Apple's card is the second
+                // opinion, not the default. Both, not either.
+                detailRow(
+                    label: "Apple Maps",
+                    value: isResolvingAppleCard ? "Loading…" : "View place card",
+                    isLink: true
+                ) {
+                    Task { await showAppleCard() }
                 }
             }
         }

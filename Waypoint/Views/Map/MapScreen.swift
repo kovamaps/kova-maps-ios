@@ -799,7 +799,15 @@ struct MapScreen: View {
             }
         }
         .onChange(of: searchViewModel.selectedResult) { _, newValue in
-            guard let newValue else { return }
+            // Not mid-trip: the driving camera is the one thing on screen a driver is relying on,
+            // and a flight off to a place would take it away from them and then have to fight the
+            // next fix to get it back.
+            guard let newValue, !navigationViewModel.isActive else { return }
+            // Selecting a place is asking the map to stop watching you and look at something
+            // else, which is what Apple does too. Without this the tracking mode is still
+            // `.follow`, and the very next GPS fix drags the camera off the place we just flew
+            // to and back onto the blue dot.
+            trackingMode = .off
             // 1200m is roughly the 0.01° span the old `centerCamera` call framed this at, so the
             // place lands at the zoom it always did — what changed is how the map gets there.
             flyCamera(to: newValue.coordinate, distance: 1200)
@@ -1041,9 +1049,6 @@ struct MapScreen: View {
         pitch: Double = 0,
         heading: CLLocationDirection = 0
     ) {
-        // Panning is the user taking the camera; a flight is the app taking it back, so this
-        // clears that flag rather than being blocked by it.
-        isCameraUserControlled = false
         cameraFlightToken += 1
         let token = cameraFlightToken
         cameraFlight = MapCameraFlight(
@@ -1059,12 +1064,25 @@ struct MapScreen: View {
         )
         let duration = MapCameraFlightPlan.duration(travelMetres: travel)
         cameraFlightEndsAt = Date().addingTimeInterval(duration)
+
+        // Reconciled against the camera we *aimed* at, not the one `currentCamera` is holding.
+        // That variable is only refreshed by `onMapCameraChange(frequency: .onEnd)`, and if the
+        // end-of-movement callback hasn't landed by the time this fires, it still describes the
+        // camera from *before* the flight — adopting that would set `cameraPosition` back to
+        // where the map started and yank it home the instant it arrived. The target is known
+        // exactly here, so there's no reason to go and ask.
+        let landing = MapCamera(
+            centerCoordinate: coordinate,
+            distance: distance,
+            heading: MapViewModel.shortWay(to: heading, from: currentCamera?.heading ?? 0),
+            pitch: pitch
+        )
         Task {
             try? await Task.sleep(for: .seconds(duration + 0.05))
             // A newer flight took off while this one was in the air; it owns the camera now and
             // will do its own reconciling.
-            guard cameraFlightToken == token, let landed = currentCamera else { return }
-            viewModel.adoptCamera(landed)
+            guard cameraFlightToken == token else { return }
+            viewModel.adoptCamera(landing)
         }
     }
 
