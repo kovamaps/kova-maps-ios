@@ -148,6 +148,14 @@ struct TransitSegment: Identifiable {
     /// to the distance-proportional estimate.
     var seconds: Double?
 
+    /// What actually gets stroked on the map. Defaults to `coordinates`, and is replaced by the
+    /// bundled MTA track alignment where that ride sits on it (see `MTASubwayLines.ridePath`).
+    ///
+    /// Kept separate from `coordinates` on purpose: `range` indexes into the route's own point
+    /// list and navigation progress is measured against it, so swapping in a longer, denser
+    /// path there would quietly break "how far along am I".
+    var drawnCoordinates: [CLLocationCoordinate2D]?
+
     /// Walking legs draw in the same grey Apple uses, so the coloured stretches read as "this
     /// is the part where you're on a train."
     @MainActor
@@ -157,6 +165,22 @@ struct TransitSegment: Identifiable {
             return official
         }
         return Color(hex: providerColor) ?? (isSubway ? .blue : .orange)
+    }
+
+    /// Snaps this leg's drawing geometry to the real track where the bundle covers it.
+    @MainActor
+    mutating func snapToTrackAlignment() {
+        guard !isWalk, isSubway, let label = lineLabel,
+              let start = coordinates.first, let end = coordinates.last
+        else { return }
+        let length = zip(coordinates, coordinates.dropFirst())
+            .reduce(0) { $0 + MKMapPoint($1.0).distance(to: MKMapPoint($1.1)) }
+        drawnCoordinates = MTASubwayLines.ridePath(
+            line: label,
+            from: start,
+            to: end,
+            referenceLength: length
+        )
     }
 
     /// Apple dots the walking legs rather than drawing them solid.

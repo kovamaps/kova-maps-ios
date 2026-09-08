@@ -288,7 +288,7 @@ struct MapScreen: View {
                         // ours was darkening the J's gold and the A's blue into something
                         // muddier and much heavier than what Apple draws.
                         ForEach(selected.transitSegments) { segment in
-                            MapPolyline(coordinates: segment.coordinates)
+                            MapPolyline(coordinates: segment.drawnCoordinates ?? segment.coordinates)
                                 .stroke(segment.color, style: segment.strokeStyle)
                         }
                     }

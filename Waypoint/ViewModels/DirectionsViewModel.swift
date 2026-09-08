@@ -319,6 +319,10 @@ final class DirectionsViewModel {
                 steps: option.transitSteps,
                 fallbackStops: option.transitStops
             )
+            // Once, here — not in the map's content closure, which re-runs on every location fix.
+            for index in beaded.transitSegments.indices {
+                beaded.transitSegments[index].snapToTrackAlignment()
+            }
             return beaded
         }
         selectedRouteID = routeOptions.first?.id

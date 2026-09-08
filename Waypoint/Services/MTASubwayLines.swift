@@ -69,4 +69,71 @@ enum MTASubwayLines {
     private static let byID: [String: Color] = Dictionary(
         uniqueKeysWithValues: all.map { ($0.id, $0.color) }
     )
+
+    private static let pointsByID: [String: [MKMapPoint]] = Dictionary(
+        uniqueKeysWithValues: all.map { ($0.id, $0.coordinates.map(MKMapPoint.init)) }
+    )
+
+    /// The real track alignment for one ride, sliced out of the bundled GTFS shape.
+    ///
+    /// Google's transit polyline is an approximation: it runs near-straight between stations
+    /// where the track actually curves, which is most of why our lines read as angular next to
+    /// Apple's. Apple draws the true alignment because they hold the shape data — and so do we,
+    /// in `MTASubwayLines.json`.
+    ///
+    /// Returns nil rather than guessing whenever the ride doesn't sit on the bundled path. The
+    /// bundle carries one representative shape per line, so an A to Lefferts — a branch that
+    /// shape doesn't cover — keeps Google's geometry instead of being dragged a mile onto the
+    /// Rockaway trunk. `referenceLength` is the Google leg's own length: a slice that runs far
+    /// longer or shorter means the two endpoints projected onto opposite branches, and it's
+    /// rejected too.
+    static func ridePath(
+        line: String,
+        from start: CLLocationCoordinate2D,
+        to end: CLLocationCoordinate2D,
+        referenceLength: CLLocationDistance
+    ) -> [CLLocationCoordinate2D]? {
+        guard let points = pointsByID[line.uppercased()], points.count >= 2 else { return nil }
+
+        let startPoint = MKMapPoint(start)
+        let endPoint = MKMapPoint(end)
+        guard let first = nearestIndex(to: startPoint, in: points),
+              let last = nearestIndex(to: endPoint, in: points),
+              first.distance <= snapTolerance,
+              last.distance <= snapTolerance,
+              first.index != last.index
+        else { return nil }
+
+        let lower = min(first.index, last.index)
+        let upper = max(first.index, last.index)
+        var slice = Array(points[lower...upper])
+        if first.index > last.index { slice.reverse() }
+
+        let length = zip(slice, slice.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
+        guard referenceLength > 0, length / referenceLength > 0.5, length / referenceLength < 1.8 else {
+            return nil
+        }
+
+        // Anchored to Google's own endpoints so the ride still meets the walking legs exactly.
+        // The nearest shape vertex can sit up to `snapTolerance` from the platform, and a gap
+        // there would be more visible than the curves this is fixing.
+        return [start] + slice.map(\.coordinate) + [end]
+    }
+
+    /// A station platform and the track vertex nearest it are rarely the same point — the shape
+    /// is simplified to ~25m and platforms sit beside the track — so this has to be loose enough
+    /// to match yet tight enough to reject a parallel branch.
+    private static let snapTolerance: CLLocationDistance = 150
+
+    private static func nearestIndex(
+        to point: MKMapPoint,
+        in points: [MKMapPoint]
+    ) -> (index: Int, distance: CLLocationDistance)? {
+        var best: (index: Int, distance: CLLocationDistance)?
+        for (index, candidate) in points.enumerated() {
+            let distance = point.distance(to: candidate)
+            if best == nil || distance < best!.distance { best = (index, distance) }
+        }
+        return best
+    }
 }
