@@ -1062,7 +1062,7 @@ struct MapScreen: View {
         } else if searchDetent == .height(collapsedHeight) {
             height = collapsedHeight
         } else {
-            height = screenHeight * 0.43
+            height = screenHeight * 0.47
         }
         return min(max(height / max(screenHeight, 1), 0), 0.9)
     }
@@ -1078,7 +1078,7 @@ struct MapScreen: View {
             return screenHeight * 0.428 + 12
         }
         if searchDetent == .height(collapsedHeight) { return collapsedHeight + 12 }
-        return screenHeight * 0.43 + 12
+        return screenHeight * 0.47 + 12
     }
 
     private var mapControlsOverlay: some View {
