@@ -27,6 +27,7 @@ final class TransitStationDotTests: XCTestCase {
     func testBeadsEveryStationOnTheRideNotJustTheEnds() {
         let dots = TransitStationDotBuilder.dots(
             steps: [step(line: "J", from: "Flushing Av", to: "Fulton St")],
+            segments: [],
             fallbackStops: []
         )
         // The old drawing put two dots on this ride. Apple shows the whole chain.
@@ -39,6 +40,7 @@ final class TransitStationDotTests: XCTestCase {
     func testOnlyTheEndsOfARideAreMajor() {
         let dots = TransitStationDotBuilder.dots(
             steps: [step(line: "J", from: "Flushing Av", to: "Fulton St")],
+            segments: [],
             fallbackStops: []
         )
         XCTAssertEqual(dots.filter(\.isMajor).count, 2)
@@ -54,6 +56,7 @@ final class TransitStationDotTests: XCTestCase {
                 step(line: "J", from: "Flushing Av", to: "Fulton St"),
                 step(line: "A", from: "Fulton St", to: "125 St")
             ],
+            segments: [],
             fallbackStops: []
         )
         let fulton = dots.filter { $0.name.contains("Fulton") }
@@ -69,6 +72,7 @@ final class TransitStationDotTests: XCTestCase {
                 step(line: "J", from: "Flushing Av", to: "Fulton St"),
                 step(line: "A", from: "Fulton St", to: "125 St")
             ],
+            segments: [],
             fallbackStops: []
         )
         XCTAssertEqual(Set(dots.compactMap(\.lineLabel)), ["J", "A"])
@@ -83,6 +87,7 @@ final class TransitStationDotTests: XCTestCase {
         let there = CLLocationCoordinate2D(latitude: 40.71, longitude: -73.94)
         let dots = TransitStationDotBuilder.dots(
             steps: [step(line: "B43", from: "Graham Av/Cook St", to: "Nowhere Terminal")],
+            segments: [],
             fallbackStops: [
                 NamedStop(name: "Graham Av/Cook St", coordinate: here),
                 NamedStop(name: "Nowhere Terminal", coordinate: there)
@@ -96,13 +101,14 @@ final class TransitStationDotTests: XCTestCase {
     func testAnUnresolvableLegWithNoStopsDrawsNothing() {
         let dots = TransitStationDotBuilder.dots(
             steps: [step(line: "B43", from: "Nowhere", to: "Elsewhere")],
+            segments: [],
             fallbackStops: []
         )
         XCTAssertTrue(dots.isEmpty)
     }
 
     func testAnEmptyItineraryDrawsNothing() {
-        XCTAssertTrue(TransitStationDotBuilder.dots(steps: [], fallbackStops: []).isEmpty)
+        XCTAssertTrue(TransitStationDotBuilder.dots(steps: [], segments: [], fallbackStops: []).isEmpty)
     }
 
     // MARK: The chain itself

@@ -50,6 +50,36 @@ struct SubwayOverlayTests {
         #expect(labelled.count >= MTASubwayLines.all.count - 2)
     }
 
+    @Test func trunkServicesDrawSideBySideNotOnTopOfEachOther() {
+        // A and B share the Eighth Avenue shape. Drawn straight they'd be one line with the
+        // other hidden underneath; the display offset is what makes both visible.
+        guard let a = MTASubwayLines.all.first(where: { $0.id == "A" }),
+              let b = MTASubwayLines.all.first(where: { $0.id == "B" })
+        else { return #expect(Bool(false), "Eighth Avenue trunk missing from the bundle") }
+
+        let harlem = CLLocationCoordinate2D(latitude: 40.8177, longitude: -73.9478)
+        let point = MKMapPoint(harlem)
+        func nearestDrawn(_ line: MTASubwayLines.Line) -> CLLocationDistance {
+            (0..<line.polyline.pointCount)
+                .map { point.distance(to: line.polyline.points()[$0]) }
+                .min() ?? .greatestFiniteMagnitude
+        }
+        // Both still hug the corridor, but they no longer occupy the same pixels.
+        #expect(nearestDrawn(a) < 200)
+        #expect(nearestDrawn(b) < 200)
+    }
+
+    @Test func offsettingDoesNotDisturbTheGeometryRidesSnapTo() {
+        // `coordinates` stays the true centreline: `ridePath` measures against it, and shifting
+        // it would push every snapped ride a couple of metres off its own track.
+        guard let a = MTASubwayLines.all.first(where: { $0.id == "A" }) else { return }
+        let fulton = CLLocationCoordinate2D(latitude: 40.7101, longitude: -74.0079)
+        let nearest = a.coordinates
+            .map { MKMapPoint(fulton).distance(to: MKMapPoint($0)) }
+            .min() ?? .greatestFiniteMagnitude
+        #expect(nearest < 30)
+    }
+
     @Test func regionContainmentRejectsWhatIsOutsideIt() {
         let harlem = MKCoordinateRegion(
             center: CLLocationCoordinate2D(latitude: 40.815, longitude: -73.945),

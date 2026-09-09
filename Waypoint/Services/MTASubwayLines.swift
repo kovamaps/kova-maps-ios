@@ -43,11 +43,14 @@ enum MTASubwayLines {
                 let coordinates = raw.points.compactMap {
                     $0.count == 2 ? CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) : nil
                 }
+                // The drawn line is nudged off the true centreline; `coordinates` keeps the
+                // real geometry, because ride snapping measures against it.
+                let drawn = offset(coordinates, meters: displayOffsetMetres(for: id))
                 return Line(
                     id: id,
                     color: Color(hex: raw.color) ?? .gray,
                     coordinates: coordinates,
-                    polyline: MKPolyline(coordinates: coordinates, count: coordinates.count)
+                    polyline: MKPolyline(coordinates: drawn, count: drawn.count)
                 )
             }
         } catch {
@@ -69,6 +72,49 @@ enum MTASubwayLines {
     private static let byID: [String: Color] = Dictionary(
         uniqueKeysWithValues: all.map { ($0.id, $0.color) }
     )
+
+    /// How far to shift each trunk's drawn line sideways off the shared centreline.
+    ///
+    /// Services that run the same tracks have the same GTFS shape, so drawing them straight
+    /// stacks four lines in exactly one place and only the last one painted is visible — Eighth
+    /// Avenue was a single blue line with the B and D hidden underneath it. Apple lays them side
+    /// by side, which is where the blue-beside-orange corridor comes from. A couple of metres is
+    /// enough: at street zoom it separates them, and at city zoom they still read as one trunk.
+    private static func displayOffsetMetres(for service: String) -> Double {
+        switch service {
+        case "A", "C", "E": -2.4
+        case "B", "D", "F", "FX", "M": 2.4
+        case "1", "2", "3": -2.4
+        case "4", "5", "6", "6X": 0
+        case "7", "7X": 2.4
+        case "N", "Q", "R", "W": 2.4
+        default: 0
+        }
+    }
+
+    /// Shifts a path perpendicular to its own direction of travel, so the nudge follows every
+    /// curve instead of sliding the whole line one compass direction.
+    private static func offset(
+        _ coordinates: [CLLocationCoordinate2D],
+        meters: Double
+    ) -> [CLLocationCoordinate2D] {
+        guard coordinates.count > 1, meters != 0 else { return coordinates }
+        return coordinates.indices.map { index in
+            let before = coordinates[max(0, index - 1)]
+            let after = coordinates[min(coordinates.count - 1, index + 1)]
+            let latitude = coordinates[index].latitude
+            let longitudeScale = max(cos(latitude * .pi / 180), 0.2)
+            let east = (after.longitude - before.longitude) * 111_320 * longitudeScale
+            let north = (after.latitude - before.latitude) * 111_320
+            let length = hypot(east, north)
+            guard length > 0 else { return coordinates[index] }
+            return CLLocationCoordinate2D(
+                latitude: latitude + (east / length * meters) / 111_320,
+                longitude: coordinates[index].longitude
+                    + (-north / length * meters) / (111_320 * longitudeScale)
+            )
+        }
+    }
 
     /// One of Apple's line-letter roundels — the "A" in a blue circle sitting on the line.
     struct Bullet: Identifiable, Equatable {

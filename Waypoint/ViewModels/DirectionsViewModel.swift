@@ -317,6 +317,7 @@ final class DirectionsViewModel {
             var beaded = option
             beaded.transitStationDots = TransitStationDotBuilder.dots(
                 steps: option.transitSteps,
+                segments: option.transitSegments,
                 fallbackStops: option.transitStops
             )
             // Once, here — not in the map's content closure, which re-runs on every location fix.

@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import MapKit
 
 /// One station bead on a transit route.
 ///
@@ -32,6 +33,7 @@ enum TransitStationDotBuilder {
     /// which is no worse than what was drawn before.
     static func dots(
         steps: [TransitStep],
+        segments: [TransitSegment],
         fallbackStops: [NamedStop]
     ) -> [TransitStationDot] {
         guard !steps.isEmpty else { return [] }
@@ -39,7 +41,7 @@ enum TransitStationDotBuilder {
         var dots: [TransitStationDot] = []
         var unresolved: [TransitStep] = []
 
-        for step in steps {
+        for (stepIndex, step) in steps.enumerated() {
             guard let chain = MTASubwayData.rideStops(
                 line: step.displayLine,
                 from: step.departureStop,
@@ -49,7 +51,28 @@ enum TransitStationDotBuilder {
                 continue
             }
 
-            for (index, stop) in chain.enumerated() {
+            // The ride's own geometry, used to sanity-check the chain the names resolved to.
+            let ridePoints = segments
+                .first { $0.rideIndex == stepIndex }?
+                .coordinates
+                .map(MKMapPoint.init)
+
+            // A name match alone can land on the wrong branch — "Rockaway Blvd" resolves on both
+            // the Lefferts and Far Rockaway A patterns — so a stop is only beaded when its
+            // published position also sits on the geometry Google actually returned for this
+            // ride. If the whole chain fails that test the leg falls back to Google's two ends
+            // rather than beading a route the train never took.
+            let verified = chain.filter { stop in
+                guard let ridePoints, !ridePoints.isEmpty else { return true }
+                let point = MKMapPoint(stop.coordinate)
+                return ridePoints.contains { point.distance(to: $0) < geometryTolerance }
+            }
+            guard verified.count >= 2 else {
+                unresolved.append(step)
+                continue
+            }
+
+            for (index, stop) in verified.enumerated() {
                 dots.append(
                     TransitStationDot(
                         name: stop.name,
@@ -58,7 +81,7 @@ enum TransitStationDotBuilder {
                         // The ends of every ride. A transfer is the exit of one leg and the
                         // boarding of the next, so it comes out solid from both sides without
                         // needing to be special-cased.
-                        isMajor: index == 0 || index == chain.count - 1
+                        isMajor: index == 0 || index == verified.count - 1
                     )
                 )
             }
@@ -82,4 +105,9 @@ enum TransitStationDotBuilder {
 
         return dots
     }
+
+    /// The bundled shape is simplified to ~25m and a platform sits beside the track, so this has
+    /// to be loose. It only needs to be tight enough to separate two branches, which diverge by
+    /// far more than this the moment they split.
+    private static let geometryTolerance: CLLocationDistance = 400
 }

@@ -39,9 +39,10 @@ enum MapMode: String, CaseIterable, Identifiable {
     /// `Sendable`, so a global constant of one can't cross isolation boundaries under strict
     /// concurrency. Building it on demand costs nothing next to rendering the map.
     private var transitPointsOfInterest: PointOfInterestCategories {
+        // No `.publicTransport`: the map draws its own station labels, carrying the service
+        // bullets MapKit's don't, and leaving MapKit's on put two labels on every station.
         .including([
-            .publicTransport, .airport,
-            .landmark, .nationalMonument, .park, .stadium, .museum
+            .airport, .landmark, .nationalMonument, .park, .stadium, .museum
         ])
     }
 

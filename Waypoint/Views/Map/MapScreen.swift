@@ -206,9 +206,10 @@ struct MapScreen: View {
                 // Stations come in later than the lines: at the zoom where you're reading
                 // street names, not the one where you're seeing the system.
                 ForEach(visibleSubwayStations) { station in
-                    Annotation(station.name, coordinate: station.coordinate) {
-                        SubwayStationMarker()
+                    Annotation("", coordinate: station.coordinate) {
+                        SubwayStationLabel(station: station)
                     }
+                    .annotationTitles(.hidden)
                 }
 
                 if let result = searchViewModel.selectedResult {
@@ -2043,15 +2044,49 @@ private struct SubwayBulletStack: View {
     }
 }
 
-/// A station on the browse map. Small and neutral on purpose — the line underneath already
-/// carries the colour, and Apple's station dots don't compete with it.
-private struct SubwayStationMarker: View {
+/// A station on the browse map: the platform capsule, the name, and a roundel for every service
+/// calling there — Apple's "135 St ⒷⒸ".
+///
+/// The name is drawn here rather than handed to `Annotation`'s title so it can sit inline with
+/// the bullets; a MapKit title would stack underneath and split the station across two rows.
+private struct SubwayStationLabel: View {
+    let station: MTASubwayData.Station
+
     var body: some View {
-        Circle()
-            .fill(.white)
-            .frame(width: 7, height: 7)
-            .overlay(Circle().stroke(Color(.systemGray), lineWidth: 1.5))
-            .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
+        HStack(spacing: 3) {
+            Capsule()
+                .fill(.white)
+                .frame(width: 9, height: 6)
+                .overlay(Capsule().stroke(.black.opacity(0.45), lineWidth: 0.5))
+
+            Text(station.name)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .shadow(color: .black, radius: 1.5)
+
+            HStack(spacing: 2) {
+                ForEach(station.lines, id: \.self) { line in
+                    Text(line.replacingOccurrences(of: "X", with: ""))
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .foregroundStyle(Self.usesDarkText(line) ? Color.black : Color.white)
+                        .frame(width: 17, height: 17)
+                        .background(
+                            MTASubwayLines.officialColor(forLine: line) ?? Color.gray,
+                            in: Circle()
+                        )
+                }
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(station.name) station, \(station.lines.joined(separator: ", ")) trains")
+    }
+
+    /// The Broadway line's yellow is too light to carry white text — the MTA prints those
+    /// bullets with black letters, and so does Apple.
+    private static func usesDarkText(_ line: String) -> Bool {
+        ["N", "Q", "R", "W"].contains(line)
     }
 }
 
