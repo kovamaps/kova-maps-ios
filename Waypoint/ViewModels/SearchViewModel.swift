@@ -45,6 +45,9 @@ final class SearchViewModel {
     /// SF Symbol for the map pins of the active category — a fork on a gas station would be
     /// worse than no icon.
     private(set) var categorySymbol = "mappin"
+    /// Kept so "Search Here" can rerun the same category at the new map centre. The title alone
+    /// isn't enough to search with — the Google place types are what the request actually needs.
+    private var activeCategoryTypes: [String] = []
     private(set) var categoryResults: [DetailedPlace] = [] {
         didSet { categoryPins = categoryResults.compactMap { CategoryPin(place: $0) } }
     }
@@ -84,6 +87,7 @@ final class SearchViewModel {
             return
         }
         activeCategory = title
+        activeCategoryTypes = includedTypes
         categorySymbol = symbol
         categoryResults = []
         categoryErrorMessage = nil
@@ -93,6 +97,19 @@ final class SearchViewModel {
         // the completer, but the category results take precedence over suggestions in the list,
         // and typing anything else drops the category (see SearchSheet's queryText onChange).
         queryText = title
+        runCategorySearch(title: title, includedTypes: includedTypes, coordinate: coordinate)
+    }
+
+    /// "Search Here" for a category: the same query, re-centred, without the toggle-off behaviour
+    /// `browseCategory` has when you tap an already-active pill.
+    private func refreshActiveCategory(at coordinate: CLLocationCoordinate2D) {
+        guard let title = activeCategory else { return }
+        categoryTask?.cancel()
+        lastSearchCenter = coordinate
+        runCategorySearch(title: title, includedTypes: activeCategoryTypes, coordinate: coordinate)
+    }
+
+    private func runCategorySearch(title: String, includedTypes: [String], coordinate: CLLocationCoordinate2D) {
         categoryTask = Task {
             isLoadingCategory = true
             defer { isLoadingCategory = false }
@@ -118,6 +135,7 @@ final class SearchViewModel {
             queryText = ""
         }
         activeCategory = nil
+        activeCategoryTypes = []
         categoryResults = []
         categoryErrorMessage = nil
         isLoadingCategory = false
@@ -135,7 +153,12 @@ final class SearchViewModel {
         if let last = lastSearchCenter {
             let distance = CLLocation(latitude: last.latitude, longitude: last.longitude)
                 .distance(from: CLLocation(latitude: newCenter.latitude, longitude: newCenter.longitude))
-            if distance > 400 && (isSearching || selectedResult != nil || queryText.isEmpty == false) {
+            // Only once there's an actual place-anchored search on screen — a selected result
+            // or a browsed category — not just because there's leftover text in the search
+            // field. That text sat in the field for browsing too (`queryText = title` above),
+            // so this used to pop up on any 400m pan whether or not you'd actually searched
+            // anything, which is not what Apple's own "Search Here" does.
+            if distance > 400 && (selectedResult != nil || activeCategory != nil) {
                 showSearchHereButton = true
             }
         }
@@ -154,8 +177,14 @@ final class SearchViewModel {
     }
     
     func searchInCurrentRegion(center: CLLocationCoordinate2D) {
-        lastSearchCenter = center
         showSearchHereButton = false
+        if activeCategory != nil {
+            // The one case with an actual query to rerun: browsing a category, re-centred.
+            // A single selected place has nothing to search again — it's already the one result.
+            refreshActiveCategory(at: center)
+        } else {
+            lastSearchCenter = center
+        }
         if let region = lastRegionCenter {
             let mkRegion = MKCoordinateRegion(center: region, latitudinalMeters: 5000, longitudinalMeters: 5000)
             updateSearchRegion(mkRegion)

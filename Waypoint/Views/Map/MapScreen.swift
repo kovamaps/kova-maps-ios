@@ -191,7 +191,7 @@ struct MapScreen: View {
                     // coordinates form re-copied all 29 lines' points each time.
                     ForEach(MTASubwayLines.all) { line in
                         MapPolyline(line.polyline)
-                            .stroke(line.color, style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+                            .stroke(line.color, style: StrokeStyle(lineWidth: subwayLineWidth, lineCap: .round, lineJoin: .round))
                     }
                     // Apple's line roundels — the "A" in its blue circle, stacked where
                     // services share a corridor. A coloured line with nothing on it doesn't say
@@ -215,7 +215,7 @@ struct MapScreen: View {
                 // `visibleBusStops`.
                 ForEach(visibleBusStops) { stop in
                     Annotation("", coordinate: stop.coordinate) {
-                        BusStopLabel(stop: stop)
+                        BusStopLabel(stop: stop, showsName: (currentCamera?.distance ?? 0) < 850)
                     }
                     .annotationTitles(.hidden)
                 }
@@ -298,7 +298,6 @@ struct MapScreen: View {
                     }
                 }
                 if let selected = directionsViewModel.selectedRoute {
-                    congestionOverlay(for: selected, width: 7)
                     if selected.transitSegments.isEmpty {
                         // Transit rides draw in the operator's own line colour (the J's gold, the
                         // G's green) rather than generic blue, matching how Apple colours the route.
@@ -317,6 +316,12 @@ struct MapScreen: View {
                                 .stroke(segment.color, style: segment.strokeStyle)
                         }
                     }
+                    // After the route stroke, not before: `@MapContentBuilder` draws in
+                    // declaration order, so this has to sit on top of the casing and fill it's
+                    // meant to paint over, or the stroke's own casing (width + 3) simply hides a
+                    // colouring drawn underneath it — which is what was making the amber/red
+                    // vanish the moment a route redrew.
+                    congestionOverlay(for: selected, width: 7)
                 }
                 // No bubbles on a transit map. Apple puts the times in the card for transit,
                 // not on the line, and with one itinerary drawn there's nothing left for a
@@ -347,9 +352,6 @@ struct MapScreen: View {
                     // A transit trip in progress keeps its per-line colours — the leg you're on
                     // and the ones still ahead at full strength, the ones already ridden dimmed,
                     // so a glance tells you both where you are and which train you're on next.
-                    if let active = navigationViewModel.route {
-                        congestionOverlay(for: active, width: 9)
-                    }
                     ForEach(navigationViewModel.drawableSegments) { piece in
                         if piece.isTraveled {
                             // The road behind you is a faint trace, not a second bright line
@@ -372,6 +374,11 @@ struct MapScreen: View {
                                 dash: piece.strokeStyle.dash
                             )
                         }
+                    }
+                    // Same reordering as the preview route above: on top of the casing, not
+                    // under it, or the road ahead's opaque casing hides it completely.
+                    if let active = navigationViewModel.route {
+                        congestionOverlay(for: active, width: 9)
                     }
                 }
             }
@@ -1000,6 +1007,18 @@ struct MapScreen: View {
             .sorted { $0.1 < $1.1 }
             .prefix(limit)
             .map(\.0)
+    }
+
+    /// Apple's subway lines thicken as you zoom in rather than holding one width across every
+    /// scale — thin enough at city zoom that 29 overlapping trunks don't turn into a solid mass,
+    /// thick enough at street zoom to read as the dominant thing on screen, the way theirs does.
+    private var subwayLineWidth: CGFloat {
+        switch currentCamera?.distance ?? .greatestFiniteMagnitude {
+        case ..<3_000: 5.5
+        case ..<9_000: 4.5
+        case ..<22_000: 3.5
+        default: 2.5
+        }
     }
 
     private var shouldDrawTransitLines: Bool {
@@ -2057,19 +2076,32 @@ private struct TransitStationBead: View {
     }
 }
 
-/// A bus stop on the browse map: a small square marker (Apple's own bus-stop glyph) with up to
-/// two route badges. Capped at two rather than the full list — a stop served by six routes would
-/// otherwise draw a badge chain wider than the street it sits on.
+/// A bus stop on the browse map: the bus glyph, up to two route badges, and the stop name —
+/// the same "capsule, name, badges" shape as `SubwayStationLabel`, just at a smaller scale
+/// befitting eleven thousand of them instead of a few hundred.
+///
+/// The name is only worth showing at all at the closer of the two bus-visibility zooms — Sol's
+/// original bus overlay left it off entirely, but next to a subway station with a name label the
+/// unlabelled bus icons read as unfinished. Route badges cap at two for the same reason a stop
+/// served by six lines would otherwise draw a chain wider than the street it sits on.
 private struct BusStopLabel: View {
     let stop: MTASubwayData.BusStop
+    let showsName: Bool
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 3) {
             Image(systemName: "bus.fill")
                 .font(.system(size: 8, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 14, height: 14)
                 .background(Color.blue, in: RoundedRectangle(cornerRadius: 4))
+            if showsName {
+                Text(stop.name)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .shadow(color: .black, radius: 1.5)
+            }
             ForEach(Array(stop.routes.prefix(2)), id: \.self) { route in
                 Text(route)
                     .font(.system(size: 8, weight: .bold))
@@ -2081,7 +2113,7 @@ private struct BusStopLabel: View {
         }
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Bus stop, \(stop.routes.joined(separator: ", "))")
+        .accessibilityLabel("\(stop.name) bus stop, \(stop.routes.joined(separator: ", "))")
     }
 }
 

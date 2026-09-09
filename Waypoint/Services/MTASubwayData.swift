@@ -128,23 +128,36 @@ enum MTASubwayData {
     /// aliasing to merge), so this only needs to union routes onto a shared id.
     struct BusStop: Identifiable {
         let id: String
+        let name: String
         let coordinate: CLLocationCoordinate2D
         let routes: [String]
     }
 
     static let busStops: [BusStop] = {
-        var byStop: [String: (coordinate: CLLocationCoordinate2D, routes: Set<String>)] = [:]
+        var byStop: [String: (name: String, coordinate: CLLocationCoordinate2D, routes: Set<String>)] = [:]
         for (route, directions) in patterns where !subwayRoutes.contains(route) {
             for pattern in directions.values {
                 for stop in pattern.stops {
-                    byStop[stop.id, default: (stop.coordinate, [])].routes.insert(route)
+                    byStop[stop.id, default: (stop.name, stop.coordinate, [])].routes.insert(route)
                 }
             }
         }
         return byStop.map { id, entry in
-            BusStop(id: id, coordinate: entry.coordinate, routes: entry.routes.sorted())
+            BusStop(
+                id: id,
+                name: displayName(forBusStop: entry.name),
+                coordinate: entry.coordinate,
+                routes: entry.routes.sorted()
+            )
         }
     }()
+
+    /// The bundle publishes bus stops as "SEAVIEW AV/PENNSYLVANIA AV" — all caps, cross streets
+    /// joined with a slash. Title-cased with an ampersand, it reads the way Apple's own bus stop
+    /// labels do ("Seaview Av & Pennsylvania Av") instead of shouting the intersection.
+    private static func displayName(forBusStop rawName: String) -> String {
+        rawName.replacingOccurrences(of: "/", with: " & ").capitalized
+    }
 
     /// Spatial indices over the two overlays above, built once. The browse map queries these on
     /// every camera update, so this is where the cost of "11,000 bus stops" actually has to be
