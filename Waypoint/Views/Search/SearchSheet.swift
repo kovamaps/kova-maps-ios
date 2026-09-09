@@ -820,10 +820,10 @@ private struct PlaceCircle: View {
                         Circle().fill(tint.gradient)
                     }
                     if let emoji, !emoji.isEmpty {
-                        Text(emoji).scaledFont(size: 28, relativeTo: .title)
+                        Text(emoji).scaledFont(size: 38, relativeTo: .title)
                     } else {
                         Image(systemName: symbol)
-                            .scaledFont(size: 28, weight: .semibold, relativeTo: .title)
+                            .scaledFont(size: 38, weight: .semibold, relativeTo: .title)
                             .foregroundStyle(isPlaceholder ? AnyShapeStyle(Color.secondary) : AnyShapeStyle(.white))
                     }
                 }

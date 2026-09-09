@@ -8,6 +8,7 @@ import SwiftUI
 /// the suggestions list without claiming more precision than the data actually supports.
 enum PlaceCategoryIcon {
     private static let rules: [(keywords: [String], symbol: String, color: Color)] = [
+        (["gym", "fitness", "yoga"], "figure.run", .pink),
         (["mcdonald", "burger", "wendy", "kfc", "taco bell", "chick-fil-a", "pizza", "restaurant",
           "grill", "kitchen", "diner", "bbq", "sushi", "chipotle", "subway", "deli"], "fork.knife", .orange),
         (["starbucks", "coffee", "cafe", "café", "espresso", "dunkin"], "cup.and.saucer.fill", .brown),
@@ -15,20 +16,33 @@ enum PlaceCategoryIcon {
         (["hotel", "inn", "motel", "resort", "suites"], "bed.double.fill", .purple),
         (["hospital", "medical", "clinic", "urgent care", "pharmacy", "cvs", "walgreens"], "cross.case.fill", .red),
         (["bank", "credit union", "atm", "chase", "wells fargo"], "banknote.fill", .green),
-        (["school", "university", "college", "academy"], "graduationcap.fill", .indigo),
+        (["school", "university", "college", "academy", "campus", "ccny", "cuny", "nyu", "suny"],
+         "graduationcap.fill", .brown),
         (["park", "playground", "trail", "garden"], "tree.fill", .green),
         (["grocery", "market", "supermarket", "walmart", "target", "costco", "trader joe", "whole foods"], "cart.fill", .yellow),
-        (["gym", "fitness", "yoga"], "figure.run", .pink),
         (["airport"], "airplane", .cyan),
         (["bar", "pub", "lounge", "brewery", "tavern"], "wineglass.fill", .purple),
         (["theater", "theatre", "cinema", "movie"], "film.fill", .indigo),
     ]
 
+    /// Home and Work are user labels, not inferred business categories. Match the whole title
+    /// so a place such as Home Depot or Workshop is never misrepresented.
+    private static let labelRules: [(titles: Set<String>, symbol: String, color: Color)] = [
+        (["home", "my home", "house"], "house.fill", Color(red: 0.32, green: 0.74, blue: 0.93)),
+        (["work", "my work", "office"], "briefcase.fill", .blue),
+        (["school", "my school"], "graduationcap.fill", .brown),
+        (["gym", "my gym"], "figure.run", .pink),
+    ]
+
     static func icon(for text: String) -> (symbol: String, color: Color) {
         let lowercased = text.lowercased()
+        let trimmed = lowercased.trimmingCharacters(in: .whitespacesAndNewlines)
+        for rule in labelRules where rule.titles.contains(trimmed) {
+            return (rule.symbol, rule.color)
+        }
         for rule in rules where rule.keywords.contains(where: lowercased.contains) {
             return (rule.symbol, rule.color)
         }
-        return ("mappin.circle.fill", .gray)
+        return ("mappin", Color(red: 0.91, green: 0.28, blue: 0.41))
     }
 }

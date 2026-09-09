@@ -40,8 +40,10 @@ enum MapMode: String, CaseIterable, Identifiable {
             .standard(elevation: .realistic, pointsOfInterest: .all, showsTraffic: true)
         case .transit:
             // The one exception: subway lines are drawn as flat overlays on top of this, and
-            // raised buildings push them behind geometry they're meant to sit over.
-            .standard(elevation: .flat, pointsOfInterest: .all, showsTraffic: false)
+            // raised buildings push them behind geometry they're meant to sit over. Transit's
+            // official rail/station/bus overlays carry the useful detail here; Explore-style
+            // business POIs compete with those labels and make this mode look unchanged.
+            .standard(elevation: .flat, pointsOfInterest: .excludingAll, showsTraffic: false)
         case .satellite:
             // Apple's "Satellite" keeps road and place labels over the imagery, which is
             // `.hybrid`. Plain `.imagery` drops every label and reads as a different mode.
