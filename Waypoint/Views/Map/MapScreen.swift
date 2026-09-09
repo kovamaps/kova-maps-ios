@@ -964,14 +964,15 @@ struct MapScreen: View {
     /// every location fix, and a linear scan (worst case 11,000 bus stops) on every one of those
     /// was the actual cost, not the annotation views themselves.
     private var visibleSubwayBullets: [MTASubwayLines.BulletCluster] {
-        guard let center = mapCenter, let distance = currentCamera?.distance, distance < 22_000
+        guard drawsSystemwideTransit,
+              let center = mapCenter, let distance = currentCamera?.distance, distance < 22_000
         else { return [] }
         let radius = max(distance, 1_000) * 0.8
         return MTASubwayLines.bulletIndex.items(within: radius, of: center)
     }
 
     private var visibleSubwayStations: [MTASubwayData.Station] {
-        guard mapMode.showsTransitLines,
+        guard drawsSystemwideTransit,
               let center = mapCenter, let distance = currentCamera?.distance, distance < 9_000
         else { return [] }
         let radius = max(700, distance * 0.65)
@@ -982,7 +983,7 @@ struct MapScreen: View {
     /// and the alternative is turning several thousand official MTA stops into map noise at
     /// neighbourhood scale.
     private var visibleBusStops: [MTASubwayData.BusStop] {
-        guard mapMode.showsTransitLines,
+        guard drawsSystemwideTransit,
               let center = mapCenter, let distance = currentCamera?.distance, distance < 1_800
         else { return [] }
         let radius = max(450, distance * 0.7)
@@ -1009,6 +1010,19 @@ struct MapScreen: View {
             .map(\.0)
     }
 
+    /// See `TransitOverlayVisibility`: the map-mode button governs *browsing*, so picking a
+    /// route or a place puts the whole-network overlay away and leaves the route on its own.
+    private var drawsSystemwideTransit: Bool {
+        TransitOverlayVisibility(
+            modeShowsTransit: mapMode.showsTransitLines,
+            hasDirections: directionsViewModel.isActive,
+            isNavigating: navigationViewModel.isActive,
+            hasSelectedPlace: searchViewModel.selectedResult != nil,
+            isBrowsingCategory: searchViewModel.activeCategory != nil
+        )
+        .drawsSystemwideTransit
+    }
+
     /// Apple's subway lines thicken as you zoom in rather than holding one width across every
     /// scale — thin enough at city zoom that 29 overlapping trunks don't turn into a solid mass,
     /// thick enough at street zoom to read as the dominant thing on screen, the way theirs does.
@@ -1022,7 +1036,7 @@ struct MapScreen: View {
     }
 
     private var shouldDrawTransitLines: Bool {
-        guard mapMode.showsTransitLines, let center = mapCenter else { return false }
+        guard drawsSystemwideTransit, let center = mapCenter else { return false }
         let inRegion = (40.4...41.1).contains(center.latitude)
             && (-74.35...(-73.6)).contains(center.longitude)
         let zoomedIn = (currentCamera?.distance ?? 0) < 45_000
