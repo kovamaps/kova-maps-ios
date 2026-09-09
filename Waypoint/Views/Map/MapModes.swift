@@ -25,6 +25,16 @@ enum MapMode: String, CaseIterable, Identifiable {
     /// a standard map. See `MTASubwayLines`.
     var showsTransitLines: Bool { self == .transit }
 
+    /// Apple's transit map keeps orientation landmarks while dropping the wall of shops and
+    /// restaurants from Explore. Public transport, parks and major landmarks remain useful to
+    /// a rider; ordinary businesses do not.
+    private var transitPointsOfInterest: PointOfInterestCategories {
+        .including([
+            .publicTransport, .airport,
+            .landmark, .nationalMonument, .park, .stadium, .museum,
+        ])
+    }
+
     var style: MapStyle {
         switch self {
         // `.realistic` is what gives you Apple's 3D buildings and terrain once the map is
@@ -43,7 +53,7 @@ enum MapMode: String, CaseIterable, Identifiable {
             // raised buildings push them behind geometry they're meant to sit over. Transit's
             // official rail/station/bus overlays carry the useful detail here; Explore-style
             // business POIs compete with those labels and make this mode look unchanged.
-            .standard(elevation: .flat, pointsOfInterest: .excludingAll, showsTraffic: false)
+            .standard(elevation: .flat, pointsOfInterest: transitPointsOfInterest, showsTraffic: false)
         case .satellite:
             // Apple's "Satellite" keeps road and place labels over the imagery, which is
             // `.hybrid`. Plain `.imagery` drops every label and reads as a different mode.
