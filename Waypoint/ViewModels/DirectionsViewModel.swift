@@ -31,9 +31,7 @@ final class DirectionsViewModel {
             case .automobile: return .automobile
             case .walking: return .walking
             case .transit: return .transit
-            // Only ever used for the MapKit-backed modes. Cycling never reaches MapKit — it goes
-            // to Google, which is the only provider here that can actually route a bicycle.
-            case .cycling: return .walking
+            case .cycling: return .cycling
             }
         }
 
@@ -111,8 +109,9 @@ final class DirectionsViewModel {
     private var origin: CLLocation?
     private var calcTask: Task<Void, Never>?
     private let routesService = AppleRoutesService()
+    private let drivingService = DrivingRoutesService()
     private let transitService = GoogleTransitService()
-    private let bicycleService = GoogleBicycleService()
+    private let bicycleService = BicycleRoutesService()
 
     func start(destination: MKMapItem, from origin: CLLocation?) {
         self.destination = destination
@@ -214,12 +213,13 @@ final class DirectionsViewModel {
         do {
             let options: [RouteOption]
             if mode == .cycling {
-                // MapKit has no cycling transport type, so this is Google's bicycle routing or
-                // nothing — there's no car route standing in for a bike route any more.
+                // Prefer MapKit's real cycling routes. Google remains the fallback for places or
+                // failures Apple doesn't cover; both providers return bicycle geometry and ETA,
+                // never a driving route dressed up as Bike.
                 options = try await bicycleService.routes(
                     from: origin.coordinate,
-                    to: destination.placemark.coordinate,
-                    stops: stops.map(\.coordinate)
+                    to: destination,
+                    stops: stops.map(\.mapItem)
                 )
             } else if mode == .transit {
                 // MapKit can't do this at all — `MKDirections.calculate()` never returns transit
@@ -229,6 +229,18 @@ final class DirectionsViewModel {
                     to: destination.placemark.coordinate,
                     departureDate: departureDate,
                     arrivalDate: arrivalDate
+                )
+            } else if mode == .automobile {
+                options = try await drivingService.routes(
+                    from: origin.coordinate,
+                    to: destination,
+                    stops: stops.map(\.mapItem),
+                    avoidTolls: avoidTolls,
+                    avoidHighways: avoidHighways,
+                    avoidFerries: avoidFerries,
+                    departureDate: departureDate,
+                    arrivalDate: arrivalDate,
+                    avoiding: reportedIncidentCoordinates?() ?? []
                 )
             } else {
                 options = try await routesService.computeRoutes(

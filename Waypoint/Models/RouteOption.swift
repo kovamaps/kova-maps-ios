@@ -14,6 +14,9 @@ struct RouteOption: Identifiable {
     let transitSteps: [TransitStep]
     var steps: [RouteStep] = []
     var hasTraffic: Bool = false
+    /// Provider-reported congestion ranges tied to this route's own geometry. Empty means the
+    /// provider did not supply segment-level traffic, so the map stays blue rather than guessing.
+    var trafficSegments: [TrafficSegment] = []
     /// Ordered walk/transit legs for the transit card's icon sequence.
     var transitLegs: [DirectionsLeg] = []
     /// e.g. "$3.00"
@@ -144,6 +147,27 @@ struct RouteOption: Identifiable {
 
     var formattedETA: String {
         return Formatters.bareClockTime.string(from: Date().addingTimeInterval(travelTime))
+    }
+}
+
+/// A real congestion interval from Google Routes, sliced from the same polyline Google routed.
+/// NORMAL intervals are intentionally omitted; the blue route beneath remains visible there.
+struct TrafficSegment: Identifiable {
+    enum Level: String {
+        case slow = "SLOW"
+        case jam = "TRAFFIC_JAM"
+    }
+
+    let id = UUID()
+    let coordinates: [CLLocationCoordinate2D]
+    let range: Range<Int>
+    let level: Level
+
+    var color: Color {
+        switch level {
+        case .slow: .yellow
+        case .jam: .red
+        }
     }
 }
 

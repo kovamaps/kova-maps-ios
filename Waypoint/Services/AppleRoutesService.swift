@@ -444,7 +444,11 @@ struct AppleRoutesService {
         // `calculateETA()` returns a traffic-aware figure, so ask for it once for this leg and
         // use it to scale the per-route times (the ETA call has no notion of which alternate you
         // meant, so it corresponds to the primary route).
-        let trafficFactor = await Self.trafficFactor(for: request, primary: response.routes.first)
+        // Traffic is meaningful for cars. Applying an automobile-style congestion multiplier to
+        // walking or cycling would make those ETAs look data-driven when MapKit doesn't say that.
+        let trafficFactor = transportType == .automobile
+            ? await Self.trafficFactor(for: request, primary: response.routes.first)
+            : 1
 
         return response.routes.map { route in
             RouteOption(

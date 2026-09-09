@@ -10,10 +10,9 @@ enum BicycleRoutingError: Error {
 
 /// Bicycle routing via Google's Routes API.
 ///
-/// This exists because MapKit has no cycling transport type at all. Bike used to be offered in
-/// the mode picker and quietly served a *driving* route with a car's travel time, decorated with
-/// hardcoded "Mostly flat" and "Bike lanes and side roads" captions that were never computed from
-/// anything. That was removed rather than left in, and this replaces it with the real thing.
+/// Google bicycle routing is retained as a real coverage fallback when MapKit can't produce a
+/// cycling route. Bike used to quietly serve a *driving* route with a car's travel time, decorated
+/// with hardcoded captions; this service never does that.
 ///
 /// What this returns is what Google actually sends: bicycle-specific geometry, a bicycle travel
 /// time, and turn-by-turn steps. What it deliberately does *not* return is elevation profiles,

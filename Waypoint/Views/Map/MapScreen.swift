@@ -264,6 +264,12 @@ struct MapScreen: View {
                             dash: directionsViewModel.mode == .walking ? [1, 12] : [],
                             casingWidth: directionsViewModel.mode == .walking ? 1.5 : 3
                         )
+                        if directionsViewModel.mode == .automobile,
+                           !navigationViewModel.isActive {
+                            ForEach(selected.trafficSegments) { segment in
+                                trafficStroke(segment)
+                            }
+                        }
                     } else {
                         // A trip with a transfer isn't one colour. Each leg draws in the colour of
                         // the service you're on for it — the J brown up to the transfer, the A blue
@@ -332,6 +338,16 @@ struct MapScreen: View {
                                 dash: piece.strokeStyle.dash,
                                 casingWidth: navigationViewModel.isWalking ? 1.5 : 3
                             )
+                        }
+                    }
+                    // Draw congestion once above the route ahead. Keeping this outside the
+                    // drawable-piece loop avoids stacking the same translucent stroke for every
+                    // remaining route piece, and clipping at progress prevents traffic behind the
+                    // driver from staying brightly painted.
+                    if directionsViewModel.mode == .automobile,
+                       let route = navigationViewModel.route {
+                        ForEach(route.trafficSegments) { segment in
+                            trafficStroke(segment, after: navigationViewModel.progressIndex)
                         }
                     }
                 }
@@ -916,10 +932,10 @@ struct MapScreen: View {
             let stopItems = navigationViewModel.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
             let options: [RouteOption]?
             if directionsViewModel.mode == .cycling {
-                options = try? await GoogleBicycleService().routes(
+                options = try? await BicycleRoutesService().routes(
                     from: location.coordinate,
-                    to: navigationViewModel.destinationCoordinate,
-                    stops: navigationViewModel.remainingStops
+                    to: destinationItem,
+                    stops: stopItems
                 )
             } else if directionsViewModel.mode == .transit {
                 options = try? await GoogleTransitService().routes(
@@ -927,15 +943,24 @@ struct MapScreen: View {
                     to: navigationViewModel.destinationCoordinate,
                     departureDate: nil
                 )
+            } else if directionsViewModel.mode == .automobile {
+                options = try? await DrivingRoutesService().routes(
+                    from: location.coordinate,
+                    to: destinationItem,
+                    stops: stopItems,
+                    avoidTolls: directionsViewModel.avoidTolls,
+                    avoidHighways: directionsViewModel.avoidHighways,
+                    avoidFerries: directionsViewModel.avoidFerries,
+                    departureDate: nil,
+                    arrivalDate: nil,
+                    avoiding: trafficReports.blockedCoordinates
+                )
             } else {
                 options = try? await AppleRoutesService().computeRoutes(
-                from: location.coordinate,
-                to: destinationItem,
-                stops: stopItems,
-                transportType: directionsViewModel.mode == .walking ? .walking : .automobile,
-                avoidTolls: directionsViewModel.avoidTolls,
-                avoidHighways: directionsViewModel.avoidHighways,
-                avoiding: trafficReports.blockedCoordinates
+                    from: location.coordinate,
+                    to: destinationItem,
+                    stops: stopItems,
+                    transportType: .walking
                 )
             }
             guard navigationViewModel.isActive, let newRoute = options?.first else {
@@ -1078,9 +1103,18 @@ struct MapScreen: View {
         switch trackingMode {
         case .off:
             Haptics.select()
-            trackingMode = .follow
-            animateCamera(duration: 0.5) {
-                viewModel.recenterOnUser(camera: currentCamera)
+            if let location = viewModel.currentLocation, let heading = viewModel.currentHeading {
+                // Make the heading cone point up on the first recenter tap. Previously the map
+                // stayed north-up, leaving the same cone visibly pointing off to the side.
+                trackingMode = .followHeading
+                animateCamera(duration: 0.5) {
+                    viewModel.orientToHeading(at: location, heading: heading, camera: currentCamera)
+                }
+            } else {
+                trackingMode = .follow
+                animateCamera(duration: 0.5) {
+                    viewModel.recenterOnUser(camera: currentCamera)
+                }
             }
         case .follow:
             Haptics.select()
@@ -1241,6 +1275,23 @@ struct MapScreen: View {
             .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
     }
 
+    /// Overlays only provider-reported slow/jammed stretches. The regular blue route remains
+    /// underneath and supplies NORMAL traffic, so absent data never becomes a made-up color.
+    @MapContentBuilder
+    private func trafficStroke(_ segment: TrafficSegment, after progressIndex: Int? = nil) -> some MapContent {
+        let coordinates: [CLLocationCoordinate2D] = {
+            guard let progressIndex else { return segment.coordinates }
+            if segment.range.upperBound <= progressIndex { return [] }
+            guard segment.range.contains(progressIndex) else { return segment.coordinates }
+            let offset = max(0, progressIndex - segment.range.lowerBound)
+            return Array(segment.coordinates.dropFirst(offset))
+        }()
+        if coordinates.count > 1 {
+            MapPolyline(coordinates: coordinates)
+                .stroke(segment.color, style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round))
+        }
+    }
+
     /// Where to draw the user: pulled onto the route while a trip is running, the raw fix
     /// otherwise. See `NavigationViewModel.matchedCoordinate` for when the match is trusted —
     /// a fix that disagrees with the route by more than its own error bar is drawn where the
@@ -1325,7 +1376,7 @@ struct MapScreen: View {
                             // dropped follow.
                             Image(systemName: navigationLocationSymbol)
                                 .scaledFont(size: 18, weight: .medium, relativeTo: .body)
-                                .foregroundStyle(trackingMode == .off ? Color.primary : Color.accentColor)
+                                .foregroundStyle(Color.primary)
                                 .frame(width: 48, height: 48)
                                 .contentShape(Circle())
                                 .contentTransition(.symbolEffect(.replace))
@@ -1714,7 +1765,7 @@ private struct FusedRightControls: View {
                 Button(action: onRecenter) {
                     Image(systemName: trackingMode.locationSymbol)
                         .scaledFont(size: 17, weight: .medium, relativeTo: .body)
-                        .foregroundStyle(trackingMode == .off ? Color.primary : Color.accentColor)
+                        .foregroundStyle(Color.primary)
                         .frame(width: 48, height: 48)
                         .contentShape(Rectangle())
                         .contentTransition(.symbolEffect(.replace))
