@@ -33,6 +33,29 @@ struct SubwayOverlayTests {
         #expect(!lines.contains("B43"))
     }
 
+    @Test func busStopsAreDedupedByStopIdWithRoutesUnioned() {
+        let stops = MTASubwayData.busStops
+        #expect(stops.count > 5_000)
+        #expect(Set(stops.map(\.id)).count == stops.count)
+    }
+
+    @Test func subwayRoutesStayOffTheBusOverlay() {
+        let routes = Set(MTASubwayData.busStops.flatMap(\.routes))
+        #expect(!routes.contains("A"))
+        #expect(!routes.contains("J"))
+    }
+
+    @Test func stationGridFindsTheSameStationsAsALinearScan() {
+        let center = CLLocationCoordinate2D(latitude: 40.8177, longitude: -73.9478)
+        let radius: CLLocationDistance = 2_000
+        let centerLocation = CLLocation(latitude: center.latitude, longitude: center.longitude)
+        let expected = MTASubwayData.subwayStations.filter {
+            centerLocation.distance(from: CLLocation(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude)) <= radius
+        }
+        let fromGrid = MTASubwayData.stationIndex.items(within: radius, of: center)
+        #expect(Set(fromGrid.map(\.id)) == Set(expected.map(\.id)))
+    }
+
     @Test func bulletsStackWhereLinesShareACorridor() {
         // The "D B C A" column Apple draws over Eighth Avenue.
         let stacked = MTASubwayLines.bulletClusters.filter { $0.bullets.count > 1 }
@@ -80,13 +103,4 @@ struct SubwayOverlayTests {
         #expect(nearest < 30)
     }
 
-    @Test func regionContainmentRejectsWhatIsOutsideIt() {
-        let harlem = MKCoordinateRegion(
-            center: CLLocationCoordinate2D(latitude: 40.815, longitude: -73.945),
-            latitudinalMeters: 2_000,
-            longitudinalMeters: 2_000
-        )
-        #expect(harlem.contains(CLLocationCoordinate2D(latitude: 40.818, longitude: -73.947)))
-        #expect(!harlem.contains(CLLocationCoordinate2D(latitude: 40.710, longitude: -74.008)))
-    }
 }

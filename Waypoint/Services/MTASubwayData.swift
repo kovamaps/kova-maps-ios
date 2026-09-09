@@ -123,6 +123,35 @@ enum MTASubwayData {
         return order.firstIndex(of: line) ?? order.count
     }
 
+    /// A stop on the bus overlay: where it is, and which routes call there. Unlike subway
+    /// stations, bus stop ids are already per-physical-stop in this bundle (no cross-trunk
+    /// aliasing to merge), so this only needs to union routes onto a shared id.
+    struct BusStop: Identifiable {
+        let id: String
+        let coordinate: CLLocationCoordinate2D
+        let routes: [String]
+    }
+
+    static let busStops: [BusStop] = {
+        var byStop: [String: (coordinate: CLLocationCoordinate2D, routes: Set<String>)] = [:]
+        for (route, directions) in patterns where !subwayRoutes.contains(route) {
+            for pattern in directions.values {
+                for stop in pattern.stops {
+                    byStop[stop.id, default: (stop.coordinate, [])].routes.insert(route)
+                }
+            }
+        }
+        return byStop.map { id, entry in
+            BusStop(id: id, coordinate: entry.coordinate, routes: entry.routes.sorted())
+        }
+    }()
+
+    /// Spatial indices over the two overlays above, built once. The browse map queries these on
+    /// every camera update, so this is where the cost of "11,000 bus stops" actually has to be
+    /// paid — once, here, not per frame.
+    static let stationIndex = GeoGrid(items: subwayStations) { $0.coordinate }
+    static let busStopIndex = GeoGrid(items: busStops) { $0.coordinate }
+
     /// The stops between boarding and exit, exclusive of both, each with minutes from boarding.
     ///
     /// Matching is by station name because that's all Google gives us — MTA stop IDs aren't in

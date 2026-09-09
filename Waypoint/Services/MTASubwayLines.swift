@@ -177,6 +177,10 @@ enum MTASubwayLines {
         return clusters
     }()
 
+    /// Spatial index over the roundel clusters, so the browse map queries a handful of nearby
+    /// cells instead of filtering all ~300 clusters on every camera update.
+    static let bulletIndex = GeoGrid(items: bulletClusters) { $0.coordinate }
+
     private static let pointsByID: [String: [MKMapPoint]] = Dictionary(
         uniqueKeysWithValues: all.map { ($0.id, $0.coordinates.map(MKMapPoint.init)) }
     )

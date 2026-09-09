@@ -211,6 +211,14 @@ struct MapScreen: View {
                     }
                     .annotationTitles(.hidden)
                 }
+                // Only earns a place on the map once you're zoomed to street level — see
+                // `visibleBusStops`.
+                ForEach(visibleBusStops) { stop in
+                    Annotation("", coordinate: stop.coordinate) {
+                        BusStopLabel(stop: stop)
+                    }
+                    .annotationTitles(.hidden)
+                }
 
                 if let result = searchViewModel.selectedResult {
                     // `Marker(item:)` rather than `Marker(_:coordinate:)`: the item form is what
@@ -944,30 +952,54 @@ struct MapScreen: View {
     /// once zoomed in enough for them to mean anything — at state level 29 overlapping polylines
     /// are just noise.
     /// Roundels and station markers are annotations, not polylines: unlike the 29 prebuilt
-    /// `MKPolyline`s, MapKit lays out a SwiftUI view for each one. Both lists are filtered to
-    /// what the camera can actually see so panning across the city doesn't hand MapKit hundreds
-    /// of off-screen views to keep alive.
+    /// `MKPolyline`s, MapKit lays out a SwiftUI view for each one. All three overlays below query
+    /// `GeoGrid`, not a `.filter` over the full bundle — the map's content closure re-runs on
+    /// every location fix, and a linear scan (worst case 11,000 bus stops) on every one of those
+    /// was the actual cost, not the annotation views themselves.
     private var visibleSubwayBullets: [MTASubwayLines.BulletCluster] {
-        guard (currentCamera?.distance ?? .greatestFiniteMagnitude) < 22_000,
-              let region = visibleTransitRegion
+        guard let center = mapCenter, let distance = currentCamera?.distance, distance < 22_000
         else { return [] }
-        return MTASubwayLines.bulletClusters.filter { region.contains($0.coordinate) }
+        let radius = max(distance, 1_000) * 0.8
+        return MTASubwayLines.bulletIndex.items(within: radius, of: center)
     }
 
     private var visibleSubwayStations: [MTASubwayData.Station] {
         guard mapMode.showsTransitLines,
-              (currentCamera?.distance ?? .greatestFiniteMagnitude) < 9_000,
-              let region = visibleTransitRegion
+              let center = mapCenter, let distance = currentCamera?.distance, distance < 9_000
         else { return [] }
-        return MTASubwayData.subwayStations.filter { region.contains($0.coordinate) }
+        let radius = max(700, distance * 0.65)
+        return nearest(MTASubwayData.stationIndex.items(within: radius, of: center), to: center, limit: 18) { $0.coordinate }
     }
 
-    /// A generous box around the camera centre. Deliberately wider than the screen so markers
-    /// are already in place at the edge of a pan rather than popping in behind the user's thumb.
-    private var visibleTransitRegion: MKCoordinateRegion? {
-        guard let center = mapCenter, let distance = currentCamera?.distance else { return nil }
-        let span = max(distance, 1_000) * 1.6
-        return MKCoordinateRegion(center: center, latitudinalMeters: span, longitudinalMeters: span)
+    /// Bus stops only earn a place on the map at street zoom — Apple's own progressive detail,
+    /// and the alternative is turning several thousand official MTA stops into map noise at
+    /// neighbourhood scale.
+    private var visibleBusStops: [MTASubwayData.BusStop] {
+        guard mapMode.showsTransitLines,
+              let center = mapCenter, let distance = currentCamera?.distance, distance < 1_800
+        else { return [] }
+        let radius = max(450, distance * 0.7)
+        let limit = distance < 850 ? 20 : 14
+        return nearest(MTASubwayData.busStopIndex.items(within: radius, of: center), to: center, limit: limit) { $0.coordinate }
+    }
+
+    /// The grid returns everything in radius unsorted; this keeps only the closest few so a
+    /// dense corner of the city doesn't hand MapKit dozens of overlapping labels at once.
+    private func nearest<Item>(
+        _ items: [Item],
+        to center: CLLocationCoordinate2D,
+        limit: Int,
+        coordinate: (Item) -> CLLocationCoordinate2D
+    ) -> [Item] {
+        let centerLocation = CLLocation(latitude: center.latitude, longitude: center.longitude)
+        return items
+            .map { item -> (Item, CLLocationDistance) in
+                let point = coordinate(item)
+                return (item, centerLocation.distance(from: CLLocation(latitude: point.latitude, longitude: point.longitude)))
+            }
+            .sorted { $0.1 < $1.1 }
+            .prefix(limit)
+            .map(\.0)
     }
 
     private var shouldDrawTransitLines: Bool {
@@ -2022,6 +2054,34 @@ private struct TransitStationBead: View {
             )
             // Enough to lift the bead off the line it sits on, without the halo Apple's don't have.
             .shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
+    }
+}
+
+/// A bus stop on the browse map: a small square marker (Apple's own bus-stop glyph) with up to
+/// two route badges. Capped at two rather than the full list — a stop served by six routes would
+/// otherwise draw a badge chain wider than the street it sits on.
+private struct BusStopLabel: View {
+    let stop: MTASubwayData.BusStop
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Image(systemName: "bus.fill")
+                .font(.system(size: 8, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 14, height: 14)
+                .background(Color.blue, in: RoundedRectangle(cornerRadius: 4))
+            ForEach(Array(stop.routes.prefix(2)), id: \.self) { route in
+                Text(route)
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 3)
+                    .frame(height: 14)
+                    .background(Color.blue.opacity(0.85), in: RoundedRectangle(cornerRadius: 4))
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Bus stop, \(stop.routes.joined(separator: ", "))")
     }
 }
 
