@@ -14,9 +14,7 @@ struct RouteOption: Identifiable {
     let transitSteps: [TransitStep]
     var steps: [RouteStep] = []
     var hasTraffic: Bool = false
-    /// Stretches of this route where traffic isn't moving, painted over the route line the way
-    /// Apple does. Empty for every mode but driving, and empty when Google's route disagreed
-    /// with ours badly enough that the readings couldn't be trusted — see `CongestionMatcher`.
+    /// Slow and jammed stretches from Google, cut from this route's own geometry. Empty for MapKit routes.
     var congestionSpans: [CongestionSpan] = []
     /// Ordered walk/transit legs for the transit card's icon sequence.
     var transitLegs: [DirectionsLeg] = []

@@ -8,6 +8,41 @@ import XCTest
 /// as you speed up — are pinned down here rather than judged by eye.
 @MainActor
 final class FollowCameraTests: XCTestCase {
+    func testApproachingTurnTightensCameraWithoutExceedingCruisingZoom() {
+        let cruise = MapViewModel.followDistance(forSpeed: 30)
+        XCTAssertEqual(MapViewModel.followDistance(forSpeed: 30, distanceToManeuver: 500), cruise)
+        XCTAssertEqual(MapViewModel.followDistance(forSpeed: 30, distanceToManeuver: 0), 350)
+        var previous = 350.0
+        for metres in stride(from: 0.0, through: 300.0, by: 10) {
+            let distance = MapViewModel.followDistance(forSpeed: 30, distanceToManeuver: metres)
+            XCTAssertGreaterThanOrEqual(distance, previous)
+            XCTAssertLessThanOrEqual(distance, cruise)
+            previous = distance
+        }
+    }
+
+    func testInvalidManeuverDistancePreservesSpeedFraming() {
+        let cruise = MapViewModel.followDistance(forSpeed: 20)
+        for distance in [-1.0, .infinity, .nan] {
+            XCTAssertEqual(MapViewModel.followDistance(forSpeed: 20, distanceToManeuver: distance), cruise)
+        }
+    }
+
+    func testWalkingFramingIsCloserThanTransitAndIndependentOfSpeed() throws {
+        let model = MapViewModel()
+        model.navigationUsesRoadCamera = false
+        model.followUser(at: brooklyn, heading: 90, speed: 20)
+        let transitDistance = try XCTUnwrap(model.cameraPosition.camera).distance
+        model.navigationIsWalking = true
+        for speed in [-1.0, 0, 2, 20] {
+            model.followUser(at: brooklyn, heading: 90, speed: speed)
+            let camera = try XCTUnwrap(model.cameraPosition.camera)
+            XCTAssertEqual(camera.distance, 300, accuracy: 1)
+            XCTAssertEqual(camera.pitch, 0)
+            XCTAssertLessThan(camera.distance, transitDistance)
+        }
+    }
+
     func testPedestrianCameraStaysFlat() throws {
         let model = MapViewModel()
         model.navigationUsesRoadCamera = false

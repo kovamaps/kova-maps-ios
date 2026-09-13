@@ -31,9 +31,7 @@ final class DirectionsViewModel {
             case .automobile: return .automobile
             case .walking: return .walking
             case .transit: return .transit
-            // Only ever used for the MapKit-backed modes. Cycling never reaches MapKit — it goes
-            // to Google, which is the only provider here that can actually route a bicycle.
-            case .cycling: return .walking
+            case .cycling: return .cycling
             }
         }
 
@@ -111,12 +109,9 @@ final class DirectionsViewModel {
     private var origin: CLLocation?
     private var calcTask: Task<Void, Never>?
     private let routesService = AppleRoutesService()
+    private let drivingService = DrivingRoutesService()
     private let transitService = GoogleTransitService()
-    private let bicycleService = GoogleBicycleService()
-    private let trafficService = TrafficFlowService()
-    /// Cancelled and replaced whenever the routes change, so a slow traffic fetch for a route
-    /// the user has already navigated away from can't colour the one now on screen.
-    private var congestionTask: Task<Void, Never>?
+    private let bicycleService = BicycleRoutesService()
 
     func start(destination: MKMapItem, from origin: CLLocation?) {
         self.destination = destination
@@ -131,7 +126,6 @@ final class DirectionsViewModel {
     }
 
     func stop() {
-        congestionTask?.cancel()
         calcTask?.cancel()
         destination = nil
         origin = nil
@@ -219,12 +213,10 @@ final class DirectionsViewModel {
         do {
             let options: [RouteOption]
             if mode == .cycling {
-                // MapKit has no cycling transport type, so this is Google's bicycle routing or
-                // nothing — there's no car route standing in for a bike route any more.
                 options = try await bicycleService.routes(
                     from: origin.coordinate,
-                    to: destination.placemark.coordinate,
-                    stops: stops.map(\.coordinate)
+                    to: destination,
+                    stops: stops.map(\.mapItem)
                 )
             } else if mode == .transit {
                 // MapKit can't do this at all — `MKDirections.calculate()` never returns transit
@@ -234,6 +226,18 @@ final class DirectionsViewModel {
                     to: destination.placemark.coordinate,
                     departureDate: departureDate,
                     arrivalDate: arrivalDate
+                )
+            } else if mode == .automobile {
+                options = try await drivingService.routes(
+                    from: origin.coordinate,
+                    to: destination,
+                    stops: stops.map(\.mapItem),
+                    avoidTolls: avoidTolls,
+                    avoidHighways: avoidHighways,
+                    avoidFerries: avoidFerries,
+                    departureDate: departureDate,
+                    arrivalDate: arrivalDate,
+                    avoiding: reportedIncidentCoordinates?() ?? []
                 )
             } else {
                 options = try await routesService.computeRoutes(
@@ -250,11 +254,6 @@ final class DirectionsViewModel {
             }
             guard !Task.isCancelled else { return }
             applyOptions(options, emptyMessage: "No \(mode.label.lowercased()) route found.")
-            // Deliberately after the routes are already on screen and not awaited: the line
-            // draws immediately in plain blue and the colouring arrives a moment later. Making
-            // the route wait on a second network call would trade a feature nobody asked to
-            // wait for against the thing everybody is waiting for.
-            if mode == .automobile { fetchCongestion() }
         } catch BicycleRoutingError.apiNotEnabled {
             guard !Task.isCancelled else { return }
             // Naming the actual cause beats a generic failure someone can't act on.
@@ -271,40 +270,6 @@ final class DirectionsViewModel {
 
         if Task.isCancelled { return }
         isCalculating = false
-    }
-
-    /// Fetches congestion for the routes currently on screen and paints it onto them.
-    ///
-    /// One request covers every alternative, because they all start and end in the same place and
-    /// Google's readings come back as points on the ground rather than as an index into any one
-    /// route — so the same set of readings can be laid onto each alternative in turn. Three
-    /// alternatives cost one call, not three.
-    private func fetchCongestion() {
-        congestionTask?.cancel()
-        guard let origin, let destination else { return }
-        let stopCoordinates = stops.map(\.coordinate)
-        let routeIDs = routeOptions.map(\.id)
-
-        congestionTask = Task { [weak self] in
-            guard let self else { return }
-            let samples = (try? await trafficService.congestion(
-                from: origin.coordinate,
-                to: destination.placemark.coordinate,
-                stops: stopCoordinates
-            )) ?? []
-            guard !Task.isCancelled, !samples.isEmpty else { return }
-            // The routes may have been recalculated while this was in flight; colouring a route
-            // that's no longer the one on screen is worse than not colouring at all.
-            guard routeOptions.map(\.id) == routeIDs else { return }
-
-            for index in routeOptions.indices {
-                routeOptions[index].congestionSpans = CongestionMatcher.spans(
-                    onRoute: routeOptions[index].coordinates,
-                    from: samples
-                )
-            }
-            onRoutesChanged?(routeOptions, selectedRoute)
-        }
     }
 
     private func applyOptions(_ options: [RouteOption], emptyMessage: String) {

@@ -669,7 +669,10 @@ final class NavigationViewModel {
         }
 
         guard !route.transitSegments.isEmpty else {
-            let driveStyle = StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round)
+            let driveStyle = StrokeStyle(
+                lineWidth: isWalking ? 3 : 8, lineCap: .round, lineJoin: .round,
+                dash: isWalking ? [1, 12] : []
+            )
             var pieces: [DrawableRouteSegment] = []
             var traveled = traveledCoordinates
             var remaining = remainingCoordinates

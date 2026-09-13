@@ -285,6 +285,8 @@ final class MapViewModel {
     /// the zoom tied to speed. True for driving and cycling; false on foot or on a train, where a
     /// flat overhead view reads better and speed-based zoom just lurches.
     var navigationUsesRoadCamera = true
+    /// Walking gets a closer flat camera than a train ride, which covers far more ground.
+    var navigationIsWalking = false
 
     /// The camera a trip is followed from, as a value.
     ///
@@ -297,10 +299,13 @@ final class MapViewModel {
         at location: CLLocation,
         heading: CLLocationDirection,
         speed: CLLocationSpeed = 0,
-        northUp: Bool = false
+        northUp: Bool = false,
+        distanceToManeuver: CLLocationDistance? = nil
     ) -> MapCamera {
         let course = heading >= 0 ? heading : 0
-        let distance = navigationUsesRoadCamera ? Self.followDistance(forSpeed: speed) : 700
+        let distance = navigationUsesRoadCamera
+            ? Self.followDistance(forSpeed: speed, distanceToManeuver: distanceToManeuver)
+            : (navigationIsWalking ? 300 : 700)
         return MapCamera(
             centerCoordinate: Self.coordinate(
                 from: location.coordinate,
@@ -317,9 +322,13 @@ final class MapViewModel {
         at location: CLLocation,
         heading: CLLocationDirection,
         speed: CLLocationSpeed = 0,
-        northUp: Bool = false
+        northUp: Bool = false,
+        distanceToManeuver: CLLocationDistance? = nil
     ) {
-        let camera = followCamera(at: location, heading: heading, speed: speed, northUp: northUp)
+        let camera = followCamera(
+            at: location, heading: heading, speed: speed, northUp: northUp,
+            distanceToManeuver: distanceToManeuver
+        )
         cameraPosition = .camera(
             MapCamera(
                 centerCoordinate: camera.centerCoordinate,
@@ -343,12 +352,20 @@ final class MapViewModel {
     /// Apple pulls the camera back as you speed up — at 70mph the next turn is half a mile away
     /// and a 400m camera shows you nothing but tarmac, while in town that same camera is exactly
     /// right. Clamped at both ends so a bad speed reading can't throw the zoom.
-    static func followDistance(forSpeed speed: CLLocationSpeed) -> Double {
+    static func followDistance(
+        forSpeed speed: CLLocationSpeed,
+        distanceToManeuver: CLLocationDistance? = nil
+    ) -> Double {
         let slow = 3.0    // ~7mph
         let fast = 30.0   // ~67mph
         let clamped = min(max(speed.isFinite && speed > 0 ? speed : slow, slow), fast)
         let t = (clamped - slow) / (fast - slow)
-        return 350 + t * 750
+        let cruising = 350 + t * 750
+        guard let remaining = distanceToManeuver, remaining.isFinite, remaining >= 0 else { return cruising }
+        // Eases in toward junction detail over the last 300m; product tuning, not measured from Apple.
+        let approach = min(remaining / 300, 1)
+        let eased = approach * approach * (3 - 2 * approach)
+        return 350 + (cruising - 350) * eased
     }
 
     /// The point `metres` along `bearing` from a coordinate, on a sphere.

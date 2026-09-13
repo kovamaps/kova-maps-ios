@@ -2,6 +2,8 @@ import MapKit
 import SwiftUI
 
 struct DirectionsCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var viewModel: DirectionsViewModel
     /// Read (not written) so the card knows whether it's been pulled to full height: at rest it
     /// pages through routes one at a time, expanded it lists them all, like Apple Maps.
@@ -49,7 +51,7 @@ struct DirectionsCard: View {
             // top off — which is how the mode picker ended up jammed under the grabber with the
             // title, Options and close button pushed off screen entirely.
             if !isCollapsed {
-                if isExpanded {
+                if isExpanded || dynamicTypeSize.isAccessibilitySize {
                     ScrollView {
                         contentStack
                     }
@@ -60,13 +62,16 @@ struct DirectionsCard: View {
                 }
             }
         }
-        .fixedSize(horizontal: false, vertical: !isExpanded)
-        .animation(.smooth(duration: 0.3), value: viewModel.mode)
-        .animation(.smooth(duration: 0.3), value: viewModel.selectedRouteID)
-        .animation(.smooth(duration: 0.3), value: viewModel.isCalculating)
-        .animation(.smooth(duration: 0.3), value: isExpanded)
-        .animation(.smooth(duration: 0.3), value: showsTiming)
-        .animation(.smooth(duration: 0.3), value: isCollapsed)
+        .fixedSize(horizontal: false, vertical: !isExpanded && !dynamicTypeSize.isAccessibilitySize)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.mode)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.selectedRouteID)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.isCalculating)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isExpanded)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showsTiming)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isCollapsed)
+        .onChange(of: dynamicTypeSize, initial: true) { _, size in
+            if size.isAccessibilitySize { detent = .large }
+        }
     }
 
     private var contentStack: some View {
@@ -133,6 +138,7 @@ struct DirectionsCard: View {
                 headerCircleIcon("square.and.arrow.up")
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Share directions")
 
             Spacer(minLength: 0)
 
@@ -149,6 +155,7 @@ struct DirectionsCard: View {
                 headerCircleIcon("xmark")
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Close directions")
             .accessibilityIdentifier("closeDirectionsButton")
         }
     }
@@ -204,7 +211,7 @@ struct DirectionsCard: View {
             // Apple's share/close buttons are noticeably chunkier than ours were, and they're
             // glass rather than a flat material disc — on a dark map the material read as a
             // solid black circle instead of picking up what's behind it.
-            .frame(width: 40, height: 40)
+            .frame(width: 44, height: 44)
             .glassEffect(.regular.interactive(), in: Circle())
     }
 

@@ -5,7 +5,10 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 ## [Unreleased]
 
 ### Added
-- Bicycle directions — Google Routes handles it since MapKit has no cycling transport type, same as transit already did.
+- Bicycle directions — MapKit first, with Google Routes as the fallback where Apple has no cycling coverage.
+- Driving routes come from Google's traffic-aware routing, so the amber and red stretches sit on the exact road they were measured on and survive a reroute. Arrive-by trips and any Google failure fall back to MapKit.
+- Traffic you've already driven through stops being painted, the camera eases in as a turn gets close, and walking routes are dotted like Apple's.
+- Reduce Motion is respected across the map, directions card and navigation, including the camera flights.
 - Background location during active navigation: requests "Always" authorization contextually (only when a trip actually starts, not on launch — Apple rejects apps that ask upfront) and lets location updates keep flowing if the app is backgrounded mid-drive, so rerouting/ETA stay accurate. Turned back off when the trip ends.
 - Local notifications for the next turn when the app is backgrounded during navigation, using the same phrasing as the in-app voice guidance. This is honestly *local*, not push — there's no backend server to send anything from, so true remote/silent push isn't something this app can build without one.
 
