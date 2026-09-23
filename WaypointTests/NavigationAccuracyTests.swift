@@ -3,12 +3,101 @@ import MapKit
 import XCTest
 @testable import Waypoint
 
+/// Opt-in integration checks: real provider geometry, with simulated GPS fixes fed through
+/// the same navigation engine used on the phone. No fixtures enter the shipping app.
+@MainActor
+final class LiveJourneySimulationTests: XCTestCase {
+    private let origin = CLLocationCoordinate2D(latitude: 40.6746, longitude: -73.9446)
+    private var destination: MKMapItem {
+        MKMapItem(location: CLLocation(latitude: 40.6826, longitude: -73.9754), address: nil)
+    }
+
+    override func setUpWithError() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["WAYPOINT_LIVE_TESTS"] == "1",
+                          "Enable WAYPOINT_LIVE_TESTS to request live routes")
+    }
+
+    func testDrivingJourney() async throws {
+        let routes = try await DrivingRoutesService().routes(
+            from: origin, to: destination, stops: [], avoidTolls: false,
+            avoidHighways: false, avoidFerries: false, departureDate: nil,
+            arrivalDate: nil, avoiding: [])
+        try replay(XCTUnwrap(routes.first), speed: 10)
+    }
+
+    func testWalkingJourney() async throws {
+        let routes = try await AppleRoutesService().computeRoutes(
+            from: origin, to: destination, transportType: .walking)
+        try replay(XCTUnwrap(routes.first), speed: 1.4)
+    }
+
+    func testCyclingJourney() async throws {
+        let routes = try await BicycleRoutesService().routes(from: origin, to: destination)
+        try replay(XCTUnwrap(routes.first), speed: 5)
+    }
+
+    func testSubwayJourney() async throws {
+        let routes = try await GoogleTransitService().routes(
+            from: .init(latitude: 40.7003, longitude: -73.9411),
+            to: .init(latitude: 40.7104, longitude: -74.0095), departureDate: nil)
+        let route = try XCTUnwrap(routes.first { route in
+            route.transitSteps.contains { $0.vehicle == "SUBWAY" }
+        }, "Live provider did not return a subway itinerary")
+        try replay(route, speed: 12)
+    }
+
+    func testBusJourney() async throws {
+        let routes = try await GoogleTransitService().routes(
+            from: .init(latitude: 40.7839, longitude: -73.9820),
+            to: .init(latitude: 40.7711, longitude: -73.9488), departureDate: nil)
+        let route = try XCTUnwrap(routes.first { route in
+            route.transitSteps.contains { $0.vehicle == "BUS" }
+        }, "Live provider did not return a bus itinerary")
+        try replay(route, speed: 6)
+    }
+
+    private func replay(_ route: RouteOption, speed: Double) throws {
+        XCTAssertGreaterThan(route.coordinates.count, 1)
+        XCTAssertGreaterThan(route.travelTime, 0)
+        let end = try XCTUnwrap(route.coordinates.last)
+        let navigation = NavigationViewModel()
+        navigation.start(route: route, destinationName: "Simulation destination", destinationCoordinate: end)
+        var previousDistance = Double.infinity
+        // Include every vertex so a looping/overlapping route can't be skipped by sampling.
+        for (index, coordinate) in route.coordinates.enumerated() {
+            navigation.update(with: CLLocation(
+                coordinate: coordinate, altitude: 0, horizontalAccuracy: 5,
+                verticalAccuracy: 5, course: -1, speed: speed,
+                timestamp: Date().addingTimeInterval(Double(index))))
+            XCTAssertTrue(navigation.remainingTime.isFinite)
+            XCTAssertGreaterThanOrEqual(navigation.remainingDistance, 0)
+            XCTAssertLessThanOrEqual(navigation.remainingDistance, previousDistance + 1)
+            previousDistance = navigation.remainingDistance
+        }
+        XCTAssertTrue(navigation.hasArrived, "Replaying the entire provider route should arrive")
+        XCTAssertLessThan(navigation.remainingDistance, 50)
+    }
+}
+
 /// Where the rider is, how far the next turn is, and how long is left — the three numbers the
 /// whole navigation UI is built on. Each of them used to be measured against the nearest
 /// *vertex* of the route or a step boundary guessed by cutting the route into equal pieces,
 /// which is fine on a dense city polyline and badly wrong on a highway.
 @MainActor
 final class NavigationAccuracyTests: XCTestCase {
+    func testDirectionsShowsLoadingImmediatelyAndStoppingClearsIt() {
+        let directions = DirectionsViewModel()
+        let location = CLLocation(latitude: 40.6746, longitude: -73.9446)
+        directions.start(destination: MKMapItem(location: location, address: nil), from: location)
+        XCTAssertTrue(directions.isCalculating, "Loading starts before the request debounce")
+        directions.mode = .cycling
+        XCTAssertNil(directions.selectedRoute, "No previous-mode route may be started")
+        XCTAssertTrue(directions.isCalculating)
+        directions.stop()
+        XCTAssertFalse(directions.isCalculating)
+        XCTAssertFalse(directions.isActive)
+    }
+
     func testProjectionNearEndDoesNotAnnounceArrivalFromAnotherStreet() {
         let points = ladder(10)
         let destination = points.last!

@@ -50,6 +50,7 @@ extension PresentationDetent {
 }
 
 struct SearchSheet: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var viewModel: SearchViewModel
     @Bindable var directionsViewModel: DirectionsViewModel
     let currentLocation: CLLocation?
@@ -215,9 +216,9 @@ struct SearchSheet: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .animation(.smooth(duration: 0.3), value: directionsViewModel.isActive)
-        .animation(.smooth(duration: 0.3), value: viewModel.selectedResult)
-        .animation(.smooth(duration: 0.3), value: isSearching)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.selectedResult)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isSearching)
         // Typing anything other than the category's own name means the user has moved on from
         // browsing that category, so the results give way to normal search suggestions.
         .onChange(of: viewModel.queryText) { _, newValue in

@@ -356,8 +356,8 @@ struct DirectionsCard: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .animation(.smooth(duration: 0.25), value: viewModel.isOptimizingStops)
-            .animation(.smooth(duration: 0.25), value: viewModel.stopOrderNotice)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: viewModel.isOptimizingStops)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: viewModel.stopOrderNotice)
         }
     }
 

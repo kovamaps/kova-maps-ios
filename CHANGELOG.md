@@ -4,6 +4,13 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Navigation refinement — September 23, 2026
+- Immediately invalidate old routes when travel mode or route preferences change, so the previous mode's GO action cannot remain available during the request debounce. Ending directions clears loading state.
+- Keep the blue-dot heading cone and navigation arrow rotating through north along the shortest arc.
+- Honor Reduce Motion for search cards, compass/3D controls, speed/lane overlays, location indicators, and transit cards.
+- Give transit itinerary and end-navigation controls 44-point tap targets and VoiceOver labels.
+- Add opt-in live driving, walking, cycling, bus, and subway route replays through the navigation engine (`TEST_RUNNER_WAYPOINT_LIVE_TESTS=1`). These test actual provider geometry with simulated GPS; they do not measure on-device frame time, battery, or real transit travel.
+
 ### Added
 - Bicycle directions — MapKit first, with Google Routes as the fallback where Apple has no cycling coverage.
 - Driving routes come from Google's traffic-aware routing, so the amber and red stretches sit on the exact road they were measured on and survive a reroute. Arrive-by trips and any Google failure fall back to MapKit.

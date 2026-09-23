@@ -8,6 +8,12 @@ final class RerouteDriveTests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
+        addUIInterruptionMonitor(withDescription: "Location permission") { alert in
+            let allow = alert.buttons["Allow While Using App"]
+            guard allow.exists else { return false }
+            allow.tap()
+            return true
+        }
         XCUIDevice.shared.location = XCUILocation(location: start)
     }
 

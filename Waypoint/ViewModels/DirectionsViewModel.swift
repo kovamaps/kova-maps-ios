@@ -127,6 +127,7 @@ final class DirectionsViewModel {
 
     func stop() {
         calcTask?.cancel()
+        isCalculating = false
         destination = nil
         origin = nil
         stops = []
@@ -186,6 +187,13 @@ final class DirectionsViewModel {
 
     private func scheduleCalculation() {
         calcTask?.cancel()
+        // Invalidate immediately: during the debounce an old drive must not remain
+        // selectable after the rider has switched to walking, transit, or cycling.
+        routeOptions = []
+        selectedRouteID = nil
+        errorMessage = nil
+        isCalculating = destination != nil && origin != nil
+        onRoutesChanged?([], nil)
         calcTask = Task {
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
@@ -206,9 +214,6 @@ final class DirectionsViewModel {
         }
         isCalculating = true
         errorMessage = nil
-        routeOptions = []
-        selectedRouteID = nil
-        onRoutesChanged?([], nil)
 
         do {
             let options: [RouteOption]

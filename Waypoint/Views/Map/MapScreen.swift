@@ -448,7 +448,7 @@ struct MapScreen: View {
                 metresPerPoint = max(visibleMetres / max(screenHeight, 1), 0.0001)
                 viewModel.metresPerPoint = metresPerPoint
                 viewModel.viewportHeightPoints = screenHeight
-                withAnimation(.smooth(duration: 0.35)) {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
                     currentCamera = context.camera
                 }
                 // Warm the search page's shelves once the map knows where we are, instead of
@@ -1409,7 +1409,7 @@ struct MapScreen: View {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
                             ClearMapButton {
-                                withAnimation(.snappy(duration: 0.4)) {
+                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
                                     viewModel.toggle3D(from: currentCamera)
                                 }
                             } label: {
@@ -1435,7 +1435,7 @@ struct MapScreen: View {
                             // stick, or the next fix's course-up camera would spin it straight
                             // back. Recentring is what undoes it.
                             if navigationViewModel.isActive { isNavigationNorthUp = true }
-                            withAnimation(.smooth(duration: 0.4)) {
+                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
                                 viewModel.resetHeading(from: currentCamera)
                             }
                         }
@@ -1453,12 +1453,12 @@ struct MapScreen: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, mapControlsBottomPadding)
-            .animation(.smooth(duration: 0.3), value: directionsViewModel.isActive)
-            .animation(.smooth(duration: 0.3), value: searchDetent)
-            .animation(.snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
         }
-        .animation(.smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
-        .animation(.smooth(duration: 0.3), value: isMapRotated)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)
     }
 
     /// The accuracy halo's radius in screen points, or 0 when there's nothing worth drawing.
@@ -1651,7 +1651,7 @@ struct MapScreen: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, bottomControlClearance)
-                    .animation(.smooth(duration: 0.35), value: navBarHeight)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: navBarHeight)
                 }
 
                 if let route = navigationViewModel.route, !route.transitSteps.isEmpty {
@@ -1724,8 +1724,8 @@ struct MapScreen: View {
 
                         Spacer()
                     }
-                    .animation(.smooth(duration: 0.3), value: speedLimitService.display?.value)
-                    .animation(.smooth(duration: 0.25), value: laneGuidance.signature)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: speedLimitService.display?.value)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.signature)
 
                     VStack {
                         Spacer()
@@ -2298,6 +2298,7 @@ private struct LocationPermissionDeniedView: View {
 /// ride out of the route. It now follows where you actually are: the walk to the platform, the
 /// ride with its next stop and how many are left, then the last walk to the door.
 private struct TransitNavigationCardView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let route: RouteOption
     let navigation: NavigationViewModel
     let destinationName: String
@@ -2351,8 +2352,11 @@ private struct TransitNavigationCardView: View {
                             .foregroundStyle(.primary)
                             .frame(width: 32, height: 32)
                             .background(Color.secondary.opacity(0.18), in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("End transit navigation")
                 }
 
                 if let subtitle {
@@ -2396,8 +2400,11 @@ private struct TransitNavigationCardView: View {
                         Text("More")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.blue)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Show transit itinerary")
                 }
                 .padding(.top, 4)
             }
@@ -2417,7 +2424,7 @@ private struct TransitNavigationCardView: View {
                     if value.translation.height < -18 { onMore() }
                 }
         )
-        .animation(.smooth(duration: 0.3), value: title)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: title)
     }
 }
 
