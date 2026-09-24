@@ -12,6 +12,11 @@ struct NavigationActivityAttributes: ActivityAttributes, Sendable {
         var remainingMinutes: Int
         var remainingDistanceText: String
         var arrivalDate: Date
+        /// The SF Symbol for the turn being approached, and how far off it is — the two things
+        /// Apple's own navigation activity leads with. Optional so an activity started by an older
+        /// build still decodes.
+        var maneuverIcon: String? = nil
+        var distanceToManeuverText: String? = nil
     }
 
     let destinationName: String

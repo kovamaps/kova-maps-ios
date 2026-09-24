@@ -25,10 +25,10 @@ struct BicycleRoutesService {
         to destination: MKMapItem,
         stops: [MKMapItem] = []
     ) async throws -> [RouteOption] {
-        let stopCoordinates = stops.map(\.placemark.coordinate)
+        let stopCoordinates = stops.map(\.coordinate)
         let key = Self.cacheKey(
             origin: origin,
-            destination: destination.placemark.coordinate,
+            destination: destination.coordinate,
             stops: stopCoordinates
         )
         if let entry = Self.cache[key], Date().timeIntervalSince(entry.storedAt) < Self.ttl {
@@ -55,7 +55,7 @@ struct BicycleRoutesService {
 
         let routes = try await google.routes(
             from: origin,
-            to: destination.placemark.coordinate,
+            to: destination.coordinate,
             stops: stopCoordinates
         )
         if !routes.isEmpty { Self.store(routes, for: key) }

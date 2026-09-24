@@ -18,7 +18,7 @@ private final class InMemoryKeyValueStore: KeyValueStore {
 }
 
 private func makeResult(title: String, latitude: Double = 37.0, longitude: Double = -122.0) -> SearchResult {
-    let mapItem = MKMapItem(placemark: MKPlacemark(coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude)))
+    let mapItem = MKMapItem(coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude))
     mapItem.name = title
     return SearchResult(mapItem: mapItem)
 }

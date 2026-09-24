@@ -14,20 +14,10 @@ struct SearchResult: Identifiable, Equatable {
     }
 
     var subtitle: String {
-        let placemark = mapItem.placemark
-        var components: [String] = []
-        if let subThoroughfare = placemark.subThoroughfare, let thoroughfare = placemark.thoroughfare {
-            components.append("\(subThoroughfare) \(thoroughfare)")
-        } else if let thoroughfare = placemark.thoroughfare {
-            components.append(thoroughfare)
-        }
-        if let locality = placemark.locality {
-            components.append(locality)
-        }
-        return components.joined(separator: ", ")
+        mapItem.streetAndCity ?? ""
     }
 
     var coordinate: CLLocationCoordinate2D {
-        mapItem.placemark.coordinate
+        mapItem.coordinate
     }
 }

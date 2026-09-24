@@ -283,10 +283,16 @@ final class NavigationViewModel {
         matchedCoordinate = nil
         matchedCourse = nil
         lastDrawPoint = nil
+        offRouteStreak = 0
+        distanceToNextManeuver = nil
         cacheGeometry(of: newRoute)
         rebuildDrawableSegments()
         onAnnouncement?("Rerouting")
         announceFirstStep(of: newRoute)
+        // Place the new route against where you already are. Waiting for the next fix left the
+        // banner on the new route's empty opening step with no distance, and a phone standing
+        // still at a light may not send one for a while.
+        if let currentLocation { update(with: currentLocation) }
     }
 
     /// Inserts a stop found via search-along-route and asks the caller to recompute the path
@@ -385,7 +391,10 @@ final class NavigationViewModel {
     /// on the way in. Distances here are along the road, not straight-line.
     private func advanceSteps(of route: RouteOption, metresLeft: Double) {
         guard route.steps.indices.contains(currentStepIndex + 1) else {
-            distanceToNextManeuver = nil
+            // The last step's maneuver is the arrival itself, so the countdown runs to the end of
+            // the route. Leaving it nil blanked the banner's distance for the whole final stretch,
+            // which on a walk down one long avenue was most of the trip.
+            distanceToNextManeuver = metresLeft
             return
         }
         let nextIndex = currentStepIndex + 1
@@ -419,7 +428,9 @@ final class NavigationViewModel {
                 onAnnouncement?(route.steps[currentStepIndex].instruction)
             }
             currentStepIndex = nextIndex
-            distanceToNextManeuver = distanceAlongRoute(from: metresLeft, toStepAt: currentStepIndex + 1)
+            distanceToNextManeuver = route.steps.indices.contains(currentStepIndex + 1)
+                ? distanceAlongRoute(from: metresLeft, toStepAt: currentStepIndex + 1)
+                : metresLeft
         }
     }
 

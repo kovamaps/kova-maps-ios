@@ -178,16 +178,15 @@ extension DetailedPlace {
         self.displayName = LocalizedText(text: mapItem.name ?? "Unknown", languageCode: nil)
         let category = mapItem.pointOfInterestCategory?.rawValue.replacingOccurrences(of: "MKPOICategory", with: "") ?? "Place"
         self.primaryTypeDisplayName = LocalizedText(text: category, languageCode: nil)
-        let placemark = mapItem.placemark
-        let address = [placemark.subThoroughfare, placemark.thoroughfare, placemark.locality, placemark.administrativeArea].compactMap { $0 }.joined(separator: ", ")
-        self.formattedAddress = address.isEmpty ? nil : address
+        self.formattedAddress = mapItem.addressRepresentations?.fullAddress(includingRegion: false, singleLine: true)
+            ?? mapItem.address?.fullAddress
         self.internationalPhoneNumber = mapItem.phoneNumber
         self.websiteUri = mapItem.url?.absoluteString
         self.rating = nil
         self.userRatingCount = nil
         self.businessStatus = nil
         self.currentOpeningHours = nil
-        self.location = LatLng(latitude: placemark.coordinate.latitude, longitude: placemark.coordinate.longitude)
+        self.location = LatLng(latitude: mapItem.coordinate.latitude, longitude: mapItem.coordinate.longitude)
         self.photos = nil
         self.reviews = nil
         self.editorialSummary = nil

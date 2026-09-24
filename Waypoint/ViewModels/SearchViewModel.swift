@@ -288,8 +288,7 @@ final class SearchViewModel {
     }
 
     private func syntheticResult(title: String, coordinate: CLLocationCoordinate2D) -> SearchResult {
-        let placemark = MKPlacemark(coordinate: coordinate)
-        let mapItem = MKMapItem(placemark: placemark)
+        let mapItem = MKMapItem(coordinate: coordinate)
         mapItem.name = title
         return SearchResult(mapItem: mapItem)
     }
@@ -305,13 +304,13 @@ struct CategoryPin: Identifiable {
     let mapItem: MKMapItem
 
     var id: String { place.id }
-    var coordinate: CLLocationCoordinate2D { mapItem.placemark.coordinate }
+    var coordinate: CLLocationCoordinate2D { mapItem.coordinate }
 
     /// Nil for a hit Google returned without coordinates — there's nowhere to put the pin.
     init?(place: DetailedPlace) {
         guard let coordinate = place.coordinate else { return nil }
         self.place = place
-        let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+        let item = MKMapItem(coordinate: coordinate)
         item.name = place.displayName?.text ?? "Place"
         self.mapItem = item
     }

@@ -18,7 +18,9 @@ final class LiveActivityService {
         instruction: String,
         remainingMinutes: Int,
         remainingDistanceText: String,
-        arrivalDate: Date
+        arrivalDate: Date,
+        maneuverIcon: String? = nil,
+        distanceToManeuverText: String? = nil
     ) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         end()
@@ -27,20 +29,31 @@ final class LiveActivityService {
             currentInstruction: instruction,
             remainingMinutes: remainingMinutes,
             remainingDistanceText: remainingDistanceText,
-            arrivalDate: arrivalDate
+            arrivalDate: arrivalDate,
+            maneuverIcon: maneuverIcon,
+            distanceToManeuverText: distanceToManeuverText
         )
         activity = try? Activity.request(attributes: attributes, content: .init(state: state, staleDate: nil))
     }
 
     /// Live Activity updates are rate-limited by the system, so the caller throttles how often
     /// this is invoked (e.g. per maneuver step, not per GPS fix) rather than this doing it.
-    func update(instruction: String, remainingMinutes: Int, remainingDistanceText: String, arrivalDate: Date) {
+    func update(
+        instruction: String,
+        remainingMinutes: Int,
+        remainingDistanceText: String,
+        arrivalDate: Date,
+        maneuverIcon: String? = nil,
+        distanceToManeuverText: String? = nil
+    ) {
         guard let activity else { return }
         let state = NavigationActivityAttributes.ContentState(
             currentInstruction: instruction,
             remainingMinutes: remainingMinutes,
             remainingDistanceText: remainingDistanceText,
-            arrivalDate: arrivalDate
+            arrivalDate: arrivalDate,
+            maneuverIcon: maneuverIcon,
+            distanceToManeuverText: distanceToManeuverText
         )
         Task { await activity.update(.init(state: state, staleDate: nil)) }
     }

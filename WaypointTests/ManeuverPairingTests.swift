@@ -84,4 +84,29 @@ final class ManeuverPairingTests: XCTestCase {
             "announced the wrong turn: \(countdown ?? "-")"
         )
     }
+
+    /// The last step's maneuver is the arrival, so the banner keeps counting down to it instead
+    /// of going blank for the whole final stretch.
+    func testFinalStretchCountsDownToTheDestination() throws {
+        let (option, coordinates) = route()
+        let navigation = NavigationViewModel()
+        navigation.start(route: option, destinationName: "X", destinationCoordinate: coordinates[6])
+        for coordinate in coordinates[1...5] {
+            navigation.update(with: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
+        }
+
+        XCTAssertEqual(navigation.currentStep?.instruction, "Arrive at the destination")
+        let distance = try XCTUnwrap(navigation.distanceToNextManeuver)
+        XCTAssertEqual(distance, navigation.remainingDistance, accuracy: 1)
+        XCTAssertNotNil(navigation.formattedDistanceToNextStep)
+    }
+
+    func testWalkingShowsTheDistanceToo() throws {
+        let (option, coordinates) = route()
+        let navigation = NavigationViewModel()
+        navigation.isWalking = true
+        navigation.start(route: option, destinationName: "X", destinationCoordinate: coordinates[6])
+        navigation.update(with: CLLocation(latitude: 40.6885, longitude: -73.9900))
+        XCTAssertNotNil(navigation.formattedDistanceToNextStep)
+    }
 }

@@ -357,7 +357,7 @@ struct RouteStop: Identifiable {
     let mapItem: MKMapItem
 
     var title: String { mapItem.name ?? "Stop" }
-    var coordinate: CLLocationCoordinate2D { mapItem.placemark.coordinate }
+    var coordinate: CLLocationCoordinate2D { mapItem.coordinate }
 }
 
 extension MKRoute {

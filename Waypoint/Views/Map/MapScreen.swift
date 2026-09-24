@@ -89,6 +89,8 @@ struct MapScreen: View {
     /// throttles how often a GPS-fix-driven update actually pushes new content — a step-advance
     /// mid-window still feels responsive since the banner/voice already reacted to it.
     @State private var lastLiveActivityUpdate: Date = .distantPast
+    /// A new turn goes to the Lock Screen straight away rather than waiting out the throttle.
+    @State private var lastLiveActivityStep = -1
     /// Set when the user pans/zooms/rotates. While true, nothing programmatically moves the
     /// camera — they stay wherever they dragged to until they tap re-center.
     @State private var isCameraUserControlled = false
@@ -594,15 +596,19 @@ struct MapScreen: View {
                             )
                         }
                     }
-                    if Date().timeIntervalSince(lastLiveActivityUpdate) > 20 {
+                    if Date().timeIntervalSince(lastLiveActivityUpdate) > 20
+                        || navigationViewModel.currentStepIndex != lastLiveActivityStep {
                         lastLiveActivityUpdate = Date()
+                        lastLiveActivityStep = navigationViewModel.currentStepIndex
                         let arrival = Date().addingTimeInterval(navigationViewModel.remainingTime)
                         let minutes = max(1, Int((navigationViewModel.remainingTime / 60).rounded()))
                         liveActivity.update(
                             instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
                             remainingMinutes: minutes,
                             remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-                            arrivalDate: arrival
+                            arrivalDate: arrival,
+                            maneuverIcon: navigationViewModel.currentStep?.maneuverIcon,
+                            distanceToManeuverText: navigationViewModel.formattedDistanceToNextStep
                         )
                         NavigationWidgetDataStore.publish(
                             .init(destinationName: navigationViewModel.destinationName, arrivalDate: arrival, remainingMinutes: minutes)
@@ -751,6 +757,11 @@ struct MapScreen: View {
                         destinationCoordinate: destinationCoordinate,
                         intermediateStops: directionsViewModel.stops.map(\.coordinate)
                     )
+                    // The banner's distance comes from a fix, and someone standing at the start
+                    // may not send a new one for a while — Apple has it up the moment you tap GO.
+                    if let location = viewModel.currentLocation {
+                        navigationViewModel.update(with: location)
+                    }
                     ActiveTripStore.shared.save(
                         route: route,
                         destinationName: name,
@@ -779,10 +790,13 @@ struct MapScreen: View {
                         instruction: navigationViewModel.currentStep?.instruction ?? "Head to \(name)",
                         remainingMinutes: minutes,
                         remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-                        arrivalDate: arrival
+                        arrivalDate: arrival,
+                        maneuverIcon: navigationViewModel.currentStep?.maneuverIcon,
+                        distanceToManeuverText: navigationViewModel.formattedDistanceToNextStep
                     )
                     NavigationWidgetDataStore.publish(.init(destinationName: name, arrivalDate: arrival, remainingMinutes: minutes))
                     lastLiveActivityUpdate = Date()
+                    lastLiveActivityStep = navigationViewModel.currentStepIndex
                     directionsViewModel.stop()
                     // Contextual, not upfront: this is the moment background tracking actually
                     // becomes useful, which is exactly when Apple expects an Always-location ask.
@@ -929,10 +943,14 @@ struct MapScreen: View {
                 }
             }
         }
-        .background {
-            GeometryReader { proxy in
-                Color.clear.onAppear { screenHeight = proxy.size.height }
-            }
+        // Tracked live rather than read once: iOS 27 lets an iPhone app be resized (iPhone
+        // Mirroring, iPad), and a height captured at launch mis-centred everything after.
+        .onGeometryChange(for: CGSize.self) { proxy in
+            proxy.size
+        } action: { size in
+            screenHeight = size.height
+            viewModel.viewportHeightPoints = size.height
+            viewModel.viewportWidthPoints = size.width
         }
     }
 
@@ -1079,8 +1097,8 @@ struct MapScreen: View {
         Task {
             defer { isRerouting = false }
             guard let location = viewModel.currentLocation else { return }
-            let destinationItem = MKMapItem(placemark: MKPlacemark(coordinate: navigationViewModel.destinationCoordinate))
-            let stopItems = navigationViewModel.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
+            let destinationItem = MKMapItem(coordinate: navigationViewModel.destinationCoordinate)
+            let stopItems = navigationViewModel.remainingStops.map { MKMapItem(coordinate: $0) }
             let options: [RouteOption]?
             if directionsViewModel.mode == .cycling {
                 options = try? await BicycleRoutesService().routes(
@@ -1145,12 +1163,15 @@ struct MapScreen: View {
                 instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
                 remainingMinutes: minutes,
                 remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-                arrivalDate: arrival
+                arrivalDate: arrival,
+                maneuverIcon: navigationViewModel.currentStep?.maneuverIcon,
+                distanceToManeuverText: navigationViewModel.formattedDistanceToNextStep
             )
             NavigationWidgetDataStore.publish(
                 .init(destinationName: navigationViewModel.destinationName, arrivalDate: arrival, remainingMinutes: minutes)
             )
             lastLiveActivityUpdate = Date()
+            lastLiveActivityStep = navigationViewModel.currentStepIndex
         }
     }
 
@@ -1777,7 +1798,7 @@ struct MapScreen: View {
                     currentRegion: originRegionForAddStop,
                     onCancel: { isAddingNavStop = false }
                 ) { item in
-                    navigationViewModel.addStop(item.placemark.coordinate)
+                    navigationViewModel.addStop(item.coordinate)
                     isAddingNavStop = false
                 }
             }

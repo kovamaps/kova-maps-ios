@@ -22,6 +22,14 @@ struct ProfileSheet: View {
                 diagnosticsSection
 
                 Section {
+                    // ODbL requires the credit wherever OSM data is shown; Apple's own "Legal"
+                    // label on the map only covers Apple's map, not what we fetch ourselves.
+                    Link(destination: URL(string: "https://www.openstreetmap.org/copyright")!) {
+                        Text("Speed limits and lane guidance © OpenStreetMap contributors")
+                            .font(.caption)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .listRowSeparator(.hidden)
                     Text("Waypoint v\(appVersion)")
                         .font(.caption)
                         .foregroundStyle(.tertiary)

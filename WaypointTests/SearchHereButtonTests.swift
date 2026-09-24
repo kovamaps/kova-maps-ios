@@ -21,7 +21,7 @@ struct SearchHereButtonTests {
         // field still shows what you searched — but neither should be enough on their own to
         // bring the pill back on the next pan.
         let viewModel = SearchViewModel()
-        let item = MKMapItem(placemark: MKPlacemark(coordinate: nearby))
+        let item = MKMapItem(coordinate: nearby)
         viewModel.selectResult(SearchResult(mapItem: item))
         viewModel.clearSelection()
         viewModel.updateSearchRegion(region(at: nearby))
@@ -31,7 +31,7 @@ struct SearchHereButtonTests {
 
     @Test func aSelectedResultTriggersTheButtonAfterAFarPan() {
         let viewModel = SearchViewModel()
-        let item = MKMapItem(placemark: MKPlacemark(coordinate: nearby))
+        let item = MKMapItem(coordinate: nearby)
         viewModel.selectResult(SearchResult(mapItem: item))
         viewModel.updateSearchRegion(region(at: nearby))
         viewModel.updateSearchRegion(region(at: farAway))
@@ -40,7 +40,7 @@ struct SearchHereButtonTests {
 
     @Test func aShortPanDoesNotTriggerTheButton() {
         let viewModel = SearchViewModel()
-        let item = MKMapItem(placemark: MKPlacemark(coordinate: nearby))
+        let item = MKMapItem(coordinate: nearby)
         viewModel.selectResult(SearchResult(mapItem: item))
         viewModel.updateSearchRegion(region(at: nearby))
         let justAcrossTheStreet = CLLocationCoordinate2D(

@@ -80,7 +80,43 @@ final class MapViewModel {
 
     func fitCamera(toRoute mapRect: MKMapRect) {
         lastCommandedHeading = 0
-        cameraPosition = .rect(mapRect)
+        cameraPosition = .rect(Self.rect(
+            framing: mapRect,
+            in: CGSize(width: viewportWidthPoints, height: viewportHeightPoints),
+            bottomInsetFraction: bottomInsetFraction
+        ))
+    }
+
+    /// The rect to hand MapKit so the route lands in the map you can actually see.
+    ///
+    /// `.rect` fits to the whole window, and the window isn't what's visible: the directions card
+    /// covers the bottom half, the controls column sits down the right edge and the status bar and
+    /// weather chip take the top. Handing it the bare route put the start of a trip under the
+    /// buttons and the far end under the card. Apple frames the route into the exposed map with a
+    /// margin all round, which is what this works out — the same route, grown to the window's
+    /// shape with the route's centre sitting at the centre of the uncovered part.
+    nonisolated static func rect(
+        framing route: MKMapRect,
+        in viewport: CGSize,
+        bottomInsetFraction: Double
+    ) -> MKMapRect {
+        guard viewport.width > 0, viewport.height > 0, !route.isNull, route.size.width > 0 || route.size.height > 0 else {
+            return route
+        }
+        let leading = 36.0, trailing = 76.0, top = 118.0
+        let bottom = viewport.height * bottomInsetFraction + 28
+        let visibleWidth = max(viewport.width - leading - trailing, 80)
+        let visibleHeight = max(viewport.height - top - bottom, 80)
+        // Map points per screen point. The floor keeps a one-block trip from zooming in past street
+        // level (about 1.2m a point).
+        let floor = MKMapPointsPerMeterAtLatitude(route.origin.coordinate.latitude) * 1.2
+        let scale = max(route.size.width / visibleWidth, route.size.height / visibleHeight, floor)
+        return MKMapRect(
+            x: route.midX - (leading + visibleWidth / 2) * scale,
+            y: route.midY - (top + visibleHeight / 2) * scale,
+            width: viewport.width * scale,
+            height: viewport.height * scale
+        )
     }
 
     // MARK: Fitting the user into the part of the map you can actually see
@@ -96,6 +132,7 @@ final class MapViewModel {
     /// they turn "half the covered height, in points" into a distance to shift the camera by.
     var metresPerPoint: Double = 1
     var viewportHeightPoints: Double = 0
+    var viewportWidthPoints: Double = 0
 
     /// How far to drop the camera centre below the user so they come to rest in the middle of the
     /// visible map. Half the covered height, because moving the centre down by *h* moves the user

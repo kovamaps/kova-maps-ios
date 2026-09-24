@@ -274,8 +274,8 @@ struct DrivingRoutesService {
             do {
                 let routes = try await google.routes(
                     from: origin,
-                    to: destination.placemark.coordinate,
-                    stops: stops.map(\.placemark.coordinate),
+                    to: destination.coordinate,
+                    stops: stops.map(\.coordinate),
                     avoidTolls: avoidTolls,
                     avoidHighways: avoidHighways,
                     avoidFerries: avoidFerries,

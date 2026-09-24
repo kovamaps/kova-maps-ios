@@ -223,7 +223,7 @@ final class DirectionsViewModel {
                 // routes, so this mode always failed until it was moved to Google.
                 options = try await transitService.routes(
                     from: origin.coordinate,
-                    to: destination.placemark.coordinate,
+                    to: destination.coordinate,
                     departureDate: departureDate,
                     arrivalDate: arrivalDate
                 )

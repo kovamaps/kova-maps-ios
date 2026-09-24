@@ -37,7 +37,7 @@ struct AppleRoutesService {
         arrivalDate: Date? = nil,
         avoiding blocked: [CLLocationCoordinate2D] = []
     ) async throws -> [RouteOption] {
-        let originItem = MKMapItem(placemark: MKPlacemark(coordinate: origin))
+        let originItem = MKMapItem(coordinate: origin)
         let waypoints = [originItem] + stops + [destination]
 
         guard waypoints.count > 2 else {
@@ -281,7 +281,7 @@ struct AppleRoutesService {
     ) async throws -> [Int]? {
         guard stops.count > 1 else { return nil }
 
-        let originItem = MKMapItem(placemark: MKPlacemark(coordinate: origin))
+        let originItem = MKMapItem(coordinate: origin)
         let points = [originItem] + stops + [destination]
         let matrix = await Self.travelTimeMatrix(
             between: points, transportType: transportType,

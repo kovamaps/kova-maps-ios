@@ -147,7 +147,7 @@ final class CarPlayController: NSObject {
     // MARK: - Trip preview
 
     private func previewTrip(to coordinate: CLLocationCoordinate2D, named name: String) {
-        let destination = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+        let destination = MKMapItem(coordinate: coordinate)
         destination.name = name
         previewTrip(to: destination)
     }
@@ -177,7 +177,7 @@ final class CarPlayController: NSObject {
         pendingRoute = route
         pendingDestination = destination
 
-        let originItem = MKMapItem(placemark: MKPlacemark(coordinate: origin))
+        let originItem = MKMapItem(coordinate: origin)
         let choice = CPRouteChoice(
             summaryVariants: [route.summary.isEmpty ? "Fastest route" : route.summary],
             additionalInformationVariants: ["\(route.formattedDuration) · \(route.formattedDistance)"],
@@ -216,7 +216,7 @@ final class CarPlayController: NSObject {
         navigation.start(
             route: route,
             destinationName: destination.name ?? "Destination",
-            destinationCoordinate: destination.placemark.coordinate
+            destinationCoordinate: destination.coordinate
         )
         navigationSession = mapTemplate.startNavigationSession(for: trip)
         shownStepIndex = nil
@@ -337,7 +337,7 @@ extension CarPlayController: CPSearchTemplateDelegate {
             let items = Array((response?.mapItems ?? []).prefix(12))
             searchResults = items
             completionHandler(items.map { item in
-                CPListItem(text: item.name ?? "Place", detailText: item.placemark.title)
+                CPListItem(text: item.name ?? "Place", detailText: item.streetAndCity)
             })
         }
     }
