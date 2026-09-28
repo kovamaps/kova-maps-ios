@@ -1,10 +1,10 @@
 import CoreLocation
-import MapKit
+import MapboxMaps
 import SwiftUI
 
 /// The four map modes Apple Maps offers, and what each one actually changes about the map.
 ///
-/// This replaced a loose `MapStyle` plus a separate transit-lines flag. Keeping them apart meant
+/// This replaced a loose map style plus a separate transit-lines flag. Keeping them apart meant
 /// every caller had to remember to set both, and it's why traffic colouring ended up switched on
 /// in modes that have nothing to do with driving.
 enum MapMode: String, CaseIterable, Identifiable {
@@ -21,62 +21,53 @@ enum MapMode: String, CaseIterable, Identifiable {
         }
     }
 
-    /// MapKit has no transit style, so the subway lines are drawn from bundled MTA geometry over
-    /// a standard map. See `MTASubwayLines`.
+    /// The subway lines are drawn from bundled MTA geometry over a standard map rather than from
+    /// a transit style. See `MTASubwayLines`.
     var showsTransitLines: Bool { self == .transit }
 
-    /// What survives on the transit map.
-    ///
-    /// Apple's transit mode is about the network, not the neighbourhood: stations and the things
-    /// you orient by, with the shops and restaurants dropped. Ours ran `.all` here, so picking
-    /// Transit gave you Explore's wall of nail salons and delis with subway lines threaded
-    /// through it — the lines you actually switched modes to see were the hardest thing on the
-    /// map to pick out.
-    ///
-    /// Landmarks, parks, stadiums and museums stay because they're how you place yourself
-    /// against a subway map; a bodega isn't.
-    /// Computed rather than a stored `static let`: `PointOfInterestCategories` isn't
-    /// `Sendable`, so a global constant of one can't cross isolation boundaries under strict
-    /// concurrency. Building it on demand costs nothing next to rendering the map.
-    private var transitPointsOfInterest: PointOfInterestCategories {
-        // No `.publicTransport`: the map draws its own station labels, carrying the service
-        // bullets MapKit's don't, and leaving MapKit's on put two labels on every station.
-        .including([
-            .airport, .landmark, .nationalMonument, .park, .stadium, .museum
-        ])
-    }
+    /// Congestion colouring is a driving concern — leaving it on everywhere was painting red over
+    /// half of Brooklyn while you were only browsing shops.
+    var showsTraffic: Bool { self == .driving }
 
-    var style: MapStyle {
+    /// The Mapbox style for this mode.
+    ///
+    /// Everything is Mapbox Standard, configured per mode, rather than four different styles:
+    /// the roads, labels and 3D buildings stay the same map as you switch, and only the thing the
+    /// mode is about changes — the same idea Apple's modes follow. `lightPreset` follows the
+    /// system appearance, since unlike MapKit, Mapbox doesn't pick day or night on its own.
+    func style(lightPreset: StandardLightPreset) -> MapboxMaps.MapStyle {
         switch self {
-        // `.realistic` is what gives you Apple's 3D buildings and terrain once the map is
-        // tilted. On `.flat` the 3D button produced a tilted *flat* map — the perspective
-        // changed and nothing stood up — which is why the city never looked like Apple's.
-        // MapKit only draws the geometry when the zoom and pitch warrant it, and navigation has
-        // been running `.realistic` all along, so this isn't new load.
-        case .explore:
-            // Traffic off. Congestion colouring is a driving concern, and leaving it on here was
-            // painting red over half of Brooklyn while you were only browsing shops.
-            .standard(elevation: .realistic, pointsOfInterest: .all, showsTraffic: false)
-        case .driving:
-            .standard(elevation: .realistic, pointsOfInterest: .all, showsTraffic: true)
+        case .explore, .driving:
+            .standard(lightPreset: lightPreset, showPointOfInterestLabels: true, show3dObjects: true)
         case .transit:
-            // The one exception: subway lines are drawn as flat overlays on top of this, and
-            // raised buildings push them behind geometry they're meant to sit over.
-            .standard(elevation: .flat, pointsOfInterest: transitPointsOfInterest, showsTraffic: false)
+            // Apple's transit mode is about the network, not the neighbourhood: stations and
+            // the things you orient by, with the shops and restaurants dropped. Landmarks stay
+            // because they're how you place yourself against a subway map; a bodega isn't.
+            //
+            // No transit labels either: the map draws its own station labels, carrying the
+            // service bullets Mapbox's don't, and leaving both on put two labels on every
+            // station. And flat, because the subway lines are overlays that raised buildings
+            // would push behind geometry they're meant to sit over.
+            .standard(
+                lightPreset: lightPreset,
+                showPointOfInterestLabels: false,
+                showTransitLabels: false,
+                show3dObjects: false,
+                showLandmarkIcons: true
+            )
         case .satellite:
-            // Apple's "Satellite" keeps road and place labels over the imagery, which is
-            // `.hybrid`. Plain `.imagery` drops every label and reads as a different mode.
-            .hybrid(elevation: .realistic, showsTraffic: false)
+            // Apple's "Satellite" keeps road and place labels over the imagery; so does this.
+            .standardSatellite(lightPreset: lightPreset, showPointOfInterestLabels: true)
         }
     }
 }
 
 /// Apple's "Map Modes" card: a title, a close button, and a row of previews you pick from.
 ///
-/// The previews are drawn rather than live `Map` views, which is what Apple's own tiles are. Live
-/// maps were the first attempt and had two problems: MapKit stamps its "Legal" attribution into
-/// every map it renders, including a 74pt thumbnail, and four `MKMapView`s is real memory for
-/// four postage stamps. Apple's card also carries an OpenStreetMap credit under the tiles; ours
+/// The previews are drawn rather than live map views, which is what Apple's own tiles are. Live
+/// maps were the first attempt and had two problems: the map stamps its attribution into every
+/// map it renders, including a 74pt thumbnail, and four map views is real memory for four
+/// postage stamps. Apple's card also carries an OpenStreetMap credit under the tiles; ours
 /// doesn't, because we don't use OpenStreetMap and crediting it would be false.
 struct MapModesCard: View {
     @Binding var mode: MapMode

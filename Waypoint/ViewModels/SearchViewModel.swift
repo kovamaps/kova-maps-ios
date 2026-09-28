@@ -271,9 +271,12 @@ final class SearchViewModel {
 
     /// Opens the place card for a POI the user tapped directly on the map, exactly as if they
     /// had searched for it — Google details are then loaded from the name + coordinate.
-    func selectMapFeature(_ feature: MapFeature) {
-        let title = feature.title ?? "Dropped Pin"
-        let result = syntheticResult(title: title, coordinate: feature.coordinate)
+    ///
+    /// Takes the name and coordinate rather than a map-specific feature type: those two are all
+    /// the Google lookup keys off, and it keeps this independent of which SDK drew the map.
+    func selectMapPOI(title: String?, coordinate: CLLocationCoordinate2D) {
+        let title = title ?? "Dropped Pin"
+        let result = syntheticResult(title: title, coordinate: coordinate)
         selectedResult = result
         recentsStore.add(result)
         queryText = title

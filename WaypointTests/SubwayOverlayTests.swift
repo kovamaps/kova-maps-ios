@@ -92,8 +92,8 @@ struct SubwayOverlayTests {
         let harlem = CLLocationCoordinate2D(latitude: 40.8177, longitude: -73.9478)
         let point = MKMapPoint(harlem)
         func nearestDrawn(_ line: MTASubwayLines.Line) -> CLLocationDistance {
-            (0..<line.polyline.pointCount)
-                .map { point.distance(to: line.polyline.points()[$0]) }
+            line.drawnCoordinates
+                .map { point.distance(to: MKMapPoint($0)) }
                 .min() ?? .greatestFiniteMagnitude
         }
         // Both still hug the corridor, but they no longer occupy the same pixels.

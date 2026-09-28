@@ -24,6 +24,8 @@
 	<true/>
 	<key>MTA_BUS_TIME_API_KEY</key>
 	<string>$(MTA_BUS_TIME_API_KEY)</string>
+	<key>MBXAccessToken</key>
+	<string>$(MAPBOX_ACCESS_TOKEN)</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
 	<string>Waypoint uses your location in the background to keep tracking your trip and reroute you if you drift off course while another app is open.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

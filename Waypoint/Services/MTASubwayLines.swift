@@ -20,10 +20,10 @@ enum MTASubwayLines {
         let id: String
         let color: Color
         let coordinates: [CLLocationCoordinate2D]
-        /// Built once at load. The map's content closure re-runs on every location fix, and
-        /// handing `MapPolyline` raw coordinates there meant re-copying all 29 lines' points
-        /// each time — for a rider moving through the city, several times a second.
-        let polyline: MKPolyline
+        /// The line as drawn: nudged sideways off the shared centreline (see
+        /// `displayOffsetMetres`). Built once at load and handed to the map as a single GeoJSON
+        /// source — see `SubwayLinesContent` — rather than rebuilt on every location fix.
+        let drawnCoordinates: [CLLocationCoordinate2D]
     }
 
     private struct Raw: Decodable {
@@ -50,7 +50,7 @@ enum MTASubwayLines {
                     id: id,
                     color: Color(hex: raw.color) ?? .gray,
                     coordinates: coordinates,
-                    polyline: MKPolyline(coordinates: drawn, count: drawn.count)
+                    drawnCoordinates: drawn
                 )
             }
         } catch {

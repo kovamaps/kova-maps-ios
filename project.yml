@@ -6,6 +6,11 @@ options:
   createIntermediateGroups: true
 
 packages:
+  # The map itself. Everything else — Google places, driving and transit, the MTA data — is
+  # unchanged; this branch only swaps what draws the map.
+  MapboxMaps:
+    url: https://github.com/mapbox/mapbox-maps-ios.git
+    from: 11.31.1
   Supabase:
     url: https://github.com/supabase/supabase-swift
     from: 2.20.0
@@ -61,6 +66,8 @@ targets:
         product: GoogleSignIn
       - package: GoogleSignIn
         product: GoogleSignInSwift
+      - package: MapboxMaps
+        product: MapboxMaps
 
   WaypointWidgetsExtension:
     type: app-extension

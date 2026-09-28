@@ -1,31 +1,13 @@
 import CoreLocation
-import MapKit
-import SwiftUI
 
-/// One request to fly the camera somewhere, plus the camera it should come to rest at.
-///
 /// Apple never cuts from one place to another. It lifts the camera, carries it over the ground,
 /// and sets it back down on the target, and the size of that arc is tied to how far it had to
 /// travel. The arc isn't decoration: a cut reads as a teleport and tells you nothing, whereas
 /// watching the ground move underneath you is what says *where the new place is* relative to
 /// where you were just looking. It's the single most recognisable thing about Apple's map.
-struct MapCameraFlight: Equatable {
-    /// Bumped on every request. The animator compares its trigger by value, so without a token
-    /// that always changes, tapping the same place twice — or re-selecting it after panning
-    /// away — would compare equal to the last flight and simply not fire.
-    let token: Int
-    let coordinate: CLLocationCoordinate2D
-    /// Camera height to settle at, in metres.
-    let distance: Double
-    let pitch: Double
-    /// Heading to settle at. Place flights straighten to north the way Apple does; the
-    /// navigation flight turns to face down the road instead.
-    let heading: CLLocationDirection
-
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.token == rhs.token }
-}
-
-/// The arithmetic behind a flight, kept out of the view so it can be tested without a map.
+///
+/// Mapbox's `fly` animation draws the arc itself (see `MapScreen.flyCamera`); this is the
+/// arithmetic that sizes it, kept out of the view so it can be tested without a map.
 enum MapCameraFlightPlan {
     /// Ground distance between two coordinates, in metres.
     static func travelMetres(from: CLLocationCoordinate2D, to: CLLocationCoordinate2D) -> Double {

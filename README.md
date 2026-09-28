@@ -2,6 +2,8 @@
 
 Waypoint is an iOS maps app I'm building to practice SwiftUI and working with real APIs. The goal is basically a smaller version of Apple Maps — same look and feel, MapKit under the hood — but with richer place info (photos, ratings, reviews) pulled from Google Places, since Apple's built-in POI data is pretty bare.
 
+> **Mapbox experiment branch.** On this branch the map is drawn by the [Mapbox Maps SDK](https://github.com/mapbox/mapbox-maps-ios) (Standard style) instead of MapKit — the phone map and the CarPlay map both. Everything behind the map is unchanged: Google Places, Google driving/transit/bike routes, the MTA data, and the Apple search and walking routes. Set `MAPBOX_ACCESS_TOKEN` to a public `pk.` token in `Secrets.xcconfig` to run it.
+
 Walking and bike routes, search and the map itself run on Apple's frameworks. Google covers what Apple won't give a third-party app: place content, transit directions, and driving routes with live traffic on the line (MapKit is the fallback).
 
 *(screenshots coming soon)*
@@ -34,7 +36,7 @@ Check the [Roadmap](#roadmap) below for what's done vs. what's next.
 
 - Swift 6 / SwiftUI
 - Liquid Glass UI (iOS 26+ only)
-- MapKit for the map itself
+- Mapbox Maps SDK for the map itself (MapKit on `main`)
 - WeatherKit for the weather widget
 - Speech framework + AVFoundation for voice search and voice guidance
 - Google Places API for place content (photos, ratings, reviews, hours)

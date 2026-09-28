@@ -1,4 +1,5 @@
 import MapKit
+import MapboxMaps
 import OSLog
 import SwiftUI
 
@@ -20,8 +21,32 @@ enum UserTrackingMode {
     }
 }
 
+/// Bookkeeping between the map's camera stream and `MapScreen`'s state, deliberately *not*
+/// observable.
+///
+/// Mapbox reports the camera on every rendered frame. Writing each one into `@State` would
+/// re-run the whole screen's body — and the map content with it — sixty times a second, so the
+/// raw stream lands here and only a throttled copy is published. The pending move rides along
+/// for the same reason: it's read once, by the `cameraPosition` change handler, and never drawn.
+@MainActor
+private final class MapCameraSync {
+    enum Move {
+        case instant
+        case animated(ViewportAnimation)
+    }
+
+    var latest: CameraState?
+    var lastPublished: Date = .distantPast
+    var lastSettledCenter: CLLocationCoordinate2D?
+    var lastSettledZoom: Double?
+    /// How the next `cameraPosition` change should reach the map. Nil means nobody said, which
+    /// gets a short ease — see `applyCameraPosition`.
+    var pendingMove: Move?
+}
+
 struct MapScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var viewModel = MapViewModel()
     @State private var searchViewModel = SearchViewModel()
     @State private var directionsViewModel = DirectionsViewModel()
@@ -107,19 +132,16 @@ struct MapScreen: View {
     /// earlier hasn't been applied yet. The result was launching zoomed out to North America with
     /// the tracking arrow lit.
     @State private var pendingInitialCentering = false
-    /// Everything selectable on the map funnels through one binding: a built-in Apple POI
-    /// (restaurant, shop, landmark) *and* our own pins — the search result, and the pins a
-    /// category browse drops. It used to be a bare `MapFeature?`, which only Apple's own POIs
-    /// can ever fill, so our pins were decoration you couldn't tap. `MapSelection` carries
-    /// either kind, which is what lets one tap handler open the same card for both.
-    @State private var mapSelection: MapSelection<MKMapItem>?
-    /// The flight currently in the air, and the counter that fires it. See `MapCameraFlight`.
-    @State private var cameraFlight: MapCameraFlight?
-    @State private var cameraFlightToken = 0
+    /// What the Mapbox map is showing. `MapViewModel.cameraPosition` stays the one place camera
+    /// decisions are made; `applyCameraPosition` translates each one into this. Mapbox flips it
+    /// to `.idle` on its own the moment the user touches the map.
+    @State private var viewport: Viewport = .styleDefault
+    @State private var cameraSync = MapCameraSync()
+    /// The map's own size, for turning camera distances into zoom levels and back.
+    @State private var mapSize: CGSize = .zero
     /// While a flight is in the air, nothing else is allowed to command the camera — a GPS fix
     /// landing mid-arc would otherwise yank the map back to the user and abort the animation.
     @State private var cameraFlightEndsAt: Date = .distantPast
-    @Namespace private var mapScope
 
     /// Runs whatever Siri or a Shortcut asked for, once the map is actually on screen.
     /// Resolved through MapKit rather than trusting the spoken string as a coordinate.
@@ -158,332 +180,34 @@ struct MapScreen: View {
 
     var body: some View {
         ZStack {
-            Map(position: $viewModel.cameraPosition, selection: $mapSelection, scope: mapScope) {
-                // We draw the location indicator ourselves so it reads like Apple's: a blue dot
-                // in a white ring with a heading wedge, and a chevron puck while navigating.
-                // MapKit's stock dot picks up the map tint and looks washed out.
-                if let location = viewModel.currentLocation {
-                    Annotation("", coordinate: puckCoordinate(for: location)) {
-                        if navigationViewModel.isActive {
-                            NavigationPuck(
-                                // Along the road you're on, when the route says which way that
-                                // is — a phone lying on the passenger seat isn't facing the way
-                                // the car is going.
-                                heading: navigationViewModel.matchedCourse
-                                    ?? viewModel.currentHeading
-                                    ?? (location.course >= 0 ? location.course : 0),
-                                headingAccuracy: viewModel.currentHeadingAccuracy ?? 30
-                            )
-                        } else {
-                            UserLocationDot(
-                                heading: viewModel.currentHeading,
-                                headingAccuracy: viewModel.currentHeadingAccuracy ?? 30,
-                                accuracyRadiusPoints: accuracyRadiusInPoints
-                            )
-                        }
-                    }
-                    .annotationTitles(.hidden)
-                } else {
-                    UserAnnotation()
-                }
-                if shouldDrawTransitLines {
-                    // `MapPolyline(_:)` over a prebuilt MKPolyline, not `MapPolyline(coordinates:)`
-                    // — the map's content closure re-runs on every location fix, and the
-                    // coordinates form re-copied all 29 lines' points each time.
-                    ForEach(MTASubwayLines.all) { line in
-                        MapPolyline(line.polyline)
-                            .stroke(line.color, style: StrokeStyle(lineWidth: subwayLineWidth, lineCap: .round, lineJoin: .round))
-                    }
-                    // Apple's line roundels — the "A" in its blue circle, stacked where
-                    // services share a corridor. A coloured line with nothing on it doesn't say
-                    // which train it is, which was the whole point of drawing it.
-                    ForEach(visibleSubwayBullets) { cluster in
-                        Annotation("", coordinate: cluster.coordinate) {
-                            SubwayBulletStack(bullets: cluster.bullets)
-                        }
-                        .annotationTitles(.hidden)
-                    }
-                }
-                // Stations come in later than the lines: at the zoom where you're reading
-                // street names, not the one where you're seeing the system.
-                ForEach(visibleSubwayStations) { station in
-                    Annotation("", coordinate: station.coordinate) {
-                        SubwayStationLabel(station: station)
-                    }
-                    .annotationTitles(.hidden)
-                }
-                // Only earns a place on the map once you're zoomed to street level — see
-                // `visibleBusStops`.
-                ForEach(visibleBusStops) { stop in
-                    Annotation("", coordinate: stop.coordinate) {
-                        BusStopLabel(stop: stop, showsName: (currentCamera?.distance ?? 0) < 850)
-                    }
-                    .annotationTitles(.hidden)
-                }
-
-                if let result = searchViewModel.selectedResult {
-                    // `Marker(item:)` rather than `Marker(_:coordinate:)`: the item form is what
-                    // MapKit can tie to a `MapSelection`, so this pin is now tappable instead of
-                    // being a shape drawn on the map.
-                    Marker(item: result.mapItem)
-                        .tint(.indigo)
-                }
-                // Browsing a category drops a pin for every hit, the way Apple fills the map
-                // when you tap "Restaurants" — the list alone told you what was nearby without
-                // showing you where any of it actually was.
-                //
-                // These stay on screen once you pick one, which they didn't before: selecting a
-                // hit used to make every other pin vanish, so tapping a restaurant to check it
-                // threw away the search you'd just run and left you to run it again. Apple keeps
-                // the set up and just brings the one you tapped forward, so the pin you selected
-                // is skipped here and redrawn above in its selected tint.
-                ForEach(searchViewModel.categoryPins) { pin in
-                    if pin.mapItem !== searchViewModel.selectedResult?.mapItem {
-                        Marker(
-                            pin.mapItem.name ?? "Place",
-                            systemImage: searchViewModel.categorySymbol,
-                            coordinate: pin.coordinate
-                        )
-                        .tint(.orange)
-                        .annotationTitles(.hidden)
-                        .tag(MapSelection(pin.mapItem))
-                    }
-                }
-                // Numbered rather than three identical pins: the whole point of a stop list is the
-                // order, and a map with matching markers on it doesn't say which one comes first.
-                ForEach(Array(directionsViewModel.stops.enumerated()), id: \.element.id) { index, stop in
-                    Annotation(stop.title, coordinate: stop.coordinate) {
-                        RouteStopMarker(number: index + 1)
-                    }
-                }
-                // Reported incidents — this driver's and, when signed in, everyone else's from
-                // the last couple of hours.
-                ForEach(trafficReports.reports) { incident in
-                    Annotation(incident.kind.rawValue, coordinate: incident.coordinate) {
-                        Image(systemName: incident.kind.symbol)
-                            .scaledFont(size: 14, weight: .bold, relativeTo: .footnote)
-                            .foregroundStyle(incident.kind.iconColor)
-                            .padding(6)
-                            .background(incident.kind.tint, in: Circle())
-                            // Someone else's report gets a ring, so "I flagged that" and
-                            // "somebody flagged that" aren't the same pin.
-                            .overlay {
-                                if !incident.isMine {
-                                    Circle().stroke(.white, lineWidth: 2)
-                                }
-                            }
-                            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                    }
-                    .annotationTitles(.hidden)
-                }
-                // Apple draws alternates for the modes where you're picking between roads, and
-                // exactly one itinerary for transit — you swipe between transit options in the
-                // card and the map follows you. Drawing all five at once was the single biggest
-                // reason ours didn't read like theirs: with every option on screen together, in
-                // colours that all mean something, you can't tell which line is the one you
-                // actually chose, and the two that share a street sit on top of each other.
-                //
-                // The alternates that do stay are grey now rather than a muted blue. Blue is the
-                // selected route's colour, and painting the roads you *didn't* pick in a lighter
-                // version of it made them read as part of the same route rather than as
-                // rejected options.
-                if directionsViewModel.mode != .transit {
-                    ForEach(directionsViewModel.routeOptions) { option in
-                        if option.id != directionsViewModel.selectedRoute?.id {
-                            routeStroke(
-                                coordinates: option.coordinates,
-                                color: Color(.systemGray2),
-                                width: directionsViewModel.mode == .walking ? 4.5 : 5,
-                                dash: directionsViewModel.mode == .walking ? [1, 12] : [],
-                                casingWidth: directionsViewModel.mode == .walking ? 1.5 : 3
-                            )
-                        }
-                    }
-                }
-                if let selected = directionsViewModel.selectedRoute {
-                    if selected.transitSegments.isEmpty {
-                        // Transit rides draw in the operator's own line colour (the J's gold, the
-                        // G's green) rather than generic blue, matching how Apple colours the route.
-                        routeStroke(
-                            coordinates: selected.coordinates,
-                            color: selected.routeTint,
-                            width: directionsViewModel.mode == .walking ? 4.5 : 7,
-                            dash: directionsViewModel.mode == .walking ? [1, 12] : [],
-                            casingWidth: directionsViewModel.mode == .walking ? 1.5 : 3
-                        )
-                    } else {
-                        // A trip with a transfer isn't one colour. Each leg draws in the colour of
-                        // the service you're on for it — the J brown up to the transfer, the A blue
-                        // after — with the walks between them dotted grey, the way Apple does it.
-                        // Flat, not cased. `routeStroke` lays a dark edge under the line, which
-                        // is right for a driving route sitting on a road but wrong here: a
-                        // subway line is drawn *as* the line's colour, and the dark edge under
-                        // ours was darkening the J's gold and the A's blue into something
-                        // muddier and much heavier than what Apple draws.
-                        ForEach(selected.transitSegments) { segment in
-                            MapPolyline(coordinates: segment.drawnCoordinates ?? segment.coordinates)
-                                .stroke(segment.color, style: segment.strokeStyle)
-                        }
-                    }
-                    // After the route stroke, not before: `@MapContentBuilder` draws in
-                    // declaration order, so this has to sit on top of the casing and fill it's
-                    // meant to paint over, or the stroke's own casing (width + 3) simply hides a
-                    // colouring drawn underneath it — which is what was making the amber/red
-                    // vanish the moment a route redrew.
-                    congestionOverlay(for: selected, width: 7)
-                }
-                // No bubbles on a transit map. Apple puts the times in the card for transit,
-                // not on the line, and with one itinerary drawn there's nothing left for a
-                // bubble to disambiguate — it would just be a label sitting on the route.
-                if directionsViewModel.mode != .transit {
-                    ForEach(Array(directionsViewModel.routeOptions.enumerated()), id: \.element.id) { index, option in
-                        routeTimeBubbleAnnotation(index: index, option: option)
-                    }
-                }
-                // Every station the itinerary calls at, beaded along the line. See
-                // `TransitStationDot` for why this replaced the two-dots-per-leg version.
-                if directionsViewModel.mode == .transit, let selected = directionsViewModel.selectedRoute {
-                    ForEach(selected.transitStationDots) { dot in
-                        Annotation(dot.name, coordinate: dot.coordinate) {
-                            TransitStationBead(
-                                color: transitLineColor(for: dot),
-                                isMajor: dot.isMajor
-                            )
-                        }
-                        // Only the ends of a ride are named. Apple can label every station
-                        // because it places labels itself; ours hang off the dot, and twenty of
-                        // them down Eighth Avenue collide into an unreadable stack.
-                        .annotationTitles(dot.isMajor ? .automatic : .hidden)
-                    }
-                }
-                // Active navigation route: dim the traveled portion, keep the road ahead bright.
-                if navigationViewModel.isActive {
-                    // A transit trip in progress keeps its per-line colours — the leg you're on
-                    // and the ones still ahead at full strength, the ones already ridden dimmed,
-                    // so a glance tells you both where you are and which train you're on next.
-                    ForEach(navigationViewModel.drawableSegments) { piece in
-                        if piece.isTraveled {
-                            // The road behind you is a faint trace, not a second bright line
-                            // competing with the one you're meant to be following.
-                            MapPolyline(coordinates: piece.coordinates)
-                                .stroke(
-                                    piece.color.opacity(0.3),
-                                    style: StrokeStyle(
-                                        lineWidth: max(3, piece.strokeStyle.lineWidth - 3),
-                                        lineCap: .round,
-                                        lineJoin: .round,
-                                        dash: piece.strokeStyle.dash
-                                    )
-                                )
-                        } else {
-                            navigationRouteStroke(
-                                coordinates: piece.coordinates,
-                                color: piece.color,
-                                width: piece.strokeStyle.lineWidth + 2,
-                                dash: piece.strokeStyle.dash
-                            )
-                        }
-                    }
-                    // Same reordering as the preview route above: on top of the casing, not
-                    // under it, or the road ahead's opaque casing hides it completely.
-                    if let active = navigationViewModel.route {
-                        congestionOverlay(for: active, width: 9, after: navigationViewModel.progressIndex)
-                    }
+            MapboxMaps.Map(viewport: $viewport) {
+                mapOverlays
+                mapAnnotations
+                // Mapbox's own places — restaurants, shops, landmarks — open the same
+                // Google-backed card a search result does. Our pins are buttons in their own
+                // right (see `mapAnnotations`), so this only ever sees the basemap's POIs.
+                TapInteraction(.standardPoi) { poi, _ in
+                    searchViewModel.selectMapPOI(title: poi.name, coordinate: poi.coordinate)
+                    return true
                 }
             }
             .mapStyle(activeMapStyle)
-            .mapControls { MapScaleView(scope: mapScope) }
-            // Apple's signature move: the camera lifts, carries you over the ground, and sets
-            // down on the new place, instead of cutting there. `MapCameraFlight` explains why
-            // that's worth doing and `MapCameraFlightPlan` sizes the arc; this is just the
-            // tracks. Fired by `flyCamera(to:...)` bumping the token.
-            .mapCameraKeyframeAnimator(trigger: cameraFlightToken) { camera in
-                let target = cameraFlight?.coordinate ?? camera.centerCoordinate
-                let endDistance = cameraFlight?.distance ?? camera.distance
-                let endPitch = cameraFlight?.pitch ?? camera.pitch
-                let travel = MapCameraFlightPlan.travelMetres(
-                    from: camera.centerCoordinate, to: target
-                )
-                let duration = MapCameraFlightPlan.duration(travelMetres: travel)
-                let apex = MapCameraFlightPlan.apexDistance(
-                    travelMetres: travel, start: camera.distance, end: endDistance
-                )
-                // Rephrased to the equivalent angle nearest where the map already is, so a
-                // flight that ends facing north from a map sitting at 350° turns ten degrees
-                // instead of spinning almost the whole way round. Same fix, and the same reason,
-                // as `MapViewModel.commanding(_:)`.
-                let endHeading = MapViewModel.shortWay(
-                    to: cameraFlight?.heading ?? 0, from: camera.heading
-                )
-
-                KeyframeTrack(\MapCamera.centerCoordinate) {
-                    CubicKeyframe(target, duration: duration)
-                }
-                // Two segments, and this is the arc: up to the apex over the first part of the
-                // trip, down to the resting height over the rest. On a short hop the apex works
-                // out to the height it is already at, so it holds and descends rather than
-                // bouncing for no reason.
-                KeyframeTrack(\MapCamera.distance) {
-                    CubicKeyframe(apex, duration: duration * 0.45)
-                    CubicKeyframe(endDistance, duration: duration * 0.55)
-                }
-                KeyframeTrack(\MapCamera.heading) {
-                    CubicKeyframe(endHeading, duration: duration)
-                }
-                KeyframeTrack(\MapCamera.pitch) {
-                    CubicKeyframe(endPitch, duration: duration)
-                }
+            .ornamentOptions(Self.ornaments)
+            // `MapViewModel` already centres the user in the part of the map the sheet isn't
+            // covering. Letting Mapbox pad the camera by the safe area as well would shift it a
+            // second time.
+            .usesSafeAreaInsetsAsPadding(false)
+            // Any touch on the map hands control back to the user: auto-follow stops
+            // re-centering so panning/rotating sticks instead of snapping back, exactly like
+            // Apple Maps.
+            .gestureHandlers(MapGestureHandlers(onBegin: { _ in handCameraToUser() }))
+            .onCameraChanged { event in cameraMoved(event.cameraState) }
+            .onMapIdle { _ in cameraSettled() }
+            .onGeometryChange(for: CGSize.self) { proxy in
+                proxy.size
+            } action: { size in
+                mapSize = size
             }
-            // Deliberately no bottom `safeAreaPadding` here. MapKit pins its own mandatory
-            // attribution ("Maps · Legal") to the bottom of the *map's safe area*, so insetting
-            // the bottom by the sheet's height lifted that text off the bottom edge and parked it
-            // in the middle of the map. Leaving the safe area alone keeps it tucked in the
-            // bottom-left corner behind the sheet, where it was before and where it isn't in the way.
-            .onMapCameraChange(frequency: .onEnd) { context in
-                searchViewModel.updateSearchRegion(context.region)
-                mapCenter = context.region.center
-                // 111_320m is a degree of latitude; longitude varies with latitude but the halo
-                // is a circle either way, so the vertical scale is the one that matters.
-                let visibleMetres = context.region.span.latitudeDelta * 111_320
-                metresPerPoint = max(visibleMetres / max(screenHeight, 1), 0.0001)
-                viewModel.metresPerPoint = metresPerPoint
-                viewModel.viewportHeightPoints = screenHeight
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
-                    currentCamera = context.camera
-                }
-                // Warm the search page's shelves once the map knows where we are, instead of
-                // waiting for the user to tap the field and then watch it load. Bounded on
-                // purpose: `loadIfNeeded` no-ops within 500m of the last load and every call
-                // underneath is disk-cached for 2h+, so this is a couple of requests per session,
-                // and they're the same ones opening search would have spent anyway.
-                if !hasPrefetchedDiscover {
-                    hasPrefetchedDiscover = true
-                    searchViewModel.loadDiscover()
-                }
-            }
-            // Any touch on the map hands control back to the user: auto-follow stops re-centering
-            // so panning/rotating sticks instead of snapping back, exactly like Apple Maps.
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 4)
-                    .onChanged { _ in
-                        if trackingMode != .off { trackingMode = .off }
-                        isCameraUserControlled = true
-                    }
-            )
-            .simultaneousGesture(
-                MagnifyGesture(minimumScaleDelta: 0.01)
-                    .onChanged { _ in
-                        if trackingMode != .off { trackingMode = .off }
-                        isCameraUserControlled = true
-                    }
-            )
-            .simultaneousGesture(
-                RotateGesture(minimumAngleDelta: .degrees(1))
-                    .onChanged { _ in
-                        if trackingMode != .off { trackingMode = .off }
-                        isCameraUserControlled = true
-                    }
-            )
             .ignoresSafeArea(edges: .top)
 
             if viewModel.authorizationStatus == .denied || viewModel.authorizationStatus == .restricted {
@@ -520,7 +244,9 @@ struct MapScreen: View {
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: navigationViewModel.isActive)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: networkMonitor.isConnected)
-        .mapScope(mapScope)
+        .onChange(of: viewModel.cameraPosition) { _, position in
+            applyCameraPosition(position)
+        }
         // `.task` covers a cold launch from Siri; the `onChange` covers an intent firing while
         // the app is already open, which `.task` alone would miss.
         .task {
@@ -887,23 +613,6 @@ struct MapScreen: View {
         .onChange(of: viewModel.currentLocation) { _, newValue in
             if let newValue { directionsViewModel.updateOrigin(newValue) }
         }
-        // One handler for everything tappable on the map. A built-in Apple POI arrives as a
-        // `feature`; one of our own pins arrives as a `value` (the map item it was built from).
-        // Either way it opens the same Google-backed place card, which is the point of having a
-        // single selection binding — before this, only Apple's POIs could be tapped at all.
-        //
-        // The selection is cleared straight after: the card *is* the selected state as far as
-        // the user is concerned, and leaving MapKit's own selection set meant tapping the same
-        // pin again after closing the card was a no-op, because the value hadn't changed.
-        .onChange(of: mapSelection) { _, selection in
-            guard let selection else { return }
-            if let feature = selection.feature {
-                searchViewModel.selectMapFeature(feature)
-            } else if let item = selection.value {
-                searchViewModel.selectMapItem(item)
-            }
-            mapSelection = nil
-        }
         .onChange(of: searchDetent) { _, detent in
             // Pulling the card down is how you ask to see the route, so give the whole thing back
             // rather than leaving the map wherever the expanded card had it.
@@ -936,6 +645,374 @@ struct MapScreen: View {
         }
     }
 
+    // MARK: Map content
+
+    /// The lines on the map, bottom to top: traffic on the roads, the subway network, then the
+    /// route. Declaration order is stacking order within Mapbox's `middle` slot, the same way
+    /// `@MapContentBuilder` order was under MapKit — so the congestion colouring still comes
+    /// after the route it paints over, or the route's casing would hide it.
+    @MapboxMaps.MapContentBuilder
+    private var mapOverlays: some MapboxMaps.MapContent {
+        if showsTraffic {
+            TrafficContent()
+        }
+        if shouldDrawTransitLines {
+            SubwayLinesContent(geometry: .shared)
+        }
+        // Apple draws alternates for the modes where you're picking between roads, and exactly
+        // one itinerary for transit — you swipe between transit options in the card and the map
+        // follows you. Drawing all five at once was the single biggest reason ours didn't read
+        // like theirs: with every option on screen together, in colours that all mean
+        // something, you can't tell which line is the one you actually chose.
+        //
+        // The alternates that do stay are grey rather than a muted blue. Blue is the selected
+        // route's colour, and painting the roads you *didn't* pick in a lighter version of it
+        // made them read as part of the same route rather than as rejected options.
+        if directionsViewModel.mode != .transit {
+            ForEvery(directionsViewModel.routeOptions.filter { $0.id != directionsViewModel.selectedRoute?.id }) { option in
+                routeStroke(
+                    id: "route-alternate-\(option.id)",
+                    coordinates: option.coordinates,
+                    color: Color(.systemGray2),
+                    width: directionsViewModel.mode == .walking ? 4.5 : 5,
+                    dash: directionsViewModel.mode == .walking ? [1, 12] : [],
+                    casingWidth: directionsViewModel.mode == .walking ? 1.5 : 3
+                )
+            }
+        }
+        if let selected = directionsViewModel.selectedRoute {
+            if selected.transitSegments.isEmpty {
+                // Transit rides draw in the operator's own line colour (the J's gold, the G's
+                // green) rather than generic blue, matching how Apple colours the route.
+                routeStroke(
+                    id: "route-selected",
+                    coordinates: selected.coordinates,
+                    color: selected.routeTint,
+                    width: directionsViewModel.mode == .walking ? 4.5 : 7,
+                    dash: directionsViewModel.mode == .walking ? [1, 12] : [],
+                    casingWidth: directionsViewModel.mode == .walking ? 1.5 : 3
+                )
+            } else {
+                // A trip with a transfer isn't one colour. Each leg draws in the colour of the
+                // service you're on for it, with the walks between them dotted grey. Flat, not
+                // cased: a subway line is drawn *as* the line's colour, and a dark edge under it
+                // muddied the J's gold and the A's blue into something much heavier than Apple's.
+                ForEvery(Array(selected.transitSegments.enumerated()), id: \.offset) { index, segment in
+                    StrokedLine(
+                        id: "route-transit-\(index)",
+                        coordinates: segment.drawnCoordinates ?? segment.coordinates,
+                        strokes: [LineStroke(segment.color, width: segment.strokeStyle.lineWidth, dash: segment.strokeStyle.dash)]
+                    )
+                }
+            }
+            congestionOverlay(for: selected, id: "route-congestion", width: 7)
+        }
+        // Active navigation route: dim the traveled portion, keep the road ahead bright. A
+        // transit trip in progress keeps its per-line colours — the leg you're on and the ones
+        // still ahead at full strength, the ones already ridden dimmed.
+        if navigationViewModel.isActive {
+            ForEvery(Array(navigationViewModel.drawableSegments.enumerated()), id: \.offset) { index, piece in
+                if piece.isTraveled {
+                    // The road behind you is a faint trace, not a second bright line competing
+                    // with the one you're meant to be following.
+                    StrokedLine(
+                        id: "navigation-traveled-\(index)",
+                        coordinates: piece.coordinates,
+                        strokes: [LineStroke(
+                            piece.color.opacity(0.3),
+                            width: max(3, piece.strokeStyle.lineWidth - 3),
+                            dash: piece.strokeStyle.dash
+                        )]
+                    )
+                } else {
+                    navigationRouteStroke(
+                        id: "navigation-ahead-\(index)",
+                        coordinates: piece.coordinates,
+                        color: piece.color,
+                        width: piece.strokeStyle.lineWidth + 2,
+                        dash: piece.strokeStyle.dash
+                    )
+                }
+            }
+            if let active = navigationViewModel.route {
+                congestionOverlay(
+                    for: active,
+                    id: "navigation-congestion",
+                    width: 9,
+                    after: navigationViewModel.progressIndex
+                )
+            }
+        }
+    }
+
+    /// Everything drawn as a SwiftUI view on the map. Mapbox always renders these above the line
+    /// layers, whatever order they're declared in.
+    ///
+    /// The transit furniture — roundels, stations, bus stops — is left to Mapbox's collision
+    /// handling, so a dense corner hides the overlapping ones instead of stacking them. Anything
+    /// you'd be lost without (your own position, your route's stops, your pins) opts out of
+    /// that and is always drawn.
+    @MapboxMaps.MapContentBuilder
+    private var mapAnnotations: some MapboxMaps.MapContent {
+        if shouldDrawTransitLines {
+            // Apple's line roundels — the "A" in its blue circle, stacked where services share
+            // a corridor. A coloured line with nothing on it doesn't say which train it is.
+            ForEvery(visibleSubwayBullets) { cluster in
+                MapViewAnnotation(coordinate: cluster.coordinate) {
+                    SubwayBulletStack(bullets: cluster.bullets)
+                }
+            }
+        }
+        // Stations come in later than the lines: at the zoom where you're reading street
+        // names, not the one where you're seeing the system.
+        ForEvery(visibleSubwayStations) { station in
+            MapViewAnnotation(coordinate: station.coordinate) {
+                SubwayStationLabel(station: station)
+            }
+            .priority(2)
+        }
+        // Only earns a place on the map once you're zoomed to street level — see
+        // `visibleBusStops`.
+        ForEvery(visibleBusStops) { stop in
+            MapViewAnnotation(coordinate: stop.coordinate) {
+                BusStopLabel(stop: stop, showsName: (currentCamera?.distance ?? 0) < 850)
+            }
+            .priority(1)
+        }
+
+        // Browsing a category drops a pin for every hit, the way Apple fills the map when you
+        // tap "Restaurants". These stay on screen once you pick one: Apple keeps the set up and
+        // just brings the one you tapped forward, so the selected pin is skipped here and drawn
+        // below in its selected tint.
+        ForEvery(searchViewModel.categoryPins.filter { $0.mapItem !== searchViewModel.selectedResult?.mapItem }) { pin in
+            MapViewAnnotation(coordinate: pin.coordinate) {
+                Button {
+                    searchViewModel.selectMapItem(pin.mapItem)
+                } label: {
+                    PlacePin(tint: .orange, systemImage: searchViewModel.categorySymbol)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(pin.mapItem.name ?? "Place")
+            }
+            .variableAnchors([ViewAnnotationAnchorConfig(anchor: .bottom)])
+            .allowOverlap(true)
+            .priority(5)
+        }
+        if let result = searchViewModel.selectedResult {
+            MapViewAnnotation(coordinate: result.coordinate) {
+                Button {
+                    searchViewModel.selectMapItem(result.mapItem)
+                } label: {
+                    PlacePin(tint: .indigo, isSelected: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(result.title)
+            }
+            .variableAnchors([ViewAnnotationAnchorConfig(anchor: .bottom)])
+            .allowOverlap(true)
+            .priority(30)
+        }
+        // Numbered rather than identical pins: the whole point of a stop list is the order.
+        ForEvery(Array(directionsViewModel.stops.enumerated()), id: \.element.id) { index, stop in
+            MapViewAnnotation(coordinate: stop.coordinate) {
+                MapLabelStack(title: stop.title) {
+                    RouteStopMarker(number: index + 1)
+                }
+            }
+            .allowOverlap(true)
+            .priority(25)
+        }
+        // Reported incidents — this driver's and, when signed in, everyone else's from the last
+        // couple of hours.
+        ForEvery(trafficReports.reports) { incident in
+            MapViewAnnotation(coordinate: incident.coordinate) {
+                Image(systemName: incident.kind.symbol)
+                    .scaledFont(size: 14, weight: .bold, relativeTo: .footnote)
+                    .foregroundStyle(incident.kind.iconColor)
+                    .padding(6)
+                    .background(incident.kind.tint, in: Circle())
+                    // Someone else's report gets a ring, so "I flagged that" and "somebody
+                    // flagged that" aren't the same pin.
+                    .overlay {
+                        if !incident.isMine {
+                            Circle().stroke(.white, lineWidth: 2)
+                        }
+                    }
+                    .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                    .accessibilityLabel(incident.kind.rawValue)
+            }
+            .allowOverlap(true)
+            .priority(15)
+        }
+        // No bubbles on a transit map. Apple puts the times in the card for transit, not on
+        // the line, and with one itinerary drawn there's nothing left to disambiguate.
+        if directionsViewModel.mode != .transit {
+            ForEvery(Array(directionsViewModel.routeOptions.enumerated()), id: \.element.id) { index, option in
+                routeTimeBubbleAnnotation(index: index, option: option)
+            }
+        }
+        // Every station the itinerary calls at, beaded along the line. See `TransitStationDot`.
+        // Only the ends of a ride are named: twenty labels down Eighth Avenue collide into an
+        // unreadable stack.
+        if directionsViewModel.mode == .transit, let selected = directionsViewModel.selectedRoute {
+            ForEvery(selected.transitStationDots) { dot in
+                MapViewAnnotation(coordinate: dot.coordinate) {
+                    MapLabelStack(title: dot.isMajor ? dot.name : nil) {
+                        TransitStationBead(color: transitLineColor(for: dot), isMajor: dot.isMajor)
+                    }
+                }
+                .allowOverlap(true)
+                .priority(dot.isMajor ? 12 : 11)
+            }
+        }
+        // We draw the location indicator ourselves so it reads like Apple's: a blue dot in a
+        // white ring with a heading wedge, and a chevron puck while navigating. Declared last
+        // and at the top priority, so nothing is ever placed over it.
+        if let location = viewModel.currentLocation {
+            MapViewAnnotation(coordinate: puckCoordinate(for: location)) {
+                if navigationViewModel.isActive {
+                    NavigationPuck(
+                        // Along the road you're on, when the route says which way that is — a
+                        // phone lying on the passenger seat isn't facing the way the car is going.
+                        heading: navigationViewModel.matchedCourse
+                            ?? viewModel.currentHeading
+                            ?? (location.course >= 0 ? location.course : 0),
+                        headingAccuracy: viewModel.currentHeadingAccuracy ?? 30
+                    )
+                } else {
+                    UserLocationDot(
+                        heading: viewModel.currentHeading,
+                        headingAccuracy: viewModel.currentHeadingAccuracy ?? 30,
+                        accuracyRadiusPoints: accuracyRadiusInPoints
+                    )
+                }
+            }
+            .allowOverlap(true)
+            .allowOverlapWithPuck(true)
+            .priority(100)
+        }
+    }
+
+    // MARK: Camera sync
+
+    private var viewportHeight: Double {
+        Double(mapSize.height > 0 ? mapSize.height : screenHeight)
+    }
+
+    /// Room to leave around a route when fitting it: clear of the sheet or the navigation bars
+    /// at the bottom and the controls at the top, so both ends of the line are actually visible.
+    private var overviewPadding: SwiftUI.EdgeInsets {
+        if navigationViewModel.isActive {
+            return SwiftUI.EdgeInsets(top: 200, leading: 40, bottom: bottomControlClearance + 40, trailing: 40)
+        }
+        return SwiftUI.EdgeInsets(
+            top: 110,
+            leading: 40,
+            bottom: sheetCoveredFraction * screenHeight + 30,
+            trailing: 40
+        )
+    }
+
+    /// Every camera command still goes through `MapViewModel.cameraPosition`; this carries out
+    /// whatever it now says on the Mapbox map.
+    ///
+    /// A move made through `moveCamera` arrives with its animation attached. One that wasn't —
+    /// fitting a new route, straightening up after directions close — gets a short ease, except
+    /// for the very first one, which lands straight on the user instead of flying in from the
+    /// whole-globe view Mapbox opens on.
+    private func applyCameraPosition(_ position: MapCameraPosition) {
+        let move = cameraSync.pendingMove
+        cameraSync.pendingMove = nil
+        guard let target = MapboxCameraBridge.viewport(
+            for: position,
+            viewportHeight: viewportHeight,
+            overviewPadding: overviewPadding
+        ) else { return }
+
+        let animation: ViewportAnimation?
+        switch move {
+        case .instant: animation = nil
+        case .animated(let requested): animation = requested
+        case nil: animation = currentCamera == nil ? nil : .easeInOut(duration: 0.5)
+        }
+        if let animation, !reduceMotion {
+            withViewportAnimation(animation) { viewport = target }
+        } else {
+            viewport = target
+        }
+    }
+
+    /// Runs a camera command with the animation it should play on the map.
+    ///
+    /// This is what `withAnimation { viewModel.... }` was under MapKit. SwiftUI animations don't
+    /// reach Mapbox's camera, so the animation is parked for `applyCameraPosition` to pick up
+    /// when the command changes `cameraPosition`. A command that changes nothing leaves nothing
+    /// parked, so a later, unrelated move can't inherit it.
+    private func moveCamera(_ move: MapCameraSync.Move, _ body: () -> Void) {
+        let before = viewModel.cameraPosition
+        cameraSync.pendingMove = reduceMotion ? .instant : move
+        body()
+        if viewModel.cameraPosition == before { cameraSync.pendingMove = nil }
+    }
+
+    /// The user touched the map. Follow-mode lets go, a flight in the air stops fighting them,
+    /// and the view model's camera is marked stale — so the next command, even one to the same
+    /// place as last time, is a change and actually moves the map.
+    private func handCameraToUser() {
+        if trackingMode != .off { trackingMode = .off }
+        isCameraUserControlled = true
+        cameraFlightEndsAt = .distantPast
+        cameraSync.pendingMove = nil
+        viewModel.cameraPosition = .automatic
+    }
+
+    /// Mapbox reports the camera every frame; this keeps the latest and publishes a few times a
+    /// second — enough for the compass, the station overlays and the zoom-gated controls to
+    /// track a moving map without re-running the screen on every frame.
+    private func cameraMoved(_ state: CameraState) {
+        cameraSync.latest = state
+        let now = Date()
+        guard now.timeIntervalSince(cameraSync.lastPublished) > 0.3 else { return }
+        cameraSync.lastPublished = now
+        publishCamera(state)
+    }
+
+    private func publishCamera(_ state: CameraState) {
+        mapCenter = state.center
+        metresPerPoint = max(MapboxCameraBridge.metresPerPoint(zoom: state.zoom, latitude: state.center.latitude), 0.0001)
+        viewModel.metresPerPoint = metresPerPoint
+        viewModel.viewportHeightPoints = viewportHeight
+        currentCamera = MapboxCameraBridge.mapCamera(from: state, viewportHeight: viewportHeight)
+    }
+
+    /// The map has come to rest — what MapKit's `onMapCameraChange(frequency: .onEnd)` was.
+    ///
+    /// Mapbox also goes idle when tiles finish loading with the camera untouched, so a settle
+    /// that lands where the last one did is ignored rather than re-running the search region.
+    private func cameraSettled() {
+        guard let state = cameraSync.latest else { return }
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
+            publishCamera(state)
+        }
+        if let center = cameraSync.lastSettledCenter, let zoom = cameraSync.lastSettledZoom,
+           abs(center.latitude - state.center.latitude) < 1e-6,
+           abs(center.longitude - state.center.longitude) < 1e-6,
+           abs(zoom - state.zoom) < 1e-3 {
+            return
+        }
+        cameraSync.lastSettledCenter = state.center
+        cameraSync.lastSettledZoom = state.zoom
+        searchViewModel.updateSearchRegion(MapboxCameraBridge.region(from: state, viewportSize: mapSize))
+        // Warm the search page's shelves once the map knows where we are, instead of waiting
+        // for the user to tap the field and then watch it load. Bounded on purpose:
+        // `loadIfNeeded` no-ops within 500m of the last load and every call underneath is
+        // disk-cached for 2h+, so this is a couple of requests per session.
+        if !hasPrefetchedDiscover {
+            hasPrefetchedDiscover = true
+            searchViewModel.loadDiscover()
+        }
+    }
+
     /// How much room the bottom controls need to clear whatever is docked below them — the
     /// driving bar, or the transit card when a transit trip is running.
     private var bottomControlClearance: CGFloat {
@@ -946,34 +1023,41 @@ struct MapScreen: View {
     /// Turn-by-turn tilts the map into 3D, and it colours traffic — but only when the trip is
     /// actually a drive. Riding the subway with the roads painted red was noise about a road
     /// you're not on.
-    private var activeMapStyle: MapStyle {
-        guard navigationViewModel.isActive else { return mapMode.style }
+    ///
+    /// Apple also thins the map right out under navigation, and the reason is legibility at a
+    /// glance: the label you need at 50mph is the one for the thing you might have to pull over
+    /// for, not a wall of nail salons and phone shops competing with the road ahead. Mapbox
+    /// can't filter its labels by category the way MapKit could, so driving turns the label
+    /// density down instead. Walking and transit keep the full set, where the shops *are* the
+    /// landmarks you navigate by.
+    private var activeMapStyle: MapboxMaps.MapStyle {
+        let lightPreset: StandardLightPreset = colorScheme == .dark ? .night : .day
+        guard navigationViewModel.isActive else { return mapMode.style(lightPreset: lightPreset) }
         let isDriving = directionsViewModel.mode == .automobile
         return .standard(
-            elevation: .realistic,
-            pointsOfInterest: isDriving ? Self.drivingPointsOfInterest : .all,
-            showsTraffic: isDriving
+            lightPreset: lightPreset,
+            showPointOfInterestLabels: true,
+            show3dObjects: true,
+            densityPointOfInterestLabels: isDriving ? 1 : nil
         )
     }
 
-    /// What's still worth labelling on the map once you're actually driving.
-    ///
-    /// Apple thins the map right out under navigation, and the reason is legibility at a glance:
-    /// the label you need at 50mph is the one for the thing you might have to pull over for. Ours
-    /// kept every POI Explore shows, so the route line was threaded through a wall of nail salons
-    /// and phone shops — dozens of labels competing with the one piece of information that
-    /// matters, which is the road ahead. These are the categories a driver actually stops for.
-    /// Walking and transit keep the full set, where the shops *are* the landmarks you navigate by.
-    private static let drivingPointsOfInterest: PointOfInterestCategories = .including([
-        .gasStation, .evCharger, .parking, .restroom,
-        .restaurant, .cafe, .hospital, .pharmacy, .police, .hotel
-    ])
+    private var showsTraffic: Bool {
+        navigationViewModel.isActive ? directionsViewModel.mode == .automobile : mapMode.showsTraffic
+    }
+
+    /// The compass is ours (`CompassRoseButton`), so Mapbox's is hidden. The scale bar goes top
+    /// right, the one corner nothing else of ours uses — top left is the weather widget's.
+    private static let ornaments = OrnamentOptions(
+        scaleBar: ScaleBarViewOptions(position: .topTrailing, margins: CGPoint(x: 16, y: 8), visibility: .adaptive),
+        compass: CompassViewOptions(visibility: .hidden)
+    )
 
     /// Transit lines are only drawn in transit mode, inside the region they describe, and only
-    /// once zoomed in enough for them to mean anything — at state level 29 overlapping polylines
+    /// once zoomed in enough for them to mean anything — at state level 29 overlapping lines
     /// are just noise.
-    /// Roundels and station markers are annotations, not polylines: unlike the 29 prebuilt
-    /// `MKPolyline`s, MapKit lays out a SwiftUI view for each one. All three overlays below query
+    /// Roundels and station markers are view annotations, not line layers: Mapbox lays out a
+    /// SwiftUI view for each one. All three overlays below query
     /// `GeoGrid`, not a `.filter` over the full bundle — the map's content closure re-runs on
     /// every location fix, and a linear scan (worst case 11,000 bus stops) on every one of those
     /// was the actual cost, not the annotation views themselves.
@@ -1035,18 +1119,6 @@ struct MapScreen: View {
             isBrowsingCategory: searchViewModel.activeCategory != nil
         )
         .drawsSystemwideTransit
-    }
-
-    /// Apple's subway lines thicken as you zoom in rather than holding one width across every
-    /// scale — thin enough at city zoom that 29 overlapping trunks don't turn into a solid mass,
-    /// thick enough at street zoom to read as the dominant thing on screen, the way theirs does.
-    private var subwayLineWidth: CGFloat {
-        switch currentCamera?.distance ?? .greatestFiniteMagnitude {
-        case ..<3_000: 5.5
-        case ..<9_000: 4.5
-        case ..<22_000: 3.5
-        default: 2.5
-        }
     }
 
     private var shouldDrawTransitLines: Bool {
@@ -1197,64 +1269,35 @@ struct MapScreen: View {
 
     /// Sends the camera on an Apple-style arc to somewhere new, rather than cutting to it.
     ///
-    /// The arc itself is described by the keyframe animator on the map; this sets the target and
-    /// bumps the trigger that fires it. Two bits of bookkeeping go with that. The flight window
-    /// is recorded so the fix- and compass-driven camera paths stand down until it lands, and
-    /// once it has, the camera it came to rest at is handed back to the view model — the flight
-    /// moved the map without going through `cameraPosition`, so without that the binding holds
-    /// a stale camera and the next command that happens to match it does nothing at all.
+    /// Mapbox's `fly` animation *is* that arc — it lifts the camera, carries it over the ground
+    /// and sets it down, sizing the climb to the distance — so where MapKit needed a hand-built
+    /// keyframe track, this only has to say where to land and how long to take.
+    /// `MapCameraFlightPlan` still sizes the duration, so a few blocks stays quick and the far
+    /// side of the city never drags. The flight window is recorded so the fix- and
+    /// compass-driven camera paths stand down until it lands.
     private func flyCamera(
         to coordinate: CLLocationCoordinate2D,
         distance: Double,
         pitch: Double = 0,
         heading: CLLocationDirection = 0
     ) {
-        if reduceMotion {
-            viewModel.adoptCamera(
-                MapCamera(
-                    centerCoordinate: coordinate,
-                    distance: distance,
-                    heading: MapViewModel.shortWay(to: heading, from: currentCamera?.heading ?? 0),
-                    pitch: pitch
-                )
-            )
-            return
-        }
-        cameraFlightToken += 1
-        let token = cameraFlightToken
-        cameraFlight = MapCameraFlight(
-            token: token,
-            coordinate: coordinate,
-            distance: distance,
-            pitch: pitch,
-            heading: heading
-        )
-        let travel = MapCameraFlightPlan.travelMetres(
-            from: currentCamera?.centerCoordinate ?? coordinate,
-            to: coordinate
-        )
-        let duration = MapCameraFlightPlan.duration(travelMetres: travel)
-        cameraFlightEndsAt = Date().addingTimeInterval(duration)
-
-        // Reconciled against the camera we *aimed* at, not the one `currentCamera` is holding.
-        // That variable is only refreshed by `onMapCameraChange(frequency: .onEnd)`, and if the
-        // end-of-movement callback hasn't landed by the time this fires, it still describes the
-        // camera from *before* the flight — adopting that would set `cameraPosition` back to
-        // where the map started and yank it home the instant it arrived. The target is known
-        // exactly here, so there's no reason to go and ask.
         let landing = MapCamera(
             centerCoordinate: coordinate,
             distance: distance,
             heading: MapViewModel.shortWay(to: heading, from: currentCamera?.heading ?? 0),
             pitch: pitch
         )
-        Task {
-            try? await Task.sleep(for: .seconds(duration + 0.05))
-            // A newer flight took off while this one was in the air; it owns the camera now and
-            // will do its own reconciling.
-            guard cameraFlightToken == token else { return }
-            viewModel.adoptCamera(landing)
+        guard !reduceMotion else {
+            moveCamera(.instant) { viewModel.adoptCamera(landing) }
+            return
         }
+        let travel = MapCameraFlightPlan.travelMetres(
+            from: currentCamera?.centerCoordinate ?? coordinate,
+            to: coordinate
+        )
+        let duration = MapCameraFlightPlan.duration(travelMetres: travel)
+        cameraFlightEndsAt = Date().addingTimeInterval(duration)
+        moveCamera(.animated(.fly(duration: duration))) { viewModel.adoptCamera(landing) }
     }
 
     /// Throttles the GPS-fix-driven camera moves so two fixes arriving close together don't
@@ -1267,9 +1310,7 @@ struct MapScreen: View {
         guard now >= cameraFlightEndsAt else { return }
         guard now.timeIntervalSince(lastCameraAnimation) > duration * 0.6 else { return }
         lastCameraAnimation = now
-        withAnimation(reduceMotion ? nil : (linear ? .linear(duration: duration) : .smooth(duration: duration))) {
-            body()
-        }
+        moveCamera(.animated(linear ? .linear(duration: duration) : .easeInOut(duration: duration)), body)
     }
 
     /// The same, on a separate clock for compass-driven rotation.
@@ -1285,9 +1326,7 @@ struct MapScreen: View {
         guard now >= cameraFlightEndsAt else { return }
         guard now.timeIntervalSince(lastHeadingAnimation) > duration * 0.6 else { return }
         lastHeadingAnimation = now
-        withAnimation(reduceMotion ? nil : (linear ? .linear(duration: duration) : .smooth(duration: duration))) {
-            body()
-        }
+        moveCamera(.animated(linear ? .linear(duration: duration) : .easeInOut(duration: duration)), body)
     }
 
     private func handleLocationButtonTap() {
@@ -1409,7 +1448,7 @@ struct MapScreen: View {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
                             ClearMapButton {
-                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
+                                moveCamera(.animated(.easeInOut(duration: 0.4))) {
                                     viewModel.toggle3D(from: currentCamera)
                                 }
                             } label: {
@@ -1435,7 +1474,7 @@ struct MapScreen: View {
                             // stick, or the next fix's course-up camera would spin it straight
                             // back. Recentring is what undoes it.
                             if navigationViewModel.isActive { isNavigationNorthUp = true }
-                            withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
+                            moveCamera(.animated(.easeInOut(duration: 0.4))) {
                                 viewModel.resetHeading(from: currentCamera)
                             }
                         }
@@ -1472,21 +1511,18 @@ struct MapScreen: View {
     /// isn't decoration — a plain blue line loses its edges against a blue-grey arterial or a
     /// body of water, and a J-brown one disappears over a park. The casing gives the line a
     /// constant edge so it reads as something laid *on* the map at any zoom, in light or dark.
-    @MapContentBuilder
     private func routeStroke(
+        id: String,
         coordinates: [CLLocationCoordinate2D],
         color: Color,
         width: CGFloat,
         dash: [CGFloat] = [],
         casingWidth: CGFloat = 3
-    ) -> some MapContent {
-        MapPolyline(coordinates: coordinates)
-            .stroke(
-                color.mix(with: .black, by: 0.45).opacity(0.85),
-                style: StrokeStyle(lineWidth: width + casingWidth, lineCap: .round, lineJoin: .round, dash: dash)
-            )
-        MapPolyline(coordinates: coordinates)
-            .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
+    ) -> StrokedLine {
+        StrokedLine(id: id, coordinates: coordinates, strokes: [
+            LineStroke(color.mix(with: .black, by: 0.45).opacity(0.85), width: width + casingWidth, dash: dash),
+            LineStroke(color, width: width, dash: dash),
+        ])
     }
 
     /// The published colour of the service a station is being used on, so a J stop is ringed in
@@ -1510,16 +1546,19 @@ struct MapScreen: View {
     /// Narrower than the route underneath it on purpose. Apple insets the colour so the route's
     /// own casing still reads as a continuous line running under the warning, instead of the
     /// amber becoming a differently-coloured route of its own.
-    @MapContentBuilder
-    private func congestionOverlay(for route: RouteOption, width: CGFloat, after progressIndex: Int? = nil) -> some MapContent {
-        ForEach(route.congestionSpans) { span in
-            let ahead = span.coordinates(after: progressIndex)
-            if let color = span.level.overlayColor, ahead.count > 1 {
-                MapPolyline(coordinates: ahead)
-                    .stroke(
-                        color,
-                        style: StrokeStyle(lineWidth: width - 2, lineCap: .round, lineJoin: .round)
-                    )
+    private func congestionOverlay(
+        for route: RouteOption,
+        id: String,
+        width: CGFloat,
+        after progressIndex: Int? = nil
+    ) -> some MapboxMaps.MapContent {
+        ForEvery(Array(route.congestionSpans.enumerated()), id: \.offset) { index, span in
+            if let color = span.level.overlayColor {
+                StrokedLine(
+                    id: "\(id)-\(index)",
+                    coordinates: span.coordinates(after: progressIndex),
+                    strokes: [LineStroke(color, width: width - 2)]
+                )
             }
         }
     }
@@ -1532,25 +1571,18 @@ struct MapScreen: View {
     /// without it a blue route crossing a blue-grey arterial, or running along water, loses its
     /// own boundary at exactly the moment you're trying to follow it at speed. The casing is
     /// darker and wider here than when you're only previewing a route, for the same reason.
-    @MapContentBuilder
     private func navigationRouteStroke(
+        id: String,
         coordinates: [CLLocationCoordinate2D],
         color: Color,
         width: CGFloat,
         dash: [CGFloat] = []
-    ) -> some MapContent {
-        MapPolyline(coordinates: coordinates)
-            .stroke(
-                .white.opacity(0.55),
-                style: StrokeStyle(lineWidth: width + 8, lineCap: .round, lineJoin: .round, dash: dash)
-            )
-        MapPolyline(coordinates: coordinates)
-            .stroke(
-                color.mix(with: .black, by: 0.5).opacity(0.95),
-                style: StrokeStyle(lineWidth: width + 4, lineCap: .round, lineJoin: .round, dash: dash)
-            )
-        MapPolyline(coordinates: coordinates)
-            .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
+    ) -> StrokedLine {
+        StrokedLine(id: id, coordinates: coordinates, strokes: [
+            LineStroke(.white.opacity(0.55), width: width + 8, dash: dash),
+            LineStroke(color.mix(with: .black, by: 0.5).opacity(0.95), width: width + 4, dash: dash),
+            LineStroke(color, width: width, dash: dash),
+        ])
     }
 
     /// Where to draw the user: pulled onto the route while a trip is running, the raw fix
@@ -1829,13 +1861,13 @@ struct MapScreen: View {
         return hour >= 20 || hour < 6
     }
 
-    /// Pulled out of the map's ForEach as its own function (with an explicit return type) so the
-    /// Swift type-checker doesn't have to fold it into the already-huge `Map` builder expression
-    /// above — inlined, this specific combination started timing out the compiler.
-    @MapContentBuilder
-    private func routeTimeBubbleAnnotation(index: Int, option: RouteOption) -> some MapContent {
+    /// Pulled out of the map's `ForEvery` as its own function (with an explicit return type) so
+    /// the Swift type-checker doesn't have to fold it into the already-huge map builder
+    /// expression — inlined, this specific combination started timing out the compiler.
+    @MapboxMaps.MapContentBuilder
+    private func routeTimeBubbleAnnotation(index: Int, option: RouteOption) -> some MapboxMaps.MapContent {
         if let mid = option.midCoordinate {
-            Annotation("", coordinate: mid) {
+            MapViewAnnotation(coordinate: mid) {
                 RouteTimeBubble(
                     text: option.shortDuration,
                     label: index == 0 ? "Fastest" : nil,
@@ -1844,7 +1876,8 @@ struct MapScreen: View {
                     directionsViewModel.select(option)
                 }
             }
-            .annotationTitles(.hidden)
+            .allowOverlap(true)
+            .priority(option.id == directionsViewModel.selectedRoute?.id ? 20 : 10)
         }
     }
 
