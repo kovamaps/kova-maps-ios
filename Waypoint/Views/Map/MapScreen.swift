@@ -1,5 +1,5 @@
 import MapKit
-import MapboxMaps
+@_spi(Experimental) import MapboxMaps
 import OSLog
 import SwiftUI
 
@@ -51,6 +51,7 @@ struct MapScreen: View {
     @State private var searchViewModel = SearchViewModel()
     @State private var directionsViewModel = DirectionsViewModel()
     @State private var navigationViewModel = NavigationViewModel()
+    @State private var puckCoordinateAnimator = PuckCoordinateAnimator()
     @State private var weatherService = WeatherService()
     @State private var lastWeatherAttempt: Date = .distantPast
     @State private var searchDetent: PresentationDetent = .home
@@ -244,6 +245,13 @@ struct MapScreen: View {
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: navigationViewModel.isActive)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: networkMonitor.isConnected)
+        .onChange(of: navigationViewModel.isActive) { _, isActive in
+            guard let location = viewModel.currentLocation else { return }
+            puckCoordinateAnimator.reset(
+                to: isActive ? puckCoordinate(for: location) : location.coordinate,
+                timestamp: location.timestamp
+            )
+        }
         .onChange(of: viewModel.cameraPosition) { _, position in
             applyCameraPosition(position)
         }
@@ -280,6 +288,12 @@ struct MapScreen: View {
             viewModel.onLocationUpdate = { location in
                 if navigationViewModel.isActive {
                     navigationViewModel.update(with: location)
+                    puckCoordinateAnimator.update(
+                        to: navigationViewModel.matchedCoordinate ?? location.coordinate,
+                        timestamp: location.timestamp,
+                        isRouteMatched: navigationViewModel.matchedCoordinate != nil,
+                        reduceMotion: reduceMotion
+                    )
                     if directionsViewModel.mode == .automobile { Task { await speedLimitService.refreshIfNeeded(at: location) } }
                     if let route = navigationViewModel.route {
                         ActiveTripStore.shared.save(
@@ -477,6 +491,9 @@ struct MapScreen: View {
                         destinationCoordinate: destinationCoordinate,
                         intermediateStops: directionsViewModel.stops.map(\.coordinate)
                     )
+                    if let coordinate = viewModel.currentLocation?.coordinate ?? route.coordinates.first {
+                        puckCoordinateAnimator.reset(to: coordinate)
+                    }
                     ActiveTripStore.shared.save(
                         route: route,
                         destinationName: name,
@@ -869,8 +886,8 @@ struct MapScreen: View {
         // white ring with a heading wedge, and a chevron puck while navigating. Declared last
         // and at the top priority, so nothing is ever placed over it.
         if let location = viewModel.currentLocation {
-            MapViewAnnotation(coordinate: puckCoordinate(for: location)) {
-                if navigationViewModel.isActive {
+            if navigationViewModel.isActive {
+                MapViewAnnotation(coordinate: $puckCoordinateAnimator.coordinate) {
                     NavigationPuck(
                         // Along the road you're on, when the route says which way that is — a
                         // phone lying on the passenger seat isn't facing the way the car is going.
@@ -879,17 +896,23 @@ struct MapScreen: View {
                             ?? (location.course >= 0 ? location.course : 0),
                         headingAccuracy: viewModel.currentHeadingAccuracy ?? 30
                     )
-                } else {
+                } onDraggingChanged: { _ in }
+                .allowHitTesting(false)
+                .allowOverlap(true)
+                .allowOverlapWithPuck(true)
+                .priority(100)
+            } else {
+                MapViewAnnotation(coordinate: location.coordinate) {
                     UserLocationDot(
                         heading: viewModel.currentHeading,
                         headingAccuracy: viewModel.currentHeadingAccuracy ?? 30,
                         accuracyRadiusPoints: accuracyRadiusInPoints
                     )
                 }
+                .allowOverlap(true)
+                .allowOverlapWithPuck(true)
+                .priority(100)
             }
-            .allowOverlap(true)
-            .allowOverlapWithPuck(true)
-            .priority(100)
         }
     }
 
@@ -1263,6 +1286,7 @@ struct MapScreen: View {
         viewModel.beginBackgroundTracking(driving: mode == .automobile)
         if let location = viewModel.currentLocation {
             navigationViewModel.update(with: location)
+            puckCoordinateAnimator.reset(to: navigationViewModel.matchedCoordinate ?? location.coordinate)
         }
         Haptics.commit()
     }
