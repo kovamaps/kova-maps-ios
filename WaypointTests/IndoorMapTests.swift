@@ -1,0 +1,54 @@
+import XCTest
+@testable import Waypoint
+
+final class IndoorMapTests: XCTestCase {
+    func testLevelParsing() {
+        XCTAssertEqual(IndoorMapParsing.levels(from: "1"), [1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "-1"), [-1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "0;1"), [0, 1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "1-3"), [1, 2, 3])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "-1-1"), [-1, 0, 1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "0.5"), [0.5])
+        XCTAssertEqual(IndoorMapParsing.levels(from: nil), [])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "garbage"), [])
+    }
+
+    func testLevelLabels() {
+        XCTAssertEqual(IndoorLevel(value: -2).label, "B2")
+        XCTAssertEqual(IndoorLevel(value: 0).label, "0")
+        XCTAssertEqual(IndoorLevel(value: 3).label, "3")
+    }
+
+    func testOverpassFeaturesAreBuiltAndFiltered() throws {
+        let json = """
+        {"elements":[
+          {"type":"way","id":1,"tags":{"indoor":"room","level":"1","name":"Gate 4"},
+           "geometry":[{"lat":40.1,"lon":-73.1},{"lat":40.1,"lon":-73.0},{"lat":40.2,"lon":-73.0},{"lat":40.1,"lon":-73.1}]},
+          {"type":"way","id":2,"tags":{"indoor":"wall","level":"1;2"},
+           "geometry":[{"lat":40.1,"lon":-73.1},{"lat":40.2,"lon":-73.1}]},
+          {"type":"way","id":3,"tags":{"indoor":"room"},
+           "geometry":[{"lat":40.1,"lon":-73.1},{"lat":40.1,"lon":-73.0}]},
+          {"type":"way","id":4,"tags":{"shop":"clothes","level":"2","name":"Store"},
+           "geometry":[{"lat":40.1,"lon":-73.1},{"lat":40.1,"lon":-73.0},{"lat":40.2,"lon":-73.0},{"lat":40.1,"lon":-73.1}]}
+        ]}
+        """
+        let features = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features
+        XCTAssertEqual(features.map(\.id), [1, 2, 4], "an open ring tagged as a room can't be filled, so it's dropped")
+        XCTAssertEqual(features[0].kind, .room)
+        XCTAssertTrue(features[0].isArea)
+        XCTAssertEqual(features[1].kind, .wall)
+        XCTAssertEqual(features[1].levels, [1, 2])
+        XCTAssertFalse(features[1].isArea)
+        XCTAssertEqual(features[2].kind, .shop)
+        XCTAssertEqual(features[2].name, "Store")
+    }
+
+    func testFeatureWithoutALevelDefaultsToGroundFloor() throws {
+        let json = """
+        {"elements":[{"type":"way","id":9,"tags":{"indoor":"corridor"},
+          "geometry":[{"lat":1,"lon":1},{"lat":1,"lon":2},{"lat":2,"lon":2},{"lat":1,"lon":1}]}]}
+        """
+        let features = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features
+        XCTAssertEqual(features.first?.levels, [0])
+    }
+}

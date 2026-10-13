@@ -93,6 +93,7 @@ struct MapScreen: View {
     /// Set when the user pans/zooms/rotates. While true, nothing programmatically moves the
     /// camera — they stay wherever they dragged to until they tap re-center.
     @State private var isCameraUserControlled = false
+    @State private var indoor = IndoorViewModel()
     /// Set when the driver taps the compass mid-trip to stop the map spinning. Apple navigates
     /// course-up by default and keeps north-up only until you ask to be recentred, so this resets
     /// on the next tap of the location button rather than persisting across the trip.
@@ -610,6 +611,7 @@ struct MapScreen: View {
             bottomCoverage: navigationViewModel.isActive ? bottomControlClearance : screenHeight * sheetCoveredFraction,
             cameraEaseDuration: navigationViewModel.isActive ? 0.9 : (trackingMode == .off ? 0.4 : 0.6),
             puck: puckState,
+            flattenBuildings: indoor.isShowing,
             glide: navigationViewModel.isActive && !isCameraUserControlled && !reduceMotion,
             onCameraChange: updateMapCamera,
             onGesture: {
@@ -624,10 +626,23 @@ struct MapScreen: View {
             mapOverlays
         }
         .ignoresSafeArea(edges: .top)
+        .overlay(alignment: .topTrailing) {
+            if indoor.levels.count > 1 {
+                // Below the scale bar, clear of the compass and location buttons at the bottom.
+                IndoorLevelPicker(levels: indoor.levels, selected: $indoor.selectedLevel)
+                    .padding(.trailing, 12)
+                    .padding(.top, 120)
+                    .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.levels.count)
     }
 
     @MapboxMaps.MapContentBuilder
     private var mapOverlays: some MapboxMaps.MapContent {
+        if indoor.isShowing {
+            IndoorMapLayers(features: indoor.visibleFeatures)
+        }
         if shouldDrawTransitLines {
             // The bundled subway geometry is shared with the existing transit services.
             ForEvery(MTASubwayLines.all) { line in
@@ -850,6 +865,7 @@ struct MapScreen: View {
     private func updateMapCamera(_ context: MapboxCameraContext) {
         searchViewModel.updateSearchRegion(context.region)
         mapCenter = context.region.center
+        indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
         // 111_320m is a degree of latitude; longitude varies with latitude but the halo
         // is a circle either way, so the vertical scale is the one that matters.
         let visibleMetres = context.region.span.latitudeDelta * 111_320

@@ -132,6 +132,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// as long as the gap between them: chained linear segments read as one continuous glide.
     var cameraEaseDuration: Double = 0.4
     var puck: MapboxPuckState?
+    /// Indoor floor plans replace the extruded buildings, which would otherwise cover them.
+    var flattenBuildings = false
     /// True while a trip is being followed. The camera and puck are then moved every frame along
     /// the predicted path instead of in a fresh ease per fix, which is what made the drive hitch.
     var glide = false
@@ -177,10 +179,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                           // roads until the line colours stop standing out, and the default theme's
                           // saturated roads compete with them. Faded is Apple's muted transit base.
                           : .standard(theme: mode == .transit ? .faded : .default,
-                                      lightPreset: colorScheme == .dark && mode != .transit ? .night : .day,
+                                      lightPreset: colorScheme == .dark && mode != .transit && !flattenBuildings ? .night : .day,
                                       showPointOfInterestLabels: mode != .transit,
                                       showTransitLabels: mode != .transit,
-                                      show3dObjects: mode != .transit))
+                                      show3dObjects: mode != .transit && !flattenBuildings))
                 // Ask for the display's full rate; the system picks what it can give. Everything
                 // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
                 // and a 120Hz ProMotion one cover the same ground per second.
