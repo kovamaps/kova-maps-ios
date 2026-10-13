@@ -6,6 +6,9 @@ options:
   createIntermediateGroups: true
 
 packages:
+  MapboxMaps:
+    url: https://github.com/mapbox/mapbox-maps-ios.git
+    exactVersion: 11.31.0
   Supabase:
     url: https://github.com/supabase/supabase-swift
     from: 2.20.0
@@ -53,6 +56,7 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
     dependencies:
+      - package: MapboxMaps
       - target: WaypointWidgetsExtension
         embed: true
       - package: Supabase

@@ -30,6 +30,12 @@ else
     echo "GOOGLE_PLACES_API_KEY = " > Secrets.xcconfig
 fi
 
+if [ -n "$MAPBOX_ACCESS_TOKEN" ]; then
+    printf '\nMAPBOX_ACCESS_TOKEN = %s\n' "$MAPBOX_ACCESS_TOKEN" >> Secrets.xcconfig
+else
+    echo "warning: MAPBOX_ACCESS_TOKEN is not set — Mapbox maps cannot load"
+fi
+
 echo "==> Generating Waypoint.xcodeproj"
 xcodegen generate
 

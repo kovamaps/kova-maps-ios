@@ -333,6 +333,14 @@ final class NavigationViewModel {
     /// maneuver when you actually reach it, shortens the ETA, speaks what's coming, and flags a
     /// drift wide enough to need a new route.
     func update(with location: CLLocation) {
+        // Some fixes arrive with no speed at all (-1): the simulator's replayed locations, and
+        // brief gaps on a phone. Without one the course-up map silently falls back to north-up,
+        // so work the speed out from how far this fix moved since the last.
+        var speed = location.speed
+        if speed < 0, let previous = currentLocation {
+            let dt = location.timestamp.timeIntervalSince(previous.timestamp)
+            if dt > 0.2, dt < 5 { speed = location.distance(from: previous) / dt }
+        }
         self.currentLocation = location
         guard let route, let match = matchToRoute(location.coordinate) else { return }
 
@@ -348,7 +356,7 @@ final class NavigationViewModel {
             matchedCoordinate = match.point.coordinate
             // Below walking pace the direction of travel is noise; the compass is the better
             // answer for which way someone standing still is facing.
-            matchedCourse = location.speed > 1.5 ? match.course : nil
+            matchedCourse = speed > 1.5 ? match.course : nil
         } else {
             matchedCoordinate = nil
             matchedCourse = nil

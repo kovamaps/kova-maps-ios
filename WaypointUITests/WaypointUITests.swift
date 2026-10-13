@@ -288,14 +288,17 @@ final class WaypointUITests: XCTestCase {
 
     // Map style menu should offer Standard/Satellite/Hybrid and apply a selection.
     func test06_mapStyleMenu() throws {
-        let styleButton = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'layer'")).firstMatch
-        XCTAssertTrue(styleButton.waitForExistence(timeout: 10), "Map style menu button should exist")
-        styleButton.tap()
-
-        let satellite = app.buttons["Satellite"]
-        XCTAssertTrue(satellite.waitForExistence(timeout: 5), "Style menu should list Satellite")
-        satellite.tap()
-        attachScreenshot("06-satellite-style")
+        let styleButton = app.buttons["Map modes"]
+        for mode in ["Satellite", "Driving", "Transit", "Explore"] {
+            XCTAssertTrue(styleButton.waitForExistence(timeout: 10), "Map modes button should exist")
+            styleButton.tap()
+            let option = app.buttons[mode]
+            XCTAssertTrue(option.waitForExistence(timeout: 5), "Map modes should list \(mode)")
+            option.tap()
+            XCTAssertTrue(styleButton.waitForExistence(timeout: 5))
+            XCTAssertEqual(app.state, .runningForeground)
+            attachScreenshot("06-\(mode.lowercased())-style")
+        }
     }
 
     // Get Directions should stay in-app: mode picker + route summary, never leaving to Apple Maps.

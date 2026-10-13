@@ -1,10 +1,20 @@
 # Waypoint
 
-Waypoint is an iOS maps app I'm building to practice SwiftUI and working with real APIs. The goal is basically a smaller version of Apple Maps — same look and feel, MapKit under the hood — but with richer place info (photos, ratings, reviews) pulled from Google Places, since Apple's built-in POI data is pretty bare.
+Waypoint is an iOS maps app I'm building to practice SwiftUI and working with real APIs. The goal is basically a smaller version of Apple Maps — same look and feel, Mapbox rendering on this experiment branch — but with richer place info (photos, ratings, reviews) pulled from Google Places, since Apple's built-in POI data is pretty bare.
 
-Walking and bike routes, search and the map itself run on Apple's frameworks. Google covers what Apple won't give a third-party app: place content, transit directions, and driving routes with live traffic on the line (MapKit is the fallback).
+Walking and bike routes and search still run on Apple's frameworks. Mapbox Maps SDK 11.31.0 renders the phone and CarPlay maps. Google covers what Apple won't give a third-party app: place content, transit directions, and driving routes with live traffic on the line (MapKit is the fallback).
 
 *(screenshots coming soon)*
+
+## Mapbox experiment
+
+`experiment/mapbox` swaps the renderer while preserving the existing search, routing, Google Places/Routes, Supabase, and MTA services. It does not use Mapbox Search or Navigation SDKs. Existing MapKit model types are converted at the renderer boundary.
+
+Set `MAPBOX_ACCESS_TOKEN` to a public `pk.` token in the ignored `Secrets.xcconfig`, then run `xcodegen generate` and open `Waypoint.xcodeproj`. The `MBXAccessToken` Info.plist entry reads that setting. For Xcode Cloud, configure the same environment variable. See [Mapbox's installation guide](https://docs.mapbox.com/ios/maps/guides/install/).
+
+Explore uses Mapbox Standard, Driving adds Mapbox traffic, Transit retains the bundled MTA overlays, and Satellite uses Standard Satellite. Google congestion remains attached to Google's route geometry. Mapbox POI taps open the existing Google-backed detail card using the place's name and coordinate. Mapbox logo and attribution controls stay above the bottom card.
+
+Camera distance is translated to Mapbox zoom; flight paths, label placement, and map styling differ from Apple's renderer. Physical-device driving and CarPlay road testing are still needed before treating this experiment as production-ready.
 
 ## What it does
 
@@ -34,7 +44,7 @@ Check the [Roadmap](#roadmap) below for what's done vs. what's next.
 
 - Swift 6 / SwiftUI
 - Liquid Glass UI (iOS 26+ only)
-- MapKit for the map itself
+- Mapbox Maps SDK for visible maps; MapKit retained for search, routing fallbacks, and shared geometry
 - WeatherKit for the weather widget
 - Speech framework + AVFoundation for voice search and voice guidance
 - Google Places API for place content (photos, ratings, reviews, hours)

@@ -1,0 +1,502 @@
+import Combine
+import CoreLocation
+import MapKit
+import MapboxMaps
+import SwiftUI
+
+/// Keeps the app's existing camera/search models at the rendering boundary.
+/// MapKit values here are geometry only; Mapbox owns every visible map and gesture.
+struct MapboxCameraContext {
+    let region: MKCoordinateRegion
+    let camera: MapCamera
+}
+
+enum MapboxCameraBridge {
+    // A 512-point Mercator world with a 45-degree framing approximation.
+    // The inverse keeps existing distance-based follow/recenter commands consistent.
+    static func zoom(distance: Double, latitude: Double, height: Double) -> Double {
+        let groundHeight = max(distance, 1) * 2 * tan(Double.pi / 8)
+        let world = 40_075_016.686 * cos(min(abs(latitude), 85) * .pi / 180)
+        return min(22, max(0, log2(world * max(height, 1) / (512 * groundHeight))))
+    }
+
+    static func distance(zoom: Double, latitude: Double, height: Double) -> Double {
+        let world = 40_075_016.686 * cos(min(abs(latitude), 85) * .pi / 180)
+        return world * max(height, 1) / (512 * pow(2, zoom) * 2 * tan(Double.pi / 8))
+    }
+
+    static func options(_ camera: MapCamera, height: Double) -> CameraOptions {
+        CameraOptions(center: camera.centerCoordinate,
+                      zoom: zoom(distance: camera.distance, latitude: camera.centerCoordinate.latitude, height: height),
+                      bearing: camera.heading, pitch: camera.pitch)
+    }
+}
+
+/// Where the location puck should be and which way it faces, handed to Mapbox's own puck.
+///
+/// The puck used to be a SwiftUI view pinned to a coordinate, which teleports on every fix while
+/// the camera glides toward it — so the dot sawtoothed against the screen. Mapbox's puck
+/// interpolates between fixes on the GPU, on the same clock as the camera, so it stays put.
+struct MapboxPuckState: Equatable {
+    var coordinate: CLLocationCoordinate2D
+    /// Direction of travel while navigating, or the compass heading while browsing. Nil hides the cone.
+    var bearing: Double?
+    var isNavigating: Bool
+    var headingAccuracy: Double
+    var accuracyMetres: Double
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.coordinate.latitude == rhs.coordinate.latitude && lhs.coordinate.longitude == rhs.coordinate.longitude
+            && lhs.bearing == rhs.bearing && lhs.isNavigating == rhs.isNavigating
+            && lhs.headingAccuracy == rhs.headingAccuracy && lhs.accuracyMetres == rhs.accuracyMetres
+    }
+}
+
+/// Draws the puck artwork once; Mapbox rotates and scales it.
+@MainActor
+private enum MapboxPuckImages {
+    static func render(_ view: some View) -> UIImage? {
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 3
+        return renderer.uiImage
+    }
+
+    private struct Cone: Shape {
+        let spread: Double
+        func path(in rect: CGRect) -> Path {
+            let c = CGPoint(x: rect.midX, y: rect.midY)
+            var p = Path()
+            p.move(to: c)
+            p.addArc(center: c, radius: min(rect.width, rect.height) / 2,
+                     startAngle: .degrees(-90 - spread), endAngle: .degrees(-90 + spread), clockwise: false)
+            p.closeSubpath()
+            return p
+        }
+    }
+
+    /// `ImageRenderer` drops SF Symbols, so the course arrow is drawn rather than looked up.
+    private struct Chevron: Shape {
+        func path(in rect: CGRect) -> Path {
+            var p = Path()
+            p.move(to: CGPoint(x: rect.midX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - rect.height * 0.25))
+            p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            p.closeSubpath()
+            return p
+        }
+    }
+
+    /// White ring with a soft shadow, drawn underneath everything else.
+    static let ring = render(Circle().fill(.white).frame(width: 24, height: 24)
+        .shadow(color: .black.opacity(0.28), radius: 3, y: 1).padding(6))
+    static let navRing = render(Circle().fill(.white).frame(width: 30, height: 30)
+        .shadow(color: .black.opacity(0.25), radius: 3, y: 1).padding(6))
+    static let dot = render(Circle().fill(Color.blue).frame(width: 18, height: 18))
+
+    /// Rotating layer for browsing: the heading wedge with the blue core in its middle.
+    static func browsingBearing(spread: Double) -> UIImage? {
+        render(ZStack {
+            Cone(spread: spread)
+                .fill(RadialGradient(colors: [Color.blue.opacity(0.40), Color.blue.opacity(0)],
+                                     center: .center, startRadius: 6, endRadius: 46))
+                .frame(width: 92, height: 92)
+            Circle().fill(Color.blue).frame(width: 18, height: 18)
+        }.frame(width: 92, height: 92))
+    }
+
+    /// Rotating layer for navigation: cone, blue disc and the chevron that shows the course.
+    static func navigationBearing(spread: Double) -> UIImage? {
+        render(ZStack {
+            Cone(spread: spread)
+                .fill(RadialGradient(colors: [Color.blue.opacity(0.45), Color.blue.opacity(0)],
+                                     center: .center, startRadius: 8, endRadius: 60))
+                .frame(width: 120, height: 120)
+            Circle().fill(Color.blue).frame(width: 24, height: 24)
+            Chevron().fill(.white).frame(width: 12, height: 13)
+        }.frame(width: 120, height: 120))
+    }
+}
+
+struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var appliedInitialCamera = false
+    @State private var puckFeed = MapboxPuckFeed()
+    @State private var glideDriver = MapboxGlideDriver()
+    let position: MapCameraPosition
+    let flight: MapCameraFlight?
+    let mode: MapMode
+    let bottomCoverage: CGFloat
+    /// How long a camera move takes. Follow updates arrive about once a second, so the move is
+    /// as long as the gap between them: chained linear segments read as one continuous glide.
+    var cameraEaseDuration: Double = 0.4
+    var puck: MapboxPuckState?
+    /// True while a trip is being followed. The camera and puck are then moved every frame along
+    /// the predicted path instead of in a fresh ease per fix, which is what made the drive hitch.
+    var glide = false
+    let onCameraChange: (MapboxCameraContext) -> Void
+    let onGesture: () -> Void
+    let onSelectPlace: (MKMapItem) -> Void
+    @MapboxMaps.MapContentBuilder var content: () -> Content
+
+    var body: some View {
+        GeometryReader { geometry in
+            MapReader { proxy in
+                MapboxMaps.Map(initialViewport: .camera(
+                    center: CLLocationCoordinate2D(latitude: 40.7128, longitude: -74.006), zoom: 13
+                )) {
+                    content()
+                    TapInteraction(.standardPoi) { poi, _ in
+                        let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude,
+                                                                  longitude: poi.coordinate.longitude), address: nil)
+                        item.name = poi.name
+                        onSelectPlace(item)
+                        return true
+                    }
+                    if mode == .driving {
+                        VectorSource(id: "waypoint-traffic")
+                            .url("mapbox://mapbox.mapbox-traffic-v1")
+                        LineLayer(id: "waypoint-traffic-lines", source: "waypoint-traffic")
+                            .sourceLayer("traffic")
+                            .slot(.middle)
+                            .lineWidth(2)
+                            .lineOpacity(0.8)
+                            .lineColor(Exp(.match) {
+                                Exp(.get) { "congestion" }
+                                "moderate"; UIColor.systemOrange
+                                "heavy"; UIColor.systemRed
+                                "severe"; UIColor.systemPurple
+                                UIColor.clear
+                            })
+                    }
+                }
+                .mapStyle(mode == .satellite
+                          ? .standardSatellite(lightPreset: colorScheme == .dark ? .night : .day)
+                          // Transit stays on the day preset and the faded theme: night darkens the
+                          // roads until the line colours stop standing out, and the default theme's
+                          // saturated roads compete with them. Faded is Apple's muted transit base.
+                          : .standard(theme: mode == .transit ? .faded : .default,
+                                      lightPreset: colorScheme == .dark && mode != .transit ? .night : .day,
+                                      showPointOfInterestLabels: mode != .transit,
+                                      showTransitLabels: mode != .transit,
+                                      show3dObjects: mode != .transit))
+                // Ask for the display's full rate; the system picks what it can give. Everything
+                // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
+                // and a 120Hz ProMotion one cover the same ground per second.
+                .frameRate(range: 30...120, preferred: 120)
+                .ornamentOptions(ornaments)
+                .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
+                .onMapLoaded { _ in
+                    puckFeed.install(on: proxy)
+                    puckFeed.push(puck)
+                    guard !appliedInitialCamera else { return }
+                    appliedInitialCamera = true
+                    apply(position, proxy: proxy, height: geometry.size.height, animated: false)
+                }
+                .onMapIdle { _ in
+                    guard let map = proxy.map else { return }
+                    let camera = map.cameraState
+                    let bounds = map.coordinateBounds(for: CGRect(origin: .zero, size: geometry.size))
+                    let longitudeDelta = (bounds.northeast.longitude - bounds.southwest.longitude + 360)
+                        .truncatingRemainder(dividingBy: 360)
+                    onCameraChange(MapboxCameraContext(
+                        region: MKCoordinateRegion(
+                            center: camera.center,
+                            span: MKCoordinateSpan(latitudeDelta: abs(bounds.northeast.latitude - bounds.southwest.latitude),
+                                                   longitudeDelta: longitudeDelta)),
+                        camera: MapCamera(centerCoordinate: camera.center,
+                                          distance: MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
+                                                                              height: geometry.size.height),
+                                          heading: camera.bearing, pitch: camera.pitch)))
+                }
+                .onChange(of: puck) { _, value in
+                    if glide { glideDriver.setFix(value) } else { puckFeed.push(value) }
+                }
+                .onChange(of: glide) { _, value in
+                    if value, let map = proxy.map {
+                        glideDriver.start(map: map, feed: puckFeed, fix: puck)
+                        if let camera = position.camera {
+                            glideDriver.setTarget(MapboxCameraBridge.options(camera, height: geometry.size.height), fix: puck)
+                        }
+                    } else {
+                        glideDriver.stop()
+                    }
+                }
+                .onChange(of: position) { _, value in
+                    if glide, let camera = value.camera {
+                        glideDriver.setTarget(MapboxCameraBridge.options(camera, height: geometry.size.height), fix: puck)
+                    } else {
+                        apply(value, proxy: proxy, height: geometry.size.height, animated: !reduceMotion)
+                    }
+                }
+                .onChange(of: flight) { _, value in
+                    guard let value, let map = proxy.map else { return }
+                    let target = MapCamera(centerCoordinate: value.coordinate, distance: value.distance,
+                                           heading: value.heading, pitch: value.pitch)
+                    let duration = MapCameraFlightPlan.duration(travelMetres: MapCameraFlightPlan.travelMetres(
+                        from: map.cameraState.center, to: value.coordinate))
+                    proxy.camera?.fly(to: MapboxCameraBridge.options(target, height: geometry.size.height),
+                                      duration: reduceMotion ? 0 : duration)
+                }
+            }
+        }
+    }
+
+    private func coneSpread(_ puck: MapboxPuckState) -> Double {
+        min(max(puck.headingAccuracy, 18), 70).rounded()
+    }
+
+    private var ornaments: OrnamentOptions {
+        var options = OrnamentOptions()
+        options.compass.visibility = .hidden
+        options.scaleBar.visibility = .adaptive
+        options.scaleBar.position = .topRight
+        options.scaleBar.margins = CGPoint(x: 12, y: 8)
+        // Keep both required credits accessible above the app's floating sheet.
+        options.logo.margins = CGPoint(x: 64, y: bottomCoverage + 8)
+        options.attributionButton.margins = CGPoint(x: 64, y: bottomCoverage + 8)
+        return options
+    }
+
+    private func apply(_ position: MapCameraPosition, proxy: MapboxMaps.MapProxy, height: Double, animated: Bool) {
+        guard let map = proxy.map else { return }
+        let options: CameraOptions
+        if let camera = position.camera {
+            options = MapboxCameraBridge.options(camera, height: height)
+        } else if let region = position.region {
+            let bounds = CoordinateBounds(
+                southwest: CLLocationCoordinate2D(latitude: max(-85, region.center.latitude - region.span.latitudeDelta / 2),
+                                                   longitude: region.center.longitude - region.span.longitudeDelta / 2),
+                northeast: CLLocationCoordinate2D(latitude: min(85, region.center.latitude + region.span.latitudeDelta / 2),
+                                                   longitude: region.center.longitude + region.span.longitudeDelta / 2))
+            options = map.camera(for: bounds, padding: .zero, bearing: 0, pitch: 0, maxZoom: 20, offset: nil)
+        } else if let rect = position.rect {
+            let bounds = CoordinateBounds(
+                southwest: MKMapPoint(x: rect.minX, y: rect.maxY).coordinate,
+                northeast: MKMapPoint(x: rect.maxX, y: rect.minY).coordinate)
+            options = map.camera(for: bounds, padding: UIEdgeInsets(top: 80, left: 40, bottom: bottomCoverage + 30, right: 40),
+                                 bearing: 0, pitch: 0, maxZoom: 19, offset: nil)
+        } else { return }
+        if animated { proxy.camera?.ease(to: options, duration: cameraEaseDuration, curve: .linear) }
+        else { map.setCamera(to: options) }
+    }
+}
+
+/// A grouped line retains round caps and walking dashes in Mapbox's annotation renderer.
+struct MapboxRouteLine: MapboxMaps.MapContent {
+    let coordinates: [CLLocationCoordinate2D]
+    var color: Color = .blue
+    var style = StrokeStyle(lineWidth: 5)
+
+    init(coordinates: [CLLocationCoordinate2D]) { self.coordinates = coordinates }
+    init(_ polyline: MKPolyline) {
+        var coordinates = [CLLocationCoordinate2D](repeating: .init(), count: polyline.pointCount)
+        polyline.getCoordinates(&coordinates, range: NSRange(location: 0, length: coordinates.count))
+        self.coordinates = coordinates
+    }
+
+    func stroke(_ color: Color, style: StrokeStyle) -> Self {
+        var copy = self
+        copy.color = color
+        copy.style = style
+        return copy
+    }
+
+    var body: some MapboxMaps.MapContent {
+        if coordinates.count > 1 {
+            PolylineAnnotationGroup {
+                PolylineAnnotation(lineCoordinates: coordinates)
+                    .lineColor(UIColor(color))
+                    .lineWidth(style.lineWidth)
+                    // Unlit: Standard's lighting otherwise dims the route to a dark navy.
+                    .lineEmissiveStrength(1)
+            }
+            .lineCap(.round)
+            .lineJoin(.round)
+            .lineDashArray(style.dash.isEmpty ? [1, 0] : style.dash.map { Double($0 / max(style.lineWidth, 1)) })
+            .slot(.top)
+        }
+    }
+}
+
+
+/// Draws the location puck as a location-indicator layer fed with the app's own (map-matched)
+/// position. Used instead of `Puck2D` because that one is draped flat on the ground in a tilted
+/// view, which squashes it into an ellipse; here the images keep their shape.
+@MainActor
+final class MapboxPuckFeed {
+    private static let layerID = "waypoint-puck"
+    private var map: MapboxMap?
+    private var lastKind: String?
+
+    func install(on proxy: MapboxMaps.MapProxy) {
+        map = proxy.map
+    }
+
+    func push(_ state: MapboxPuckState?) {
+        guard let map, let state else { return }
+        let kind = state.isNavigating ? "nav" : (state.bearing != nil ? "browse" : "dot")
+        if !map.layerExists(withId: Self.layerID) || kind != lastKind {
+            rebuild(map, state: state, kind: kind)
+        }
+        try? map.updateLayer(withId: Self.layerID, type: LocationIndicatorLayer.self) { layer in
+            layer.location = .constant([state.coordinate.latitude, state.coordinate.longitude, 0])
+            layer.bearing = .constant(state.bearing ?? 0)
+            layer.accuracyRadius = .constant(state.accuracyMetres >= 25 ? state.accuracyMetres : 0)
+        }
+    }
+
+    private func rebuild(_ map: MapboxMap, state: MapboxPuckState, kind: String) {
+        lastKind = kind
+        if map.layerExists(withId: Self.layerID) { try? map.removeLayer(withId: Self.layerID) }
+        let spread = min(max(state.headingAccuracy, 18), 70).rounded()
+        let images: [(String, UIImage?)] = [
+            ("waypoint-puck-ring", kind == "nav" ? MapboxPuckImages.navRing : MapboxPuckImages.ring),
+            ("waypoint-puck-dot", MapboxPuckImages.dot),
+            ("waypoint-puck-bearing", kind == "nav" ? MapboxPuckImages.navigationBearing(spread: spread)
+                                                     : MapboxPuckImages.browsingBearing(spread: spread)),
+        ]
+        for (id, image) in images {
+            guard let image else { continue }
+            try? map.addImage(image, id: id)
+        }
+        var layer = LocationIndicatorLayer(id: Self.layerID)
+        layer.shadowImage = .constant(.name("waypoint-puck-ring"))
+        if kind == "dot" {
+            layer.topImage = .constant(.name("waypoint-puck-dot"))
+        } else {
+            layer.bearingImage = .constant(.name("waypoint-puck-bearing"))
+        }
+        layer.perspectiveCompensation = .constant(1)
+        layer.imagePitchDisplacement = .constant(0)
+        layer.accuracyRadiusColor = .constant(StyleColor(UIColor.systemBlue.withAlphaComponent(0.14)))
+        layer.accuracyRadiusBorderColor = .constant(StyleColor(UIColor.systemBlue.withAlphaComponent(0.22)))
+        layer.slot = .top
+        try? map.addLayer(layer)
+    }
+}
+
+/// Moves the camera and the puck every display frame along the predicted path.
+///
+/// Fixes arrive about once a second, and an ease per fix always ends before the next one starts,
+/// so the map stalled for a beat each second. Here the position is extrapolated at the velocity
+/// the last two fixes imply, and each fix only nudges the shown position toward the prediction —
+/// the way Apple Maps' dot rides along with the car rather than hopping between fixes.
+@MainActor
+final class MapboxGlideDriver: NSObject {
+    private var link: CADisplayLink?
+    private var map: MapboxMap?
+    private var feed: MapboxPuckFeed?
+
+    private var fix: MapboxPuckState?
+    private var fixTime = 0.0
+    private var velocity = (lat: 0.0, lon: 0.0)   // degrees per second
+
+    private var target: CameraOptions?
+    private var offset = (lat: 0.0, lon: 0.0)     // camera centre relative to the puck
+
+    private var shownLat = 0.0, shownLon = 0.0
+    private var zoom = 0.0, bearing = 0.0, pitch = 0.0
+    private var puckBearing = 0.0
+    private var lastTick = 0.0
+    private var primed = false
+
+    func start(map: MapboxMap, feed: MapboxPuckFeed, fix: MapboxPuckState?) {
+        stop()
+        self.map = map
+        self.feed = feed
+        let camera = map.cameraState
+        zoom = camera.zoom; bearing = camera.bearing; pitch = camera.pitch
+        primed = false
+        if let fix { setFix(fix) }
+        lastTick = CACurrentMediaTime()
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        map = nil
+        feed = nil
+        target = nil
+        fix = nil
+    }
+
+    func setFix(_ state: MapboxPuckState?) {
+        guard let state else { return }
+        let now = CACurrentMediaTime()
+        if let previous = fix {
+            let dt = now - fixTime
+            let dLat = state.coordinate.latitude - previous.coordinate.latitude
+            let dLon = state.coordinate.longitude - previous.coordinate.longitude
+            let metres = hypot(dLat * 111_000, dLon * 111_000 * cos(state.coordinate.latitude * .pi / 180))
+            if metres > 120 {
+                // A reroute or a teleport, not driving: land there instead of sliding.
+                velocity = (0, 0)
+                primed = false
+            } else if dt > 0.15, dt < 3 {
+                velocity = (dLat / dt, dLon / dt)
+            }
+        }
+        fix = state
+        fixTime = now
+        if !primed {
+            shownLat = state.coordinate.latitude
+            shownLon = state.coordinate.longitude
+            puckBearing = state.bearing ?? puckBearing
+            primed = true
+        }
+    }
+
+    func setTarget(_ options: CameraOptions, fix state: MapboxPuckState?) {
+        target = options
+        guard let center = options.center, let anchor = state?.coordinate ?? fix?.coordinate else { return }
+        offset = (center.latitude - anchor.latitude, center.longitude - anchor.longitude)
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        guard let map, let fix, primed else { return }
+        let now = link.timestamp
+        let dt = min(max(now - lastTick, 0.001), 0.1)
+        lastTick = now
+
+        // Keep predicting for a beat past the expected fix, then hold rather than run away.
+        let age = min(max(link.targetTimestamp - fixTime, 0), 1.6)
+        let predictedLat = fix.coordinate.latitude + velocity.lat * age
+        let predictedLon = fix.coordinate.longitude + velocity.lon * age
+        let follow = 1 - exp(-dt / 0.18)
+        shownLat += (predictedLat - shownLat) * follow
+        shownLon += (predictedLon - shownLon) * follow
+
+        if let target {
+            let settle = 1 - exp(-dt / 0.4)
+            if let z = target.zoom { zoom += (z - zoom) * settle }
+            if let p = target.pitch { pitch += (p - pitch) * settle }
+            if let b = target.bearing { bearing = Self.turn(from: bearing, to: b, fraction: settle) }
+        }
+        if let b = fix.bearing {
+            puckBearing = Self.turn(from: puckBearing, to: b, fraction: 1 - exp(-dt / 0.25))
+        }
+
+        map.setCamera(to: CameraOptions(
+            center: CLLocationCoordinate2D(latitude: shownLat + offset.lat, longitude: shownLon + offset.lon),
+            zoom: zoom, bearing: bearing, pitch: pitch))
+
+        var shown = fix
+        shown.coordinate = CLLocationCoordinate2D(latitude: shownLat, longitude: shownLon)
+        shown.bearing = fix.bearing == nil ? nil : puckBearing
+        feed?.push(shown)
+    }
+
+    private static func turn(from: Double, to: Double, fraction: Double) -> Double {
+        var delta = (to - from).truncatingRemainder(dividingBy: 360)
+        if delta > 180 { delta -= 360 } else if delta < -180 { delta += 360 }
+        let result = (from + delta * fraction).truncatingRemainder(dividingBy: 360)
+        return result < 0 ? result + 360 : result
+    }
+}
+
