@@ -188,31 +188,68 @@ final class IndoorViewModel {
         venueName = Self.venueName(from: applePlaces, osm: features, near: venueCenter)
     }
 
+    /// Even-odd ray cast; fine at building scale where the earth is flat.
+    static func contains(_ ring: [CLLocationCoordinate2D], _ point: CLLocationCoordinate2D) -> Bool {
+        var inside = false
+        var j = ring.count - 1
+        for i in 0..<ring.count {
+            let a = ring[i], b = ring[j]
+            if (a.latitude > point.latitude) != (b.latitude > point.latitude),
+               point.longitude < (b.longitude - a.longitude) * (point.latitude - a.latitude) / (b.latitude - a.latitude) + a.longitude {
+                inside.toggle()
+            }
+            j = i
+        }
+        return inside
+    }
+
+    /// Square metres, near enough for comparing buildings with each other.
+    static func area(of ring: [CLLocationCoordinate2D]) -> Double {
+        guard ring.count > 2 else { return 0 }
+        let metresPerDegreeLat = 111_320.0
+        let metresPerDegreeLon = 111_320.0 * cos(ring[0].latitude * .pi / 180)
+        var sum = 0.0
+        for (a, b) in zip(ring, ring.dropFirst() + [ring[0]]) {
+            sum += (a.longitude * metresPerDegreeLon) * (b.latitude * metresPerDegreeLat)
+                - (b.longitude * metresPerDegreeLon) * (a.latitude * metresPerDegreeLat)
+        }
+        return abs(sum) / 2
+    }
+
     private static func sameName(_ a: String, _ b: String) -> Bool {
         let x = a.lowercased().filter(\.isLetter), y = b.lowercased().filter(\.isLetter)
         guard !x.isEmpty, !y.isEmpty else { return false }
         return x == y || x.hasPrefix(y) || y.hasPrefix(x)
     }
 
-    /// The terminal or station itself, from Apple's places when it names one, else the largest
-    /// named indoor area.
+    /// The venue's own name, in order of how reliably it names the building rather than
+    /// something inside or beside it: the terminal/station outline's name, then Apple's station
+    /// or terminal place, then the largest named indoor area.
     private static func venueName(from apple: [IndoorPOI], osm: [IndoorFeature], near center: CLLocationCoordinate2D?) -> String? {
         let here = center.map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) }
-        // Apple names the venue itself among its places: "Grand Central Terminal", "Terminal 4".
-        let venueWords = ["terminal", "station", "airport", "oculus", "concourse", "mall", "center", "centre"]
-        let venues = apple.filter { place in
+        func distance(_ coordinate: CLLocationCoordinate2D) -> Double {
+            guard let here else { return 0 }
+            return CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude).distance(from: here)
+        }
+        // The building that holds most of the floor plan. Around the World Trade Center a dozen
+        // station outlines overlap: the nearest is a doorway (Dey Street), the biggest is the
+        // next station over (Chambers Street), and the one holding the shops is the Oculus.
+        let footprints = osm.filter { $0.kind == .footprint && $0.name != nil && distance($0.centroid) < 350 }
+        let inside = osm.filter { $0.kind != .footprint && distance($0.centroid) < 350 }
+        let scored = footprints.map { footprint in
+            (footprint, inside.filter { Self.contains(footprint.coordinates, $0.centroid) }.count)
+        }
+        if let best = scored.filter({ $0.1 > 0 }).max(by: { a, b in
+            a.1 == b.1 ? Self.area(of: a.0.coordinates) > Self.area(of: b.0.coordinates) : a.1 < b.1
+        }) {
+            return best.0.name
+        }
+        let stations = apple.filter { place in
             let name = place.name.lowercased()
-            return !name.contains("stop") && !name.contains("check-in")
-                && (place.category == .transit || venueWords.contains { name.contains($0) })
+            return place.category == .transit && !name.contains("stop") && distance(place.coordinate) < 400
         }
-        // Of those, the longest name is the venue rather than a part of it ("Grand Central
-        // Terminal" over "Main Concourse"); distance only breaks ties.
-        let nearby = venues.filter { place in
-            guard let here else { return true }
-            return CLLocation(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude).distance(from: here) < 400
-        }
-        if let best = nearby.max(by: { $0.name.count < $1.name.count }) {
-            return best.name
+        if let station = stations.min(by: { distance($0.coordinate) < distance($1.coordinate) }) {
+            return station.name
         }
         return osm.filter { $0.isArea && $0.name != nil }
             .max { $0.coordinates.count < $1.coordinates.count }?.name

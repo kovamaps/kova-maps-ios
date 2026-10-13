@@ -6,6 +6,7 @@ import XCTest
 final class AppleMapsReferenceTests: XCTestCase {
     private let venues: [(String, String)] = [
         ("gct", "maps://?ll=40.7527,-73.9772&z=19"),
+        ("gct-close", "maps://?ll=40.7524,-73.9772&z=20.5"),
         ("jfk4", "maps://?ll=40.6440,-73.7826&z=18"),
         ("oculus", "maps://?ll=40.7114,-74.0112&z=19"),
     ]

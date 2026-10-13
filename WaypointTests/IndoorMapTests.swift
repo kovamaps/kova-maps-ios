@@ -1,3 +1,4 @@
+import CoreLocation
 import XCTest
 @testable import Waypoint
 
@@ -79,5 +80,26 @@ final class IndoorFootprintTests: XCTestCase {
         XCTAssertEqual(features.count, 1)
         XCTAssertEqual(features.first?.kind, .footprint)
         XCTAssertEqual(features.first?.name, "Terminal 4")
+    }
+}
+
+@MainActor
+final class IndoorAreaTests: XCTestCase {
+    func testAreaOfRoughly100mSquare() {
+        let lat = 40.7, lon = -74.0
+        let dLat = 100 / 111_320.0, dLon = 100 / (111_320.0 * cos(lat * .pi / 180))
+        let ring = [CLLocationCoordinate2D(latitude: lat, longitude: lon),
+                    CLLocationCoordinate2D(latitude: lat, longitude: lon + dLon),
+                    CLLocationCoordinate2D(latitude: lat + dLat, longitude: lon + dLon),
+                    CLLocationCoordinate2D(latitude: lat + dLat, longitude: lon)]
+        XCTAssertEqual(IndoorViewModel.area(of: ring), 10_000, accuracy: 50)
+    }
+}
+
+final class IndoorVenueNameTests: XCTestCase {
+    func testShortNames() {
+        XCTAssertEqual(IndoorBrowseButton.shortName("World Trade Center Transportation Hub - Oculus"), "Oculus")
+        XCTAssertEqual(IndoorBrowseButton.shortName("John F. Kennedy International Airport Terminal 4"), "Terminal 4")
+        XCTAssertEqual(IndoorBrowseButton.shortName("Grand Central Terminal"), "Grand Central Terminal")
     }
 }

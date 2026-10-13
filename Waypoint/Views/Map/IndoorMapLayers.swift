@@ -256,6 +256,13 @@ struct IndoorBrowseButton: View {
     /// "John F. Kennedy International Airport Terminal 4" reads as "Terminal 4", the way Apple
     /// shortens a venue to the part that tells it apart.
     static func shortName(_ name: String) -> String {
+        // "World Trade Center Transportation Hub - Oculus" → "Oculus": OSM puts the familiar
+        // name after the dash.
+        for separator in [" - ", " – ", " — "] where name.contains(separator) {
+            if let tail = name.components(separatedBy: separator).last?.trimmingCharacters(in: .whitespaces), !tail.isEmpty {
+                return tail
+            }
+        }
         if let range = name.range(of: "Terminal ", options: .backwards) { return String(name[range.lowerBound...]) }
         return name.count > 24 ? String(name.prefix(22)) + "…" : name
     }
@@ -311,6 +318,12 @@ struct IndoorDirectoryView: View {
                             .accessibilityIdentifier("indoorDirectoryRow")
                         }
                     }
+                }
+                // ODbL asks for visible credit wherever the floor plans are shown.
+                Section {
+                } footer: {
+                    Text("Floor plans © OpenStreetMap contributors. Places from Apple Maps.")
+                        .font(.footnote)
                 }
             }
             .searchable(text: $query, prompt: "Search \(IndoorBrowseButton.shortName(venueName))")
