@@ -52,6 +52,7 @@ final class NavigationMotionPredictorTests: XCTestCase {
         let end = CLLocationCoordinate2D(latitude: 40.00005, longitude: -73.999)
         _ = predictor.ingest(fix(0, latitude: start.latitude, speed: 10, path: [start, corner, end]))
         let predicted = try XCTUnwrap(predictor.coordinate(at: epoch.addingTimeInterval(1)))
+        XCTAssertEqual(try XCTUnwrap(predictor.bearing(at: epoch.addingTimeInterval(1))), 90, accuracy: 0.1)
         XCTAssertEqual(predicted.latitude, corner.latitude, accuracy: 0.0000001)
         XCTAssertGreaterThan(predicted.longitude, corner.longitude)
         XCTAssertLessThan(predicted.longitude, end.longitude)

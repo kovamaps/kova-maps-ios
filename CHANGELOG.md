@@ -4,6 +4,13 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Navigation presentation — October 13, 2026
+- Keep the location marker circular and visible over 3D buildings using a viewport-facing symbol.
+- Center the driver horizontally in the usable screen area, with room above the arrival card. Animate recentering and predict the arrow and camera bearing through route turns.
+- Continue marker smoothing while the camera is panned away; route overview releases follow mode and the bottom-left location button restores it.
+- Render the map beneath the bottom safe area and move Mapbox credits below the navigation banner.
+- Add a debug-only deterministic navigation replay, camera layout checks, and pan/overview/recenter UI checks.
+
 ### Mapbox 2 experiment — October 13, 2026
 - Scope indoor geometry, floors, and Apple places to one mapped venue boundary.
 - Keep unknown-floor places in the directory without drawing them on every floor; preserve multiple floors, decimal commas, fractional basements, and repeat-on levels.

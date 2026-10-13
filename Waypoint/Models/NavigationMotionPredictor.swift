@@ -62,6 +62,26 @@ struct NavigationMotionPredictor {
                                       longitude: fix.coordinate.longitude + velocity.lon * age)
     }
 
+    func bearing(at time: Date) -> Double? {
+        guard let fix else { return nil }
+        guard speed > 1.5, fix.predictionPath.count > 1 else { return fix.bearing }
+        var remaining = speed * min(1.6, max(0, time.timeIntervalSince(fix.timestamp)))
+        var start = fix.coordinate
+        for end in fix.predictionPath.dropFirst() {
+            let length = CLLocation(latitude: start.latitude, longitude: start.longitude)
+                .distance(from: CLLocation(latitude: end.latitude, longitude: end.longitude))
+            if length > 0, remaining < length {
+                let lat1 = start.latitude * .pi / 180, lat2 = end.latitude * .pi / 180
+                let longitude = (end.longitude - start.longitude) * .pi / 180
+                let degrees = atan2(sin(longitude) * cos(lat2), cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(longitude)) * 180 / .pi
+                return (degrees + 360).truncatingRemainder(dividingBy: 360)
+            }
+            remaining -= length
+            start = end
+        }
+        return fix.bearing
+    }
+
     private func validSpeed(_ value: Double) -> Double? {
         value.isFinite && value >= 0 ? min(value, 60) : nil
     }

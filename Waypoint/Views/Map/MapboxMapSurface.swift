@@ -92,12 +92,10 @@ private enum MapboxPuckImages {
         }
     }
 
-    /// White ring with a soft shadow, drawn underneath everything else.
-    static let ring = render(Circle().fill(.white).frame(width: 24, height: 24)
-        .shadow(color: .black.opacity(0.28), radius: 3, y: 1).padding(6))
-    static let navRing = render(Circle().fill(.white).frame(width: 30, height: 30)
-        .shadow(color: .black.opacity(0.25), radius: 3, y: 1).padding(6))
-    static let dot = render(Circle().fill(Color.blue).frame(width: 18, height: 18))
+    static let dot = render(ZStack {
+        Circle().fill(.white).frame(width: 24, height: 24).shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+        Circle().fill(Color.blue).frame(width: 18, height: 18)
+    }.frame(width: 36, height: 36))
 
     /// Rotating layer for browsing: the heading wedge with the blue core in its middle.
     static func browsingBearing(spread: Double) -> UIImage? {
@@ -106,6 +104,7 @@ private enum MapboxPuckImages {
                 .fill(RadialGradient(colors: [Color.blue.opacity(0.40), Color.blue.opacity(0)],
                                      center: .center, startRadius: 6, endRadius: 46))
                 .frame(width: 92, height: 92)
+            Circle().fill(.white).frame(width: 24, height: 24)
             Circle().fill(Color.blue).frame(width: 18, height: 18)
         }.frame(width: 92, height: 92))
     }
@@ -117,6 +116,7 @@ private enum MapboxPuckImages {
                 .fill(RadialGradient(colors: [Color.blue.opacity(0.45), Color.blue.opacity(0)],
                                      center: .center, startRadius: 8, endRadius: 60))
                 .frame(width: 120, height: 120)
+            Circle().fill(.white).frame(width: 30, height: 30).shadow(color: .black.opacity(0.25), radius: 3, y: 1)
             Circle().fill(Color.blue).frame(width: 24, height: 24)
             Chevron().fill(.white).frame(width: 12, height: 13)
         }.frame(width: 120, height: 120))
@@ -144,6 +144,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// True while a trip is being followed. The camera and puck are then moved every frame along
     /// the predicted path instead of in a fresh ease per fix, which is what made the drive hitch.
     var glide = false
+    var followsPuck = false
+    var courseUp = false
+    var topCoverage: CGFloat = 0
     let onCameraChange: (MapboxCameraContext) -> Void
     let onGesture: () -> Void
     let onSelectPlace: (MKMapItem) -> Void
@@ -199,9 +202,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 .onMapLoaded { _ in
                     puckFeed.install(on: proxy)
                     puckFeed.push(puck)
-                    if glide, scenePhase == .active, let map = proxy.map {
+                    if !reduceMotion, scenePhase == .active, let map = proxy.map {
                         glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                        if let camera = position.camera { glideDriver.setTarget(MapboxCameraBridge.options(camera, height: geometry.size.height), fix: puck) }
+                        glideDriver.followsCamera = glide
+                        glideDriver.courseUp = courseUp
+                        if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
                     }
                     guard !appliedInitialCamera else { return }
                     appliedInitialCamera = true
@@ -224,34 +229,54 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                           heading: camera.bearing, pitch: camera.pitch)))
                 }
                 .onChange(of: puck) { _, value in
-                    if glide { glideDriver.setFix(value) } else { puckFeed.push(value) }
+                    if !reduceMotion { glideDriver.setFix(value) } else { puckFeed.push(value) }
                 }
                 .onChange(of: glide) { _, value in
                     if value, scenePhase == .active, let map = proxy.map {
                         glideDriver.start(map: map, feed: puckFeed, fix: puck)
+                        glideDriver.courseUp = courseUp
                         if let camera = position.camera {
-                            glideDriver.setTarget(MapboxCameraBridge.options(camera, height: geometry.size.height), fix: puck)
+                            glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)
                         }
                     } else {
-                        glideDriver.stop()
+                        glideDriver.followsCamera = false
+                        if reduceMotion { glideDriver.stop() }
                     }
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active, glide, let map = proxy.map {
+                    if phase == .active, !reduceMotion, let map = proxy.map {
                         glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                        if let camera = position.camera { glideDriver.setTarget(MapboxCameraBridge.options(camera, height: geometry.size.height), fix: puck) }
+                        glideDriver.followsCamera = glide
+                        glideDriver.courseUp = courseUp
+                        if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
                     } else { glideDriver.stop() }
+                }
+                .onChange(of: reduceMotion) { _, value in
+                    if value { glideDriver.stop(); puckFeed.push(puck) }
+                    else if scenePhase == .active, let map = proxy.map {
+                        glideDriver.start(map: map, feed: puckFeed, fix: puck)
+                        glideDriver.followsCamera = glide
+                        glideDriver.courseUp = courseUp
+                        if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+                    }
                 }
                 .onDisappear { glideDriver.stop() }
                 .onChange(of: position) { _, value in
                     if glide, let camera = value.camera {
-                        glideDriver.setTarget(MapboxCameraBridge.options(camera, height: geometry.size.height), fix: puck)
+                        glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)
                     } else {
                         apply(value, proxy: proxy, height: geometry.size.height, animated: !reduceMotion)
                     }
                 }
+                .onChange(of: courseUp) { _, value in glideDriver.courseUp = value }
+                .onChange(of: bottomCoverage) { _, _ in
+                    if followsPuck, let camera = position.camera {
+                        if glide { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+                        else { apply(position, proxy: proxy, height: geometry.size.height, animated: !reduceMotion) }
+                    }
+                }
                 .onChange(of: flight) { _, value in
-                    guard let value, let map = proxy.map else { return }
+                    guard !followsPuck, let value, let map = proxy.map else { return }
                     let target = MapCamera(centerCoordinate: value.coordinate, distance: value.distance,
                                            heading: value.heading, pitch: value.pitch)
                     let duration = MapCameraFlightPlan.duration(travelMetres: MapCameraFlightPlan.travelMetres(
@@ -263,22 +288,27 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
     }
 
-    private func coneSpread(_ puck: MapboxPuckState) -> Double {
-        min(max(puck.headingAccuracy, 18), 70).rounded()
+    private func cameraOptions(_ camera: MapCamera, height: Double) -> CameraOptions {
+        var options = MapboxCameraBridge.options(camera, height: height)
+        if followsPuck, let puck {
+            options.center = puck.coordinate
+            options.padding = NavigationCameraLayout.padding(height: height, topCoverage: topCoverage, bottomCoverage: bottomCoverage)
+        }
+        return options
     }
 
     private var ornaments: OrnamentOptions {
         var options = OrnamentOptions()
         options.compass.visibility = .hidden
-        options.scaleBar.visibility = .adaptive
+        options.scaleBar.visibility = puck?.isNavigating == true ? .hidden : .adaptive
         options.scaleBar.position = .topRight
         options.scaleBar.margins = CGPoint(x: 12, y: 8)
         // Both required credits sit under the scale bar, top right: the bottom-left corner is
         // where Apple puts the venue's Browse button, and the floating sheet covers the bottom.
         options.logo.position = .topRight
-        options.logo.margins = CGPoint(x: 44, y: 34)
+        options.logo.margins = CGPoint(x: 44, y: puck?.isNavigating == true ? topCoverage + 12 : 34)
         options.attributionButton.position = .topRight
-        options.attributionButton.margins = CGPoint(x: 12, y: 30)
+        options.attributionButton.margins = CGPoint(x: 12, y: puck?.isNavigating == true ? topCoverage + 8 : 30)
         return options
     }
 
@@ -286,7 +316,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         guard let map = proxy.map else { return }
         let options: CameraOptions
         if let camera = position.camera {
-            options = MapboxCameraBridge.options(camera, height: height)
+            options = cameraOptions(camera, height: height)
         } else if let region = position.region {
             let bounds = CoordinateBounds(
                 southwest: CLLocationCoordinate2D(latitude: max(-85, region.center.latitude - region.span.latitudeDelta / 2),
@@ -344,14 +374,16 @@ struct MapboxRouteLine: MapboxMaps.MapContent {
 }
 
 
-/// Draws the location puck as a location-indicator layer fed with the app's own (map-matched)
-/// position. Used instead of `Puck2D` because that one is draped flat on the ground in a tilted
-/// view, which squashes it into an ellipse; here the images keep their shape.
+/// A viewport-facing symbol keeps the marker circular at every pitch. A separate
+/// location-indicator layer supplies the measured accuracy halo without draping the artwork.
 @MainActor
 final class MapboxPuckFeed {
     private static let layerID = "waypoint-puck"
+    private static let symbolID = "waypoint-puck-symbol"
+    private static let sourceID = "waypoint-puck-source"
     private var map: MapboxMap?
     private var lastKind: String?
+    private var lastPushed: MapboxPuckState?
 
     func install(on proxy: MapboxMaps.MapProxy) {
         map = proxy.map
@@ -361,12 +393,21 @@ final class MapboxPuckFeed {
         guard let map else { return }
         guard let state else {
             if map.layerExists(withId: Self.layerID) { try? map.removeLayer(withId: Self.layerID) }
+            if map.layerExists(withId: Self.symbolID) { try? map.removeLayer(withId: Self.symbolID) }
+            if map.sourceExists(withId: Self.sourceID) { try? map.removeSource(withId: Self.sourceID) }
             lastKind = nil
+            lastPushed = nil
             return
         }
+        guard state != lastPushed || !map.layerExists(withId: Self.symbolID) else { return }
+        lastPushed = state
         let kind = state.isNavigating ? "nav" : (state.bearing != nil ? "browse" : "dot")
-        if !map.layerExists(withId: Self.layerID) || kind != lastKind {
+        if !map.layerExists(withId: Self.layerID) || !map.layerExists(withId: Self.symbolID) || kind != lastKind {
             rebuild(map, state: state, kind: kind)
+        }
+        map.updateGeoJSONSource(withId: Self.sourceID, geoJSON: .feature(Feature(geometry: .point(Point(state.coordinate)))))
+        try? map.updateLayer(withId: Self.symbolID, type: SymbolLayer.self) { layer in
+            layer.iconRotate = .constant(state.bearing ?? 0)
         }
         try? map.updateLayer(withId: Self.layerID, type: LocationIndicatorLayer.self) { layer in
             layer.location = .constant([state.coordinate.latitude, state.coordinate.longitude, 0])
@@ -380,7 +421,6 @@ final class MapboxPuckFeed {
         if map.layerExists(withId: Self.layerID) { try? map.removeLayer(withId: Self.layerID) }
         let spread = min(max(state.headingAccuracy, 18), 70).rounded()
         let images: [(String, UIImage?)] = [
-            ("waypoint-puck-ring", kind == "nav" ? MapboxPuckImages.navRing : MapboxPuckImages.ring),
             ("waypoint-puck-dot", MapboxPuckImages.dot),
             ("waypoint-puck-bearing", kind == "nav" ? MapboxPuckImages.navigationBearing(spread: spread)
                                                      : MapboxPuckImages.browsingBearing(spread: spread)),
@@ -390,18 +430,27 @@ final class MapboxPuckFeed {
             try? map.addImage(image, id: id)
         }
         var layer = LocationIndicatorLayer(id: Self.layerID)
-        layer.shadowImage = .constant(.name("waypoint-puck-ring"))
-        if kind == "dot" {
-            layer.topImage = .constant(.name("waypoint-puck-dot"))
-        } else {
-            layer.bearingImage = .constant(.name("waypoint-puck-bearing"))
-        }
         layer.perspectiveCompensation = .constant(1)
         layer.imagePitchDisplacement = .constant(0)
         layer.accuracyRadiusColor = .constant(StyleColor(UIColor.systemBlue.withAlphaComponent(0.14)))
         layer.accuracyRadiusBorderColor = .constant(StyleColor(UIColor.systemBlue.withAlphaComponent(0.22)))
         layer.slot = .top
         try? map.addLayer(layer)
+        if map.layerExists(withId: Self.symbolID) { try? map.removeLayer(withId: Self.symbolID) }
+        if !map.sourceExists(withId: Self.sourceID) {
+            var source = GeoJSONSource(id: Self.sourceID)
+            source.data = .feature(Feature(geometry: .point(Point(state.coordinate))))
+            try? map.addSource(source)
+        }
+        var symbol = SymbolLayer(id: Self.symbolID, source: Self.sourceID)
+        symbol.iconImage = .constant(.name(kind == "dot" ? "waypoint-puck-dot" : "waypoint-puck-bearing"))
+        symbol.iconPitchAlignment = .constant(.viewport)
+        symbol.iconRotationAlignment = .constant(.map)
+        symbol.iconOcclusionOpacity = .constant(1)
+        symbol.iconAllowOverlap = .constant(true)
+        symbol.iconIgnorePlacement = .constant(true)
+        symbol.slot = .top
+        try? map.addLayer(symbol)
     }
 }
 
@@ -413,6 +462,8 @@ final class MapboxPuckFeed {
 /// the way Apple Maps' dot rides along with the car rather than hopping between fixes.
 @MainActor
 final class MapboxGlideDriver: NSObject {
+    var followsCamera = true
+    var courseUp = false
     private var link: CADisplayLink?
     private var map: MapboxMap?
     private var feed: MapboxPuckFeed?
@@ -425,6 +476,9 @@ final class MapboxGlideDriver: NSObject {
 
     private var shownLat = 0.0, shownLon = 0.0
     private var zoom = 0.0, bearing = 0.0, pitch = 0.0
+    private var padding = UIEdgeInsets.zero
+    private var recenterOrigin: CLLocationCoordinate2D?
+    private var recenterTime = 0.0
     private var puckBearing = 0.0
     private var lastTick = 0.0
     private var primed = false
@@ -433,8 +487,12 @@ final class MapboxGlideDriver: NSObject {
         stop()
         self.map = map
         self.feed = feed
+        followsCamera = true
         let camera = map.cameraState
         zoom = camera.zoom; bearing = camera.bearing; pitch = camera.pitch
+        padding = camera.padding
+        recenterOrigin = camera.center
+        recenterTime = CACurrentMediaTime()
         primed = false
         if let fix { setFix(fix) }
         lastTick = CACurrentMediaTime()
@@ -453,6 +511,7 @@ final class MapboxGlideDriver: NSObject {
         fix = nil
         predictor = NavigationMotionPredictor()
         offset = (0, 0)
+        recenterOrigin = nil
         primed = false
     }
 
@@ -487,7 +546,9 @@ final class MapboxGlideDriver: NSObject {
         let dt = min(max(now - lastTick, 0.001), 0.1)
         lastTick = now
 
-        guard let predicted = predictor.coordinate(at: Date()) else { return }
+        let presentationTime = Date()
+        guard let predicted = predictor.coordinate(at: presentationTime) else { return }
+        let predictedBearing = predictor.bearing(at: presentationTime)
         let predictedLat = predicted.latitude
         let predictedLon = predicted.longitude
         let follow = 1 - exp(-dt / 0.18)
@@ -496,17 +557,31 @@ final class MapboxGlideDriver: NSObject {
 
         if let target {
             let settle = 1 - exp(-dt / 0.4)
+            if let p = target.padding {
+                padding.top += (p.top - padding.top) * settle
+                padding.bottom += (p.bottom - padding.bottom) * settle
+                padding.left += (p.left - padding.left) * settle
+                padding.right += (p.right - padding.right) * settle
+            }
             if let z = target.zoom { zoom += (z - zoom) * settle }
             if let p = target.pitch { pitch += (p - pitch) * settle }
-            if let b = target.bearing { bearing = Self.turn(from: bearing, to: b, fraction: settle) }
+            if let b = courseUp ? predictedBearing : target.bearing { bearing = Self.turn(from: bearing, to: b, fraction: settle) }
         }
-        if let b = fix.bearing {
+        if let b = predictedBearing {
             puckBearing = Self.turn(from: puckBearing, to: b, fraction: 1 - exp(-dt / 0.25))
         }
 
-        map.setCamera(to: CameraOptions(
-            center: CLLocationCoordinate2D(latitude: shownLat + offset.lat, longitude: shownLon + offset.lon),
-            zoom: zoom, bearing: bearing, pitch: pitch))
+        var center = CLLocationCoordinate2D(latitude: shownLat + offset.lat, longitude: shownLon + offset.lon)
+        if let origin = recenterOrigin {
+            let t = min(1, max(0, (now - recenterTime) / 0.7))
+            let eased = t * t * (3 - 2 * t)
+            center = CLLocationCoordinate2D(latitude: origin.latitude + (center.latitude - origin.latitude) * eased,
+                                            longitude: origin.longitude + (center.longitude - origin.longitude) * eased)
+            if t >= 1 { recenterOrigin = nil }
+        }
+        if followsCamera {
+            map.setCamera(to: CameraOptions(center: center, padding: padding, zoom: zoom, bearing: bearing, pitch: pitch))
+        }
 
         var shown = fix
         shown.coordinate = CLLocationCoordinate2D(latitude: shownLat, longitude: shownLon)

@@ -24,8 +24,10 @@ are filtered to that boundary; unknown floors are identified in the directory an
 floor overlays. Multiple floors and decimal levels are preserved. POI badges are tappable and
 the floor picker scrolls for longer lists.
 
-Navigation presentation uses timestamped GPS fixes, bounded prediction along the matched route,
-and separate heading updates. Prediction stops advancing after 1.6 seconds without a new fix;
+Navigation presentation uses a viewport-facing circular arrow, a screen-padded follow camera,
+and timestamped GPS fixes with bounded prediction along the matched route,
+and separate heading updates. Panning and overview release the camera; the bottom-left location
+button restores course-up following. The map extends beneath the bottom safe area. Prediction stops advancing after 1.6 seconds without a new fix;
 backgrounding or leaving the map stops the display driver. These changes do not predict route
 progress or guidance. Simulator checks cover venue separation and irregular fixes; physical
 road testing is still needed to assess smoothness, frame pacing, and battery use. This branch

@@ -61,6 +61,9 @@ struct MapScreen: View {
     /// camera settles. Only used to size the blue dot's accuracy halo.
     @State private var metresPerPoint: Double = 1
     @State private var navBarHeight: CGFloat = 120
+    @State private var navBannerHeight: CGFloat = 140
+    @State private var topSafeArea: CGFloat = 62
+    @State private var bottomSafeArea: CGFloat = 34
     /// Measured from the transit card, which replaces the driving bottom bar during a transit
     /// trip — without this the map controls were spaced off a bar that wasn't on screen and ended
     /// up sitting directly on the card.
@@ -228,6 +231,17 @@ struct MapScreen: View {
                         centerCoordinate: CLLocationCoordinate2D(latitude: parts[0], longitude: parts[1]),
                         distance: parts[2], heading: 0, pitch: 0))
                 }
+            }
+            if UserDefaults.standard.bool(forKey: "WaypointDebugNavigation") {
+                let coordinates = DebugNavigationFixture.coordinates
+                let route = DebugNavigationFixture.route
+                hasAppliedInitialTracking = true
+                viewModel.skipInitialCentering()
+                directionsViewModel.mode = .automobile
+                navigationViewModel.start(route: route, destinationName: "Navigation replay", destinationCoordinate: coordinates.last!)
+                trackingMode = .follow
+                isCameraUserControlled = false
+                viewModel.cameraPosition = .camera(MapCamera(centerCoordinate: coordinates[0], distance: 450, heading: 90, pitch: 55))
             }
             #endif
             viewModel.onFirstFix = {
@@ -608,7 +622,11 @@ struct MapScreen: View {
         }
         .background {
             GeometryReader { proxy in
-                Color.clear.onAppear { screenHeight = proxy.size.height }
+                Color.clear.onAppear {
+                    screenHeight = proxy.size.height
+                    topSafeArea = proxy.safeAreaInsets.top
+                    bottomSafeArea = proxy.safeAreaInsets.bottom
+                }
             }
         }
     }
@@ -626,11 +644,14 @@ struct MapScreen: View {
             flight: cameraFlight,
             mode: navigationViewModel.isActive
                 ? (directionsViewModel.mode == .automobile ? .driving : .explore) : mapMode,
-            bottomCoverage: navigationViewModel.isActive ? bottomControlClearance : screenHeight * sheetCoveredFraction,
+            bottomCoverage: navigationViewModel.isActive ? bottomControlClearance + bottomSafeArea : screenHeight * sheetCoveredFraction,
             cameraEaseDuration: navigationViewModel.isActive ? 0.9 : (trackingMode == .off ? 0.4 : 0.6),
             puck: puckState,
             flattenBuildings: indoor.isShowing,
-            glide: navigationViewModel.isActive && !isCameraUserControlled && !reduceMotion,
+            glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion,
+            followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
+            courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
+            topCoverage: navBannerHeight + topSafeArea + 8,
             onCameraChange: updateMapCamera,
             onGesture: {
                 trackingMode = .off
@@ -643,7 +664,7 @@ struct MapScreen: View {
         ) {
             mapOverlays
         }
-        .ignoresSafeArea(edges: .top)
+        .ignoresSafeArea()
         .sheet(isPresented: $isShowingVenueDirectory) {
             IndoorDirectoryView(venueName: indoor.venueName ?? "Directory", pois: indoor.pois) { poi in
                 if !poi.floors.contains(indoor.selectedLevel ?? .nan), let level = poi.floors.first { indoor.selectedLevel = level }
@@ -1136,6 +1157,15 @@ struct MapScreen: View {
         pitch: Double = 0,
         heading: CLLocationDirection = 0
     ) {
+        // The shared presentation driver owns navigation transitions. A separate Mapbox
+        // flight would compete with it and defer the GO target until the flight timer ended.
+        if navigationViewModel.isActive, !isCameraUserControlled {
+            cameraFlightToken += 1
+            cameraFlightEndsAt = .distantPast
+            viewModel.adoptCamera(MapCamera(centerCoordinate: coordinate, distance: distance,
+                                             heading: heading, pitch: pitch))
+            return
+        }
         if reduceMotion {
             viewModel.adoptCamera(
                 MapCamera(
@@ -1219,6 +1249,8 @@ struct MapScreen: View {
 
     private func handleLocationButtonTap() {
         // Tapping re-center is how the user hands control back to automatic follow.
+        cameraFlightToken += 1
+        cameraFlightEndsAt = .distantPast
         isCameraUserControlled = false
         lastCameraAnimation = .distantPast
         lastHeadingAnimation = .distantPast
@@ -1514,7 +1546,7 @@ struct MapScreen: View {
         // to be in a mode this button can't even enter (it's a plain recenter during a trip),
         // and the filled arrow — "following" everywhere else — appeared only once you'd stopped
         // the map turning. Whether the map is north-up is what the compass rose is for.
-        trackingMode == .off ? "location" : "location.fill"
+        isCameraUserControlled ? "location" : "location.fill"
     }
 
     /// The dot's position and facing, in the shape Mapbox's puck wants. While navigating the
@@ -1524,7 +1556,7 @@ struct MapScreen: View {
         guard let location = viewModel.currentLocation else { return nil }
         let navigating = navigationViewModel.isActive
         let bearing: Double? = navigating
-            ? (navigationViewModel.matchedCourse ?? viewModel.currentHeading ?? (location.course >= 0 ? location.course : 0))
+            ? (navigationViewModel.matchedCourse ?? (location.course >= 0 ? location.course : nil) ?? viewModel.currentHeading)
             : viewModel.currentHeading
         return MapboxPuckState(
             coordinate: puckCoordinate(for: location),
@@ -1600,13 +1632,16 @@ struct MapScreen: View {
                             // dropped follow.
                             Image(systemName: navigationLocationSymbol)
                                 .scaledFont(size: 18, weight: .medium, relativeTo: .body)
-                                .foregroundStyle(trackingMode == .off ? Color.primary : Color.accentColor)
+                                .foregroundStyle(isCameraUserControlled ? Color.primary : Color.blue)
                                 .frame(width: 48, height: 48)
                                 .contentShape(Circle())
                                 .contentTransition(.symbolEffect(.replace))
                         }
                         .buttonStyle(.plain)
                         .glassEffect(.regular.interactive(), in: Circle())
+                        .accessibilityIdentifier("navigationLocationButton")
+                        .accessibilityLabel(isCameraUserControlled ? "Recenter on route" : "Following route")
+                        .accessibilityHint("Restores the navigation view with your direction of travel at the top")
 
                         Spacer()
 
@@ -1658,6 +1693,7 @@ struct MapScreen: View {
                             currentManeuverIcon: navigationViewModel.currentStep?.maneuverIcon ?? "arrow.up",
                             nextManeuverIcon: navigationViewModel.nextStep?.maneuverIcon ?? "arrow.up"
                         )
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { navBannerHeight = $0 }
 
                         // Which lane to be in, on the run-in to the junction — directly under the
                         // banner it belongs to, the way Apple stacks them.
@@ -1830,6 +1866,10 @@ struct MapScreen: View {
             VStack(spacing: 0) {
                 Button {
                     if let route = navigationViewModel.route {
+                        isCameraUserControlled = true
+                        trackingMode = .off
+                        cameraFlightToken += 1
+                        cameraFlightEndsAt = .distantPast
                         animateCamera(duration: 0.6) {
                             viewModel.fitCamera(toRoute: route.boundingMapRect)
                         }
@@ -1838,6 +1878,8 @@ struct MapScreen: View {
                     navSideIcon("point.topleft.down.to.point.bottomright.curvepath")
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Show whole route")
+                .accessibilityIdentifier("routeOverviewButton")
 
                 Divider().frame(width: 30).overlay(Color.primary.opacity(0.15))
 

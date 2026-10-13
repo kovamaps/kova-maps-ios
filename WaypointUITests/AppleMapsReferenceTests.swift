@@ -1,3 +1,4 @@
+import CoreLocation
 import XCTest
 
 /// Captures Apple Maps' own indoor views as the reference Waypoint's indoor maps are compared
@@ -22,6 +23,32 @@ final class AppleMapsReferenceTests: XCTestCase {
             Thread.sleep(forTimeInterval: 9)
             save(maps, name)
         }
+    }
+
+    func testCaptureAppleNavigationControls() throws {
+        XCUIDevice.shared.location = XCUILocation(location: CLLocation(latitude: 40.7039, longitude: -73.9435))
+        let maps = XCUIApplication(bundleIdentifier: "com.apple.Maps")
+        maps.launch()
+        dismissPrompts(in: maps)
+        XCUIDevice.shared.system.open(try XCTUnwrap(URL(string: "maps://?daddr=40.7104,-74.0095&dirflg=d")))
+        let go = maps.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Go'")).firstMatch
+        guard go.waitForExistence(timeout: 15) else {
+            let tree = XCTAttachment(string: maps.debugDescription)
+            tree.name = "apple-navigation-controls"
+            tree.lifetime = .keepAlways
+            add(tree)
+            let shot = XCTAttachment(screenshot: maps.screenshot())
+            shot.name = "apple-navigation-unavailable"
+            shot.lifetime = .keepAlways
+            add(shot)
+            throw XCTSkip("Apple Maps did not expose a Go button for this route")
+        }
+        go.tap()
+        Thread.sleep(forTimeInterval: 3)
+        let shot = XCTAttachment(screenshot: maps.screenshot())
+        shot.name = "apple-navigation-reference"
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 
     private func dismissPrompts(in app: XCUIApplication) {
