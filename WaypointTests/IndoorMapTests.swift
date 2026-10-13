@@ -52,3 +52,32 @@ final class IndoorMapTests: XCTestCase {
         XCTAssertEqual(features.first?.levels, [0])
     }
 }
+
+final class IndoorFootprintTests: XCTestCase {
+    private typealias P = OverpassIndoorResponse.Point
+
+    func testSplitOutlineIsStitchedIntoOneRing() {
+        let a = P(lat: 0, lon: 0), b = P(lat: 0, lon: 1), c = P(lat: 1, lon: 1), d = P(lat: 1, lon: 0)
+        // Second segment runs backwards, as relation members often do.
+        let rings = OverpassIndoorResponse.stitch([[a, b, c], [a, d, c]])
+        XCTAssertEqual(rings.count, 1)
+        XCTAssertEqual(rings.first?.count, 5)
+    }
+
+    func testOpenOutlineIsDropped() {
+        let rings = OverpassIndoorResponse.stitch([[P(lat: 0, lon: 0), P(lat: 0, lon: 1)]])
+        XCTAssertTrue(rings.isEmpty)
+    }
+
+    func testTerminalRelationBecomesAFootprint() throws {
+        let json = """
+        {"elements":[{"type":"relation","id":7,"tags":{"type":"multipolygon","aeroway":"terminal","name":"Terminal 4"},
+          "members":[{"type":"way","role":"outer","geometry":[{"lat":0,"lon":0},{"lat":0,"lon":1},{"lat":1,"lon":1}]},
+                     {"type":"way","role":"outer","geometry":[{"lat":1,"lon":1},{"lat":1,"lon":0},{"lat":0,"lon":0}]}]}]}
+        """
+        let features = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features
+        XCTAssertEqual(features.count, 1)
+        XCTAssertEqual(features.first?.kind, .footprint)
+        XCTAssertEqual(features.first?.name, "Terminal 4")
+    }
+}

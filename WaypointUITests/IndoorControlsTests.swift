@@ -1,0 +1,43 @@
+import XCTest
+
+/// Taps through a venue's indoor controls the way someone would in Apple Maps: open the
+/// directory from "Browse", pick a place, then change floor from the floor button.
+/// Opens at JFK Terminal 4, which ships bundled, so it doesn't wait on Overpass.
+final class IndoorControlsTests: XCTestCase {
+    func testBrowseDirectoryAndFloorButton() {
+        let app = XCUIApplication()
+        app.launchArguments += ["-WaypointDebugCamera", "40.6442,-73.7826,600"]
+        app.launch()
+
+        let browse = app.buttons["indoorBrowseButton"]
+        XCTAssertTrue(browse.waitForExistence(timeout: 60), "the venue's Browse button never appeared")
+        save(app, "indoor-1-map")
+
+        browse.tap()
+        XCTAssertTrue(app.navigationBars.firstMatch.waitForExistence(timeout: 10), "the directory didn't open")
+        Thread.sleep(forTimeInterval: 1)
+        save(app, "indoor-2-directory")
+        let firstPlace = app.buttons["indoorDirectoryRow"].firstMatch
+        XCTAssertTrue(firstPlace.waitForExistence(timeout: 5), "the directory is empty")
+        firstPlace.tap()
+        XCTAssertTrue(browse.waitForExistence(timeout: 10) && !app.navigationBars.firstMatch.exists,
+                      "picking a place should close the directory")
+        Thread.sleep(forTimeInterval: 3)
+        save(app, "indoor-3-picked")
+
+        let floor = app.buttons["indoorFloorButton"]
+        XCTAssertTrue(floor.waitForExistence(timeout: 10), "no floor button")
+        floor.tap()
+        Thread.sleep(forTimeInterval: 1)
+        save(app, "indoor-4-floor-menu")
+        let otherFloor = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'indoorLevel-'")).element(boundBy: 0)
+        XCTAssertTrue(otherFloor.waitForExistence(timeout: 5), "the floor menu has no floors")
+        otherFloor.tap()
+        Thread.sleep(forTimeInterval: 2)
+        save(app, "indoor-5-new-floor")
+    }
+
+    private func save(_ app: XCUIApplication, _ name: String) {
+        try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/simtools/\(name).png"))
+    }
+}

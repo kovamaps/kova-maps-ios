@@ -132,7 +132,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// as long as the gap between them: chained linear segments read as one continuous glide.
     var cameraEaseDuration: Double = 0.4
     var puck: MapboxPuckState?
-    /// Indoor floor plans replace the extruded buildings, which would otherwise cover them.
+    /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
+    /// light preset still follows the system, as Apple's venues do in dark mode.
     var flattenBuildings = false
     /// True while a trip is being followed. The camera and puck are then moved every frame along
     /// the predicted path instead of in a fresh ease per fix, which is what made the drive hitch.
@@ -179,8 +180,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                           // roads until the line colours stop standing out, and the default theme's
                           // saturated roads compete with them. Faded is Apple's muted transit base.
                           : .standard(theme: mode == .transit ? .faded : .default,
-                                      lightPreset: colorScheme == .dark && mode != .transit && !flattenBuildings ? .night : .day,
-                                      showPointOfInterestLabels: mode != .transit,
+                                      lightPreset: colorScheme == .dark && mode != .transit ? .night : .day,
+                                      showPointOfInterestLabels: mode != .transit && !flattenBuildings,
                                       showTransitLabels: mode != .transit,
                                       show3dObjects: mode != .transit && !flattenBuildings))
                 // Ask for the display's full rate; the system picks what it can give. Everything
@@ -255,9 +256,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         options.scaleBar.visibility = .adaptive
         options.scaleBar.position = .topRight
         options.scaleBar.margins = CGPoint(x: 12, y: 8)
-        // Keep both required credits accessible above the app's floating sheet.
-        options.logo.margins = CGPoint(x: 64, y: bottomCoverage + 8)
-        options.attributionButton.margins = CGPoint(x: 64, y: bottomCoverage + 8)
+        // Both required credits sit under the scale bar, top right: the bottom-left corner is
+        // where Apple puts the venue's Browse button, and the floating sheet covers the bottom.
+        options.logo.position = .topRight
+        options.logo.margins = CGPoint(x: 44, y: 34)
+        options.attributionButton.position = .topRight
+        options.attributionButton.margins = CGPoint(x: 12, y: 30)
         return options
     }
 

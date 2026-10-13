@@ -1,51 +1,73 @@
 import MapboxMaps
 import SwiftUI
 
-/// The selected floor, drawn over the street map the way Apple's indoor maps replace the
-/// building footprint: rooms shaded by what they are, corridors left light, names on the shops.
+/// The selected floor, drawn the way Apple Maps draws a venue: a lighter footprint, thin room
+/// outlines, category-coloured dots for most places, and icon badges with names for the ones
+/// people look for — food, shops, stations — plus yellow gate tags at airports.
 struct IndoorMapLayers: MapboxMaps.MapContent {
     let features: [IndoorFeature]
+    let pois: [IndoorPOI]
+    let isDark: Bool
 
     private var areas: [IndoorFeature] {
         // Big spaces first so rooms drawn on top of a concourse stay visible.
         features.filter(\.isArea).sorted { Self.order($0.kind) < Self.order($1.kind) }
     }
     private var lines: [IndoorFeature] { features.filter { !$0.isArea && $0.coordinates.count > 1 } }
-    private var labelled: [IndoorFeature] {
-        features.filter { $0.name != nil && $0.isArea && [.shop, .amenity, .room, .gate, .area].contains($0.kind) }
-    }
+    private var dots: [IndoorPOI] { pois.filter { !$0.isProminent && $0.category != .gate } }
+    /// Mapbox hides badges that collide, so this only caps the work, not what's legible.
+    private var badges: [IndoorPOI] { Array(pois.filter(\.isProminent).prefix(60)) }
+    private var gates: [IndoorPOI] { Array(pois.filter { $0.category == .gate }.prefix(40)) }
 
     var body: some MapboxMaps.MapContent {
         PolygonAnnotationGroup(areas) { feature in
             PolygonAnnotation(polygon: Polygon([feature.coordinates]))
-                .fillColor(Self.fill(for: feature.kind))
-                .fillOutlineColor(Self.outline(for: feature.kind))
+                .fillColor(fill(for: feature.kind))
+                .fillOutlineColor(outline)
         }
+        // Unlit, like the route line: Standard's night lighting otherwise turns the floor plan
+        // nearly black.
+        .fillEmissiveStrength(1)
         .slot(.top)
 
         PolylineAnnotationGroup(lines) { feature in
             PolylineAnnotation(lineCoordinates: feature.coordinates)
-                .lineColor(feature.kind == .stairs ? UIColor.systemOrange : UIColor(white: 0.45, alpha: 1))
-                .lineWidth(feature.kind == .wall ? 1.5 : 2.5)
+                .lineColor(feature.kind == .stairs ? UIColor.systemOrange.withAlphaComponent(0.8) : outline)
+                .lineWidth(feature.kind == .wall ? 1 : 2)
                 .lineEmissiveStrength(1)
         }
         .lineCap(.round)
         .slot(.top)
 
-        PointAnnotationGroup(labelled) { feature in
-            PointAnnotation(coordinate: feature.centroid)
-                .textField(feature.name ?? "")
-                .textSize(11)
-                .textColor(UIColor(white: 0.12, alpha: 1))
-                .textHaloColor(UIColor.white.withAlphaComponent(0.9))
-                .textHaloWidth(1.4)
-                .textEmissiveStrength(1)
+        CircleAnnotationGroup(dots) { poi in
+            CircleAnnotation(centerCoordinate: poi.coordinate)
+                .circleColor(UIColor(IndoorPOIStyle.color(for: poi.category)))
+                .circleRadius(4.5)
+                .circleStrokeColor(UIColor.white.withAlphaComponent(0.85))
+                .circleStrokeWidth(1)
         }
+        .circleEmissiveStrength(1)
         .slot(.top)
+
+        ForEvery(badges) { poi in
+            MapViewAnnotation(coordinate: poi.coordinate) {
+                IndoorPOIBadge(poi: poi)
+            }
+            .allowOverlap(false)
+            .priority(10)
+        }
+        ForEvery(gates) { poi in
+            MapViewAnnotation(coordinate: poi.coordinate) {
+                IndoorGateTag(name: poi.name)
+            }
+            .allowOverlap(false)
+            .priority(8)
+        }
     }
 
     private static func order(_ kind: IndoorFeature.Kind) -> Int {
         switch kind {
+        case .footprint: -1
         case .area: 0
         case .corridor: 1
         case .room: 2
@@ -54,62 +76,252 @@ struct IndoorMapLayers: MapboxMaps.MapContent {
         }
     }
 
-    private static func fill(for kind: IndoorFeature.Kind) -> UIColor {
+    /// Apple's venue palette: slate in dark mode, pale grey in light, corridors a step lighter
+    /// than the rooms that open off them.
+    private func fill(for kind: IndoorFeature.Kind) -> UIColor {
+        if isDark {
+            switch kind {
+            case .footprint: return UIColor(red: 0.34, green: 0.39, blue: 0.51, alpha: 0.95)
+            case .corridor: return UIColor(red: 0.47, green: 0.52, blue: 0.64, alpha: 0.95)
+            case .area: return UIColor(red: 0.40, green: 0.45, blue: 0.57, alpha: 0.95)
+            case .shop, .amenity: return UIColor(red: 0.36, green: 0.41, blue: 0.53, alpha: 0.95)
+            default: return UIColor(red: 0.37, green: 0.42, blue: 0.54, alpha: 0.95)
+            }
+        }
         switch kind {
-        case .shop: UIColor(red: 1.00, green: 0.91, blue: 0.80, alpha: 0.96)
-        case .amenity: UIColor(red: 0.89, green: 0.93, blue: 1.00, alpha: 0.96)
-        case .gate: UIColor(red: 0.88, green: 0.95, blue: 0.88, alpha: 0.96)
-        case .corridor: UIColor(white: 1.0, alpha: 0.96)
-        case .area: UIColor(red: 0.97, green: 0.96, blue: 0.93, alpha: 0.96)
-        case .room, .stairs, .wall: UIColor(red: 0.94, green: 0.93, blue: 0.91, alpha: 0.96)
+        case .footprint: return UIColor(red: 0.95, green: 0.95, blue: 0.96, alpha: 0.97)
+        case .corridor: return UIColor(white: 0.99, alpha: 0.97)
+        case .area: return UIColor(red: 0.93, green: 0.93, blue: 0.95, alpha: 0.97)
+        case .shop, .amenity: return UIColor(red: 0.90, green: 0.90, blue: 0.92, alpha: 0.97)
+        default: return UIColor(red: 0.91, green: 0.91, blue: 0.93, alpha: 0.97)
         }
     }
 
-    private static func outline(for kind: IndoorFeature.Kind) -> UIColor {
-        kind == .corridor ? UIColor(white: 0.85, alpha: 1) : UIColor(white: 0.55, alpha: 1)
+    private var outline: UIColor {
+        isDark ? UIColor(red: 0.62, green: 0.67, blue: 0.78, alpha: 1) : UIColor(white: 0.72, alpha: 1)
     }
 }
 
-/// Apple's level picker: a vertical pill of floors down the trailing edge, highest on top.
-struct IndoorLevelPicker: View {
-    let levels: [IndoorLevel]
-    @Binding var selected: Double?
-
-    /// Past this many floors the pill scrolls rather than running into the map controls.
-    private static let visibleRows = 6
-    private static let rowSize: CGFloat = 36
-
-    var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            rows
+enum IndoorPOIStyle {
+    static func color(for category: IndoorPOI.Category) -> Color {
+        switch category {
+        case .food: Color(red: 0.96, green: 0.48, blue: 0.20)
+        case .shop: Color(red: 0.95, green: 0.74, blue: 0.16)
+        case .restroom: Color(red: 0.36, green: 0.55, blue: 0.94)
+        case .transit: Color(red: 0.20, green: 0.45, blue: 0.95)
+        case .gate: Color(red: 0.98, green: 0.80, blue: 0.10)
+        case .info: Color(red: 0.25, green: 0.55, blue: 0.95)
+        case .service, .other: Color(white: 0.6)
         }
-        .scrollDisabled(levels.count <= Self.visibleRows)
-        .frame(height: CGFloat(min(levels.count, Self.visibleRows)) * (Self.rowSize + 2) - 2)
-        .padding(4)
-        .background(.regularMaterial, in: Capsule())
-        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
-        .accessibilityIdentifier("indoorLevelPicker")
     }
 
-    private var rows: some View {
-        VStack(spacing: 2) {
-            ForEach(levels.reversed()) { level in
-                let isSelected = level.value == selected
+    static func symbol(for poi: IndoorPOI) -> String {
+        switch poi.category {
+        case .food:
+            let name = poi.name.lowercased()
+            if name.contains("coffee") || name.contains("starbucks") || name.contains("dunkin") || name.contains("cafe") {
+                return "cup.and.saucer.fill"
+            }
+            return "fork.knife"
+        case .shop: return "bag.fill"
+        case .restroom: return "figure.dress.line.vertical.figure"
+        case .transit: return "tram.fill"
+        case .gate: return "airplane"
+        case .info: return "info"
+        case .service, .other: return "circle.fill"
+        }
+    }
+}
+
+/// Apple's place badge: a coloured disc with a white glyph, the name beside it.
+struct IndoorPOIBadge: View {
+    let poi: IndoorPOI
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: IndoorPOIStyle.symbol(for: poi))
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
+                .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 1.5))
+            Text(poi.name)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.primary)
+                .shadow(color: Color(.systemBackground), radius: 1.5)
+                .shadow(color: Color(.systemBackground), radius: 1.5)
+                .lineLimit(1)
+        }
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(poi.name)
+    }
+}
+
+/// Airport gate tag — the yellow "B20" label.
+struct IndoorGateTag: View {
+    let name: String
+
+    var body: some View {
+        Text(name)
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(.black)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(IndoorPOIStyle.color(for: .gate), in: RoundedRectangle(cornerRadius: 4))
+            .fixedSize()
+    }
+}
+
+/// Apple's floor control: one round button showing the current floor. Tapping it opens the
+/// floors as a column in place — highest on top — and picking one closes it again.
+struct IndoorFloorButton: View {
+    let levels: [IndoorLevel]
+    @Binding var selected: Double?
+    @State private var isExpanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var currentLabel: String { selected.map { IndoorLevel(value: $0).label } ?? "–" }
+
+    var body: some View {
+        Group {
+            if isExpanded {
+                VStack(spacing: 2) {
+                    ForEach(levels.reversed()) { level in
+                        let isSelected = level.value == selected
+                        Button {
+                            Haptics.select()
+                            selected = level.value
+                            isExpanded = false
+                        } label: {
+                            Text(level.label)
+                                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                .frame(width: 40, height: 40)
+                                .background(isSelected ? Color.accentColor : Color.clear, in: Circle())
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Floor \(level.label)")
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                        .accessibilityIdentifier("indoorLevel-\(level.label)")
+                    }
+                }
+                .padding(4)
+                .glassEffect(.regular, in: Capsule())
+                .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
+            } else {
                 Button {
-                    Haptics.select()
-                    selected = level.value
+                    Haptics.tap()
+                    isExpanded = true
                 } label: {
-                    Text(level.label)
-                        .font(.system(size: 15, weight: .semibold, design: .rounded))
-                        .foregroundStyle(isSelected ? Color.white : Color.primary)
-                        .frame(width: Self.rowSize, height: Self.rowSize)
-                        .background(isSelected ? Color.accentColor : Color.clear, in: Circle())
+                    Text(currentLabel)
+                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.primary)
+                        .frame(width: 48, height: 48)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Floor \(level.label)")
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-                .accessibilityIdentifier("indoorLevel-\(level.label)")
+                .glassEffect(.regular.interactive(), in: Circle())
+                .accessibilityLabel("Floor \(currentLabel)")
+                .accessibilityHint("Shows the other floors")
+                .accessibilityIdentifier("indoorFloorButton")
             }
         }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: isExpanded)
+        // A different venue, or leaving one, shouldn't reopen on a stale list.
+        .onChange(of: levels) { _, _ in isExpanded = false }
+    }
+}
+
+/// Apple's "Browse JFK": opens the venue's directory.
+struct IndoorBrowseButton: View {
+    let venueName: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("Browse \(Self.shortName(venueName))")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 16)
+                .frame(height: 44)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .accessibilityIdentifier("indoorBrowseButton")
+    }
+
+    /// "John F. Kennedy International Airport Terminal 4" reads as "Terminal 4", the way Apple
+    /// shortens a venue to the part that tells it apart.
+    static func shortName(_ name: String) -> String {
+        if let range = name.range(of: "Terminal ", options: .backwards) { return String(name[range.lowerBound...]) }
+        return name.count > 24 ? String(name.prefix(22)) + "…" : name
+    }
+}
+
+/// The venue's directory: places grouped like Apple's (Food & Drink, Shops, …), searchable, each
+/// with its floor. Picking one switches to that floor and flies the map there.
+struct IndoorDirectoryView: View {
+    let venueName: String
+    let pois: [IndoorPOI]
+    let onSelect: (IndoorPOI) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private var grouped: [(IndoorPOI.Category, [IndoorPOI])] {
+        let matching = pois.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+        return IndoorPOI.Category.allCases.compactMap { category in
+            var seen = Set<String>()
+            let items = matching.filter { $0.category == category && seen.insert($0.name).inserted }
+                .sorted { $0.name < $1.name }
+            return items.isEmpty ? nil : (category, items)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(grouped, id: \.0) { category, items in
+                    Section(category.title) {
+                        ForEach(items) { poi in
+                            Button {
+                                onSelect(poi)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: IndoorPOIStyle.symbol(for: poi))
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 30, height: 30)
+                                        .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
+                                    Text(poi.name).foregroundStyle(.primary)
+                                    Spacer()
+                                    if let level = poi.level {
+                                        Text("Floor \(IndoorLevel(value: level).label)")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            // Plain, or List tints the whole row like a link and swallows the tap.
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("indoorDirectoryRow")
+                        }
+                    }
+                }
+            }
+            .searchable(text: $query, prompt: "Search \(IndoorBrowseButton.shortName(venueName))")
+            .navigationTitle(venueName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

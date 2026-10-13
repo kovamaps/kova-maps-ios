@@ -94,6 +94,8 @@ struct MapScreen: View {
     /// camera — they stay wherever they dragged to until they tap re-center.
     @State private var isCameraUserControlled = false
     @State private var indoor = IndoorViewModel()
+    @State private var isShowingVenueDirectory = false
+    @Environment(\.colorScheme) private var colorScheme
     /// Set when the driver taps the compass mid-trip to stop the map spinning. Apple navigates
     /// course-up by default and keeps north-up only until you ask to be recentred, so this resets
     /// on the next tap of the location button rather than persisting across the trip.
@@ -212,6 +214,22 @@ struct MapScreen: View {
             // Apple Maps opens centred on you with the arrow already filled — it's following
             // before you touch anything. Ours centred on you but reported "not tracking", so the
             // button looked wrong from launch and the first tap appeared to do nothing.
+            #if DEBUG
+            // `-WaypointDebugCamera "lat,lon,distance"` opens the map at a fixed spot, so a venue can
+            // be checked from `simctl launch` without the camera wandering off to follow the dot.
+            if let raw = UserDefaults.standard.string(forKey: "WaypointDebugCamera") {
+                let parts = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+                if parts.count == 3 {
+                    hasAppliedInitialTracking = true
+                    viewModel.skipInitialCentering()
+                    isCameraUserControlled = true
+                    trackingMode = .off
+                    viewModel.cameraPosition = .camera(MapCamera(
+                        centerCoordinate: CLLocationCoordinate2D(latitude: parts[0], longitude: parts[1]),
+                        distance: parts[2], heading: 0, pitch: 0))
+                }
+            }
+            #endif
             viewModel.onFirstFix = {
                 guard !hasAppliedInitialTracking else { return }
                 hasAppliedInitialTracking = true
@@ -626,22 +644,18 @@ struct MapScreen: View {
             mapOverlays
         }
         .ignoresSafeArea(edges: .top)
-        .overlay(alignment: .topTrailing) {
-            if indoor.levels.count > 1 {
-                // Below the scale bar, clear of the compass and location buttons at the bottom.
-                IndoorLevelPicker(levels: indoor.levels, selected: $indoor.selectedLevel)
-                    .padding(.trailing, 12)
-                    .padding(.top, 120)
-                    .transition(.scale.combined(with: .opacity))
+        .sheet(isPresented: $isShowingVenueDirectory) {
+            IndoorDirectoryView(venueName: indoor.venueName ?? "Directory", pois: indoor.pois) { poi in
+                if let level = poi.level { indoor.selectedLevel = level }
+                flyCamera(to: poi.coordinate, distance: 220)
             }
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.levels.count)
     }
 
     @MapboxMaps.MapContentBuilder
     private var mapOverlays: some MapboxMaps.MapContent {
         if indoor.isShowing {
-            IndoorMapLayers(features: indoor.visibleFeatures)
+            IndoorMapLayers(features: indoor.visibleFeatures, pois: indoor.visiblePOIs, isDark: colorScheme == .dark)
         }
         if shouldDrawTransitLines {
             // The bundled subway geometry is shared with the existing transit services.
@@ -1314,9 +1328,14 @@ struct MapScreen: View {
             }
             Spacer()
             HStack(alignment: .bottom) {
-                if isCloseEnoughForStreetControls {
+                if isCloseEnoughForStreetControls || indoor.isShowing {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
+                            // Apple stacks the floor above 3D and Look Around inside a venue.
+                            if indoor.levels.count > 1 {
+                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
+                                    .transition(.scale.combined(with: .opacity))
+                            }
                             ClearMapButton {
                                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
                                     viewModel.toggle3D(from: currentCamera)
@@ -1329,6 +1348,15 @@ struct MapScreen: View {
                         }
                     }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                if indoor.isShowing, let venue = indoor.venueName, !navigationViewModel.isActive {
+                    IndoorBrowseButton(venueName: venue) {
+                        Haptics.tap()
+                        isShowingVenueDirectory = true
+                    }
+                    .padding(.leading, 8)
+                    .transition(.scale.combined(with: .opacity))
                 }
 
                 Spacer()
@@ -1365,6 +1393,8 @@ struct MapScreen: View {
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
             .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.isShowing)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.venueName)
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)

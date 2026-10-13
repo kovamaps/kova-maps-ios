@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Pre-fetches OpenStreetMap indoor data for major NYC-area venues into the app bundle.
+
+Writes one file per map cell, named and bounded exactly as IndoorMapService requests them, so
+these venues load instantly and offline. Re-run to refresh: python3 scripts/fetch_indoor_venues.py
+"""
+import json, math, pathlib, sys, time, urllib.parse, urllib.request
+
+CELL, MARGIN = 0.006, 0.002
+OUT = pathlib.Path(__file__).resolve().parent.parent / "Waypoint/Resources/IndoorVenues"
+ENDPOINTS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+]
+VENUES = {
+    "JFK Terminal 1": (40.6434, -73.7896), "JFK Terminal 4": (40.6440, -73.7826),
+    "JFK Terminal 5": (40.6455, -73.7766), "JFK Terminal 8": (40.6467, -73.7898),
+    "LGA Terminal B": (40.7737, -73.8870), "LGA Terminal C": (40.7701, -73.8645),
+    "EWR Terminal A": (40.6873, -74.1828), "EWR Terminal B": (40.6905, -74.1772), "EWR Terminal C": (40.6950, -74.1770),
+    "Grand Central": (40.7527, -73.9772), "Oculus": (40.7114, -74.0112), "Brookfield Place": (40.7126, -74.0152),
+    "Fulton Center": (40.7102, -74.0091), "Penn Station": (40.7506, -73.9935), "Moynihan Train Hall": (40.7517, -73.9963),
+    "Port Authority": (40.7570, -73.9903), "Hudson Yards": (40.7537, -74.0011),
+}
+
+def cell(lat, lon):
+    return math.floor(lat / CELL), math.floor(lon / CELL)
+
+def query(row, col):
+    s, w = row * CELL - MARGIN, col * CELL - MARGIN
+    box = f"{s},{w},{s + CELL + 2 * MARGIN},{w + CELL + 2 * MARGIN}"
+    return (f"[out:json][timeout:25];(way[indoor]({box});way[level][shop]({box});way[level][amenity]({box});"
+            f"way[highway=steps][level]({box});way[aeroway=gate]({box});"
+            f"node[shop][level]({box});node[amenity][level]({box});node[aeroway=gate]({box});"
+            f"way[aeroway=terminal]({box});way[building=train_station]({box});way[building=transportation]({box});"
+            f"rel[aeroway=terminal]({box});rel[building=train_station]({box});rel[building=transportation]({box}););out tags geom;")
+
+def fetch(row, col):
+    body = ("data=" + urllib.parse.quote(query(row, col), safe="")).encode()
+    for attempt in range(4):
+        for endpoint in ENDPOINTS:
+            try:
+                req = urllib.request.Request(endpoint, data=body, headers={"User-Agent": "Waypoint-iOS/1.0 (indoor maps prefetch)"})
+                data = urllib.request.urlopen(req, timeout=60).read()
+                json.loads(data)["elements"]
+                return data
+            except Exception as error:
+                print(f"  {endpoint.split('/')[2]} failed: {error}", file=sys.stderr)
+        time.sleep(5 * (attempt + 1))
+    return None
+
+OUT.mkdir(parents=True, exist_ok=True)
+cells = {}
+for name, (lat, lon) in VENUES.items():
+    cells.setdefault(cell(lat, lon), []).append(name)
+for (row, col), names in sorted(cells.items()):
+    if (OUT / f"indoor_{row}_{col}.json").exists() and "--refresh" not in sys.argv:
+        continue
+    data = fetch(row, col)
+    if data is None:
+        print(f"skip {row},{col} ({', '.join(names)})")
+        continue
+    (OUT / f"indoor_{row}_{col}.json").write_bytes(data)
+    print(f"{row},{col}: {len(json.loads(data)['elements'])} elements, {len(data) // 1024}KB  ({', '.join(names)})")
+    time.sleep(2)
