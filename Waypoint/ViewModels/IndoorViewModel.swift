@@ -33,25 +33,29 @@ final class IndoorViewModel {
             return
         }
         let cell = IndoorMapService.Cell(center)
-        // One cell per request: its margin already covers a whole terminal, and firing nine
-        // requests at once is what made Overpass time out.
-        let neighbourhood = [cell]
-        if cell != lastCell {
+        // A new area, or the same one whose earlier load gave up: (re)start loading. Overpass
+        // answers 504 under load, and without this a failed first try stuck until you panned away.
+        if cell != lastCell || loadTask == nil {
             lastCell = cell
             loadTask?.cancel()
             loadTask = Task { [service] in
-                for needed in neighbourhood where !(await service.hasLoaded(needed)) {
-                    _ = await service.load(needed)
-                    if Task.isCancelled { return }
-                    let all = await service.cachedFeatures(in: neighbourhood)
-                    await MainActor.run { self.apply(all, around: center, distance: distance) }
+                var loaded = await service.hasLoaded(cell)
+                var attempt = 0
+                while !loaded, attempt < 3, !Task.isCancelled {
+                    if attempt > 0 { try? await Task.sleep(for: .seconds(Double(attempt) * 3)) }
+                    loaded = await service.load(cell)
+                    attempt += 1
                 }
-                let all = await service.cachedFeatures(in: neighbourhood)
-                await MainActor.run { self.apply(all, around: center, distance: distance) }
+                let all = await service.cachedFeatures(in: [cell])
+                await MainActor.run {
+                    // Leaving it set on failure would block the next camera move from retrying.
+                    if !loaded { self.loadTask = nil }
+                    self.apply(all, around: center, distance: distance)
+                }
             }
         } else {
             Task { [service] in
-                let all = await service.cachedFeatures(in: neighbourhood)
+                let all = await service.cachedFeatures(in: [cell])
                 await MainActor.run { self.apply(all, around: center, distance: distance) }
             }
         }

@@ -1570,7 +1570,7 @@ struct MapScreen: View {
                                 .contentTransition(.symbolEffect(.replace))
                         }
                         .buttonStyle(.plain)
-                        .glassEffect(.clear.interactive(), in: Circle())
+                        .glassEffect(.regular.interactive(), in: Circle())
 
                         Spacer()
 
@@ -1823,7 +1823,7 @@ struct MapScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("muteButton")
             }
-            .glassEffect(.clear.interactive(), in: Capsule())
+            .glassEffect(.regular.interactive(), in: Capsule())
         }
     }
 
@@ -1883,7 +1883,10 @@ private struct RouteTimeBubble: View {
     }
 }
 
-/// A clear (translucent) Liquid Glass circular map control, matching Apple Maps' 3D/location buttons.
+/// A Liquid Glass circular map control, matching Apple Maps' 3D/location buttons.
+///
+/// Regular rather than clear glass: clear glass refracts whatever is underneath, and over
+/// Mapbox's Metal-drawn map that showed up as white smears across the buttons.
 private struct ClearMapButton<Label: View>: View {
     let action: () -> Void
     @ViewBuilder let label: Label
@@ -1896,7 +1899,7 @@ private struct ClearMapButton<Label: View>: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.clear.interactive(), in: Circle())
+        .glassEffect(.regular.interactive(), in: Circle())
     }
 }
 
@@ -1947,7 +1950,7 @@ private struct FusedRightControls: View {
                 .accessibilityIdentifier("mapModesButton")
                 .accessibilityLabel("Map modes")
             }
-            .glassEffect(.clear.interactive(), in: Capsule())
+            .glassEffect(.regular.interactive(), in: Capsule())
         }
     }
 }
@@ -1978,7 +1981,7 @@ private struct LookAroundButton: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.clear.interactive(), in: Circle())
+        .glassEffect(.regular.interactive(), in: Circle())
         .accessibilityIdentifier("lookAroundButton")
         .task(id: coordinateKey) {
             await refreshScene()
@@ -2178,7 +2181,7 @@ private struct CompassRoseButton: View {
                 .rotationEffect(.degrees(-heading))
         }
         .buttonStyle(.plain)
-        .glassEffect(.clear.interactive(), in: Circle())
+        .glassEffect(.regular.interactive(), in: Circle())
         .accessibilityLabel("Reset map to North")
     }
 }
