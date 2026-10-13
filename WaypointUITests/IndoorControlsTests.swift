@@ -27,17 +27,24 @@ final class IndoorControlsTests: XCTestCase {
 
         let floor = app.buttons["indoorFloorButton"]
         XCTAssertTrue(floor.waitForExistence(timeout: 10), "no floor button")
+        let originalFloor = floor.label
         floor.tap()
         Thread.sleep(forTimeInterval: 1)
         save(app, "indoor-4-floor-menu")
-        let otherFloor = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'indoorLevel-'")).element(boundBy: 0)
+        let otherFloor = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'indoorLevel-' AND label != %@", originalFloor)).element(boundBy: 0)
         XCTAssertTrue(otherFloor.waitForExistence(timeout: 5), "the floor menu has no floors")
+        let expectedFloor = otherFloor.label
         otherFloor.tap()
+        XCTAssertTrue(floor.waitForExistence(timeout: 5))
+        XCTAssertEqual(floor.label, expectedFloor, "the selected floor must change")
         Thread.sleep(forTimeInterval: 2)
         save(app, "indoor-5-new-floor")
     }
 
     private func save(_ app: XCUIApplication, _ name: String) {
-        try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "/tmp/simtools/\(name).png"))
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

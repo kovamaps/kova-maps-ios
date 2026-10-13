@@ -16,6 +16,21 @@ Explore uses Mapbox Standard, Driving adds Mapbox traffic, Transit retains the b
 
 Camera distance is translated to Mapbox zoom; flight paths, label placement, and map styling differ from Apple's renderer. Physical-device driving and CarPlay road testing are still needed before treating this experiment as production-ready.
 
+## Mapbox 2 experiment
+
+`experiment/mapbox-2` starts at `5f9aee0` and keeps the original `experiment/mapbox` branch intact.
+Indoor floors and places are scoped to one mapped terminal/station outline. Nearby Apple places
+are filtered to that boundary; unknown floors are identified in the directory and omitted from
+floor overlays. Multiple floors and decimal levels are preserved. POI badges are tappable and
+the floor picker scrolls for longer lists.
+
+Navigation presentation uses timestamped GPS fixes, bounded prediction along the matched route,
+and separate heading updates. Prediction stops advancing after 1.6 seconds without a new fix;
+backgrounding or leaving the map stops the display driver. These changes do not predict route
+progress or guidance. Simulator checks cover venue separation and irregular fixes; physical
+road testing is still needed to assess smoothness, frame pacing, and battery use. This branch
+does not add proprietary indoor geometry, a Studio style, or another city's transit data.
+
 ## What it does
 
 - [x] Map centered on your current location, handles denied/restricted location permission

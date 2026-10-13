@@ -4,6 +4,14 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Mapbox 2 experiment — October 13, 2026
+- Scope indoor geometry, floors, and Apple places to one mapped venue boundary.
+- Keep unknown-floor places in the directory without drawing them on every floor; preserve multiple floors, decimal commas, fractional basements, and repeat-on levels.
+- Guard indoor results against cancelled requests and clear venue-specific places when leaving a venue.
+- Make indoor POIs tappable, scroll long floor lists, and select a floor using mapped content.
+- Predict navigation presentation from timestamped GPS samples along the matched route, independently of heading updates. Ignore older fixes, bound prediction during signal loss, and stop the display driver when the map disappears or the app is inactive.
+- Add venue isolation and irregular-GPS regression checks, plus an assertion that floor selection actually changes in the indoor UI test.
+
 ### Navigation refinement — September 23, 2026
 - Immediately invalidate old routes when travel mode or route preferences change, so the previous mode's GO action cannot remain available during the request debounce. Ending directions clears loading state.
 - Keep the blue-dot heading cone and navigation arrow rotating through north along the shortest arc.

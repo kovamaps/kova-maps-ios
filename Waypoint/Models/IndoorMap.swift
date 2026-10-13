@@ -40,7 +40,10 @@ struct IndoorLevel: Identifiable, Equatable {
 
     /// "B1" below ground, otherwise the number — the way Apple's picker reads.
     var label: String {
-        if value < 0 { return "B\(Int(abs(value).rounded()))" }
+        if value < 0 {
+            let magnitude = abs(value)
+            return magnitude == magnitude.rounded() ? "B\(Int(magnitude))" : "B" + String(format: "%g", magnitude)
+        }
         if value == value.rounded() { return "\(Int(value))" }
         return String(format: "%.1f", value)
     }
@@ -52,8 +55,8 @@ enum IndoorMapParsing {
         guard let raw else { return [] }
         var result = Set<Double>()
         for part in raw.split(separator: ";") {
-            let text = part.trimmingCharacters(in: .whitespaces)
-            if let value = Double(text) {
+            let text = part.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+            if let value = Double(text), value.isFinite {
                 result.insert(value)
             } else if let range = parseRange(text) {
                 for step in stride(from: range.lowerBound, through: range.upperBound, by: 1) { result.insert(step) }
@@ -69,7 +72,7 @@ enum IndoorMapParsing {
         guard let split = body.firstIndex(of: "-") else { return nil }
         let lower = Double(text[text.startIndex..<split])
         let upper = Double(text[text.index(after: split)...])
-        guard let lower, let upper, lower <= upper, upper - lower <= 60 else { return nil }
+        guard let lower, let upper, lower.isFinite, upper.isFinite, lower <= upper, upper - lower <= 60 else { return nil }
         return lower...upper
     }
 
@@ -166,9 +169,8 @@ struct OverpassIndoorResponse: Decodable {
         let closed = points.count >= 4 && first.lat == last.lat && first.lon == last.lon
         guard let kind = IndoorMapParsing.kind(for: tags, isClosed: closed) else { return nil }
         var levels = IndoorMapParsing.levels(from: tags["level"])
-        if levels.isEmpty { levels = IndoorMapParsing.levels(from: tags["repeat_on"]) }
-        // Untagged indoor features are conventionally on the ground floor.
-        if levels.isEmpty { levels = [0] }
+        levels = Array(Set(levels + IndoorMapParsing.levels(from: tags["repeat_on"]))).sorted()
+        // Missing floor information stays unknown rather than inventing a ground floor.
         return IndoorFeature(
             id: element.id,
             kind: kind,
@@ -189,13 +191,13 @@ struct OverpassIndoorResponse: Decodable {
         else if tags["amenity"] != nil { kind = .amenity }
         else { return nil }
         let levels = IndoorMapParsing.levels(from: tags["level"])
-        // A shop with no floor can't be placed on the picker; gates are fine on the ground floor.
+        // Keep gates with unknown floors for the directory without inventing an assignment.
         guard !levels.isEmpty || kind == .gate else { return nil }
         return IndoorFeature(
             id: element.id,
             kind: kind,
             name: tags["name"] ?? tags["ref"],
-            levels: levels.isEmpty ? [0] : levels,
+            levels: levels,
             coordinates: [CLLocationCoordinate2D(latitude: lat, longitude: lon)],
             isArea: false,
             subtype: tags["shop"] ?? tags["amenity"]
@@ -228,6 +230,9 @@ struct IndoorPOI: Identifiable, Sendable {
     /// Nil when the source didn't say which floor (Apple's place data has no floor field).
     let level: Double?
     let coordinate: CLLocationCoordinate2D
+    var additionalLevels: [Double] = []
+
+    var floors: [Double] { Array(Set(additionalLevels + (level.map { [$0] } ?? []))).sorted() }
 
     /// Named food, shops and stations get an icon and a label; the rest are dots, as in Apple Maps.
     var isProminent: Bool {

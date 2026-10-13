@@ -8,6 +8,7 @@ struct IndoorMapLayers: MapboxMaps.MapContent {
     let features: [IndoorFeature]
     let pois: [IndoorPOI]
     let isDark: Bool
+    var onSelect: @MainActor @Sendable (IndoorPOI) -> Void = { _ in }
 
     private var areas: [IndoorFeature] {
         // Big spaces first so rooms drawn on top of a concourse stay visible.
@@ -20,6 +21,7 @@ struct IndoorMapLayers: MapboxMaps.MapContent {
     private var gates: [IndoorPOI] { Array(pois.filter { $0.category == .gate }.prefix(40)) }
 
     var body: some MapboxMaps.MapContent {
+        let select = onSelect
         PolygonAnnotationGroup(areas) { feature in
             PolygonAnnotation(polygon: Polygon([feature.coordinates]))
                 .fillColor(fill(for: feature.kind))
@@ -45,20 +47,24 @@ struct IndoorMapLayers: MapboxMaps.MapContent {
                 .circleRadius(4.5)
                 .circleStrokeColor(UIColor.white.withAlphaComponent(0.85))
                 .circleStrokeWidth(1)
+                .onTapGesture { _ in
+                    Task { @MainActor in select(poi) }
+                    return true
+                }
         }
         .circleEmissiveStrength(1)
         .slot(.top)
 
         ForEvery(badges) { poi in
             MapViewAnnotation(coordinate: poi.coordinate) {
-                IndoorPOIBadge(poi: poi)
+                Button { select(poi) } label: { IndoorPOIBadge(poi: poi) }.buttonStyle(.plain)
             }
             .allowOverlap(false)
             .priority(10)
         }
         ForEvery(gates) { poi in
             MapViewAnnotation(coordinate: poi.coordinate) {
-                IndoorGateTag(name: poi.name)
+                Button { select(poi) } label: { IndoorGateTag(name: poi.name) }.buttonStyle(.plain)
             }
             .allowOverlap(false)
             .priority(8)
@@ -186,6 +192,7 @@ struct IndoorFloorButton: View {
     var body: some View {
         Group {
             if isExpanded {
+                ScrollView {
                 VStack(spacing: 2) {
                     ForEach(levels.reversed()) { level in
                         let isSelected = level.value == selected
@@ -197,7 +204,7 @@ struct IndoorFloorButton: View {
                             Text(level.label)
                                 .font(.system(size: 16, weight: .semibold, design: .rounded))
                                 .foregroundStyle(isSelected ? Color.white : Color.primary)
-                                .frame(width: 40, height: 40)
+                                .frame(width: 44, height: 44)
                                 .background(isSelected ? Color.accentColor : Color.clear, in: Circle())
                                 .contentShape(Circle())
                         }
@@ -207,6 +214,9 @@ struct IndoorFloorButton: View {
                         .accessibilityIdentifier("indoorLevel-\(level.label)")
                     }
                 }
+                }
+                .frame(width: 52, height: CGFloat(min(levels.count, 6)) * 46)
+                .defaultScrollAnchor(.bottom)
                 .padding(4)
                 .glassEffect(.regular, in: Capsule())
                 .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
@@ -280,8 +290,7 @@ struct IndoorDirectoryView: View {
     private var grouped: [(IndoorPOI.Category, [IndoorPOI])] {
         let matching = pois.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
         return IndoorPOI.Category.allCases.compactMap { category in
-            var seen = Set<String>()
-            let items = matching.filter { $0.category == category && seen.insert($0.name).inserted }
+            let items = matching.filter { $0.category == category }
                 .sorted { $0.name < $1.name }
             return items.isEmpty ? nil : (category, items)
         }
@@ -305,11 +314,9 @@ struct IndoorDirectoryView: View {
                                         .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
                                     Text(poi.name).foregroundStyle(.primary)
                                     Spacer()
-                                    if let level = poi.level {
-                                        Text("Floor \(IndoorLevel(value: level).label)")
-                                            .font(.subheadline)
-                                            .foregroundStyle(.secondary)
-                                    }
+                                    Text(poi.floors.isEmpty ? "Floor not mapped" : "Floor " + poi.floors.map { IndoorLevel(value: $0).label }.joined(separator: ", "))
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
                                 }
                                 .contentShape(Rectangle())
                             }

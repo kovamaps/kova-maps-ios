@@ -646,7 +646,7 @@ struct MapScreen: View {
         .ignoresSafeArea(edges: .top)
         .sheet(isPresented: $isShowingVenueDirectory) {
             IndoorDirectoryView(venueName: indoor.venueName ?? "Directory", pois: indoor.pois) { poi in
-                if let level = poi.level { indoor.selectedLevel = level }
+                if !poi.floors.contains(indoor.selectedLevel ?? .nan), let level = poi.floors.first { indoor.selectedLevel = level }
                 flyCamera(to: poi.coordinate, distance: 220)
             }
         }
@@ -655,7 +655,11 @@ struct MapScreen: View {
     @MapboxMaps.MapContentBuilder
     private var mapOverlays: some MapboxMaps.MapContent {
         if indoor.isShowing {
-            IndoorMapLayers(features: indoor.visibleFeatures, pois: indoor.visiblePOIs, isDark: colorScheme == .dark)
+            IndoorMapLayers(features: indoor.visibleFeatures, pois: indoor.visiblePOIs, isDark: colorScheme == .dark) { poi in
+                let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
+                item.name = poi.name
+                searchViewModel.selectMapItem(item)
+            }
         }
         if shouldDrawTransitLines {
             // The bundled subway geometry is shared with the existing transit services.
@@ -1527,7 +1531,9 @@ struct MapScreen: View {
             bearing: bearing,
             isNavigating: navigating,
             headingAccuracy: viewModel.currentHeadingAccuracy ?? 30,
-            accuracyMetres: viewModel.horizontalAccuracy
+            accuracyMetres: viewModel.horizontalAccuracy,
+            timestamp: location.timestamp, speed: location.speed,
+            predictionPath: navigationViewModel.matchedCoordinate == nil ? [] : Array(navigationViewModel.remainingCoordinates.prefix(64))
         )
     }
 

@@ -44,11 +44,16 @@ struct MapboxPuckState: Equatable {
     var isNavigating: Bool
     var headingAccuracy: Double
     var accuracyMetres: Double
+    var timestamp: Date = .distantPast
+    var speed: Double = -1
+    var predictionPath: [CLLocationCoordinate2D] = []
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.coordinate.latitude == rhs.coordinate.latitude && lhs.coordinate.longitude == rhs.coordinate.longitude
             && lhs.bearing == rhs.bearing && lhs.isNavigating == rhs.isNavigating
             && lhs.headingAccuracy == rhs.headingAccuracy && lhs.accuracyMetres == rhs.accuracyMetres
+            && lhs.timestamp == rhs.timestamp && lhs.speed == rhs.speed
+            && lhs.predictionPath.elementsEqual(rhs.predictionPath, by: { $0.latitude == $1.latitude && $0.longitude == $1.longitude })
     }
 }
 
@@ -121,6 +126,7 @@ private enum MapboxPuckImages {
 struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.scenePhase) private var scenePhase
     @State private var appliedInitialCamera = false
     @State private var puckFeed = MapboxPuckFeed()
     @State private var glideDriver = MapboxGlideDriver()
@@ -193,6 +199,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 .onMapLoaded { _ in
                     puckFeed.install(on: proxy)
                     puckFeed.push(puck)
+                    if glide, scenePhase == .active, let map = proxy.map {
+                        glideDriver.start(map: map, feed: puckFeed, fix: puck)
+                        if let camera = position.camera { glideDriver.setTarget(MapboxCameraBridge.options(camera, height: geometry.size.height), fix: puck) }
+                    }
                     guard !appliedInitialCamera else { return }
                     appliedInitialCamera = true
                     apply(position, proxy: proxy, height: geometry.size.height, animated: false)
@@ -217,7 +227,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     if glide { glideDriver.setFix(value) } else { puckFeed.push(value) }
                 }
                 .onChange(of: glide) { _, value in
-                    if value, let map = proxy.map {
+                    if value, scenePhase == .active, let map = proxy.map {
                         glideDriver.start(map: map, feed: puckFeed, fix: puck)
                         if let camera = position.camera {
                             glideDriver.setTarget(MapboxCameraBridge.options(camera, height: geometry.size.height), fix: puck)
@@ -226,6 +236,13 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                         glideDriver.stop()
                     }
                 }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active, glide, let map = proxy.map {
+                        glideDriver.start(map: map, feed: puckFeed, fix: puck)
+                        if let camera = position.camera { glideDriver.setTarget(MapboxCameraBridge.options(camera, height: geometry.size.height), fix: puck) }
+                    } else { glideDriver.stop() }
+                }
+                .onDisappear { glideDriver.stop() }
                 .onChange(of: position) { _, value in
                     if glide, let camera = value.camera {
                         glideDriver.setTarget(MapboxCameraBridge.options(camera, height: geometry.size.height), fix: puck)
@@ -341,7 +358,12 @@ final class MapboxPuckFeed {
     }
 
     func push(_ state: MapboxPuckState?) {
-        guard let map, let state else { return }
+        guard let map else { return }
+        guard let state else {
+            if map.layerExists(withId: Self.layerID) { try? map.removeLayer(withId: Self.layerID) }
+            lastKind = nil
+            return
+        }
         let kind = state.isNavigating ? "nav" : (state.bearing != nil ? "browse" : "dot")
         if !map.layerExists(withId: Self.layerID) || kind != lastKind {
             rebuild(map, state: state, kind: kind)
@@ -396,8 +418,7 @@ final class MapboxGlideDriver: NSObject {
     private var feed: MapboxPuckFeed?
 
     private var fix: MapboxPuckState?
-    private var fixTime = 0.0
-    private var velocity = (lat: 0.0, lon: 0.0)   // degrees per second
+    private var predictor = NavigationMotionPredictor()
 
     private var target: CameraOptions?
     private var offset = (lat: 0.0, lon: 0.0)     // camera centre relative to the puck
@@ -430,26 +451,22 @@ final class MapboxGlideDriver: NSObject {
         feed = nil
         target = nil
         fix = nil
+        predictor = NavigationMotionPredictor()
+        offset = (0, 0)
+        primed = false
     }
 
     func setFix(_ state: MapboxPuckState?) {
-        guard let state else { return }
-        let now = CACurrentMediaTime()
-        if let previous = fix {
-            let dt = now - fixTime
-            let dLat = state.coordinate.latitude - previous.coordinate.latitude
-            let dLon = state.coordinate.longitude - previous.coordinate.longitude
-            let metres = hypot(dLat * 111_000, dLon * 111_000 * cos(state.coordinate.latitude * .pi / 180))
-            if metres > 120 {
-                // A reroute or a teleport, not driving: land there instead of sliding.
-                velocity = (0, 0)
-                primed = false
-            } else if dt > 0.15, dt < 3 {
-                velocity = (dLat / dt, dLon / dt)
-            }
+        guard let state else {
+            fix = nil
+            predictor = NavigationMotionPredictor()
+            primed = false
+            feed?.push(nil)
+            return
         }
-        fix = state
-        fixTime = now
+        if predictor.ingest(state) { primed = false }
+        guard let accepted = predictor.fix else { return }
+        fix = accepted
         if !primed {
             shownLat = state.coordinate.latitude
             shownLon = state.coordinate.longitude
@@ -470,10 +487,9 @@ final class MapboxGlideDriver: NSObject {
         let dt = min(max(now - lastTick, 0.001), 0.1)
         lastTick = now
 
-        // Keep predicting for a beat past the expected fix, then hold rather than run away.
-        let age = min(max(link.targetTimestamp - fixTime, 0), 1.6)
-        let predictedLat = fix.coordinate.latitude + velocity.lat * age
-        let predictedLon = fix.coordinate.longitude + velocity.lon * age
+        guard let predicted = predictor.coordinate(at: Date()) else { return }
+        let predictedLat = predicted.latitude
+        let predictedLon = predicted.longitude
         let follow = 1 - exp(-dt / 0.18)
         shownLat += (predictedLat - shownLat) * follow
         shownLon += (predictedLon - shownLon) * follow
