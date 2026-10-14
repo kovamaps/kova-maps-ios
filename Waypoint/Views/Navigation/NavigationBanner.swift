@@ -69,7 +69,7 @@ struct NavigationBanner: View {
                 }
             }
         }
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 34))
         .padding(.horizontal, 10)
         .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
         // Scales with the user's text size, but capped: past accessibility1 the maneuver text

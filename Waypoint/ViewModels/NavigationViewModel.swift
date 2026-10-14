@@ -125,9 +125,8 @@ final class NavigationViewModel {
     /// about to fire.
     private(set) var matchedCoordinate: CLLocationCoordinate2D?
 
-    /// Which way the route runs where you are, for pointing the puck along the road rather than
-    /// wherever the phone happens to be held. Only set while you're moving fast enough for the
-    /// direction of travel to be the thing you're facing.
+    /// Which way the route runs where you are. While stopped, this keeps the map and puck aligned
+    /// with the planned road; once moving, it also avoids the phone's noisy device orientation.
     private(set) var matchedCourse: CLLocationDirection?
 
     /// Metres to the upcoming maneuver, measured *along the route* rather than as the crow
@@ -354,9 +353,9 @@ final class NavigationViewModel {
         // reach — see `matchedCoordinate`.
         if match.offRouteDistance <= matchTolerance(for: location) {
             matchedCoordinate = match.point.coordinate
-            // Below walking pace the direction of travel is noise; the compass is the better
-            // answer for which way someone standing still is facing.
-            matchedCourse = speed > 1.5 ? match.course : nil
+            // The route remains the useful direction at a stop: GPS course is often invalid,
+            // while device heading can point across the road or toward the passenger seat.
+            matchedCourse = match.course
         } else {
             matchedCoordinate = nil
             matchedCourse = nil

@@ -565,7 +565,12 @@ final class MapboxGlideDriver: NSObject {
             }
             if let z = target.zoom { zoom += (z - zoom) * settle }
             if let p = target.pitch { pitch += (p - pitch) * settle }
-            if let b = courseUp ? predictedBearing : target.bearing { bearing = Self.turn(from: bearing, to: b, fraction: settle) }
+            // Hold the route camera's commanded bearing until motion prediction has enough
+            // signal to provide a stable course. Without this fallback, a fresh/slow GPS fix
+            // could leave the map facing north while navigation was meant to be heading-up.
+            if let b = courseUp ? (predictedBearing ?? target.bearing) : target.bearing {
+                bearing = Self.turn(from: bearing, to: b, fraction: settle)
+            }
         }
         if let b = predictedBearing {
             puckBearing = Self.turn(from: puckBearing, to: b, fraction: 1 - exp(-dt / 0.25))

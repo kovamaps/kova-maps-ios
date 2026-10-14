@@ -39,7 +39,7 @@ struct NavigationBottomBar: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 34))
         .overlay(alignment: .top) {
             Button {
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded.toggle() }
