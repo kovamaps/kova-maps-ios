@@ -2,11 +2,8 @@ import SwiftUI
 
 /// Top-of-screen next-maneuver banner during driving navigation.
 ///
-/// A floating glass card, matching every other surface in this app.
-///
-/// This used to be a flat opaque navy slab bleeding edge-to-edge under the status bar with square
-/// top corners — which is the Google Maps treatment, not Apple's. It now sits inset with all four
-/// corners rounded on a tinted glass material, so the map shows around and through it.
+/// A floating Liquid Glass maneuver card, following the translucent blue-gray treatment in
+/// current Apple Maps navigation.
 struct NavigationBanner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let currentInstruction: String
@@ -16,16 +13,6 @@ struct NavigationBanner: View {
     /// etc.) rather than always showing a generic turn-right arrow.
     var currentManeuverIcon: String = "arrow.up"
     var nextManeuverIcon: String = "arrow.up"
-
-    /// Apple's banner blue is deeper and less saturated than the system accent, and it goes
-    /// near-navy in dark mode so it doesn't glare at night behind the windshield.
-    private var bannerBlue: Color {
-        Color(uiColor: UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(red: 0.05, green: 0.20, blue: 0.44, alpha: 1)
-                : UIColor(red: 0.06, green: 0.36, blue: 0.82, alpha: 1)
-        })
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -72,21 +59,15 @@ struct NavigationBanner: View {
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 20)
-                .padding(.vertical, 9)
+                .padding(.vertical, 11)
                 .frame(maxWidth: .infinity)
-                .background(
-                    UnevenRoundedRectangle(bottomLeadingRadius: 26, bottomTrailingRadius: 26)
-                        .fill(Color.black.opacity(0.16))
-                )
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(Color.white.opacity(0.18))
+                        .frame(height: 0.5)
+                        .padding(.horizontal, 16)
+                }
             }
-        }
-        // The status bar sits on the blue, so the panel has to start above the safe area and pad
-        // its content back down out from under the clock.
-        .background {
-            // Blue tint *under* the glass rather than a flat fill, so the material still
-            // refracts the map behind it instead of reading as a painted rectangle.
-            RoundedRectangle(cornerRadius: 26)
-                .fill(bannerBlue.opacity(0.38))
         }
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26))
         .padding(.horizontal, 10)
