@@ -86,7 +86,7 @@ struct NavigationBanner: View {
             // Blue tint *under* the glass rather than a flat fill, so the material still
             // refracts the map behind it instead of reading as a painted rectangle.
             RoundedRectangle(cornerRadius: 26)
-                .fill(bannerBlue.opacity(0.82))
+                .fill(bannerBlue.opacity(0.38))
         }
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26))
         .padding(.horizontal, 10)

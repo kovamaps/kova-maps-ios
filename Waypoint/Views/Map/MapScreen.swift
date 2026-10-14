@@ -1248,21 +1248,23 @@ struct MapScreen: View {
     }
 
     private func handleLocationButtonTap() {
-        // Tapping re-center is how the user hands control back to automatic follow.
+        // During navigation this is Apple's tracking control: after a pan, return to the route
+        // camera; while following, switch between north-up and heading-up.
         cameraFlightToken += 1
         cameraFlightEndsAt = .distantPast
-        isCameraUserControlled = false
         lastCameraAnimation = .distantPast
         lastHeadingAnimation = .distantPast
 
-        // Mid-trip this is Apple's "Recenter" button rather than the browsing map's three-state
-        // cycle: there's only one camera a driver wants, and the button's job is to give it back
-        // after they've panned off to look at something. It also undoes the compass, since
-        // north-up is the thing you were escaping from by tapping recenter.
         if navigationViewModel.isActive {
             Haptics.select()
+            let wasPannedAway = isCameraUserControlled
+            isCameraUserControlled = false
+            if wasPannedAway {
+                isNavigationNorthUp = false
+            } else {
+                isNavigationNorthUp.toggle()
+            }
             trackingMode = .follow
-            isNavigationNorthUp = false
             if let location = viewModel.currentLocation {
                 let heading = navigationViewModel.matchedCourse
                     ?? (location.course >= 0 ? location.course : nil)
@@ -1275,6 +1277,7 @@ struct MapScreen: View {
                 animateCamera(duration: 0.5) {
                     viewModel.followUser(
                         at: followFrom, heading: heading, speed: location.speed,
+                        northUp: isNavigationNorthUp,
                         distanceToManeuver: navigationViewModel.distanceToNextManeuver
                     )
                 }
@@ -1282,6 +1285,7 @@ struct MapScreen: View {
             return
         }
 
+        isCameraUserControlled = false
         switch trackingMode {
         case .off:
             Haptics.select()
@@ -1534,19 +1538,16 @@ struct MapScreen: View {
     /// phone actually says it is.
     /// The location button's glyph during a trip.
     ///
-    /// A trip follows course-up, so the compass needle is the honest icon for "following" here —
-    /// the plain filled arrow is reserved for the north-up the compass button puts you in.
+    /// Shows whether tracking is off, north-up, or heading-up, matching the browsing control.
     private var navigationLocationSymbol: String {
-        // Same two glyphs, same meanings, as the browsing map: hollow when the map isn't
-        // following you, filled once it is.
-        //
-        // This used to show the compass needle while following course-up and the filled arrow
-        // once the compass button put you north-up — which is the browsing map's meanings
-        // swapped over. The needle there means "heading mode", so mid-trip the button claimed
-        // to be in a mode this button can't even enter (it's a plain recenter during a trip),
-        // and the filled arrow — "following" everywhere else — appeared only once you'd stopped
-        // the map turning. Whether the map is north-up is what the compass rose is for.
-        isCameraUserControlled ? "location" : "location.fill"
+        if isCameraUserControlled { return "location" }
+        if isNavigationNorthUp { return "location.fill" }
+        return "location.north.line.fill"
+    }
+
+    private var navigationLocationAccessibilityLabel: String {
+        if isCameraUserControlled { return "Recenter on route" }
+        return "Following route"
     }
 
     /// The dot's position and facing, in the shape Mapbox's puck wants. While navigating the
@@ -1640,8 +1641,13 @@ struct MapScreen: View {
                         .buttonStyle(.plain)
                         .glassEffect(.regular.interactive(), in: Circle())
                         .accessibilityIdentifier("navigationLocationButton")
-                        .accessibilityLabel(isCameraUserControlled ? "Recenter on route" : "Following route")
-                        .accessibilityHint("Restores the navigation view with your direction of travel at the top")
+                        .accessibilityLabel(navigationLocationAccessibilityLabel)
+                        .accessibilityValue(isCameraUserControlled
+                            ? "Tracking paused"
+                            : (isNavigationNorthUp ? "North up" : "Heading up"))
+                        .accessibilityHint(isCameraUserControlled
+                            ? "Recenters on your route. Tap again to switch between north-up and heading-up."
+                            : "Switches between north-up and heading-up route tracking")
 
                         Spacer()
 
