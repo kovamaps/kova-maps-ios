@@ -79,6 +79,9 @@ struct MapScreen: View {
     @State private var needsRerouteRetry = false
     @State private var navigationNotifications = NavigationNotificationService()
     @State private var isRerouting = false
+    /// A quicker way to the destination found mid-drive, offered the way Apple does.
+    @State private var fasterRoute: FasterRouteOffer?
+    @State private var lastFasterRouteCheck = Date()
     @State private var isSearchingAlongRoute = false
     @State private var isAddingNavStop = false
     /// Owned here rather than inside SearchSheet: the sheet's content gets rebuilt when the
@@ -255,6 +258,7 @@ struct MapScreen: View {
                 if navigationViewModel.isActive {
                     navigationViewModel.update(with: location)
                     if directionsViewModel.mode == .automobile { Task { await speedLimitService.refreshIfNeeded(at: location) } }
+                    checkForFasterRouteIfDue(from: location)
                     if let route = navigationViewModel.route {
                         ActiveTripStore.shared.save(
                             route: route,
@@ -1067,38 +1071,86 @@ struct MapScreen: View {
                 handleRerouteFailure()
                 return
             }
-            needsRerouteRetry = false
-            voiceGuidance.stop()
-            navigationViewModel.reroute(to: newRoute)
-            // A new path means the prefetched limits are for roads that are no longer being
-            // driven, so they're rebuilt for the new one — without clearing the sign, which is
-            // still right for the road under the car.
-            speedLimitService.invalidatePrefetch()
-            if directionsViewModel.mode == .automobile {
-                speedLimitService.prefetch(along: newRoute.coordinates, metresRemaining: newRoute.distanceMeters)
+            adoptActiveRoute(newRoute)
+        }
+    }
+
+    /// Swaps the trip onto a new route — after drifting off the old one, a stop added mid-trip,
+    /// or a faster route the driver accepted.
+    private func adoptActiveRoute(_ newRoute: RouteOption) {
+        fasterRoute = nil
+        needsRerouteRetry = false
+        voiceGuidance.stop()
+        navigationViewModel.reroute(to: newRoute)
+        // A new path means the prefetched limits are for roads that are no longer being
+        // driven, so they're rebuilt for the new one — without clearing the sign, which is
+        // still right for the road under the car.
+        speedLimitService.invalidatePrefetch()
+        if directionsViewModel.mode == .automobile {
+            speedLimitService.prefetch(along: newRoute.coordinates, metresRemaining: newRoute.distanceMeters)
+        }
+        ActiveTripStore.shared.save(
+            route: newRoute,
+            destinationName: navigationViewModel.destinationName,
+            destinationCoordinate: navigationViewModel.destinationCoordinate,
+            stops: navigationViewModel.remainingStops,
+            force: true,
+                    travelMode: directionsViewModel.mode.rawValue
+        )
+        // A reroute changes the ETA/instruction enough that it's worth refreshing right
+        // away rather than waiting out the normal GPS-driven throttle window.
+        let arrival = Date().addingTimeInterval(newRoute.travelTime)
+        let minutes = max(1, Int((newRoute.travelTime / 60).rounded()))
+        liveActivity.update(
+            instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
+            remainingMinutes: minutes,
+            remainingDistanceText: navigationViewModel.formattedRemainingDistance,
+            arrivalDate: arrival
+        )
+        NavigationWidgetDataStore.publish(
+            .init(destinationName: navigationViewModel.destinationName, arrivalDate: arrival, remainingMinutes: minutes)
+        )
+        lastLiveActivityUpdate = Date()
+    }
+
+    /// Apple re-checks traffic as you drive and offers a quicker way when one opens up. Every
+    /// couple of minutes the remaining trip is re-planned with live traffic; a route that saves
+    /// at least two minutes (and a noticeable share of what's left) is offered, not forced.
+    private func checkForFasterRouteIfDue(from location: CLLocation) {
+        guard directionsViewModel.mode == .automobile, navigationViewModel.isActive,
+              !isRerouting, fasterRoute == nil,
+              Date().timeIntervalSince(lastFasterRouteCheck) > 150,
+              // Close to arriving there's nothing worth switching for.
+              navigationViewModel.remainingTime > 360 else { return }
+        lastFasterRouteCheck = Date()
+        let remaining = navigationViewModel.remainingTime
+        let destinationItem = MKMapItem(placemark: MKPlacemark(coordinate: navigationViewModel.destinationCoordinate))
+        let stopItems = navigationViewModel.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
+        Task {
+            let options = try? await DrivingRoutesService().routes(
+                from: location.coordinate,
+                to: destinationItem,
+                stops: stopItems,
+                avoidTolls: directionsViewModel.avoidTolls,
+                avoidHighways: directionsViewModel.avoidHighways,
+                avoidFerries: directionsViewModel.avoidFerries,
+                departureDate: nil,
+                arrivalDate: nil,
+                avoiding: trafficReports.blockedCoordinates
+            )
+            guard navigationViewModel.isActive, !isRerouting,
+                  let best = options?.min(by: { $0.travelTime < $1.travelTime }) else { return }
+            let saved = remaining - best.travelTime
+            guard saved >= 120, saved >= remaining * 0.08 else { return }
+            let offer = FasterRouteOffer(route: best, savedSeconds: saved)
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { fasterRoute = offer }
+            let minutes = max(2, Int((saved / 60).rounded()))
+            voiceGuidance.speak("Faster route available. It saves \(minutes) minutes.", isAlert: true)
+            // Left alone it goes away, as Apple's does; staying on course is the safe default.
+            try? await Task.sleep(for: .seconds(15))
+            if fasterRoute?.id == offer.id {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { fasterRoute = nil }
             }
-            ActiveTripStore.shared.save(
-                route: newRoute,
-                destinationName: navigationViewModel.destinationName,
-                destinationCoordinate: navigationViewModel.destinationCoordinate,
-                stops: navigationViewModel.remainingStops,
-                force: true,
-                        travelMode: directionsViewModel.mode.rawValue
-            )
-            // A reroute changes the ETA/instruction enough that it's worth refreshing right
-            // away rather than waiting out the normal GPS-driven throttle window.
-            let arrival = Date().addingTimeInterval(newRoute.travelTime)
-            let minutes = max(1, Int((newRoute.travelTime / 60).rounded()))
-            liveActivity.update(
-                instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
-                remainingMinutes: minutes,
-                remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-                arrivalDate: arrival
-            )
-            NavigationWidgetDataStore.publish(
-                .init(destinationName: navigationViewModel.destinationName, arrivalDate: arrival, remainingMinutes: minutes)
-            )
-            lastLiveActivityUpdate = Date()
         }
     }
 
@@ -1734,6 +1786,17 @@ struct MapScreen: View {
 
                     VStack {
                         Spacer()
+                        if let offer = fasterRoute {
+                            FasterRouteCard(offer: offer) {
+                                Haptics.select()
+                                adoptActiveRoute(offer.route)
+                            } onDismiss: {
+                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { fasterRoute = nil }
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 8)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
                         NavigationBottomBar(
                             arrival: navigationViewModel.formattedArrival,
                             minutes: navigationViewModel.formattedRemainingMinutes,

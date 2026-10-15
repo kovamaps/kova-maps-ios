@@ -66,7 +66,7 @@ struct GoogleDrivingService {
             "origin": Self.waypoint(origin),
             "destination": Self.waypoint(destination),
             "travelMode": "DRIVE",
-            "routingPreference": "TRAFFIC_AWARE",
+            "routingPreference": "TRAFFIC_AWARE_OPTIMAL",
             "extraComputations": ["TRAFFIC_ON_POLYLINE"],
             "polylineQuality": "HIGH_QUALITY",
             // Google rejects alternatives once a trip has intermediate stops.
