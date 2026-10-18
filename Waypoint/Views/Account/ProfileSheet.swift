@@ -20,6 +20,7 @@ struct ProfileSheet: View {
             List {
                 accountSection
                 diagnosticsSection
+                DataSourcesSection()
 
                 Section {
                     Text("Waypoint v\(appVersion)")

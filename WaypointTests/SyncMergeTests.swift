@@ -1,0 +1,112 @@
+import Foundation
+import Testing
+@testable import Waypoint
+
+private func favorite(_ title: String, id: UUID = UUID(), emoji: String? = nil) -> FavoritePlace {
+    FavoritePlace(id: id, title: title, subtitle: "Brooklyn", latitude: 40.68, longitude: -73.94, emoji: emoji)
+}
+
+private func recent(_ title: String, minutesAgo: Double, id: UUID = UUID()) -> RecentSearch {
+    RecentSearch(
+        id: id,
+        title: title,
+        subtitle: "Brooklyn",
+        latitude: 40.68,
+        longitude: -73.94,
+        date: Date(timeIntervalSince1970: 1_800_000_000 - minutesAgo * 60)
+    )
+}
+
+private func snapshot(_ favorites: [FavoritePlace], _ recents: [RecentSearch] = []) -> SyncSnapshot {
+    SyncSnapshot(favorites: favorites, recents: recents, updatedAt: .distantPast)
+}
+
+struct SyncMergeTests {
+    /// The bug this exists for: phone B adds a favorite and pushes; phone A then edits its own list
+    /// and pushes. Whole-snapshot last-writer-wins dropped B's favorite.
+    @Test func addOnAnotherDeviceSurvivesLocalPush() {
+        let shared = favorite("Prospect Park")
+        let base = snapshot([shared])
+        let remote = snapshot([shared, favorite("Added on phone B")])
+        let local = snapshot([shared, favorite("Added on phone A")])
+
+        let merged = SyncSnapshot.merged(local: local, remote: remote, base: base)
+
+        #expect(merged.favorites.map(\.title) == ["Prospect Park", "Added on phone A", "Added on phone B"])
+    }
+
+    @Test func deleteOnAnotherDeviceIsNotResurrected() {
+        let kept = favorite("Kept")
+        let deleted = favorite("Deleted on phone B")
+        let base = snapshot([kept, deleted])
+        let remote = snapshot([kept])
+
+        let merged = SyncSnapshot.merged(local: base, remote: remote, base: base)
+
+        #expect(merged.favorites.map(\.title) == ["Kept"])
+    }
+
+    @Test func localDeleteIsNotUndoneByServerCopy() {
+        let kept = favorite("Kept")
+        let deleted = favorite("Deleted here")
+        let base = snapshot([kept, deleted])
+        let local = snapshot([kept])
+
+        let merged = SyncSnapshot.merged(local: local, remote: base, base: base)
+
+        #expect(merged.favorites.map(\.title) == ["Kept"])
+    }
+
+    @Test func remoteEditIsTakenWhenLocalIsUnchanged() {
+        let id = UUID()
+        let base = snapshot([favorite("Cafe", id: id)])
+        let remote = snapshot([favorite("Cafe", id: id, emoji: "☕️")])
+
+        let merged = SyncSnapshot.merged(local: base, remote: remote, base: base)
+
+        #expect(merged.favorites.first?.emoji == "☕️")
+    }
+
+    @Test func editWinsOverDeleteOnTheOtherSide() {
+        let id = UUID()
+        let base = snapshot([favorite("Cafe", id: id)])
+        let local = snapshot([favorite("Cafe", id: id, emoji: "☕️")])
+        let remote = snapshot([])
+
+        let merged = SyncSnapshot.merged(local: local, remote: remote, base: base)
+
+        #expect(merged.favorites.map(\.emoji) == ["☕️"])
+    }
+
+    /// A device's first sync has no base; nothing should be read as a deletion, and the same place
+    /// saved on both devices (different ids) shouldn't appear twice.
+    @Test func firstSyncIsAUnionWithoutDuplicates() {
+        let local = snapshot([favorite("Prospect Park"), favorite("Only here")])
+        let remote = snapshot([favorite("Prospect Park"), favorite("Only there")])
+
+        let merged = SyncSnapshot.merged(local: local, remote: remote, base: .empty)
+
+        #expect(merged.favorites.map(\.title) == ["Prospect Park", "Only here", "Only there"])
+    }
+
+    @Test func recentsStayNewestFirstDeduplicatedAndCapped() {
+        let local = snapshot([], (0..<8).map { recent("Local \($0)", minutesAgo: Double($0) * 2) })
+        let remote = snapshot([], (0..<8).map { recent("Remote \($0)", minutesAgo: Double($0) * 2 + 1) }
+            + [recent("Local 0", minutesAgo: 30)])
+
+        let merged = SyncSnapshot.merged(local: local, remote: remote, base: .empty)
+
+        #expect(merged.recents.count == RecentSearchesStore.maxCount)
+        #expect(merged.recents.map(\.title).prefix(4) == ["Local 0", "Remote 0", "Local 1", "Remote 1"])
+        #expect(merged.recents.filter { $0.title == "Local 0" }.count == 1)
+        #expect(merged.recents.map(\.date) == merged.recents.map(\.date).sorted(by: >))
+    }
+
+    @Test func unchangedSidesReportSameContent() {
+        let base = snapshot([favorite("A")], [recent("B", minutesAgo: 1)])
+
+        let merged = SyncSnapshot.merged(local: base, remote: base, base: base)
+
+        #expect(merged.hasSameContent(as: base))
+    }
+}

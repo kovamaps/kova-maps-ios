@@ -5,12 +5,12 @@ import UIKit
 
 /// Wires an account to `FavoritesStore`/`RecentSearchesStore` and a backend, keeping them in sync.
 ///
-/// Push is debounced off local edits via each store's `onChange`. Pull happens once, right after
-/// sign-in: if the server has nothing yet for this account, this device's local data seeds it
-/// instead of being wiped out by an empty pull; otherwise the server's copy replaces local data.
-/// After that, sync is whole-snapshot last-writer-wins — whichever device pushed most recently is
-/// what any newly-signing-in device will pull. See `SyncSnapshot`'s doc comment for why real
-/// per-item merge isn't attempted.
+/// Every sync is one serialized pass: pull the server's snapshot, three-way merge it with this
+/// device's data against the snapshot this device last agreed on with the server (see
+/// `SyncSnapshot.merged`), apply the result locally, and push it back if the server's copy is out
+/// of date. A pass runs at sign-in, on launch, whenever the app comes back to the foreground, and
+/// (debounced) after local edits — so an edit made on another device is merged in rather than
+/// overwritten by this device's next push.
 @Observable
 @MainActor
 final class SyncCoordinator {
@@ -33,23 +33,43 @@ final class SyncCoordinator {
 
     private var pushTask: Task<Void, Never>?
     private let pushDebounce: Duration = .seconds(2)
+    /// True while a pass is running; `needsAnotherPass` records edits that arrived during it.
+    private var isSyncing = false
+    private var needsAnotherPass = false
+    /// Per-device, so plain `UserDefaults` — the base must not ride iCloud to the user's other
+    /// devices, or every device would share one idea of "what I last saw".
+    private let baseDefaults: UserDefaults
+    private var foregroundObserver: NSObjectProtocol?
 
     init(
         favoritesStore: FavoritesStore,
         recentsStore: RecentSearchesStore,
         accountStore: AccountStore = .shared,
-        backend: SupabaseBackend = .shared
+        backend: SupabaseBackend = .shared,
+        baseDefaults: UserDefaults = .standard
     ) {
         self.favoritesStore = favoritesStore
         self.recentsStore = recentsStore
         self.accountStore = accountStore
         self.backend = backend
+        self.baseDefaults = baseDefaults
 
         favoritesStore.onChange = { [weak self] in self?.schedulePush() }
         recentsStore.onChange = { [weak self] in self?.schedulePush() }
 
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                Task { await self.sync() }
+            }
+        }
+
         if accountStore.isSignedIn {
-            Task { await pull() }
+            Task { await sync() }
         }
     }
 
@@ -96,7 +116,7 @@ final class SyncCoordinator {
             // the credential, so the locally-mapped account is the more complete one to keep.
             account.displayName = localAccount.displayName
             accountStore.signIn(account)
-            await pull()
+            await sync()
         } catch {
             accountStore.signIn(localAccount)
             status = .error(error.localizedDescription)
@@ -105,6 +125,9 @@ final class SyncCoordinator {
 
     func signOut() {
         pushTask?.cancel()
+        if let account = accountStore.account {
+            baseDefaults.removeObject(forKey: baseKey(for: account))
+        }
         accountStore.signOut()
         status = .idle
         GoogleAccountSignIn.signOut()
@@ -118,40 +141,66 @@ final class SyncCoordinator {
             guard let self else { return }
             try? await Task.sleep(for: self.pushDebounce)
             guard !Task.isCancelled else { return }
-            await self.push()
+            await self.sync()
         }
     }
 
-    private func push() async {
-        guard let account = accountStore.account else { return }
-        status = .syncing
-        let snapshot = SyncSnapshot(
-            favorites: favoritesStore.favorites,
-            recents: recentsStore.recents,
-            updatedAt: Date()
-        )
-        do {
-            try await backend.push(snapshot, for: account)
-            status = .idle
-        } catch {
-            status = .error(error.localizedDescription)
-        }
-    }
-
-    private func pull() async {
+    /// One pull → merge → apply → push pass. Passes never overlap: a request that arrives while one
+    /// is running is folded into a single follow-up pass, so two pushes can't race each other.
+    private func sync() async {
         guard let account = accountStore.account, backend.isConfigured else { return }
-        status = .syncing
-        do {
-            let remote = try await backend.pull(for: account)
-            if remote == .empty {
-                await push()
-            } else {
-                favoritesStore.applySynced(remote.favorites)
-                recentsStore.applySynced(remote.recents)
-                status = .idle
-            }
-        } catch {
-            status = .error(error.localizedDescription)
+        guard !isSyncing else {
+            needsAnotherPass = true
+            return
         }
+        isSyncing = true
+        defer { isSyncing = false }
+
+        repeat {
+            needsAnotherPass = false
+            status = .syncing
+            do {
+                let remote = try await backend.pull(for: account)
+                // The account can change while awaiting; never merge one user's data into another's.
+                guard accountStore.account?.id == account.id else { return }
+                let local = SyncSnapshot(
+                    favorites: favoritesStore.favorites,
+                    recents: recentsStore.recents,
+                    updatedAt: Date()
+                )
+                let merged = SyncSnapshot.merged(local: local, remote: remote, base: base(for: account))
+                if !merged.hasSameContent(as: local) {
+                    favoritesStore.applySynced(merged.favorites)
+                    recentsStore.applySynced(merged.recents)
+                }
+                if !merged.hasSameContent(as: remote) {
+                    try await backend.push(merged, for: account)
+                }
+                saveBase(merged, for: account)
+                status = .idle
+            } catch {
+                status = .error(error.localizedDescription)
+                return
+            }
+        } while needsAnotherPass
+    }
+
+    // MARK: - Merge base
+
+    private func baseKey(for account: Account) -> String {
+        "com.danielguzman.waypoint.syncBase.\(account.id)"
+    }
+
+    /// What this device last agreed on with the server. Empty on a device's first sync, which
+    /// makes the first merge a plain union — nothing on either side is mistaken for a deletion.
+    private func base(for account: Account) -> SyncSnapshot {
+        guard let data = baseDefaults.data(forKey: baseKey(for: account)),
+              let snapshot = try? JSONDecoder().decode(SyncSnapshot.self, from: data) else { return .empty }
+        return snapshot
+    }
+
+    private func saveBase(_ snapshot: SyncSnapshot, for account: Account) {
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
+        baseDefaults.set(data, forKey: baseKey(for: account))
     }
 }

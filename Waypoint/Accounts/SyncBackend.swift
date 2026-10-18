@@ -22,11 +22,80 @@ protocol SyncBackend: Sendable {
 struct SyncSnapshot: Codable, Equatable {
     var favorites: [FavoritePlace]
     var recents: [RecentSearch]
-    /// When this snapshot was produced, for last-writer-wins until something better is designed.
-    /// Real conflict resolution is a backend decision and isn't guessed at here.
+    /// When this snapshot was produced. Informational only — conflicts are resolved by
+    /// `merged(local:remote:base:)`, not by comparing timestamps.
     var updatedAt: Date
 
     static let empty = SyncSnapshot(favorites: [], recents: [], updatedAt: .distantPast)
+
+    /// Same favorites and recents, ignoring when the snapshot was stamped.
+    func hasSameContent(as other: SyncSnapshot) -> Bool {
+        favorites == other.favorites && recents == other.recents
+    }
+
+    /// Three-way merge of this device's data with the server's, against `base` — the snapshot
+    /// this device last agreed on with the server.
+    ///
+    /// Without a base, two devices pushing whole snapshots just overwrite each other: a favorite
+    /// added on one phone vanishes the next time the other phone pushes. The base is what tells an
+    /// item *added* on one side apart from an item *deleted* on the other — both look like "only
+    /// one side has it", but only a deleted item was in the base. That keeps the server's single
+    /// row per user as it is; no per-item rows or server-side tombstones needed.
+    ///
+    /// Conflicts resolve toward keeping data: an item edited on one side and deleted on the other
+    /// survives with the edit, and an item edited on both sides keeps this device's version.
+    static func merged(local: SyncSnapshot, remote: SyncSnapshot, base: SyncSnapshot) -> SyncSnapshot {
+        let favorites = mergeItems(local: local.favorites, remote: remote.favorites, base: base.favorites)
+            .uniqued { "\($0.title)\u{1}\($0.subtitle)" }
+        // Recents are a most-recent-first list of the last ten, so after merging they're
+        // re-deduplicated by place (keeping the newest visit) and re-trimmed.
+        let recents = mergeItems(local: local.recents, remote: remote.recents, base: base.recents)
+            .sorted { $0.date > $1.date }
+            .uniqued { "\($0.title)\u{1}\($0.subtitle)" }
+            .prefix(RecentSearchesStore.maxCount)
+        return SyncSnapshot(favorites: favorites, recents: Array(recents), updatedAt: Date())
+    }
+
+    /// Merges by `id`, in this device's order with the server's new items appended.
+    private static func mergeItems<Item: Identifiable & Equatable>(
+        local: [Item],
+        remote: [Item],
+        base: [Item]
+    ) -> [Item] where Item.ID: Hashable {
+        let baseByID = Dictionary(base.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let remoteByID = Dictionary(remote.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let localIDs = Set(local.map(\.id))
+        var merged: [Item] = []
+
+        for item in local {
+            if let theirs = remoteByID[item.id] {
+                // On both sides: take whichever side actually changed it, preferring ours if both did.
+                merged.append(item == baseByID[item.id] ? theirs : item)
+            } else if let original = baseByID[item.id], original == item {
+                // Was synced, we didn't touch it, and the server no longer has it: deleted elsewhere.
+                continue
+            } else {
+                // Added here, or edited here after being deleted elsewhere.
+                merged.append(item)
+            }
+        }
+        for item in remote where !localIDs.contains(item.id) {
+            if let original = baseByID[item.id], original == item {
+                // Was synced, the server still has it unchanged, and we no longer do: deleted here.
+                continue
+            }
+            merged.append(item)
+        }
+        return merged
+    }
+}
+
+private extension Sequence {
+    /// Keeps the first element for each key, preserving order.
+    func uniqued<Key: Hashable>(by key: (Element) -> Key) -> [Element] {
+        var seen = Set<Key>()
+        return filter { seen.insert(key($0)).inserted }
+    }
 }
 
 enum SyncError: LocalizedError {
