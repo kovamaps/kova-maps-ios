@@ -24,7 +24,7 @@ final class DrivingTrafficRoutingTests: XCTestCase {
         let request = try XCTUnwrap(capturedRequest)
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(capturedBody)) as? [String: Any])
         XCTAssertEqual(body["travelMode"] as? String, "DRIVE")
-        XCTAssertEqual(body["routingPreference"] as? String, "TRAFFIC_AWARE")
+        XCTAssertEqual(body["routingPreference"] as? String, "TRAFFIC_AWARE_OPTIMAL")
         XCTAssertEqual(body["extraComputations"] as? [String], ["TRAFFIC_ON_POLYLINE"])
         let mask = try XCTUnwrap(request.value(forHTTPHeaderField: "X-Goog-FieldMask"))
         XCTAssertTrue(mask.contains("routes.travelAdvisory.speedReadingIntervals"))

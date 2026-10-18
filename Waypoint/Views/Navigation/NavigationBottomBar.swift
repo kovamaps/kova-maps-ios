@@ -26,27 +26,10 @@ struct NavigationBottomBar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // A real Button, not just a tappable capsule graphic: the tap/drag gestures on the
-            // card below are convenient for sighted users, but VoiceOver and XCUITest both need
-            // an actual control with a real activate action — a bare .onTapGesture on a shape
-            // isn't reliably exposed as one.
-            Button {
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded.toggle() }
-            } label: {
-                Capsule()
-                    .fill(.secondary.opacity(0.5))
-                    .frame(width: 40, height: 5)
-                    .frame(width: 80, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isExpanded ? "Collapse" : "Expand")
-            .accessibilityIdentifier("navigationBottomBarToggle")
-
             summaryRow
-                .padding(.horizontal, 24)
-                .padding(.top, 8)
-                .padding(.bottom, isExpanded ? 14 : 18)
+                .padding(.horizontal, 18)
+                .padding(.top, 24)
+                .padding(.bottom, isExpanded ? 12 : 10)
 
             if isExpanded {
                 expandedContent
@@ -56,7 +39,23 @@ struct NavigationBottomBar: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 34))
+        .overlay(alignment: .top) {
+            Button {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded.toggle() }
+            } label: {
+                VStack(spacing: 0) {
+                    Capsule().fill(.secondary.opacity(0.5)).frame(width: 36, height: 4)
+                        .padding(.top, 10)
+                    Spacer(minLength: 0)
+                }
+                .frame(width: 80, height: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isExpanded ? "Collapse" : "Expand")
+            .accessibilityIdentifier("navigationBottomBarToggle")
+        }
         .padding(.horizontal, 10)
         .contentShape(Rectangle())
         // Dragging can start anywhere on the card, but tap-to-expand belongs only to the
@@ -108,10 +107,10 @@ struct NavigationBottomBar: View {
     private func stat(value: String, label: String) -> some View {
         VStack(spacing: 0) {
             Text(value)
-                .scaledFont(size: 30, weight: .semibold, relativeTo: .title)
+                .scaledFont(size: 26, weight: .semibold, relativeTo: .title2)
                 .foregroundStyle(.primary)
             Text(label)
-                .font(.subheadline)
+                .font(.caption)
                 .foregroundStyle(.secondary)
         }
     }
