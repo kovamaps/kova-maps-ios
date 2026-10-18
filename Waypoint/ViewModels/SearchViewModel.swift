@@ -45,7 +45,19 @@ final class SearchViewModel {
     /// SF Symbol for the map pins of the active category — a fork on a gas station would be
     /// worse than no icon.
     private(set) var categorySymbol = "mappin"
-    private(set) var categoryResults: [DetailedPlace] = []
+    /// Kept so "Search Here" can rerun the same category at the new map centre. The title alone
+    /// isn't enough to search with — the Google place types are what the request actually needs.
+    private var activeCategoryTypes: [String] = []
+    private(set) var categoryResults: [DetailedPlace] = [] {
+        didSet { categoryPins = categoryResults.compactMap { CategoryPin(place: $0) } }
+    }
+    /// The same hits, each paired with the `MKMapItem` its marker is selected by.
+    ///
+    /// Derived here rather than inside the map's content closure, because that closure re-runs
+    /// on every location fix — a fix a second, minting twenty fresh `MKMapItem`s to draw twenty
+    /// pins that haven't moved. Selection also compares map items, and a rebuilt item is a
+    /// different object every time, so the map would have dropped the selection on the next fix.
+    private(set) var categoryPins: [CategoryPin] = []
     private(set) var isLoadingCategory = false
     private(set) var categoryErrorMessage: String?
 
@@ -75,6 +87,7 @@ final class SearchViewModel {
             return
         }
         activeCategory = title
+        activeCategoryTypes = includedTypes
         categorySymbol = symbol
         categoryResults = []
         categoryErrorMessage = nil
@@ -84,6 +97,19 @@ final class SearchViewModel {
         // the completer, but the category results take precedence over suggestions in the list,
         // and typing anything else drops the category (see SearchSheet's queryText onChange).
         queryText = title
+        runCategorySearch(title: title, includedTypes: includedTypes, coordinate: coordinate)
+    }
+
+    /// "Search Here" for a category: the same query, re-centred, without the toggle-off behaviour
+    /// `browseCategory` has when you tap an already-active pill.
+    private func refreshActiveCategory(at coordinate: CLLocationCoordinate2D) {
+        guard let title = activeCategory else { return }
+        categoryTask?.cancel()
+        lastSearchCenter = coordinate
+        runCategorySearch(title: title, includedTypes: activeCategoryTypes, coordinate: coordinate)
+    }
+
+    private func runCategorySearch(title: String, includedTypes: [String], coordinate: CLLocationCoordinate2D) {
         categoryTask = Task {
             isLoadingCategory = true
             defer { isLoadingCategory = false }
@@ -109,6 +135,7 @@ final class SearchViewModel {
             queryText = ""
         }
         activeCategory = nil
+        activeCategoryTypes = []
         categoryResults = []
         categoryErrorMessage = nil
         isLoadingCategory = false
@@ -126,7 +153,12 @@ final class SearchViewModel {
         if let last = lastSearchCenter {
             let distance = CLLocation(latitude: last.latitude, longitude: last.longitude)
                 .distance(from: CLLocation(latitude: newCenter.latitude, longitude: newCenter.longitude))
-            if distance > 400 && (isSearching || selectedResult != nil || queryText.isEmpty == false) {
+            // Only once there's an actual place-anchored search on screen — a selected result
+            // or a browsed category — not just because there's leftover text in the search
+            // field. That text sat in the field for browsing too (`queryText = title` above),
+            // so this used to pop up on any 400m pan whether or not you'd actually searched
+            // anything, which is not what Apple's own "Search Here" does.
+            if distance > 400 && (selectedResult != nil || activeCategory != nil) {
                 showSearchHereButton = true
             }
         }
@@ -145,8 +177,14 @@ final class SearchViewModel {
     }
     
     func searchInCurrentRegion(center: CLLocationCoordinate2D) {
-        lastSearchCenter = center
         showSearchHereButton = false
+        if activeCategory != nil {
+            // The one case with an actual query to rerun: browsing a category, re-centred.
+            // A single selected place has nothing to search again — it's already the one result.
+            refreshActiveCategory(at: center)
+        } else {
+            lastSearchCenter = center
+        }
         if let region = lastRegionCenter {
             let mkRegion = MKCoordinateRegion(center: region, latitudinalMeters: 5000, longitudinalMeters: 5000)
             updateSearchRegion(mkRegion)
@@ -217,6 +255,20 @@ final class SearchViewModel {
         queryText = name
     }
 
+    /// Opens the place card for one of *our* markers — the search-result pin, or a pin from a
+    /// category browse.
+    ///
+    /// The map hands back the `MKMapItem` the marker was built from, which already carries the
+    /// name and coordinate the Google details lookup keys off, so this costs nothing extra.
+    func selectMapItem(_ item: MKMapItem) {
+        let result = SearchResult(mapItem: item)
+        selectedResult = result
+        lastSearchCenter = result.coordinate
+        showSearchHereButton = false
+        recentsStore.add(result)
+        queryText = result.title
+    }
+
     /// Opens the place card for a POI the user tapped directly on the map, exactly as if they
     /// had searched for it — Google details are then loaded from the name + coordinate.
     func selectMapFeature(_ feature: MapFeature) {
@@ -240,5 +292,27 @@ final class SearchViewModel {
         let mapItem = MKMapItem(placemark: placemark)
         mapItem.name = title
         return SearchResult(mapItem: mapItem)
+    }
+}
+
+/// A category-browse hit paired with the map item its pin is selected by.
+///
+/// `DetailedPlace` is Google's record and has no `MKMapItem` in it; the map needs one, because
+/// selection on a MapKit map is by map item and that's what makes our own pins tappable at all.
+/// The two are kept together so the tap can go straight back to the Google place it came from.
+struct CategoryPin: Identifiable {
+    let place: DetailedPlace
+    let mapItem: MKMapItem
+
+    var id: String { place.id }
+    var coordinate: CLLocationCoordinate2D { mapItem.placemark.coordinate }
+
+    /// Nil for a hit Google returned without coordinates — there's nowhere to put the pin.
+    init?(place: DetailedPlace) {
+        guard let coordinate = place.coordinate else { return nil }
+        self.place = place
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+        item.name = place.displayName?.text ?? "Place"
+        self.mapItem = item
     }
 }

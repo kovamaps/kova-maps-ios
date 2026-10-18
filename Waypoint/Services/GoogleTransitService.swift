@@ -26,11 +26,13 @@ struct GoogleTransitService {
     func routes(
         from origin: CLLocationCoordinate2D,
         to destination: CLLocationCoordinate2D,
-        departureDate: Date?
+        departureDate: Date?,
+        arrivalDate: Date? = nil
     ) async throws -> [RouteOption] {
         guard isConfigured else { throw GooglePlacesError.missingAPIKey }
 
         let key = Self.cacheKey(origin: origin, destination: destination, departureDate: departureDate)
+            + "|arrive:" + (arrivalDate.map { String(Int($0.timeIntervalSince1970 / 60)) } ?? "none")
         // Note the missing `allowingStale:` here, unlike the place caches. Those fall back to an
         // expired copy when there's no network, because a restaurant's address and photos don't
         // go wrong in a few hours. A transit route does: its whole value is "the J is in four
@@ -66,7 +68,9 @@ struct GoogleTransitService {
             "travelMode": "TRANSIT",
             "computeAlternativeRoutes": true,
         ]
-        if let departureDate, departureDate > Date() {
+        if let arrivalDate, arrivalDate > Date() {
+            body["arrivalTime"] = Formatters.iso8601.string(from: arrivalDate)
+        } else if let departureDate, departureDate > Date() {
             body["departureTime"] = Formatters.iso8601.string(from: departureDate)
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)

@@ -14,10 +14,8 @@ struct RouteOption: Identifiable {
     let transitSteps: [TransitStep]
     var steps: [RouteStep] = []
     var hasTraffic: Bool = false
-    /// Slow/jammed stretches of this route, for drawing colored segments on the map instead of
-    /// just the whole-route `hasTraffic` badge. Empty for transit/walk/bike — Google only
-    /// returns this for traffic-aware driving routes.
-    var congestionSegments: [CongestionSegment] = []
+    /// Slow and jammed stretches from Google, cut from this route's own geometry. Empty for MapKit routes.
+    var congestionSpans: [CongestionSpan] = []
     /// Ordered walk/transit legs for the transit card's icon sequence.
     var transitLegs: [DirectionsLeg] = []
     /// e.g. "$3.00"
@@ -26,6 +24,11 @@ struct RouteOption: Identifiable {
     var departureText: String?
     /// Named stops along the selected transit ride, for drawing on the map.
     var transitStops: [NamedStop] = []
+    /// Every station this itinerary calls at, beaded for the map. Built once when the route
+    /// lands rather than in the map's content closure, which re-runs on every location fix —
+    /// resolving a dozen MTA station chains a second to draw dots that haven't moved would be
+    /// pure waste. See `TransitStationDotBuilder`.
+    var transitStationDots: [TransitStationDot] = []
     /// Where each rider-added stop falls in `coordinates`, so the map can pin it on the line and
     /// navigation knows which arrival is a stop rather than the end of the trip. Empty for a trip
     /// with no stops.
@@ -33,6 +36,9 @@ struct RouteOption: Identifiable {
     /// Set when this route still runs through somewhere a problem has been reported, which only
     /// happens when every alternate does — see `AppleRoutesService.preferring(_:avoiding:)`.
     var passesReportedIncident: Bool = false
+    /// True when the provider's own steps include a stretch on foot — a bike route through a park
+    /// path or across a bridge walkway, say. Read from the steps' travel modes, never assumed.
+    var requiresWalking: Bool = false
     /// The road this route is mostly made of, as MapKit named it — kept separately from `summary`
     /// so a multi-leg trip can build its own "via A and B" out of its legs' names.
     var roadName: String?
@@ -72,9 +78,35 @@ struct RouteOption: Identifiable {
         return "\(minutes) min"
     }
 
+    /// Feet (or metres) up close, then miles/kilometres to one decimal — Apple's own rounding.
+    ///
+    /// `.road` usage alone reads a third of a mile as "1,750 ft", where Apple Maps says "0.3 mi".
+    /// Past about a thousand feet the big number stops being the useful one.
     var formattedDistance: String {
-        Measurement(value: distanceMeters, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
+        let metres = Measurement(value: distanceMeters, unit: UnitLength.meters)
+        // `.asProvided` matters: without it the format style re-converts to whatever unit it
+        // thinks the locale wants, which threw away the conversion above and handed back
+        // "1,748.7 ft" for a distance this deliberately wants to show as "0.3 mi".
+        func format(_ value: Measurement<UnitLength>, fractionDigits: Int) -> String {
+            value.formatted(
+                .measurement(
+                    width: .abbreviated,
+                    usage: .asProvided,
+                    numberFormatStyle: .number.precision(.fractionLength(fractionDigits))
+                )
+            )
+        }
+
+        if Locale.current.measurementSystem == .metric {
+            return distanceMeters < 1_000
+                ? format(metres, fractionDigits: 0)
+                : format(metres.converted(to: .kilometers), fractionDigits: 1)
+        }
+
+        let feet = metres.converted(to: .feet)
+        return feet.value < 1_000
+            ? format(feet, fractionDigits: 0)
+            : format(metres.converted(to: .miles), fractionDigits: 1)
     }
 
     var formattedETA: String {
@@ -114,6 +146,14 @@ struct TransitSegment: Identifiable {
     /// to the distance-proportional estimate.
     var seconds: Double?
 
+    /// What actually gets stroked on the map. Defaults to `coordinates`, and is replaced by the
+    /// bundled MTA track alignment where that ride sits on it (see `MTASubwayLines.ridePath`).
+    ///
+    /// Kept separate from `coordinates` on purpose: `range` indexes into the route's own point
+    /// list and navigation progress is measured against it, so swapping in a longer, denser
+    /// path there would quietly break "how far along am I".
+    var drawnCoordinates: [CLLocationCoordinate2D]?
+
     /// Walking legs draw in the same grey Apple uses, so the coloured stretches read as "this
     /// is the part where you're on a train."
     @MainActor
@@ -125,34 +165,28 @@ struct TransitSegment: Identifiable {
         return Color(hex: providerColor) ?? (isSubway ? .blue : .orange)
     }
 
+    /// Snaps this leg's drawing geometry to the real track where the bundle covers it.
+    @MainActor
+    mutating func snapToTrackAlignment() {
+        guard !isWalk, isSubway, let label = lineLabel,
+              let start = coordinates.first, let end = coordinates.last
+        else { return }
+        let length = zip(coordinates, coordinates.dropFirst())
+            .reduce(0) { $0 + MKMapPoint($1.0).distance(to: MKMapPoint($1.1)) }
+        drawnCoordinates = MTASubwayLines.ridePath(
+            line: label,
+            from: start,
+            to: end,
+            referenceLength: length
+        )
+    }
+
     /// Apple dots the walking legs rather than drawing them solid.
     var strokeStyle: StrokeStyle {
         isWalk
             ? StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round, dash: [1, 9])
             : StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round)
     }
-}
-
-/// A stretch of a route Google's live traffic data marks as slower than free-flow — drawn as a
-/// colored overlay on top of the base route line, the way Apple/Google Maps color congested
-/// roads. Not a discrete incident (accident, closure, construction): Google's Routes API only
-/// exposes per-segment *speed*, not incident type/location, so that stays a real gap rather
-/// than something faked here.
-struct CongestionSegment: Identifiable {
-    enum Severity {
-        case slow, jam
-
-        var color: Color {
-            switch self {
-            case .slow: .orange
-            case .jam: .red
-            }
-        }
-    }
-
-    let id = UUID()
-    let coordinates: [CLLocationCoordinate2D]
-    let severity: Severity
 }
 
 struct RouteStep: Identifiable {

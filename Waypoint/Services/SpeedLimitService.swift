@@ -65,6 +65,120 @@ final class SpeedLimitService {
         }
     }
 
+    /// A posted speed limit is painted on a sign — it is the same tomorrow as it is today. So
+    /// unlike the route caches, this one is keyed by *place* rather than by trip: once a tile has
+    /// been driven, its limits are on disk and every later drive through it costs no network at
+    /// all. That's the difference between a daily commute re-querying Overpass every morning and
+    /// it querying nothing, and it's what lets the sign keep working in a dead zone on a road
+    /// already driven once.
+    ///
+    /// Fresh for 30 days, kept for 90. The gap is the point: past 30 days a tile goes back to the
+    /// network like one never seen, but the old copy stays on disk so a dead zone on a road driven
+    /// two months ago still shows a sign instead of a blank.
+    private static let segmentCache = DiskCache<[CachedSegment]>(
+        name: "speed-limits",
+        ttl: 30 * 24 * 3600,
+        retention: 90 * 24 * 3600
+    )
+
+    /// ~1.1km of latitude. Small enough that a short trip doesn't drag in half a borough, big
+    /// enough that a commute is a handful of keys rather than hundreds.
+    private static let tileDegrees = 0.01
+
+    private static func tile(for coordinate: CLLocationCoordinate2D) -> String {
+        let latitude = Int((coordinate.latitude / tileDegrees).rounded(.down))
+        let longitude = Int((coordinate.longitude / tileDegrees).rounded(.down))
+        return "\(latitude),\(longitude)"
+    }
+
+    /// The square of ground a tile key stands for.
+    private struct TileBounds {
+        let south: Double
+        let west: Double
+        let north: Double
+        let east: Double
+
+        var corners: [CLLocationCoordinate2D] {
+            [(south, west), (south, east), (north, west), (north, east)]
+                .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        }
+    }
+
+    private static func bounds(forTile key: String) -> TileBounds? {
+        let parts = key.split(separator: ",")
+        guard parts.count == 2, let latitude = Int(parts[0]), let longitude = Int(parts[1]) else {
+            return nil
+        }
+        let south = Double(latitude) * tileDegrees
+        let west = Double(longitude) * tileDegrees
+        return TileBounds(south: south, west: west, north: south + tileDegrees, east: west + tileDegrees)
+    }
+
+    /// Where a cached tile's roads came from.
+    ///
+    /// Each source is filed under its own key, because they fail independently. Filing the union
+    /// under one key meant a flaky Overpass threw away a perfectly good NYC DOT reply for the same
+    /// ground — safe, but it re-asked both sources on every drive through the city, which is
+    /// exactly where Overpass rate-limits hardest and where DOT has the residential streets OSM
+    /// leaves blank. Entries written before this split are keyed differently and simply age out.
+    private enum Source: String {
+        case openStreetMap = "osm"
+        case nycDOT = "nyc"
+
+        func key(forTile tile: String) -> String { "\(rawValue):\(tile)" }
+    }
+
+    /// One source's reply for a batch of tiles, and whether it can be trusted as the whole reply.
+    private struct Answer {
+        let segments: [RoadSegment]
+        /// False when the query failed outright, and — just as importantly — when the response
+        /// came back sitting exactly on its element cap. A clipped reply is indistinguishable from
+        /// a complete one, so writing it down would rebuild the parallel-street bug inside a
+        /// single dense tile: an entry that claims to hold everything while holding a prefix.
+        let isComplete: Bool
+
+        static let failed = Answer(segments: [], isComplete: false)
+        static let nothingToAsk = Answer(segments: [], isComplete: true)
+    }
+
+    /// Tiles per request. Small enough that a batch over dense city stays well under the element
+    /// caps, so a saturated reply — which can't be cached — stays rare and stays local to one
+    /// batch instead of throwing away a whole prefetch.
+    private static let tileBatchSize = 4
+    static let overpassElementCap = 4_000
+    static let nycFeatureCap = 5_000
+
+    private static func tileTouchesNYC(_ key: String) -> Bool {
+        guard let box = bounds(forTile: key) else { return false }
+        return box.corners.contains(where: isWithinNYC)
+    }
+
+    /// Disk form of `RoadSegment`. Coordinates ride as two flat arrays rather than an array of
+    /// pairs — same numbers, a fraction of the JSON, and this file gets big.
+    private struct CachedSegment: Codable {
+        let latitudes: [Double]
+        let longitudes: [Double]
+        let kph: Int
+        let isAuthoritative: Bool
+
+        init(_ segment: RoadSegment) {
+            latitudes = segment.coordinates.map(\.latitude)
+            longitudes = segment.coordinates.map(\.longitude)
+            kph = segment.kph
+            isAuthoritative = segment.isAuthoritative
+        }
+
+        var roadSegment: RoadSegment {
+            RoadSegment(
+                coordinates: zip(latitudes, longitudes).map {
+                    CLLocationCoordinate2D(latitude: $0, longitude: $1)
+                },
+                kph: kph,
+                isAuthoritative: isAuthoritative
+            )
+        }
+    }
+
     /// Road ahead pulled per prefetch. Long enough to cover a motorway stretch between towns,
     /// short enough that one Overpass query answers it.
     private let prefetchWindowMetres: Double = 15_000
@@ -153,10 +267,7 @@ final class SpeedLimitService {
 
         prefetchTask = Task { [weak self] in
             guard let self else { return }
-            var segments = await openStreetMapSegments(around: samples)
-            if samples.contains(where: Self.isWithinNYC) {
-                segments += await nycSegments(covering: samples)
-            }
+            let segments = await loadSegments(around: samples)
             guard !Task.isCancelled, !segments.isEmpty else {
                 prefetchTask = nil
                 return
@@ -165,6 +276,144 @@ final class SpeedLimitService {
             tableValidUntilMetresRemaining = max(0, metresRemaining - prefetchWindowMetres)
             prefetchTask = nil
         }
+    }
+
+    /// Builds the road table for a stretch tile by tile: anything a previous drive already put on
+    /// disk costs nothing, and only tiles never seen before go to the network.
+    private func loadSegments(around samples: [CLLocationCoordinate2D]) async -> [RoadSegment] {
+        // Group the samples by tile first, so a tile the route crosses twenty times is one lookup
+        // and one cache entry rather than twenty of each.
+        var order: [String] = []
+        var seen: Set<String> = []
+        for sample in samples {
+            let key = Self.tile(for: sample)
+            if seen.insert(key).inserted { order.append(key) }
+        }
+
+        var known: [RoadSegment] = []
+        var needed: [Source: [String]] = [:]
+        var cacheHits = 0
+        var requested = 0
+
+        // Spans the cache reads as well as the network, because the reads aren't free either —
+        // the first one decodes the whole cache file off disk.
+        let state = Signposts.speedLimit.beginInterval("prefetch tiles")
+        defer {
+            Signposts.speedLimit.endInterval(
+                "prefetch tiles", state,
+                "tiles=\(order.count) hits=\(cacheHits) fetched=\(requested)"
+            )
+        }
+
+        for tile in order {
+            // OSM covers everywhere; DOT only answers for NYC, so only NYC tiles wait on it.
+            let sources: [Source] = Self.tileTouchesNYC(tile) ? [.openStreetMap, .nycDOT] : [.openStreetMap]
+            for source in sources {
+                // Fresh only. A limit doesn't rot the way an ETA does, but signs do get re-posted,
+                // and an entry past its TTL that we *could* refresh shouldn't be the one on the
+                // dash. The expired copy isn't discarded — if the network can't answer, it comes
+                // back below.
+                if let hit = await Self.segmentCache.value(forKey: source.key(forTile: tile)) {
+                    known += hit.map(\.roadSegment)
+                    cacheHits += 1
+                } else {
+                    needed[source, default: []].append(tile)
+                    requested += 1
+                }
+            }
+        }
+
+        var fetched: [RoadSegment] = []
+        for (source, tiles) in needed {
+            for batch in Self.batches(of: tiles) {
+                guard !Task.isCancelled else { return known + fetched }
+                let answer = await segments(from: source, coveringTiles: batch)
+                fetched += answer.segments
+
+                // A timeout is not an answer, and neither is a truncated one. Recording either as
+                // "these are the limits here" would blank signs on real roads for a month, so the
+                // partial result is used for this trip and thrown away rather than written down —
+                // and any expired copy still on disk is put back, because in a dead zone a
+                // two-month-old limit beats no limit at all.
+                if answer.isComplete {
+                    await Self.store(answer.segments, forTiles: batch, from: source)
+                } else {
+                    fetched += await Self.staleSegments(forTiles: batch, from: source)
+                }
+            }
+        }
+        return known + fetched
+    }
+
+    private func segments(from source: Source, coveringTiles tiles: [String]) async -> Answer {
+        let state = Signposts.speedLimit.beginInterval("speed limit batch")
+        let answer: Answer
+        switch source {
+        case .openStreetMap: answer = await openStreetMapSegments(coveringTiles: tiles)
+        case .nycDOT: answer = await nycSegments(coveringTiles: tiles)
+        }
+        Signposts.speedLimit.endInterval(
+            "speed limit batch", state,
+            "source=\(source.rawValue) tiles=\(tiles.count) roads=\(answer.segments.count) complete=\(answer.isComplete)"
+        )
+        return answer
+    }
+
+    /// The expired copies for tiles the network couldn't refresh.
+    ///
+    /// Only ever called for tiles that missed a fresh read, so nothing here duplicates what
+    /// `loadSegments` already has.
+    private static func staleSegments(forTiles tiles: [String], from source: Source) async -> [RoadSegment] {
+        var segments: [RoadSegment] = []
+        for tile in tiles {
+            guard let hit = await segmentCache.value(forKey: source.key(forTile: tile), allowingStale: true) else {
+                continue
+            }
+            segments += hit.map(\.roadSegment)
+        }
+        return segments
+    }
+
+    private static func batches(of tiles: [String]) -> [[String]] {
+        stride(from: 0, to: tiles.count, by: tileBatchSize).map {
+            Array(tiles[$0..<min($0 + tileBatchSize, tiles.count)])
+        }
+    }
+
+    /// The expired copies for tiles the network couldn't refresh.
+    ///
+    /// Only ever called for tiles that missed a fresh read, so nothing here duplicates what
+    /// `loadSegments` already has.
+    private static func staleSegments(forTiles tiles: [String]) async -> [RoadSegment] {
+        var segments: [RoadSegment] = []
+        for key in tiles {
+            guard let hit = await segmentCache.value(forKey: key, allowingStale: true) else { continue }
+            segments += hit.map(\.roadSegment)
+        }
+        return segments
+    }
+
+    /// Files fetched roads under every tile they touch, and writes an empty entry for tiles that
+    /// came back with nothing.
+    ///
+    /// The empty entries matter: a stretch with no posted limit in either source is a real answer,
+    /// and without recording it, that stretch re-asks Overpass on every single drive — the exact
+    /// cost this cache exists to remove.
+    private static func store(_ segments: [RoadSegment], forTiles tiles: [String], from source: Source) async {
+        var byTile: [String: [CachedSegment]] = [:]
+        for key in tiles { byTile[key] = [] }
+
+        for segment in segments {
+            let cacheable = CachedSegment(segment)
+            var touched: Set<String> = []
+            for coordinate in segment.coordinates { touched.insert(tile(for: coordinate)) }
+            // Only tiles we actually asked about get written. A road running off into a tile the
+            // query never covered would otherwise leave a half-filled entry there that later reads
+            // would trust as complete.
+            for key in touched where byTile[key] != nil { byTile[key]?.append(cacheable) }
+        }
+
+        for (key, value) in byTile { await segmentCache.store(value, forKey: source.key(forTile: key)) }
     }
 
     /// Throws away the prefetched table without clearing the sign.
@@ -236,13 +485,23 @@ final class SpeedLimitService {
 
     /// Every OSM way with a `maxspeed` near any of the sample points, in one union query, with
     /// geometry so each answer stays attached to the road it belongs to.
-    private func openStreetMapSegments(around samples: [CLLocationCoordinate2D]) async -> [RoadSegment] {
-        let clauses = samples
-            .map { #"way(around:20,\#($0.latitude),\#($0.longitude))["maxspeed"];"# }
+    /// nil means the query itself failed. That's kept distinct from an empty result — "this road
+    /// has no posted limit" is an answer worth caching for a month, "Overpass timed out" is not.
+    private func openStreetMapSegments(coveringTiles tiles: [String]) async -> Answer {
+        // Whole tiles, not small circles around the route's own samples. The tile is what gets
+        // written to the cache, so the tile is what has to be asked about: querying 20m of one
+        // road and then recording that answer for 1.1km of city meant the next drive down a
+        // parallel street in the same tile trusted the entry, found no road near itself in it,
+        // and blanked a sign that does have a limit posted.
+        let clauses = tiles.compactMap(Self.bounds(forTile:))
+            .map { #"way(\#($0.south),\#($0.west),\#($0.north),\#($0.east))["maxspeed"];"# }
             .joined()
-        let query = "[out:json][timeout:40];(\(clauses));out tags geom 800;"
+        guard !clauses.isEmpty else { return .nothingToAsk }
+        // Covering whole tiles pulls in every marked-up road rather than a handful, so the element
+        // cap goes up to match what a batch can plausibly contain.
+        let query = "[out:json][timeout:40];(\(clauses));out tags geom \(Self.overpassElementCap);"
 
-        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return [] }
+        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return .failed }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         // A union over dozens of points is a bigger ask than the single-point lookups, and
@@ -254,10 +513,10 @@ final class SpeedLimitService {
 
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return [] }
-            guard !Task.isCancelled else { return [] }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
+            guard !Task.isCancelled else { return .failed }
             let decoded = try JSONDecoder().decode(GeometryResponse.self, from: data)
-            return decoded.elements.compactMap { element in
+            let segments = decoded.elements.compactMap { element -> RoadSegment? in
                 guard let raw = element.tags?["maxspeed"],
                       let kph = Self.parseMaxspeed(raw),
                       let geometry = element.geometry, geometry.count > 1 else { return nil }
@@ -267,23 +526,26 @@ final class SpeedLimitService {
                     isAuthoritative: false
                 )
             }
+            // Counted before filtering: the cap applies to what Overpass sent, not to what
+            // survived parsing.
+            return Answer(segments: segments, isComplete: decoded.elements.count < Self.overpassElementCap)
         } catch {
-            return []
+            return .failed
         }
     }
 
     /// NYC DOT's centrelines for the box the route runs through — the source that actually covers
     /// the residential streets OSM leaves blank.
-    private func nycSegments(covering samples: [CLLocationCoordinate2D]) async -> [RoadSegment] {
-        let inCity = samples.filter(Self.isWithinNYC)
-        guard let first = inCity.first else { return [] }
-        var minLat = first.latitude, maxLat = first.latitude
-        var minLon = first.longitude, maxLon = first.longitude
-        for point in inCity {
-            minLat = min(minLat, point.latitude); maxLat = max(maxLat, point.latitude)
-            minLon = min(minLon, point.longitude); maxLon = max(maxLon, point.longitude)
+    private func nycSegments(coveringTiles tiles: [String]) async -> Answer {
+        let boxes = tiles.compactMap(Self.bounds(forTile:)).filter { $0.corners.contains(where: Self.isWithinNYC) }
+        guard let first = boxes.first else { return .nothingToAsk }
+        var minLat = first.south, maxLat = first.north
+        var minLon = first.west, maxLon = first.east
+        for box in boxes {
+            minLat = min(minLat, box.south); maxLat = max(maxLat, box.north)
+            minLon = min(minLon, box.west); maxLon = max(maxLon, box.east)
         }
-        // A hair wider than the route itself, so a street the route only clips still comes back.
+        // A hair wider than the tiles themselves, so a street that only clips a corner comes back.
         let pad = 0.002
 
         var components = URLComponents(string: "https://data.cityofnewyork.us/resource/5mad-ntua.geojson")
@@ -293,18 +555,18 @@ final class SpeedLimitService {
                 value: "within_box(the_geom, \(maxLat + pad), \(minLon - pad), \(minLat - pad), \(maxLon + pad))"
             ),
             URLQueryItem(name: "$select", value: "postvz_sl,the_geom"),
-            URLQueryItem(name: "$limit", value: "2000")
+            URLQueryItem(name: "$limit", value: "\(Self.nycFeatureCap)")
         ]
-        guard let url = components?.url else { return [] }
+        guard let url = components?.url else { return .failed }
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
 
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return [] }
-            guard !Task.isCancelled else { return [] }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
+            guard !Task.isCancelled else { return .failed }
             let collection = try JSONDecoder().decode(GeoJSONCollection.self, from: data)
-            return collection.features.flatMap { feature -> [RoadSegment] in
+            let segments = collection.features.flatMap { feature -> [RoadSegment] in
                 guard let mph = Int(feature.properties.postvz_sl ?? ""), mph > 0 else { return [] }
                 let kph = Int((Double(mph) * 1.60934).rounded())
                 return feature.geometry.lineStrings.compactMap { line in
@@ -316,8 +578,11 @@ final class SpeedLimitService {
                     )
                 }
             }
+            // Socrata stops at `$limit` without saying so, so a reply sitting on it is a prefix,
+            // not an answer, and mustn't be filed as one.
+            return Answer(segments: segments, isComplete: collection.features.count < Self.nycFeatureCap)
         } catch {
-            return []
+            return .failed
         }
     }
 

@@ -176,6 +176,20 @@ final class MapViewModel {
         )
     }
 
+    /// Adopts a camera the map arrived at on its own, rather than one we commanded.
+    ///
+    /// The keyframe flights in `MapScreen` drive the camera directly and leave `cameraPosition`
+    /// holding whatever it said before the flight took off. Two things go wrong if that's left
+    /// alone: the next write of that same stale value is a no-op, so the map refuses to move;
+    /// and `lastCommandedHeading` still describes the old rotation, so the first heading command
+    /// after a flight takes the long way round the compass — the exact lurch `commanding(_:)`
+    /// exists to prevent. Calling this once a flight lands puts both back in step with what's
+    /// actually on screen.
+    func adoptCamera(_ camera: MapCamera) {
+        lastCommandedHeading = camera.heading
+        cameraPosition = .camera(camera)
+    }
+
     /// The location button's first tap: put me back on screen.
     ///
     /// Apple recenters at the zoom you were already at — coming back to yourself after panning
@@ -267,24 +281,60 @@ final class MapViewModel {
     ///
     /// `northUp` is the compass escape hatch: it keeps the offset and the tilt but stops the map
     /// spinning, for someone who'd rather read it like a paper map.
+    /// Whether the follow camera should behave like it's travelling a road — tilted into 3D with
+    /// the zoom tied to speed. True for driving and cycling; false on foot or on a train, where a
+    /// flat overhead view reads better and speed-based zoom just lurches.
+    var navigationUsesRoadCamera = true
+    /// Walking gets a closer flat camera than a train ride, which covers far more ground.
+    var navigationIsWalking = false
+
+    /// The camera a trip is followed from, as a value.
+    ///
+    /// Split out of `followUser` so the flight that drops you into navigation can aim at exactly
+    /// the camera the trip will then hold. Two descriptions of "the driving camera" drifting
+    /// apart is how you get a swoop that lands somewhere the first GPS fix immediately corrects.
+    ///
+    /// The heading here is the raw course; `followUser` is what rephrases it for continuity.
+    func followCamera(
+        at location: CLLocation,
+        heading: CLLocationDirection,
+        speed: CLLocationSpeed = 0,
+        northUp: Bool = false,
+        distanceToManeuver: CLLocationDistance? = nil
+    ) -> MapCamera {
+        let course = heading >= 0 ? heading : 0
+        let distance = navigationUsesRoadCamera
+            ? Self.followDistance(forSpeed: speed, distanceToManeuver: distanceToManeuver)
+            : (navigationIsWalking ? 300 : 700)
+        return MapCamera(
+            centerCoordinate: Self.coordinate(
+                from: location.coordinate,
+                bearing: course,
+                metres: distance * Self.lookAheadFraction
+            ),
+            distance: distance,
+            heading: northUp ? 0 : course,
+            pitch: navigationUsesRoadCamera ? 55 : 0
+        )
+    }
+
     func followUser(
         at location: CLLocation,
         heading: CLLocationDirection,
         speed: CLLocationSpeed = 0,
-        northUp: Bool = false
+        northUp: Bool = false,
+        distanceToManeuver: CLLocationDistance? = nil
     ) {
-        let course = heading >= 0 ? heading : 0
-        let distance = Self.followDistance(forSpeed: speed)
+        let camera = followCamera(
+            at: location, heading: heading, speed: speed, northUp: northUp,
+            distanceToManeuver: distanceToManeuver
+        )
         cameraPosition = .camera(
             MapCamera(
-                centerCoordinate: Self.coordinate(
-                    from: location.coordinate,
-                    bearing: course,
-                    metres: distance * Self.lookAheadFraction
-                ),
-                distance: distance,
-                heading: commanding(northUp ? 0 : course),
-                pitch: 55
+                centerCoordinate: camera.centerCoordinate,
+                distance: camera.distance,
+                heading: commanding(camera.heading),
+                pitch: camera.pitch
             )
         )
     }
@@ -302,12 +352,20 @@ final class MapViewModel {
     /// Apple pulls the camera back as you speed up — at 70mph the next turn is half a mile away
     /// and a 400m camera shows you nothing but tarmac, while in town that same camera is exactly
     /// right. Clamped at both ends so a bad speed reading can't throw the zoom.
-    static func followDistance(forSpeed speed: CLLocationSpeed) -> Double {
+    static func followDistance(
+        forSpeed speed: CLLocationSpeed,
+        distanceToManeuver: CLLocationDistance? = nil
+    ) -> Double {
         let slow = 3.0    // ~7mph
         let fast = 30.0   // ~67mph
         let clamped = min(max(speed.isFinite && speed > 0 ? speed : slow, slow), fast)
         let t = (clamped - slow) / (fast - slow)
-        return 350 + t * 750
+        let cruising = 350 + t * 750
+        guard let remaining = distanceToManeuver, remaining.isFinite, remaining >= 0 else { return cruising }
+        // Eases in toward junction detail over the last 300m; product tuning, not measured from Apple.
+        let approach = min(remaining / 300, 1)
+        let eased = approach * approach * (3 - 2 * approach)
+        return 350 + (cruising - 350) * eased
     }
 
     /// The point `metres` along `bearing` from a coordinate, on a sphere.

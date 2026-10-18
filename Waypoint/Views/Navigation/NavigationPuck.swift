@@ -3,6 +3,8 @@ import SwiftUI
 /// The navigation-mode location puck: a blue chevron in a white ring, with a translucent cone
 /// showing which way the device is pointing — matching Apple Maps' driving puck.
 struct NavigationPuck: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var displayedHeading: Double?
     /// Device heading in degrees. The cone points this way; the map itself may be north-up.
     let heading: Double
     /// How confident we are in the heading, in degrees. Wider cone = less certain.
@@ -20,7 +22,7 @@ struct NavigationPuck: View {
                     )
                 )
                 .frame(width: 120, height: 120)
-                .rotationEffect(.degrees(heading))
+                .rotationEffect(.degrees(displayedHeading ?? heading))
                 .allowsHitTesting(false)
 
             Circle()
@@ -35,9 +37,13 @@ struct NavigationPuck: View {
             Image(systemName: "location.north.fill")
                 .scaledFont(size: 11, weight: .bold, relativeTo: .caption2)
                 .foregroundStyle(.white)
-                .rotationEffect(.degrees(heading))
+                .rotationEffect(.degrees(displayedHeading ?? heading))
         }
-        .animation(.linear(duration: 0.25), value: heading)
+        .animation(reduceMotion ? nil : .linear(duration: 0.25), value: displayedHeading)
+        .onChange(of: heading, initial: true) { _, newHeading in
+            // Crossing north is a small turn, not a full spin from 359 back to 0.
+            displayedHeading = MapViewModel.shortWay(to: newHeading, from: displayedHeading ?? newHeading)
+        }
     }
 
     /// Clamp so the cone stays readable: never a needle, never a full disc.
@@ -71,6 +77,8 @@ private struct HeadingCone: Shape {
 /// The standard (non-navigating) location dot: solid blue core, white ring, soft shadow, and a
 /// translucent heading wedge — the same read as Apple Maps' blue dot.
 struct UserLocationDot: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var displayedHeading: Double?
     /// Device heading in degrees; when nil the cone is hidden (no reliable compass fix yet).
     var heading: Double?
     var headingAccuracy: Double = 30
@@ -91,7 +99,7 @@ struct UserLocationDot: View {
                     .overlay(Circle().stroke(Color.blue.opacity(0.22), lineWidth: 1))
                     .frame(width: accuracyRadiusPoints * 2, height: accuracyRadiusPoints * 2)
                     .allowsHitTesting(false)
-                    .animation(.smooth(duration: 0.5), value: accuracyRadiusPoints)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.5), value: accuracyRadiusPoints)
             }
 
             if let heading {
@@ -105,7 +113,7 @@ struct UserLocationDot: View {
                         )
                     )
                     .frame(width: 92, height: 92)
-                    .rotationEffect(.degrees(heading))
+                    .rotationEffect(.degrees(displayedHeading ?? heading))
                     .allowsHitTesting(false)
             }
 
@@ -118,7 +126,14 @@ struct UserLocationDot: View {
                 .fill(Color.blue)
                 .frame(width: 18, height: 18)
         }
-        .animation(.linear(duration: 0.25), value: heading)
+        .animation(reduceMotion ? nil : .linear(duration: 0.25), value: displayedHeading)
+        .onChange(of: heading, initial: true) { _, newHeading in
+            guard let newHeading else {
+                displayedHeading = nil
+                return
+            }
+            displayedHeading = MapViewModel.shortWay(to: newHeading, from: displayedHeading ?? newHeading)
+        }
     }
 }
 
@@ -155,6 +170,7 @@ struct SpeedLimitSign: View {
 /// (Apple Maps doesn't show one, but the red-when-speeding alert is what people expect from
 /// every other nav app). Turns red only once actually over the limit, not just close to it.
 struct CurrentSpeedReadout: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let speed: Int
     let unit: String
     let isOverLimit: Bool
@@ -173,7 +189,7 @@ struct CurrentSpeedReadout: View {
             Circle().stroke(isOverLimit ? Color.red : Color.secondary.opacity(0.3), lineWidth: 2)
         )
         .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
-        .animation(.easeInOut(duration: 0.2), value: isOverLimit)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isOverLimit)
         .accessibilityLabel(isOverLimit ? "Speeding, \(speed) \(unit)" : "Current speed \(speed) \(unit)")
     }
 }

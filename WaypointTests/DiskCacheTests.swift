@@ -30,6 +30,52 @@ final class DiskCacheTests: XCTestCase {
         XCTAssertNil(value, "Expired entries must not be served")
     }
 
+    /// Static infrastructure — speed limits, lane markings — used to be read with
+    /// `allowingStale: true`, which meant a 30-day TTL that nothing ever acted on: the expired
+    /// copy was served indefinitely and never refreshed. `cached(forKey:)` hands back both halves
+    /// so a caller can show the old answer *and* go get a new one.
+    func testCachedReportsWhetherAnEntryIsStillFresh() async {
+        let name = "test-\(UUID().uuidString)"
+        let writer = DiskCache<[String]>(name: name, ttl: 3600)
+        await writer.store(["arrows"], forKey: "k")
+        await writer.flush()
+
+        let fresh = await DiskCache<[String]>(name: name, ttl: 3600).cached(forKey: "k")
+        XCTAssertEqual(fresh?.value, ["arrows"])
+        XCTAssertEqual(fresh?.isFresh, true)
+
+        // Same file, zero TTL — still usable, but due for a refresh.
+        let expired = await DiskCache<[String]>(name: name, ttl: 0).cached(forKey: "k")
+        XCTAssertEqual(expired?.value, ["arrows"], "An expired entry is still worth showing")
+        XCTAssertEqual(expired?.isFresh, false, "...but it must not claim to be current")
+    }
+
+    /// Retention and the TTL are different axes, and a cache where they're equal has no offline
+    /// fallback at all — the entry stops being fresh and stops existing at the same instant. Both
+    /// 30-day infrastructure caches were shaped exactly that way, so the stale paths written for
+    /// them could never run.
+    func testRetentionOutlivingTheTTLIsWhatMakesAnOfflineFallbackPossible() async {
+        let name = "test-\(UUID().uuidString)"
+        let writer = DiskCache<[String]>(name: name, ttl: 3600)
+        await writer.store(["45"], forKey: "k")
+        await writer.flush()
+
+        // Expired, but well inside retention — the shape the speed limit and lane caches now use.
+        let withFallback = DiskCache<[String]>(name: name, ttl: 0, retention: 3600)
+        let cached = await withFallback.cached(forKey: "k")
+        XCTAssertEqual(cached?.value, ["45"])
+        XCTAssertEqual(cached?.isFresh, false)
+        let staleRead = await withFallback.value(forKey: "k", allowingStale: true)
+        XCTAssertEqual(staleRead, ["45"], "An expired entry inside retention has to still be there")
+        let freshRead = await withFallback.value(forKey: "k")
+        XCTAssertNil(freshRead, "...without a plain read mistaking it for current")
+
+        // Retention collapsed onto the TTL: nothing to fall back to.
+        let noFallback = DiskCache<[String]>(name: name, ttl: 0, retention: 0)
+        let nothing = await noFallback.value(forKey: "k", allowingStale: true)
+        XCTAssertNil(nothing, "Equal TTL and retention leave a fallback window of zero")
+    }
+
     /// The debounce must still land on its own, without anyone calling `flush()` — otherwise a
     /// session that never backgrounds cleanly would silently cache nothing to disk.
     func testDebouncedWriteLandsWithoutAnExplicitFlush() async throws {

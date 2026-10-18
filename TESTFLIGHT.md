@@ -22,7 +22,7 @@ already wired up in the repo vs. what only you can do (Apple accounts/portal).
 3. **Create the app record in App Store Connect** for bundle ID `com.danielguzman.waypoint` (App Store Connect → Apps → +), if it doesn't exist yet. The first archive upload can also auto-create it, but doing it manually first avoids surprises.
 4. **Fill in Test Information** (App Store Connect → your app → TestFlight tab): what to test, beta app description, contact email. Required before any tester — internal or external — can be invited.
 5. **App Privacy answers** (data collection nutrition label) — required before a build can go to *external* testers, even without a public App Store listing.
-6. **Real `Secrets.xcconfig`** with a production Google Places/Routes/Weather/Air Quality API key, restricted to iOS apps with bundle ID `com.danielguzman.waypoint` in Google Cloud Console. It's git-ignored on purpose; `Scripts/archive.sh` refuses to run without it.
+6. **Real `Secrets.xcconfig`** with a production Google Places API key (also covers Routes/transit/bicycle/traffic), restricted to iOS apps with bundle ID `com.danielguzman.waypoint` in Google Cloud Console. It's git-ignored on purpose; `Scripts/archive.sh` refuses to run without it. The MTA bus key, Supabase URL/anon key, and Google Sign-In client ID in the same file are optional — testers just lose bus times/sync/Google login without them, nothing crashes.
 7. **Choose internal vs. external testers**:
    - Internal: up to 100 people who are members of your App Store Connect team, available immediately, no review.
    - External: up to 10,000 via link or email invite, but the *first* build of a version needs a lightweight Beta App Review (usually hours) before they can install it.

@@ -12,9 +12,17 @@ final class NavigationViewModel {
     private(set) var route: RouteOption?
     private(set) var destinationName: String = ""
     private(set) var destinationCoordinate: CLLocationCoordinate2D = CLLocationCoordinate2D()
-    /// Carried over so a reroute (drifting off path) recalculates through the same stops the
-    /// trip started with — including ones already passed, since this doesn't track visit state.
+    /// The stops this trip was started with, in trip order.
     private(set) var intermediateStops: [CLLocationCoordinate2D] = []
+    /// How many of those are already behind you. Without this, drifting off course after the
+    /// second stop recalculated a route back through the first one — sending you to the pharmacy
+    /// you'd just walked out of.
+    private var completedStopCount = 0
+
+    /// The stops still ahead, which is what a reroute should actually be routed through.
+    var remainingStops: [CLLocationCoordinate2D] {
+        Array(intermediateStops.dropFirst(completedStopCount))
+    }
     private(set) var currentStepIndex: Int = 0
     private(set) var remainingTime: TimeInterval = 0
     private(set) var remainingDistance: Double = 0
@@ -23,6 +31,8 @@ final class NavigationViewModel {
     /// Fired with the exact phrase to speak. Formatting (distance, wording) lives here so the
     /// speech service stays a dumb "speak this string" wrapper.
     var onAnnouncement: ((String) -> Void)?
+    var onAlert: ((String) -> Void)?
+    var isWalking = false
     /// Fired when the driver has drifted far enough from the route that it should be
     /// recalculated, or a stop was added mid-trip via search-along-route. Either way this view
     /// model doesn't know how to compute a new route itself — that's the routing service's job —
@@ -175,7 +185,11 @@ final class NavigationViewModel {
 
     /// The same 30m threshold `update(with:)` uses to announce arrival, exposed so CarPlay can
     /// finish its trip on the same condition the voice guidance calls it on.
-    var hasArrived: Bool { isActive && remainingDistance < 30 }
+    var hasArrived: Bool {
+        guard isActive, remainingDistance < 30, let location = currentLocation,
+              location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 50 else { return false }
+        return location.distance(from: CLLocation(latitude: destinationCoordinate.latitude, longitude: destinationCoordinate.longitude)) < 40
+    }
 
     var formattedArrival: String {
         Date().addingTimeInterval(remainingTime)
@@ -202,6 +216,7 @@ final class NavigationViewModel {
         self.destinationName = destinationName
         self.destinationCoordinate = destinationCoordinate
         self.intermediateStops = intermediateStops
+        completedStopCount = 0
         currentStepIndex = 0
         progressIndex = 0
         remainingTime = route.travelTime
@@ -221,10 +236,20 @@ final class NavigationViewModel {
         announceFirstStep(of: route)
     }
 
+    /// Walks the completed-stop count forward to wherever progress has reached. Both the stop
+    /// list and the route's stop indices run in trip order, so this only ever moves forwards.
+    private func markPassedStops(of route: RouteOption) {
+        while completedStopCount < route.stopIndices.count,
+              progressIndex >= route.stopIndices[completedStopCount] {
+            completedStopCount += 1
+        }
+    }
+
     func end() {
         route = nil
         destinationName = ""
         intermediateStops = []
+        completedStopCount = 0
         currentStepIndex = 0
         progressIndex = 0
         remainingTime = 0
@@ -244,6 +269,10 @@ final class NavigationViewModel {
     /// `start`, this doesn't touch destination bookkeeping — it's the same trip, just a new path
     /// to get there.
     func reroute(to newRoute: RouteOption) {
+        // The new route was computed through the stops still ahead, so the list we count against
+        // has to start from those too — otherwise the next reroute counts the wrong ones as done.
+        intermediateStops = remainingStops
+        completedStopCount = 0
         route = newRoute
         currentStepIndex = 0
         progressIndex = 0
@@ -283,7 +312,7 @@ final class NavigationViewModel {
             // Behind the car, or too far off to have been passed yet.
             guard metresAhead > 0, metresAhead < 800 else { continue }
             warnedIncidents.insert(incident.id)
-            onAnnouncement?(incident.kind.spokenWarning)
+            onAlert?(incident.kind.spokenWarning)
         }
     }
 
@@ -309,6 +338,7 @@ final class NavigationViewModel {
 
         let movedToNewPoint = match.index != progressIndex
         progressIndex = match.index
+        markPassedStops(of: route)
         remainingDistance = match.metresRemaining
         remainingTime = estimatedRemainingTime(metresLeft: match.metresRemaining, of: route)
 
@@ -335,7 +365,7 @@ final class NavigationViewModel {
 
         advanceSteps(of: route, metresLeft: match.metresRemaining)
 
-        if match.metresRemaining < 30, !hasAnnouncedArrival {
+        if hasArrived, !hasAnnouncedArrival {
             hasAnnouncedArrival = true
             onAnnouncement?("You have arrived at \(destinationName.isEmpty ? "your destination" : destinationName)")
         }
@@ -371,7 +401,8 @@ final class NavigationViewModel {
         // instruction describes the maneuver at the end of that step — the junction this distance
         // is counting down to — so pairing the countdown with the next step's wording named the
         // turn after the one being approached, out loud and on the banner.
-        if toNext < 150, announcedUpcomingForStep != currentStepIndex {
+        let announcementDistance = isWalking ? 40.0 : max(150, min(800, (currentLocation?.speed ?? 0) * 20))
+        if toNext < announcementDistance, announcedUpcomingForStep != currentStepIndex {
             announcedUpcomingForStep = currentStepIndex
             let distanceText = Measurement(value: toNext, unit: UnitLength.meters)
                 .formatted(.measurement(width: .wide, usage: .road))
@@ -638,7 +669,10 @@ final class NavigationViewModel {
         }
 
         guard !route.transitSegments.isEmpty else {
-            let driveStyle = StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round)
+            let driveStyle = StrokeStyle(
+                lineWidth: isWalking ? 3 : 8, lineCap: .round, lineJoin: .round,
+                dash: isWalking ? [1, 12] : []
+            )
             var pieces: [DrawableRouteSegment] = []
             var traveled = traveledCoordinates
             var remaining = remainingCoordinates
