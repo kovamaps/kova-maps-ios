@@ -171,15 +171,17 @@ struct MapScreen: View {
                             NavigationPuck(
                                 // Along the road you're on, when the route says which way that
                                 // is — a phone lying on the passenger seat isn't facing the way
-                                // the car is going.
-                                heading: navigationViewModel.matchedCourse
+                                // the car is going. Relative to the camera, because annotations
+                                // are drawn on the screen, not the map: on a course-up map a
+                                // compass bearing alone pointed the arrow sideways or backwards.
+                                heading: screenHeading(navigationViewModel.matchedCourse
                                     ?? viewModel.currentHeading
-                                    ?? (location.course >= 0 ? location.course : 0),
+                                    ?? (location.course >= 0 ? location.course : 0)),
                                 headingAccuracy: viewModel.currentHeadingAccuracy ?? 30
                             )
                         } else {
                             UserLocationDot(
-                                heading: viewModel.currentHeading,
+                                heading: viewModel.currentHeading.map(screenHeading),
                                 headingAccuracy: viewModel.currentHeadingAccuracy ?? 30,
                                 accuracyRadiusPoints: accuracyRadiusInPoints
                             )
@@ -388,7 +390,12 @@ struct MapScreen: View {
                     // Same reordering as the preview route above: on top of the casing, not
                     // under it, or the road ahead's opaque casing hides it completely.
                     if let active = navigationViewModel.route {
-                        congestionOverlay(for: active, width: 11, after: navigationViewModel.progressIndex)
+                        congestionOverlay(
+                            for: active,
+                            width: 11,
+                            after: navigationViewModel.progressIndex,
+                            from: navigationViewModel.matchedCoordinate
+                        )
                     }
                 }
             }
@@ -1578,9 +1585,14 @@ struct MapScreen: View {
     /// Full width with its own darker edge, as Apple draws it: the slow stretch *is* the line
     /// there, amber or red end to end, rather than a thin stripe inside a blue one.
     @MapContentBuilder
-    private func congestionOverlay(for route: RouteOption, width: CGFloat, after progressIndex: Int? = nil) -> some MapContent {
+    private func congestionOverlay(
+        for route: RouteOption,
+        width: CGFloat,
+        after progressIndex: Int? = nil,
+        from carPoint: CLLocationCoordinate2D? = nil
+    ) -> some MapContent {
         ForEach(route.congestionSpans) { span in
-            let ahead = RoundedPathCache.rounded(span.coordinates(after: progressIndex))
+            let ahead = RoundedPathCache.rounded(span.coordinates(after: progressIndex, startingAt: carPoint))
             if let color = span.level.overlayColor, ahead.count > 1 {
                 MapPolyline(coordinates: ahead)
                     .stroke(
@@ -1645,6 +1657,16 @@ struct MapScreen: View {
         let accuracy = viewModel.horizontalAccuracy
         guard accuracy >= 25 else { return 0 }
         return min(accuracy / metresPerPoint, 260)
+    }
+
+    /// A compass bearing as an on-screen angle. Annotations don't turn with the map, so anything
+    /// pointing a direction has to take the camera's own rotation off first.
+    private func screenHeading(_ bearing: CLLocationDirection) -> CLLocationDirection {
+        // The camera the app is steering toward, when it set one (always, while navigating), so
+        // the arrow turns in step with the map; `currentCamera` only updates once a move ends.
+        let cameraHeading = viewModel.cameraPosition.camera?.heading ?? currentCamera?.heading ?? 0
+        let relative = bearing - cameraHeading
+        return (relative.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
     }
 
     private var isMapRotated: Bool {
