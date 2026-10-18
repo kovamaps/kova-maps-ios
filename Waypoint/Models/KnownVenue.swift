@@ -15,6 +15,8 @@ struct KnownVenue: Equatable {
 
     static func == (a: KnownVenue, b: KnownVenue) -> Bool { a.name == b.name }
 
+    var isAirport: Bool { ["JFK", "LGA", "EWR"].contains(shortName) }
+
     /// The venue under `coordinate`, preferring the smallest one when they nest or overlap
     /// (the Oculus sits beside Brookfield Place).
     static func at(_ coordinate: CLLocationCoordinate2D) -> KnownVenue? {

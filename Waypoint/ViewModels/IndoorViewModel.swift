@@ -52,9 +52,15 @@ final class IndoorViewModel {
     var appleDrawsVenue: Bool { applePlaces.count >= Self.appleVenueMinimumPlaces }
     static let appleVenueMinimumPlaces = 12
 
-    /// Our OpenStreetMap floor plan, only for buildings Apple hasn't mapped inside. Waits for
-    /// Apple's answer so a mapped terminal doesn't flash our version first.
-    var drawsOwnFloorPlan: Bool { isShowing && applePlacesLoaded && !appleDrawsVenue }
+    /// Our OpenStreetMap floor plan, only where the map doesn't already draw the venue: Apple's
+    /// mapped venues on MapKit (waiting for Apple's answer so a mapped terminal doesn't flash our
+    /// version first), the airports Mapbox has floor plans for on Mapbox.
+    var drawsOwnFloorPlan: Bool {
+        switch IndoorRendering.current {
+        case .appleMapKit: isShowing && applePlacesLoaded && !appleDrawsVenue
+        case .mapboxAirports: isShowing && !(knownVenue?.isAirport ?? false)
+        }
+    }
 
     /// The listed venue under the camera — what "Browse" offers even where OpenStreetMap has no
     /// floor plan to find it by.
@@ -72,7 +78,8 @@ final class IndoorViewModel {
     /// Airport gates from OpenStreetMap, drawn as Apple's yellow tags over Apple's own venue:
     /// MapKit draws the terminal and its shops for apps, but not the gates.
     var gateTags: [IndoorPOI] {
-        guard knownVenue != nil || isShowing, !drawsOwnFloorPlan else { return [] }
+        // Mapbox's airport floor plans carry their own gates.
+        guard IndoorRendering.current == .appleMapKit, knownVenue != nil || isShowing, !drawsOwnFloorPlan else { return [] }
         return nearbyGates
     }
     /// Every named gate in the loaded map cells, whichever terminal outline it falls in.
