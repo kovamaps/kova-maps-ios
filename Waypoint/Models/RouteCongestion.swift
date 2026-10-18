@@ -6,16 +6,6 @@ import SwiftUI
 enum CongestionLevel: String, Codable {
     case normal, slow, jam
 
-    /// Google's `speedReadingIntervals` speed enum. Unknown values are nil, never assumed clear.
-    init?(googleSpeed: String) {
-        switch googleSpeed {
-        case "NORMAL": self = .normal
-        case "SLOW": self = .slow
-        case "TRAFFIC_JAM": self = .jam
-        default: return nil
-        }
-    }
-
     /// Apple only paints the trouble; clear road draws nothing so the route's own blue shows.
     var overlayColor: Color? {
         switch self {
@@ -34,7 +24,7 @@ struct CongestionSpan: Identifiable {
     let range: Range<Int>
     let level: CongestionLevel
 
-    /// Slices Google's intervals out of the polyline they index, dropping clear stretches.
+    /// Slices intervals out of the polyline they index, dropping clear stretches.
     static func spans(
         from intervals: [(start: Int, end: Int, level: CongestionLevel)],
         on coordinates: [CLLocationCoordinate2D]
@@ -45,7 +35,7 @@ struct CongestionSpan: Identifiable {
             let start = max(0, min(interval.start, coordinates.count - 1))
             let end = max(start, min(interval.end, coordinates.count - 1))
             guard end > start else { return nil }
-            // Google's end index is the next interval's start; drawing through it keeps the line joined.
+            // An interval's end index is the next one's start; drawing through it keeps the line joined.
             return CongestionSpan(
                 coordinates: Array(coordinates[start...end]),
                 range: start..<(end + 1),

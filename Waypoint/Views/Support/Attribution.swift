@@ -29,7 +29,7 @@ struct DataSourcesSection: View {
     }
 
     private let sources = [
-        Source(name: "Google Maps", detail: "Places, photos, reviews, transit and driving routes", url: "https://cloud.google.com/maps-platform/terms"),
+        Source(name: "Google Maps", detail: "Places, photos, reviews, transit and bike routes", url: "https://cloud.google.com/maps-platform/terms"),
         Source(name: "© OpenStreetMap contributors", detail: "Speed limits and lane guidance (ODbL)", url: "https://www.openstreetmap.org/copyright"),
         Source(name: "NYC Open Data", detail: "NYC DOT speed limits", url: "https://opendata.cityofnewyork.us"),
         Source(name: "MTA", detail: "Subway and bus data and live arrivals", url: "https://new.mta.info/developers"),
