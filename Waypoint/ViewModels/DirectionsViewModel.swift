@@ -109,6 +109,41 @@ final class DirectionsViewModel {
     private var origin: CLLocation?
     private var calcTask: Task<Void, Never>?
     private var trafficTask: Task<Void, Never>?
+
+    /// Routes recently shown, so flipping Drive → Walk → Drive (or toggling an avoid option back)
+    /// puts the line straight back up — traffic colours included — instead of blanking the map
+    /// and asking MapKit again. Two minutes, because traffic moves on.
+    private struct RouteCacheKey: Hashable {
+        let mode: Mode
+        let points: [Double]
+        let flags: [Bool]
+        let times: [Double]
+    }
+    private var routeCache: [RouteCacheKey: (storedAt: Date, options: [RouteOption], selected: RouteOption.ID?)] = [:]
+    private let routeCacheLifetime: TimeInterval = 120
+
+    private var routeCacheKey: RouteCacheKey? {
+        guard let destination, let origin else { return nil }
+        // Three decimals of origin (~100m): a few seconds of walking is still the same trip.
+        func round(_ value: Double, _ places: Double) -> Double { (value * places).rounded() / places }
+        let end = destination.placemark.coordinate
+        var points = [round(origin.coordinate.latitude, 1e3), round(origin.coordinate.longitude, 1e3),
+                      round(end.latitude, 1e5), round(end.longitude, 1e5)]
+        for stop in stops { points += [round(stop.coordinate.latitude, 1e5), round(stop.coordinate.longitude, 1e5)] }
+        return RouteCacheKey(
+            mode: mode,
+            points: points,
+            flags: [avoidTolls, avoidHighways, avoidFerries],
+            times: [departureDate.map { ($0.timeIntervalSince1970 / 60).rounded() } ?? -1,
+                    arrivalDate.map { ($0.timeIntervalSince1970 / 60).rounded() } ?? -1]
+        )
+    }
+
+    private func rememberRoutes() {
+        guard let key = routeCacheKey, !routeOptions.isEmpty else { return }
+        if routeCache.count >= 12 { routeCache.removeAll() }
+        routeCache[key] = (Date(), routeOptions, selectedRouteID)
+    }
     private let routesService = AppleRoutesService()
     private let drivingService = DrivingRoutesService()
     private let transitService = GoogleTransitService()
@@ -196,6 +231,15 @@ final class DirectionsViewModel {
         selectedRouteID = nil
         errorMessage = nil
         isCalculating = destination != nil && origin != nil
+        if let key = routeCacheKey, let hit = routeCache[key],
+           Date().timeIntervalSince(hit.storedAt) < routeCacheLifetime {
+            routeOptions = hit.options
+            selectedRouteID = hit.selected ?? hit.options.first?.id
+            isCalculating = false
+            onRoutesChanged?(routeOptions, selectedRoute)
+            if let selectedRouteID { colorTraffic(on: selectedRouteID) }
+            return
+        }
         onRoutesChanged?([], nil)
         calcTask = Task {
             try? await Task.sleep(for: .milliseconds(350))
@@ -207,6 +251,7 @@ final class DirectionsViewModel {
     func select(_ option: RouteOption) {
         selectedRouteID = option.id
         onRoutesChanged?(routeOptions, selectedRoute)
+        rememberRoutes()
         colorTraffic(on: option.id)
     }
 
@@ -229,6 +274,7 @@ final class DirectionsViewModel {
                   let index = self.routeOptions.firstIndex(where: { $0.id == routeID }) else { return }
             self.routeOptions[index].congestionSpans = spans
             if spans.contains(where: { $0.level == .jam }) { self.routeOptions[index].hasTraffic = true }
+            self.rememberRoutes()
         }
     }
 
@@ -324,6 +370,7 @@ final class DirectionsViewModel {
         }
         selectedRouteID = routeOptions.first?.id
         onRoutesChanged?(routeOptions, routeOptions.first)
+        rememberRoutes()
         if let first = routeOptions.first { colorTraffic(on: first.id) }
     }
 }
