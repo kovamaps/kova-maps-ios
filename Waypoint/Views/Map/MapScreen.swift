@@ -366,7 +366,7 @@ struct MapScreen: View {
                         if piece.isTraveled {
                             // The road behind you is a faint trace, not a second bright line
                             // competing with the one you're meant to be following.
-                            MapPolyline(coordinates: piece.coordinates)
+                            MapPolyline(coordinates: RoundedPathCache.rounded(piece.coordinates))
                                 .stroke(
                                     piece.color.opacity(0.3),
                                     style: StrokeStyle(
@@ -1547,12 +1547,13 @@ struct MapScreen: View {
         dash: [CGFloat] = [],
         casingWidth: CGFloat = 3
     ) -> some MapContent {
-        MapPolyline(coordinates: coordinates)
+        let path = RoundedPathCache.rounded(coordinates)
+        MapPolyline(coordinates: path)
             .stroke(
                 RouteLineStyle.edge(for: color),
                 style: StrokeStyle(lineWidth: width + casingWidth, lineCap: .round, lineJoin: .round, dash: dash)
             )
-        MapPolyline(coordinates: coordinates)
+        MapPolyline(coordinates: path)
             .stroke(RouteLineStyle.fill(for: color), style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
     }
 
@@ -1579,7 +1580,7 @@ struct MapScreen: View {
     @MapContentBuilder
     private func congestionOverlay(for route: RouteOption, width: CGFloat, after progressIndex: Int? = nil) -> some MapContent {
         ForEach(route.congestionSpans) { span in
-            let ahead = span.coordinates(after: progressIndex)
+            let ahead = RoundedPathCache.rounded(span.coordinates(after: progressIndex))
             if let color = span.level.overlayColor, ahead.count > 1 {
                 MapPolyline(coordinates: ahead)
                     .stroke(
@@ -1604,12 +1605,13 @@ struct MapScreen: View {
         width: CGFloat,
         dash: [CGFloat] = []
     ) -> some MapContent {
-        MapPolyline(coordinates: coordinates)
+        let path = RoundedPathCache.rounded(coordinates)
+        MapPolyline(coordinates: path)
             .stroke(
                 RouteLineStyle.edge(for: color),
                 style: StrokeStyle(lineWidth: width + 4, lineCap: .round, lineJoin: .round, dash: dash)
             )
-        MapPolyline(coordinates: coordinates)
+        MapPolyline(coordinates: path)
             .stroke(RouteLineStyle.fill(for: color), style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
     }
 
