@@ -41,6 +41,13 @@ struct PhotoLightbox: View {
 
             header
         }
+        .overlay(alignment: .bottom) {
+            if let author = currentAuthor {
+                PhotoAuthorCredit(author: author)
+                    .padding(.bottom, photos.count > 1 ? 44 : 16)
+                    .opacity(backgroundOpacity)
+            }
+        }
         .statusBarHidden()
         .gesture(
             DragGesture()
@@ -57,6 +64,11 @@ struct PhotoLightbox: View {
                     }
                 }
         )
+    }
+
+    private var currentAuthor: DetailedPlace.Review.AuthorAttribution? {
+        guard photos.indices.contains(index) else { return nil }
+        return photos[index].authorAttributions?.first { $0.displayName?.isEmpty == false }
     }
 
     private var backgroundOpacity: Double {
@@ -84,6 +96,27 @@ struct PhotoLightbox: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
+    }
+}
+
+/// "Photo: <name>", linked to the author's profile when Google gives one — a Places API
+/// requirement for showing a place photo.
+private struct PhotoAuthorCredit: View {
+    let author: DetailedPlace.Review.AuthorAttribution
+
+    var body: some View {
+        let name = author.displayName ?? ""
+        Group {
+            if let uri = author.uri, let url = URL(string: uri) {
+                Link(destination: url) { Text("Photo: \(name)").underline() }
+            } else {
+                Text("Photo: \(name)")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.white.opacity(0.85))
+        .shadow(radius: 2)
+        .accessibilityIdentifier("photoAuthorCredit")
     }
 }
 

@@ -43,6 +43,11 @@ struct PlaceDetailContent: View {
                         goodToKnowSection(place)
                         hoursSection(place)
                         detailsSection(place)
+                        if place.isFromGoogle {
+                            GoogleMapsAttribution()
+                                .padding(.horizontal)
+                                .padding(.top, 24)
+                        }
                     } else if viewModel.isLoading {
                         ProgressView()
                             .frame(maxWidth: .infinity)

@@ -1,0 +1,56 @@
+import SwiftUI
+
+/// The "Google Maps" text attribution Google requires wherever Places content (ratings, photos,
+/// reviews, hours) appears on a screen that isn't a Google map. Google's text-attribution rules
+/// ask for this exact, untranslated wording in a neutral gray (#5E5E5E light, white dark) at
+/// 12–16pt; the system font stands in for Roboto, which the app doesn't bundle.
+struct GoogleMapsAttribution: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Text(verbatim: "Google Maps")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(colorScheme == .dark ? Color.white : Color(red: 0x5E / 255, green: 0x5E / 255, blue: 0x5E / 255))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel("Place information from Google Maps")
+            .accessibilityIdentifier("googleMapsAttribution")
+    }
+}
+
+/// Credits for every outside data source, shown in the Profile sheet. OpenStreetMap's ODbL and
+/// Open-Meteo's CC BY 4.0 both require visible credit; Apple Weather requires its mark and a link
+/// to its legal page.
+struct DataSourcesSection: View {
+    private struct Source: Identifiable {
+        let name: String
+        let detail: String
+        let url: String
+        var id: String { name }
+    }
+
+    private let sources = [
+        Source(name: "Google Maps", detail: "Places, photos, reviews, transit and driving routes", url: "https://cloud.google.com/maps-platform/terms"),
+        Source(name: "© OpenStreetMap contributors", detail: "Speed limits and lane guidance (ODbL)", url: "https://www.openstreetmap.org/copyright"),
+        Source(name: "NYC Open Data", detail: "NYC DOT speed limits", url: "https://opendata.cityofnewyork.us"),
+        Source(name: "MTA", detail: "Subway and bus data and live arrivals", url: "https://new.mta.info/developers"),
+        Source(name: "Apple Weather", detail: "Weather conditions", url: "https://weatherkit.apple.com/legal-attribution.html"),
+        Source(name: "Open-Meteo", detail: "Backup weather and air quality (CC BY 4.0)", url: "https://open-meteo.com"),
+    ]
+
+    var body: some View {
+        Section {
+            ForEach(sources) { source in
+                if let url = URL(string: source.url) {
+                    Link(destination: url) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(source.name).font(.subheadline.weight(.medium))
+                            Text(source.detail).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("Data Sources")
+        }
+    }
+}
