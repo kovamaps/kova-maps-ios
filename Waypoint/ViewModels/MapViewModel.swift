@@ -410,6 +410,11 @@ final class MapViewModel {
     /// centred on you rather than on the last place you happened to be looking.
     var onFirstFix: (() -> Void)?
 
+    /// For the debug launch camera: keeps the first fix from re-centring the map on the dot.
+    func skipInitialCentering() {
+        hasCenteredOnUser = true
+    }
+
     private func centerOnUserLocation(_ location: CLLocation) {
         guard !hasCenteredOnUser else { return }
         hasCenteredOnUser = true
