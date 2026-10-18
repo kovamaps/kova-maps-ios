@@ -108,6 +108,7 @@ final class DirectionsViewModel {
     private var destination: MKMapItem?
     private var origin: CLLocation?
     private var calcTask: Task<Void, Never>?
+    private var trafficTask: Task<Void, Never>?
     private let routesService = AppleRoutesService()
     private let drivingService = DrivingRoutesService()
     private let transitService = GoogleTransitService()
@@ -127,6 +128,7 @@ final class DirectionsViewModel {
 
     func stop() {
         calcTask?.cancel()
+        trafficTask?.cancel()
         isCalculating = false
         destination = nil
         origin = nil
@@ -187,6 +189,7 @@ final class DirectionsViewModel {
 
     private func scheduleCalculation() {
         calcTask?.cancel()
+        trafficTask?.cancel()
         // Invalidate immediately: during the debounce an old drive must not remain
         // selectable after the rider has switched to walking, transit, or cycling.
         routeOptions = []
@@ -204,6 +207,29 @@ final class DirectionsViewModel {
     func select(_ option: RouteOption) {
         selectedRouteID = option.id
         onRoutesChanged?(routeOptions, selectedRoute)
+        colorTraffic(on: option.id)
+    }
+
+    /// Paints amber and red onto a driving route after it's already on screen — the estimate
+    /// takes a second or two of MapKit requests, and the route shouldn't wait for it. Only the
+    /// selected route is coloured, which is also all Apple colours.
+    ///
+    /// Updating `routeOptions` redraws the line without going through `onRoutesChanged`, which
+    /// would refit the camera under someone who may already be panning the map.
+    private func colorTraffic(on routeID: RouteOption.ID) {
+        // Arrive-by has no single departure to measure traffic at.
+        guard mode == .automobile, arrivalDate == nil,
+              let route = routeOptions.first(where: { $0.id == routeID }),
+              route.congestionSpans.isEmpty else { return }
+        trafficTask?.cancel()
+        let departure = departureDate
+        trafficTask = Task { [weak self] in
+            let spans = await AppleTrafficEstimator.shared.spans(along: route.coordinates, departureDate: departure)
+            guard let self, !Task.isCancelled, let spans, !spans.isEmpty,
+                  let index = self.routeOptions.firstIndex(where: { $0.id == routeID }) else { return }
+            self.routeOptions[index].congestionSpans = spans
+            if spans.contains(where: { $0.level == .jam }) { self.routeOptions[index].hasTraffic = true }
+        }
     }
 
     private func calculateRoutes() async {
@@ -298,5 +324,6 @@ final class DirectionsViewModel {
         }
         selectedRouteID = routeOptions.first?.id
         onRoutesChanged?(routeOptions, routeOptions.first)
+        if let first = routeOptions.first { colorTraffic(on: first.id) }
     }
 }
