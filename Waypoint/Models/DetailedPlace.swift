@@ -28,6 +28,12 @@ struct DetailedPlace: Codable, Identifiable {
     let delivery: Bool?
     let dineIn: Bool?
 
+    /// False for the bare card built from an `MKMapItem` when Google has nothing — that card
+    /// shows only Apple's data and needs no Google attribution.
+    var isFromGoogle: Bool {
+        googleMapsUri != nil || userRatingCount != nil || photos?.isEmpty == false
+    }
+
     /// Google's descriptive blurb for the place (landmark, park, business), when available.
     var descriptionText: String? {
         editorialSummary?.text
@@ -155,6 +161,9 @@ struct DetailedPlace: Codable, Identifiable {
         let name: String
         let widthPx: Int?
         let heightPx: Int?
+        /// Google requires these to be shown with the photo. Optional so photos cached before
+        /// this field was decoded still load.
+        let authorAttributions: [Review.AuthorAttribution]?
     }
 
     struct Review: Codable, Identifiable {
@@ -168,6 +177,8 @@ struct DetailedPlace: Codable, Identifiable {
         struct AuthorAttribution: Codable {
             let displayName: String?
             let photoUri: String?
+            /// The author's Google Maps profile, linked from their name where Google provides it.
+            let uri: String?
         }
     }
 }

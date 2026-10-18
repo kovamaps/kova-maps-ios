@@ -201,6 +201,11 @@ struct SearchSheet: View {
                             CityGuidesSection(cityGuides: viewModel.cityGuides) { city in
                                 activeSheet = .cityGuideDetail(city)
                             }
+                            // The shelves above are Google Places content shown off a Google map.
+                            Section {
+                                GoogleMapsAttribution()
+                                    .listRowSeparator(.hidden)
+                            }
                         } else {
                             suggestionsSection
                         }
