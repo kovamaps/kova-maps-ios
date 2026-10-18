@@ -42,6 +42,20 @@ final class IndoorViewModel {
     /// True while there's a venue under the camera worth drawing.
     var isShowing: Bool { !levels.isEmpty && selectedLevel != nil }
 
+    /// Set once Apple's places for this venue have come back (or failed to).
+    private(set) var applePlacesLoaded = false
+
+    /// MapKit draws Apple's own indoor venues for any app — the building, every shop, gate and
+    /// restroom with Apple's icons and label thinning — as long as the map's points of interest
+    /// aren't switched off. Where Apple has mapped the venue (it answers with plenty of places
+    /// inside it), that *is* Apple Maps' indoor view, so nothing of ours should cover it.
+    var appleDrawsVenue: Bool { applePlaces.count >= Self.appleVenueMinimumPlaces }
+    static let appleVenueMinimumPlaces = 12
+
+    /// Our OpenStreetMap floor plan, only for buildings Apple hasn't mapped inside. Waits for
+    /// Apple's answer so a mapped terminal doesn't flash our version first.
+    var drawsOwnFloorPlan: Bool { isShowing && applePlacesLoaded && !appleDrawsVenue }
+
     var visibleFeatures: [IndoorFeature] {
         guard let selectedLevel else { return [] }
         return features.filter {
@@ -231,6 +245,7 @@ final class IndoorViewModel {
         placesTask = nil
         applePlaces = []
         applePlacesCenter = nil
+        applePlacesLoaded = false
         venueID = nil
         venueBoundary = []
         features = []
@@ -246,6 +261,7 @@ final class IndoorViewModel {
         let here = CLLocation(latitude: center.latitude, longitude: center.longitude)
         if let previous = applePlacesCenter, previous.distance(from: here) < 150 { return }
         applePlacesCenter = here
+        applePlacesLoaded = false
         placesTask?.cancel()
         let requestedVenue = venueID
         let boundary = venueBoundary
@@ -253,6 +269,7 @@ final class IndoorViewModel {
             let places = await AppleIndoorPlacesService.places(covering: boundary, around: center)
             guard !Task.isCancelled, self.venueID == requestedVenue else { return }
             self.applePlaces = places.filter { Self.contains(self.venueBoundary, $0.coordinate) }
+            self.applePlacesLoaded = true
             self.rebuildPOIs()
         }
     }
