@@ -77,6 +77,7 @@ struct MapScreen: View {
     @State private var isRerouting = false
     @State private var fasterRoute: FasterRouteOffer?
     @State private var lastFasterRouteCheck = Date()
+    @State private var lastTrafficRefresh: Date = .distantPast
     @State private var isSearchingAlongRoute = false
     @State private var isAddingNavStop = false
     /// Owned here rather than inside SearchSheet: the sheet's content gets rebuilt when the
@@ -285,17 +286,15 @@ struct MapScreen: View {
                 // colours that all mean something, you can't tell which line is the one you
                 // actually chose, and the two that share a street sit on top of each other.
                 //
-                // The alternates that do stay are grey now rather than a muted blue. Blue is the
-                // selected route's colour, and painting the roads you *didn't* pick in a lighter
-                // version of it made them read as part of the same route rather than as
-                // rejected options.
+                // The alternates that do stay are a pale blue under the selected route, as in
+                // Apple Maps: options for the same trip, clearly secondary to the bright one.
                 if directionsViewModel.mode != .transit {
                     ForEach(directionsViewModel.routeOptions) { option in
                         if option.id != directionsViewModel.selectedRoute?.id {
                             routeStroke(
                                 coordinates: option.coordinates,
-                                color: Color(.systemGray2),
-                                width: directionsViewModel.mode == .walking ? 4.5 : 5,
+                                color: directionsViewModel.mode == .walking ? Color(.systemGray2) : RouteLineStyle.alternate,
+                                width: directionsViewModel.mode == .walking ? 4.5 : 7,
                                 dash: directionsViewModel.mode == .walking ? [1, 12] : [],
                                 casingWidth: directionsViewModel.mode == .walking ? 1.5 : 3
                             )
@@ -309,7 +308,7 @@ struct MapScreen: View {
                         routeStroke(
                             coordinates: selected.coordinates,
                             color: selected.routeTint,
-                            width: directionsViewModel.mode == .walking ? 4.5 : 7,
+                            width: directionsViewModel.mode == .walking ? 4.5 : 9,
                             dash: directionsViewModel.mode == .walking ? [1, 12] : [],
                             casingWidth: directionsViewModel.mode == .walking ? 1.5 : 3
                         )
@@ -332,7 +331,7 @@ struct MapScreen: View {
                     // meant to paint over, or the stroke's own casing (width + 3) simply hides a
                     // colouring drawn underneath it — which is what was making the amber/red
                     // vanish the moment a route redrew.
-                    congestionOverlay(for: selected, width: 7)
+                    congestionOverlay(for: selected, width: 9)
                 }
                 // No bubbles on a transit map. Apple puts the times in the card for transit,
                 // not on the line, and with one itinerary drawn there's nothing left for a
@@ -389,7 +388,7 @@ struct MapScreen: View {
                     // Same reordering as the preview route above: on top of the casing, not
                     // under it, or the road ahead's opaque casing hides it completely.
                     if let active = navigationViewModel.route {
-                        congestionOverlay(for: active, width: 9, after: navigationViewModel.progressIndex)
+                        congestionOverlay(for: active, width: 11, after: navigationViewModel.progressIndex)
                     }
                 }
             }
@@ -558,6 +557,7 @@ struct MapScreen: View {
                     navigationViewModel.update(with: location)
                     if directionsViewModel.mode == .automobile { Task { await speedLimitService.refreshIfNeeded(at: location) } }
                     checkForFasterRouteIfDue(from: location)
+                    refreshTrafficIfDue()
                     if let route = navigationViewModel.route {
                         ActiveTripStore.shared.save(
                             route: route,
@@ -1130,6 +1130,8 @@ struct MapScreen: View {
     /// or a faster route the driver accepted.
     private func adoptActiveRoute(_ newRoute: RouteOption) {
         fasterRoute = nil
+        // A new route has no colouring yet; let the next fix measure it instead of waiting minutes.
+        lastTrafficRefresh = .distantPast
         needsRerouteRetry = false
         voiceGuidance.stop()
         navigationViewModel.reroute(to: newRoute)
@@ -1162,6 +1164,20 @@ struct MapScreen: View {
             .init(destinationName: navigationViewModel.destinationName, arrivalDate: arrival, remainingMinutes: minutes)
         )
         lastLiveActivityUpdate = Date()
+    }
+
+    /// Re-measures traffic on the road still ahead every three minutes, and right away on a new
+    /// route. Only from the driver's position onward: the stretch behind them is already hidden.
+    private func refreshTrafficIfDue() {
+        guard directionsViewModel.mode == .automobile, navigationViewModel.isActive,
+              let route = navigationViewModel.route,
+              Date().timeIntervalSince(lastTrafficRefresh) > 180 else { return }
+        lastTrafficRefresh = Date()
+        let start = navigationViewModel.progressIndex
+        Task {
+            guard let spans = await AppleTrafficEstimator.shared.spans(along: route.coordinates, from: start) else { return }
+            navigationViewModel.updateCongestion(spans, forRouteID: route.id)
+        }
     }
 
     /// Apple re-checks traffic as you drive and offers a quicker way when one opens up. Every
@@ -1533,11 +1549,11 @@ struct MapScreen: View {
     ) -> some MapContent {
         MapPolyline(coordinates: coordinates)
             .stroke(
-                color.mix(with: .black, by: 0.45).opacity(0.85),
+                RouteLineStyle.edge(for: color),
                 style: StrokeStyle(lineWidth: width + casingWidth, lineCap: .round, lineJoin: .round, dash: dash)
             )
         MapPolyline(coordinates: coordinates)
-            .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
+            .stroke(RouteLineStyle.fill(for: color), style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
     }
 
     /// The published colour of the service a station is being used on, so a J stop is ringed in
@@ -1558,9 +1574,8 @@ struct MapScreen: View {
     /// the route's own colour shows through — so partial data degrades into "no warning here"
     /// rather than into a gap in the line.
     ///
-    /// Narrower than the route underneath it on purpose. Apple insets the colour so the route's
-    /// own casing still reads as a continuous line running under the warning, instead of the
-    /// amber becoming a differently-coloured route of its own.
+    /// Full width with its own darker edge, as Apple draws it: the slow stretch *is* the line
+    /// there, amber or red end to end, rather than a thin stripe inside a blue one.
     @MapContentBuilder
     private func congestionOverlay(for route: RouteOption, width: CGFloat, after progressIndex: Int? = nil) -> some MapContent {
         ForEach(route.congestionSpans) { span in
@@ -1568,21 +1583,20 @@ struct MapScreen: View {
             if let color = span.level.overlayColor, ahead.count > 1 {
                 MapPolyline(coordinates: ahead)
                     .stroke(
-                        color,
-                        style: StrokeStyle(lineWidth: width - 2, lineCap: .round, lineJoin: .round)
+                        RouteLineStyle.edge(for: color),
+                        style: StrokeStyle(lineWidth: width + 3, lineCap: .butt, lineJoin: .round)
                     )
+                MapPolyline(coordinates: ahead)
+                    .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .butt, lineJoin: .round))
             }
         }
     }
 
     /// The route line while a trip is actually running.
     ///
-    /// `routeStroke`'s two layers with a third underneath: a soft white edge separating the
-    /// route from whatever it happens to be crossing. Apple's navigation line reads as sitting
-    /// *above* the map rather than being drawn into it, and that outer edge is the whole trick —
-    /// without it a blue route crossing a blue-grey arterial, or running along water, loses its
-    /// own boundary at exactly the moment you're trying to follow it at speed. The casing is
-    /// darker and wider here than when you're only previewing a route, for the same reason.
+    /// `routeStroke` with a wider edge, so the line holds its shape at speed. The white halo that
+    /// used to sit under it is gone: Apple's line is a blue ribbon with a deeper-blue edge and
+    /// nothing else, and the halo made ours look outlined twice.
     @MapContentBuilder
     private func navigationRouteStroke(
         coordinates: [CLLocationCoordinate2D],
@@ -1592,16 +1606,11 @@ struct MapScreen: View {
     ) -> some MapContent {
         MapPolyline(coordinates: coordinates)
             .stroke(
-                .white.opacity(0.55),
-                style: StrokeStyle(lineWidth: width + 8, lineCap: .round, lineJoin: .round, dash: dash)
-            )
-        MapPolyline(coordinates: coordinates)
-            .stroke(
-                color.mix(with: .black, by: 0.5).opacity(0.95),
+                RouteLineStyle.edge(for: color),
                 style: StrokeStyle(lineWidth: width + 4, lineCap: .round, lineJoin: .round, dash: dash)
             )
         MapPolyline(coordinates: coordinates)
-            .stroke(color, style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
+            .stroke(RouteLineStyle.fill(for: color), style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round, dash: dash))
     }
 
     /// Where to draw the user: pulled onto the route while a trip is running, the raw fix
