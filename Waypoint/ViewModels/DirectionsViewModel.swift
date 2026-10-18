@@ -5,7 +5,7 @@ import Observation
 @Observable
 @MainActor
 final class DirectionsViewModel {
-    enum Mode: CaseIterable, Hashable {
+    enum Mode: String, CaseIterable, Hashable {
         case automobile, walking, transit, cycling
 
         var symbolName: String {
@@ -31,13 +31,13 @@ final class DirectionsViewModel {
             case .automobile: return .automobile
             case .walking: return .walking
             case .transit: return .transit
-            case .cycling: return .automobile // MapKit doesn't have cycling yet in older iOS
+            case .cycling: return .cycling
             }
         }
 
-        var mapKitCanRoute: Bool {
-            self == .automobile || self == .walking || self == .transit
-        }
+        /// Driving and cycling both travel roads at speed, so they get the tilted, speed-linked
+        /// follow camera. Walking and transit get the flat overhead view instead.
+        var usesRoadCamera: Bool { self == .automobile || self == .cycling }
     }
 
     var mode: Mode = .automobile {
@@ -109,16 +109,14 @@ final class DirectionsViewModel {
     private var origin: CLLocation?
     private var calcTask: Task<Void, Never>?
     private let routesService = AppleRoutesService()
+    private let drivingService = DrivingRoutesService()
     private let transitService = GoogleTransitService()
+    private let bicycleService = BicycleRoutesService()
 
     func start(destination: MKMapItem, from origin: CLLocation?) {
         self.destination = destination
         self.origin = origin
-        if !mode.mapKitCanRoute {
-            mode = .automobile
-        } else {
-            scheduleCalculation()
-        }
+        scheduleCalculation()
     }
 
     func updateOrigin(_ location: CLLocation) {
@@ -129,6 +127,7 @@ final class DirectionsViewModel {
 
     func stop() {
         calcTask?.cancel()
+        isCalculating = false
         destination = nil
         origin = nil
         stops = []
@@ -188,6 +187,13 @@ final class DirectionsViewModel {
 
     private func scheduleCalculation() {
         calcTask?.cancel()
+        // Invalidate immediately: during the debounce an old drive must not remain
+        // selectable after the rider has switched to walking, transit, or cycling.
+        routeOptions = []
+        selectedRouteID = nil
+        errorMessage = nil
+        isCalculating = destination != nil && origin != nil
+        onRoutesChanged?([], nil)
         calcTask = Task {
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
@@ -208,19 +214,35 @@ final class DirectionsViewModel {
         }
         isCalculating = true
         errorMessage = nil
-        routeOptions = []
-        selectedRouteID = nil
-        onRoutesChanged?([], nil)
 
         do {
             let options: [RouteOption]
-            if mode == .transit {
+            if mode == .cycling {
+                options = try await bicycleService.routes(
+                    from: origin.coordinate,
+                    to: destination,
+                    stops: stops.map(\.mapItem)
+                )
+            } else if mode == .transit {
                 // MapKit can't do this at all — `MKDirections.calculate()` never returns transit
                 // routes, so this mode always failed until it was moved to Google.
                 options = try await transitService.routes(
                     from: origin.coordinate,
                     to: destination.placemark.coordinate,
-                    departureDate: departureDate
+                    departureDate: departureDate,
+                    arrivalDate: arrivalDate
+                )
+            } else if mode == .automobile {
+                options = try await drivingService.routes(
+                    from: origin.coordinate,
+                    to: destination,
+                    stops: stops.map(\.mapItem),
+                    avoidTolls: avoidTolls,
+                    avoidHighways: avoidHighways,
+                    avoidFerries: avoidFerries,
+                    departureDate: departureDate,
+                    arrivalDate: arrivalDate,
+                    avoiding: reportedIncidentCoordinates?() ?? []
                 )
             } else {
                 options = try await routesService.computeRoutes(
@@ -235,8 +257,19 @@ final class DirectionsViewModel {
                     avoiding: reportedIncidentCoordinates?() ?? []
                 )
             }
+            guard !Task.isCancelled else { return }
             applyOptions(options, emptyMessage: "No \(mode.label.lowercased()) route found.")
+        } catch BicycleRoutingError.apiNotEnabled {
+            guard !Task.isCancelled else { return }
+            // Naming the actual cause beats a generic failure someone can't act on.
+            errorMessage = "Bike routing needs the Routes API enabled for this app's Google key."
+        } catch GooglePlacesError.missingAPIKey {
+            guard !Task.isCancelled else { return }
+            errorMessage = mode == .cycling
+                ? "Bike routing needs a Google API key."
+                : "Couldn't calculate a \(mode.label.lowercased()) route."
         } catch {
+            guard !Task.isCancelled else { return }
             errorMessage = "Couldn't calculate a \(mode.label.lowercased()) route."
         }
 
@@ -249,8 +282,21 @@ final class DirectionsViewModel {
             errorMessage = emptyMessage
             return
         }
-        routeOptions = options
-        selectedRouteID = options.first?.id
-        onRoutesChanged?(options, options.first)
+        routeOptions = options.map { option in
+            guard !option.transitSteps.isEmpty else { return option }
+            var beaded = option
+            beaded.transitStationDots = TransitStationDotBuilder.dots(
+                steps: option.transitSteps,
+                segments: option.transitSegments,
+                fallbackStops: option.transitStops
+            )
+            // Once, here — not in the map's content closure, which re-runs on every location fix.
+            for index in beaded.transitSegments.indices {
+                beaded.transitSegments[index].snapToTrackAlignment()
+            }
+            return beaded
+        }
+        selectedRouteID = routeOptions.first?.id
+        onRoutesChanged?(routeOptions, routeOptions.first)
     }
 }

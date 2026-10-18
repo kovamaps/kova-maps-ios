@@ -8,6 +8,7 @@ import SwiftUI
 /// top corners — which is the Google Maps treatment, not Apple's. It now sits inset with all four
 /// corners rounded on a tinted glass material, so the map shows around and through it.
 struct NavigationBanner: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let currentInstruction: String
     let nextInstruction: String?
     var distanceToNextStepText: String? = nil
@@ -94,9 +95,9 @@ struct NavigationBanner: View {
         // pushes the banner far enough down the windshield view to hide the road ahead. Apple
         // constrains its driving UI the same way.
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-        .transition(.move(edge: .top).combined(with: .opacity))
-        .animation(.smooth(duration: 0.3), value: currentInstruction)
-        .animation(.smooth(duration: 0.3), value: nextInstruction)
+        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: currentInstruction)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: nextInstruction)
         .accessibilityIdentifier("navigationBanner")
     }
 }

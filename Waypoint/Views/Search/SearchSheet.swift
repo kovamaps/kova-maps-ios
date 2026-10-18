@@ -44,9 +44,13 @@ extension PresentationDetent {
     /// card down with it. Shrink the content first if you shrink this further; going tighter
     /// without that clips the route card and drops the page dots onto it.
     static let directionsRest = PresentationDetent.fraction(0.46)
+    /// Apple's collapsed directions peek: title, Options, share and close, and nothing else.
+    /// Tall enough for exactly that header and no more.
+    static let directionsCollapsed = PresentationDetent.height(78)
 }
 
 struct SearchSheet: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var viewModel: SearchViewModel
     @Bindable var directionsViewModel: DirectionsViewModel
     let currentLocation: CLLocation?
@@ -217,9 +221,9 @@ struct SearchSheet: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .animation(.smooth(duration: 0.3), value: directionsViewModel.isActive)
-        .animation(.smooth(duration: 0.3), value: viewModel.selectedResult)
-        .animation(.smooth(duration: 0.3), value: isSearching)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.selectedResult)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isSearching)
         // Typing anything other than the category's own name means the user has moved on from
         // browsing that category, so the results give way to normal search suggestions.
         .onChange(of: viewModel.queryText) { _, newValue in
@@ -368,7 +372,10 @@ struct SearchSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             sectionHeader("Places") { activeSheet = .savedList(.places) }
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 18) {
+                // Tighter than it looks: the discs got big enough that 18pt of gap pushed the
+                // fourth favourite off screen, and Apple's own row sits nearly shoulder to
+                // shoulder.
+                HStack(alignment: .top, spacing: 8) {
                     ForEach(viewModel.favoritesStore.favorites) { favorite in
                         PlaceCircle(
                             title: favorite.displayTitle,
@@ -822,14 +829,17 @@ private struct PlaceCircle: View {
                         Circle().fill(tint.gradient)
                     }
                     if let emoji, !emoji.isEmpty {
-                        Text(emoji).scaledFont(size: 28, relativeTo: .title)
+                        Text(emoji).scaledFont(size: 38, relativeTo: .title)
                     } else {
                         Image(systemName: symbol)
-                            .scaledFont(size: 28, weight: .semibold, relativeTo: .title)
+                            .scaledFont(size: 38, weight: .semibold, relativeTo: .title)
                             .foregroundStyle(isPlaceholder ? AnyShapeStyle(Color.secondary) : AnyShapeStyle(.white))
                     }
                 }
-                .frame(width: 68, height: 68)
+                // Apple's Places discs are large enough to read as buttons rather than bullets.
+                // The glyph grows with them: held at 28pt it floated in the middle of the disc
+                // instead of filling it the way Apple's does.
+                .frame(width: 92, height: 92)
 
                 Text(title)
                     .font(.footnote.weight(.medium))
@@ -843,7 +853,7 @@ private struct PlaceCircle: View {
                         .lineLimit(1)
                 }
             }
-            .frame(width: 78)
+            .frame(width: 98)
         }
         .buttonStyle(.plain)
         .contextMenu {

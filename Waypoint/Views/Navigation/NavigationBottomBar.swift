@@ -4,12 +4,16 @@ import SwiftUI
 /// into the destination row plus Add Stop, Share ETA, Report an Incident, Voice Controls, and
 /// End Route — matching Apple Maps' navigation sheet.
 struct NavigationBottomBar: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let arrival: String
     let minutes: String
     let distance: String
     let destinationName: String
     var destinationPhone: String?
     var isMuted: Bool = false
+    var isDriving = true
+    var alertsOnly = false
+    var onToggleAlertsOnly: () -> Void = {}
     let onEndRoute: () -> Void
     var onAddStop: () -> Void = {}
     var onShowDetails: () -> Void = {}
@@ -19,7 +23,6 @@ struct NavigationBottomBar: View {
     var onHeightChange: (CGFloat) -> Void = { _ in }
 
     @State private var isExpanded = false
-    @State private var dragTranslation: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -28,13 +31,12 @@ struct NavigationBottomBar: View {
             // an actual control with a real activate action — a bare .onTapGesture on a shape
             // isn't reliably exposed as one.
             Button {
-                withAnimation(.smooth(duration: 0.35)) { isExpanded.toggle() }
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded.toggle() }
             } label: {
                 Capsule()
                     .fill(.secondary.opacity(0.5))
                     .frame(width: 40, height: 5)
-                    .padding(.top, 8)
-                    .padding(.bottom, 4)
+                    .frame(width: 80, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -50,28 +52,21 @@ struct NavigationBottomBar: View {
                 expandedContent
                     .padding(.horizontal, 14)
                     .padding(.bottom, 16)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
             }
         }
         .frame(maxWidth: .infinity)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28))
         .padding(.horizontal, 10)
         .contentShape(Rectangle())
-        .onTapGesture {
-            withAnimation(.smooth(duration: 0.35)) { isExpanded.toggle() }
-        }
-        // simultaneousGesture, not gesture: chaining a plain .gesture(DragGesture(...)) after
-        // .onTapGesture on the same view lets the two recognizers compete instead of coexist,
-        // which made a tap sometimes get eaten trying to resolve against the drag's
-        // minimumDistance — the same class of bug fixed in the search bar's glass capsule.
+        // Dragging can start anywhere on the card, but tap-to-expand belongs only to the
+        // summary/grabber. Tapping a voice or route action must not also collapse its parent.
         .simultaneousGesture(
             DragGesture(minimumDistance: 8)
-                .onChanged { value in dragTranslation = value.translation.height }
                 .onEnded { value in
-                    withAnimation(.smooth(duration: 0.35)) {
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
                         if value.translation.height < -40 { isExpanded = true }
                         else if value.translation.height > 40 { isExpanded = false }
-                        dragTranslation = 0
                     }
                 }
         )
@@ -80,6 +75,7 @@ struct NavigationBottomBar: View {
         } action: { newValue in
             onHeightChange(newValue)
         }
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("navigationBottomBar")
     }
 
@@ -89,9 +85,25 @@ struct NavigationBottomBar: View {
             Spacer()
             stat(value: minutes, label: "min")
             Spacer()
-            stat(value: distance, label: "mi")
+            stat(value: distanceValue, label: distanceUnit)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded.toggle() }
         }
     }
+
+    /// `distance` arrives already formatted with its unit ("0.4 mi"), so it gets split back apart
+    /// to sit under the big number the way Apple stacks it. It used to be hardcoded to "mi",
+    /// which was simply wrong on a phone set to kilometres.
+    private var distanceParts: (value: String, unit: String) {
+        let parts = distance.split(separator: " ", maxSplits: 1)
+        guard parts.count == 2 else { return (distance, "") }
+        return (String(parts[0]), String(parts[1]))
+    }
+
+    private var distanceValue: String { distanceParts.value }
+    private var distanceUnit: String { distanceParts.unit }
 
     private func stat(value: String, label: String) -> some View {
         VStack(spacing: 0) {
@@ -109,12 +121,16 @@ struct NavigationBottomBar: View {
             destinationRow
 
             VStack(spacing: 0) {
+                if isDriving {
                 actionRow(icon: "plus", tint: .blue, title: "Add Stop", action: onAddStop)
                 Divider().padding(.leading, 56)
+                }
                 shareETARow
                 Divider().padding(.leading, 56)
+                if isDriving {
                 actionRow(icon: "exclamationmark.bubble.fill", tint: .red, title: "Report an Incident", action: onReportIncident)
                 Divider().padding(.leading, 56)
+                }
                 actionRow(icon: "list.bullet", tint: .blue, title: "Details", action: onShowDetails)
                 Divider().padding(.leading, 56)
                 actionRow(
@@ -123,6 +139,11 @@ struct NavigationBottomBar: View {
                     title: isMuted ? "Sound Off" : "Sound On",
                     action: onToggleMute
                 )
+                if isDriving {
+                    actionRow(icon: "exclamationmark.bubble", tint: .secondary,
+                              title: alertsOnly ? "Alerts Only: On" : "Alerts Only: Off",
+                              action: onToggleAlertsOnly)
+                }
             }
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
 
@@ -177,7 +198,7 @@ struct NavigationBottomBar: View {
                     .scaledFont(size: 20, relativeTo: .title3)
                     .foregroundStyle(.green)
                     .frame(width: 30)
-                Text("Share ETA")
+                Text("Share Current ETA")
                     .font(.title3)
                     .foregroundStyle(.primary)
                 Spacer()

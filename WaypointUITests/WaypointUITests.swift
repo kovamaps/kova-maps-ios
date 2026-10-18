@@ -367,8 +367,8 @@ final class WaypointUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 2.0)
         attachScreenshot("07b-directions-walk")
 
-        // Bike uses Google Routes; whether it returns routes or an "enable API" notice,
-        // the app must stay foregrounded and not crash.
+        // Bike is real Google bicycle routing; whether it returns routes or an honest "Routes API
+        // isn't enabled" notice, the app must stay foregrounded and not crash.
         app.buttons["Bike"].tap()
         Thread.sleep(forTimeInterval: 3.0)
         XCTAssertEqual(app.state, .runningForeground, "Bike mode should be handled gracefully in-app")

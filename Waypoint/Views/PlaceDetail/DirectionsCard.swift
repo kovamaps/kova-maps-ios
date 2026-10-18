@@ -2,6 +2,8 @@ import MapKit
 import SwiftUI
 
 struct DirectionsCard: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var viewModel: DirectionsViewModel
     /// Read (not written) so the card knows whether it's been pulled to full height: at rest it
     /// pages through routes one at a time, expanded it lists them all, like Apple Maps.
@@ -21,36 +23,55 @@ struct DirectionsCard: View {
     let onShowSteps: (RouteOption) -> Void
 
     @Namespace private var modeNamespace
+    @State private var showsTiming = false
+    @State private var arriveBy = false
+    @State private var chosenTime = Date().addingTimeInterval(3600)
 
     private var isExpanded: Bool { detent == .large }
+    private var isCollapsed: Bool { detent == .directionsCollapsed }
 
     var body: some View {
         VStack(spacing: 0) {
             // Header stays pinned so the close button is reachable at every detent height.
             header
                 .padding(.horizontal)
-                .padding(.top, 44)
-                .padding(.bottom, 4)
+                // Collapsed hugs its own content the way Apple's peek does. The 44pt clearance is
+                // sized for the taller detents, where content sits below the header — leaving it
+                // in place when there's nothing underneath is what left the dead band under
+                // "Options".
+                .padding(.top, isCollapsed ? 20 : 44)
+                .padding(.bottom, isCollapsed ? 8 : 4)
 
             // A ScrollView always fills its container regardless of how tall its content
             // actually is — that's what left dead space below the route card at rest. Only
             // scroll once genuinely expanded (a long alternates/transit list can overflow);
             // at rest the content sizes itself and the sheet detent is measured to match it.
-            if isExpanded {
-                ScrollView {
+            // Collapsed shows the header and nothing else. The full card used to stay mounted at
+            // this height, so ~400pt of content overflowed a short sheet and SwiftUI clipped the
+            // top off — which is how the mode picker ended up jammed under the grabber with the
+            // title, Options and close button pushed off screen entirely.
+            if !isCollapsed {
+                if isExpanded || dynamicTypeSize.isAccessibilitySize {
+                    ScrollView {
+                        contentStack
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollBounceBehavior(.basedOnSize)
+                } else {
                     contentStack
                 }
-                .scrollIndicators(.hidden)
-                .scrollBounceBehavior(.basedOnSize)
-            } else {
-                contentStack
             }
         }
-        .fixedSize(horizontal: false, vertical: !isExpanded)
-        .animation(.smooth(duration: 0.3), value: viewModel.mode)
-        .animation(.smooth(duration: 0.3), value: viewModel.selectedRouteID)
-        .animation(.smooth(duration: 0.3), value: viewModel.isCalculating)
-        .animation(.smooth(duration: 0.3), value: isExpanded)
+        .fixedSize(horizontal: false, vertical: !isExpanded && !dynamicTypeSize.isAccessibilitySize)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.mode)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.selectedRouteID)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.isCalculating)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isExpanded)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showsTiming)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isCollapsed)
+        .onChange(of: dynamicTypeSize, initial: true) { _, size in
+            if size.isAccessibilitySize { detent = .large }
+        }
     }
 
     private var contentStack: some View {
@@ -58,6 +79,32 @@ struct DirectionsCard: View {
             modePicker
             endpointsCard
             optimizeStopsRow
+            if showsTiming {
+                // Grouped and given a transition on purpose: three bare controls appearing
+                // instantly in the middle of the card shoved everything below them down a step,
+                // which reads as a glitch rather than a panel opening.
+                VStack(spacing: 10) {
+                    Picker("Timing", selection: $arriveBy) {
+                        Text("Leave at").tag(false)
+                        Text("Arrive by").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+
+                    DatePicker("Travel time", selection: $chosenTime, in: Date()...)
+                        .datePickerStyle(.compact)
+
+                    Button("Apply Time") {
+                        viewModel.departureDate = arriveBy ? nil : chosenTime
+                        viewModel.arrivalDate = arriveBy ? chosenTime : nil
+                        showsTiming = false
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity)
+                }
+                .padding(12)
+                .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14))
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
 
             if viewModel.isCalculating {
                 ProgressView()
@@ -91,6 +138,7 @@ struct DirectionsCard: View {
                 headerCircleIcon("square.and.arrow.up")
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Share directions")
 
             Spacer(minLength: 0)
 
@@ -107,6 +155,7 @@ struct DirectionsCard: View {
                 headerCircleIcon("xmark")
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Close directions")
             .accessibilityIdentifier("closeDirectionsButton")
         }
     }
@@ -115,12 +164,18 @@ struct DirectionsCard: View {
     /// row in the card. The chip names the active preference so it's obvious when one is on.
     private var optionsMenu: some View {
         Menu {
+            if viewModel.mode == .automobile {
             Section("Avoid on driving routes") {
                 Toggle("Tolls", isOn: $viewModel.avoidTolls)
                 Toggle("Highways", isOn: $viewModel.avoidHighways)
-                Toggle("Ferries", isOn: $viewModel.avoidFerries)
+                Text("Ferry avoidance is unavailable.")
+            }
             }
             Section("Timing") {
+                Button("Choose departure or arrival time…") {
+                    detent = .large
+                    showsTiming = true
+                }
                 // A quick way to set departure time. A more robust UI would use a DatePicker in a sheet.
                 Button("Leave Now") {
                     viewModel.departureDate = nil
@@ -156,7 +211,7 @@ struct DirectionsCard: View {
             // Apple's share/close buttons are noticeably chunkier than ours were, and they're
             // glass rather than a flat material disc — on a dark map the material read as a
             // solid black circle instead of picking up what's behind it.
-            .frame(width: 40, height: 40)
+            .frame(width: 44, height: 44)
             .glassEffect(.regular.interactive(), in: Circle())
     }
 
@@ -237,7 +292,7 @@ struct DirectionsCard: View {
                     isPlaceholder: false
                 )
                 
-                // Only driving supports waypoints — walking/cycling/transit routing can't
+                // Only driving supports waypoints — walking/transit routing can't
                 // honour a stop in the middle, and Apple leaves the row out in those modes too.
                 // Dropping it in transit also buys the route card the height it needs: with Add
                 // Stop present the card overflowed the sheet, and an overflowing top-aligned
@@ -301,8 +356,8 @@ struct DirectionsCard: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .animation(.smooth(duration: 0.25), value: viewModel.isOptimizingStops)
-            .animation(.smooth(duration: 0.25), value: viewModel.stopOrderNotice)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: viewModel.isOptimizingStops)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: viewModel.stopOrderNotice)
         }
     }
 
@@ -374,7 +429,7 @@ struct DirectionsCard: View {
         .contentShape(Rectangle())
     }
 
-    // MARK: Drive / Walk / Bike — route options
+    // MARK: Drive / Walk / Transit — route options
 
     /// At rest the card shows one route at a time; swiping sideways moves through the
     /// alternates and re-highlights the matching line on the map, like Apple Maps.
@@ -464,26 +519,17 @@ struct DirectionsCard: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
 
-                if viewModel.mode == .cycling {
+                if viewModel.mode == .cycling, option.requiresWalking {
+                    // Google's own step travel modes said so. Nothing here is inferred from the
+                    // shape of the route — if it doesn't say walk, this row doesn't appear.
                     HStack(spacing: 5) {
-                        Image(systemName: "chart.line.uptrend.xyaxis")
+                        Image(systemName: "exclamationmark.circle.fill")
                             .font(.caption2)
-                        Text("Mostly flat")
+                        Text("May require walking")
                             .font(.subheadline.weight(.regular))
+                            .lineLimit(1)
                     }
-                    .foregroundStyle(.secondary)
-
-                    HStack(spacing: 5) {
-                        Image(systemName: "figure.biking")
-                            .scaledFont(size: 9, weight: .bold, relativeTo: .caption2)
-                            .foregroundStyle(.white)
-                            .padding(3)
-                            .background(Color.blue, in: Circle())
-                        Text("Bike lanes and side roads")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.primary)
-                    }
-                    .padding(.top, 1)
+                    .foregroundStyle(.orange)
                 } else if option.passesReportedIncident {
                     // Only ever set when every alternate goes through the reported problem, so
                     // this is "there's no way round it", not "we picked the bad one".

@@ -25,6 +25,27 @@ enum MapMode: String, CaseIterable, Identifiable {
     /// a standard map. See `MTASubwayLines`.
     var showsTransitLines: Bool { self == .transit }
 
+    /// What survives on the transit map.
+    ///
+    /// Apple's transit mode is about the network, not the neighbourhood: stations and the things
+    /// you orient by, with the shops and restaurants dropped. Ours ran `.all` here, so picking
+    /// Transit gave you Explore's wall of nail salons and delis with subway lines threaded
+    /// through it — the lines you actually switched modes to see were the hardest thing on the
+    /// map to pick out.
+    ///
+    /// Landmarks, parks, stadiums and museums stay because they're how you place yourself
+    /// against a subway map; a bodega isn't.
+    /// Computed rather than a stored `static let`: `PointOfInterestCategories` isn't
+    /// `Sendable`, so a global constant of one can't cross isolation boundaries under strict
+    /// concurrency. Building it on demand costs nothing next to rendering the map.
+    private var transitPointsOfInterest: PointOfInterestCategories {
+        // No `.publicTransport`: the map draws its own station labels, carrying the service
+        // bullets MapKit's don't, and leaving MapKit's on put two labels on every station.
+        .including([
+            .airport, .landmark, .nationalMonument, .park, .stadium, .museum
+        ])
+    }
+
     var style: MapStyle {
         switch self {
         // `.realistic` is what gives you Apple's 3D buildings and terrain once the map is
@@ -41,7 +62,7 @@ enum MapMode: String, CaseIterable, Identifiable {
         case .transit:
             // The one exception: subway lines are drawn as flat overlays on top of this, and
             // raised buildings push them behind geometry they're meant to sit over.
-            .standard(elevation: .flat, pointsOfInterest: .all, showsTraffic: false)
+            .standard(elevation: .flat, pointsOfInterest: transitPointsOfInterest, showsTraffic: false)
         case .satellite:
             // Apple's "Satellite" keeps road and place labels over the imagery, which is
             // `.hybrid`. Plain `.imagery` drops every label and reads as a different mode.

@@ -74,15 +74,23 @@ final class TrafficReportsService {
         }
     }
 
-    /// Pulls in nearby reports from everyone else. Gentle on purpose — once a minute, and only
-    /// after moving far enough for the answer to change.
+    /// How long a stationary phone waits before refreshing anyway, ignoring the distance gate.
+    private static let stationaryRefreshInterval: TimeInterval = 300
+
+    /// Pulls in nearby reports from everyone else. Gentle on purpose — at most once a minute, and
+    /// normally only after moving far enough for the answer to change.
     func refreshIfNeeded(near coordinate: CLLocationCoordinate2D) async {
         pruneStale()
         guard backend.isConfigured else { return }
 
         let now = Date()
-        guard now.timeIntervalSince(lastFetch) >= 60 else { return }
-        if let last = lastFetchCentre {
+        let elapsed = now.timeIntervalSince(lastFetch)
+        guard elapsed >= 60 else { return }
+        // Moving far enough is the usual reason the answer changes — but sitting still in a jam is
+        // exactly when someone else's report next to you matters most, and requiring both a minute
+        // *and* five kilometres meant a stopped car never refreshed at all. Standing still now just
+        // puts you on a slower clock instead of shutting the updates off.
+        if let last = lastFetchCentre, elapsed < Self.stationaryRefreshInterval {
             let moved = CLLocation(latitude: last.latitude, longitude: last.longitude)
                 .distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
             guard moved >= 5_000 else { return }
