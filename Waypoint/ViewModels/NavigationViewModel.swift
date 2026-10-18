@@ -288,6 +288,12 @@ final class NavigationViewModel {
         announceFirstStep(of: newRoute)
     }
 
+    /// Replaces the traffic colouring on the route being driven, without touching guidance.
+    func updateCongestion(_ spans: [CongestionSpan], forRouteID routeID: RouteOption.ID) {
+        guard route?.id == routeID else { return }
+        route?.congestionSpans = spans
+    }
+
     /// Inserts a stop found via search-along-route and asks the caller to recompute the path
     /// through it. Appended to the end of `intermediateStops` — since results are only ever
     /// surfaced from points ahead of the driver on the remaining route, a new stop is always
