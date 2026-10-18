@@ -59,4 +59,17 @@ final class AppleTrafficEstimatorTests: XCTestCase {
         XCTAssertEqual(span.coordinates(after: 3).count, 3)
         XCTAssertTrue(span.coordinates(after: 6).isEmpty)
     }
+
+    /// On a long straight road the colour starts at the car, not at the last route point behind it.
+    func testTrafficStartsAtTheCarNotTheLastPointBehindIt() throws {
+        let route = line(8)
+        let span = try XCTUnwrap(CongestionSpan.spans(from: [(start: 2, end: 5, level: .slow)], on: route).first)
+        let car = CLLocationCoordinate2D(latitude: (route[3].latitude + route[4].latitude) / 2, longitude: -118.3)
+
+        let ahead = span.coordinates(after: 3, startingAt: car)
+        XCTAssertEqual(ahead.count, 3)
+        XCTAssertEqual(try XCTUnwrap(ahead.first).latitude, car.latitude, accuracy: 0.000_001)
+        // Still drawn when the car is exactly on the span's first segment.
+        XCTAssertEqual(span.coordinates(after: 2, startingAt: car).first?.latitude ?? 0, car.latitude, accuracy: 0.000_001)
+    }
 }
