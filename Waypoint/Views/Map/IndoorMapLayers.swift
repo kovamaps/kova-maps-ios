@@ -9,7 +9,6 @@ struct IndoorMapLayers: MapContent {
     /// Places with an icon and a name — already thinned to what fits (`IndoorViewModel.declutter`).
     let badges: [IndoorPOI]
     let dots: [IndoorPOI]
-    var roomCategories: [Int64: IndoorPOI.Category] = [:]
     let isDark: Bool
     var onSelect: @MainActor (IndoorPOI) -> Void = { _ in }
 
@@ -26,7 +25,7 @@ struct IndoorMapLayers: MapContent {
     var body: some MapContent {
         ForEach(areas, id: \.id) { feature in
             MapPolygon(coordinates: feature.coordinates)
-                .foregroundStyle(Color(fill(for: feature)))
+                .foregroundStyle(Color(fill(for: feature.kind)))
                 .stroke(Color(outline), lineWidth: 0.75)
         }
         ForEach(lines, id: \.id) { feature in
@@ -52,8 +51,8 @@ struct IndoorMapLayers: MapContent {
             .annotationTitles(.hidden)
         }
         ForEach(places, id: \.id) { poi in
-            // Anchored on the icon, with the name hanging below it, as Apple does.
-            Annotation("", coordinate: poi.coordinate, anchor: .top) {
+            // Anchored on the icon; the name sits to its right, as Apple does.
+            Annotation("", coordinate: poi.coordinate, anchor: .leading) {
                 Button { onSelect(poi) } label: { IndoorPOIBadge(poi: poi) }.buttonStyle(.plain)
             }
             .annotationTitles(.hidden)
@@ -79,24 +78,6 @@ struct IndoorMapLayers: MapContent {
 
     /// Apple's venue palette: slate in dark mode, pale grey in light, corridors a step lighter
     /// than the rooms that open off them.
-    private func fill(for feature: IndoorFeature) -> UIColor {
-        if let category = roomCategories[feature.id], let tint = Self.roomTint(category, isDark: isDark) { return tint }
-        return fill(for: feature.kind)
-    }
-
-    /// Apple's room tints: pale orange for food, pale yellow for shops, pale blue for restrooms.
-    private static func roomTint(_ category: IndoorPOI.Category, isDark: Bool) -> UIColor? {
-        switch (category, isDark) {
-        case (.food, false): UIColor(red: 1.00, green: 0.90, blue: 0.82, alpha: 0.97)
-        case (.shop, false): UIColor(red: 1.00, green: 0.95, blue: 0.80, alpha: 0.97)
-        case (.restroom, false): UIColor(red: 0.88, green: 0.92, blue: 1.00, alpha: 0.97)
-        case (.food, true): UIColor(red: 0.52, green: 0.42, blue: 0.40, alpha: 0.95)
-        case (.shop, true): UIColor(red: 0.50, green: 0.47, blue: 0.40, alpha: 0.95)
-        case (.restroom, true): UIColor(red: 0.38, green: 0.45, blue: 0.62, alpha: 0.95)
-        default: nil
-        }
-    }
-
     private func fill(for kind: IndoorFeature.Kind) -> UIColor {
         if isDark {
             switch kind {
@@ -134,64 +115,66 @@ enum IndoorPOIStyle {
         }
     }
 
-    /// Name colour: a darker shade of the icon's, as Apple tints place names by category.
-    static func labelColor(for category: IndoorPOI.Category, isDark: Bool) -> Color {
-        if isDark {
-            switch category {
-            case .food: return Color(red: 1.0, green: 0.68, blue: 0.45)
-            case .shop: return Color(red: 1.0, green: 0.84, blue: 0.40)
-            default: return Color(white: 0.92)
-            }
-        }
-        switch category {
-        case .food: return Color(red: 0.78, green: 0.33, blue: 0.08)
-        case .shop: return Color(red: 0.62, green: 0.45, blue: 0.0)
-        case .transit, .restroom, .info: return Color(red: 0.12, green: 0.36, blue: 0.80)
-        default: return Color(white: 0.3)
-        }
-    }
-
     static func symbol(for poi: IndoorPOI) -> String {
+        let name = poi.name.lowercased()
+        let hint = (poi.hint ?? "").replacingOccurrences(of: "MKPOICategory", with: "").lowercased()
+        func has(_ words: String...) -> Bool { words.contains { name.contains($0) || hint == $0 } }
         switch poi.category {
         case .food:
-            let name = poi.name.lowercased()
-            if name.contains("coffee") || name.contains("starbucks") || name.contains("dunkin") || name.contains("cafe") {
-                return "cup.and.saucer.fill"
-            }
+            if has("lounge", "bar", "pub", "nightlife", "brewery", "winery", "wine", "cocktail") { return "wineglass.fill" }
+            if has("coffee", "starbucks", "dunkin", "cafe", "café", "espresso", "tea") { return "cup.and.saucer.fill" }
+            if has("mcdonald", "burger", "shake shack", "wendy", "fast_food", "chick") { return "takeoutbag.and.cup.and.straw.fill" }
+            if has("bakery", "bagel", "pastry", "donut") { return "birthday.cake.fill" }
+            if has("ice cream", "gelato", "ice_cream") { return "snowflake" }
             return "fork.knife"
-        case .shop: return "bag.fill"
+        case .shop:
+            if has("lego", "toy") { return "teddybear.fill" }
+            if has("hugo boss", "kors", "clothes", "apparel", "fashion", "polo", "coach", "boutique") { return "tshirt.fill" }
+            if has("pharmacy", "hudson", "cvs", "duane", "chemist") { return "cross.case.fill" }
+            if has("book", "news") { return "book.fill" }
+            if has("electronic", "tech", "inmotion", "headphone", "mobile_phone") { return "headphones" }
+            if has("beauty", "cosmetics", "perfume", "sephora", "mac ") { return "sparkles" }
+            if has("chocolate", "candy", "confectionery", "sweets") { return "gift.fill" }
+            if has("jewel", "watch") { return "diamond.fill" }
+            return "bag.fill"
         case .restroom: return "figure.dress.line.vertical.figure"
         case .transit: return "tram.fill"
         case .gate: return "airplane"
         case .info: return "info"
-        case .service, .other: return "circle.fill"
+        case .service, .other:
+            if has("currency", "exchange", "bank", "atm") { return "dollarsign" }
+            if has("spa", "xwell", "massage", "salon", "beauty") { return "leaf.fill" }
+            if has("lounge") { return "sofa.fill" }
+            if has("charging") { return "bolt.fill" }
+            if has("elevator") { return "arrow.up.arrow.down" }
+            if has("escalator", "stairs") { return "stairs" }
+            if has("check-in", "ticket", "baggage") { return "suitcase.fill" }
+            return "circle.fill"
         }
     }
 }
 
-/// Apple's place badge: a coloured disc with a white glyph, the name underneath in the
-/// category's colour, wrapping to two short lines rather than running across the neighbours.
+/// Apple's place badge: a coloured disc with a white glyph, the name beside it in plain text with
+/// a halo, wrapping to a few short lines rather than running across the neighbours.
 struct IndoorPOIBadge: View {
     let poi: IndoorPOI
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(spacing: 2) {
+        HStack(spacing: 4) {
             Image(systemName: IndoorPOIStyle.symbol(for: poi))
-                .font(.system(size: 10, weight: .bold))
+                .font(.system(size: 11, weight: .bold))
                 .foregroundStyle(.white)
-                .frame(width: 20, height: 20)
+                .frame(width: 22, height: 22)
                 .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
-                .overlay(Circle().stroke(.white, lineWidth: 1.5))
-                .shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
+                .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 1.5))
+                .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
             Text(poi.name)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(IndoorPOIStyle.labelColor(for: poi.category, isDark: colorScheme == .dark))
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-                .frame(maxWidth: 96)
-                .shadow(color: Color(.systemBackground), radius: 1)
-                .shadow(color: Color(.systemBackground), radius: 1)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(3)
+                .frame(maxWidth: 110, alignment: .leading)
+                .shadow(color: Color(.systemBackground), radius: 1.5)
+                .shadow(color: Color(.systemBackground), radius: 1.5)
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)

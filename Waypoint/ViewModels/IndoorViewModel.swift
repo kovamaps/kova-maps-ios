@@ -26,8 +26,6 @@ final class IndoorViewModel {
     /// Camera distance rounded to steps of 1.4x, so labels re-declutter as you zoom without
     /// redrawing the whole floor on every frame.
     private(set) var zoomStep = 0
-    /// Category of the shop or restaurant occupying each room outline, for Apple's tinted rooms.
-    private(set) var roomCategories: [Int64: IndoorPOI.Category] = [:]
     /// The floor most of the venue is on — where places Apple gives no floor for are shown.
     private var mainLevel: Double?
     private var applePlacesCenter: CLLocation?
@@ -240,7 +238,6 @@ final class IndoorViewModel {
         selectedLevel = nil
         mainLevel = nil
         pois = []
-        roomCategories = [:]
         venueName = nil
         venueCenter = nil
     }
@@ -275,7 +272,7 @@ final class IndoorViewModel {
                 name: name,
                 category: IndoorPOI.category(osmKind: feature.kind, subtype: feature.subtype),
                 level: feature.levels.first,
-                coordinate: feature.centroid, additionalLevels: feature.levels)
+                coordinate: feature.centroid, additionalLevels: feature.levels, hint: feature.subtype)
         }
         var matchedOSM = Set<String>()
         var merged: [IndoorPOI] = []
@@ -289,11 +286,11 @@ final class IndoorViewModel {
             if let twin { matchedOSM.insert(twin.id) }
             let floors = twin?.floors ?? floors(at: place.coordinate, among: osm)
             merged.append(IndoorPOI(id: place.id, name: place.name, category: place.category,
-                                    level: floors.first, coordinate: place.coordinate, additionalLevels: floors))
+                                    level: floors.first, coordinate: place.coordinate, additionalLevels: floors,
+                                    hint: place.hint ?? twin?.hint))
         }
         merged += osm.filter { !matchedOSM.contains($0.id) }
         pois = merged
-        roomCategories = Self.roomCategories(rooms: features, pois: merged)
         venueName = Self.venueName(from: applePlaces, osm: features, near: venueCenter)
     }
 
@@ -311,27 +308,6 @@ final class IndoorViewModel {
         }.min { $0.1 < $1.1 }
         if let nearest, nearest.1 < 25 { return nearest.0.floors }
         return mainLevel.map { [$0] } ?? []
-    }
-
-    /// Each shop or restaurant room, tinted by what's in it — Apple colours a café's room orange
-    /// and a shop's yellow, so the floor reads at a glance.
-    static func roomCategories(rooms: [IndoorFeature], pois: [IndoorPOI]) -> [Int64: IndoorPOI.Category] {
-        var result: [Int64: IndoorPOI.Category] = [:]
-        let tinted: Set<IndoorPOI.Category> = [.food, .shop, .restroom]
-        for room in rooms where room.isArea && [.room, .shop, .amenity].contains(room.kind) {
-            if room.kind == .shop || room.kind == .amenity {
-                let own = IndoorPOI.category(osmKind: room.kind, subtype: room.subtype)
-                if tinted.contains(own) { result[room.id] = own; continue }
-            }
-            // Small rooms only: a concourse tagged as a room contains every shop along it.
-            guard area(of: room.coordinates) < 2_500 else { continue }
-            if let poi = pois.first(where: { tinted.contains($0.category)
-                && !Set($0.floors).isDisjoint(with: room.levels)
-                && contains(room.coordinates, $0.coordinate) }) {
-                result[room.id] = poi.category
-            }
-        }
-        return result
     }
 
     /// Even-odd ray cast; fine at building scale where the earth is flat.

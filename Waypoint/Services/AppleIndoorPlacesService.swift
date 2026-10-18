@@ -87,7 +87,8 @@ enum AppleIndoorPlacesService {
                 name: name,
                 category: IndoorPOI.category(appleRawCategory: item.pointOfInterestCategory?.rawValue, name: name),
                 level: nil,
-                coordinate: coordinate)
+                coordinate: coordinate,
+                hint: item.pointOfInterestCategory?.rawValue)
         }
     }
 }
