@@ -22,6 +22,7 @@ enum UserTrackingMode {
 
 struct MapScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var viewModel = MapViewModel()
     @State private var searchViewModel = SearchViewModel()
     @State private var directionsViewModel = DirectionsViewModel()
@@ -79,6 +80,9 @@ struct MapScreen: View {
     @State private var lastFasterRouteCheck = Date()
     @State private var lastTrafficRefresh: Date = .distantPast
     @State private var isSearchingAlongRoute = false
+    /// Indoor floor plans (airport terminals, big stations) once the camera is close enough.
+    @State private var indoor = IndoorViewModel()
+    @State private var isShowingVenueDirectory = false
     @State private var isAddingNavStop = false
     /// Owned here rather than inside SearchSheet: the sheet's content gets rebuilt when the
     /// detent changes, which reset SearchSheet's local @State and immediately flipped the stop
@@ -190,6 +194,14 @@ struct MapScreen: View {
                     .annotationTitles(.hidden)
                 } else {
                     UserAnnotation()
+                }
+                // Under everything else, so a route or pin is never hidden by a floor plan.
+                if indoor.isShowing {
+                    IndoorMapLayers(features: indoor.visibleFeatures, pois: indoor.visiblePOIs, isDark: colorScheme == .dark) { poi in
+                        let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
+                        item.name = poi.name
+                        searchViewModel.selectMapItem(item)
+                    }
                 }
                 if shouldDrawTransitLines {
                     // `MapPolyline(_:)` over a prebuilt MKPolyline, not `MapPolyline(coordinates:)`
@@ -448,6 +460,7 @@ struct MapScreen: View {
             // in the middle of the map. Leaving the safe area alone keeps it tucked in the
             // bottom-left corner behind the sheet, where it was before and where it isn't in the way.
             .onMapCameraChange(frequency: .onEnd) { context in
+                indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
                 searchViewModel.updateSearchRegion(context.region)
                 mapCenter = context.region.center
                 // 111_320m is a degree of latitude; longitude varies with latitude but the halo
@@ -552,6 +565,7 @@ struct MapScreen: View {
             // Apple Maps opens centred on you with the arrow already filled — it's following
             // before you touch anything. Ours centred on you but reported "not tracking", so the
             // button looked wrong from launch and the first tap appeared to do nothing.
+            applyDebugCameraIfRequested()
             viewModel.onFirstFix = {
                 guard !hasAppliedInitialTracking else { return }
                 hasAppliedInitialTracking = true
@@ -853,6 +867,13 @@ struct MapScreen: View {
             // presentation, which iOS handles correctly.
             // Chained here for the same reason as the steps sheet below: the search sheet is
             // already presented, so a sibling `.sheet` on MapScreen's root would never show.
+            .sheet(isPresented: $isShowingVenueDirectory) {
+                IndoorDirectoryView(venueName: indoor.venueName ?? "Directory", pois: indoor.pois) { poi in
+                    if !poi.floors.contains(indoor.selectedLevel ?? .nan), let level = poi.floors.first { indoor.selectedLevel = level }
+                    isShowingVenueDirectory = false
+                    flyCamera(to: poi.coordinate, distance: 220)
+                }
+            }
             .sheet(isPresented: $isShowingMapModes) {
                 MapModesCard(mode: $mapMode, onClose: { isShowingMapModes = false })
                 .presentationDetents([.height(190)])
@@ -957,6 +978,11 @@ struct MapScreen: View {
     /// actually a drive. Riding the subway with the roads painted red was noise about a road
     /// you're not on.
     private var activeMapStyle: MapStyle {
+        // Apple flattens the buildings inside a venue so the floor plan isn't buried under the
+        // terminal's own 3D roof.
+        if indoor.isShowing, !navigationViewModel.isActive, mapMode != .satellite {
+            return .standard(elevation: .flat, pointsOfInterest: .excludingAll, showsTraffic: false)
+        }
         guard navigationViewModel.isActive else { return mapMode.style }
         let isDriving = directionsViewModel.mode == .automobile
         return .standard(
@@ -1364,6 +1390,27 @@ struct MapScreen: View {
         }
     }
 
+    /// Debug builds only. Kept out of `body`: the modifier chain there is at the edge of what
+    /// the type checker will accept in reasonable time.
+    private func applyDebugCameraIfRequested() {
+        #if DEBUG
+        // `-WaypointDebugCamera "lat,lon,distance"` opens the map at a fixed spot, so a venue can
+        // be checked from `simctl launch` without the camera wandering off to follow the dot.
+        if let raw = UserDefaults.standard.string(forKey: "WaypointDebugCamera") {
+            let parts = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            if parts.count == 3 {
+                hasAppliedInitialTracking = true
+                viewModel.skipInitialCentering()
+                isCameraUserControlled = true
+                trackingMode = .off
+                viewModel.cameraPosition = .camera(MapCamera(
+                    centerCoordinate: CLLocationCoordinate2D(latitude: parts[0], longitude: parts[1]),
+                    distance: parts[2], heading: 0, pitch: 0))
+            }
+        }
+        #endif
+    }
+
     private func handleLocationButtonTap() {
         // Tapping re-center is how the user hands control back to automatic follow.
         isCameraUserControlled = false
@@ -1479,9 +1526,14 @@ struct MapScreen: View {
             }
             Spacer()
             HStack(alignment: .bottom) {
-                if isCloseEnoughForStreetControls {
+                if isCloseEnoughForStreetControls || indoor.isShowing {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
+                            // Apple stacks the floor above 3D and Look Around inside a venue.
+                            if indoor.levels.count > 1 {
+                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
+                                    .transition(.scale.combined(with: .opacity))
+                            }
                             ClearMapButton {
                                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
                                     viewModel.toggle3D(from: currentCamera)
@@ -1494,6 +1546,15 @@ struct MapScreen: View {
                         }
                     }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                if indoor.isShowing, let venue = indoor.venueName, !navigationViewModel.isActive {
+                    IndoorBrowseButton(venueName: venue) {
+                        Haptics.tap()
+                        isShowingVenueDirectory = true
+                    }
+                    .padding(.leading, 8)
+                    .transition(.scale.combined(with: .opacity))
                 }
 
                 Spacer()
@@ -1530,6 +1591,8 @@ struct MapScreen: View {
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
             .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.isShowing)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.venueName)
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)

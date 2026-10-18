@@ -1,0 +1,174 @@
+import CoreLocation
+import XCTest
+@testable import Waypoint
+
+final class IndoorMapTests: XCTestCase {
+    func testLevelParsing() {
+        XCTAssertEqual(IndoorMapParsing.levels(from: "1"), [1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "-1"), [-1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "0;1"), [0, 1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "1-3"), [1, 2, 3])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "-1-1"), [-1, 0, 1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "0.5"), [0.5])
+        XCTAssertEqual(IndoorMapParsing.levels(from: nil), [])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "garbage"), [])
+    }
+
+    func testLevelLabels() {
+        XCTAssertEqual(IndoorLevel(value: -2).label, "B2")
+        XCTAssertEqual(IndoorLevel(value: 0).label, "0")
+        XCTAssertEqual(IndoorLevel(value: 3).label, "3")
+    }
+
+    func testOverpassFeaturesAreBuiltAndFiltered() throws {
+        let json = """
+        {"elements":[
+          {"type":"way","id":1,"tags":{"indoor":"room","level":"1","name":"Gate 4"},
+           "geometry":[{"lat":40.1,"lon":-73.1},{"lat":40.1,"lon":-73.0},{"lat":40.2,"lon":-73.0},{"lat":40.1,"lon":-73.1}]},
+          {"type":"way","id":2,"tags":{"indoor":"wall","level":"1;2"},
+           "geometry":[{"lat":40.1,"lon":-73.1},{"lat":40.2,"lon":-73.1}]},
+          {"type":"way","id":3,"tags":{"indoor":"room"},
+           "geometry":[{"lat":40.1,"lon":-73.1},{"lat":40.1,"lon":-73.0}]},
+          {"type":"way","id":4,"tags":{"shop":"clothes","level":"2","name":"Store"},
+           "geometry":[{"lat":40.1,"lon":-73.1},{"lat":40.1,"lon":-73.0},{"lat":40.2,"lon":-73.0},{"lat":40.1,"lon":-73.1}]}
+        ]}
+        """
+        let features = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features
+        XCTAssertEqual(features.map(\.id), [1, 2, 4], "an open ring tagged as a room can't be filled, so it's dropped")
+        XCTAssertEqual(features[0].kind, .room)
+        XCTAssertTrue(features[0].isArea)
+        XCTAssertEqual(features[1].kind, .wall)
+        XCTAssertEqual(features[1].levels, [1, 2])
+        XCTAssertFalse(features[1].isArea)
+        XCTAssertEqual(features[2].kind, .shop)
+        XCTAssertEqual(features[2].name, "Store")
+    }
+
+    func testFeatureWithoutALevelRemainsUnassigned() throws {
+        let json = """
+        {"elements":[{"type":"way","id":9,"tags":{"indoor":"corridor"},
+          "geometry":[{"lat":1,"lon":1},{"lat":1,"lon":2},{"lat":2,"lon":2},{"lat":1,"lon":1}]}]}
+        """
+        let features = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features
+        XCTAssertEqual(features.first?.levels, [])
+    }
+}
+
+final class IndoorFootprintTests: XCTestCase {
+    private typealias P = OverpassIndoorResponse.Point
+
+    func testSplitOutlineIsStitchedIntoOneRing() {
+        let a = P(lat: 0, lon: 0), b = P(lat: 0, lon: 1), c = P(lat: 1, lon: 1), d = P(lat: 1, lon: 0)
+        // Second segment runs backwards, as relation members often do.
+        let rings = OverpassIndoorResponse.stitch([[a, b, c], [a, d, c]])
+        XCTAssertEqual(rings.count, 1)
+        XCTAssertEqual(rings.first?.count, 5)
+    }
+
+    func testOpenOutlineIsDropped() {
+        let rings = OverpassIndoorResponse.stitch([[P(lat: 0, lon: 0), P(lat: 0, lon: 1)]])
+        XCTAssertTrue(rings.isEmpty)
+    }
+
+    func testTerminalRelationBecomesAFootprint() throws {
+        let json = """
+        {"elements":[{"type":"relation","id":7,"tags":{"type":"multipolygon","aeroway":"terminal","name":"Terminal 4"},
+          "members":[{"type":"way","role":"outer","geometry":[{"lat":0,"lon":0},{"lat":0,"lon":1},{"lat":1,"lon":1}]},
+                     {"type":"way","role":"outer","geometry":[{"lat":1,"lon":1},{"lat":1,"lon":0},{"lat":0,"lon":0}]}]}]}
+        """
+        let features = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features
+        XCTAssertEqual(features.count, 1)
+        XCTAssertEqual(features.first?.kind, .footprint)
+        XCTAssertEqual(features.first?.name, "Terminal 4")
+    }
+}
+
+@MainActor
+final class IndoorAreaTests: XCTestCase {
+    func testAreaOfRoughly100mSquare() {
+        let lat = 40.7, lon = -74.0
+        let dLat = 100 / 111_320.0, dLon = 100 / (111_320.0 * cos(lat * .pi / 180))
+        let ring = [CLLocationCoordinate2D(latitude: lat, longitude: lon),
+                    CLLocationCoordinate2D(latitude: lat, longitude: lon + dLon),
+                    CLLocationCoordinate2D(latitude: lat + dLat, longitude: lon + dLon),
+                    CLLocationCoordinate2D(latitude: lat + dLat, longitude: lon)]
+        XCTAssertEqual(IndoorViewModel.area(of: ring), 10_000, accuracy: 50)
+    }
+}
+
+final class IndoorVenueNameTests: XCTestCase {
+    func testShortNames() {
+        XCTAssertEqual(IndoorBrowseButton.shortName("World Trade Center Transportation Hub - Oculus"), "Oculus")
+        XCTAssertEqual(IndoorBrowseButton.shortName("John F. Kennedy International Airport Terminal 4"), "Terminal 4")
+        XCTAssertEqual(IndoorBrowseButton.shortName("Grand Central Terminal"), "Grand Central Terminal")
+    }
+}
+
+@MainActor
+final class IndoorVenueSelectionTests: XCTestCase {
+    private func building(_ id: Int64, longitude: Double) -> [IndoorFeature] {
+        let ring = [CLLocationCoordinate2D(latitude: 40, longitude: longitude),
+                    CLLocationCoordinate2D(latitude: 40, longitude: longitude + 0.001),
+                    CLLocationCoordinate2D(latitude: 40.001, longitude: longitude + 0.001),
+                    CLLocationCoordinate2D(latitude: 40.001, longitude: longitude),
+                    CLLocationCoordinate2D(latitude: 40, longitude: longitude)]
+        return [IndoorFeature(id: id, kind: .footprint, name: "Building \(id)", levels: [], coordinates: ring, isArea: true)]
+            + (1...8).map { offset in
+                IndoorFeature(id: id + Int64(offset), kind: .shop, name: "Shop \(offset)", levels: [Double(id)],
+                              coordinates: [.init(latitude: 40.0005, longitude: longitude + 0.0005)], isArea: false)
+            }
+    }
+
+    func testNearbyBuildingsDoNotShareFloorsOrShops() throws {
+        let first = building(10, longitude: -74), second = building(30, longitude: -73.998)
+        let venue = try XCTUnwrap(IndoorViewModel.selectVenue(in: first + second,
+            around: .init(latitude: 40.0005, longitude: -73.9995), radius: 600))
+        XCTAssertEqual(venue.footprint.id, 10)
+        XCTAssertEqual(Set(venue.contents.flatMap(\.levels)), [10])
+        XCTAssertEqual(venue.contents.count, 8)
+    }
+
+    func testDefaultFloorUsesMappedPlacesWhenThereAreNoRoomPolygons() {
+        let features = building(10, longitude: -74)
+        XCTAssertEqual(IndoorViewModel.defaultLevel(in: features), 10)
+    }
+
+    func testCameraOutsideCoverageDoesNotEnterIndoorMode() {
+        XCTAssertNil(IndoorViewModel.selectVenue(in: building(10, longitude: -74),
+            around: .init(latitude: 40.01, longitude: -74), radius: 100))
+    }
+
+    func testDecimalCommaAndFractionalBasementsKeepTheirIdentity() {
+        XCTAssertEqual(IndoorMapParsing.levels(from: "2,5;3"), [2.5, 3])
+        XCTAssertEqual(IndoorLevel(value: -0.5).label, "B0.5")
+        XCTAssertEqual(IndoorLevel(value: -0.6).label, "B0.6")
+        XCTAssertEqual(IndoorMapParsing.levels(from: "nan;inf"), [])
+    }
+
+    func testRepeatOnAddsFloorsRatherThanReplacingThem() throws {
+        let json = """
+        {"elements":[{"type":"way","id":1,"tags":{"indoor":"wall","level":"1","repeat_on":"2;3"},
+        "geometry":[{"lat":40,"lon":-74},{"lat":40.001,"lon":-74}]}]}
+        """
+        let feature = try XCTUnwrap(JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features.first)
+        XCTAssertEqual(feature.levels, [1, 2, 3])
+    }
+}
+
+@MainActor
+final class BundledIndoorVenueTests: XCTestCase {
+    func testTerminal4AndGrandCentralUseTheirOwnOutlines() throws {
+        for (file, latitude, longitude, name) in [
+            ("indoor_6774_-12298", 40.6442, -73.7826, "Terminal 4"),
+            ("indoor_6792_-12330", 40.7527, -73.9772, "Grand Central Terminal"),
+            ("indoor_6785_-12336", 40.7114, -74.0112, "World Trade Center Transportation Hub - Oculus")
+        ] {
+            let url = try XCTUnwrap(Bundle.main.url(forResource: file, withExtension: "json"))
+            let features = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(contentsOf: url)).features
+            let venue = try XCTUnwrap(IndoorViewModel.selectVenue(in: features,
+                around: .init(latitude: latitude, longitude: longitude), radius: 220), "Missing venue: \(name)")
+            XCTAssertEqual(venue.footprint.name, name)
+            XCTAssertTrue(venue.contents.allSatisfy { IndoorViewModel.contains(venue.footprint.coordinates, $0.centroid) })
+        }
+    }
+}
