@@ -26,7 +26,24 @@ final class AppleTrafficEstimator {
 
     private let maxChunks = 8
     private let minChunkMeters = 1_200.0
-    private var baselines: [String: Double] = [:]
+    /// 3am drive times per chunk. Saved between launches: empty-road times barely change, and
+    /// every remembered one is a MapKit request not spent, so colours appear sooner.
+    private var baselines: [String: Double]
+    private let baselinesKey = "com.danielguzman.waypoint.trafficBaselines"
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        baselines = defaults.dictionary(forKey: baselinesKey) as? [String: Double] ?? [:]
+    }
+
+    private func rememberBaseline(_ seconds: Double, forKey key: String) {
+        // Bounded so a year of driving doesn't grow this forever; starting over just costs a
+        // few extra requests on the next routes.
+        if baselines.count >= 2_000 { baselines.removeAll() }
+        baselines[key] = seconds
+        defaults.set(baselines, forKey: baselinesKey)
+    }
 
     /// Congestion spans for `coordinates`, from `startIndex` to the end — or nil if MapKit
     /// answered for none of the chunks (offline or throttled), so a caller can keep what it
@@ -132,7 +149,7 @@ final class AppleTrafficEstimator {
             guard let night = await eta(from: start, to: end, departing: Self.nextEmptyRoadTime(after: departureDate ?? Date())),
                   Self.followsRoute(night.distance, alongRouteMeters) else { return nil }
             freeFlow = night.expectedTravelTime
-            baselines[key] = freeFlow
+            rememberBaseline(freeFlow, forKey: key)
         }
         guard let now = await eta(from: start, to: end, departing: departureDate),
               Self.followsRoute(now.distance, alongRouteMeters) else { return nil }
