@@ -231,6 +231,8 @@ struct IndoorPOI: Identifiable, Sendable {
     let level: Double?
     let coordinate: CLLocationCoordinate2D
     var additionalLevels: [Double] = []
+    /// Apple's raw category or OSM's `shop`/`amenity` value — picks the icon (shirt, cocktail…).
+    var hint: String? = nil
 
     var floors: [Double] { Array(Set(additionalLevels + (level.map { [$0] } ?? []))).sorted() }
 
