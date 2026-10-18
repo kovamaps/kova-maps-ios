@@ -11,7 +11,8 @@ final class RecentSearchesStore {
     var onChange: (() -> Void)?
 
     private let defaultsKey = "com.danielguzman.waypoint.recentSearches"
-    private let maxCount = 10
+    static let maxCount = 10
+    private var maxCount: Int { Self.maxCount }
     private let store: KeyValueStore
 
     init(store: KeyValueStore = NSUbiquitousKeyValueStore.default) {

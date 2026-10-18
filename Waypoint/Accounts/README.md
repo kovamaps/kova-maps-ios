@@ -49,5 +49,7 @@ from the on-device credential) — it just doesn't sync anywhere, and `ProfileSh
 Favorites and recents already sync between the user's own Apple devices via
 `NSUbiquitousKeyValueStore` — no account needed for that. An account's job is to reach past that:
 Android, the web, or just a backup that survives losing every Apple device at once. That's the
-whole justification for Postgres existing here, and why sync is deliberately whole-snapshot
-last-writer-wins rather than a fully-merged CloudKit-style store — see `SyncSnapshot`'s doc comment.
+whole justification for Postgres existing here. The server still holds one whole snapshot per
+user, but each device merges before it pushes: it keeps the snapshot it last agreed on with the
+server and three-way merges against it, so an add or delete on one device isn't wiped out by
+another device's next push — see `SyncSnapshot.merged(local:remote:base:)`.

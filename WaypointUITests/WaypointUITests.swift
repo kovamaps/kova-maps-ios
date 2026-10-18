@@ -180,6 +180,13 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Diagnostics"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Last Session"].exists)
         attachScreenshot("05-profile-sheet")
+
+        // Licensing credits for Google, OpenStreetMap (ODbL), Apple Weather and Open-Meteo.
+        let credit = app.links.matching(NSPredicate(format: "label CONTAINS[c] 'OpenStreetMap contributors'")).firstMatch
+        for _ in 0..<4 where !credit.exists { app.swipeUp() }
+        XCTAssertTrue(credit.waitForExistence(timeout: 5), "Profile should credit OpenStreetMap")
+        XCTAssertTrue(app.links.matching(NSPredicate(format: "label CONTAINS[c] 'Google Maps'")).firstMatch.exists)
+        attachScreenshot("05b-data-sources")
         app.buttons["Done"].tap()
         XCTAssertTrue(app.textFields["searchField"].waitForExistence(timeout: 5))
     }
