@@ -56,6 +56,28 @@ final class IndoorViewModel {
     /// Apple's answer so a mapped terminal doesn't flash our version first.
     var drawsOwnFloorPlan: Bool { isShowing && applePlacesLoaded && !appleDrawsVenue }
 
+    /// The listed venue under the camera — what "Browse" offers even where OpenStreetMap has no
+    /// floor plan to find it by.
+    private(set) var knownVenue: KnownVenue?
+
+    /// "JFK", "Brookfield Pl" — nil when there's no venue to browse.
+    var browseTitle: String? {
+        if let knownVenue { return knownVenue.shortName }
+        guard isShowing, let venueName else { return nil }
+        return IndoorBrowseButton.shortName(venueName)
+    }
+
+    var directoryTitle: String { knownVenue?.name ?? venueName ?? "Directory" }
+
+    /// Airport gates from OpenStreetMap, drawn as Apple's yellow tags over Apple's own venue:
+    /// MapKit draws the terminal and its shops for apps, but not the gates.
+    var gateTags: [IndoorPOI] {
+        guard knownVenue != nil || isShowing, !drawsOwnFloorPlan else { return [] }
+        return nearbyGates
+    }
+    /// Every named gate in the loaded map cells, whichever terminal outline it falls in.
+    private(set) var nearbyGates: [IndoorPOI] = []
+
     var visibleFeatures: [IndoorFeature] {
         guard let selectedLevel else { return [] }
         return features.filter {
@@ -124,6 +146,8 @@ final class IndoorViewModel {
 
     func cameraChanged(center: CLLocationCoordinate2D, distance: Double) {
         cameraDistance = distance
+        let venue = distance <= Self.maxCameraDistance ? KnownVenue.at(center) : nil
+        if venue != knownVenue { knownVenue = venue }
         let step = Int((log(max(distance, 1) / 100) / log(1.4)).rounded())
         if step != zoomStep { zoomStep = step }
         latestCenter = center
@@ -150,7 +174,9 @@ final class IndoorViewModel {
                     loaded = await service.load(cell)
                     attempt += 1
                 }
-                let all = await service.cachedFeatures(in: [cell])
+                let neighbours = IndoorMapService.neighbours(of: cell)
+                for neighbour in neighbours { await service.loadStoredOnly(neighbour) }
+                let all = await service.cachedFeatures(in: [cell] + neighbours)
                 guard !Task.isCancelled, generation == self.loadGeneration,
                       let currentCenter = self.latestCenter else { return }
                 if !loaded { self.loadTask = nil }
@@ -159,7 +185,7 @@ final class IndoorViewModel {
         } else {
             let generation = loadGeneration
             Task { [service] in
-                let all = await service.cachedFeatures(in: [cell])
+                let all = await service.cachedFeatures(in: [cell] + IndoorMapService.neighbours(of: cell))
                 guard generation == self.loadGeneration, let currentCenter = self.latestCenter else { return }
                 self.apply(all, around: currentCenter, distance: self.cameraDistance)
             }
@@ -201,8 +227,23 @@ final class IndoorViewModel {
     private func apply(_ all: [IndoorFeature], around center: CLLocationCoordinate2D, distance: Double) {
         var seen = Set<Int64>()
         let unique = all.filter { seen.insert($0.id).inserted }
+        var gateNames = Set<String>()
+        let gates = unique.compactMap { feature -> IndoorPOI? in
+            guard feature.kind == .gate, let name = feature.name, !name.isEmpty,
+                  gateNames.insert(name).inserted else { return nil }
+            return IndoorPOI(id: "gate:\(feature.id)", name: name, category: .gate,
+                             level: feature.levels.first, coordinate: feature.centroid)
+        }
+        if gates.map(\.id) != nearbyGates.map(\.id) { nearbyGates = gates }
         guard let venue = Self.selectVenue(in: unique, around: center, radius: Self.venueRadius(forCameraDistance: distance)) else {
-            reset()
+            // Only clear what an OpenStreetMap venue left behind; resetting on every camera move
+            // would cancel the Apple search below before it ever finished.
+            if venueID != nil || !features.isEmpty { reset() }
+            if knownVenue != nil {
+                // No floor plan here, but Apple has the venue: its places still fill the directory.
+                venueBoundary = Self.square(around: center, halfSide: 400)
+                loadApplePlacesIfNeeded(around: center)
+            }
             return
         }
         if venueID != venue.footprint.id { reset() }
@@ -325,6 +366,13 @@ final class IndoorViewModel {
         }.min { $0.1 < $1.1 }
         if let nearest, nearest.1 < 25 { return nearest.0.floors }
         return mainLevel.map { [$0] } ?? []
+    }
+
+    static func square(around center: CLLocationCoordinate2D, halfSide metres: Double) -> [CLLocationCoordinate2D] {
+        let dLat = metres / 111_320, dLon = metres / (111_320 * cos(center.latitude * .pi / 180))
+        return [(-1, -1), (-1, 1), (1, 1), (1, -1), (-1, -1)].map {
+            CLLocationCoordinate2D(latitude: center.latitude + Double($0.0) * dLat, longitude: center.longitude + Double($0.1) * dLon)
+        }
     }
 
     /// Even-odd ray cast; fine at building scale where the earth is flat.

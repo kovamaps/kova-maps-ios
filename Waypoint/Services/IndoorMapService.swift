@@ -35,6 +35,19 @@ actor IndoorMapService {
 
     func hasLoaded(_ cell: Cell) -> Bool { cache[cell] != nil }
 
+    /// The eight cells around `cell` — a terminal often spills over a cell edge.
+    nonisolated static func neighbours(of cell: Cell) -> [Cell] {
+        (-1...1).flatMap { dr in (-1...1).compactMap { dc in
+            dr == 0 && dc == 0 ? nil : Cell(row: cell.row + dr, column: cell.column + dc)
+        } }
+    }
+
+    /// Loads a cell only from what's bundled or already on disk — never the network, so
+    /// neighbouring cells cost nothing.
+    func loadStoredOnly(_ cell: Cell) {
+        if cache[cell] == nil, let stored = Self.stored(cell) { cache[cell] = stored }
+    }
+
     /// Loads a cell once. A failed request isn't cached, so the next camera move retries it.
     func load(_ cell: Cell) async -> Bool {
         if cache[cell] != nil { return true }
