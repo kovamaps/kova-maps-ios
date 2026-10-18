@@ -1,12 +1,15 @@
 import MapKit
 import SwiftUI
 
-/// The selected floor, drawn the way Apple Maps draws a venue: a lighter footprint, thin room
-/// outlines, category-coloured dots for most places, and icon badges with names for the ones
-/// people look for — food, shops, stations — plus yellow gate tags at airports.
+/// The selected floor, drawn the way Apple Maps draws a venue: a lighter footprint, rooms tinted
+/// by what's in them, an icon and name for every place there's room to label at this zoom, dots
+/// for the rest, and yellow gate tags at airports.
 struct IndoorMapLayers: MapContent {
     let features: [IndoorFeature]
-    let pois: [IndoorPOI]
+    /// Places with an icon and a name — already thinned to what fits (`IndoorViewModel.declutter`).
+    let badges: [IndoorPOI]
+    let dots: [IndoorPOI]
+    var roomCategories: [Int64: IndoorPOI.Category] = [:]
     let isDark: Bool
     var onSelect: @MainActor (IndoorPOI) -> Void = { _ in }
 
@@ -15,16 +18,15 @@ struct IndoorMapLayers: MapContent {
         features.filter(\.isArea).sorted { Self.order($0.kind) < Self.order($1.kind) }
     }
     private var lines: [IndoorFeature] { features.filter { !$0.isArea && $0.coordinates.count > 1 } }
-    private var dots: [IndoorPOI] { Array(pois.filter { !$0.isProminent && $0.category != .gate }.prefix(150)) }
-    /// SwiftUI annotations don't de-clutter the way Mapbox symbols do, so fewer badges than
-    /// there; the directory still lists everything.
-    private var badges: [IndoorPOI] { Array(pois.filter(\.isProminent).prefix(40)) }
-    private var gates: [IndoorPOI] { Array(pois.filter { $0.category == .gate }.prefix(30)) }
+    /// Caps keep a whole-terminal view responsive; declutter already keeps badges to what fits.
+    private var shownDots: [IndoorPOI] { Array(dots.filter { $0.category != .gate }.prefix(250)) }
+    private var places: [IndoorPOI] { Array(badges.filter { $0.category != .gate }.prefix(120)) }
+    private var gates: [IndoorPOI] { Array(badges.filter { $0.category == .gate }.prefix(40)) }
 
     var body: some MapContent {
         ForEach(areas, id: \.id) { feature in
             MapPolygon(coordinates: feature.coordinates)
-                .foregroundStyle(Color(fill(for: feature.kind)))
+                .foregroundStyle(Color(fill(for: feature)))
                 .stroke(Color(outline), lineWidth: 0.75)
         }
         ForEach(lines, id: \.id) { feature in
@@ -34,7 +36,7 @@ struct IndoorMapLayers: MapContent {
                     lineWidth: feature.kind == .wall ? 1 : 2
                 )
         }
-        ForEach(dots, id: \.id) { poi in
+        ForEach(shownDots, id: \.id) { poi in
             Annotation("", coordinate: poi.coordinate, anchor: .center) {
                 Button { onSelect(poi) } label: {
                     Circle()
@@ -49,8 +51,9 @@ struct IndoorMapLayers: MapContent {
             }
             .annotationTitles(.hidden)
         }
-        ForEach(badges, id: \.id) { poi in
-            Annotation("", coordinate: poi.coordinate, anchor: .center) {
+        ForEach(places, id: \.id) { poi in
+            // Anchored on the icon, with the name hanging below it, as Apple does.
+            Annotation("", coordinate: poi.coordinate, anchor: .top) {
                 Button { onSelect(poi) } label: { IndoorPOIBadge(poi: poi) }.buttonStyle(.plain)
             }
             .annotationTitles(.hidden)
@@ -76,6 +79,24 @@ struct IndoorMapLayers: MapContent {
 
     /// Apple's venue palette: slate in dark mode, pale grey in light, corridors a step lighter
     /// than the rooms that open off them.
+    private func fill(for feature: IndoorFeature) -> UIColor {
+        if let category = roomCategories[feature.id], let tint = Self.roomTint(category, isDark: isDark) { return tint }
+        return fill(for: feature.kind)
+    }
+
+    /// Apple's room tints: pale orange for food, pale yellow for shops, pale blue for restrooms.
+    private static func roomTint(_ category: IndoorPOI.Category, isDark: Bool) -> UIColor? {
+        switch (category, isDark) {
+        case (.food, false): UIColor(red: 1.00, green: 0.90, blue: 0.82, alpha: 0.97)
+        case (.shop, false): UIColor(red: 1.00, green: 0.95, blue: 0.80, alpha: 0.97)
+        case (.restroom, false): UIColor(red: 0.88, green: 0.92, blue: 1.00, alpha: 0.97)
+        case (.food, true): UIColor(red: 0.52, green: 0.42, blue: 0.40, alpha: 0.95)
+        case (.shop, true): UIColor(red: 0.50, green: 0.47, blue: 0.40, alpha: 0.95)
+        case (.restroom, true): UIColor(red: 0.38, green: 0.45, blue: 0.62, alpha: 0.95)
+        default: nil
+        }
+    }
+
     private func fill(for kind: IndoorFeature.Kind) -> UIColor {
         if isDark {
             switch kind {
@@ -113,6 +134,23 @@ enum IndoorPOIStyle {
         }
     }
 
+    /// Name colour: a darker shade of the icon's, as Apple tints place names by category.
+    static func labelColor(for category: IndoorPOI.Category, isDark: Bool) -> Color {
+        if isDark {
+            switch category {
+            case .food: return Color(red: 1.0, green: 0.68, blue: 0.45)
+            case .shop: return Color(red: 1.0, green: 0.84, blue: 0.40)
+            default: return Color(white: 0.92)
+            }
+        }
+        switch category {
+        case .food: return Color(red: 0.78, green: 0.33, blue: 0.08)
+        case .shop: return Color(red: 0.62, green: 0.45, blue: 0.0)
+        case .transit, .restroom, .info: return Color(red: 0.12, green: 0.36, blue: 0.80)
+        default: return Color(white: 0.3)
+        }
+    }
+
     static func symbol(for poi: IndoorPOI) -> String {
         switch poi.category {
         case .food:
@@ -131,26 +169,31 @@ enum IndoorPOIStyle {
     }
 }
 
-/// Apple's place badge: a coloured disc with a white glyph, the name beside it.
+/// Apple's place badge: a coloured disc with a white glyph, the name underneath in the
+/// category's colour, wrapping to two short lines rather than running across the neighbours.
 struct IndoorPOIBadge: View {
     let poi: IndoorPOI
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        HStack(spacing: 4) {
+        VStack(spacing: 2) {
             Image(systemName: IndoorPOIStyle.symbol(for: poi))
-                .font(.system(size: 11, weight: .bold))
+                .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(.white)
-                .frame(width: 22, height: 22)
+                .frame(width: 20, height: 20)
                 .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 1.5))
+                .overlay(Circle().stroke(.white, lineWidth: 1.5))
+                .shadow(color: .black.opacity(0.2), radius: 1, y: 0.5)
             Text(poi.name)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.primary)
-                .shadow(color: Color(.systemBackground), radius: 1.5)
-                .shadow(color: Color(.systemBackground), radius: 1.5)
-                .lineLimit(1)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(IndoorPOIStyle.labelColor(for: poi.category, isDark: colorScheme == .dark))
+                .multilineTextAlignment(.center)
+                .lineLimit(2)
+                .frame(maxWidth: 96)
+                .shadow(color: Color(.systemBackground), radius: 1)
+                .shadow(color: Color(.systemBackground), radius: 1)
         }
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(poi.name)
     }

@@ -21,7 +21,15 @@ final class IndoorViewModel {
     private(set) var venueName: String?
     private(set) var venueCenter: CLLocationCoordinate2D?
     private var applePlaces: [IndoorPOI] = []
-    private var cameraDistance = Double.greatestFiniteMagnitude
+    /// Not observed: it changes every frame of a pinch. `zoomStep` is the observed, coarse copy.
+    @ObservationIgnored private var cameraDistance = Double.greatestFiniteMagnitude
+    /// Camera distance rounded to steps of 1.4x, so labels re-declutter as you zoom without
+    /// redrawing the whole floor on every frame.
+    private(set) var zoomStep = 0
+    /// Category of the shop or restaurant occupying each room outline, for Apple's tinted rooms.
+    private(set) var roomCategories: [Int64: IndoorPOI.Category] = [:]
+    /// The floor most of the venue is on — where places Apple gives no floor for are shown.
+    private var mainLevel: Double?
     private var applePlacesCenter: CLLocation?
     private var placesTask: Task<Void, Never>?
 
@@ -43,15 +51,60 @@ final class IndoorViewModel {
         }
     }
 
-    /// Only confirmed floor assignments are drawn. Unknown floors remain in the directory.
+    private var zoomDistance: Double { 100 * pow(1.4, Double(zoomStep)) }
+
+    /// Places on the selected floor.
     var visiblePOIs: [IndoorPOI] {
         guard let selectedLevel else { return [] }
         // Escalators, check-in desks and the like only appear once you're close, as in Apple
         // Maps; from further out they're a grey speckle over the shops people are looking for.
-        let showsServices = cameraDistance < 320
+        let showsServices = zoomDistance < 320
         return pois.filter {
             ($0.floors.contains(selectedLevel))
                 && (showsServices || ![.service, .other, .restroom, .info].contains($0.category))
+        }
+    }
+
+    /// Which places get an icon and a name, and which are just a dot, at the current zoom.
+    var visibleLabels: (badges: [IndoorPOI], dots: [IndoorPOI]) {
+        Self.declutter(visiblePOIs, cameraDistance: zoomDistance)
+    }
+
+    /// Apple Maps shows every shop's name once you're close enough and thins them out as you pull
+    /// back, so names never pile on top of each other. Same here: the floor is cut into cells
+    /// about one label wide at this zoom, and each cell names one place — the rest become dots.
+    static func declutter(_ pois: [IndoorPOI], cameraDistance: Double) -> (badges: [IndoorPOI], dots: [IndoorPOI]) {
+        // A label is ~90pt wide; on a phone the screen spans roughly the camera distance in metres.
+        let cellWidth = max(6, cameraDistance * 0.2)
+        let cellHeight = cellWidth * 0.4
+        var taken = Set<String>()
+        var badges: [IndoorPOI] = [], dots: [IndoorPOI] = []
+        // Shops and food first: they're what people browse a terminal for.
+        let ordered = pois.enumerated().sorted { a, b in
+            let pa = priority(a.element), pb = priority(b.element)
+            return pa == pb ? a.offset < b.offset : pa < pb
+        }.map(\.element)
+        for poi in ordered {
+            guard poi.category != .gate else { badges.append(poi); continue }
+            let point = MKMapPoint(poi.coordinate)
+            let metres = MKMapPointsPerMeterAtLatitude(poi.coordinate.latitude)
+            let column = Int((point.x / metres / cellWidth).rounded(.down))
+            let row = Int((point.y / metres / cellHeight).rounded(.down))
+            if poi.isProminent || cameraDistance < 160, taken.insert("\(row),\(column)").inserted {
+                badges.append(poi)
+            } else {
+                dots.append(poi)
+            }
+        }
+        return (badges, dots)
+    }
+
+    private static func priority(_ poi: IndoorPOI) -> Int {
+        switch poi.category {
+        case .food, .shop: poi.isProminent ? 0 : 2
+        case .transit: 1
+        case .restroom, .info: 3
+        default: 4
         }
     }
 
@@ -59,6 +112,8 @@ final class IndoorViewModel {
 
     func cameraChanged(center: CLLocationCoordinate2D, distance: Double) {
         cameraDistance = distance
+        let step = Int((log(max(distance, 1) / 100) / log(1.4)).rounded())
+        if step != zoomStep { zoomStep = step }
         latestCenter = center
         guard distance <= Self.maxCameraDistance else {
             loadGeneration += 1
@@ -147,6 +202,7 @@ final class IndoorViewModel {
         let previous = selectedLevel
         features = scoped
         venueCenter = venue.footprint.centroid
+        mainLevel = Self.defaultLevel(in: venue.contents)
         loadApplePlacesIfNeeded(around: venueCenter ?? center)
         rebuildPOIs()
         if newLevels != levels { levels = newLevels }
@@ -182,7 +238,9 @@ final class IndoorViewModel {
         features = []
         levels = []
         selectedLevel = nil
+        mainLevel = nil
         pois = []
+        roomCategories = [:]
         venueName = nil
         venueCenter = nil
     }
@@ -193,8 +251,9 @@ final class IndoorViewModel {
         applePlacesCenter = here
         placesTask?.cancel()
         let requestedVenue = venueID
+        let boundary = venueBoundary
         placesTask = Task {
-            let places = await AppleIndoorPlacesService.places(around: center)
+            let places = await AppleIndoorPlacesService.places(covering: boundary, around: center)
             guard !Task.isCancelled, self.venueID == requestedVenue else { return }
             self.applePlaces = places.filter { Self.contains(self.venueBoundary, $0.coordinate) }
             self.rebuildPOIs()
@@ -202,7 +261,10 @@ final class IndoorViewModel {
     }
 
     /// OSM points carry floors; Apple's carry better names and coverage. An Apple place takes the
-    /// floor of an OSM point with the same name nearby, and duplicates of it are dropped.
+    /// floor of an OSM point with the same name nearby, and duplicates of it are dropped. One with
+    /// no twin takes the floor of the room it stands in, then of the nearest mapped place, and
+    /// failing both is shown on the venue's main floor — Apple's search has no floor field, and a
+    /// store left off the map entirely is worse than one shown on the concourse.
     private func rebuildPOIs() {
         let osm: [IndoorPOI] = features.compactMap { feature in
             guard feature.coordinates.count == 1 || feature.kind == .gate || feature.kind == .shop || feature.kind == .amenity,
@@ -225,16 +287,55 @@ final class IndoorViewModel {
                         .distance(from: location) < 60
             }
             if let twin { matchedOSM.insert(twin.id) }
+            let floors = twin?.floors ?? floors(at: place.coordinate, among: osm)
             merged.append(IndoorPOI(id: place.id, name: place.name, category: place.category,
-                                    level: twin?.level, coordinate: place.coordinate, additionalLevels: twin?.floors ?? []))
+                                    level: floors.first, coordinate: place.coordinate, additionalLevels: floors))
         }
         merged += osm.filter { !matchedOSM.contains($0.id) }
         pois = merged
+        roomCategories = Self.roomCategories(rooms: features, pois: merged)
         venueName = Self.venueName(from: applePlaces, osm: features, near: venueCenter)
     }
 
+    /// Floors for a place with no floor of its own: the smallest room around it, else the nearest
+    /// place within a shopfront's width, else the venue's main floor.
+    private func floors(at coordinate: CLLocationCoordinate2D, among osm: [IndoorPOI]) -> [Double] {
+        let room = features
+            .filter { $0.isArea && $0.kind != .footprint && $0.kind != .corridor && $0.kind != .area && !$0.levels.isEmpty }
+            .filter { Self.contains($0.coordinates, coordinate) }
+            .min { Self.area(of: $0.coordinates) < Self.area(of: $1.coordinates) }
+        if let room { return room.levels }
+        let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        let nearest = osm.filter { !$0.floors.isEmpty }.map { poi in
+            (poi, CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude).distance(from: here))
+        }.min { $0.1 < $1.1 }
+        if let nearest, nearest.1 < 25 { return nearest.0.floors }
+        return mainLevel.map { [$0] } ?? []
+    }
+
+    /// Each shop or restaurant room, tinted by what's in it — Apple colours a café's room orange
+    /// and a shop's yellow, so the floor reads at a glance.
+    static func roomCategories(rooms: [IndoorFeature], pois: [IndoorPOI]) -> [Int64: IndoorPOI.Category] {
+        var result: [Int64: IndoorPOI.Category] = [:]
+        let tinted: Set<IndoorPOI.Category> = [.food, .shop, .restroom]
+        for room in rooms where room.isArea && [.room, .shop, .amenity].contains(room.kind) {
+            if room.kind == .shop || room.kind == .amenity {
+                let own = IndoorPOI.category(osmKind: room.kind, subtype: room.subtype)
+                if tinted.contains(own) { result[room.id] = own; continue }
+            }
+            // Small rooms only: a concourse tagged as a room contains every shop along it.
+            guard area(of: room.coordinates) < 2_500 else { continue }
+            if let poi = pois.first(where: { tinted.contains($0.category)
+                && !Set($0.floors).isDisjoint(with: room.levels)
+                && contains(room.coordinates, $0.coordinate) }) {
+                result[room.id] = poi.category
+            }
+        }
+        return result
+    }
+
     /// Even-odd ray cast; fine at building scale where the earth is flat.
-    static func contains(_ ring: [CLLocationCoordinate2D], _ point: CLLocationCoordinate2D) -> Bool {
+    nonisolated static func contains(_ ring: [CLLocationCoordinate2D], _ point: CLLocationCoordinate2D) -> Bool {
         var inside = false
         var j = ring.count - 1
         for i in 0..<ring.count {
@@ -249,7 +350,7 @@ final class IndoorViewModel {
     }
 
     /// Square metres, near enough for comparing buildings with each other.
-    static func area(of ring: [CLLocationCoordinate2D]) -> Double {
+    nonisolated static func area(of ring: [CLLocationCoordinate2D]) -> Double {
         guard ring.count > 2 else { return 0 }
         let metresPerDegreeLat = 111_320.0
         let metresPerDegreeLon = 111_320.0 * cos(ring[0].latitude * .pi / 180)

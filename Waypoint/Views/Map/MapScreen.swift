@@ -197,7 +197,7 @@ struct MapScreen: View {
                 }
                 // Under everything else, so a route or pin is never hidden by a floor plan.
                 if indoor.isShowing {
-                    IndoorMapLayers(features: indoor.visibleFeatures, pois: indoor.visiblePOIs, isDark: colorScheme == .dark) { poi in
+                    IndoorMapLayers(features: indoor.visibleFeatures, badges: indoor.visibleLabels.badges, dots: indoor.visibleLabels.dots, roomCategories: indoor.roomCategories, isDark: colorScheme == .dark) { poi in
                         let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
                         item.name = poi.name
                         searchViewModel.selectMapItem(item)
