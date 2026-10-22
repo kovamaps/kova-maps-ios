@@ -19,7 +19,7 @@ struct DriveScreen: View {
     @State private var searchedPlace: MKMapItem?
 
     private var userCoordinate: CLLocationCoordinate2D? {
-        session.location.currentLocation?.coordinate
+        session.fix?.coordinate
     }
 
     var body: some View {
@@ -45,8 +45,8 @@ struct DriveScreen: View {
                     onLayers: { isShowingLayers = true },
                     onLocation: {
                         map.cycleTracking(
-                            userLocation: session.location.currentLocation,
-                            compassHeading: session.location.currentHeading,
+                            userLocation: session.fix,
+                            compassHeading: session.compassHeading,
                             reduceMotion: reduceMotion
                         )
                     },
@@ -66,9 +66,9 @@ struct DriveScreen: View {
         .task {
             await session.run()
         }
-        .onChange(of: session.location.currentLocation?.timestamp) {
-            guard let fix = session.location.currentLocation else { return }
-            map.follow(fix, compassHeading: session.location.currentHeading, reduceMotion: reduceMotion)
+        .onChange(of: session.fix?.timestamp) {
+            guard let fix = session.fix else { return }
+            map.follow(fix, compassHeading: session.compassHeading, reduceMotion: reduceMotion)
         }
         .onChange(of: session.settings.enabledTypes) {
             session.reevaluate()
@@ -107,8 +107,8 @@ struct DriveScreen: View {
                 self.searchedPlace = nil
                 map.setTracking(
                     .centerOnUser,
-                    userLocation: session.location.currentLocation,
-                    compassHeading: session.location.currentHeading,
+                    userLocation: session.fix,
+                    compassHeading: session.compassHeading,
                     reduceMotion: reduceMotion
                 )
             }
@@ -153,9 +153,53 @@ struct DriveScreen: View {
                 map.focus(on: camera.coordinate, distance: 500, reduceMotion: reduceMotion)
             }
         case .settings:
-            DriveSettingsPanel(settings: session.settings)
+            VStack(alignment: .leading, spacing: 14) {
+                DriveSettingsPanel(settings: session.settings)
+                #if DEBUG
+                Divider()
+                demoDriveRow
+                #endif
+            }
         }
     }
+
+    #if DEBUG
+    @State private var demoUnavailable = false
+
+    private var demoDriveRow: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Demo Drive").font(.subheadline.weight(.semibold))
+                Text(demoUnavailable ? "No cameras loaded nearby yet." : "Drives through the nearest camera.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button(session.isDemoDriving ? "Stop" : "Start") {
+                if session.isDemoDriving {
+                    session.stopDemoDrive()
+                } else {
+                    startDemoDrive()
+                }
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("demoDriveButton")
+        }
+    }
+
+    /// Back to the map in the cockpit view, following the demo car's heading, so the run is seen
+    /// the way a driver would see it.
+    private func startDemoDrive() {
+        demoUnavailable = !session.startDemoDrive(near: map.currentCamera?.centerCoordinate)
+        guard !demoUnavailable else { return }
+        tab = .drive
+        searchedPlace = nil
+        if map.perspective != .cockpit {
+            map.togglePerspective(userLocation: session.fix?.coordinate, reduceMotion: reduceMotion)
+        }
+        map.setTracking(.headingFollow, userLocation: session.fix, compassHeading: nil, reduceMotion: reduceMotion)
+    }
+    #endif
 
     private var searchRegion: MKCoordinateRegion? {
         guard let center = userCoordinate ?? map.currentCamera?.centerCoordinate else { return nil }

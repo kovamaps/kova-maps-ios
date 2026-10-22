@@ -402,3 +402,53 @@ final class DriveCameraTests: XCTestCase {
         XCTAssertEqual(DriveTrackingMode.headingFollow.next, .centerOnUser)
     }
 }
+
+/// The demo drive is only worth having if it really shows the whole alert sequence, so it's run
+/// through the same evaluator a real drive uses.
+final class DemoDriveTests: XCTestCase {
+    private let pole = CLLocationCoordinate2D(latitude: 48.8698, longitude: 2.3376)
+
+    private func camera(heading: Double, beam: Double = 40, at coordinate: CLLocationCoordinate2D? = nil) -> SpeedCamera {
+        SpeedCamera(
+            id: UUID(), coordinate: coordinate ?? pole, headingDegrees: heading,
+            beamAngle: beam, rangeMeters: 100, type: .fixedRadar
+        )
+    }
+
+    func testRouteDrivesIntoTheConeAndPastThePole() {
+        let target = camera(heading: 135)
+        let route = DemoDrive.route(through: target)
+
+        XCTAssertEqual(route.first.map { RadarGeometry.distance(from: $0.coordinate, to: pole) } ?? 0, DemoDrive.leadInMeters, accuracy: 1)
+        XCTAssertEqual(route.first?.course ?? 0, 315, accuracy: 0.001, "drives against the way the camera faces")
+        XCTAssertTrue(route.allSatisfy { $0.speed == DemoDrive.speedMetersPerSecond })
+        // Ends on the far side of the pole, behind the camera.
+        let last = try! XCTUnwrap(route.last)
+        XCTAssertEqual(RadarGeometry.bearing(from: pole, to: last.coordinate), 315, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(RadarGeometry.distance(from: pole, to: last.coordinate), DemoDrive.runOutMeters - 1)
+    }
+
+    func testRouteShowsApproachingThenInZoneThenClear() {
+        let target = camera(heading: 200)
+        let levels = DemoDrive.route(through: target).map {
+            SpeedCameraAlertEvaluator.evaluate(location: $0, cameras: [target])?.level
+        }
+
+        let firstApproach = try! XCTUnwrap(levels.firstIndex(of: .approaching))
+        let firstInZone = try! XCTUnwrap(levels.firstIndex(of: .inZone))
+        XCTAssertLessThan(firstApproach, firstInZone)
+        XCTAssertNil(levels.last ?? .inZone, "the alert clears once the car is past")
+        XCTAssertFalse(levels[firstInZone...].contains(.approaching), "never drops back from in-zone to approaching")
+    }
+
+    func testPicksTheNearestCameraThatHasADirection() {
+        let near = RadarGeometry.destination(from: pole, bearingDegrees: 0, distanceMeters: 100)
+        let far = RadarGeometry.destination(from: pole, bearingDegrees: 0, distanceMeters: 900)
+        let disc = camera(heading: 0, beam: 360, at: near)
+        let cone = camera(heading: 90, at: far)
+
+        XCTAssertEqual(DemoDrive.pickCamera(near: pole, from: [disc, cone])?.id, cone.id)
+        XCTAssertEqual(DemoDrive.pickCamera(near: pole, from: [disc])?.id, disc.id)
+        XCTAssertNil(DemoDrive.pickCamera(near: pole, from: []))
+    }
+}

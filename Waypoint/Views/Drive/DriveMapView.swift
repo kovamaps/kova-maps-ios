@@ -13,7 +13,15 @@ struct DriveMapView: View {
         let mapHeading = controller.currentCamera?.heading ?? 0
 
         Map(position: $controller.cameraPosition) {
-            UserAnnotation()
+            // The real dot would sit still wherever the phone is while the demo car drives off.
+            if let demo = session.demoFix {
+                Annotation("Demo car", coordinate: demo.coordinate, anchor: .center) {
+                    DemoCarPuck(course: demo.course - mapHeading)
+                }
+                .annotationTitles(.hidden)
+            } else {
+                UserAnnotation()
+            }
 
             if session.settings.showsCoverageCones {
                 ForEach(cameras) { camera in
@@ -63,6 +71,24 @@ struct DriveMapView: View {
     private func coneTint(for camera: SpeedCamera, alert: SpeedCameraAlert?) -> Color {
         if let alert, alert.camera.id == camera.id { return alert.level.tint }
         return camera.type.tint
+    }
+}
+
+/// Stands in for the user location dot during a demo drive, pointing the way the car is going.
+private struct DemoCarPuck: View {
+    /// Course relative to the map's rotation.
+    let course: Double
+
+    var body: some View {
+        Image(systemName: "location.north.fill")
+            .font(.system(size: 18, weight: .bold))
+            .foregroundStyle(.white)
+            .rotationEffect(.degrees(course))
+            .frame(width: 36, height: 36)
+            .background(Circle().fill(.blue.gradient))
+            .overlay(Circle().stroke(.white, lineWidth: 3))
+            .shadow(color: .black.opacity(0.3), radius: 4, y: 2)
+            .accessibilityIdentifier("demoCarPuck")
     }
 }
 

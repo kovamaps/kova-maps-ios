@@ -233,7 +233,7 @@ struct NearbyCamerasPanel: View {
     let session: DriveSession
     let onSelect: (SpeedCamera) -> Void
 
-    private var origin: CLLocationCoordinate2D? { session.location.currentLocation?.coordinate }
+    private var origin: CLLocationCoordinate2D? { session.fix?.coordinate }
 
     private var sorted: [(camera: SpeedCamera, distance: Double?)] {
         session.visibleCameras
@@ -255,7 +255,7 @@ struct NearbyCamerasPanel: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(SpeedCamera.CameraType.speedTrap.tint)
-                .disabled(session.location.currentLocation == nil)
+                .disabled(session.fix == nil)
                 .accessibilityIdentifier("reportSpeedTrapButton")
             }
 

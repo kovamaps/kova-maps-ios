@@ -59,6 +59,9 @@ final class DriveSession {
     let settings: DriveSettings
 
     private(set) var alert: SpeedCameraAlert?
+    /// The scripted car's position while a demo drive runs; nil the rest of the time.
+    private(set) var demoFix: CLLocation?
+    private var demoTask: Task<Void, Never>?
 
     init(cameras: SpeedCameraService = SpeedCameraService(), settings: DriveSettings = DriveSettings()) {
         self.cameras = cameras
@@ -68,8 +71,17 @@ final class DriveSession {
     var authorization: CLAuthorizationStatus { location.authorizationStatus }
 
     var isLocationDenied: Bool {
-        authorization == .denied || authorization == .restricted
+        !isDemoDriving && (authorization == .denied || authorization == .restricted)
     }
+
+    var isDemoDriving: Bool { demoFix != nil }
+
+    /// Where the car is: the demo car while one is driving, the GPS otherwise. Everything on the
+    /// drive screen reads this, so a demo drives the map, alerts and HUD exactly as a real fix would.
+    var fix: CLLocation? { demoFix ?? location.currentLocation }
+
+    /// The phone's compass is no use to a scripted car; nil makes heading-follow use its course.
+    var compassHeading: Double? { isDemoDriving ? nil : location.currentHeading }
 
     /// Cameras the settings allow, for both drawing and alerting — a type switched off in
     /// settings shouldn't still buzz the phone.
@@ -83,7 +95,7 @@ final class DriveSession {
     /// Nil when CoreLocation has no valid speed (it reports -1 for that), rather than a zero that
     /// would claim the car is parked.
     var currentSpeed: Int? {
-        guard let speed = location.currentLocation?.speed, speed >= 0 else { return nil }
+        guard let speed = fix?.speed, speed >= 0 else { return nil }
         return Int((usesMiles ? speed * 2.23694 : speed * 3.6).rounded())
     }
 
@@ -104,8 +116,42 @@ final class DriveSession {
         defer { UIApplication.shared.isIdleTimerDisabled = false }
 
         await location.startUpdating { [weak self] fix in
+            // Real fixes wait while a demo drives, or the two would fight over the map.
+            guard self?.isDemoDriving == false else { return }
             self?.handle(fix)
         }
+        stopDemoDrive()
+    }
+
+    // MARK: Demo drive
+
+    /// Drives through the nearest loaded camera. False when there's none to drive to.
+    @discardableResult
+    func startDemoDrive(near center: CLLocationCoordinate2D?) -> Bool {
+        guard let origin = fix?.coordinate ?? center,
+              let camera = DemoDrive.pickCamera(near: origin, from: visibleCameras) else { return false }
+        stopDemoDrive()
+        let route = DemoDrive.route(through: camera)
+        Logger.speedCameras.info("Demo drive through \(camera.type.rawValue), \(route.count) fixes")
+        demoTask = Task { [weak self] in
+            for fix in route {
+                guard let self, !Task.isCancelled else { return }
+                self.demoFix = fix
+                self.handle(fix)
+                try? await Task.sleep(for: DemoDrive.interval)
+            }
+            self?.stopDemoDrive()
+        }
+        return true
+    }
+
+    func stopDemoDrive() {
+        demoTask?.cancel()
+        demoTask = nil
+        guard demoFix != nil else { return }
+        demoFix = nil
+        alert = nil
+        if let real = location.currentLocation { updateAlert(for: real) }
     }
 
     private func handle(_ fix: CLLocation) {
@@ -118,7 +164,7 @@ final class DriveSession {
     /// Re-run when the settings change, so switching a type off clears its alert immediately
     /// instead of on the next fix.
     func reevaluate() {
-        guard let fix = location.currentLocation else { return }
+        guard let fix else { return }
         updateAlert(for: fix)
     }
 
@@ -137,7 +183,7 @@ final class DriveSession {
     }
 
     func reportSpeedTrap() {
-        guard let fix = location.currentLocation else { return }
+        guard let fix else { return }
         cameras.reportSpeedTrap(at: fix)
         Haptics.success()
         updateAlert(for: fix)
