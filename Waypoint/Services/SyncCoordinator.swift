@@ -142,7 +142,12 @@ final class SyncCoordinator {
     func deleteAccount() async throws {
         pushTask?.cancel()
         if backend.isConfigured {
-            try await backend.deleteAccount()
+            // Apple accounts confirm with Apple once more, so the deletion can revoke Waypoint's
+            // access there too. Cancelling that prompt cancels the deletion.
+            let appleCode = accountStore.account?.provider == .apple
+                ? try await AppleSignIn.freshAuthorizationCode()
+                : nil
+            try await backend.deleteAccount(appleAuthorizationCode: appleCode)
         }
         signOut()
     }

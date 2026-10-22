@@ -149,6 +149,8 @@ struct ProfileSheet: View {
             defer { isDeletingAccount = false }
             do {
                 try await coordinator.deleteAccount()
+            } catch ASAuthorizationError.canceled {
+                // They backed out at Apple's confirmation prompt; nothing was deleted.
             } catch {
                 deletionError = "Your account is still active. Check your connection and try again, or contact support. (\(error.localizedDescription))"
             }

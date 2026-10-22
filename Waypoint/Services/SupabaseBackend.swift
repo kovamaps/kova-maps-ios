@@ -88,12 +88,22 @@ final class SupabaseBackend: SyncBackend, Sendable {
         try await client.auth.signOut()
     }
 
-    /// Permanently deletes the signed-in account and everything stored against it, via the
-    /// `delete_my_account` function in `supabase/schema.sql` — the anon key can't delete users
-    /// itself. The session is dropped afterwards since the user it belonged to no longer exists.
-    func deleteAccount() async throws {
+    /// Permanently deletes the signed-in account and everything stored against it.
+    ///
+    /// Goes through the `delete-account` server function, which also revokes Waypoint's access
+    /// with Apple when given a fresh Apple authorization code. Until that function is deployed it
+    /// falls back to the `delete_my_account` database function, which deletes the same data but
+    /// can't talk to Apple. The local session is dropped either way: its user no longer exists.
+    func deleteAccount(appleAuthorizationCode: String?) async throws {
         guard let client else { throw SyncError.notConfigured }
-        try await client.rpc("delete_my_account").execute()
+        do {
+            try await client.functions.invoke(
+                "delete-account",
+                options: FunctionInvokeOptions(body: ["appleAuthorizationCode": appleAuthorizationCode])
+            )
+        } catch FunctionsError.httpError(code: 404, _) {
+            try await client.rpc("delete_my_account").execute()
+        }
         try? await client.auth.signOut(scope: .local)
     }
 

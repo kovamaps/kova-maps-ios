@@ -64,17 +64,16 @@ Status: ✅ done · 🟡 started / needs you · ⛔ not started
 ### App Review blockers
 | | Item | Notes |
 |---|---|---|
-| ✅ | In-app account deletion (guideline 5.1.1(v)) | Profile → Delete Account. **You need to run the new `delete_my_account` block in `supabase/schema.sql`** in the Supabase SQL editor, or the button will show an error. |
+| 🟡 | In-app account deletion (guideline 5.1.1(v)) | Profile → Delete Account. Needs the latest `supabase/schema.sql` run in the Supabase SQL editor. |
 | 🟡 | Privacy policy URL | Drafted in `docs/privacy.md`. Fill in `[SUPPORT EMAIL]` and `[EFFECTIVE DATE]`, then publish (see "Publishing the legal pages"). |
 | 🟡 | Support URL | Drafted in `docs/support.md`. Same placeholders. |
 | 🟡 | Terms of use | Drafted in `docs/terms.md`. Also fill in `[STATE]`. Apple's standard EULA covers the basics, but the driving-safety and speed camera disclaimers matter for a navigation app. |
-| ⛔ | Revoke Sign in with Apple tokens on deletion | Apple expects deleted accounts to also revoke their Apple tokens through Apple's REST API. That needs a server-side secret, so it has to be a Supabase Edge Function rather than app code. Apps are sometimes approved without it, but it's best to build it before launch. |
-| ⛔ | User-generated content rules (guideline 1.2) | Traffic reports are shared between users. Apple wants a way to flag objectionable content and remove abusive users. Reports are only a type and a location (no free text), so the risk is low, but add "Report a problem with this incident" and a support contact. |
+| 🟡 | Revoke Sign in with Apple tokens on deletion | Built: `supabase/functions/delete-account` plus a fresh Apple confirmation in the app. To switch it on: create a Sign in with Apple key (developer.apple.com → Keys), deploy the function, and set its four `APPLE_*` secrets. Until then, deletion falls back to the database function and still removes all data. |
+| 🟡 | User-generated content rules (guideline 1.2) | Built: tapping an incident pin lets you flag it (two flags remove it), hide that driver, or remove your own. Accounts in `blocked_reporters` can't file reports. Needs the latest `schema.sql` run. |
 | 🟡 | Version 1.0.0 | Currently `0.2.0`. Bump it when the release candidate is ready. |
 
 ### Launch risks (won't block review, but can break the app after launch)
-- **OpenStreetMap Overpass API.** Speed limits, lanes, and speed cameras call the free public
-  `overpass-api.de` server. Its [usage policy](https://dev.overpass-api.de/overpass-doc/en/preface/commons.html)
+- **OpenStreetMap Overpass API.** *Partly handled:* every request now goes through `OverpassClient`, which identifies the app, backs off when refused, and falls back to two mirror servers. Still to do: speed limits, lanes, and speed cameras call free public servers. Its [usage policy](https://dev.overpass-api.de/overpass-doc/en/preface/commons.html)
   asks for fewer than about 10,000 requests a day *in total*, and it rate-limits heavy users. With
   real users, Waypoint will hit that. Before launch: cache much more aggressively, run our own
   Overpass instance, or use a paid provider.
