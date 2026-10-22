@@ -64,19 +64,24 @@ struct ReportedIncident: Identifiable {
     /// take back a report you didn't make, and knowing which is yours is the difference between
     /// "I said that" and "somebody said that."
     let isMine: Bool
+    /// The account that filed it, for "hide reports from this driver". Nil for a report made on
+    /// this phone that hasn't come back from the server yet.
+    let reporterID: String?
 
     init(
         id: UUID = UUID(),
         kind: Kind,
         coordinate: CLLocationCoordinate2D,
         reportedAt: Date = Date(),
-        isMine: Bool = true
+        isMine: Bool = true,
+        reporterID: String? = nil
     ) {
         self.id = id
         self.kind = kind
         self.coordinate = coordinate
         self.reportedAt = reportedAt
         self.isMine = isMine
+        self.reporterID = reporterID
     }
 
     /// Reports go stale fast — a lane that was blocked an hour ago usually isn't. Anything older

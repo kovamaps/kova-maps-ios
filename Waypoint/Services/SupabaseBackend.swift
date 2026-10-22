@@ -116,6 +116,28 @@ final class SupabaseBackend: SyncBackend, Sendable {
             .execute()
     }
 
+    /// Flags someone else's report as wrong or abusive. A second flag from another driver deletes
+    /// it server-side (see `supabase/schema.sql`). Flagging the same report twice is a no-op.
+    func flagTrafficReport(id: UUID) async throws {
+        guard let client else { throw SyncError.notConfigured }
+        let userID = try await client.auth.session.user.id
+        try await client
+            .from("traffic_report_flags")
+            // Nothing read back: flags are write-only to the app, so there's no select policy.
+            .upsert(
+                ["report_id": id.uuidString, "flagged_by": userID.uuidString],
+                returning: .minimal,
+                ignoreDuplicates: true
+            )
+            .execute()
+    }
+
+    /// Takes back one of your own reports. Row-level security means it can't touch anyone else's.
+    func deleteTrafficReport(id: UUID) async throws {
+        guard let client else { throw SyncError.notConfigured }
+        try await client.from("traffic_reports").delete().eq("id", value: id.uuidString).execute()
+    }
+
     /// Everyone's recent reports inside a bounding box.
     ///
     /// A box rather than a radius because Postgres can answer it off a plain index without PostGIS
