@@ -88,6 +88,15 @@ final class SupabaseBackend: SyncBackend, Sendable {
         try await client.auth.signOut()
     }
 
+    /// Permanently deletes the signed-in account and everything stored against it, via the
+    /// `delete_my_account` function in `supabase/schema.sql` — the anon key can't delete users
+    /// itself. The session is dropped afterwards since the user it belonged to no longer exists.
+    func deleteAccount() async throws {
+        guard let client else { throw SyncError.notConfigured }
+        try await client.rpc("delete_my_account").execute()
+        try? await client.auth.signOut(scope: .local)
+    }
+
     // MARK: - Traffic reports
 
     /// Files a report against the signed-in account. Reports are per-user rows rather than an

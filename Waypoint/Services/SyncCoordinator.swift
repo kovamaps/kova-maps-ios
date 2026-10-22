@@ -134,6 +134,19 @@ final class SyncCoordinator {
         Task { try? await backend.signOut() }
     }
 
+    /// Deletes the account on the server, then signs out. Throws — and leaves the user signed
+    /// in — if the server couldn't do it, so nobody is told their account is gone when it isn't.
+    ///
+    /// Favorites and recents on this device stay: they were the user's before the account
+    /// existed, and they still sync between their own devices through iCloud, not this server.
+    func deleteAccount() async throws {
+        pushTask?.cancel()
+        if backend.isConfigured {
+            try await backend.deleteAccount()
+        }
+        signOut()
+    }
+
     private func schedulePush() {
         guard isSignedIn, backend.isConfigured else { return }
         pushTask?.cancel()

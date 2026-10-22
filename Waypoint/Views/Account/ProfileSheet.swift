@@ -11,19 +11,20 @@ struct ProfileSheet: View {
 
     private let diagnostics = CrashReportingService.shared
 
-    private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-    }
+    @State private var isConfirmingDeletion = false
+    @State private var isDeletingAccount = false
+    @State private var deletionError: String?
 
     var body: some View {
         NavigationStack {
             List {
                 accountSection
                 diagnosticsSection
+                legalSection
                 DataSourcesSection()
 
                 Section {
-                    Text("Waypoint v\(appVersion)")
+                    Text("Waypoint \(AppInfo.versionDescription)")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         .frame(maxWidth: .infinity)
@@ -63,6 +64,38 @@ struct ProfileSheet: View {
                 syncStatusRow
 
                 Button("Sign Out", role: .destructive) { coordinator.signOut() }
+                    .disabled(isDeletingAccount)
+
+                Button(role: .destructive) {
+                    isConfirmingDeletion = true
+                } label: {
+                    HStack {
+                        Text("Delete Account")
+                        if isDeletingAccount {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(isDeletingAccount)
+                .accessibilityIdentifier("deleteAccountButton")
+                .confirmationDialog(
+                    "Delete your Waypoint account?",
+                    isPresented: $isConfirmingDeletion,
+                    titleVisibility: .visible
+                ) {
+                    Button("Delete Account", role: .destructive) { deleteAccount() }
+                } message: {
+                    Text("This permanently deletes your account, the Favorites and Recents backed up to it, and any traffic reports you've filed. It can't be undone. Favorites and Recents on this device are kept.")
+                }
+                .alert(
+                    "Couldn't Delete Account",
+                    isPresented: Binding(get: { deletionError != nil }, set: { if !$0 { deletionError = nil } })
+                ) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text(deletionError ?? "")
+                }
             } footer: {
                 if !coordinator.isBackendConfigured {
                     Text("Signed in on this device only — Waypoint has no server configured yet, so this account isn't syncing Favorites or Recents anywhere. They still sync between your own Apple devices via iCloud.")
@@ -107,6 +140,26 @@ struct ProfileSheet: View {
                 .padding(.vertical, 12)
                 .listRowSeparator(.hidden)
             }
+        }
+    }
+
+    private func deleteAccount() {
+        isDeletingAccount = true
+        Task {
+            defer { isDeletingAccount = false }
+            do {
+                try await coordinator.deleteAccount()
+            } catch {
+                deletionError = "Your account is still active. Check your connection and try again, or contact support. (\(error.localizedDescription))"
+            }
+        }
+    }
+
+    private var legalSection: some View {
+        Section("Legal & Support") {
+            Link("Privacy Policy", destination: AppInfo.privacyPolicyURL)
+            Link("Terms of Use", destination: AppInfo.termsURL)
+            Link("Support", destination: AppInfo.supportURL)
         }
     }
 

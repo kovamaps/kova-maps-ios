@@ -76,3 +76,31 @@ create policy "Users delete their own reports"
 -- server-side keeps the table from growing forever; run it on a schedule (Database -> Cron) or by
 -- hand.
 --   delete from public.traffic_reports where created_at < now() - interval '1 day';
+
+-- ---------------------------------------------------------------------------
+-- Account deletion (App Store Review Guideline 5.1.1(v)).
+--
+-- Any app that lets people create an account has to let them delete it from inside the app.
+-- The app only holds the public anon key, which can't touch auth.users, so the deleting is done
+-- here: a function that runs with the owner's rights but can only ever delete the caller.
+-- Deleting the auth.users row cascades to sync_snapshots and traffic_reports (both reference it
+-- with `on delete cascade`), so nothing tied to the account is left behind.
+-- ---------------------------------------------------------------------------
+
+create or replace function public.delete_my_account()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+    if auth.uid() is null then
+        raise exception 'not signed in';
+    end if;
+    delete from auth.users where id = auth.uid();
+end;
+$$;
+
+-- Signed-in users only; nobody else can call it at all.
+revoke all on function public.delete_my_account() from public, anon;
+grant execute on function public.delete_my_account() to authenticated;
