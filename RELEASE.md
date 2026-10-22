@@ -94,7 +94,7 @@ Status: ✅ done · 🟡 started / needs you · ⛔ not started
 | ✅ | Availability: **United States only** | Set 2026-10-21: 1 available, 174 not available. |
 | ✅ | Price: Free | Set 2026-10-21 (base country United States, $0.00). |
 | ✅ | Category | Navigation, with Travel as secondary. |
-| 🟡 | App name **Waypoint** | The record is still named "Waypoint iOS". Renaming it to "Waypoint" failed twice with Apple's generic "something went wrong" error, most likely because another developer already uses the name. Alternatives: "Waypoint Maps", "Waypoint: Maps & Transit". |
+| 🟡 | App Store name | Still "Waypoint iOS". "Waypoint" and "Waypoint Maps" are both taken by other developers (Apple: "already being used"). The home-screen name stays "Waypoint" regardless. |
 | ⛔ | App Privacy ("nutrition label") | Answer to match `PrivacyInfo.xcprivacy`. **Collected, linked to you, not used for tracking, purpose App Functionality:** Precise Location, Email Address, User ID, Search History, Other User Content. No data used for tracking. |
 | ⛔ | Age rating questionnaire | Answer "None" throughout. Expected result: 4+. |
 | ✅ | Export compliance | `ITSAppUsesNonExemptEncryption = false` is in Info.plist (standard HTTPS only). |
