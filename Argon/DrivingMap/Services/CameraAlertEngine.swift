@@ -97,7 +97,7 @@ public enum CameraAlertEngine {
                 if state.distanceMeters < best.distanceMeters {
                     best = state
                 }
-            case (.insideZone, .approaching):
+            case (.insideZone, .approaching), (_, .none):
                 break
             }
         }
