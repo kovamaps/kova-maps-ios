@@ -7,7 +7,7 @@ permalink: /terms
 
 **Effective date:** [EFFECTIVE DATE]
 
-These terms cover your use of the Waypoint app ("Waypoint"), made by Daniel Guzman ("I", "me"). By using Waypoint you agree to them. Apple's [Licensed Application End User License Agreement](https://www.apple.com/legal/internet-services/itunes/dev/stdeula/) also applies. Where the two conflict, these terms apply, to the extent Apple's EULA allows.
+These terms cover your use of the Waypoint app ("Waypoint"), made by Daniel Lantigua ("I", "me"). By using Waypoint you agree to them. Apple's [Licensed Application End User License Agreement](https://www.apple.com/legal/internet-services/itunes/dev/stdeula/) also applies. Where the two conflict, these terms apply, to the extent Apple's EULA allows.
 
 ## 1. Drive safely. Waypoint is an aid, not an authority
 
@@ -48,4 +48,4 @@ These terms are governed by the laws of [STATE], United States, without regard t
 
 ## 9. Contact
 
-Daniel Guzman, [SUPPORT EMAIL]
+Daniel Lantigua, [SUPPORT EMAIL]

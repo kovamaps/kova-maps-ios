@@ -7,7 +7,7 @@ permalink: /privacy
 
 **Effective date:** [EFFECTIVE DATE]
 
-Waypoint is a maps and navigation app for iPhone, made by Daniel Guzman ("I", "me"). This policy explains what information Waypoint uses, where it goes, and the choices you have. The short version:
+Waypoint is a maps and navigation app for iPhone, made by Daniel Lantigua ("I", "me"). This policy explains what information Waypoint uses, where it goes, and the choices you have. The short version:
 
 - **No ads, no tracking, no data sales.** Waypoint has no advertising or analytics SDKs, does not track you across other companies' apps or websites, and never sells or rents your information.
 - **Your location is used to run the map and directions.** It's sent to the map, routing, and data services listed below only when a feature needs it.
@@ -84,4 +84,4 @@ If this policy changes, I'll update it here and change the effective date at the
 
 ## 8. Contact
 
-Daniel Guzman, [SUPPORT EMAIL]
+Daniel Lantigua, [SUPPORT EMAIL]
