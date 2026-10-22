@@ -64,12 +64,12 @@ Status: ✅ done · 🟡 started / needs you · ⛔ not started
 ### App Review blockers
 | | Item | Notes |
 |---|---|---|
-| 🟡 | In-app account deletion (guideline 5.1.1(v)) | Profile → Delete Account. Needs the latest `supabase/schema.sql` run in the Supabase SQL editor. |
+| ✅ | In-app account deletion (guideline 5.1.1(v)) | Profile → Delete Account. Database function live in Supabase since 2026-10-21. |
 | 🟡 | Privacy policy URL | Drafted in `docs/privacy.md`. Fill in `[SUPPORT EMAIL]` and `[EFFECTIVE DATE]`, then publish (see "Publishing the legal pages"). |
 | 🟡 | Support URL | Drafted in `docs/support.md`. Same placeholders. |
 | 🟡 | Terms of use | Drafted in `docs/terms.md`. Also fill in `[STATE]`. Apple's standard EULA covers the basics, but the driving-safety and speed camera disclaimers matter for a navigation app. |
 | 🟡 | Revoke Sign in with Apple tokens on deletion | Built: `supabase/functions/delete-account` plus a fresh Apple confirmation in the app. To switch it on: create a Sign in with Apple key (developer.apple.com → Keys), deploy the function, and set its four `APPLE_*` secrets. Until then, deletion falls back to the database function and still removes all data. |
-| 🟡 | User-generated content rules (guideline 1.2) | Built: tapping an incident pin lets you flag it (two flags remove it), hide that driver, or remove your own. Accounts in `blocked_reporters` can't file reports. Needs the latest `schema.sql` run. |
+| 🟡 | User-generated content rules (guideline 1.2) | Built: tapping an incident pin lets you flag it (two flags remove it), hide that driver, or remove your own. Accounts in `blocked_reporters` can't file reports. Live in Supabase since 2026-10-21. |
 | 🟡 | Version 1.0.0 | Currently `0.2.0`. Bump it when the release candidate is ready. |
 
 ### Launch risks (won't block review, but can break the app after launch)
@@ -90,9 +90,10 @@ Status: ✅ done · 🟡 started / needs you · ⛔ not started
 ### App Store Connect (account side)
 | | Item | Notes |
 |---|---|---|
-| 🟡 | Developer Program, App ID capabilities, app record | See TESTFLIGHT.md steps 1–3. |
-| ⛔ | Availability: **United States only** | Pricing and Availability → deselect every other country. |
-| ⛔ | Price: Free | Free apps don't need the Paid Apps agreement or tax/banking forms. |
+| 🟡 | Developer Program, App ID capabilities, app record | App record exists on the **personal** team (Daniel Lantigua, `Q9AGJR7SC5`, app ID 6807999765, SKU waypoint001). Not the Civic Politics Co. team. You still need to accept the updated Developer Program License Agreement and declare EU trader status. |
+| ✅ | Availability: **United States only** | Set 2026-10-21: 1 available, 174 not available. |
+| ✅ | Price: Free | Set 2026-10-21 (base country United States, $0.00). |
+| ✅ | Category | Navigation, with Travel as secondary. |
 | ⛔ | App Privacy ("nutrition label") | Answer to match `PrivacyInfo.xcprivacy`. **Collected, linked to you, not used for tracking, purpose App Functionality:** Precise Location, Email Address, User ID, Search History, Other User Content. No data used for tracking. |
 | ⛔ | Age rating questionnaire | Answer "None" throughout. Expected result: 4+. |
 | ✅ | Export compliance | `ITSAppUsesNonExemptEncryption = false` is in Info.plist (standard HTTPS only). |
