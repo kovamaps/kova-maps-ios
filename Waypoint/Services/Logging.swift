@@ -13,6 +13,8 @@ extension Logger {
     static let speedLimit = Logger(subsystem: subsystem, category: "speed-limit")
     /// Routing and active navigation.
     static let navigation = Logger(subsystem: subsystem, category: "navigation")
+    /// Speed camera data (OpenStreetMap) and the drive HUD's alerts.
+    static let speedCameras = Logger(subsystem: subsystem, category: "speed-cameras")
 }
 
 /// Signposters, for the things worth timing in Instruments rather than guessing at.

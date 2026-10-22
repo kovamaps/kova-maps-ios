@@ -45,6 +45,8 @@ struct MapScreen: View {
     /// see `MapMode`.
     @State private var mapMode: MapMode = .explore
     @State private var isShowingMapModes = false
+    /// The drive HUD — camera alerts and 3D camera controls, full screen over the map.
+    @State private var isShowingDrive = false
     @State private var mapCenter: CLLocationCoordinate2D?
     /// One-shot: the discover shelves are warmed on the first camera settle, not on every pan.
     @State private var hasPrefetchedDiscover = false
@@ -850,6 +852,11 @@ struct MapScreen: View {
                 .presentationBackground(.regularMaterial)
                 .presentationCornerRadius(28)
             }
+            // Chained here too: a full-screen cover from MapScreen's root would be a second
+            // presentation competing with the search sheet, and would never appear.
+            .fullScreenCover(isPresented: $isShowingDrive) {
+                DriveScreen()
+            }
             .sheet(item: $stepsRoute) { route in
                 // Transit has no `RouteStep` list by nature, so the generic steps sheet could
                 // only ever say "turn-by-turn isn't available". The itinerary is the directions
@@ -1439,6 +1446,18 @@ struct MapScreen: View {
                                 viewModel.resetHeading(from: currentCamera)
                             }
                         }
+                        .transition(.scale.combined(with: .opacity))
+                    }
+                    if !directionsViewModel.isActive {
+                        ClearMapButton {
+                            Haptics.tap()
+                            isShowingDrive = true
+                        } label: {
+                            Image(systemName: "steeringwheel")
+                                .scaledFont(size: 18, weight: .medium, relativeTo: .body)
+                        }
+                        .accessibilityLabel("Drive mode")
+                        .accessibilityIdentifier("driveModeButton")
                         .transition(.scale.combined(with: .opacity))
                     }
                     FusedRightControls(
