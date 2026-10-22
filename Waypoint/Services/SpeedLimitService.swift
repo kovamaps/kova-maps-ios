@@ -501,19 +501,14 @@ final class SpeedLimitService {
         // cap goes up to match what a batch can plausibly contain.
         let query = "[out:json][timeout:40];(\(clauses));out tags geom \(Self.overpassElementCap);"
 
-        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return .failed }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
         // A union over dozens of points is a bigger ask than the single-point lookups, and
         // Overpass is a shared endpoint — this waits rather than giving up early, because there's
         // nothing time-critical about it. The live lookup covers the meantime.
-        request.timeoutInterval = 45
-        request.httpBody = "data=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"
-            .data(using: .utf8)
+        guard let data = await OverpassClient.shared.data(for: query, timeout: 45, session: session) else {
+            return .failed
+        }
 
         do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
             guard !Task.isCancelled else { return .failed }
             let decoded = try JSONDecoder().decode(GeometryResponse.self, from: data)
             let segments = decoded.elements.compactMap { element -> RoadSegment? in
@@ -712,21 +707,13 @@ final class SpeedLimitService {
         let query = """
         [out:json][timeout:10];way(around:25,\(coordinate.latitude),\(coordinate.longitude))["maxspeed"];out tags 5;
         """
-        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return .failed }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 12
-        request.httpBody = "data=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"
-            .data(using: .utf8)
+        // A refusal under load is a failure to consult Overpass, not evidence the road is
+        // untagged, so it's `.failed` and the city source still gets asked.
+        guard let data = await OverpassClient.shared.data(for: query, timeout: 12, session: session) else {
+            return .failed
+        }
 
         do {
-            let (data, response) = try await session.data(for: request)
-            // Overpass is a busy shared endpoint and answers 429/504 under load. That's a failure
-            // to consult it, not evidence the road is untagged — previously this returned early
-            // and skipped the city source entirely.
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                return .failed
-            }
             guard !Task.isCancelled else { return .failed }
             let decoded = try JSONDecoder().decode(OverpassResponse.self, from: data)
 

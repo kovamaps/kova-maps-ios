@@ -11,6 +11,8 @@ extension Logger {
     static let places = Logger(subsystem: subsystem, category: "places")
     /// Speed limit sources (OpenStreetMap, NYC DOT).
     static let speedLimit = Logger(subsystem: subsystem, category: "speed-limit")
+    /// OpenStreetMap Overpass requests: refusals and back-off.
+    static let overpass = Logger(subsystem: subsystem, category: "overpass")
     /// Routing and active navigation.
     static let navigation = Logger(subsystem: subsystem, category: "navigation")
 }

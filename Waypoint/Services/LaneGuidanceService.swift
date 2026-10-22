@@ -258,16 +258,11 @@ final class LaneGuidanceService {
         let query = """
         [out:json][timeout:10];way(around:30,\(coordinate.latitude),\(coordinate.longitude))[~"^turn:lanes"~"."];out geom 12;
         """
-        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return .failed }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 12
-        request.httpBody = "data=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"
-            .data(using: .utf8)
+        guard let data = await OverpassClient.shared.data(for: query, timeout: 12, session: session) else {
+            return .failed
+        }
 
         do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
             guard !Task.isCancelled else { return .failed }
             let decoded = try JSONDecoder().decode(OverpassResponse.self, from: data)
             return .answered(Self.approachLanes(
