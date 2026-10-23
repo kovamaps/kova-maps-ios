@@ -32,32 +32,28 @@ final class WaypointUITests: XCTestCase {
         add(attachment)
     }
 
-    // The app opens on the home card: search bar, Places row, and saved places — but none of
-    // the search-mode UI (categories, tip card) until the field is focused.
+    // The app opens on Google-style glass chrome: search pill, category chips, map buttons and
+    // the tab bar — no search sheet until something asks for one.
     func test01_homeCardOnLaunch() throws {
-        let searchField = app.textFields["searchField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 10), "Search field should exist")
-        XCTAssertTrue(app.staticTexts["Places"].waitForExistence(timeout: 5), "Home card should show the Places section")
-        XCTAssertTrue(app.staticTexts["Your Places"].exists, "Home card should show the saved-places section")
-        XCTAssertFalse(app.buttons["Restaurants"].exists, "Category pills must be hidden until the field is focused")
-        XCTAssertFalse(app.staticTexts["Try Voice Search"].exists, "Tip card must be hidden until the field is focused")
-        XCTAssertTrue(app.buttons["micButton"].exists, "Mic button should be visible in the search bar")
-        XCTAssertTrue(app.buttons["profileButton"].exists, "Profile button should be visible in the search bar")
-        attachScreenshot("01a-home-card")
+        XCTAssertTrue(app.buttons["homeSearchPill"].waitForExistence(timeout: 10), "Search pill should exist")
+        XCTAssertTrue(app.buttons["homeMicButton"].exists, "Mic should be in the pill")
+        XCTAssertTrue(app.buttons["profileButton"].exists, "Profile should be in the pill")
+        XCTAssertTrue(app.buttons["homeChip-Restaurants"].exists, "Category chips should show on the home screen")
+        XCTAssertTrue(app.buttons["homeDirectionsButton"].exists, "Directions button should be on the map")
+        XCTAssertTrue(app.tabBars.buttons["You"].exists, "Tab bar should offer the You tab")
+        XCTAssertFalse(app.textFields["searchField"].exists, "Search sheet stays closed until the pill is tapped")
+        attachScreenshot("01a-home-chrome")
+    }
 
-        // One pull takes the card straight to full screen — there is no stop in between.
-        let grabber = app.buttons["Sheet Grabber"].firstMatch
-        XCTAssertTrue(grabber.exists, "Sheet should be draggable")
-        let restingHeight = grabber.value as? String
-        grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .press(forDuration: 0.4, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)))
-        XCTAssertTrue(app.staticTexts["Favorites"].waitForExistence(timeout: 5), "Expanded home card should show the Favorites collection")
-        XCTAssertNotEqual(grabber.value as? String, restingHeight, "One pull should move the card off its resting height")
-        attachScreenshot("01b-home-card-expanded")
+    /// The real search field lives in the sheet, which the home pill opens.
+    private func openSearch() {
+        let pill = app.buttons["homeSearchPill"]
+        if pill.waitForExistence(timeout: 10) { pill.tap() }
     }
 
     // Focusing the field should expand the sheet and reveal the browse sections.
     func test02_focusRevealsSections() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
@@ -76,6 +72,7 @@ final class WaypointUITests: XCTestCase {
     // Tapping a category pill should fill the query (with its real search term, not just the
     // pill's label — "Coffee" searches "Coffee Shop") and produce live suggestions.
     func test03_categoryPillFillsQuery() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
@@ -91,6 +88,7 @@ final class WaypointUITests: XCTestCase {
     // Typing should produce live autocomplete suggestions; selecting one should open
     // the Google-Places-backed detail card in the same sheet.
     func test04_searchSelectAndPlaceDetail() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
@@ -125,13 +123,14 @@ final class WaypointUITests: XCTestCase {
 
         // Closing should return to the plain collapsed search bar.
         app.buttons["closeDetailButton"].tap()
-        XCTAssertTrue(searchField.waitForExistence(timeout: 5), "Search bar should return after closing the card")
+        XCTAssertTrue(app.buttons["homeSearchPill"].waitForExistence(timeout: 5), "Search pill should return after closing the card")
         attachScreenshot("04f-closed")
     }
 
     // A long enough trip returns alternates: the card should page through them one at a time,
     // and list them all once the sheet is pulled to full height.
     func test09_routeAlternates() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
@@ -188,11 +187,12 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(app.links.matching(NSPredicate(format: "label CONTAINS[c] 'Google Maps'")).firstMatch.exists)
         attachScreenshot("05b-data-sources")
         app.buttons["Done"].tap()
-        XCTAssertTrue(app.textFields["searchField"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["homeSearchPill"].waitForExistence(timeout: 5))
     }
 
     // Focusing search should load the nearby-restaurants shelf; tapping one opens its detail.
     func test08_discoverTrending() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
@@ -211,6 +211,7 @@ final class WaypointUITests: XCTestCase {
     // The Guides shelf sits below the discover shelves, is built from live Google data, and each
     // card has to open a list of real places.
     func test16_guidesShelf() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
@@ -237,6 +238,7 @@ final class WaypointUITests: XCTestCase {
     }
 
     func test17_cityGuidesShelf() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
@@ -272,6 +274,7 @@ final class WaypointUITests: XCTestCase {
 
     // The category pills must stay pinned while the list scrolls under them.
     func test18_categoryPillsStayPinned() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
@@ -310,6 +313,7 @@ final class WaypointUITests: XCTestCase {
 
     // Get Directions should stay in-app: mode picker + route summary, never leaving to Apple Maps.
     func test07_inAppDirections() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
@@ -386,6 +390,7 @@ final class WaypointUITests: XCTestCase {
     // spoken via AVSpeechSynthesizer on start), the mute toggle doesn't crash the audio session,
     // and End Route cleanly returns to search.
     func test10_navigationVoiceAndControls() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
@@ -423,6 +428,7 @@ final class WaypointUITests: XCTestCase {
     // Add Stop should insert a real waypoint the route is recalculated through, not just a
     // placeholder row.
     func test11_multiStopRouting() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
@@ -464,6 +470,7 @@ final class WaypointUITests: XCTestCase {
     // During active navigation, search-along-route should surface real Google results for a
     // category and let you add one as a stop without crashing the active trip.
     func test12_searchAlongRoute() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
@@ -506,6 +513,7 @@ final class WaypointUITests: XCTestCase {
     // Share ETA should be a real ShareLink (not a dead placeholder button), and Report an
     // Incident should present real incident-type options and survive picking one.
     func test13_shareETAAndReportIncident() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()
@@ -563,6 +571,7 @@ final class WaypointUITests: XCTestCase {
     // The home card's "Around Me" grid should run a real Google Places Nearby Search around the
     // user's current location, not just fill the search query like the pills elsewhere do.
     func test14_aroundMeGrid() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Around Me"].waitForExistence(timeout: 5), "Home card should show the Around Me section")
@@ -591,6 +600,7 @@ final class WaypointUITests: XCTestCase {
     // results list is unreachable through normal navigation. Then verifies the rename/emoji/color
     // editor (opened via swipe on the full Favorites list) actually persists into the list row.
     func test15_editableFavorites() throws {
+        openSearch()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 10))
         searchField.tap()

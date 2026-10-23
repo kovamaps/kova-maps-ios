@@ -12,7 +12,7 @@ struct WaypointApp: App {
 
     var body: some Scene {
         WindowGroup {
-            MapScreen()
+            HomeTabView()
                 // Google's sign-in sheet redirects back into the app through this URL scheme
                 // (see GOOGLE_IOS_URL_SCHEME in Secrets.xcconfig) rather than a completion handler.
                 .onOpenURL { url in

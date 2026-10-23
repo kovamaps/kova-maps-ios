@@ -24,7 +24,29 @@ enum UserTrackingMode {
 struct MapScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var viewModel = MapViewModel()
-    @State private var searchViewModel = SearchViewModel()
+    /// Owned by `HomeTabView` so the "You" tab can select a saved place onto this map.
+    let searchViewModel: SearchViewModel
+    /// The search session the home pill and chips open. Lives here, not in SearchSheet, because
+    /// it's half of what decides whether the sheet is presented at all — see
+    /// `isSearchSheetPresented`.
+    @State private var isSearching = false
+    @State private var focusSearchOnAppear = false
+    /// The home directions button with nothing selected: search first, then route straight to
+    /// whatever gets picked.
+    @State private var routesToNextSelection = false
+    @State private var homeSheet: HomeSheet?
+    @State private var homeChromeHeight: CGFloat = 120
+
+    /// Sheets the bare home screen presents. Only ever shown while the search sheet isn't, which
+    /// is what keeps this sibling `.sheet` from fighting it.
+    enum HomeSheet: String, Identifiable {
+        case profile, mapModes
+        var id: String { rawValue }
+    }
+
+    init(searchViewModel: SearchViewModel) {
+        self.searchViewModel = searchViewModel
+    }
     @State private var directionsViewModel = DirectionsViewModel()
     @State private var navigationViewModel = NavigationViewModel()
     @State private var weatherService = WeatherService()
@@ -173,7 +195,7 @@ struct MapScreen: View {
             if !networkMonitor.isConnected, !navigationViewModel.isActive {
                 VStack {
                     OfflineBanner()
-                        .padding(.top, 8)
+                        .padding(.top, isSearchSheetPresented ? 8 : homeChromeHeight + 8)
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -181,8 +203,13 @@ struct MapScreen: View {
             }
 
             if !navigationViewModel.isActive {
-                mapControlsOverlay
-                    .transition(.opacity)
+                if isSearchSheetPresented {
+                    mapControlsOverlay
+                        .transition(.opacity)
+                } else {
+                    homeControlsOverlay
+                        .transition(.opacity)
+                }
                 weatherWidgetOverlay
                     .transition(.opacity)
             }
@@ -197,6 +224,11 @@ struct MapScreen: View {
             viewModel.bottomInsetFraction = fraction
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: navigationViewModel.isActive)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isSearchSheetPresented)
+        // The search sheet covers the tab bar anyway; hiding it while the sheet is up also keeps
+        // the bottom safe area — which every sheet-relative offset below is measured from — the
+        // same as it was before the tab bar existed. Navigation gets the whole screen.
+        .toolbarVisibility(isSearchSheetPresented || navigationViewModel.isActive ? .hidden : .visible, for: .tabBar)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: networkMonitor.isConnected)
         // `.task` covers a cold launch from Siri; the `onChange` covers an intent firing while
         // the app is already open, which `.task` alone would miss.
@@ -438,7 +470,7 @@ struct MapScreen: View {
                 }
             }
         }
-        .sheet(isPresented: .constant(!navigationViewModel.isActive)) {
+        .sheet(isPresented: .constant(isSearchSheetPresented)) {
             SearchSheet(
                 viewModel: searchViewModel,
                 directionsViewModel: directionsViewModel,
@@ -534,7 +566,9 @@ struct MapScreen: View {
                         )
                     }
                 },
-                onShowSteps: { route in stepsRoute = route }
+                onShowSteps: { route in stepsRoute = route },
+                isSearching: $isSearching,
+                focusOnAppear: focusSearchOnAppear
             )
             .presentationDetents(sheetDetents, selection: $searchDetent)
             .presentationDragIndicator(.visible)
@@ -579,6 +613,18 @@ struct MapScreen: View {
                 }
             }
         }
+        .sheet(item: $homeSheet) { sheet in
+            switch sheet {
+            case .profile:
+                ProfileSheet(coordinator: searchViewModel.syncCoordinator)
+            case .mapModes:
+                MapModesCard(mode: $mapMode, onClose: { homeSheet = nil })
+                    .presentationDetents([.height(190)])
+                    .presentationDragIndicator(.hidden)
+                    .presentationBackground(.regularMaterial)
+                    .presentationCornerRadius(28)
+            }
+        }
         .sheet(isPresented: $isSearchingAlongRoute) {
             SearchAlongRouteSheet(remainingCoordinates: navigationViewModel.remainingCoordinates) { coordinate in
                 navigationViewModel.addStop(coordinate)
@@ -589,6 +635,10 @@ struct MapScreen: View {
             // and a flight off to a place would take it away from them and then have to fight the
             // next fix to get it back.
             guard let newValue, !navigationViewModel.isActive else { return }
+            if routesToNextSelection {
+                routesToNextSelection = false
+                directionsViewModel.start(destination: newValue.mapItem, from: viewModel.currentLocation)
+            }
             // Selecting a place is asking the map to stop watching you and look at something
             // else, which is what Apple does too. Without this the tracking mode is still
             // `.follow`, and the very next GPS fix drags the camera off the place we just flew
@@ -597,6 +647,10 @@ struct MapScreen: View {
             // 1200m is roughly the 0.01° span the old `centerCamera` call framed this at, so the
             // place lands at the zoom it always did — what changed is how the map gets there.
             flyCamera(to: newValue.coordinate, distance: 1200)
+        }
+        .onChange(of: isSearching) { _, searching in
+            // Closing the search without picking anything drops a pending directions request.
+            if !searching, searchViewModel.selectedResult == nil { routesToNextSelection = false }
         }
         .onChange(of: viewModel.currentLocation) { _, newValue in
             if let newValue { directionsViewModel.updateOrigin(newValue) }
@@ -633,6 +687,10 @@ struct MapScreen: View {
                     topSafeArea = proxy.safeAreaInsets.top
                     bottomSafeArea = proxy.safeAreaInsets.bottom
                 }
+                // The tab bar comes and goes with the sheet and with navigation, and the bottom
+                // inset moves with it; a value read once on appear would keep the tab bar's.
+                .onChange(of: proxy.safeAreaInsets.bottom) { _, bottom in bottomSafeArea = bottom }
+                .onChange(of: proxy.size.height) { _, height in screenHeight = height }
             }
         }
     }
@@ -1404,7 +1462,7 @@ struct MapScreen: View {
     /// the map you can see rather than the middle of the window. Mirrors the detents in
     /// `sheetDetents`, same as `mapControlsBottomPadding` below.
     private var sheetCoveredFraction: Double {
-        guard !navigationViewModel.isActive else { return 0 }
+        guard !navigationViewModel.isActive, isSearchSheetPresented else { return 0 }
         let height: CGFloat
         if searchDetent == .large {
             height = screenHeight * 0.92
@@ -1430,6 +1488,139 @@ struct MapScreen: View {
         }
         if searchDetent == .height(collapsedHeight) { return collapsedHeight + 12 }
         return screenHeight * 0.47 + 12
+    }
+
+    /// The search sheet only comes up when there's something for it to show: a search session,
+    /// a selected place, or directions. The bare home screen is the map plus glass chrome.
+    private var isSearchSheetPresented: Bool {
+        !navigationViewModel.isActive
+            && (isSearching || searchViewModel.selectedResult != nil || directionsViewModel.isActive)
+    }
+
+    private func openSearch(focus: Bool) {
+        focusSearchOnAppear = focus
+        searchDetent = .large
+        isSearching = true
+    }
+
+    /// Google Maps' front screen: glass search pill and category chips up top, layers under them
+    /// on the right, and recenter + directions stacked at the bottom right.
+    private var homeControlsOverlay: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 10) {
+                HomeSearchPill(
+                    isRecording: searchViewModel.speechService.isRecording,
+                    onSearch: { openSearch(focus: true) },
+                    onVoice: {
+                        openSearch(focus: false)
+                        Task { await searchViewModel.toggleVoiceSearch() }
+                    },
+                    onProfile: { homeSheet = .profile }
+                )
+                .padding(.horizontal, 12)
+                HomeCategoryChips(activeCategory: searchViewModel.activeCategory) { category in
+                    searchViewModel.browseCategory(
+                        title: category.title,
+                        symbol: category.symbol,
+                        includedTypes: category.types,
+                        near: viewModel.currentLocation?.coordinate
+                    )
+                    // Tapping the open chip again closes the category; otherwise the results
+                    // list opens in the sheet at its resting height, keyboard down.
+                    if searchViewModel.activeCategory != nil {
+                        focusSearchOnAppear = false
+                        searchDetent = .home
+                        isSearching = true
+                    }
+                }
+            }
+            .padding(.top, 8)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { homeChromeHeight = $0 }
+
+            HStack(alignment: .top) {
+                Spacer()
+                HomeGlassCircleButton(systemName: "square.3.layers.3d", accessibilityLabel: "Map modes") {
+                    Haptics.tap()
+                    homeSheet = .mapModes
+                }
+                .accessibilityIdentifier("mapModesButton")
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .overlay(alignment: .top) {
+                if searchViewModel.showSearchHereButton {
+                    searchHereOverlay
+                        .padding(.top, 12)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+
+            Spacer()
+
+            HStack(alignment: .bottom) {
+                if isCloseEnoughForStreetControls || indoor.isShowing {
+                    GlassEffectContainer(spacing: 4) {
+                        VStack(spacing: 4) {
+                            if indoor.levels.count > 1 {
+                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
+                            }
+                            ClearMapButton {
+                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
+                                    viewModel.toggle3D(from: currentCamera)
+                                }
+                            } label: {
+                                Text(is3D ? "2D" : "3D")
+                                    .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
+                            }
+                            LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
+                        }
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if indoor.isShowing, let venue = indoor.venueName {
+                    IndoorBrowseButton(venueName: venue) {
+                        Haptics.tap()
+                        isShowingVenueDirectory = true
+                    }
+                    .padding(.leading, 8)
+                }
+                Spacer()
+                GlassEffectContainer(spacing: 12) {
+                    VStack(spacing: 12) {
+                        if isMapRotated {
+                            CompassRoseButton(heading: currentCamera?.heading ?? 0) {
+                                if trackingMode == .followHeading { trackingMode = .follow }
+                                withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
+                                    viewModel.resetHeading(from: currentCamera)
+                                }
+                            }
+                            .transition(.scale.combined(with: .opacity))
+                        }
+                        HomeGlassCircleButton(
+                            systemName: trackingMode.locationSymbol,
+                            tint: trackingMode == .off ? .primary : .accentColor,
+                            accessibilityLabel: trackingMode == .off ? "Recenter on my location" : "Following my location",
+                            action: handleLocationButtonTap
+                        )
+                        .accessibilityIdentifier("locationButton")
+                        HomeDirectionsButton {
+                            Haptics.tap()
+                            if let selected = searchViewModel.selectedResult {
+                                directionsViewModel.start(destination: selected.mapItem, from: viewModel.currentLocation)
+                            } else {
+                                routesToNextSelection = true
+                                openSearch(focus: true)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 12)
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
     }
 
     private var mapControlsOverlay: some View {
@@ -2010,7 +2201,7 @@ struct MapScreen: View {
                 HStack {
                     WeatherWidgetView(temperature: temperature, symbolName: symbolName, airQualityIndex: weatherService.airQualityIndex)
                         .padding(.leading, 12)
-                        .padding(.top, 8)
+                        .padding(.top, isSearchSheetPresented ? 8 : homeChromeHeight + 20)
                     Spacer()
                 }
                 Spacer()
@@ -2526,5 +2717,5 @@ private struct TransitNavigationCardView: View {
 }
 
 #Preview {
-    MapScreen()
+    HomeTabView()
 }
