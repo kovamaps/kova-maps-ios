@@ -268,6 +268,18 @@ struct MapScreen: View {
                         distance: parts[2], heading: 0, pitch: 0))
                 }
             }
+            // `-WaypointDebugHomeCategory Coffee` opens on a browsed category chip, for screenshots.
+            if let title = UserDefaults.standard.string(forKey: "WaypointDebugHomeCategory"),
+               let category = SearchCategory.all.first(where: { $0.title == title }) {
+                Task {
+                    try? await Task.sleep(for: .seconds(4))
+                    searchViewModel.browseCategory(
+                        title: category.title, symbol: category.symbol,
+                        includedTypes: category.types, near: viewModel.currentLocation?.coordinate)
+                    searchDetent = .home
+                    isSearching = true
+                }
+            }
             if UserDefaults.standard.bool(forKey: "WaypointDebugNavigation") {
                 let coordinates = DebugNavigationFixture.coordinates
                 let route = DebugNavigationFixture.route
@@ -716,6 +728,8 @@ struct MapScreen: View {
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
             topCoverage: navBannerHeight + topSafeArea + 8,
+            // Pill + chips, then the 52pt layers button and its gap.
+            ornamentTopInset: isSearchSheetPresented || navigationViewModel.isActive ? 0 : homeChromeHeight + 72,
             onCameraChange: updateMapCamera,
             onGesture: {
                 trackingMode = .off

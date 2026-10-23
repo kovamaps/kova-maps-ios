@@ -147,6 +147,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var followsPuck = false
     var courseUp = false
     var topCoverage: CGFloat = 0
+    /// Extra room the top-right credits and scale bar step down by, so the home screen's glass
+    /// search pill, chips and layers button never cover the required Mapbox attribution.
+    var ornamentTopInset: CGFloat = 0
     let onCameraChange: (MapboxCameraContext) -> Void
     let onGesture: () -> Void
     let onSelectPlace: (MKMapItem) -> Void
@@ -302,13 +305,13 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         options.compass.visibility = .hidden
         options.scaleBar.visibility = puck?.isNavigating == true ? .hidden : .adaptive
         options.scaleBar.position = .topRight
-        options.scaleBar.margins = CGPoint(x: 12, y: 8)
+        options.scaleBar.margins = CGPoint(x: 12, y: 8 + ornamentTopInset)
         // Both required credits sit under the scale bar, top right: the bottom-left corner is
         // where Apple puts the venue's Browse button, and the floating sheet covers the bottom.
         options.logo.position = .topRight
-        options.logo.margins = CGPoint(x: 44, y: puck?.isNavigating == true ? topCoverage + 12 : 34)
+        options.logo.margins = CGPoint(x: 44, y: puck?.isNavigating == true ? topCoverage + 12 : 34 + ornamentTopInset)
         options.attributionButton.position = .topRight
-        options.attributionButton.margins = CGPoint(x: 12, y: puck?.isNavigating == true ? topCoverage + 8 : 30)
+        options.attributionButton.margins = CGPoint(x: 12, y: puck?.isNavigating == true ? topCoverage + 8 : 30 + ornamentTopInset)
         return options
     }
 

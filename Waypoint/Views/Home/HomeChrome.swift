@@ -176,7 +176,13 @@ enum HomeTab: Hashable {
 /// The app's root: a native iOS 26 TabView, whose tab bar is Liquid Glass out of the box. The map
 /// tab draws edge to edge underneath it.
 struct HomeTabView: View {
-    @State private var tab: HomeTab = .explore
+    @State private var tab: HomeTab = {
+        #if DEBUG
+        // `-WaypointDebugTab you` opens on the You tab, for screenshots.
+        if UserDefaults.standard.string(forKey: "WaypointDebugTab") == "you" { return .you }
+        #endif
+        return .explore
+    }()
     @State private var searchViewModel = SearchViewModel()
 
     var body: some View {
