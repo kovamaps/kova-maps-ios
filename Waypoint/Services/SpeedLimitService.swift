@@ -43,22 +43,26 @@ final class SpeedLimitService {
 
     /// One road with a posted limit, kept as its own geometry so a lookup is "which road am I on",
     /// not "what was the answer near here last time".
-    private struct RoadSegment {
+    struct RoadSegment {
         let coordinates: [CLLocationCoordinate2D]
         let kph: Int
         /// City data beats OSM where both cover the same street — it's the authority that put the
         /// sign up, and it's the one with the residential coverage.
         let isAuthoritative: Bool
+        /// Which source to believe when roads overlap: city data (2) beats Mapbox's matched
+        /// limits (1), which beat raw OSM tags (0).
+        let tier: Int
         /// Precomputed so the per-fix lookup can reject a road that's nowhere near the car with
         /// four comparisons instead of walking its geometry. A city block of NYC centrelines is
         /// thousands of segments; projecting onto every one of them, on the main actor, several
         /// times a second, is the kind of thing that quietly costs a frame.
         let bounds: MKMapRect
 
-        init(coordinates: [CLLocationCoordinate2D], kph: Int, isAuthoritative: Bool) {
+        init(coordinates: [CLLocationCoordinate2D], kph: Int, isAuthoritative: Bool, tier: Int? = nil) {
             self.coordinates = coordinates
             self.kph = kph
             self.isAuthoritative = isAuthoritative
+            self.tier = tier ?? (isAuthoritative ? 2 : 0)
             self.bounds = coordinates.reduce(MKMapRect.null) { rect, coordinate in
                 rect.union(MKMapRect(origin: MKMapPoint(coordinate), size: MKMapSize()))
             }
@@ -148,7 +152,7 @@ final class SpeedLimitService {
     static let overpassElementCap = 4_000
     static let nycFeatureCap = 5_000
 
-    private static func tileTouchesNYC(_ key: String) -> Bool {
+    static func tileTouchesNYC(_ key: String) -> Bool {
         guard let box = bounds(forTile: key) else { return false }
         return box.corners.contains(where: isWithinNYC)
     }
@@ -267,7 +271,9 @@ final class SpeedLimitService {
 
         prefetchTask = Task { [weak self] in
             guard let self else { return }
-            let segments = await loadSegments(around: samples)
+            async let tiled = loadSegments(around: samples)
+            async let matched = mapboxSegments(along: samples)
+            let segments = await tiled + matched
             guard !Task.isCancelled, !segments.isEmpty else {
                 prefetchTask = nil
                 return
@@ -380,19 +386,6 @@ final class SpeedLimitService {
         }
     }
 
-    /// The expired copies for tiles the network couldn't refresh.
-    ///
-    /// Only ever called for tiles that missed a fresh read, so nothing here duplicates what
-    /// `loadSegments` already has.
-    private static func staleSegments(forTiles tiles: [String]) async -> [RoadSegment] {
-        var segments: [RoadSegment] = []
-        for key in tiles {
-            guard let hit = await segmentCache.value(forKey: key, allowingStale: true) else { continue }
-            segments += hit.map(\.roadSegment)
-        }
-        return segments
-    }
-
     /// Files fetched roads under every tile they touch, and writes an empty entry for tiles that
     /// came back with nothing.
     ///
@@ -441,18 +434,16 @@ final class SpeedLimitService {
             width: padding * 2, height: padding * 2
         )
 
-        var best: (distance: Double, authoritative: Bool, kph: Int)?
+        var best: (distance: Double, tier: Int, kph: Int)?
         for segment in table {
             guard segment.bounds.intersects(search) else { continue }
             let distance = Self.distance(from: coordinate, to: segment.coordinates)
             guard distance <= 25 else { continue }
             // City data wins ties outright; otherwise the nearer road is the one being driven.
             let beatsCurrent = best.map { current in
-                segment.isAuthoritative && !current.authoritative
-                    ? true
-                    : (segment.isAuthoritative == current.authoritative && distance < current.distance)
+                segment.tier != current.tier ? segment.tier > current.tier : distance < current.distance
             } ?? true
-            if beatsCurrent { best = (distance, segment.isAuthoritative, segment.kph) }
+            if beatsCurrent { best = (distance, segment.tier, segment.kph) }
         }
         return best?.kph
     }
@@ -501,36 +492,140 @@ final class SpeedLimitService {
         // cap goes up to match what a batch can plausibly contain.
         let query = "[out:json][timeout:40];(\(clauses));out tags geom \(Self.overpassElementCap);"
 
-        guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return .failed }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        // A union over dozens of points is a bigger ask than the single-point lookups, and
-        // Overpass is a shared endpoint — this waits rather than giving up early, because there's
-        // nothing time-critical about it. The live lookup covers the meantime.
-        request.timeoutInterval = 45
-        request.httpBody = "data=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"
-            .data(using: .utf8)
+        // The main Overpass server rate-limits and 504s under load — more so with testers across
+        // the country sharing it — so a second instance gets a turn before the tile is given up on.
+        for endpoint in Self.overpassEndpoints {
+            guard let url = URL(string: endpoint) else { continue }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            // Waits rather than giving up early; nothing here is time-critical, and the live
+            // lookup covers the meantime.
+            request.timeoutInterval = 45
+            request.httpBody = "data=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")"
+                .data(using: .utf8)
 
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { continue }
+                guard !Task.isCancelled else { return .failed }
+                let decoded = try JSONDecoder().decode(GeometryResponse.self, from: data)
+                let segments = decoded.elements.compactMap { element -> RoadSegment? in
+                    guard let raw = element.tags?["maxspeed"],
+                          let kph = Self.parseMaxspeed(raw),
+                          let geometry = element.geometry, geometry.count > 1 else { return nil }
+                    return RoadSegment(
+                        coordinates: geometry.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
+                        kph: kph,
+                        isAuthoritative: false
+                    )
+                }
+                // Counted before filtering: the cap applies to what Overpass sent, not to what
+                // survived parsing.
+                return Answer(segments: segments, isComplete: decoded.elements.count < Self.overpassElementCap)
+            } catch {
+                if Task.isCancelled { return .failed }
+                continue
+            }
+        }
+        return .failed
+    }
+
+    private static let overpassEndpoints = [
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter"
+    ]
+
+    // MARK: Mapbox Map Matching
+
+    /// Map Matching takes at most 100 coordinates per request.
+    nonisolated static let mapboxMaxCoordinates = 100
+
+    private static var mapboxToken: String {
+        Bundle.main.object(forInfoDictionaryKey: "MBXAccessToken") as? String ?? ""
+    }
+
+    /// The request that asks Mapbox for the posted limit along a run of route samples, or nil when
+    /// there's no token (an unconfigured build) or nothing to match.
+    nonisolated static func mapboxMatchingURL(for samples: [CLLocationCoordinate2D], token: String) -> URL? {
+        let points = Array(samples.prefix(mapboxMaxCoordinates))
+        guard points.count >= 2, !token.isEmpty, !token.hasPrefix("$(") else { return nil }
+        let path = points.map { String(format: "%.6f,%.6f", $0.longitude, $0.latitude) }.joined(separator: ";")
+        var components = URLComponents(string: "https://api.mapbox.com/matching/v5/mapbox/driving/\(path)")
+        components?.queryItems = [
+            URLQueryItem(name: "annotations", value: "maxspeed"),
+            URLQueryItem(name: "geometries", value: "geojson"),
+            URLQueryItem(name: "overview", value: "full"),
+            URLQueryItem(name: "tidy", value: "false"),
+            URLQueryItem(name: "radiuses", value: points.map { _ in "25" }.joined(separator: ";")),
+            URLQueryItem(name: "access_token", value: token)
+        ]
+        return components?.url
+    }
+
+    /// Posted limits for the matched road, from Mapbox's `maxspeed` annotation: the one source
+    /// here that covers residential streets and rural roads across the whole US without us hosting
+    /// anything. Not cached to disk — it's tied to this particular route, and costs one request
+    /// per ~15km driven. Any failure just yields no segments; OSM/DOT tiles still apply.
+    private func mapboxSegments(along samples: [CLLocationCoordinate2D]) async -> [RoadSegment] {
+        guard let url = Self.mapboxMatchingURL(for: samples, token: Self.mapboxToken) else { return [] }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
-            guard !Task.isCancelled else { return .failed }
-            let decoded = try JSONDecoder().decode(GeometryResponse.self, from: data)
-            let segments = decoded.elements.compactMap { element -> RoadSegment? in
-                guard let raw = element.tags?["maxspeed"],
-                      let kph = Self.parseMaxspeed(raw),
-                      let geometry = element.geometry, geometry.count > 1 else { return nil }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  !Task.isCancelled else { return [] }
+            return Self.parseMapboxMatching(data)
+        } catch {
+            return []
+        }
+    }
+
+    /// Turns a Map Matching reply into per-stretch limits. `unknown`/`none` entries (no posted
+    /// limit, or the German-autobahn kind) are skipped rather than guessed. If the annotation
+    /// count doesn't line up with the geometry the whole matching is dropped, since a misaligned
+    /// limit would land on the wrong road.
+    nonisolated static func parseMapboxMatching(_ data: Data) -> [RoadSegment] {
+        guard let reply = try? JSONDecoder().decode(MapboxMatchingReply.self, from: data) else { return [] }
+        return (reply.matchings ?? []).flatMap { matching -> [RoadSegment] in
+            let coordinates = matching.geometry?.coordinates ?? []
+            let speeds = (matching.legs ?? []).flatMap { $0.annotation?.maxspeed ?? [] }
+            guard coordinates.count >= 2, speeds.count == coordinates.count - 1 else { return [] }
+            return speeds.enumerated().compactMap { index, entry in
+                guard entry.unknown != true, entry.none != true,
+                      let speed = entry.speed, speed > 0 else { return nil }
+                let kph: Int
+                switch entry.unit {
+                case "mph": kph = Int((speed * 1.60934).rounded())
+                case "km/h": kph = Int(speed.rounded())
+                default: return nil
+                }
+                let a = coordinates[index], b = coordinates[index + 1]
+                guard a.count == 2, b.count == 2 else { return nil }
                 return RoadSegment(
-                    coordinates: geometry.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
-                    kph: kph,
-                    isAuthoritative: false
+                    coordinates: [
+                        CLLocationCoordinate2D(latitude: a[1], longitude: a[0]),
+                        CLLocationCoordinate2D(latitude: b[1], longitude: b[0])
+                    ],
+                    kph: kph, isAuthoritative: false, tier: 1
                 )
             }
-            // Counted before filtering: the cap applies to what Overpass sent, not to what
-            // survived parsing.
-            return Answer(segments: segments, isComplete: decoded.elements.count < Self.overpassElementCap)
-        } catch {
-            return .failed
+        }
+    }
+
+    private struct MapboxMatchingReply: Decodable {
+        let matchings: [Matching]?
+        struct Matching: Decodable {
+            let geometry: Geometry?
+            let legs: [Leg]?
+        }
+        struct Geometry: Decodable { let coordinates: [[Double]] }
+        struct Leg: Decodable { let annotation: Annotation? }
+        struct Annotation: Decodable { let maxspeed: [Entry]? }
+        struct Entry: Decodable {
+            let speed: Double?
+            let unit: String?
+            let unknown: Bool?
+            let none: Bool?
         }
     }
 
@@ -777,7 +872,7 @@ final class SpeedLimitService {
     }
 
     /// Rough bounding box covering the five boroughs.
-    nonisolated private static func isWithinNYC(_ coordinate: CLLocationCoordinate2D) -> Bool {
+    nonisolated static func isWithinNYC(_ coordinate: CLLocationCoordinate2D) -> Bool {
         (40.47...40.93).contains(coordinate.latitude) && (-74.28...(-73.68)).contains(coordinate.longitude)
     }
 

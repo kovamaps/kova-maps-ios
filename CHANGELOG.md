@@ -4,6 +4,11 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Nationwide speed limits — October 25, 2026
+- Show posted speed limits while driving anywhere in the US, not just New York. Limits for the road ahead now also come from Mapbox Map Matching, which covers residential and rural roads; OpenStreetMap remains the fallback and NYC DOT data is still used only inside the five boroughs.
+- Fall back to a second Overpass server when the main one is busy or rate-limited, so the sign survives heavy use.
+- Show no limit, rather than a guess, when no source has data for a road. Limits display in mph for US locales.
+- Speed cameras and school-zone warnings are not offered, since there is no nationwide licensed source.
 ### TestFlight readiness (Mapbox) — October 25, 2026
 - Ship the Mapbox build as `com.danielguzman.waypoint.mapbox` (widget `.mapbox.widgets`) with its own App Group `group.com.danielguzman.waypoint.mapbox`, so it can never replace the MapKit app. Add `CFBundleDisplayName` driven by `APP_DISPLAY_NAME` (default "Waypoint").
 - `Scripts/archive.sh` now rejects a missing, non-`pk.` or `sk.` Mapbox token, warns on placeholder keys, and passes `-packageAuthorizationProvider netrc` and `-allowProvisioningUpdates`.
