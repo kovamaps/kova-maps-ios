@@ -170,7 +170,7 @@ struct HomeDirectionsButton: View {
 // MARK: - Tabs
 
 enum HomeTab: Hashable {
-    case explore, you
+    case explore, discover, you
 }
 
 /// The app's root: a native iOS 26 TabView, whose tab bar is Liquid Glass out of the box. The map
@@ -179,7 +179,11 @@ struct HomeTabView: View {
     @State private var tab: HomeTab = {
         #if DEBUG
         // `-WaypointDebugTab you` opens on the You tab, for screenshots.
-        if UserDefaults.standard.string(forKey: "WaypointDebugTab") == "you" { return .you }
+        switch UserDefaults.standard.string(forKey: "WaypointDebugTab") {
+        case "you": return .you
+        case "discover": return .discover
+        default: break
+        }
         #endif
         return .explore
     }()
@@ -189,6 +193,9 @@ struct HomeTabView: View {
         TabView(selection: $tab) {
             Tab("Explore", systemImage: "mappin.and.ellipse", value: HomeTab.explore) {
                 MapScreen(searchViewModel: searchViewModel)
+            }
+            Tab("Discover", systemImage: "sparkles", value: HomeTab.discover) {
+                DiscoverTabView(searchViewModel: searchViewModel) { tab = .explore }
             }
             Tab("You", systemImage: "bookmark", value: HomeTab.you) {
                 YouTabView(searchViewModel: searchViewModel) { tab = .explore }
@@ -272,5 +279,106 @@ struct YouTabView: View {
             }
         }
         .contentShape(Rectangle())
+    }
+}
+
+/// "Discover": the trending, suggested, guide and city-guide shelves that used to sit behind the
+/// search field, given a tab of their own. Same view models and sections as search, so both stay
+/// in sync; picking a place hops back to Explore with it selected.
+struct DiscoverTabView: View {
+    let searchViewModel: SearchViewModel
+    let onShowOnMap: () -> Void
+    @State private var openList: OpenList?
+
+    enum OpenList: Identifiable {
+        case guide(GuidesViewModel.Guide)
+        case city(CityGuidesViewModel.CityGuide)
+        var id: String {
+            switch self {
+            case .guide(let guide): "guide-\(guide.id)"
+            case .city(let city): "city-\(city.id)"
+            }
+        }
+    }
+
+    /// The last fix Core Location already has — enough for "0.4 mi" labels without this tab
+    /// running a location manager of its own next to the map's.
+    private var currentLocation: CLLocation? { CLLocationManager().location }
+
+    private var isEmpty: Bool {
+        searchViewModel.discover.suggestedPlaces.isEmpty
+            && searchViewModel.discover.trendingRestaurants.isEmpty
+            && searchViewModel.guides.guides.isEmpty
+            && searchViewModel.cityGuides.cityGuides.isEmpty
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if isEmpty {
+                    if searchViewModel.discover.isLoading || searchViewModel.cityGuides.isLoading {
+                        HStack { Spacer(); ProgressView(); Spacer() }
+                            .listRowBackground(Color.clear)
+                    } else {
+                        ContentUnavailableView(
+                            "Nothing to discover yet",
+                            systemImage: "sparkles",
+                            description: Text("Waypoint needs your location to find places nearby. Pull down to try again.")
+                        )
+                        .listRowBackground(Color.clear)
+                    }
+                }
+                DiscoverSections(discover: searchViewModel.discover, currentLocation: currentLocation) { place in
+                    show(place)
+                }
+                GuidesSection(guides: searchViewModel.guides) { openList = .guide($0) }
+                CityGuidesSection(cityGuides: searchViewModel.cityGuides) { openList = .city($0) }
+                if !isEmpty {
+                    Section {
+                        GoogleMapsAttribution()
+                            .listRowSeparator(.hidden)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .navigationTitle("Discover")
+            .refreshable { searchViewModel.loadDiscover(fallback: currentLocation?.coordinate) }
+            .onAppear { searchViewModel.loadDiscover(fallback: currentLocation?.coordinate) }
+            .sheet(item: $openList) { list in
+                switch list {
+                case .guide(let guide):
+                    PlaceListDetailSheet(
+                        title: guide.title,
+                        footer: "Assembled from the highest-rated nearby places on Google — not an editorial guide.",
+                        places: guide.places,
+                        photoURL: { searchViewModel.guides.photoURL(for: $0, maxWidthPx: 200) },
+                        currentLocation: currentLocation,
+                        onSelect: { place in
+                            openList = nil
+                            show(place)
+                        },
+                        onDismiss: { openList = nil }
+                    )
+                case .city(let city):
+                    PlaceListDetailSheet(
+                        title: city.name,
+                        footer: "Top-rated attractions in \(city.name) on Google — not an editorial guide.",
+                        places: city.places,
+                        photoURL: { searchViewModel.cityGuides.photoURL(for: $0, maxWidthPx: 200) },
+                        currentLocation: currentLocation,
+                        onSelect: { place in
+                            openList = nil
+                            show(place)
+                        },
+                        onDismiss: { openList = nil }
+                    )
+                }
+            }
+        }
+    }
+
+    private func show(_ place: DetailedPlace) {
+        searchViewModel.selectDiscover(place)
+        onShowOnMap()
     }
 }

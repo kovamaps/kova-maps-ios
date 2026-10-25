@@ -191,8 +191,10 @@ final class SearchViewModel {
         }
     }
 
-    func loadDiscover() {
-        guard let center = lastRegionCenter else { return }
+    /// `fallback` is for callers with no map behind them (the Discover tab): the map's own centre
+    /// wins when there is one, so the shelves match what Explore is showing.
+    func loadDiscover(fallback: CLLocationCoordinate2D? = nil) {
+        guard let center = lastRegionCenter ?? fallback else { return }
         Task { await discover.loadIfNeeded(around: center) }
         Task { await guides.loadIfNeeded(around: center) }
         Task { await cityGuides.loadIfNeeded(around: center) }
