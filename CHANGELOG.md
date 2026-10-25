@@ -4,6 +4,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Housekeeping
+- Remove the unused `TransitNavigationDetailSheet` view and ignore Xcode user state, logs, and editor folders in `.gitignore`.
+
 ### Navigation presentation — October 13, 2026
 - Keep the location marker circular and visible over 3D buildings using a viewport-facing symbol.
 - Center the driver horizontally in the usable screen area, with room above the arrival card. Animate recentering and predict the arrow and camera bearing through route turns.

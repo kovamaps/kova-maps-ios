@@ -43,3 +43,13 @@ Secrets.xcconfig
 # scratch API-probe files, never part of the app
 test_clustering.swift
 test_scale.swift
+
+# Xcode user state and tooling
+*.xcuserstate
+*.xcuserdatad/
+*.xcresult
+*.log
+.claude/
+.vscode/
+.idea/
+Secrets.xcconfig
