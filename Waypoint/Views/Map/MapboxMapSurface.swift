@@ -351,8 +351,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // the middle of the map. Mapbox's terms require the wordmark and attribution in any
         // public release, so before shipping, restore them or credit Mapbox/OSM in an About screen.
         options.scaleBar.visibility = .hidden
-        options.logo.visibility = .hidden
-        options.attributionButton.visibility = .hidden
+        // The SDK keeps the wordmark's and (i)'s `visibility` SPI-only, so they're parked off the
+        // left edge instead.
+        options.logo.position = .bottomLeft
+        options.logo.margins = CGPoint(x: -400, y: 0)
+        options.attributionButton.position = .bottomLeft
+        options.attributionButton.margins = CGPoint(x: -400, y: 0)
         return options
     }
 
