@@ -134,7 +134,7 @@ The UI suite needs location authorised on the simulator first, or the app never 
 every map assertion fails for a reason that has nothing to do with the code:
 
 ```sh
-xcrun simctl privacy booted grant location-always com.danielguzman.waypoint
+xcrun simctl privacy booted grant location-always com.danielguzman.waypoint.mapbox
 xcrun simctl location booted set 40.6782,-73.9442
 ```
 

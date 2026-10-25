@@ -45,10 +45,16 @@ struct CongestionSpan: Identifiable {
     }
 
     /// The part still ahead of `progressIndex`, so traffic already driven through stops being drawn.
-    func coordinates(after progressIndex: Int?) -> [CLLocationCoordinate2D] {
+    ///
+    /// `carPoint` is where the driver actually is along the segment that starts at
+    /// `progressIndex`. Without it the colour starts at that segment's first point, which on a
+    /// long straight road can be hundreds of metres behind the car.
+    func coordinates(after progressIndex: Int?, startingAt carPoint: CLLocationCoordinate2D? = nil) -> [CLLocationCoordinate2D] {
         guard let progressIndex else { return coordinates }
         if range.upperBound <= progressIndex { return [] }
-        guard progressIndex > range.lowerBound else { return coordinates }
-        return Array(coordinates.dropFirst(progressIndex - range.lowerBound))
+        guard progressIndex >= range.lowerBound else { return coordinates }
+        var ahead = Array(coordinates.dropFirst(progressIndex - range.lowerBound))
+        if let carPoint, !ahead.isEmpty { ahead[0] = carPoint }
+        return ahead
     }
 }

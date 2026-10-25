@@ -20,7 +20,7 @@ create policy "Users manage their own sync snapshot"
 
 -- Also required, outside this file, before Sign in with Apple works end-to-end:
 --   1. Supabase dashboard -> Authentication -> Providers -> Apple -> enable it.
---      (Client ID = your app's bundle ID, com.danielguzman.waypoint; Supabase's native
+--      (Client ID = your app's bundle ID, com.danielguzman.waypoint.mapbox; Supabase's native
 --      `signInWithIdToken` flow doesn't need the Services ID / key pair that web Sign in with
 --      Apple normally requires.)
 --   2. Xcode -> Waypoint target -> Signing & Capabilities -> add "Sign in with Apple".

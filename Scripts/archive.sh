@@ -1,5 +1,6 @@
 #!/bin/bash
-# Archives and exports a TestFlight-ready .ipa. Doesn't upload — that last step
+# Archives and exports a TestFlight-ready .ipa of the Mapbox app (bundle ID
+# com.danielguzman.waypoint.mapbox, see project.yml). Doesn't upload — that last step
 # needs an App Store Connect API key or Xcode Organizer, both account setup
 # that's on you (see TESTFLIGHT.md).
 set -euo pipefail
@@ -11,6 +12,21 @@ if [ ! -f Secrets.xcconfig ]; then
   exit 1
 fi
 
+# Secrets.xcconfig is gitignored. Missing/placeholder Mapbox token = blank map for every tester,
+# so fail here rather than after a 90-day-clock TestFlight upload.
+if ! grep -Eq '^MAPBOX_ACCESS_TOKEN *= *pk\.' Secrets.xcconfig; then
+  echo "error: MAPBOX_ACCESS_TOKEN in Secrets.xcconfig must be a public pk. token." >&2
+  exit 1
+fi
+if grep -Eq '^MAPBOX_ACCESS_TOKEN *= *sk\.' Secrets.xcconfig; then
+  echo "error: a secret sk. token must never be embedded in the app." >&2
+  exit 1
+fi
+if grep -Eq 'YOUR_|_HERE' Secrets.xcconfig; then
+  echo "warning: Secrets.xcconfig still has placeholder values (YOUR_... / ..._HERE)." >&2
+  echo "         Delete those lines for features you are not shipping, or testers get bogus config." >&2
+fi
+
 BUILD_NUMBER=$(git rev-list --count HEAD)
 ARCHIVE_PATH="build/Waypoint.xcarchive"
 EXPORT_PATH="build/export"
@@ -20,6 +36,8 @@ xcodegen generate
 
 echo "== Archiving (build $BUILD_NUMBER) =="
 xcodebuild archive \
+  -packageAuthorizationProvider netrc \
+  -allowProvisioningUpdates \
   -project Waypoint.xcodeproj \
   -scheme Waypoint \
   -configuration Release \
@@ -29,6 +47,7 @@ xcodebuild archive \
 
 echo "== Exporting .ipa =="
 xcodebuild -exportArchive \
+  -allowProvisioningUpdates \
   -archivePath "$ARCHIVE_PATH" \
   -exportPath "$EXPORT_PATH" \
   -exportOptionsPlist exportOptions.plist

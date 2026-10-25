@@ -9,6 +9,13 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Fall back to a second Overpass server when the main one is busy or rate-limited, so the sign survives heavy use.
 - Show no limit, rather than a guess, when no source has data for a road. Limits display in mph for US locales.
 - Speed cameras and school-zone warnings are not offered, since there is no nationwide licensed source.
+### TestFlight readiness (Mapbox) — October 25, 2026
+- Ship the Mapbox build as `com.danielguzman.waypoint.mapbox` (widget `.mapbox.widgets`) with its own App Group `group.com.danielguzman.waypoint.mapbox`, so it can never replace the MapKit app. Add `CFBundleDisplayName` driven by `APP_DISPLAY_NAME` (default "Waypoint").
+- `Scripts/archive.sh` now rejects a missing, non-`pk.` or `sk.` Mapbox token, warns on placeholder keys, and passes `-packageAuthorizationProvider netrc` and `-allowProvisioningUpdates`.
+- `ci_post_clone.sh` writes the optional MTA, Supabase and Google Sign-In settings from Xcode Cloud environment variables.
+- Remove a release-build `print` from Sign in with Apple failure handling.
+- Point simulator permission commands, Secrets example and Supabase notes at the new bundle ID.
+- Add `PRIVACY_LABEL.md` (App Privacy answers draft) and rewrite `TESTFLIGHT.md` with the ordered portal checklist, key requirements, NYC-only limits, and paste-ready beta description and "What to test".
 
 ### Navigation presentation — October 13, 2026
 - Keep the location marker circular and visible over 3D buildings using a viewport-facing symbol.

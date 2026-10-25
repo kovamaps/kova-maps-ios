@@ -877,7 +877,12 @@ struct MapScreen: View {
             // Same reordering as the preview route above: on top of the casing, not
             // under it, or the road ahead's opaque casing hides it completely.
             if let active = navigationViewModel.route {
-                congestionOverlay(for: active, width: 11, after: navigationViewModel.progressIndex)
+                congestionOverlay(
+                    for: active,
+                    width: 11,
+                    after: navigationViewModel.progressIndex,
+                    from: navigationViewModel.matchedCoordinate
+                )
             }
         }
     }
@@ -1558,9 +1563,14 @@ struct MapScreen: View {
     /// Full width with its own darker edge, as Apple draws it: the slow stretch *is* the line
     /// there, amber or red end to end, rather than a thin stripe inside a blue one.
     @MapboxMaps.MapContentBuilder
-    private func congestionOverlay(for route: RouteOption, width: CGFloat, after progressIndex: Int? = nil) -> some MapboxMaps.MapContent {
+    private func congestionOverlay(
+        for route: RouteOption,
+        width: CGFloat,
+        after progressIndex: Int? = nil,
+        from carPoint: CLLocationCoordinate2D? = nil
+    ) -> some MapboxMaps.MapContent {
         ForEvery(route.congestionSpans) { span in
-            let ahead = RoundedPathCache.rounded(span.coordinates(after: progressIndex))
+            let ahead = RoundedPathCache.rounded(span.coordinates(after: progressIndex, startingAt: carPoint))
             if let color = span.level.overlayColor, ahead.count > 1 {
                 MapboxRouteLine(coordinates: ahead)
                     .stroke(
