@@ -253,6 +253,13 @@ struct TransitStep: Identifiable {
     let color: String?
     var departureISO: String? = nil
     var arrivalISO: String? = nil
+    /// Where the ride boards, used to decide whether the bundled MTA data can describe it.
+    var departureCoordinate: CLLocationCoordinate2D? = nil
+
+    /// True only for rides that board in New York, the one place the bundled MTA lines, colours,
+    /// station chains and live feeds apply. Elsewhere a line called "A" or a station called
+    /// "Union Station" must not be matched against the New York data.
+    var usesMTAData: Bool { ServiceRegion.hasMTAData(boardingAt: departureCoordinate) }
 
     /// The bare service letter/number a rider actually calls the line — "L", not "L Line" or
     /// "Canarsie Local".
@@ -264,7 +271,7 @@ struct TransitStep: Identifiable {
     /// (buses, other agencies) keeps whatever Google supplied rather than being mangled.
     var displayLine: String {
         let candidate = lineShortName ?? lineName
-        if let service = Self.mtaService(in: candidate) { return service }
+        if usesMTAData, let service = Self.mtaService(in: candidate) { return service }
         return candidate
     }
 
@@ -324,7 +331,7 @@ struct TransitStep: Identifiable {
     /// other agencies fall back to whatever Google supplied.
     @MainActor
     var tintColor: Color {
-        if isSubway, let official = MTASubwayLines.officialColor(forLine: displayLine) {
+        if usesMTAData, isSubway, let official = MTASubwayLines.officialColor(forLine: displayLine) {
             return official
         }
         return Color(hex: color) ?? (isSubway ? .blue : .orange)

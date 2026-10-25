@@ -42,7 +42,7 @@ enum TransitStationDotBuilder {
         var unresolved: [TransitStep] = []
 
         for (stepIndex, step) in steps.enumerated() {
-            guard let chain = MTASubwayData.rideStops(
+            guard step.usesMTAData, let chain = MTASubwayData.rideStops(
                 line: step.displayLine,
                 from: step.departureStop,
                 to: step.arrivalStop

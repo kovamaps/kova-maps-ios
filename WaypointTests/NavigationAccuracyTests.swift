@@ -299,7 +299,8 @@ final class TransitProgressTests: XCTestCase {
         let ride = TransitStep(
             lineName: "J", lineShortName: "J", vehicle: "SUBWAY",
             departureStop: "Flushing Av", arrivalStop: "Fulton St",
-            numStops: stops.count, headsign: "Broad St", color: nil
+            numStops: stops.count, headsign: "Broad St", color: nil,
+            departureCoordinate: CLLocationCoordinate2D(latitude: 40.7549, longitude: -73.9840)
         )
         var route = RouteOption(
             coordinates: coordinates, travelTime: 1_500, distanceMeters: 8_000,
