@@ -4,6 +4,12 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Nationwide speed limits — October 25, 2026
+- Show posted speed limits while driving anywhere in the US, not just New York. Limits for the road ahead now also come from Mapbox Map Matching, which covers residential and rural roads; OpenStreetMap remains the fallback and NYC DOT data is still used only inside the five boroughs.
+- Fall back to a second Overpass server when the main one is busy or rate-limited, so the sign survives heavy use.
+- Show no limit, rather than a guess, when no source has data for a road. Limits display in mph for US locales.
+- Speed cameras and school-zone warnings are not offered, since there is no nationwide licensed source.
+
 ### Navigation presentation — October 13, 2026
 - Keep the location marker circular and visible over 3D buildings using a viewport-facing symbol.
 - Center the driver horizontally in the usable screen area, with room above the arrival card. Animate recentering and predict the arrow and camera bearing through route turns.
