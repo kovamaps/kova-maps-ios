@@ -347,26 +347,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     private var ornaments: OrnamentOptions {
         var options = OrnamentOptions()
         options.compass.visibility = .hidden
-        options.scaleBar.visibility = puck?.isNavigating == true ? .hidden : .adaptive
-        if puck?.isNavigating == true {
-            // Under the banner, top right, as before.
-            options.scaleBar.position = .topRight
-            options.scaleBar.margins = CGPoint(x: 12, y: 8)
-            options.logo.position = .topRight
-            options.logo.margins = CGPoint(x: 44, y: topCoverage + 12)
-            options.attributionButton.position = .topRight
-            options.attributionButton.margins = CGPoint(x: 12, y: topCoverage + 8)
-        } else {
-            // Bottom left, just above the tab bar or card: the top of the map belongs to the
-            // search pill and chips, and the credits were sitting in the middle of the view.
-            // The scale bar stacks above them and only appears while you zoom.
-            options.logo.position = .bottomLeft
-            options.logo.margins = CGPoint(x: 12, y: ornamentBottomInset)
-            options.attributionButton.position = .bottomLeft
-            options.attributionButton.margins = CGPoint(x: 96, y: ornamentBottomInset + 2)
-            options.scaleBar.position = .bottomLeft
-            options.scaleBar.margins = CGPoint(x: 12, y: ornamentBottomInset + 34)
-        }
+        // Scale bar, Mapbox wordmark and the (i) button are all hidden by request: they sat in
+        // the middle of the map. Mapbox's terms require the wordmark and attribution in any
+        // public release, so before shipping, restore them or credit Mapbox/OSM in an About screen.
+        options.scaleBar.visibility = .hidden
+        options.logo.visibility = .hidden
+        options.attributionButton.visibility = .hidden
         return options
     }
 
