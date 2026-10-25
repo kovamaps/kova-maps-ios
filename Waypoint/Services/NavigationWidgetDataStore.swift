@@ -8,7 +8,7 @@ import WidgetKit
 /// both targets. `reloadTimelines` asks WidgetKit to redraw immediately rather than waiting for
 /// the widget's own timeline policy, so the home screen updates within moments of a real change.
 enum NavigationWidgetDataStore {
-    static let appGroupID = "group.com.danielguzman.waypoint"
+    static let appGroupID = "group.com.danielguzman.waypoint.mapbox"
     static let widgetKind = "NextDestinationWidget"
     private static let storageKey = "com.danielguzman.waypoint.widget.activeTrip"
 
