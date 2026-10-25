@@ -150,6 +150,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// Extra room the top-right credits and scale bar step down by, so the home screen's glass
     /// search pill, chips and layers button never cover the required Mapbox attribution.
     var ornamentTopInset: CGFloat = 0
+    /// Satellite imagery failed to load (e.g. the account can't fetch raster tiles), so the
+    /// "satellite" map is really a blank base with labels. Lets the screen say so.
+    var onImageryUnavailable: () -> Void = {}
     let onCameraChange: (MapboxCameraContext) -> Void
     let onGesture: () -> Void
     let onSelectPlace: (MKMapItem) -> Void
@@ -175,8 +178,17 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                         LineLayer(id: "waypoint-traffic-lines", source: "waypoint-traffic")
                             .sourceLayer("traffic")
                             .slot(.middle)
-                            .lineWidth(2)
-                            .lineOpacity(0.8)
+                            // Grows with zoom so traffic reads as the point of the mode at city
+                            // scale and still sits inside the road when you're close in.
+                            .lineWidth(Exp(.interpolate) {
+                                Exp(.linear)
+                                Exp(.zoom)
+                                10; 1.5
+                                14; 3.5
+                                17; 7
+                            })
+                            .lineCap(.round)
+                            .lineOpacity(0.85)
                             .lineColor(Exp(.match) {
                                 Exp(.get) { "congestion" }
                                 "moderate"; UIColor.systemOrange
@@ -188,6 +200,16 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 }
                 .mapStyle(mode == .satellite
                           ? .standardSatellite(lightPreset: colorScheme == .dark ? .night : .day)
+                          : mode == .driving
+                          // Driving is about the roads: shop and transit labels off, highways
+                          // picked out in gold, buildings flat so traffic isn't hidden behind them.
+                          ? .standard(theme: .default,
+                                      lightPreset: colorScheme == .dark ? .night : .day,
+                                      showPointOfInterestLabels: false,
+                                      showTransitLabels: false,
+                                      show3dObjects: false,
+                                      colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
+                                      colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)))
                           // Transit stays on the day preset and the faded theme: night darkens the
                           // roads until the line colours stop standing out, and the default theme's
                           // saturated roads compete with them. Faded is Apple's muted transit base.
@@ -201,6 +223,14 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 // and a 120Hz ProMotion one cover the same ground per second.
                 .frameRate(range: 30...120, preferred: 120)
                 .ornamentOptions(ornaments)
+                .onMapLoadingError { error in
+                    // Only imagery matters here; a stray vector tile miss elsewhere isn't news.
+                    guard mode == .satellite, error.type == .tile || error.type == .source else { return }
+                    let source = (error.sourceId ?? "") + error.message
+                    guard source.localizedCaseInsensitiveContains("satellite")
+                        || source.contains("429") || source.localizedCaseInsensitiveContains("raster") else { return }
+                    DispatchQueue.main.async { onImageryUnavailable() }
+                }
                 .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
                 .onMapLoaded { _ in
                     puckFeed.install(on: proxy)

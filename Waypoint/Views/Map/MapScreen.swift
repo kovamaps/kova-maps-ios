@@ -69,7 +69,9 @@ struct MapScreen: View {
     @State private var screenHeight: CGFloat = 956
     /// Explore on launch, the way Apple opens. Traffic colouring now belongs to Driving alone —
     /// see `MapMode`.
-    @State private var mapMode: MapMode = .explore
+    /// Remembered across launches, like Apple Maps' own mode.
+    @State private var mapMode: MapMode = MapMode(rawValue: UserDefaults.standard.string(forKey: "waypoint.mapMode") ?? "") ?? .explore
+    @State private var isImageryUnavailable = false
     @State private var isShowingMapModes = false
     @State private var mapCenter: CLLocationCoordinate2D?
     /// One-shot: the discover shelves are warmed on the first camera settle, not on every pan.
@@ -205,6 +207,18 @@ struct MapScreen: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
 
+            if isImageryUnavailable, mapMode == .satellite, !navigationViewModel.isActive, !isShowingSearchScreen {
+                VStack {
+                    ImageryUnavailableBanner {
+                        mapMode = .explore
+                    }
+                    .padding(.top, isSearchSheetPresented ? 8 : homeChromeHeight + 76)
+                    Spacer()
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(3)
+            }
+
             if !navigationViewModel.isActive {
                 if isShowingSearchScreen {
                     WaypointSearchScreen(
@@ -286,6 +300,11 @@ struct MapScreen: View {
                         centerCoordinate: CLLocationCoordinate2D(latitude: parts[0], longitude: parts[1]),
                         distance: parts[2], heading: 0, pitch: 0))
                 }
+            }
+            // `-WaypointDebugMapMode transit` opens in that map mode, for screenshots.
+            if let raw = UserDefaults.standard.string(forKey: "WaypointDebugMapMode"),
+               let mode = MapMode(rawValue: raw) {
+                mapMode = mode
             }
             // `-WaypointDebugOpenSearch YES` opens the search page, for screenshots.
             if UserDefaults.standard.bool(forKey: "WaypointDebugOpenSearch") {
@@ -690,6 +709,11 @@ struct MapScreen: View {
             // place lands at the zoom it always did — what changed is how the map gets there.
             flyCamera(to: newValue.coordinate, distance: 1200)
         }
+        .onChange(of: mapMode) { _, mode in
+            UserDefaults.standard.set(mode.rawValue, forKey: "waypoint.mapMode")
+            isImageryUnavailable = false
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isImageryUnavailable)
         .onChange(of: isSearching) { _, searching in
             // Closing the search without picking anything drops a pending directions request.
             if !searching, searchViewModel.selectedResult == nil { routesToNextSelection = false }
@@ -760,6 +784,7 @@ struct MapScreen: View {
             topCoverage: navBannerHeight + topSafeArea + 8,
             // Pill + chips, then the 52pt layers button and its gap.
             ornamentTopInset: isSearchSheetPresented || navigationViewModel.isActive ? 0 : homeChromeHeight + 72,
+            onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
             onGesture: {
                 trackingMode = .off
@@ -2758,4 +2783,29 @@ private struct TransitNavigationCardView: View {
 
 #Preview {
     HomeTabView()
+}
+
+/// Shown when Satellite can't fetch imagery, so a blank base with labels doesn't pass for a
+/// working satellite map.
+private struct ImageryUnavailableBanner: View {
+    let onUseExplore: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "globe.badge.chevron.backward")
+                .foregroundStyle(.orange)
+            Text("Satellite imagery isn't loading right now.")
+                .font(.subheadline.weight(.medium))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            Button("Use Explore", action: onUseExplore)
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(.horizontal, 12)
+    }
 }
