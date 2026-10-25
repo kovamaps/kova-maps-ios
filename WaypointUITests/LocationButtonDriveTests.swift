@@ -9,7 +9,7 @@ import XCTest
 ///
 /// Needs location authorised on the simulator, or the app never gets a fix, never starts
 /// following, and every assertion below reads as a failure when nothing is actually wrong:
-///   xcrun simctl privacy <device> grant location-always com.danielguzman.waypoint
+///   xcrun simctl privacy <device> grant location-always com.danielguzman.waypoint.mapbox
 final class LocationButtonDriveTests: XCTestCase {
 
     private func capture(_ app: XCUIApplication, _ name: String) {

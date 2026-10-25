@@ -87,10 +87,10 @@ struct ProfileSheet: View {
                         switch result {
                         case .success(let authorization):
                             Task { await coordinator.signIn(with: authorization) }
-                        case .failure(let error):
+                        case .failure:
                             // The user canceled, or Apple's own sheet failed outright and already
                             // told them — nothing left for this screen to say.
-                            print("Sign in with Apple failed: \(error.localizedDescription)")
+                            break
                         }
                     }
                     .signInWithAppleButtonStyle(.black)

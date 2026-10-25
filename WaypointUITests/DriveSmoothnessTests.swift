@@ -4,7 +4,7 @@ import XCTest
 /// Replays a real driving path one fix per second and leaves the screen recording to the caller,
 /// so the location dot's motion can be judged against the camera frame by frame.
 /// Reads the path from the file named in `WAYPOINT_DRIVE_PATH` (one "lat,lon" per line).
-/// Needs location authorised first: xcrun simctl privacy <device> grant location-always com.danielguzman.waypoint
+/// Needs location authorised first: xcrun simctl privacy <device> grant location-always com.danielguzman.waypoint.mapbox
 final class DriveSmoothnessTests: XCTestCase {
     private let pathFile = "/tmp/simtools/route.txt"
     private let speedMetresPerSecond = 13.0   // ~30mph
