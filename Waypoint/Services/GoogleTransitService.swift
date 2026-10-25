@@ -302,7 +302,8 @@ extension ParsedRoute {
                     isWalk: ride == nil,
                     lineLabel: ride?.displayLine,
                     providerColor: ride?.color,
-                    isSubway: ride?.isSubway ?? false,
+                    // MTA colours and track geometry only apply to rides that board in New York.
+                    isSubway: (ride?.isSubway ?? false) && (ride?.usesMTAData ?? false),
                     rideIndex: ride == nil ? nil : step.transitStepIndex,
                     seconds: step.seconds
                 )
@@ -366,7 +367,10 @@ private struct ParsedTransitStep: Codable {
             headsign: headsign,
             color: color,
             departureISO: departureISO,
-            arrivalISO: arrivalISO
+            arrivalISO: arrivalISO,
+            departureCoordinate: departureLat.flatMap { lat in
+                departureLng.map { CLLocationCoordinate2D(latitude: lat, longitude: $0) }
+            }
         )
     }
 
