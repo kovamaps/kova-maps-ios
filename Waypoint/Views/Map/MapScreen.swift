@@ -70,6 +70,7 @@ struct MapScreen: View {
     /// Explore on launch, the way Apple opens. Traffic colouring now belongs to Driving alone —
     /// see `MapMode`.
     /// Remembered across launches, like Apple Maps' own mode.
+    @State private var mapLook: MapLook = MapLook.stored
     @State private var mapMode: MapMode = MapMode(rawValue: UserDefaults.standard.string(forKey: "waypoint.mapMode") ?? "") ?? .explore
     @State private var isImageryUnavailable = false
     @State private var isShowingMapModes = false
@@ -305,6 +306,19 @@ struct MapScreen: View {
             if let raw = UserDefaults.standard.string(forKey: "WaypointDebugMapMode"),
                let mode = MapMode(rawValue: raw) {
                 mapMode = mode
+            }
+            // `-WaypointDebugMapLook night` pins the map light, for screenshots.
+            if let raw = UserDefaults.standard.string(forKey: "WaypointDebugMapLook"),
+               let look = MapLook(rawValue: raw) {
+                mapLook = look
+            }
+            // `-WaypointDebugMapModeThen explore` switches to that mode 8s after launch.
+            if let raw = UserDefaults.standard.string(forKey: "WaypointDebugMapModeThen"),
+               let mode = MapMode(rawValue: raw) {
+                Task {
+                    try? await Task.sleep(for: .seconds(8))
+                    mapMode = mode
+                }
             }
             // `-WaypointDebugOpenSearch YES` opens the search page, for screenshots.
             if UserDefaults.standard.bool(forKey: "WaypointDebugOpenSearch") {
@@ -653,8 +667,8 @@ struct MapScreen: View {
             // Chained here for the same reason as the steps sheet below: the search sheet is
             // already presented, so a sibling `.sheet` on MapScreen's root would never show.
             .sheet(isPresented: $isShowingMapModes) {
-                MapModesCard(mode: $mapMode, onClose: { isShowingMapModes = false })
-                .presentationDetents([.height(190)])
+                MapModesCard(mode: $mapMode, look: $mapLook, onClose: { isShowingMapModes = false })
+                .presentationDetents([.height(300)])
                 .presentationDragIndicator(.hidden)
                 .presentationBackground(.regularMaterial)
                 .presentationCornerRadius(28)
@@ -679,8 +693,8 @@ struct MapScreen: View {
             case .profile:
                 ProfileSheet(coordinator: searchViewModel.syncCoordinator)
             case .mapModes:
-                MapModesCard(mode: $mapMode, onClose: { homeSheet = nil })
-                    .presentationDetents([.height(190)])
+                MapModesCard(mode: $mapMode, look: $mapLook, onClose: { homeSheet = nil })
+                    .presentationDetents([.height(300)])
                     .presentationDragIndicator(.hidden)
                     .presentationBackground(.regularMaterial)
                     .presentationCornerRadius(28)
@@ -708,6 +722,9 @@ struct MapScreen: View {
             // 1200m is roughly the 0.01° span the old `centerCamera` call framed this at, so the
             // place lands at the zoom it always did — what changed is how the map gets there.
             flyCamera(to: newValue.coordinate, distance: 1200)
+        }
+        .onChange(of: mapLook) { _, look in
+            UserDefaults.standard.set(look.rawValue, forKey: MapLook.storageKey)
         }
         .onChange(of: mapMode) { _, mode in
             UserDefaults.standard.set(mode.rawValue, forKey: "waypoint.mapMode")
@@ -774,6 +791,7 @@ struct MapScreen: View {
             flight: cameraFlight,
             mode: navigationViewModel.isActive
                 ? (directionsViewModel.mode == .automobile ? .driving : .explore) : mapMode,
+            look: mapLook,
             bottomCoverage: navigationViewModel.isActive ? bottomControlClearance + bottomSafeArea : screenHeight * sheetCoveredFraction,
             cameraEaseDuration: navigationViewModel.isActive ? 0.9 : (trackingMode == .off ? 0.4 : 0.6),
             puck: puckState,
@@ -782,8 +800,8 @@ struct MapScreen: View {
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
             topCoverage: navBannerHeight + topSafeArea + 8,
-            // Pill + chips, then the 52pt layers button and its gap.
-            ornamentTopInset: isSearchSheetPresented || navigationViewModel.isActive ? 0 : homeChromeHeight + 72,
+            ornamentBottomInset: isSearchSheetPresented
+                ? screenHeight * sheetCoveredFraction + 8 : 8,
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
             onGesture: {

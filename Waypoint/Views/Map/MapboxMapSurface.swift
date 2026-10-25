@@ -133,6 +133,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     let position: MapCameraPosition
     let flight: MapCameraFlight?
     let mode: MapMode
+    /// The map's light, chosen separately from the phone's appearance.
+    var look: MapLook = .auto
     let bottomCoverage: CGFloat
     /// How long a camera move takes. Follow updates arrive about once a second, so the move is
     /// as long as the gap between them: chained linear segments read as one continuous glide.
@@ -150,6 +152,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// Extra room the top-right credits and scale bar step down by, so the home screen's glass
     /// search pill, chips and layers button never cover the required Mapbox attribution.
     var ornamentTopInset: CGFloat = 0
+    /// How far above the bottom edge the credits ride, so they sit clear of the tab bar or the
+    /// card instead of under the search chrome at the top.
+    var ornamentBottomInset: CGFloat = 0
     /// Satellite imagery failed to load (e.g. the account can't fetch raster tiles), so the
     /// "satellite" map is really a blank base with labels. Lets the screen say so.
     var onImageryUnavailable: () -> Void = {}
@@ -199,22 +204,21 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     }
                 }
                 .mapStyle(mode == .satellite
-                          ? .standardSatellite(lightPreset: colorScheme == .dark ? .night : .day)
+                          ? .standardSatellite(lightPreset: lightPreset)
                           : mode == .driving
                           // Driving is about the roads: shop and transit labels off, highways
                           // picked out in gold, buildings flat so traffic isn't hidden behind them.
                           ? .standard(theme: .default,
-                                      lightPreset: colorScheme == .dark ? .night : .day,
+                                      lightPreset: lightPreset,
                                       showPointOfInterestLabels: false,
                                       showTransitLabels: false,
                                       show3dObjects: false,
                                       colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
                                       colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)))
-                          // Transit stays on the day preset and the faded theme: night darkens the
-                          // roads until the line colours stop standing out, and the default theme's
-                          // saturated roads compete with them. Faded is Apple's muted transit base.
+                          // Transit takes the faded theme (Apple's muted transit base) and keeps
+                          // whatever light you picked — it no longer snaps to day.
                           : .standard(theme: mode == .transit ? .faded : .default,
-                                      lightPreset: colorScheme == .dark && mode != .transit ? .night : .day,
+                                      lightPreset: lightPreset,
                                       showPointOfInterestLabels: mode != .transit && !flattenBuildings,
                                       showTransitLabels: mode != .transit,
                                       show3dObjects: mode != .transit && !flattenBuildings))
@@ -330,18 +334,39 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         return options
     }
 
+    private var lightPreset: StandardLightPreset {
+        switch look {
+        case .auto: colorScheme == .dark ? .night : .day
+        case .day: .day
+        case .dawn: .dawn
+        case .dusk: .dusk
+        case .night: .night
+        }
+    }
+
     private var ornaments: OrnamentOptions {
         var options = OrnamentOptions()
         options.compass.visibility = .hidden
         options.scaleBar.visibility = puck?.isNavigating == true ? .hidden : .adaptive
-        options.scaleBar.position = .topRight
-        options.scaleBar.margins = CGPoint(x: 12, y: 8 + ornamentTopInset)
-        // Both required credits sit under the scale bar, top right: the bottom-left corner is
-        // where Apple puts the venue's Browse button, and the floating sheet covers the bottom.
-        options.logo.position = .topRight
-        options.logo.margins = CGPoint(x: 44, y: puck?.isNavigating == true ? topCoverage + 12 : 34 + ornamentTopInset)
-        options.attributionButton.position = .topRight
-        options.attributionButton.margins = CGPoint(x: 12, y: puck?.isNavigating == true ? topCoverage + 8 : 30 + ornamentTopInset)
+        if puck?.isNavigating == true {
+            // Under the banner, top right, as before.
+            options.scaleBar.position = .topRight
+            options.scaleBar.margins = CGPoint(x: 12, y: 8)
+            options.logo.position = .topRight
+            options.logo.margins = CGPoint(x: 44, y: topCoverage + 12)
+            options.attributionButton.position = .topRight
+            options.attributionButton.margins = CGPoint(x: 12, y: topCoverage + 8)
+        } else {
+            // Bottom left, just above the tab bar or card: the top of the map belongs to the
+            // search pill and chips, and the credits were sitting in the middle of the view.
+            // The scale bar stacks above them and only appears while you zoom.
+            options.logo.position = .bottomLeft
+            options.logo.margins = CGPoint(x: 12, y: ornamentBottomInset)
+            options.attributionButton.position = .bottomLeft
+            options.attributionButton.margins = CGPoint(x: 96, y: ornamentBottomInset + 2)
+            options.scaleBar.position = .bottomLeft
+            options.scaleBar.margins = CGPoint(x: 12, y: ornamentBottomInset + 34)
+        }
         return options
     }
 
