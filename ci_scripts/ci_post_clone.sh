@@ -36,6 +36,15 @@ else
     echo "warning: MAPBOX_ACCESS_TOKEN is not set — Mapbox maps cannot load"
 fi
 
+# Optional keys. Each is only written when set so an unset variable leaves the setting empty
+# (feature off) instead of a bogus value; mark all of them secret in the workflow.
+for name in MTA_BUS_TIME_API_KEY SUPABASE_URL SUPABASE_ANON_KEY GOOGLE_IOS_CLIENT_ID GOOGLE_IOS_URL_SCHEME; do
+    value=$(eval "printf '%s' \"\${$name:-}\"")
+    if [ -n "$value" ]; then
+        printf '%s = %s\n' "$name" "$value" >> Secrets.xcconfig
+    fi
+done
+
 echo "==> Generating Waypoint.xcodeproj"
 xcodegen generate
 

@@ -2,7 +2,7 @@ import CoreLocation
 import XCTest
 
 /// Starts a real drive, then moves the phone well off the route and checks navigation carries on with a new one.
-/// Needs location authorised first: xcrun simctl privacy <device> grant location-always com.danielguzman.waypoint
+/// Needs location authorised first: xcrun simctl privacy <device> grant location-always com.danielguzman.waypoint.mapbox
 final class RerouteDriveTests: XCTestCase {
     private let start = CLLocation(latitude: 40.6746, longitude: -73.9446)
 
