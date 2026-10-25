@@ -520,7 +520,7 @@ final class NavigationViewModel {
             guard let rideIndex = segment.rideIndex,
                   route.transitSteps.indices.contains(rideIndex) else { continue }
             let ride = route.transitSteps[rideIndex]
-            guard let stops = MTASubwayData.intermediateStops(
+            guard ride.usesMTAData, let stops = MTASubwayData.intermediateStops(
                 line: ride.displayLine,
                 from: ride.departureStop,
                 to: ride.arrivalStop

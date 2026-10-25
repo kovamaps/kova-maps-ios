@@ -873,7 +873,7 @@ final class SpeedLimitService {
 
     /// Rough bounding box covering the five boroughs.
     nonisolated static func isWithinNYC(_ coordinate: CLLocationCoordinate2D) -> Bool {
-        (40.47...40.93).contains(coordinate.latitude) && (-74.28...(-73.68)).contains(coordinate.longitude)
+        ServiceRegion.isWithinNYC(coordinate)
     }
 
     private struct NYCSpeedLimitRow: Decodable {

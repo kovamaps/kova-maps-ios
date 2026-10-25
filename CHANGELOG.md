@@ -4,14 +4,26 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Outside New York — October 25, 2026
+
+- Stop treating other cities' transit as New York's. A ride that boards outside the five boroughs (LA Metro's "A Line", Chicago's "L") no longer takes the NYC subway colours, track geometry, station chains, next-stop callouts or MTA live arrivals; it keeps the colours Google supplies and shows scheduled times.
+- Name New York in the Sources list, since the MTA and speed-limit data cover only that city.
+- Voice search recognises the device language instead of only US English, falling back to US English if unsupported.
+- Add region-gating tests. Still New York only: the MTA map overlay, bundled indoor venues, and NYC DOT speed limits.
+
 ### Housekeeping
+
 - Remove the unused `TransitNavigationDetailSheet` view and ignore Xcode user state, logs, and editor folders in `.gitignore`.
+
 ### Nationwide speed limits — October 25, 2026
+
 - Show posted speed limits while driving anywhere in the US, not just New York. Limits for the road ahead now also come from Mapbox Map Matching, which covers residential and rural roads; OpenStreetMap remains the fallback and NYC DOT data is still used only inside the five boroughs.
 - Fall back to a second Overpass server when the main one is busy or rate-limited, so the sign survives heavy use.
 - Show no limit, rather than a guess, when no source has data for a road. Limits display in mph for US locales.
 - Speed cameras and school-zone warnings are not offered, since there is no nationwide licensed source.
+
 ### TestFlight readiness (Mapbox) — October 25, 2026
+
 - Ship the Mapbox build as `com.danielguzman.waypoint.mapbox` (widget `.mapbox.widgets`) with its own App Group `group.com.danielguzman.waypoint.mapbox`, so it can never replace the MapKit app. Add `CFBundleDisplayName` driven by `APP_DISPLAY_NAME` (default "Waypoint").
 - `Scripts/archive.sh` now rejects a missing, non-`pk.` or `sk.` Mapbox token, warns on placeholder keys, and passes `-packageAuthorizationProvider netrc` and `-allowProvisioningUpdates`.
 - `ci_post_clone.sh` writes the optional MTA, Supabase and Google Sign-In settings from Xcode Cloud environment variables.
@@ -20,6 +32,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Add `PRIVACY_LABEL.md` (App Privacy answers draft) and rewrite `TESTFLIGHT.md` with the ordered portal checklist, key requirements, NYC-only limits, and paste-ready beta description and "What to test".
 
 ### Navigation presentation — October 13, 2026
+
 - Keep the location marker circular and visible over 3D buildings using a viewport-facing symbol.
 - Center the driver horizontally in the usable screen area, with room above the arrival card. Animate recentering and predict the arrow and camera bearing through route turns.
 - Continue marker smoothing while the camera is panned away; route overview releases follow mode and the bottom-left location button restores it.
@@ -27,6 +40,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Add a debug-only deterministic navigation replay, camera layout checks, and pan/overview/recenter UI checks.
 
 ### Mapbox 2 experiment — October 13, 2026
+
 - Scope indoor geometry, floors, and Apple places to one mapped venue boundary.
 - Keep unknown-floor places in the directory without drawing them on every floor; preserve multiple floors, decimal commas, fractional basements, and repeat-on levels.
 - Guard indoor results against cancelled requests and clear venue-specific places when leaving a venue.
@@ -35,6 +49,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Add venue isolation and irregular-GPS regression checks, plus an assertion that floor selection actually changes in the indoor UI test.
 
 ### Navigation refinement — September 23, 2026
+
 - Immediately invalidate old routes when travel mode or route preferences change, so the previous mode's GO action cannot remain available during the request debounce. Ending directions clears loading state.
 - Keep the blue-dot heading cone and navigation arrow rotating through north along the shortest arc.
 - Honor Reduce Motion for search cards, compass/3D controls, speed/lane overlays, location indicators, and transit cards.
@@ -42,6 +57,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Add opt-in live driving, walking, cycling, bus, and subway route replays through the navigation engine (`TEST_RUNNER_WAYPOINT_LIVE_TESTS=1`). These test actual provider geometry with simulated GPS; they do not measure on-device frame time, battery, or real transit travel.
 
 ### Added
+
 - Bicycle directions — MapKit first, with Google Routes as the fallback where Apple has no cycling coverage.
 - Driving routes come from Google's traffic-aware routing, so the amber and red stretches sit on the exact road they were measured on and survive a reroute. Arrive-by trips and any Google failure fall back to MapKit.
 - Traffic you've already driven through stops being painted, the camera eases in as a turn gets close, and walking routes are dotted like Apple's.
@@ -52,17 +68,21 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 ## [0.2.0] - 2026-08-02
 
 ### Fixed
+
 - Search bar needed two taps before the keyboard would actually pop up — the glass background was eating the first tap for its press animation. Fixed with a `simultaneousGesture` so focus happens right away.
 - Was hammering the Google API way more than needed. Place detail was re-fetching full details every time you opened the same place, even ones you'd already seen. Added a simple in-memory cache (1 hour TTL) so repeat opens are free. Also added a debounce on route recalculation so flipping avoid-tolls/highways toggles back to back doesn't fire a request per toggle.
 
 ### Fixed
+
 - Favorites were unreachable: the only "Add to Favorites" control (a circle in the search-results list) only rendered when the results list was showing an empty query *and* a place was already selected — a state combination the app's own navigation never produced, since selecting a place always cleared the query-empty condition and left the results list. Added a real favorite-star toggle to the place detail card itself (`favoriteButton`, next to share/close), the reachable, expected location.
 
 ### Fixed
+
 - All Google API calls (Places, Routes, Weather, Air Quality, Roads) started failing app-wide — place details, search, directions, weather, and Around Me all broke — after the Google API key was restricted to this app's iOS bundle ID in Cloud Console (the security fix flagged earlier in this project). That restriction is enforced by an explicit `X-Ios-Bundle-Identifier` request header, not inferred automatically, and nothing in the app was setting it. Added a shared `GoogleAPIRequest.addBundleIdentifierHeader()` used by every Google-calling service. Places *photos* needed a separate fix — `AsyncImage` has no way to attach custom headers — so added `GooglePhotoImage`, which fetches the image data manually with the header set, as a drop-in replacement everywhere a Google photo URL was rendered.
 - Directions card's route-pager page dots read as jammed against the sheet's bottom edge with no breathing room, unlike Apple Maps' spacing — added bottom padding to match.
 
 ### Added
+
 - Search-along-route — while navigating, a search button on the nav overlay lets you pull up Gas/Food/Coffee/EV Charging/Parking near where you're headed and add one as a stop without leaving the route. Right now it searches near a point about a third of the way down the remaining route rather than the whole path — good enough for now, might revisit later.
 - Real multi-stop routing — "Add Stop" opens a search sheet and adds the place as an actual waypoint sent to Google Routes, so it's one real route through all your stops instead of separate legs glued together. Only shows one route option when you have stops since Google's Routes API doesn't do alternates + waypoints at the same time.
 - Spoken turn-by-turn voice guidance using AVSpeechSynthesizer — announces the current turn, a heads-up before the next one, and arrival. Mute button actually works now.
@@ -101,9 +121,11 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Base MapKit map view centered on the user's current location, using `CLLocationUpdate.liveUpdates()` via `LocationManager` and `MapViewModel`. Shows a graceful in-app prompt with a link to Settings when location permission is denied or restricted, instead of a blank map.
 
 ### Fixed
+
 - API key wasn't actually being read at runtime — Xcode's auto-generated Info.plist doesn't support custom keys, so `GOOGLE_PLACES_API_KEY` never made it into the app no matter what was in Secrets.xcconfig. Switched to a real Info.plist to fix it.
 - Drive/Walk/Transit picker didn't actually switch modes when tapped. Swapped the native segmented picker for custom buttons wired directly to the view model.
 
 ### Changed
+
 - Moved route preferences (avoid tolls/highways/etc) into the "Options" chip instead of a separate row, matching where Apple puts it.
 - Bumped deployment target to iOS 26 to use Liquid Glass instead of the old material backgrounds.

@@ -32,8 +32,8 @@ struct DataSourcesSection: View {
         Source(name: "Google Maps", detail: "Places, photos, reviews, transit and bike routes", url: "https://cloud.google.com/maps-platform/terms"),
         Source(name: "© Mapbox", detail: "Map rendering and traffic layer", url: "https://www.mapbox.com/about/maps/"),
         Source(name: "© OpenStreetMap contributors", detail: "Speed limits and lane guidance (ODbL)", url: "https://www.openstreetmap.org/copyright"),
-        Source(name: "NYC Open Data", detail: "NYC DOT speed limits", url: "https://opendata.cityofnewyork.us"),
-        Source(name: "MTA", detail: "Subway and bus data and live arrivals", url: "https://new.mta.info/developers"),
+        Source(name: "NYC Open Data", detail: "New York City speed limits", url: "https://opendata.cityofnewyork.us"),
+        Source(name: "MTA", detail: "New York City subway and bus data and live arrivals", url: "https://new.mta.info/developers"),
         Source(name: "Apple Weather", detail: "Weather conditions", url: "https://weatherkit.apple.com/legal-attribution.html"),
         Source(name: "Open-Meteo", detail: "Backup weather and air quality (CC BY 4.0)", url: "https://open-meteo.com"),
     ]

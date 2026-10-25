@@ -20,7 +20,8 @@ final class TransitStationDotTests: XCTestCase {
             arrivalStop: to,
             numStops: nil,
             headsign: nil,
-            color: nil
+            color: nil,
+            departureCoordinate: CLLocationCoordinate2D(latitude: 40.7549, longitude: -73.9840)
         )
     }
 
