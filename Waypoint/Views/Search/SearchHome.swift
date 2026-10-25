@@ -14,7 +14,7 @@ struct SearchHomeSections: View {
     let currentLocation: CLLocation?
     let onSelectPlace: (DetailedPlace) -> Void
     let onSelectRecent: (RecentSearch) -> Void
-    let onShowAllRecents: () -> Void
+    let onShowAllRecents: (() -> Void)?
 
     var body: some View {
         if !recents.isEmpty {

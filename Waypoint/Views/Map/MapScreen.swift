@@ -31,6 +31,9 @@ struct MapScreen: View {
     /// `isSearchSheetPresented`.
     @State private var isSearching = false
     @State private var focusSearchOnAppear = false
+    /// Waypoint's full-screen search page (WaypointSearchScreen). The bottom sheet is only for
+    /// place details and directions now.
+    @State private var isShowingSearchScreen = false
     /// The home directions button with nothing selected: search first, then route straight to
     /// whatever gets picked.
     @State private var routesToNextSelection = false
@@ -203,7 +206,22 @@ struct MapScreen: View {
             }
 
             if !navigationViewModel.isActive {
-                if isSearchSheetPresented {
+                if isShowingSearchScreen {
+                    WaypointSearchScreen(
+                        viewModel: searchViewModel,
+                        currentLocation: viewModel.currentLocation,
+                        onClose: {
+                            isShowingSearchScreen = false
+                            if searchViewModel.selectedResult == nil { routesToNextSelection = false }
+                        },
+                        onRoute: { result in
+                            routesToNextSelection = false
+                            directionsViewModel.start(destination: result.mapItem, from: viewModel.currentLocation)
+                        }
+                    )
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+                    .zIndex(2)
+                } else if isSearchSheetPresented {
                     mapControlsOverlay
                         .transition(.opacity)
                 } else {
@@ -225,10 +243,11 @@ struct MapScreen: View {
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: navigationViewModel.isActive)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isSearchSheetPresented)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isShowingSearchScreen)
         // The search sheet covers the tab bar anyway; hiding it while the sheet is up also keeps
         // the bottom safe area — which every sheet-relative offset below is measured from — the
         // same as it was before the tab bar existed. Navigation gets the whole screen.
-        .toolbarVisibility(isSearchSheetPresented || navigationViewModel.isActive ? .hidden : .visible, for: .tabBar)
+        .toolbarVisibility(isSearchSheetPresented || isShowingSearchScreen || navigationViewModel.isActive ? .hidden : .visible, for: .tabBar)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: networkMonitor.isConnected)
         // `.task` covers a cold launch from Siri; the `onChange` covers an intent firing while
         // the app is already open, which `.task` alone would miss.
@@ -273,6 +292,11 @@ struct MapScreen: View {
                 Task {
                     try? await Task.sleep(for: .seconds(4))
                     openSearch(focus: false)
+                    // `-WaypointDebugSearchQuery pizza` types into it.
+                    if let query = UserDefaults.standard.string(forKey: "WaypointDebugSearchQuery") {
+                        try? await Task.sleep(for: .seconds(1))
+                        searchViewModel.queryText = query
+                    }
                 }
             }
             // `-WaypointDebugHomeCategory Coffee` opens on a browsed category chip, for screenshots.
@@ -283,8 +307,7 @@ struct MapScreen: View {
                     searchViewModel.browseCategory(
                         title: category.title, symbol: category.symbol,
                         includedTypes: category.types, near: viewModel.currentLocation?.coordinate)
-                    searchDetent = .home
-                    isSearching = true
+                    isShowingSearchScreen = true
                 }
             }
             if UserDefaults.standard.bool(forKey: "WaypointDebugNavigation") {
@@ -1514,14 +1537,12 @@ struct MapScreen: View {
     /// The search sheet only comes up when there's something for it to show: a search session,
     /// a selected place, or directions. The bare home screen is the map plus glass chrome.
     private var isSearchSheetPresented: Bool {
-        !navigationViewModel.isActive
+        !navigationViewModel.isActive && !isShowingSearchScreen
             && (isSearching || searchViewModel.selectedResult != nil || directionsViewModel.isActive)
     }
 
     private func openSearch(focus: Bool) {
-        focusSearchOnAppear = focus
-        searchDetent = .large
-        isSearching = true
+        isShowingSearchScreen = true
     }
 
     /// Google Maps' front screen: glass search pill and category chips up top, layers under them
@@ -1549,9 +1570,7 @@ struct MapScreen: View {
                     // Tapping the open chip again closes the category; otherwise the results
                     // list opens in the sheet at its resting height, keyboard down.
                     if searchViewModel.activeCategory != nil {
-                        focusSearchOnAppear = false
-                        searchDetent = .home
-                        isSearching = true
+                        isShowingSearchScreen = true
                     }
                 }
             }
