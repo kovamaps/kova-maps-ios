@@ -4,6 +4,8 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Housekeeping
+- Remove the unused `TransitNavigationDetailSheet` view and ignore Xcode user state, logs, and editor folders in `.gitignore`.
 ### Nationwide speed limits — October 25, 2026
 - Show posted speed limits while driving anywhere in the US, not just New York. Limits for the road ahead now also come from Mapbox Map Matching, which covers residential and rural roads; OpenStreetMap remains the fallback and NYC DOT data is still used only inside the five boroughs.
 - Fall back to a second Overpass server when the main one is busy or rate-limited, so the sign survives heavy use.
