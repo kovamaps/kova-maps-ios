@@ -818,6 +818,10 @@ struct MapScreen: View {
     /// Title bar + cards of `GuideMapStrip`, so the Mapbox credits ride above it.
     private static let guideStripHeight: CGFloat = 150
 
+    /// Room the bottom-left controls leave above the tab bar for Mapbox's wordmark/(i) and the
+    /// scale bar, so 3D, Look Around, the floor picker and "Browse" never sit on top of them.
+    private static let creditsClearance: CGFloat = 62
+
     /// Frames every stop of a guide, then follows the strip: swiping to a card flies to its pin.
     private func fitGuide(_ guide: ActiveGuide) {
         let points = guide.stops.map(\.coordinate)
@@ -1720,6 +1724,7 @@ struct MapScreen: View {
                             LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
                         }
                     }
+                    .padding(.bottom, Self.creditsClearance)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
                 if indoor.isShowing, let venue = indoor.venueName {
@@ -1728,6 +1733,7 @@ struct MapScreen: View {
                         isShowingVenueDirectory = true
                     }
                     .padding(.leading, 8)
+                    .padding(.bottom, Self.creditsClearance)
                 }
                 Spacer()
                 GlassEffectContainer(spacing: 12) {

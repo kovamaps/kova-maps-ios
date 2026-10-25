@@ -22,6 +22,17 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Show no limit, rather than a guess, when no source has data for a road. Limits display in mph for US locales.
 - Speed cameras and school-zone warnings are not offered, since there is no nationwide licensed source.
 
+### Liquid Glass home redesign (Mapbox) — October 25, 2026
+
+- Redesign the home screen around floating Liquid Glass: search pill (mic, profile), scrolling category chips wired to category search, and map-mode, recenter and directions buttons. Explore, Discover and You live in a native glass tab bar.
+- Replace the Apple-style search sheet with a full-screen glass search page: recents, a photo-led "Near You" carousel, trending photo grid, live suggestions with a one-tap route button, and photo results for categories.
+- Add a Discover tab and Waypoint Guides: a photo shelf, a guide page, numbered map pins and a swipeable glass strip that flies the map from place to place. Guides are built from top-rated nearby Google places, not editorial.
+- Make map modes distinct: Driving gets gold highways, no shop labels, flat buildings and zoom-scaled traffic; Transit keeps the chosen light instead of snapping to day; the selected mode is remembered. Satellite shows a "Use Explore" banner when Mapbox can't load imagery.
+- Add a Map Light picker (Auto, Day, Dawn, Dusk, Night) to the map-modes card.
+- Move the Mapbox wordmark, attribution and scale bar to the bottom-left above the tab bar, and lift the 3D, Look Around, floor and Browse controls clear of them.
+- Make the profile avatar in the search pill readable in dark mode.
+- Update the UI tests for the new home screen.
+
 ### TestFlight readiness (Mapbox) — October 25, 2026
 
 - Ship the Mapbox build as `com.danielguzman.waypoint.mapbox` (widget `.mapbox.widgets`) with its own App Group `group.com.danielguzman.waypoint.mapbox`, so it can never replace the MapKit app. Add `CFBundleDisplayName` driven by `APP_DISPLAY_NAME` (default "Waypoint").

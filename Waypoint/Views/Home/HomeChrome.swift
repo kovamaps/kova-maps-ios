@@ -72,9 +72,11 @@ struct HomeSearchPill: View {
 
             Button(action: onProfile) {
                 Image(systemName: "person.crop.circle.fill")
-                    .symbolRenderingMode(.hierarchical)
+                    // A white figure on a solid accent disc: the old tinted-on-tinted glyph
+                    // washed out against dark glass.
+                    .symbolRenderingMode(.palette)
                     .scaledFont(size: 34, relativeTo: .title)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(.white, Color.accentColor)
                     .frame(width: 44, height: 44)
                     .contentShape(Circle())
             }

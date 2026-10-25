@@ -347,16 +347,24 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     private var ornaments: OrnamentOptions {
         var options = OrnamentOptions()
         options.compass.visibility = .hidden
-        // Scale bar, Mapbox wordmark and the (i) button are all hidden by request: they sat in
-        // the middle of the map. Mapbox's terms require the wordmark and attribution in any
-        // public release, so before shipping, restore them or credit Mapbox/OSM in an About screen.
-        options.scaleBar.visibility = .hidden
-        // The SDK keeps the wordmark's and (i)'s `visibility` SPI-only, so they're parked off the
-        // left edge instead.
-        options.logo.position = .bottomLeft
-        options.logo.margins = CGPoint(x: -400, y: 0)
-        options.attributionButton.position = .bottomLeft
-        options.attributionButton.margins = CGPoint(x: -400, y: 0)
+        options.scaleBar.visibility = puck?.isNavigating == true ? .hidden : .adaptive
+        if puck?.isNavigating == true {
+            // Under the maneuver banner, top right.
+            options.logo.position = .topRight
+            options.logo.margins = CGPoint(x: 44, y: topCoverage + 12)
+            options.attributionButton.position = .topRight
+            options.attributionButton.margins = CGPoint(x: 12, y: topCoverage + 8)
+        } else {
+            // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
+            // Mapbox's terms, so they stay visible; the scale bar stacks above them and only
+            // shows while you zoom.
+            options.logo.position = .bottomLeft
+            options.logo.margins = CGPoint(x: 12, y: ornamentBottomInset)
+            options.attributionButton.position = .bottomLeft
+            options.attributionButton.margins = CGPoint(x: 96, y: ornamentBottomInset + 2)
+            options.scaleBar.position = .bottomLeft
+            options.scaleBar.margins = CGPoint(x: 12, y: ornamentBottomInset + 34)
+        }
         return options
     }
 
