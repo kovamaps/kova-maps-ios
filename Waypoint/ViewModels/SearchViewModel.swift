@@ -16,6 +16,9 @@ final class SearchViewModel {
     /// Tracks where the search was initiated so we can show "Search Here" when user pans away.
     var lastSearchCenter: CLLocationCoordinate2D?
     var showSearchHereButton = false
+    /// The guide currently laid out on the map, and which of its stops is in focus.
+    var activeGuide: ActiveGuide?
+    var guideFocusID: String?
 
     var suggestions: [MKLocalSearchCompletion] {
         completerService.suggestions
@@ -247,6 +250,17 @@ final class SearchViewModel {
         // fail to resolve. The nickname is a label for browsing the Favorites list, not a query.
         selectedResult = syntheticResult(title: favorite.title, coordinate: favorite.coordinate)
         queryText = favorite.title
+    }
+
+    /// Lays a guide out on the map; `place` is the stop to start on (the first by default).
+    func showGuide(_ guide: ActiveGuide, focusing place: DetailedPlace? = nil) {
+        activeGuide = guide
+        guideFocusID = (place ?? guide.stops.first?.place)?.id
+    }
+
+    func closeGuide() {
+        activeGuide = nil
+        guideFocusID = nil
     }
 
     func selectDiscover(_ place: DetailedPlace) {

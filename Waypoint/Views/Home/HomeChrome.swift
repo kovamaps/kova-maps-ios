@@ -188,11 +188,28 @@ struct HomeTabView: View {
         return .explore
     }()
     @State private var searchViewModel = SearchViewModel()
+    #if DEBUG
+    private func debugShowGuide() {
+        // `-WaypointDebugShowGuide YES` lays the first guide on the map, for screenshots.
+        guard UserDefaults.standard.bool(forKey: "WaypointDebugShowGuide") else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(8))
+            guard let guide = searchViewModel.guides.guides.first else { return }
+            searchViewModel.showGuide(ActiveGuide(
+                id: "guide-\(guide.id)", title: guide.title, subtitle: guide.subtitle, symbol: guide.symbol,
+                footer: "", places: guide.places,
+                photoURL: { searchViewModel.guides.photoURL(for: $0, maxWidthPx: $1) }))
+        }
+    }
+    #endif
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("Explore", systemImage: "mappin.and.ellipse", value: HomeTab.explore) {
                 MapScreen(searchViewModel: searchViewModel)
+                    #if DEBUG
+                    .onAppear { debugShowGuide() }
+                    #endif
             }
             Tab("Discover", systemImage: "sparkles", value: HomeTab.discover) {
                 DiscoverTabView(searchViewModel: searchViewModel) { tab = .explore }
@@ -288,16 +305,26 @@ struct YouTabView: View {
 struct DiscoverTabView: View {
     let searchViewModel: SearchViewModel
     let onShowOnMap: () -> Void
-    @State private var openList: OpenList?
+    @State private var openGuide: ActiveGuide?
 
-    enum OpenList: Identifiable {
-        case guide(GuidesViewModel.Guide)
-        case city(CityGuidesViewModel.CityGuide)
-        var id: String {
-            switch self {
-            case .guide(let guide): "guide-\(guide.id)"
-            case .city(let city): "city-\(city.id)"
-            }
+    private var guides: [ActiveGuide] {
+        searchViewModel.guides.guides.map { guide in
+            ActiveGuide(
+                id: "guide-\(guide.id)", title: guide.title, subtitle: guide.subtitle, symbol: guide.symbol,
+                footer: "Assembled from the highest-rated nearby places on Google, not an editorial guide.",
+                places: guide.places,
+                photoURL: { searchViewModel.guides.photoURL(for: $0, maxWidthPx: $1) })
+        }
+    }
+
+    private var cityGuides: [ActiveGuide] {
+        searchViewModel.cityGuides.cityGuides.map { city in
+            ActiveGuide(
+                id: "city-\(city.id)", title: city.name, subtitle: "\(city.places.count) top-rated places",
+                symbol: "building.2.fill",
+                footer: "Top-rated attractions in \(city.name) on Google, not an editorial guide.",
+                places: city.places,
+                photoURL: { searchViewModel.cityGuides.photoURL(for: $0, maxWidthPx: $1) })
         }
     }
 
@@ -328,11 +355,11 @@ struct DiscoverTabView: View {
                         .listRowBackground(Color.clear)
                     }
                 }
+                GuideShelf(title: "Guides", guides: guides) { openGuide = $0 }
+                GuideShelf(title: "City Guides", guides: cityGuides) { openGuide = $0 }
                 DiscoverSections(discover: searchViewModel.discover, currentLocation: currentLocation) { place in
                     show(place)
                 }
-                GuidesSection(guides: searchViewModel.guides) { openList = .guide($0) }
-                CityGuidesSection(cityGuides: searchViewModel.cityGuides) { openList = .city($0) }
                 if !isEmpty {
                     Section {
                         GoogleMapsAttribution()
@@ -343,36 +370,34 @@ struct DiscoverTabView: View {
             .listStyle(.plain)
             .navigationTitle("Discover")
             .refreshable { searchViewModel.loadDiscover(fallback: currentLocation?.coordinate) }
-            .onAppear { searchViewModel.loadDiscover(fallback: currentLocation?.coordinate) }
-            .sheet(item: $openList) { list in
-                switch list {
-                case .guide(let guide):
-                    PlaceListDetailSheet(
-                        title: guide.title,
-                        footer: "Assembled from the highest-rated nearby places on Google — not an editorial guide.",
-                        places: guide.places,
-                        photoURL: { searchViewModel.guides.photoURL(for: $0, maxWidthPx: 200) },
-                        currentLocation: currentLocation,
-                        onSelect: { place in
-                            openList = nil
-                            show(place)
-                        },
-                        onDismiss: { openList = nil }
-                    )
-                case .city(let city):
-                    PlaceListDetailSheet(
-                        title: city.name,
-                        footer: "Top-rated attractions in \(city.name) on Google — not an editorial guide.",
-                        places: city.places,
-                        photoURL: { searchViewModel.cityGuides.photoURL(for: $0, maxWidthPx: 200) },
-                        currentLocation: currentLocation,
-                        onSelect: { place in
-                            openList = nil
-                            show(place)
-                        },
-                        onDismiss: { openList = nil }
-                    )
+            .onAppear {
+                searchViewModel.loadDiscover(fallback: currentLocation?.coordinate)
+                #if DEBUG
+                // `-WaypointDebugOpenGuide YES` opens the first guide once they've loaded.
+                if UserDefaults.standard.bool(forKey: "WaypointDebugOpenGuide") {
+                    Task {
+                        try? await Task.sleep(for: .seconds(6))
+                        openGuide = guides.first
+                    }
                 }
+                #endif
+            }
+            .fullScreenCover(item: $openGuide) { guide in
+                GuideDetailScreen(
+                    guide: guide,
+                    currentLocation: currentLocation,
+                    onShowOnMap: {
+                        openGuide = nil
+                        searchViewModel.showGuide(guide)
+                        onShowOnMap()
+                    },
+                    onSelectPlace: { place in
+                        openGuide = nil
+                        searchViewModel.showGuide(guide, focusing: place)
+                        show(place)
+                    },
+                    onClose: { openGuide = nil }
+                )
             }
         }
     }

@@ -220,6 +220,24 @@ struct MapScreen: View {
                 .zIndex(3)
             }
 
+            if let guide = searchViewModel.activeGuide, !navigationViewModel.isActive,
+               !isSearchSheetPresented, !isShowingSearchScreen {
+                VStack {
+                    Spacer()
+                    GuideMapStrip(
+                        guide: guide,
+                        focus: Bindable(searchViewModel).guideFocusID,
+                        currentLocation: viewModel.currentLocation,
+                        onOpen: { searchViewModel.selectDiscover($0) },
+                        onClose: { searchViewModel.closeGuide() }
+                    )
+                    .padding(.bottom, 4)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .zIndex(2)
+            }
+
             if !navigationViewModel.isActive {
                 if isShowingSearchScreen {
                     WaypointSearchScreen(
@@ -239,7 +257,9 @@ struct MapScreen: View {
                 } else if isSearchSheetPresented {
                     mapControlsOverlay
                         .transition(.opacity)
-                } else {
+                } else if searchViewModel.activeGuide == nil {
+                    // A guide on the map brings its own title bar and close button, so the
+                    // search pill and chips step aside rather than stacking under it.
                     homeControlsOverlay
                         .transition(.opacity)
                 }
@@ -723,6 +743,16 @@ struct MapScreen: View {
             // place lands at the zoom it always did — what changed is how the map gets there.
             flyCamera(to: newValue.coordinate, distance: 1200)
         }
+        .onChange(of: searchViewModel.activeGuide?.id) { _, id in
+            if id != nil, let guide = searchViewModel.activeGuide, searchViewModel.selectedResult == nil {
+                fitGuide(guide)
+            }
+        }
+        .onChange(of: searchViewModel.guideFocusID) { _, id in
+            guard let id, searchViewModel.selectedResult == nil,
+                  let stop = searchViewModel.activeGuide?.stops.first(where: { $0.id == id }) else { return }
+            flyCamera(to: stop.coordinate, distance: 1600)
+        }
         .onChange(of: mapLook) { _, look in
             UserDefaults.standard.set(look.rawValue, forKey: MapLook.storageKey)
         }
@@ -785,6 +815,26 @@ struct MapScreen: View {
         return (isTransit ? transitCardHeight : navBarHeight) + 14
     }
 
+    /// Title bar + cards of `GuideMapStrip`, so the Mapbox credits ride above it.
+    private static let guideStripHeight: CGFloat = 150
+
+    /// Frames every stop of a guide, then follows the strip: swiping to a card flies to its pin.
+    private func fitGuide(_ guide: ActiveGuide) {
+        let points = guide.stops.map(\.coordinate)
+        guard let first = points.first else { return }
+        var minLat = first.latitude, maxLat = first.latitude, minLon = first.longitude, maxLon = first.longitude
+        for point in points {
+            minLat = min(minLat, point.latitude); maxLat = max(maxLat, point.latitude)
+            minLon = min(minLon, point.longitude); maxLon = max(maxLon, point.longitude)
+        }
+        let diagonal = CLLocation(latitude: minLat, longitude: minLon)
+            .distance(from: CLLocation(latitude: maxLat, longitude: maxLon))
+        // Centre a touch south of the middle so the strip doesn't sit on the nearest pins.
+        let center = CLLocationCoordinate2D(latitude: (minLat + maxLat) / 2 - (maxLat - minLat) * 0.12,
+                                            longitude: (minLon + maxLon) / 2)
+        flyCamera(to: center, distance: min(max(diagonal * 1.7, 1800), 60_000))
+    }
+
     private var mapSurface: some View {
         MapboxMapSurface(
             position: viewModel.cameraPosition,
@@ -801,7 +851,8 @@ struct MapScreen: View {
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
             topCoverage: navBannerHeight + topSafeArea + 8,
             ornamentBottomInset: isSearchSheetPresented
-                ? screenHeight * sheetCoveredFraction + 8 : 8,
+                ? screenHeight * sheetCoveredFraction + 8
+                : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8),
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
             onGesture: {
@@ -860,6 +911,17 @@ struct MapScreen: View {
         ForEvery(visibleBusStops) { stop in
             MapViewAnnotation(coordinate: stop.coordinate) {
                 BusStopLabel(stop: stop, showsName: (currentCamera?.distance ?? 0) < 850)
+            }
+        }
+
+        if let guide = searchViewModel.activeGuide, !navigationViewModel.isActive {
+            ForEvery(guide.stops) { stop in
+                MapViewAnnotation(coordinate: stop.coordinate) {
+                    GuidePin(number: stop.number, isFocused: stop.id == searchViewModel.guideFocusID) {
+                        searchViewModel.guideFocusID = stop.id
+                    }
+                }
+                .allowOverlap(true)
             }
         }
 
