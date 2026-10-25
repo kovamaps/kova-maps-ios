@@ -180,13 +180,16 @@ struct SearchSheet: View {
                             categoryResultsSection
                         } else if viewModel.queryText.isEmpty {
                             tipSection
-                            recentsSection
-                            DiscoverSections(
+                            // Waypoint's photo-led search home — glass recents, Near You
+                            // carousel, trending grid. See SearchHome.swift.
+                            SearchHomeSections(
                                 discover: viewModel.discover,
-                                currentLocation: currentLocation
-                            ) { place in
-                                selectDiscover(place)
-                            }
+                                recents: viewModel.recentsStore.recents,
+                                currentLocation: currentLocation,
+                                onSelectPlace: { selectDiscover($0) },
+                                onSelectRecent: { select(recent: $0) },
+                                onShowAllRecents: { activeSheet = .savedList(.recents) }
+                            )
                             GuidesSection(guides: viewModel.guides) { guide in
                                 activeSheet = .guideDetail(guide)
                             }

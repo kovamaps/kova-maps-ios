@@ -268,6 +268,13 @@ struct MapScreen: View {
                         distance: parts[2], heading: 0, pitch: 0))
                 }
             }
+            // `-WaypointDebugOpenSearch YES` opens the search page, for screenshots.
+            if UserDefaults.standard.bool(forKey: "WaypointDebugOpenSearch") {
+                Task {
+                    try? await Task.sleep(for: .seconds(4))
+                    openSearch(focus: false)
+                }
+            }
             // `-WaypointDebugHomeCategory Coffee` opens on a browsed category chip, for screenshots.
             if let title = UserDefaults.standard.string(forKey: "WaypointDebugHomeCategory"),
                let category = SearchCategory.all.first(where: { $0.title == title }) {
