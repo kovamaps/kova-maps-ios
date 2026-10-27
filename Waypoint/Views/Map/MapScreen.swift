@@ -831,6 +831,9 @@ struct MapScreen: View {
     /// Width of the search page, and of the home pill and chips, on a wide window.
     private static let widePanelWidth: CGFloat = 400
 
+    /// Width of the turn banner and the trip bar on a wide window.
+    private static let wideNavigationWidth: CGFloat = 520
+
     /// Title bar + cards of `GuideMapStrip`, so the Mapbox credits ride above it.
     private static let guideStripHeight: CGFloat = 150
 
@@ -1636,11 +1639,11 @@ struct MapScreen: View {
         if searchDetent == .large {
             height = screenHeight * 0.92
         } else if directionsViewModel.isActive {
-            height = searchDetent == .directionsCollapsed ? 78 : screenHeight * 0.46
+            height = searchDetent == .directionsCollapsed ? 78 : DirectionsRestDetent.height(forWindow: screenHeight)
         } else if searchDetent == .height(collapsedHeight) {
             height = collapsedHeight
         } else {
-            height = screenHeight * 0.47
+            height = HomeDetent.height(forWindow: screenHeight)
         }
         return min(max(height / max(screenHeight, 1), 0), 0.9)
     }
@@ -1653,10 +1656,10 @@ struct MapScreen: View {
         }
         if directionsViewModel.isActive {
             if searchDetent == .directionsCollapsed { return 78 + 12 }
-            return screenHeight * 0.46 + 12
+            return DirectionsRestDetent.height(forWindow: screenHeight) + 12
         }
         if searchDetent == .height(collapsedHeight) { return collapsedHeight + 12 }
-        return screenHeight * 0.47 + 12
+        return HomeDetent.height(forWindow: screenHeight) + 12
     }
 
     /// The search sheet only comes up when there's something for it to show: a search session,
@@ -1685,6 +1688,10 @@ struct MapScreen: View {
                     onProfile: { homeSheet = .profile }
                 )
                 .padding(.horizontal, 12)
+                // A pill stretched across a wide window reads as a toolbar; keep it phone-sized
+                // and let the chips run on beside the map.
+                .frame(maxWidth: isWideLayout ? Self.widePanelWidth : .infinity)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 HomeCategoryChips(activeCategory: searchViewModel.activeCategory) { category in
                     searchViewModel.browseCategory(
                         title: category.title,
@@ -1700,8 +1707,6 @@ struct MapScreen: View {
                 }
             }
             .padding(.top, 8)
-            .frame(maxWidth: isWideLayout ? Self.widePanelWidth : .infinity)
-            .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { homeChromeHeight = $0 }
 
             HStack(alignment: .top) {
@@ -1820,6 +1825,10 @@ struct MapScreen: View {
                             LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
                         }
                     }
+                    // Same clearance as the home screen: the Mapbox wordmark and scale bar ride
+                    // just above the sheet, and on a short window (iPhone Duo unfolded) these
+                    // buttons sat right on top of them.
+                    .padding(.bottom, navigationViewModel.isActive ? 0 : Self.creditsClearance)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
@@ -1829,6 +1838,7 @@ struct MapScreen: View {
                         isShowingVenueDirectory = true
                     }
                     .padding(.leading, 8)
+                    .padding(.bottom, Self.creditsClearance)
                     .transition(.scale.combined(with: .opacity))
                 }
 
@@ -2132,6 +2142,10 @@ struct MapScreen: View {
                             currentManeuverIcon: navigationViewModel.currentStep?.maneuverIcon ?? "arrow.up",
                             nextManeuverIcon: navigationViewModel.nextStep?.maneuverIcon ?? "arrow.up"
                         )
+                        // Across a wide window the turn sits on the leading side, phone-width,
+                        // rather than a 900pt strip you'd read with your head.
+                        .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { navBannerHeight = $0 }
 
                         // Which lane to be in, on the run-in to the junction — directly under the
@@ -2207,6 +2221,8 @@ struct MapScreen: View {
                             onToggleMute: { voiceGuidance.isMuted.toggle() },
                             onHeightChange: { navBarHeight = $0 }
                         )
+                        .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }

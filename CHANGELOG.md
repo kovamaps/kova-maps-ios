@@ -9,6 +9,14 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Keep the home category chips inside the safe area, so on iPhone Duo they stop before the status-bar column on the right instead of scrolling under the clock and Wi-Fi icons.
 - On wide windows (600 pt or more: iPhone Duo on its side, or a large iPhone in landscape), show the search page as a glass panel down the leading edge with the map live beside it, and cap the home search pill and chips at the panel's width.
 - Track the window's width as well as its height, so folding or unfolding iPhone Duo mid-session re-lays out the screen.
+- Unfolded, keep the search pill phone-sized and let the category chips run across beside the map instead of cutting off after "Coffee".
+- Give the place card and directions card a minimum resting height, so on a short window (iPhone Duo unfolded is ~670 pt tall) the Directions, Save, Call and Website buttons are no longer cut off.
+- Lift the 3D and Look Around buttons above the Mapbox wordmark while a place card is open, and hide the scale bar, which ran under the directions button and tab bar.
+- Tint the turn banner dark so its white text reads on a Day map, cap the banner and trip bar at phone width on wide windows, and move the Mapbox wordmark beside the recenter button during navigation instead of mid-map.
+- Unfolded, keep the search pill phone-sized and let the category chips run across beside the map instead of cutting off after "Coffee".
+- Give the place card and directions card a minimum resting height, so on a short window (iPhone Duo unfolded is ~670 pt tall) the Directions, Save, Call and Website buttons are no longer cut off.
+- Lift the 3D and Look Around buttons above the Mapbox wordmark while a place card is open, and hide the scale bar, which ran under the directions button and tab bar.
+- Tint the turn banner dark so its white text reads on a Day map, cap the banner and trip bar at phone width on wide windows, and move the Mapbox wordmark beside the recenter button during navigation instead of mid-map.
 
 ### Outside New York — October 25, 2026
 
