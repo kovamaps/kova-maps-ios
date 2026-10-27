@@ -3,6 +3,7 @@ import MapKit
 import SwiftUI
 
 struct PlaceDetailContent: View {
+    @Environment(\.openURL) private var openURL
     let result: SearchResult
     let currentLocation: CLLocation?
     let directionsViewModel: DirectionsViewModel
@@ -33,14 +34,18 @@ struct PlaceDetailContent: View {
                         primaryActionRow(place)
                             .padding(.horizontal)
                             .padding(.top, 16)
+                        // Photos straight under the actions, the way Google Maps leads with
+                        // them — below the stats they were a scroll away on a short card.
+                        if let photos = place.photos, !photos.isEmpty {
+                            photoShowcase(photos)
+                                .padding(.top, 18)
+                        }
+
+                        menuSection(place)
+
                         statStrip(place)
                             .padding(.horizontal)
                             .padding(.top, 18)
-
-                        if let photos = place.photos, !photos.isEmpty {
-                            photoShowcase(photos)
-                                .padding(.top, 20)
-                        }
 
                         lookAroundSection()
 
@@ -390,6 +395,47 @@ struct PlaceDetailContent: View {
                 }
             }
             .padding(.horizontal)
+        }
+    }
+
+    /// Google's own Menu spot. The Places API has no menu data — Google Maps builds its Menu tab
+    /// from menu photos it doesn't label for third parties — so this hands off to the place's
+    /// Google Maps page, where that tab lives, or to the business's website when there isn't one.
+    /// Only for places that serve food, which the dine-in/takeout/delivery flags tell us.
+    @ViewBuilder
+    private func menuSection(_ place: DetailedPlace) -> some View {
+        let servesFood = place.dineIn == true || place.takeout == true || place.delivery == true
+        let destination = (place.googleMapsUri ?? place.websiteUri).flatMap(URL.init(string:))
+        if servesFood, let destination {
+            Button {
+                openURL(destination)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "menucard")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 12))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Menu")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text(place.googleMapsUri != nil ? "Dishes and prices on Google Maps" : "On the restaurant's website")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "arrow.up.right")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(12)
+                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 18))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal)
+            .padding(.top, 14)
+            .accessibilityHint(place.googleMapsUri != nil ? "Opens Google Maps" : "Opens the website")
         }
     }
 

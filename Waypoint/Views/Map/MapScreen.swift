@@ -256,7 +256,10 @@ struct MapScreen: View {
                     // On a wide window (iPhone Duo on its side, a big iPhone in landscape) the
                     // page becomes a panel down the leading edge and the map stays live beside it.
                     .frame(maxWidth: isWideLayout ? Self.widePanelWidth : .infinity)
-                    .clipShape(.rect(cornerRadius: isWideLayout ? 28 : 0))
+                    // Only the wide panel is clipped: any clip — even a zero radius — cut the
+                    // page's material off at the safe area, and the map showed through under
+                    // iPhone Duo's status-bar column.
+                    .clipShape(isWideLayout ? AnyShape(.rect(cornerRadius: 28)) : AnyShape(Rectangle().inset(by: -400)))
                     .padding(isWideLayout ? 8 : 0)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: isWideLayout ? .leading : .top)))
@@ -800,11 +803,14 @@ struct MapScreen: View {
                 }
             }
         }
+        // Folding or unfolding iPhone Duo resizes the window mid-session, and a launch can land
+        // on either screen — a width read once on appear stayed at the inner screen's 950pt on
+        // the 466pt outer one and kept the wide layout. This fires on every size change.
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
         .background {
             GeometryReader { proxy in
                 Color.clear.onAppear {
                     screenHeight = proxy.size.height
-                    screenWidth = proxy.size.width
                     topSafeArea = proxy.safeAreaInsets.top
                     bottomSafeArea = proxy.safeAreaInsets.bottom
                 }
@@ -812,8 +818,6 @@ struct MapScreen: View {
                 // inset moves with it; a value read once on appear would keep the tab bar's.
                 .onChange(of: proxy.safeAreaInsets.bottom) { _, bottom in bottomSafeArea = bottom }
                 .onChange(of: proxy.size.height) { _, height in screenHeight = height }
-                // Folding or unfolding iPhone Duo resizes the window mid-session.
-                .onChange(of: proxy.size.width) { _, width in screenWidth = width }
             }
         }
     }

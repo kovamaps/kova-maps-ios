@@ -17,6 +17,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Give the place card and directions card a minimum resting height, so on a short window (iPhone Duo unfolded is ~670 pt tall) the Directions, Save, Call and Website buttons are no longer cut off.
 - Lift the 3D and Look Around buttons above the Mapbox wordmark while a place card is open, and hide the scale bar, which ran under the directions button and tab bar.
 - Tint the turn banner dark so its white text reads on a Day map, cap the banner and trip bar at phone width on wide windows, and move the Mapbox wordmark beside the recenter button during navigation instead of mid-map.
+- Show a row of the place's own photos under each search result, like Google Maps' list, so you can see the food before you tap; tapping one opens the place.
+- Put the photo carousel straight under the action buttons on a place page, and add a Menu row for places that serve food. Google doesn't give apps menu data, so it opens the place's Google Maps page (or its website) where the menu lives.
+- Fix the search page showing the map through its right edge on iPhone Duo's closed screen.
 - Keep more of the map cached: Mapbox's on-disk tile store grows from 50 MB to 500 MB, so areas you've browsed load instantly on the next launch, and the in-memory tile budget is raised so zooming back out or folding/unfolding redraws without blank tiles.
 
 ### Outside New York — October 25, 2026
