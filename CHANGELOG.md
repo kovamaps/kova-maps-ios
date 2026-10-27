@@ -17,8 +17,8 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Give the place card and directions card a minimum resting height, so on a short window (iPhone Duo unfolded is ~670 pt tall) the Directions, Save, Call and Website buttons are no longer cut off.
 - Lift the 3D and Look Around buttons above the Mapbox wordmark while a place card is open, and hide the scale bar, which ran under the directions button and tab bar.
 - Tint the turn banner dark so its white text reads on a Day map, cap the banner and trip bar at phone width on wide windows, and move the Mapbox wordmark beside the recenter button during navigation instead of mid-map.
-
 - Keep more of the map cached: Mapbox's on-disk tile store grows from 50 MB to 500 MB, so areas you've browsed load instantly on the next launch, and the in-memory tile budget is raised so zooming back out or folding/unfolding redraws without blank tiles.
+
 ### Outside New York — October 25, 2026
 
 - Stop treating other cities' transit as New York's. A ride that boards outside the five boroughs (LA Metro's "A Line", Chicago's "L") no longer takes the NYC subway colours, track geometry, station chains, next-stop callouts or MTA live arrivals; it keeps the colours Google supplies and shows scheduled times.
