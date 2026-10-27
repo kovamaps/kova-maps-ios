@@ -20,6 +20,10 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Show a row of the place's own photos under each search result, like Google Maps' list, so you can see the food before you tap; tapping one opens the place.
 - Put the photo carousel straight under the action buttons on a place page, and add a Menu row for places that serve food. Google doesn't give apps menu data, so it opens the place's Google Maps page (or its website) where the menu lives.
 - Fix the search page showing the map through its right edge on iPhone Duo's closed screen.
+- Replace the Menu link with a glass Menu card on restaurant pages: Google's typical spend per person ("$30–40 per person"), menu pages picked out of the place's own photos by on-device text recognition (a photo that's mostly text and prices), and a link to the full menu. Google doesn't label menu photos for apps, so the pages are only shown when a photo reads as one.
+- Unfolded, dock the place and directions card along the left edge beside the map (iOS 27 sheet placement) instead of floating it over the middle.
+- On iPhone Duo's closed screen, run the place photos and buttons under the status-bar column, which only occupies the top corner, instead of leaving a dead strip down the card's right side.
+- Load Google photos and details for big places tapped on the map, such as campuses and parks, whose map pin sits far from Google's centre point (City College's are ~400 m apart). Retry a failed Google lookup once before falling back to Apple's photo-less card.
 - Keep more of the map cached: Mapbox's on-disk tile store grows from 50 MB to 500 MB, so areas you've browsed load instantly on the next launch, and the in-memory tile budget is raised so zooming back out or folding/unfolding redraws without blank tiles.
 
 ### Outside New York — October 25, 2026

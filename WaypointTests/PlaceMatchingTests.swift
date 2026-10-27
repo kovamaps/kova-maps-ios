@@ -52,6 +52,17 @@ final class PlaceMatchingTests: XCTestCase {
         XCTAssertTrue(GooglePlacesService.resolved(found, matches: "Brooklyn Museum", near: tapped))
     }
 
+    /// A campus pin and Google's centre for it can sit hundreds of metres apart.
+    func testDistinctiveNameMatchesAcrossACampus() throws {
+        let found = try place(named: "The City College of New York", at: north(of: tapped, metres: 420))
+        XCTAssertTrue(GooglePlacesService.resolved(found, matches: "City College of New York", near: tapped))
+    }
+
+    func testDistinctiveNameStillRejectedPastAKilometre() throws {
+        let found = try place(named: "The City College of New York", at: north(of: tapped, metres: 1_400))
+        XCTAssertFalse(GooglePlacesService.resolved(found, matches: "City College of New York", near: tapped))
+    }
+
     func testPlaceWithNoCoordinateIsAccepted() throws {
         // Nothing to check against; rejecting here would lose a usable card for no reason.
         let found = try place(named: "Somewhere", at: nil)

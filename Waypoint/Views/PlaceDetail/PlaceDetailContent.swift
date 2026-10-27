@@ -19,6 +19,8 @@ struct PlaceDetailContent: View {
     @State private var appleMapItem: MKMapItem?
     @State private var isShowingAppleCard = false
     @State private var isResolvingAppleCard = false
+    /// Which of the place's photos read as menu pages — see `MenuPhotoDetector`.
+    @State private var menuPhotoNames: Set<String> = []
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -28,22 +30,26 @@ struct PlaceDetailContent: View {
                 VStack(alignment: .leading, spacing: 0) {
                     if let place = viewModel.place {
                         heroHeader(place)
+                            .bleedsThroughHorizontalSafeArea()
                         titleBlock(place)
                             .padding(.horizontal)
                             .padding(.top, 14)
                         primaryActionRow(place)
+                            .bleedsThroughHorizontalSafeArea()
                             .padding(.horizontal)
                             .padding(.top, 16)
                         // Photos straight under the actions, the way Google Maps leads with
                         // them — below the stats they were a scroll away on a short card.
                         if let photos = place.photos, !photos.isEmpty {
                             photoShowcase(photos)
+                                .bleedsThroughHorizontalSafeArea()
                                 .padding(.top, 18)
                         }
 
                         menuSection(place)
 
                         statStrip(place)
+                            .bleedsThroughHorizontalSafeArea()
                             .padding(.horizontal)
                             .padding(.top, 18)
 
@@ -93,6 +99,7 @@ struct PlaceDetailContent: View {
             .coordinateSpace(name: "placeDetailScroll")
 
             floatingHeaderControls
+                .clearsReservedRegions()
         }
         .task(id: result.id) {
             let request = MKLookAroundSceneRequest(coordinate: result.coordinate)
@@ -398,44 +405,100 @@ struct PlaceDetailContent: View {
         }
     }
 
-    /// Google's own Menu spot. The Places API has no menu data — Google Maps builds its Menu tab
-    /// from menu photos it doesn't label for third parties — so this hands off to the place's
-    /// Google Maps page, where that tab lives, or to the business's website when there isn't one.
-    /// Only for places that serve food, which the dine-in/takeout/delivery flags tell us.
+    /// The place's Menu block, in glass: what a meal costs, the menu pages themselves, and a way
+    /// to the full menu.
+    ///
+    /// The Places API gives apps no menu data and doesn't label which photos are menus, so the
+    /// pages are found on device by `MenuPhotoDetector` reading the place's own photos for
+    /// text and prices. The price is Google's typical spend per person. Shown for places that
+    /// serve food, or that have a price range or menu pages to show regardless.
     @ViewBuilder
     private func menuSection(_ place: DetailedPlace) -> some View {
         let servesFood = place.dineIn == true || place.takeout == true || place.delivery == true
-        let destination = (place.googleMapsUri ?? place.websiteUri).flatMap(URL.init(string:))
-        if servesFood, let destination {
-            Button {
-                openURL(destination)
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "menucard")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
-                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 12))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Menu")
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                        Text(place.googleMapsUri != nil ? "Dishes and prices on Google Maps" : "On the restaurant's website")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
+        let price = place.priceRange?.formatted
+        let pages = (place.photos ?? []).filter { menuPhotoNames.contains($0.name) }
+        let fullMenu = (place.googleMapsUri ?? place.websiteUri).flatMap(URL.init(string:))
+        if servesFood || price != nil || !pages.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Menu")
+                        .font(.title2.weight(.bold))
                     Spacer()
-                    Image(systemName: "arrow.up.right")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                    if let price {
+                        // Per person, as Google reports it — the number you actually budget by.
+                        HStack(spacing: 4) {
+                            Text(price).font(.subheadline.weight(.semibold))
+                            Text("per person").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .glassEffect(.regular.tint(.accentColor.opacity(0.18)), in: Capsule())
+                        .accessibilityElement(children: .combine)
+                    }
                 }
-                .padding(12)
-                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 18))
+
+                if !pages.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(pages) { photo in
+                                Button {
+                                    openLightbox(pages, at: pages.firstIndex { $0.id == photo.id } ?? 0)
+                                } label: {
+                                    photoImage(photo, contentMode: .fill)
+                                        .frame(width: 150, height: 200)
+                                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                .strokeBorder(.white.opacity(0.35), lineWidth: 0.5)
+                                        }
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Menu page")
+                            }
+                        }
+                    }
+                    .scrollClipDisabled()
+                }
+
+                if let fullMenu, servesFood {
+                    Button {
+                        openURL(fullMenu)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "menucard")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                            Text(pages.isEmpty ? "See the menu" : "Full menu")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(place.googleMapsUri != nil ? "Google Maps" : "Website")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "arrow.up.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(place.googleMapsUri != nil ? "Opens Google Maps" : "Opens the website")
+                }
             }
-            .buttonStyle(.plain)
+            .padding(16)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .bleedsThroughHorizontalSafeArea()
             .padding(.horizontal)
-            .padding(.top, 14)
-            .accessibilityHint(place.googleMapsUri != nil ? "Opens Google Maps" : "Opens the website")
+            .padding(.top, 16)
+            .task(id: place.id) {
+                guard servesFood, let photos = place.photos, !photos.isEmpty else { return }
+                let candidates = photos.prefix(10).compactMap { photo in
+                    viewModel.photoURL(for: photo).map { (name: photo.name, url: $0) }
+                }
+                menuPhotoNames = Set(await MenuPhotoDetector.shared.menuPhotoNames(placeID: place.id, photos: candidates))
+            }
         }
     }
 
@@ -621,6 +684,7 @@ struct PlaceDetailContent: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .bleedsThroughHorizontalSafeArea()
         .padding(.horizontal)
         .padding(.top, 26)
     }

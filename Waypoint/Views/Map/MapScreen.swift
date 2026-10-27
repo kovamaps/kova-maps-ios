@@ -677,6 +677,9 @@ struct MapScreen: View {
             )
             .presentationDetents(sheetDetents, selection: $searchDetent)
             .presentationDragIndicator(.visible)
+            // Unfolded, the card docks down the leading edge beside the map instead of
+            // floating over the middle of it.
+            .waypointSheetPlacement(isWide: isWideLayout)
             // Must name a detent that's actually in `sheetDetents` — otherwise the whole map
             // behind the sheet stops receiving touches.
             .presentationBackgroundInteraction(
@@ -1639,6 +1642,8 @@ struct MapScreen: View {
     /// `sheetDetents`, same as `mapControlsBottomPadding` below.
     private var sheetCoveredFraction: Double {
         guard !navigationViewModel.isActive, isSearchSheetPresented else { return 0 }
+        // Docked beside the map on a wide window, the card covers none of its bottom.
+        if isSheetDockedLeading { return 0 }
         let height: CGFloat
         if searchDetent == .large {
             height = screenHeight * 0.92
@@ -1652,7 +1657,14 @@ struct MapScreen: View {
         return min(max(height / max(screenHeight, 1), 0), 0.9)
     }
 
+    /// The sheet docks to the leading edge on a wide window (iOS 27's leading placement).
+    private var isSheetDockedLeading: Bool {
+        guard #available(iOS 27.0, *) else { return false }
+        return isWideLayout
+    }
+
     private var mapControlsBottomPadding: CGFloat {
+        if isSheetDockedLeading { return 12 }
         if searchDetent == .large {
             // The sheet covers nearly the whole screen at `.large`; hug the controls just under
             // the search bar's row instead of a bottom offset that'd sit under the sheet.
@@ -2931,5 +2943,16 @@ private struct ImageryUnavailableBanner: View {
         .padding(.vertical, 12)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .padding(.horizontal, 12)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func waypointSheetPlacement(isWide: Bool) -> some View {
+        if #available(iOS 27.0, *) {
+            presentationPlacement(isWide ? .leading : .automatic)
+        } else {
+            self
+        }
     }
 }
