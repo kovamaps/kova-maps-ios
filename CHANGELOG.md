@@ -4,6 +4,12 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### iPhone Duo (Mapbox) — October 27, 2026
+
+- Keep the home category chips inside the safe area, so on iPhone Duo they stop before the status-bar column on the right instead of scrolling under the clock and Wi-Fi icons.
+- On wide windows (600 pt or more: iPhone Duo on its side, or a large iPhone in landscape), show the search page as a glass panel down the leading edge with the map live beside it, and cap the home search pill and chips at the panel's width.
+- Track the window's width as well as its height, so folding or unfolding iPhone Duo mid-session re-lays out the screen.
+
 ### Outside New York — October 25, 2026
 
 - Stop treating other cities' transit as New York's. A ride that boards outside the five boroughs (LA Metro's "A Line", Chicago's "L") no longer takes the NYC subway colours, track geometry, station chains, next-stop callouts or MTA live arrivals; it keeps the colours Google supplies and shows scheduled times.

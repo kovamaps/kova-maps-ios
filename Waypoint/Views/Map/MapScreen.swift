@@ -67,6 +67,7 @@ struct MapScreen: View {
     /// screen anyway, so this multiplies that fraction directly instead of trusting the
     /// measured value.
     @State private var screenHeight: CGFloat = 956
+    @State private var screenWidth: CGFloat = 440
     /// Explore on launch, the way Apple opens. Traffic colouring now belongs to Driving alone —
     /// see `MapMode`.
     /// Remembered across launches, like Apple Maps' own mode.
@@ -252,7 +253,13 @@ struct MapScreen: View {
                             directionsViewModel.start(destination: result.mapItem, from: viewModel.currentLocation)
                         }
                     )
-                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+                    // On a wide window (iPhone Duo on its side, a big iPhone in landscape) the
+                    // page becomes a panel down the leading edge and the map stays live beside it.
+                    .frame(maxWidth: isWideLayout ? Self.widePanelWidth : .infinity)
+                    .clipShape(.rect(cornerRadius: isWideLayout ? 28 : 0))
+                    .padding(isWideLayout ? 8 : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: isWideLayout ? .leading : .top)))
                     .zIndex(2)
                 } else if isSearchSheetPresented {
                     mapControlsOverlay
@@ -797,6 +804,7 @@ struct MapScreen: View {
             GeometryReader { proxy in
                 Color.clear.onAppear {
                     screenHeight = proxy.size.height
+                    screenWidth = proxy.size.width
                     topSafeArea = proxy.safeAreaInsets.top
                     bottomSafeArea = proxy.safeAreaInsets.bottom
                 }
@@ -804,6 +812,8 @@ struct MapScreen: View {
                 // inset moves with it; a value read once on appear would keep the tab bar's.
                 .onChange(of: proxy.safeAreaInsets.bottom) { _, bottom in bottomSafeArea = bottom }
                 .onChange(of: proxy.size.height) { _, height in screenHeight = height }
+                // Folding or unfolding iPhone Duo resizes the window mid-session.
+                .onChange(of: proxy.size.width) { _, width in screenWidth = width }
             }
         }
     }
@@ -814,6 +824,12 @@ struct MapScreen: View {
         let isTransit = navigationViewModel.route.map { !$0.transitSteps.isEmpty } ?? false
         return (isTransit ? transitCardHeight : navBarHeight) + 14
     }
+
+    /// Wide enough for the search page to sit beside the map rather than over it.
+    private var isWideLayout: Bool { screenWidth >= 600 }
+
+    /// Width of the search page, and of the home pill and chips, on a wide window.
+    private static let widePanelWidth: CGFloat = 400
 
     /// Title bar + cards of `GuideMapStrip`, so the Mapbox credits ride above it.
     private static let guideStripHeight: CGFloat = 150
@@ -1684,6 +1700,8 @@ struct MapScreen: View {
                 }
             }
             .padding(.top, 8)
+            .frame(maxWidth: isWideLayout ? Self.widePanelWidth : .infinity)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { homeChromeHeight = $0 }
 
             HStack(alignment: .top) {
