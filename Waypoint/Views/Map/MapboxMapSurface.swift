@@ -237,6 +237,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 }
                 .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
                 .onMapLoaded { _ in
+                    // Hold more decoded tiles in memory than the default screen-sized budget, so
+                    // zooming back out or swinging the map around after a fold/unfold redraws
+                    // from memory instead of re-parsing tiles and flashing blank squares.
+                    proxy.map?.setTileCacheBudget(size: .megabytes(160))
                     puckFeed.install(on: proxy)
                     puckFeed.push(puck)
                     if !reduceMotion, scenePhase == .active, let map = proxy.map {

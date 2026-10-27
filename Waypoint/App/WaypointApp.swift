@@ -1,4 +1,5 @@
 import GoogleSignIn
+import MapboxCommon
 import SwiftUI
 
 @main
@@ -9,6 +10,14 @@ struct WaypointApp: App {
     /// lifecycle as possible, and that the "dirty until proven clean" flag for this launch gets
     /// set immediately.
     private let crashReporting = CrashReportingService.shared
+
+    init() {
+        // Mapbox keeps downloaded tiles on disk in a shared tile store, 50 MB by default — about
+        // one borough at street zoom, so panning back to a neighbourhood from yesterday
+        // re-downloaded it and drew blank tiles first. 500 MB keeps a city's worth warm across
+        // launches; it lives in Caches-equivalent storage the system can reclaim.
+        TileStore.default.setOptionForKey(TileStoreOptions.diskQuota, value: 500 * 1024 * 1024)
+    }
 
     var body: some Scene {
         WindowGroup {
