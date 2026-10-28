@@ -31,22 +31,26 @@ numbered list below is what only you can do, in order.
 - [x] `ITSAppUsesNonExemptEncryption = false` (HTTPS only)
 - [x] Release configuration compiles for generic iOS device with signing off (dry run)
 
+## Done in the portals (Oct 27, 2026, team Q9AGJR7SC5, not Civic Politics)
+
+- [x] App Group `group.com.danielguzman.waypoint.mapbox` registered
+- [x] App IDs `com.danielguzman.waypoint.mapbox` and `.mapbox.widgets` already existed (made by Xcode) with App Groups (incl. the new group), iCloud, Sign in with Apple, WeatherKit enabled (widget: App Groups)
+- [x] App Store Connect record created: **Waypoint: Maps & Navigation**, bundle ID `com.danielguzman.waypoint.mapbox`, SKU `waypoint-mapbox-001`, app ID 6827830148 ("Waypoint Maps" was taken; the name can be changed before release)
+- The existing "Waypoint iOS" record (6807999765) is the MapKit app (`com.danielguzman.waypoint`). Leave it alone.
+
 ## Only you can do (in this order)
 
-1. **Developer Program**: confirm the personal team `Q9AGJR7SC5` is active.
-2. **Register App Groups ID** `group.com.danielguzman.waypoint.mapbox` (developer.apple.com → Identifiers → App Groups).
-3. **Register two App IDs** (Identifiers → +): `com.danielguzman.waypoint.mapbox` with App Groups (select the group above), WeatherKit, iCloud (key-value), Sign in with Apple; and `com.danielguzman.waypoint.mapbox.widgets` with App Groups. WeatherKit propagates slowly, so do this before archiving.
-4. **Mapbox portal** (account.mapbox.com): create a **public `pk.` token** for the app (default public scopes are enough). No secret download token is needed: MapboxMaps 11.31 resolves from GitHub with no `.netrc`. Optionally add a URL restriction. Put it in `Secrets.xcconfig` as `MAPBOX_ACCESS_TOKEN`. Never use an `sk.` token.
-5. **Google Cloud**: restrict the Places/Routes API key to iOS apps with bundle ID `com.danielguzman.waypoint.mapbox`, and restrict APIs to Places API (New) + Routes. If you want Google Sign-In, create an iOS OAuth client for the `.mapbox` bundle ID and add it to Supabase → Authentication → Providers → Google.
-6. **Supabase** (optional): add `com.danielguzman.waypoint.mapbox` as an Apple provider client ID. The anon key is designed to ship in the app; make sure RLS from `supabase/schema.sql` is applied.
-7. **Fill in `Secrets.xcconfig`** (git-ignored). Required: `GOOGLE_PLACES_API_KEY`, `MAPBOX_ACCESS_TOKEN`. Optional (feature just turns off): `MTA_BUS_TIME_API_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `GOOGLE_IOS_CLIENT_ID`, `GOOGLE_IOS_URL_SCHEME`. **Delete** optional lines you are not using rather than leaving `YOUR_...` placeholders. Note: every key in this file is readable from the shipped app bundle, so restriction in the provider consoles is the real protection.
-8. **App Store Connect → Apps → +**: new iOS app, name (Waypoint may be taken; pick a unique name), bundle ID `com.danielguzman.waypoint.mapbox`, SKU of your choice.
-9. **App Privacy**: answer from `PRIVACY_LABEL.md` (required before external testing). Add a privacy policy URL (required for external TestFlight).
-10. **Export compliance**: already answered in the build (`ITSAppUsesNonExemptEncryption = false`). If App Store Connect still asks, choose "standard encryption / exempt (HTTPS only)".
-11. **TestFlight → Test Information**: paste the text below, add feedback email and contact info (name, phone, email), no sign-in required for review. Note for reviewers that background location is for turn-by-turn navigation.
-12. **Cut the build**: `./Scripts/archive.sh`, then upload `build/export/Waypoint.ipa` with Xcode Organizer or Transporter (the script never uploads). Wait for "Processing" to finish.
-13. **Tester groups**: internal group first (instant, up to 100 team members); then an external group, add the build, submit for Beta App Review (first build of each version), then share the public link or email invites.
-14. TestFlight builds expire after 90 days.
+1. **Account Holder: accept the updated Apple Developer Program License Agreement** (developer.apple.com/account; App Store Connect shows a banner). Uploads and updates are blocked until then. Also set **EU trader status** (DSA) in App Store Connect → Business if you distribute in the EU.
+2. **Mapbox portal** (account.mapbox.com): create a **public `pk.` token** (default public scopes). No secret download token is needed: MapboxMaps 11.31 resolves from GitHub with no `.netrc`. Optionally add a URL restriction. Put it in `Secrets.xcconfig` as `MAPBOX_ACCESS_TOKEN`. Never use an `sk.` token.
+3. **Google Cloud**: restrict the Places/Routes API key to iOS apps with bundle ID `com.danielguzman.waypoint.mapbox`, and restrict APIs to Places API (New) + Routes. For Google Sign-In, create an iOS OAuth client for the `.mapbox` bundle ID and add it to Supabase → Authentication → Providers → Google.
+4. **Supabase** (optional): add `com.danielguzman.waypoint.mapbox` as an Apple provider client ID. The anon key is designed to ship in the app; make sure RLS from `supabase/schema.sql` is applied.
+5. **Fill in `Secrets.xcconfig`** (git-ignored). Required: `GOOGLE_PLACES_API_KEY`, `MAPBOX_ACCESS_TOKEN`. Optional (feature just turns off): `MTA_BUS_TIME_API_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `GOOGLE_IOS_CLIENT_ID`, `GOOGLE_IOS_URL_SCHEME`. **Delete** optional lines you are not using rather than leaving `YOUR_...` placeholders. Every key in this file is readable from the shipped app bundle, so restriction in the provider consoles is the real protection.
+6. **App Privacy** (app → App Privacy): answer from `PRIVACY_LABEL.md` and add a **privacy policy URL** (required for external TestFlight).
+7. **Export compliance**: already answered in the build (`ITSAppUsesNonExemptEncryption = false`). If App Store Connect still asks, choose "standard encryption / exempt (HTTPS only)".
+8. **TestFlight → Test Information**: paste the text below, add your feedback email and contact name/phone/email, no sign-in required for review. Note for reviewers that background location is for turn-by-turn navigation.
+9. **Cut the build** when you say the beta is ready: `./Scripts/archive.sh`, then upload `build/export/Waypoint.ipa` with Xcode Organizer or Transporter (the script never uploads). Wait for "Processing" to finish.
+10. **Tester groups**: internal group first (instant, up to 100 team members); then an external group, add the build, submit for Beta App Review (first build of each version), then share the public link or email invites.
+11. TestFlight builds expire after 90 days.
 
 ## Keys: what degrades without them
 
