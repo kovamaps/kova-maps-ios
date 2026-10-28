@@ -35,8 +35,8 @@ struct PlaceDetailContent: View {
                             .padding(.horizontal)
                             .padding(.top, 14)
                         primaryActionRow(place)
-                            .bleedsThroughHorizontalSafeArea()
                             .padding(.horizontal)
+                            .bleedsThroughHorizontalSafeArea()
                             .padding(.top, 16)
                         // Photos straight under the actions, the way Google Maps leads with
                         // them — below the stats they were a scroll away on a short card.
@@ -49,8 +49,8 @@ struct PlaceDetailContent: View {
                         menuSection(place)
 
                         statStrip(place)
-                            .bleedsThroughHorizontalSafeArea()
                             .padding(.horizontal)
+                            .bleedsThroughHorizontalSafeArea()
                             .padding(.top, 18)
 
                         lookAroundSection()
@@ -489,8 +489,8 @@ struct PlaceDetailContent: View {
             }
             .padding(16)
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .bleedsThroughHorizontalSafeArea()
             .padding(.horizontal)
+            .bleedsThroughHorizontalSafeArea()
             .padding(.top, 16)
             .task(id: place.id) {
                 guard servesFood, let photos = place.photos, !photos.isEmpty else { return }
@@ -684,8 +684,8 @@ struct PlaceDetailContent: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .bleedsThroughHorizontalSafeArea()
         .padding(.horizontal)
+        .bleedsThroughHorizontalSafeArea()
         .padding(.top, 26)
     }
 

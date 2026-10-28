@@ -20,7 +20,10 @@ private struct BleedsThroughHorizontalSafeArea: ViewModifier {
     @State private var insets = EdgeInsets()
 
     func body(content: Content) -> some View {
+        // Ignoring the safe area inside the bled frame keeps the row's own children (a row of
+        // stretching buttons, a card's background) from re-insetting for the same column.
         content
+            .ignoresSafeArea(.container, edges: .horizontal)
             .padding(.leading, -insets.leading)
             .padding(.trailing, -insets.trailing)
             .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets = $0 }
