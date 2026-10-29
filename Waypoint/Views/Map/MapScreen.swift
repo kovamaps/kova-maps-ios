@@ -196,8 +196,12 @@ struct MapScreen: View {
                     UserAnnotation()
                 }
                 // Under everything else, so a route or pin is never hidden by a floor plan.
-                if indoor.isShowing {
-                    IndoorMapLayers(features: indoor.visibleFeatures, pois: indoor.visiblePOIs, isDark: colorScheme == .dark) { poi in
+                // Only where Apple hasn't mapped the venue — where it has, MapKit draws it.
+                if !indoor.gateTags.isEmpty, !navigationViewModel.isActive {
+                    IndoorMapLayers(features: [], badges: indoor.gateTags, dots: [], isDark: colorScheme == .dark)
+                }
+                if indoor.drawsOwnFloorPlan {
+                    IndoorMapLayers(features: indoor.visibleFeatures, badges: indoor.visibleLabels.badges, dots: indoor.visibleLabels.dots, isDark: colorScheme == .dark) { poi in
                         let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
                         item.name = poi.name
                         searchViewModel.selectMapItem(item)
@@ -868,7 +872,7 @@ struct MapScreen: View {
             // Chained here for the same reason as the steps sheet below: the search sheet is
             // already presented, so a sibling `.sheet` on MapScreen's root would never show.
             .sheet(isPresented: $isShowingVenueDirectory) {
-                IndoorDirectoryView(venueName: indoor.venueName ?? "Directory", pois: indoor.pois) { poi in
+                IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.pois) { poi in
                     if !poi.floors.contains(indoor.selectedLevel ?? .nan), let level = poi.floors.first { indoor.selectedLevel = level }
                     isShowingVenueDirectory = false
                     flyCamera(to: poi.coordinate, distance: 220)
@@ -979,9 +983,13 @@ struct MapScreen: View {
     /// you're not on.
     private var activeMapStyle: MapStyle {
         // Apple flattens the buildings inside a venue so the floor plan isn't buried under the
-        // terminal's own 3D roof.
+        // terminal's own 3D roof. Its points of interest stay on unless our own floor plan is
+        // drawn: they're how MapKit draws Apple's indoor venue — every shop, gate and restroom.
         if indoor.isShowing, !navigationViewModel.isActive, mapMode != .satellite {
-            return .standard(elevation: .flat, pointsOfInterest: .excludingAll, showsTraffic: false)
+            return .standard(
+                elevation: .flat,
+                pointsOfInterest: indoor.drawsOwnFloorPlan ? .excludingAll : .all,
+                showsTraffic: false)
         }
         guard navigationViewModel.isActive else { return mapMode.style }
         let isDriving = directionsViewModel.mode == .automobile
@@ -1530,7 +1538,9 @@ struct MapScreen: View {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
                             // Apple stacks the floor above 3D and Look Around inside a venue.
-                            if indoor.levels.count > 1 {
+                            // MapKit has no way to pick a floor of Apple's venue, so the floor
+                            // button only appears over our own floor plans.
+                            if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
                                 IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
                                     .transition(.scale.combined(with: .opacity))
                             }
@@ -1548,7 +1558,7 @@ struct MapScreen: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                if indoor.isShowing, let venue = indoor.venueName, !navigationViewModel.isActive {
+                if let venue = indoor.browseTitle, !navigationViewModel.isActive {
                     IndoorBrowseButton(venueName: venue) {
                         Haptics.tap()
                         isShowingVenueDirectory = true
@@ -1592,7 +1602,7 @@ struct MapScreen: View {
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
             .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.isShowing)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.venueName)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.browseTitle)
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)

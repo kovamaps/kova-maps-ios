@@ -21,6 +21,10 @@ VENUES = {
     "Grand Central": (40.7527, -73.9772), "Oculus": (40.7114, -74.0112), "Brookfield Place": (40.7126, -74.0152),
     "Fulton Center": (40.7102, -74.0091), "Penn Station": (40.7506, -73.9935), "Moynihan Train Hall": (40.7517, -73.9963),
     "Port Authority": (40.7570, -73.9903), "Hudson Yards": (40.7537, -74.0011),
+    # Piers and concourses that spill into neighbouring cells — gates live out here.
+    "JFK T4 A gates": (40.6418, -73.7790), "JFK T4 B gates": (40.6395, -73.7860),
+    "JFK T5 gates": (40.6470, -73.7740), "LGA B east pier": (40.7745, -73.8745),
+    "LGA B west pier": (40.7760, -73.8800), "LGA C piers": (40.7700, -73.8600),
 }
 
 def cell(lat, lon):

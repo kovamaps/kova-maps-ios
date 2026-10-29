@@ -1,12 +1,14 @@
 import MapKit
 import SwiftUI
 
-/// The selected floor, drawn the way Apple Maps draws a venue: a lighter footprint, thin room
-/// outlines, category-coloured dots for most places, and icon badges with names for the ones
-/// people look for — food, shops, stations — plus yellow gate tags at airports.
+/// The selected floor, drawn the way Apple Maps draws a venue: a lighter footprint, rooms tinted
+/// by what's in them, an icon and name for every place there's room to label at this zoom, dots
+/// for the rest, and yellow gate tags at airports.
 struct IndoorMapLayers: MapContent {
     let features: [IndoorFeature]
-    let pois: [IndoorPOI]
+    /// Places with an icon and a name — already thinned to what fits (`IndoorViewModel.declutter`).
+    let badges: [IndoorPOI]
+    let dots: [IndoorPOI]
     let isDark: Bool
     var onSelect: @MainActor (IndoorPOI) -> Void = { _ in }
 
@@ -15,11 +17,10 @@ struct IndoorMapLayers: MapContent {
         features.filter(\.isArea).sorted { Self.order($0.kind) < Self.order($1.kind) }
     }
     private var lines: [IndoorFeature] { features.filter { !$0.isArea && $0.coordinates.count > 1 } }
-    private var dots: [IndoorPOI] { Array(pois.filter { !$0.isProminent && $0.category != .gate }.prefix(150)) }
-    /// SwiftUI annotations don't de-clutter the way Mapbox symbols do, so fewer badges than
-    /// there; the directory still lists everything.
-    private var badges: [IndoorPOI] { Array(pois.filter(\.isProminent).prefix(40)) }
-    private var gates: [IndoorPOI] { Array(pois.filter { $0.category == .gate }.prefix(30)) }
+    /// Caps keep a whole-terminal view responsive; declutter already keeps badges to what fits.
+    private var shownDots: [IndoorPOI] { Array(dots.filter { $0.category != .gate }.prefix(250)) }
+    private var places: [IndoorPOI] { Array(badges.filter { $0.category != .gate }.prefix(120)) }
+    private var gates: [IndoorPOI] { Array(badges.filter { $0.category == .gate }.prefix(40)) }
 
     var body: some MapContent {
         ForEach(areas, id: \.id) { feature in
@@ -34,7 +35,7 @@ struct IndoorMapLayers: MapContent {
                     lineWidth: feature.kind == .wall ? 1 : 2
                 )
         }
-        ForEach(dots, id: \.id) { poi in
+        ForEach(shownDots, id: \.id) { poi in
             Annotation("", coordinate: poi.coordinate, anchor: .center) {
                 Button { onSelect(poi) } label: {
                     Circle()
@@ -49,8 +50,9 @@ struct IndoorMapLayers: MapContent {
             }
             .annotationTitles(.hidden)
         }
-        ForEach(badges, id: \.id) { poi in
-            Annotation("", coordinate: poi.coordinate, anchor: .center) {
+        ForEach(places, id: \.id) { poi in
+            // Anchored on the icon; the name sits to its right, as Apple does.
+            Annotation("", coordinate: poi.coordinate, anchor: .leading) {
                 Button { onSelect(poi) } label: { IndoorPOIBadge(poi: poi) }.buttonStyle(.plain)
             }
             .annotationTitles(.hidden)
@@ -114,24 +116,46 @@ enum IndoorPOIStyle {
     }
 
     static func symbol(for poi: IndoorPOI) -> String {
+        let name = poi.name.lowercased()
+        let hint = (poi.hint ?? "").replacingOccurrences(of: "MKPOICategory", with: "").lowercased()
+        func has(_ words: String...) -> Bool { words.contains { name.contains($0) || hint == $0 } }
         switch poi.category {
         case .food:
-            let name = poi.name.lowercased()
-            if name.contains("coffee") || name.contains("starbucks") || name.contains("dunkin") || name.contains("cafe") {
-                return "cup.and.saucer.fill"
-            }
+            if has("lounge", "bar", "pub", "nightlife", "brewery", "winery", "wine", "cocktail") { return "wineglass.fill" }
+            if has("coffee", "starbucks", "dunkin", "cafe", "café", "espresso", "tea") { return "cup.and.saucer.fill" }
+            if has("mcdonald", "burger", "shake shack", "wendy", "fast_food", "chick") { return "takeoutbag.and.cup.and.straw.fill" }
+            if has("bakery", "bagel", "pastry", "donut") { return "birthday.cake.fill" }
+            if has("ice cream", "gelato", "ice_cream") { return "snowflake" }
             return "fork.knife"
-        case .shop: return "bag.fill"
+        case .shop:
+            if has("lego", "toy") { return "teddybear.fill" }
+            if has("hugo boss", "kors", "clothes", "apparel", "fashion", "polo", "coach", "boutique") { return "tshirt.fill" }
+            if has("pharmacy", "hudson", "cvs", "duane", "chemist") { return "cross.case.fill" }
+            if has("book", "news") { return "book.fill" }
+            if has("electronic", "tech", "inmotion", "headphone", "mobile_phone") { return "headphones" }
+            if has("beauty", "cosmetics", "perfume", "sephora", "mac ") { return "sparkles" }
+            if has("chocolate", "candy", "confectionery", "sweets") { return "gift.fill" }
+            if has("jewel", "watch") { return "diamond.fill" }
+            return "bag.fill"
         case .restroom: return "figure.dress.line.vertical.figure"
         case .transit: return "tram.fill"
         case .gate: return "airplane"
         case .info: return "info"
-        case .service, .other: return "circle.fill"
+        case .service, .other:
+            if has("currency", "exchange", "bank", "atm") { return "dollarsign" }
+            if has("spa", "xwell", "massage", "salon", "beauty") { return "leaf.fill" }
+            if has("lounge") { return "sofa.fill" }
+            if has("charging") { return "bolt.fill" }
+            if has("elevator") { return "arrow.up.arrow.down" }
+            if has("escalator", "stairs") { return "stairs" }
+            if has("check-in", "ticket", "baggage") { return "suitcase.fill" }
+            return "circle.fill"
         }
     }
 }
 
-/// Apple's place badge: a coloured disc with a white glyph, the name beside it.
+/// Apple's place badge: a coloured disc with a white glyph, the name beside it in plain text with
+/// a halo, wrapping to a few short lines rather than running across the neighbours.
 struct IndoorPOIBadge: View {
     let poi: IndoorPOI
 
@@ -143,14 +167,16 @@ struct IndoorPOIBadge: View {
                 .frame(width: 22, height: 22)
                 .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
                 .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 1.5))
+                .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
             Text(poi.name)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.primary)
+                .lineLimit(3)
+                .frame(maxWidth: 110, alignment: .leading)
                 .shadow(color: Color(.systemBackground), radius: 1.5)
                 .shadow(color: Color(.systemBackground), radius: 1.5)
-                .lineLimit(1)
         }
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(poi.name)
     }
