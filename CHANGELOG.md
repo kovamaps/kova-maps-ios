@@ -67,7 +67,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Record the registered App Group, existing App IDs and the new App Store Connect record (Waypoint: Maps & Navigation) in `TESTFLIGHT.md`, and reduce the portal checklist to what remains.
 - Document the Google OAuth client for the Mapbox bundle ID, the Supabase Google/Apple provider updates, and the Google consent-screen Testing-mode limit.
 - Add `PRIVACY_LABEL.md` (App Privacy answers draft) and rewrite `TESTFLIGHT.md` with the ordered portal checklist, key requirements, NYC-only limits, and paste-ready beta description and "What to test".
-- Document the published privacy policy URL, the saved TestFlight Test Information and the Mapbox billing/token setup in `TESTFLIGHT.md`.
+- Document the published privacy policy URL, the saved TestFlight Test Information and the Mapbox billing/token setup in `TESTFLIGHT.md`. Record the published App Store Connect App Privacy answers.
 
 ### Navigation presentation — October 13, 2026
 
