@@ -6,6 +6,10 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Documentation
 
+- Make this edition the repository's front page: describe Waypoint as its own Mapbox-rendered app, add a table of what Mapbox does versus Apple frameworks, Google, Supabase and the MTA, add the Mapbox token to setup, and link to the parked MapKit edition on `main`.
+
+### Documentation
+
 - Refresh the README: introduce Waypoint MB as the Mapbox edition, list the Liquid Glass home, Discover and Guides, nationwide speed limits, indoor maps, menu cards and iPhone Duo support, and bring the architecture diagram in line with the current services.
 
 ### iPhone Duo (Mapbox) — October 27, 2026

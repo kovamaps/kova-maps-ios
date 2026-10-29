@@ -1,39 +1,34 @@
 # Waypoint
 
-Waypoint is an iOS maps app I'm building to practice SwiftUI and working with real APIs. The goal is basically a smaller version of Apple Maps — same look and feel, Mapbox rendering on this experiment branch — but with richer place info (photos, ratings, reviews) pulled from Google Places, since Apple's built-in POI data is pretty bare.
+Waypoint is an iOS maps app with its own look: a Liquid Glass home screen, photo-led search, Discover guides, turn-by-turn navigation, transit, indoor maps and CarPlay. It is a solo project, built in Swift 6 / SwiftUI for iOS 26+.
 
-**This is Waypoint MB, the Mapbox edition** (installs as its own app next to the MapKit one). Mapbox Maps SDK 11.31.0 renders the phone and CarPlay maps, and this edition is where Waypoint's own design is evolving: a Liquid Glass home screen, a full-screen photo-led search page, Discover and Waypoint Guides, and layouts for iPhone Duo. The Apple-like MapKit edition lives on [`main`](https://github.com/xDaniel1/waypoint-ios).
+**This is the main edition of Waypoint, rendered with the [Mapbox Maps SDK](https://docs.mapbox.com/ios/maps/guides/) (11.31.0)** — the map, its styles, map modes and lighting, indoor floors and CarPlay map are all Mapbox. It installs as its own app, *Waypoint MB* (`com.danielguzman.waypoint.mapbox`). Waypoint's identity is being built here.
 
-Driving, walking and bike routes and search still run on Apple's frameworks, with driving traffic colours estimated from Apple's live ETAs (`AppleTrafficEstimator`). Google covers what Apple won't give a third-party app: place content, transit directions, and bike routes where Apple has no cycling coverage.
+> **Looking for the Apple-style version?** The original MapKit edition is kept on the [`main`](https://github.com/xDaniel1/waypoint-ios/tree/main) branch with its own README. It stays close to Apple Maps and is parked: it gets fixes, not redesigns.
+
+## What's Mapbox and what isn't
+
+Mapbox draws the map; Waypoint's own services supply everything else.
+
+| Piece | Source |
+|---|---|
+| Map rendering, styles, map light, 3D, traffic layer, indoor floors | Mapbox Maps SDK |
+| Nationwide speed limits | Mapbox Map Matching, then OpenStreetMap, then NYC DOT inside the five boroughs |
+| Search, autocomplete, walking/driving/cycling routes | Apple frameworks (`MKLocalSearch`, `MKDirections`) — kept because they're free and good, and it is not a map renderer |
+| Driving traffic colours | Estimated from Apple's live ETAs (`AppleTrafficEstimator`) |
+| Place photos, ratings, reviews, menus, transit routes | Google Places and Routes |
+| Accounts, sync, traffic reports | Supabase |
+| NYC subway/bus live arrivals | MTA feeds |
+
+It does not use the Mapbox Search or Navigation SDKs. Apple model types (`MKMapItem`, `MKRoute`) are converted at the renderer boundary, and tapping a Mapbox POI opens the Google-backed place card using its name and coordinate. Camera distance is translated to Mapbox zoom, so flights, label placement and styling differ from Apple's renderer. Physical-device driving and CarPlay road testing are still ongoing.
 
 *(screenshots coming soon)*
 
-## Mapbox experiment
+## Indoor maps, driving camera and presentation
 
-`experiment/mapbox` swaps the renderer while preserving the existing search, routing, Google Places/Routes, Supabase, and MTA services. It does not use Mapbox Search or Navigation SDKs. Existing MapKit model types are converted at the renderer boundary.
+Indoor floors and places are scoped to one mapped terminal or station outline. Nearby Apple places are filtered to that boundary; unknown floors are listed in the directory and omitted from floor overlays; multiple floors and decimal levels are preserved. POI badges are tappable and the floor picker scrolls.
 
-Set `MAPBOX_ACCESS_TOKEN` to a public `pk.` token in the ignored `Secrets.xcconfig`, then run `xcodegen generate` and open `Waypoint.xcodeproj`. The `MBXAccessToken` Info.plist entry reads that setting. For Xcode Cloud, configure the same environment variable. See [Mapbox's installation guide](https://docs.mapbox.com/ios/maps/guides/install/).
-
-Explore uses Mapbox Standard, Driving adds Mapbox traffic, Transit retains the bundled MTA overlays, and Satellite uses Standard Satellite. Google congestion remains attached to Google's route geometry. Mapbox POI taps open the existing Google-backed detail card using the place's name and coordinate. Mapbox logo and attribution controls stay above the bottom card.
-
-Camera distance is translated to Mapbox zoom; flight paths, label placement, and map styling differ from Apple's renderer. Physical-device driving and CarPlay road testing are still needed before treating this experiment as production-ready.
-
-## Mapbox 2 experiment
-
-`experiment/mapbox-2` starts at `5f9aee0` and keeps the original `experiment/mapbox` branch intact.
-Indoor floors and places are scoped to one mapped terminal/station outline. Nearby Apple places
-are filtered to that boundary; unknown floors are identified in the directory and omitted from
-floor overlays. Multiple floors and decimal levels are preserved. POI badges are tappable and
-the floor picker scrolls for longer lists.
-
-Navigation presentation uses a viewport-facing circular arrow, a screen-padded follow camera,
-and timestamped GPS fixes with bounded prediction along the matched route,
-and separate heading updates. Panning and overview release the camera; the bottom-left location
-button restores course-up following. The map extends beneath the bottom safe area. Prediction stops advancing after 1.6 seconds without a new fix;
-backgrounding or leaving the map stops the display driver. These changes do not predict route
-progress or guidance. Simulator checks cover venue separation and irregular fixes; physical
-road testing is still needed to assess smoothness, frame pacing, and battery use. This branch
-does not add proprietary indoor geometry, a Studio style, or another city's transit data.
+Navigation uses a viewport-facing circular arrow, a screen-padded follow camera, timestamped GPS fixes with bounded prediction along the matched route, and separate heading updates. Panning and overview release the camera; the bottom-left location button restores course-up following. Prediction stops after 1.6 seconds without a fix, and backgrounding stops the display driver. These changes don't predict route progress or guidance. This edition adds no proprietary indoor geometry, Studio style, or other-city transit data.
 
 ## What it does
 
@@ -73,7 +68,8 @@ Check the [Roadmap](#roadmap) below for what's done vs. what's next.
 
 - Swift 6 / SwiftUI
 - Liquid Glass UI (iOS 26+ only)
-- Mapbox Maps SDK for visible maps; MapKit retained for search, routing fallbacks, and shared geometry
+- Mapbox Maps SDK 11.31 for the map, styles and CarPlay map
+- MapKit used only for search and routing, not for drawing the map
 - WeatherKit for the weather widget
 - Speech framework + AVFoundation for voice search and voice guidance
 - Google Places API for place content (photos, ratings, reviews, hours)
@@ -99,6 +95,7 @@ Check the [Roadmap](#roadmap) below for what's done vs. what's next.
 - iOS 26+ simulator or device
 - [Homebrew](https://brew.sh)
 - A Google Cloud project with the Places API (New) turned on, and an API key
+- A free Mapbox account and a public access token (`pk.…`)
 
 ### Steps
 
@@ -114,9 +111,9 @@ Check the [Roadmap](#roadmap) below for what's done vs. what's next.
 3. Copy the secrets template and drop in your own API key:
    ```sh
    cp Secrets.xcconfig.example Secrets.xcconfig
-   # edit Secrets.xcconfig and set GOOGLE_PLACES_API_KEY
+   # edit Secrets.xcconfig and set GOOGLE_PLACES_API_KEY and MAPBOX_ACCESS_TOKEN
    ```
-   `Secrets.xcconfig` is gitignored so your key doesn't end up on GitHub. Also worth restricting the key to iOS apps in Google Cloud Console and locking it to this bundle ID (`com.danielguzman.waypoint`).
+   `Secrets.xcconfig` is gitignored so your key doesn't end up on GitHub. Also worth restricting the key to iOS apps in Google Cloud Console and locking it to this bundle ID (`com.danielguzman.waypoint.mapbox`).
 
    That one key is enough to run the app. `Secrets.xcconfig.example` has three more, all optional — the app just quietly no-ops the feature without them: `MTA_BUS_TIME_API_KEY` (live bus arrivals, free), `SUPABASE_URL`/`SUPABASE_ANON_KEY` (accounts and sync), and `GOOGLE_IOS_CLIENT_ID`/`GOOGLE_IOS_URL_SCHEME` (Sign in with Google).
 4. Generate the project:
