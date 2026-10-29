@@ -88,6 +88,25 @@ final class SupabaseBackend: SyncBackend, Sendable {
         try await client.auth.signOut()
     }
 
+    /// Permanently deletes the signed-in account and everything stored against it.
+    ///
+    /// Goes through the `delete-account` server function, which also revokes Waypoint's access
+    /// with Apple when given a fresh Apple authorization code. Until that function is deployed it
+    /// falls back to the `delete_my_account` database function, which deletes the same data but
+    /// can't talk to Apple. The local session is dropped either way: its user no longer exists.
+    func deleteAccount(appleAuthorizationCode: String?) async throws {
+        guard let client else { throw SyncError.notConfigured }
+        do {
+            try await client.functions.invoke(
+                "delete-account",
+                options: FunctionInvokeOptions(body: ["appleAuthorizationCode": appleAuthorizationCode])
+            )
+        } catch FunctionsError.httpError(code: 404, _) {
+            try await client.rpc("delete_my_account").execute()
+        }
+        try? await client.auth.signOut(scope: .local)
+    }
+
     // MARK: - Traffic reports
 
     /// Files a report against the signed-in account. Reports are per-user rows rather than an
@@ -105,6 +124,28 @@ final class SupabaseBackend: SyncBackend, Sendable {
                 createdAt: Date()
             ))
             .execute()
+    }
+
+    /// Flags someone else's report as wrong or abusive. A second flag from another driver deletes
+    /// it server-side (see `supabase/schema.sql`). Flagging the same report twice is a no-op.
+    func flagTrafficReport(id: UUID) async throws {
+        guard let client else { throw SyncError.notConfigured }
+        let userID = try await client.auth.session.user.id
+        try await client
+            .from("traffic_report_flags")
+            // Nothing read back: flags are write-only to the app, so there's no select policy.
+            .upsert(
+                ["report_id": id.uuidString, "flagged_by": userID.uuidString],
+                returning: .minimal,
+                ignoreDuplicates: true
+            )
+            .execute()
+    }
+
+    /// Takes back one of your own reports. Row-level security means it can't touch anyone else's.
+    func deleteTrafficReport(id: UUID) async throws {
+        guard let client else { throw SyncError.notConfigured }
+        try await client.from("traffic_reports").delete().eq("id", value: id.uuidString).execute()
     }
 
     /// Everyone's recent reports inside a bounding box.

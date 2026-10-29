@@ -281,19 +281,14 @@ struct MapScreen: View {
                 // the last couple of hours.
                 ForEach(trafficReports.reports) { incident in
                     Annotation(incident.kind.rawValue, coordinate: incident.coordinate) {
-                        Image(systemName: incident.kind.symbol)
-                            .scaledFont(size: 14, weight: .bold, relativeTo: .footnote)
-                            .foregroundStyle(incident.kind.iconColor)
-                            .padding(6)
-                            .background(incident.kind.tint, in: Circle())
-                            // Someone else's report gets a ring, so "I flagged that" and
-                            // "somebody flagged that" aren't the same pin.
-                            .overlay {
-                                if !incident.isMine {
-                                    Circle().stroke(.white, lineWidth: 2)
-                                }
-                            }
-                            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        // A menu rather than a dialog: the search sheet is always up on this
+                        // screen, and a second presentation would collide with it.
+                        Menu {
+                            incidentActions(for: incident)
+                        } label: {
+                            incidentPin(incident)
+                        }
+                        .accessibilityLabel("\(incident.kind.rawValue), \(incident.ageText)")
                     }
                     .annotationTitles(.hidden)
                 }
@@ -1613,6 +1608,45 @@ struct MapScreen: View {
     /// Hidden below 25m because a good open-sky fix doesn't need a caveat and a permanent ring
     /// around the dot would just be noise, and clamped at the top so a really bad fix — the kind
     /// you get on a platform underground — shades the neighbourhood rather than the whole screen.
+    // MARK: Reported incidents
+
+    private func incidentPin(_ incident: ReportedIncident) -> some View {
+        Image(systemName: incident.kind.symbol)
+            .scaledFont(size: 14, weight: .bold, relativeTo: .footnote)
+            .foregroundStyle(incident.kind.iconColor)
+            .padding(6)
+            .background(incident.kind.tint, in: Circle())
+            // Someone else's report gets a ring, so "I flagged that" and
+            // "somebody flagged that" aren't the same pin.
+            .overlay {
+                if !incident.isMine {
+                    Circle().stroke(.white, lineWidth: 2)
+                }
+            }
+            .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+    }
+
+    /// What can be done about a pin: take back your own, or flag or hide someone else's. Flagging
+    /// and hiding are App Review's requirements for anything users show each other (guideline 1.2).
+    @ViewBuilder
+    private func incidentActions(for incident: ReportedIncident) -> some View {
+        Text("\(incident.kind.rawValue) · \(incident.ageText)")
+        if incident.isMine {
+            Button("Remove My Report", systemImage: "trash", role: .destructive) {
+                Task { await trafficReports.remove(incident) }
+            }
+        } else {
+            Button("Report as Inaccurate or Abusive", systemImage: "flag") {
+                Task { await trafficReports.flag(incident) }
+            }
+            if incident.reporterID != nil {
+                Button("Hide Reports from This Driver", systemImage: "eye.slash", role: .destructive) {
+                    trafficReports.hideReports(from: incident)
+                }
+            }
+        }
+    }
+
     /// A route line the way iOS draws one: a dark casing with the colour laid on top of it.
     ///
     /// One flat stroke is what a route looks like in a hobby app. Apple's has an outline, and it

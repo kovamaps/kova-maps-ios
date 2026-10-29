@@ -134,6 +134,24 @@ final class SyncCoordinator {
         Task { try? await backend.signOut() }
     }
 
+    /// Deletes the account on the server, then signs out. Throws — and leaves the user signed
+    /// in — if the server couldn't do it, so nobody is told their account is gone when it isn't.
+    ///
+    /// Favorites and recents on this device stay: they were the user's before the account
+    /// existed, and they still sync between their own devices through iCloud, not this server.
+    func deleteAccount() async throws {
+        pushTask?.cancel()
+        if backend.isConfigured {
+            // Apple accounts confirm with Apple once more, so the deletion can revoke Waypoint's
+            // access there too. Cancelling that prompt cancels the deletion.
+            let appleCode = accountStore.account?.provider == .apple
+                ? try await AppleSignIn.freshAuthorizationCode()
+                : nil
+            try await backend.deleteAccount(appleAuthorizationCode: appleCode)
+        }
+        signOut()
+    }
+
     private func schedulePush() {
         guard isSignedIn, backend.isConfigured else { return }
         pushTask?.cancel()

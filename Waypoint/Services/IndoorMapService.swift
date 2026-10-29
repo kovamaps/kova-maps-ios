@@ -80,17 +80,14 @@ actor IndoorMapService {
         way[aeroway=terminal](\(box));way[building=train_station](\(box));way[building=transportation](\(box));rel[aeroway=terminal](\(box));rel[building=train_station](\(box));\
         rel[building=transportation](\(box)););out tags geom;
         """
-        // The main Overpass server times out under load (504s); a second instance answers instead.
-        for endpoint in Self.endpoints {
-            if let data = await request(query, endpoint: endpoint),
-               let features = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data).features {
-                Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) features")
-                Self.save(data, for: cell)
-                return features
-            }
-            if Task.isCancelled { return nil }
+        // A busy server (504s under load) is skipped for a mirror inside the shared client.
+        guard let data = await OverpassClient.shared.data(for: query, timeout: 20, session: session),
+              let features = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data).features else {
+            return nil
         }
-        return nil
+        Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) features")
+        Self.save(data, for: cell)
+        return features
     }
 
     // MARK: Stored floor plans
@@ -125,33 +122,5 @@ actor IndoorMapService {
         guard let url = cacheURL(for: cell) else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
-    }
-
-    private static let endpoints = [
-        "https://overpass-api.de/api/interpreter",
-        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-        "https://overpass.private.coffee/api/interpreter",
-    ]
-
-    private func request(_ query: String, endpoint: String) async -> Data? {
-        guard let url = URL(string: endpoint) else { return nil }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 20
-        // Overpass answers 406 to requests that don't identify themselves.
-        request.setValue("Waypoint-iOS/1.0 (indoor maps)", forHTTPHeaderField: "User-Agent")
-        request.setValue("*/*", forHTTPHeaderField: "Accept")
-        request.httpBody = "data=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")".data(using: .utf8)
-        do {
-            let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                Logger.navigation.error("Indoor map fetch got HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1, privacy: .public)")
-                return nil
-            }
-            return data
-        } catch {
-            Logger.navigation.error("Indoor map fetch failed: \(error.localizedDescription, privacy: .public)")
-            return nil
-        }
     }
 }

@@ -1,8 +1,12 @@
 # Changelog
 
-Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org). Every PR adds its user-facing changes under `[Unreleased]`; see [RELEASE.md](RELEASE.md) for how a release is cut.
 
 ## [Unreleased]
+
+### Release readiness
+- Delete your account from inside the app: Profile → Delete Account permanently removes the account, its synced Favorites/Recents backup, and your traffic reports.
+- Profile links to the Privacy Policy, Terms of Use, and Support, and shows the build number next to the version (for example "v1.0.0 (412)") so bug reports name the exact build.
 
 ### Navigation refinement — September 23, 2026
 - Immediately invalidate old routes when travel mode or route preferences change, so the previous mode's GO action cannot remain available during the request debounce. Ending directions clears loading state.

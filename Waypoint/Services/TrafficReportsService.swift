@@ -33,8 +33,42 @@ final class TrafficReportsService {
     /// road ahead at motorway speed, narrow enough that the query stays a small one.
     private let fetchRadiusMetres: Double = 25_000
 
-    init(backend: SupabaseBackend = .shared) {
+    /// Drivers whose reports this user chose to hide. Kept on the device: it's a personal filter,
+    /// not a judgement anyone else needs to see.
+    private(set) var hiddenReporters: Set<String> {
+        didSet { defaults.set(Array(hiddenReporters), forKey: Self.hiddenReportersKey) }
+    }
+    private let defaults: UserDefaults
+    private static let hiddenReportersKey = "trafficReports.hiddenReporters"
+
+    init(backend: SupabaseBackend = .shared, defaults: UserDefaults = .standard) {
         self.backend = backend
+        self.defaults = defaults
+        hiddenReporters = Set(defaults.stringArray(forKey: Self.hiddenReportersKey) ?? [])
+    }
+
+    // MARK: Moderation
+
+    /// Reports someone else's incident as wrong or abusive and takes it off this map now; two
+    /// flags from different drivers remove it for everyone.
+    func flag(_ incident: ReportedIncident) async {
+        reports.removeAll { $0.id == incident.id }
+        try? await backend.flagTrafficReport(id: incident.id)
+    }
+
+    /// Hides everything this incident's reporter files, now and later.
+    func hideReports(from incident: ReportedIncident) {
+        guard let reporter = incident.reporterID else { return }
+        hiddenReporters.insert(reporter)
+        reports.removeAll { $0.reporterID == reporter }
+    }
+
+    /// Takes back one of this driver's own reports, here and on the server.
+    func remove(_ incident: ReportedIncident) async {
+        guard incident.isMine else { return }
+        reports.removeAll { $0.id == incident.id }
+        guard backend.isConfigured else { return }
+        try? await backend.deleteTrafficReport(id: incident.id)
     }
 
     func reset() {
@@ -128,13 +162,15 @@ final class TrafficReportsService {
 
         let mine = await backend.currentUserID()
         let remote = rows.compactMap { row -> ReportedIncident? in
-            guard let kind = ReportedIncident.Kind(rawValue: row.kind) else { return nil }
+            guard let kind = ReportedIncident.Kind(rawValue: row.kind),
+                  !hiddenReporters.contains(row.userID) else { return nil }
             return ReportedIncident(
                 id: row.id,
                 kind: kind,
                 coordinate: CLLocationCoordinate2D(latitude: row.latitude, longitude: row.longitude),
                 reportedAt: row.createdAt,
-                isMine: row.userID == mine
+                isMine: row.userID == mine,
+                reporterID: row.userID
             )
         }
 
