@@ -130,6 +130,7 @@ struct MapScreen: View {
     /// camera — they stay wherever they dragged to until they tap re-center.
     @State private var isCameraUserControlled = false
     @State private var indoor = IndoorViewModel()
+    @State private var airportIndoor = MapboxIndoorViewModel()
     @State private var isShowingVenueDirectory = false
     @Environment(\.colorScheme) private var colorScheme
     /// Set when the driver taps the compass mid-trip to stop the map spinning. Apple navigates
@@ -878,7 +879,7 @@ struct MapScreen: View {
             bottomCoverage: navigationViewModel.isActive ? bottomControlClearance + bottomSafeArea : screenHeight * sheetCoveredFraction,
             cameraEaseDuration: navigationViewModel.isActive ? 0.9 : (trackingMode == .off ? 0.4 : 0.6),
             puck: puckState,
-            flattenBuildings: indoor.isShowing,
+            flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
             glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion,
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
@@ -895,13 +896,16 @@ struct MapScreen: View {
                 cameraFlightToken += 1
                 cameraFlightEndsAt = .distantPast
             },
-            onSelectPlace: { searchViewModel.selectMapItem($0) }
+            onSelectPlace: { searchViewModel.selectMapItem($0) },
+            onIndoorData: { floors, structures in
+                airportIndoor.update(floors: floors, structures: structures, center: mapCenter)
+            }
         ) {
             mapOverlays
         }
         .ignoresSafeArea()
         .sheet(isPresented: $isShowingVenueDirectory) {
-            IndoorDirectoryView(venueName: indoor.venueName ?? "Directory", pois: indoor.pois) { poi in
+            IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.pois) { poi in
                 if !poi.floors.contains(indoor.selectedLevel ?? .nan), let level = poi.floors.first { indoor.selectedLevel = level }
                 flyCamera(to: poi.coordinate, distance: 220)
             }
@@ -910,8 +914,12 @@ struct MapScreen: View {
 
     @MapboxMaps.MapContentBuilder
     private var mapOverlays: some MapboxMaps.MapContent {
-        if indoor.isShowing {
-            IndoorMapLayers(features: indoor.visibleFeatures, pois: indoor.visiblePOIs, isDark: colorScheme == .dark) { poi in
+        // Airport floor plans from Mapbox. Always present: the tiles only exist at airports and
+        // from street-level zoom, and floors are found by reading them.
+        MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: colorScheme == .dark)
+        if indoor.drawsOwnFloorPlan {
+            IndoorMapLayers(features: indoor.visibleFeatures, badges: indoor.visibleLabels.badges,
+                            dots: indoor.visibleLabels.dots, isDark: colorScheme == .dark) { poi in
                 let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
                 item.name = poi.name
                 searchViewModel.selectMapItem(item)
@@ -1825,11 +1833,14 @@ struct MapScreen: View {
             }
             Spacer()
             HStack(alignment: .bottom) {
-                if isCloseEnoughForStreetControls || indoor.isShowing {
+                if isCloseEnoughForStreetControls || indoor.isShowing || airportIndoor.isShowing {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
                             // Apple stacks the floor above 3D and Look Around inside a venue.
-                            if indoor.levels.count > 1 {
+                            if airportIndoor.levels.count > 1 {
+                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.selectedLevel)
+                                    .transition(.scale.combined(with: .opacity))
+                            } else if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
                                 IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
                                     .transition(.scale.combined(with: .opacity))
                             }
@@ -1851,7 +1862,7 @@ struct MapScreen: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                if indoor.isShowing, let venue = indoor.venueName, !navigationViewModel.isActive {
+                if let venue = indoor.browseTitle, !navigationViewModel.isActive {
                     IndoorBrowseButton(venueName: venue) {
                         Haptics.tap()
                         isShowingVenueDirectory = true
@@ -1898,7 +1909,7 @@ struct MapScreen: View {
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
             .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.isShowing)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.venueName)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.browseTitle)
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)

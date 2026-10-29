@@ -172,3 +172,32 @@ final class BundledIndoorVenueTests: XCTestCase {
         }
     }
 }
+
+@MainActor
+final class IndoorLabelTests: XCTestCase {
+    private func shop(_ name: String, _ lat: Double, _ lon: Double) -> IndoorPOI {
+        IndoorPOI(id: name, name: name, category: .shop, level: 1, coordinate: CLLocationCoordinate2D(latitude: lat, longitude: lon))
+    }
+
+    func testCloseUpEveryShopIsNamed() {
+        // Three shops 30m apart: all fit at a close zoom.
+        let shops = (0..<3).map { shop("S\($0)", 40.6400, -73.7800 + Double($0) * 0.00036) }
+        XCTAssertEqual(IndoorViewModel.declutter(shops, cameraDistance: 120).badges.count, 3)
+    }
+
+    func testZoomedOutNeighboursShareOneLabel() {
+        let shops = (0..<3).map { shop("S\($0)", 40.6400, -73.7800 + Double($0) * 0.00012) }
+        let result = IndoorViewModel.declutter(shops, cameraDistance: 1_200)
+        XCTAssertEqual(result.badges.count, 1)
+        XCTAssertEqual(result.dots.count, 2)
+    }
+
+    func testLongTerminalGetsMoreThanOneSearch() {
+        // ~850m × 170m, about the size of JFK Terminal 4.
+        let ring = [(40.6430, -73.7860), (40.6430, -73.7760), (40.6445, -73.7760), (40.6445, -73.7860), (40.6430, -73.7860)]
+            .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        let centres = AppleIndoorPlacesService.searchCentres(covering: ring, around: ring[0])
+        XCTAssertGreaterThanOrEqual(centres.count, 5)
+        XCTAssertLessThanOrEqual(centres.count, AppleIndoorPlacesService.maxRequests)
+    }
+}

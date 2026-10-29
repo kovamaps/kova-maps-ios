@@ -161,6 +161,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     let onCameraChange: (MapboxCameraContext) -> Void
     let onGesture: () -> Void
     let onSelectPlace: (MKMapItem) -> Void
+    /// Floors and buildings of the airport floor plans on screen, read each time the map settles.
+    var onIndoorData: (([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void)? = nil
     @MapboxMaps.MapContentBuilder var content: () -> Content
 
     var body: some View {
@@ -256,6 +258,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 .onMapIdle { _ in
                     guard let map = proxy.map else { return }
                     let camera = map.cameraState
+                    if let onIndoorData { Self.readIndoor(from: map, zoom: camera.zoom, report: onIndoorData) }
                     let bounds = map.coordinateBounds(for: CGRect(origin: .zero, size: geometry.size))
                     let longitudeDelta = (bounds.northeast.longitude - bounds.southwest.longitude + 360)
                         .truncatingRemainder(dividingBy: 360)
@@ -325,6 +328,29 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     proxy.camera?.fly(to: MapboxCameraBridge.options(target, height: geometry.size.height),
                                       duration: reduceMotion ? 0 : duration)
                 }
+            }
+        }
+    }
+
+    /// Indoor tiles only exist from zoom 14; below that there's nothing to read.
+    private static func readIndoor(from map: MapboxMap, zoom: Double,
+                                   report: @escaping ([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void) {
+        guard zoom >= 14 else { report([], []); return }
+        func query(_ layer: String, _ done: @escaping ([[String: Any]]) -> Void) {
+            map.querySourceFeatures(for: MapboxIndoor.sourceID,
+                                    options: SourceQueryOptions(sourceLayerIds: [layer], filter: ["has", "id"])) { result in
+                let rows = (try? result.get())?.compactMap { feature -> [String: Any]? in
+                    feature.queriedFeature.feature.properties?.compactMapValues { $0?.rawValue }
+                } ?? []
+                done(rows)
+            }
+        }
+        query("indoor_floor_metadata") { floorRows in
+            query("indoor_structure_metadata") { structureRows in
+                var seenFloors = Set<String>(), seenStructures = Set<String>()
+                let floors = floorRows.compactMap(MapboxIndoor.floor(from:)).filter { seenFloors.insert($0.id).inserted }
+                let structures = structureRows.compactMap(MapboxIndoor.structure(from:)).filter { seenStructures.insert($0.id).inserted }
+                DispatchQueue.main.async { report(floors, structures) }
             }
         }
     }
