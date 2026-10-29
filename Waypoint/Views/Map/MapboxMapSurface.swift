@@ -237,6 +237,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 }
                 .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
                 .onMapLoaded { _ in
+                    // Hold more decoded tiles in memory than the default screen-sized budget, so
+                    // zooming back out or swinging the map around after a fold/unfold redraws
+                    // from memory instead of re-parsing tiles and flashing blank squares.
+                    proxy.map?.setTileCacheBudget(size: .megabytes(160))
                     puckFeed.install(on: proxy)
                     puckFeed.push(puck)
                     if !reduceMotion, scenePhase == .active, let map = proxy.map {
@@ -347,13 +351,17 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     private var ornaments: OrnamentOptions {
         var options = OrnamentOptions()
         options.compass.visibility = .hidden
-        options.scaleBar.visibility = puck?.isNavigating == true ? .hidden : .adaptive
+        // Hidden everywhere: on a narrow window it ran under the directions button and tab bar,
+        // and Mapbox's terms only ask for the wordmark and attribution.
+        options.scaleBar.visibility = .hidden
         if puck?.isNavigating == true {
-            // Under the maneuver banner, top right.
-            options.logo.position = .topRight
-            options.logo.margins = CGPoint(x: 44, y: topCoverage + 12)
-            options.attributionButton.position = .topRight
-            options.attributionButton.margins = CGPoint(x: 12, y: topCoverage + 8)
+            // Just above the trip bar, beside the recenter button. Under the banner, top right,
+            // it floated mid-map once the banner stopped spanning the window (iPhone Duo open)
+            // and crowded the status bar on the Duo's outer screen.
+            options.logo.position = .bottomLeft
+            options.logo.margins = CGPoint(x: 72, y: bottomCoverage - 22)
+            options.attributionButton.position = .bottomLeft
+            options.attributionButton.margins = CGPoint(x: 156, y: bottomCoverage - 20)
         } else {
             // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
             // Mapbox's terms, so they stay visible; the scale bar stacks above them and only

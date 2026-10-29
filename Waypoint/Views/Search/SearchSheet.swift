@@ -9,7 +9,7 @@ private let categories = SearchCategory.all
 extension PresentationDetent {
     /// Where the card rests when the app opens: search bar, the Places row, and the top of
     /// Recents — the same partial height Apple Maps starts at before you pull it up.
-    static let home = PresentationDetent.fraction(0.47)
+    static let home = PresentationDetent.custom(HomeDetent.self)
 
     /// Where the directions card rests. A fixed fraction rather than a measured content height:
     /// a detent whose value moves makes the whole detent set unstable and breaks the drag.
@@ -33,10 +33,30 @@ extension PresentationDetent {
     /// aligned, so lowering the card's top edge carries the mode picker, endpoints and route
     /// card down with it. Shrink the content first if you shrink this further; going tighter
     /// without that clips the route card and drops the page dots onto it.
-    static let directionsRest = PresentationDetent.fraction(0.46)
+    static let directionsRest = PresentationDetent.custom(DirectionsRestDetent.self)
     /// Apple's collapsed directions peek: title, Options, share and close, and nothing else.
     /// Tall enough for exactly that header and no more.
     static let directionsCollapsed = PresentationDetent.height(78)
+}
+
+/// 47% of the window, but never shorter than the place card's photo, title and action row. On
+/// an iPhone that's the plain fraction (~450pt on a Pro Max); on a short window — iPhone Duo
+/// unfolded is ~670pt tall — 47% alone cut the action buttons off the bottom.
+struct HomeDetent: CustomPresentationDetent {
+    static func height(forWindow height: CGFloat) -> CGFloat {
+        min(max(height * 0.47, 430), height * 0.8)
+    }
+
+    static func height(in context: Context) -> CGFloat? { height(forWindow: context.maxDetentValue) }
+}
+
+/// The directions card's 46%, floored at the ~428pt its content needs (see `directionsRest`).
+struct DirectionsRestDetent: CustomPresentationDetent {
+    static func height(forWindow height: CGFloat) -> CGFloat {
+        min(max(height * 0.46, 428), height * 0.8)
+    }
+
+    static func height(in context: Context) -> CGFloat? { height(forWindow: context.maxDetentValue) }
 }
 
 struct SearchSheet: View {

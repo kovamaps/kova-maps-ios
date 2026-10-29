@@ -72,6 +72,14 @@ final class SearchViewModel {
         return placesService.photoURL(photoName: photo.name, maxWidthPx: maxWidthPx)
     }
 
+    /// The next few photos after the thumbnail, for the strip under each result — Google Maps'
+    /// "see the place before you tap it". Shelf-sized, and disk-cached like every other photo.
+    func extraPhotoURLs(forCategoryResult place: DetailedPlace, limit: Int = 3, maxWidthPx: Int = 320) -> [URL] {
+        (place.photos ?? []).dropFirst().prefix(limit).compactMap {
+            placesService.photoURL(photoName: $0.name, maxWidthPx: maxWidthPx)
+        }
+    }
+
     /// Tapping the open category again closes it, matching how the rest of the card's toggles
     /// behave rather than stacking state.
     func browseCategory(

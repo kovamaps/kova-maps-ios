@@ -67,6 +67,7 @@ struct MapScreen: View {
     /// screen anyway, so this multiplies that fraction directly instead of trusting the
     /// measured value.
     @State private var screenHeight: CGFloat = 956
+    @State private var screenWidth: CGFloat = 440
     /// Explore on launch, the way Apple opens. Traffic colouring now belongs to Driving alone —
     /// see `MapMode`.
     /// Remembered across launches, like Apple Maps' own mode.
@@ -252,7 +253,16 @@ struct MapScreen: View {
                             directionsViewModel.start(destination: result.mapItem, from: viewModel.currentLocation)
                         }
                     )
-                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+                    // On a wide window (iPhone Duo on its side, a big iPhone in landscape) the
+                    // page becomes a panel down the leading edge and the map stays live beside it.
+                    .frame(maxWidth: isWideLayout ? Self.widePanelWidth : .infinity)
+                    // Only the wide panel is clipped: any clip — even a zero radius — cut the
+                    // page's material off at the safe area, and the map showed through under
+                    // iPhone Duo's status-bar column.
+                    .clipShape(isWideLayout ? AnyShape(.rect(cornerRadius: 28)) : AnyShape(Rectangle().inset(by: -400)))
+                    .padding(isWideLayout ? 8 : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: isWideLayout ? .leading : .top)))
                     .zIndex(2)
                 } else if isSearchSheetPresented {
                     mapControlsOverlay
@@ -667,6 +677,9 @@ struct MapScreen: View {
             )
             .presentationDetents(sheetDetents, selection: $searchDetent)
             .presentationDragIndicator(.visible)
+            // Unfolded, the card docks down the leading edge beside the map instead of
+            // floating over the middle of it.
+            .waypointSheetPlacement(isWide: isWideLayout)
             // Must name a detent that's actually in `sheetDetents` — otherwise the whole map
             // behind the sheet stops receiving touches.
             .presentationBackgroundInteraction(
@@ -793,6 +806,10 @@ struct MapScreen: View {
                 }
             }
         }
+        // Folding or unfolding iPhone Duo resizes the window mid-session, and a launch can land
+        // on either screen — a width read once on appear stayed at the inner screen's 950pt on
+        // the 466pt outer one and kept the wide layout. This fires on every size change.
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
         .background {
             GeometryReader { proxy in
                 Color.clear.onAppear {
@@ -814,6 +831,18 @@ struct MapScreen: View {
         let isTransit = navigationViewModel.route.map { !$0.transitSteps.isEmpty } ?? false
         return (isTransit ? transitCardHeight : navBarHeight) + 14
     }
+
+    /// Wide enough for the search page to sit beside the map rather than over it.
+    private var isWideLayout: Bool { screenWidth >= 600 }
+
+    /// Edge margin for floating controls on a wide window, clear of the display's rounded corners.
+    private static let wideCornerInset: CGFloat = 28
+
+    /// Width of the search page, and of the home pill and chips, on a wide window.
+    private static let widePanelWidth: CGFloat = 400
+
+    /// Width of the turn banner and the trip bar on a wide window.
+    private static let wideNavigationWidth: CGFloat = 520
 
     /// Title bar + cards of `GuideMapStrip`, so the Mapbox credits ride above it.
     private static let guideStripHeight: CGFloat = 150
@@ -1616,20 +1645,29 @@ struct MapScreen: View {
     /// `sheetDetents`, same as `mapControlsBottomPadding` below.
     private var sheetCoveredFraction: Double {
         guard !navigationViewModel.isActive, isSearchSheetPresented else { return 0 }
+        // Docked beside the map on a wide window, the card covers none of its bottom.
+        if isSheetDockedLeading { return 0 }
         let height: CGFloat
         if searchDetent == .large {
             height = screenHeight * 0.92
         } else if directionsViewModel.isActive {
-            height = searchDetent == .directionsCollapsed ? 78 : screenHeight * 0.46
+            height = searchDetent == .directionsCollapsed ? 78 : DirectionsRestDetent.height(forWindow: screenHeight)
         } else if searchDetent == .height(collapsedHeight) {
             height = collapsedHeight
         } else {
-            height = screenHeight * 0.47
+            height = HomeDetent.height(forWindow: screenHeight)
         }
         return min(max(height / max(screenHeight, 1), 0), 0.9)
     }
 
+    /// The sheet docks to the leading edge on a wide window (iOS 27's leading placement).
+    private var isSheetDockedLeading: Bool {
+        guard #available(iOS 27.0, *) else { return false }
+        return isWideLayout
+    }
+
     private var mapControlsBottomPadding: CGFloat {
+        if isSheetDockedLeading { return 12 }
         if searchDetent == .large {
             // The sheet covers nearly the whole screen at `.large`; hug the controls just under
             // the search bar's row instead of a bottom offset that'd sit under the sheet.
@@ -1637,10 +1675,10 @@ struct MapScreen: View {
         }
         if directionsViewModel.isActive {
             if searchDetent == .directionsCollapsed { return 78 + 12 }
-            return screenHeight * 0.46 + 12
+            return DirectionsRestDetent.height(forWindow: screenHeight) + 12
         }
         if searchDetent == .height(collapsedHeight) { return collapsedHeight + 12 }
-        return screenHeight * 0.47 + 12
+        return HomeDetent.height(forWindow: screenHeight) + 12
     }
 
     /// The search sheet only comes up when there's something for it to show: a search session,
@@ -1669,6 +1707,10 @@ struct MapScreen: View {
                     onProfile: { homeSheet = .profile }
                 )
                 .padding(.horizontal, 12)
+                // A pill stretched across a wide window reads as a toolbar; keep it phone-sized
+                // and let the chips run on beside the map.
+                .frame(maxWidth: isWideLayout ? Self.widePanelWidth : .infinity)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 HomeCategoryChips(activeCategory: searchViewModel.activeCategory) { category in
                     searchViewModel.browseCategory(
                         title: category.title,
@@ -1694,8 +1736,8 @@ struct MapScreen: View {
                 }
                 .accessibilityIdentifier("mapModesButton")
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 12)
+            .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
+            .padding(.top, isWideLayout ? Self.wideCornerInset : 12)
             .overlay(alignment: .top) {
                 if searchViewModel.showSearchHereButton {
                     searchHereOverlay
@@ -1766,7 +1808,7 @@ struct MapScreen: View {
                     }
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.bottom, 12)
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
@@ -1802,6 +1844,10 @@ struct MapScreen: View {
                             LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
                         }
                     }
+                    // Same clearance as the home screen: the Mapbox wordmark and scale bar ride
+                    // just above the sheet, and on a short window (iPhone Duo unfolded) these
+                    // buttons sat right on top of them.
+                    .padding(.bottom, navigationViewModel.isActive ? 0 : Self.creditsClearance)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
@@ -1811,6 +1857,7 @@ struct MapScreen: View {
                         isShowingVenueDirectory = true
                     }
                     .padding(.leading, 8)
+                    .padding(.bottom, Self.creditsClearance)
                     .transition(.scale.combined(with: .opacity))
                 }
 
@@ -1843,7 +1890,9 @@ struct MapScreen: View {
                     )
                 }
             }
-            .padding(.horizontal, 12)
+            // The unfolded panel's corners are deeply rounded and its edge sits right at the
+            // bezel; controls at the usual 12 pt hug the corner.
+            .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.bottom, mapControlsBottomPadding)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
@@ -2114,6 +2163,10 @@ struct MapScreen: View {
                             currentManeuverIcon: navigationViewModel.currentStep?.maneuverIcon ?? "arrow.up",
                             nextManeuverIcon: navigationViewModel.nextStep?.maneuverIcon ?? "arrow.up"
                         )
+                        // Across a wide window the turn sits on the leading side, phone-width,
+                        // rather than a 900pt strip you'd read with your head.
+                        .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { navBannerHeight = $0 }
 
                         // Which lane to be in, on the run-in to the junction — directly under the
@@ -2189,6 +2242,8 @@ struct MapScreen: View {
                             onToggleMute: { voiceGuidance.isMuted.toggle() },
                             onHeightChange: { navBarHeight = $0 }
                         )
+                        .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
@@ -2351,8 +2406,8 @@ struct MapScreen: View {
             VStack {
                 HStack {
                     WeatherWidgetView(temperature: temperature, symbolName: symbolName, airQualityIndex: weatherService.airQualityIndex)
-                        .padding(.leading, 12)
-                        .padding(.top, isSearchSheetPresented ? 8 : homeChromeHeight + 20)
+                        .padding(.leading, isWideLayout ? Self.wideCornerInset : 12)
+                        .padding(.top, isSearchSheetPresented ? (isWideLayout ? Self.wideCornerInset : 8) : homeChromeHeight + 20)
                     Spacer()
                 }
                 Spacer()
@@ -2893,5 +2948,16 @@ private struct ImageryUnavailableBanner: View {
         .padding(.vertical, 12)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .padding(.horizontal, 12)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func waypointSheetPlacement(isWide: Bool) -> some View {
+        if #available(iOS 27.0, *) {
+            presentationPlacement(isWide ? .leading : .automatic)
+        } else {
+            self
+        }
     }
 }

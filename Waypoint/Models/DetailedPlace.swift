@@ -18,6 +18,8 @@ struct DetailedPlace: Codable, Identifiable {
     let reviews: [Review]?
     let editorialSummary: LocalizedText?
     let priceLevel: String?
+    /// Google's typical spend per person, e.g. $30–40. Restaurants and bars mostly.
+    let priceRange: PriceRange?
     let googleMapsUri: String?
     let paymentOptions: PaymentOptions?
     let goodForChildren: Bool?
@@ -81,6 +83,24 @@ struct DetailedPlace: Codable, Identifiable {
     struct LatLng: Codable {
         let latitude: Double
         let longitude: Double
+    }
+
+    struct PriceRange: Codable {
+        struct Money: Codable {
+            let currencyCode: String?
+            /// Google sends whole units as a string ("30").
+            let units: String?
+        }
+        let startPrice: Money?
+        let endPrice: Money?
+
+        /// "$30–40", "$100+" (no end price), or nil when Google sent nothing usable.
+        var formatted: String? {
+            guard let start = startPrice, let low = start.units.flatMap(Int.init) else { return nil }
+            let style = IntegerFormatStyle<Int>.Currency(code: start.currencyCode ?? "USD").precision(.fractionLength(0))
+            guard let high = endPrice?.units.flatMap(Int.init) else { return low.formatted(style) + "+" }
+            return "\(low.formatted(style))–\(high)"
+        }
     }
 
     struct LocalizedText: Codable {
@@ -203,6 +223,7 @@ extension DetailedPlace {
         self.reviews = nil
         self.editorialSummary = nil
         self.priceLevel = nil
+        self.priceRange = nil
         self.googleMapsUri = nil
         self.paymentOptions = nil
         self.goodForChildren = nil

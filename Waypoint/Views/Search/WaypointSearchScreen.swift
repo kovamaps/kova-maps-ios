@@ -184,15 +184,22 @@ struct WaypointSearchScreen: View {
                 .listRowSeparator(.hidden)
         } else {
             ForEach(SearchHomeSections.unique(viewModel.categoryResults)) { place in
-                SuggestedRow(
-                    place: place,
-                    imageURL: viewModel.photoURL(forCategoryResult: place),
-                    distance: distanceText(to: place)
-                ) {
-                    viewModel.selectDiscover(place)
-                    close()
+                VStack(alignment: .leading, spacing: 8) {
+                    SuggestedRow(
+                        place: place,
+                        imageURL: viewModel.photoURL(forCategoryResult: place),
+                        distance: distanceText(to: place)
+                    ) {
+                        viewModel.selectDiscover(place)
+                        close()
+                    }
+                    ResultPhotoStrip(urls: viewModel.extraPhotoURLs(forCategoryResult: place)) {
+                        viewModel.selectDiscover(place)
+                        close()
+                    }
                 }
                 .padding(.horizontal, 4)
+                .padding(.bottom, 4)
                 .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
@@ -238,6 +245,38 @@ struct WaypointSearchScreen: View {
 }
 
 /// One live suggestion: a tinted glass icon, the place and its address, and a route button.
+/// A row of the place's own photos under a result, like Google Maps' search list. Tapping one
+/// opens the place, where the full gallery is.
+private struct ResultPhotoStrip: View {
+    let urls: [URL]
+    let onOpen: () -> Void
+
+    var body: some View {
+        if !urls.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(urls, id: \.self) { url in
+                    GooglePhotoImage(url: url) { phase in
+                        if case .success(let image) = phase {
+                            image.resizable().aspectRatio(contentMode: .fill)
+                        } else {
+                            Rectangle().fill(.quaternary)
+                        }
+                    }
+                    // minWidth 0: a filled photo's ideal width is its pixel width, and without
+                    // this the row grew past the list and the glass card spilled off the edge.
+                    .frame(minWidth: 0, maxWidth: .infinity)
+                    .frame(height: 92)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: onOpen)
+                }
+            }
+            .padding(.horizontal, 10)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 private struct SearchSuggestionRow: View {
     let suggestion: MKLocalSearchCompletion
     let onSelect: () -> Void

@@ -4,6 +4,30 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### iPhone Duo (Mapbox) — October 27, 2026
+
+- On iPhone Duo unfolded, move the weather pill and the right-hand map controls in from the display's rounded corners, so the air-quality pill is no longer clipped and the buttons no longer hug the bezel.
+- On iPhone Duo's closed screen, stretch the place card's buttons, Menu card, stats and sections across the full card with even margins, instead of stopping short of the status-bar column and leaving a lopsided gap on the right.
+- Keep the home category chips inside the safe area, so on iPhone Duo they stop before the status-bar column on the right instead of scrolling under the clock and Wi-Fi icons.
+- On wide windows (600 pt or more: iPhone Duo on its side, or a large iPhone in landscape), show the search page as a glass panel down the leading edge with the map live beside it, and cap the home search pill and chips at the panel's width.
+- Track the window's width as well as its height, so folding or unfolding iPhone Duo mid-session re-lays out the screen.
+- Unfolded, keep the search pill phone-sized and let the category chips run across beside the map instead of cutting off after "Coffee".
+- Give the place card and directions card a minimum resting height, so on a short window (iPhone Duo unfolded is ~670 pt tall) the Directions, Save, Call and Website buttons are no longer cut off.
+- Lift the 3D and Look Around buttons above the Mapbox wordmark while a place card is open, and hide the scale bar, which ran under the directions button and tab bar.
+- Tint the turn banner dark so its white text reads on a Day map, cap the banner and trip bar at phone width on wide windows, and move the Mapbox wordmark beside the recenter button during navigation instead of mid-map.
+- Unfolded, keep the search pill phone-sized and let the category chips run across beside the map instead of cutting off after "Coffee".
+- Give the place card and directions card a minimum resting height, so on a short window (iPhone Duo unfolded is ~670 pt tall) the Directions, Save, Call and Website buttons are no longer cut off.
+- Lift the 3D and Look Around buttons above the Mapbox wordmark while a place card is open, and hide the scale bar, which ran under the directions button and tab bar.
+- Tint the turn banner dark so its white text reads on a Day map, cap the banner and trip bar at phone width on wide windows, and move the Mapbox wordmark beside the recenter button during navigation instead of mid-map.
+- Show a row of the place's own photos under each search result, like Google Maps' list, so you can see the food before you tap; tapping one opens the place.
+- Put the photo carousel straight under the action buttons on a place page, and add a Menu row for places that serve food. Google doesn't give apps menu data, so it opens the place's Google Maps page (or its website) where the menu lives.
+- Fix the search page showing the map through its right edge on iPhone Duo's closed screen.
+- Replace the Menu link with a glass Menu card on restaurant pages: Google's typical spend per person ("$30–40 per person"), menu pages picked out of the place's own photos by on-device text recognition (a photo that's mostly text and prices), and a link to the full menu. Google doesn't label menu photos for apps, so the pages are only shown when a photo reads as one.
+- Unfolded, dock the place and directions card along the left edge beside the map (iOS 27 sheet placement) instead of floating it over the middle.
+- On iPhone Duo's closed screen, run the place photos and buttons under the status-bar column, which only occupies the top corner, instead of leaving a dead strip down the card's right side.
+- Load Google photos and details for big places tapped on the map, such as campuses and parks, whose map pin sits far from Google's centre point (City College's are ~400 m apart). Retry a failed Google lookup once before falling back to Apple's photo-less card.
+- Keep more of the map cached: Mapbox's on-disk tile store grows from 50 MB to 500 MB, so areas you've browsed load instantly on the next launch, and the in-memory tile budget is raised so zooming back out or folding/unfolding redraws without blank tiles.
+
 ### Outside New York — October 25, 2026
 
 - Stop treating other cities' transit as New York's. A ride that boards outside the five boroughs (LA Metro's "A Line", Chicago's "L") no longer takes the NYC subway colours, track geometry, station chains, next-stop callouts or MTA live arrivals; it keeps the colours Google supplies and shows scheduled times.
