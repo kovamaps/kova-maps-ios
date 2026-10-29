@@ -41,6 +41,7 @@ numbered list below is what only you can do, in order.
 - [x] Privacy policy published at https://xdaniel1.github.io/waypoint-privacy/ (GitHub Pages, repo `xDaniel1/waypoint-privacy`, kept outside this repo)
 - [x] TestFlight → Test Information saved (Oct 28, 2026): feedback email, privacy policy URL, review contact, beta description. "What to Test" is entered per build when one is uploaded.
 - [x] Mapbox billing added (pay-as-you-go, free monthly tiers); public token set in the local `Secrets.xcconfig`
+- [x] App Privacy published (Oct 28, 2026) from `PRIVACY_LABEL.md`: Name, Email, Precise Location, Other User Content, Search History, User ID (linked, App Functionality) and Product Interaction (not linked, Analytics); no tracking. Privacy policy URL set.
 - Google OAuth consent screen is in **Testing** mode: only listed test users can use Google Sign-In until it is published. Add testers as test users or publish the app.
 - The existing "Waypoint iOS" record (6807999765) is the MapKit app (`com.danielguzman.waypoint`). Leave it alone.
 
@@ -49,7 +50,7 @@ numbered list below is what only you can do, in order.
 1. **Account Holder: accept the updated Apple Developer Program License Agreement** (developer.apple.com/account; App Store Connect shows a banner). Uploads and updates are blocked until then. Also set **EU trader status** (DSA) in App Store Connect → Business if you distribute in the EU.
 2. **Mapbox portal** (done; kept for reference): create a **public `pk.` token** (default public scopes). No secret download token is needed: MapboxMaps 11.31 resolves from GitHub with no `.netrc`. Optionally add a URL restriction. Put it in `Secrets.xcconfig` as `MAPBOX_ACCESS_TOKEN`. Never use an `sk.` token.
 3. **Fill in `Secrets.xcconfig`** (git-ignored). Required: `GOOGLE_PLACES_API_KEY`, `MAPBOX_ACCESS_TOKEN`. Optional (feature just turns off): `MTA_BUS_TIME_API_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `GOOGLE_IOS_CLIENT_ID`, `GOOGLE_IOS_URL_SCHEME`. **Delete** optional lines you are not using rather than leaving `YOUR_...` placeholders. Every key in this file is readable from the shipped app bundle, so restriction in the provider consoles is the real protection.
-4. **App Privacy** (app → App Privacy): answer from `PRIVACY_LABEL.md` and add a **privacy policy URL** (required for external TestFlight).
+4. **App Privacy**: done and published. Re-publish if a feature or SDK changes what is collected.
 5. **Export compliance**: already answered in the build (`ITSAppUsesNonExemptEncryption = false`). If App Store Connect still asks, choose "standard encryption / exempt (HTTPS only)".
 6. **TestFlight → Test Information** (done, except "What to Test" per build): no sign-in required for review. Note for reviewers that background location is for turn-by-turn navigation.
 7. **Cut the build** when you say the beta is ready: `./Scripts/archive.sh`, then upload `build/export/Waypoint.ipa` with Xcode Organizer or Transporter (the script never uploads). Wait for "Processing" to finish.
