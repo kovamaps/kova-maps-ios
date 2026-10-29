@@ -42,12 +42,14 @@ numbered list below is what only you can do, in order.
 - [x] TestFlight → Test Information saved (Oct 28, 2026): feedback email, privacy policy URL, review contact, beta description. "What to Test" is entered per build when one is uploaded.
 - [x] Mapbox billing added (pay-as-you-go, free monthly tiers); public token set in the local `Secrets.xcconfig`
 - [x] App Privacy published (Oct 28, 2026) from `PRIVACY_LABEL.md`: Name, Email, Precise Location, Other User Content, Search History, User ID (linked, App Functionality) and Product Interaction (not linked, Analytics); no tracking. Privacy policy URL set.
+- [x] Mapbox usage notifications (email only, they never pause service): Maps SDKs for Mobile at 20,000 monthly active users, Directions API at 50,000 requests/month. Mapbox has no hard spend cap.
+- [x] App Store availability set to the **United States only** (so EU trader status is not required). Add countries later only after declaring trader status.
 - Google OAuth consent screen is in **Testing** mode: only listed test users can use Google Sign-In until it is published. Add testers as test users or publish the app.
 - The existing "Waypoint iOS" record (6807999765) is the MapKit app (`com.danielguzman.waypoint`). Leave it alone.
 
 ## Only you can do (in this order)
 
-1. **Account Holder: accept the updated Apple Developer Program License Agreement** (developer.apple.com/account; App Store Connect shows a banner). Uploads and updates are blocked until then. Also set **EU trader status** (DSA) in App Store Connect → Business if you distribute in the EU.
+1. **Account Holder: accept the updated Apple Developer Program License Agreement** (developer.apple.com/account; App Store Connect shows a banner). Uploads and updates are blocked until then. EU trader status (DSA) is only needed if the app is offered in the EU; availability is US-only for now.
 2. **Mapbox portal** (done; kept for reference): create a **public `pk.` token** (default public scopes). No secret download token is needed: MapboxMaps 11.31 resolves from GitHub with no `.netrc`. Optionally add a URL restriction. Put it in `Secrets.xcconfig` as `MAPBOX_ACCESS_TOKEN`. Never use an `sk.` token.
 3. **Fill in `Secrets.xcconfig`** (git-ignored). Required: `GOOGLE_PLACES_API_KEY`, `MAPBOX_ACCESS_TOKEN`. Optional (feature just turns off): `MTA_BUS_TIME_API_KEY`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `GOOGLE_IOS_CLIENT_ID`, `GOOGLE_IOS_URL_SCHEME`. **Delete** optional lines you are not using rather than leaving `YOUR_...` placeholders. Every key in this file is readable from the shipped app bundle, so restriction in the provider consoles is the real protection.
 4. **App Privacy**: done and published. Re-publish if a feature or SDK changes what is collected.
