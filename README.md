@@ -1,6 +1,6 @@
-# Waypoint
+# Kova Maps
 
-Waypoint is an iOS maps app with its own look: a Liquid Glass home screen, photo-led search, Discover guides, turn-by-turn navigation, transit, indoor maps and CarPlay. It is a solo project, built in Swift 6 / SwiftUI for iOS 26+.
+Kova Maps (the Xcode project and repo are still named Waypoint) is an iOS maps app with its own look: a Liquid Glass home screen, photo-led search, Discover guides, turn-by-turn navigation, transit, indoor maps and CarPlay. It is a solo project, built in Swift 6 / SwiftUI for iOS 26+.
 
 **This is the main edition of Waypoint, rendered with the [Mapbox Maps SDK](https://docs.mapbox.com/ios/maps/guides/) (11.31.0)** — the map, its styles, map modes and lighting, indoor floors and CarPlay map are all Mapbox. It installs as its own app, *Waypoint MB* (`com.danielguzman.waypoint.mapbox`). Waypoint's identity is being built here.
 
@@ -8,7 +8,7 @@ Waypoint is an iOS maps app with its own look: a Liquid Glass home screen, photo
 
 ## What's Mapbox and what isn't
 
-Mapbox draws the map; Waypoint's own services supply everything else.
+Mapbox draws the map; Kova Maps' own services supply everything else.
 
 | Piece | Source |
 |---|---|
