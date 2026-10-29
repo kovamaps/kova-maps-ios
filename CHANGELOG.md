@@ -5,6 +5,9 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 ## [Unreleased]
 
 ### Documentation
+- Label this README as the parked MapKit edition and point to the Mapbox edition, which is now the repository's front page.
+
+### Documentation
 - Refresh the README: Apple-routed driving with estimated traffic, indoor maps, Discover and guides, account deletion, the Mapbox edition (Waypoint MB), and an architecture diagram that matches the current services.
 
 ### Release readiness

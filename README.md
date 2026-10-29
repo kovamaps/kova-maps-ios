@@ -1,10 +1,10 @@
-# Waypoint
+# Waypoint — MapKit edition (parked)
 
 Waypoint is an iOS maps app I'm building to practice SwiftUI and working with real APIs. The goal is basically a smaller version of Apple Maps — same look and feel, MapKit under the hood — but with richer place info (photos, ratings, reviews) pulled from Google Places, since Apple's built-in POI data is pretty bare.
 
 Driving, walking and bike routes, search and the map itself run on Apple's frameworks. Driving traffic colours on the route line are estimated from Apple's own live ETAs (`AppleTrafficEstimator`), so the route that's drawn is the route Apple would drive. Google covers what Apple won't give a third-party app: place content (photos, ratings, reviews), transit directions, and bike routes where Apple has no cycling coverage.
 
-> **Two renderers.** This branch (`main`) is the MapKit edition and stays Apple-like. The Mapbox edition, **Waypoint MB**, lives on [`experiment/mapbox-2`](https://github.com/xDaniel1/waypoint-ios/tree/experiment/mapbox-2) with its own README; it is where Waypoint's own design is evolving. Fixes land on both through paired PRs.
+> **This is the MapKit edition — parked.** It stays close to Apple Maps and only gets fixes. Waypoint's main, actively designed edition is rendered with Mapbox and lives on [`experiment/mapbox-2`](https://github.com/xDaniel1/waypoint-ios) (the repository's front page).
 
 *(screenshots coming soon)*
 
