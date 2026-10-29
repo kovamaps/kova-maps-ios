@@ -2,7 +2,9 @@
 
 Waypoint is an iOS maps app I'm building to practice SwiftUI and working with real APIs. The goal is basically a smaller version of Apple Maps — same look and feel, MapKit under the hood — but with richer place info (photos, ratings, reviews) pulled from Google Places, since Apple's built-in POI data is pretty bare.
 
-Walking and bike routes, search and the map itself run on Apple's frameworks. Google covers what Apple won't give a third-party app: place content, transit directions, and driving routes with live traffic on the line (MapKit is the fallback).
+Driving, walking and bike routes, search and the map itself run on Apple's frameworks. Driving traffic colours on the route line are estimated from Apple's own live ETAs (`AppleTrafficEstimator`), so the route that's drawn is the route Apple would drive. Google covers what Apple won't give a third-party app: place content (photos, ratings, reviews), transit directions, and bike routes where Apple has no cycling coverage.
+
+> **Two renderers.** This branch (`main`) is the MapKit edition and stays Apple-like. The Mapbox edition, **Waypoint MB**, lives on [`experiment/mapbox-2`](https://github.com/xDaniel1/waypoint-ios/tree/experiment/mapbox-2) with its own README; it is where Waypoint's own design is evolving. Fixes land on both through paired PRs.
 
 *(screenshots coming soon)*
 
@@ -19,7 +21,12 @@ Walking and bike routes, search and the map itself run on Apple's frameworks. Go
 - [x] Turn-by-turn voice guidance and auto-reroute if you go off path
 - [x] Course-up navigation camera that turns with you, tilts, and zooms out as you speed up
 - [x] Speed limits and lane guidance on the navigation screen, sourced free from OpenStreetMap (Google's version needs a license I don't have)
-- [x] Live traffic congestion drawn right on the route line, not just a badge
+- [x] Live traffic congestion drawn right on the route line, not just a badge — estimated from Apple's data, free, and it survives a reroute
+- [x] Indoor maps for NYC airports, malls and stations: floor picker, rooms, and every store, restroom and escalator Apple knows about, styled like Apple Maps
+- [x] Discover and city guides, photo-led shelves built from top-rated nearby places
+- [x] Search along route — find gas, food, coffee, EV charging or parking mid-trip and add it as a stop
+- [x] Leave-at / arrive-by planning and bicycle directions
+- [x] Delete your account from inside the app (removes the account, synced data and your traffic reports)
 - [x] Traffic incident reports, shared through Supabase
 - [x] Trip persistence — a trip you leave survives the app being killed
 - [x] Sign in with Apple or Google, with favorites and recents syncing across your devices
@@ -38,10 +45,11 @@ Check the [Roadmap](#roadmap) below for what's done vs. what's next.
 - WeatherKit for the weather widget
 - Speech framework + AVFoundation for voice search and voice guidance
 - Google Places API for place content (photos, ratings, reviews, hours)
-- Google Routes API for transit, traffic-aware driving, and bike routes where MapKit has no coverage — walking runs on MapKit, and driving falls back to it
-- OpenStreetMap's Overpass API for speed limits and lane guidance (free, keyless), with NYC DOT open data layered in inside the five boroughs
+- MapKit's `MKDirections` for driving, walking and cycling, with traffic colours estimated by comparing live drive times against the same stretch at night
+- Google Routes API for transit and for bike routes where MapKit has no cycling coverage
+- OpenStreetMap's Overpass API for speed limits, lane guidance and indoor floor geometry (free, keyless, through one shared polite client), with NYC DOT open data layered in inside the five boroughs
 - MTA's real-time feeds (GTFS-Realtime for subway, SIRI for buses) for live arrival times
-- Supabase (Postgres + Auth) for accounts, favorites/recents sync, and traffic reports
+- Supabase (Postgres + Auth + an Edge Function for account deletion) for accounts, favorites/recents sync, and traffic reports
 - ActivityKit + WidgetKit for Live Activities and home screen widgets
 - CoreSpotlight + App Intents for Spotlight search and Siri Shortcuts
 - MetricKit for crash/hang diagnostics — on-device only, no third-party SDK
@@ -131,9 +139,14 @@ Waypoint/
 │   ├── Services/        # LocationManager, GooglePlacesService, MTA/OSM services, etc.
 │   ├── Accounts/        # sign in + Supabase sync
 │   ├── CarPlay/         # the car-screen front-end
-│   └── Resources/
+│   └── Resources/       # bundled MTA data, indoor venue geometry, privacy manifest
 ├── WaypointWidgets/     # home screen widgets + Live Activity, separate app extension target
 ├── WaypointTests/
+├── WaypointUITests/
+├── supabase/            # schema.sql + the delete-account Edge Function
+├── docs/                # privacy, terms and support pages (GitHub Pages)
+├── Scripts/             # archive.sh, indoor venue fetcher, device install helpers
+├── ci_scripts/          # Xcode Cloud hooks
 ├── project.yml               # XcodeGen config, source of truth
 ├── Secrets.xcconfig          # gitignored, your real key goes here
 ├── Secrets.xcconfig.example
@@ -141,6 +154,7 @@ Waypoint/
 ├── CHANGELOG.md
 ├── ROADMAP.md
 ├── TESTFLIGHT.md
+├── RELEASE.md
 └── LICENSE
 ```
 
@@ -168,6 +182,10 @@ flowchart TD
     subgraph VM["ViewModels — MVVM, @Observable"]
         MapViewModel
         SearchViewModel
+        DiscoverViewModel
+        GuidesViewModel
+        IndoorViewModel
+        SearchAlongRouteViewModel
         DirectionsViewModel
         NavigationViewModel
         PlaceDetailViewModel
@@ -176,6 +194,11 @@ flowchart TD
     subgraph AppleServices["Apple-only services"]
         LocationManager
         AppleRoutesService
+        DrivingRoutesService
+        AppleTrafficEstimator
+        BicycleRoutesService
+        AppleIndoorPlacesService
+        ActiveTripStore
         WeatherService
         VoiceGuidanceService
         LiveActivityService
@@ -188,13 +211,13 @@ flowchart TD
     subgraph GoogleServices["Google — all through GoogleAPIRequest"]
         GooglePlacesService
         GoogleTransitService
-        GoogleDrivingService
         GoogleBicycleService
     end
 
     subgraph FreeDataServices["Free/open data"]
         SpeedLimitService
         LaneGuidanceService
+        IndoorMapService
     end
 
     subgraph MTAServices["MTA real-time"]
@@ -208,6 +231,7 @@ flowchart TD
         SyncCoordinator
         SupabaseBackend
         TrafficReportsService
+        DeleteAccountFunction["delete-account Edge Function"]
     end
 
     subgraph Cache["Caching layer"]
@@ -243,7 +267,6 @@ flowchart TD
     GooglePlacesService --> DiskCache
     GooglePlacesService --> PhotoCache
     GoogleTransitService --> DiskCache
-    GoogleDrivingService --> DiskCache
     GoogleBicycleService --> DiskCache
     SpeedLimitService --> DiskCache
     LaneGuidanceService --> DiskCache
@@ -255,6 +278,12 @@ flowchart TD
     LocationManager --> AppleFrameworks
     WeatherService --> AppleFrameworks
     WeatherService -. fallback .-> OpenMeteo
+    DrivingRoutesService --> AppleTrafficEstimator
+    DrivingRoutesService --> AppleFrameworks
+    BicycleRoutesService --> AppleFrameworks
+    BicycleRoutesService -. no cycling coverage .-> GoogleBicycleService
+    AppleIndoorPlacesService --> AppleFrameworks
+    IndoorMapService --> Overpass
     SpeedLimitService --> Overpass
     SpeedLimitService -. inside NYC .-> NYCOpenData
     LaneGuidanceService --> Overpass
@@ -263,17 +292,20 @@ flowchart TD
     MTASubwayData -. bundled, no network .-> MTARealtimeService
 
     SyncCoordinator --> SupabaseBackend --> SupabaseAPI
+    SupabaseBackend --> DeleteAccountFunction --> SupabaseAPI
     TrafficReportsService --> SupabaseAPI
 
     LiveActivityService --> AppGroup --> Widgets
 ```
 
 - **Views only talk to ViewModels** — every screen (`MapScreen`, `SearchSheet`, `PlaceDetailContent`, etc.) is plain SwiftUI reading `@Observable` state, no networking or persistence code in the view layer.
-- **ViewModels own the async work** — they call into `Services` and publish results back to the view; this is the MVVM boundary. `DirectionsViewModel` in particular juggles three separate routing backends depending on the mode (below).
-- **Each mode picks its routing provider** — walking is `AppleRoutesService` over `MKDirections`. Driving goes to `GoogleDrivingService` first, since MapKit won't say where along a route the traffic is, and Google's slow/jammed stretches are only trustworthy on Google's own route; arrive-by trips and any Google failure fall back to MapKit. Bikes ask MapKit first and only fall back to `GoogleBicycleService` where Apple has no cycling coverage. Transit is Google's alone, because `MKDirections` doesn't return transit legs to third-party apps.
-- **Every Google call goes through a shared `GoogleAPIRequest` helper, then a cache** — it's what attaches the `X-Ios-Bundle-Identifier` header Google's key restriction requires, so `GooglePlacesService`, `GoogleTransitService`, `GoogleBicycleService`, and `GoogleDrivingService` all set it the same way instead of four places that could drift. Each checks `DiskCache` first and only calls out on a real miss. Photos go through a separate `PhotoCache` that also decodes bitmaps off the main thread so scrolling doesn't stutter.
+- **ViewModels own the async work** — they call into `Services` and publish results back to the view; this is the MVVM boundary. `DirectionsViewModel` in particular juggles separate routing backends depending on the mode (below).
+- **Each mode picks its routing provider** — walking is `AppleRoutesService` over `MKDirections`. Driving is `DrivingRoutesService` over MapKit, which is free and already includes live traffic in its ETA. MapKit won't say *where* along a route the traffic is, so `AppleTrafficEstimator` cuts the route into chunks and compares each chunk's drive time now against the same chunk at 3am: twice as long is a jam, half again as long is slow. It's coarser than a per-street feed but costs nothing and always lands on the route actually being driven. Bikes ask MapKit first (`BicycleRoutesService`) and only fall back to `GoogleBicycleService` where Apple has no cycling coverage. Transit is Google's alone, because `MKDirections` doesn't return transit legs to third-party apps.
+- **Every Google call goes through a shared `GoogleAPIRequest` helper, then a cache** — it's what attaches the `X-Ios-Bundle-Identifier` header Google's key restriction requires, so `GooglePlacesService`, `GoogleTransitService` and `GoogleBicycleService` all set it the same way instead of places that could drift. Each checks `DiskCache` first and only calls out on a real miss. Photos go through a separate `PhotoCache` that also decodes bitmaps off the main thread so scrolling doesn't stutter.
 - **`DiskCache<T>` is generic and TTL'd, with an offline fallback** — place details cache for 6 hours, nearby search for 2 hours (a week for "long-lived" categories like landmarks), transit routes for 3 minutes since departure times go stale fast. `NetworkMonitor` lets a place card serve stale cache instead of spinning forever when there's no connection at all.
 - **Speed limits and lane guidance are free, not Google** — Google's Roads API is gated behind an Asset Tracking license this account doesn't have, so both come from OpenStreetMap's Overpass API instead, with NYC DOT's own open data layered in inside the five boroughs since OSM's coverage has real gaps on NYC residential streets. The sign/lane markers just hide when neither source has data, rather than guessing.
+- **Indoor maps combine two sources** — `IndoorMapService` pulls OpenStreetMap indoor geometry (rooms, corridors, floors) for the ~660 m cell you're looking at, with bundled venue files for major NYC buildings; `AppleIndoorPlacesService` adds the shops, restrooms and escalators Apple's own POI search knows about. Apple's floor plans aren't public, so we draw our own from OSM and label them the way Apple Maps does.
+- **A trip survives the app dying** — `ActiveTripStore` keeps the route and turn list on disk, so a crash or a swipe-away at a red light doesn't lose the drive. (Apple's map tiles can't be pre-downloaded by third-party apps, so this is the achievable slice of offline navigation.)
 - **Real-time transit is its own path** — bundled, offline GTFS data (`MTASubwayData`) gives stop names and line geometry for free; `MTARealtimeService` (GTFS-Realtime) and `MTABusRealtimeService` (SIRI, a different protocol) hit MTA's live feeds for actual arrival times, and fall back to the static schedule if a feed's unreachable.
 - **Accounts and sync are whole-snapshot, not per-item** — favorites and recents live in on-device storage and work fully signed out. Signing in hands them to `SyncCoordinator`, which pushes to Supabase (`SupabaseBackend`) on local edits and pulls once at sign-in — last-writer-wins on the whole snapshot, not a per-item merge. `TrafficReportsService` (crowdsourced incident reports) rides the same Supabase backend and just stays local-only when signed out.
 - **CarPlay is a second front-end, not a second implementation** — `CarPlayController` drives the exact same `NavigationViewModel` the phone screen uses, so turn-by-turn guidance can't drift out of sync between the car screen and the phone.
@@ -295,8 +327,12 @@ flowchart TD
 - [x] Speed limits, lane guidance, traffic reports
 - [x] Home screen widgets + Live Activities
 - [x] Siri Shortcuts + Spotlight search
+- [x] Apple-routed driving with estimated traffic colours
+- [x] Indoor venue maps (NYC)
+- [x] Discover, city guides, search along route
+- [x] Account deletion, legal pages and release process (1.0 readiness)
 
-See [ROADMAP.md](ROADMAP.md) for the working list — what's actually still broken, what's genuinely not possible with public APIs, and why.
+See [RELEASE.md](RELEASE.md) for how a build reaches testers and the App Store, and [ROADMAP.md](ROADMAP.md) for the working list — what's actually still broken, what's genuinely not possible with public APIs, and why.
 
 **Maybe later**
 - Saved lists

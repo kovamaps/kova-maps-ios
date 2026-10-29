@@ -4,6 +4,9 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Documentation
+- Refresh the README: Apple-routed driving with estimated traffic, indoor maps, Discover and guides, account deletion, the Mapbox edition (Waypoint MB), and an architecture diagram that matches the current services.
+
 ### Release readiness
 - Delete your account from inside the app: Profile → Delete Account permanently removes the account, its synced Favorites/Recents backup, and your traffic reports.
 - Profile links to the Privacy Policy, Terms of Use, and Support, and shows the build number next to the version (for example "v1.0.0 (412)") so bug reports name the exact build.
