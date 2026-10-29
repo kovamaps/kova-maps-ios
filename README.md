@@ -2,7 +2,9 @@
 
 Waypoint is an iOS maps app I'm building to practice SwiftUI and working with real APIs. The goal is basically a smaller version of Apple Maps — same look and feel, Mapbox rendering on this experiment branch — but with richer place info (photos, ratings, reviews) pulled from Google Places, since Apple's built-in POI data is pretty bare.
 
-Walking and bike routes and search still run on Apple's frameworks. Mapbox Maps SDK 11.31.0 renders the phone and CarPlay maps. Google covers what Apple won't give a third-party app: place content, transit directions, and driving routes with live traffic on the line (MapKit is the fallback).
+**This is Waypoint MB, the Mapbox edition** (installs as its own app next to the MapKit one). Mapbox Maps SDK 11.31.0 renders the phone and CarPlay maps, and this edition is where Waypoint's own design is evolving: a Liquid Glass home screen, a full-screen photo-led search page, Discover and Waypoint Guides, and layouts for iPhone Duo. The Apple-like MapKit edition lives on [`main`](https://github.com/xDaniel1/waypoint-ios).
+
+Driving, walking and bike routes and search still run on Apple's frameworks, with driving traffic colours estimated from Apple's live ETAs (`AppleTrafficEstimator`). Google covers what Apple won't give a third-party app: place content, transit directions, and bike routes where Apple has no cycling coverage.
 
 *(screenshots coming soon)*
 
@@ -47,6 +49,16 @@ does not add proprietary indoor geometry, a Studio style, or another city's tran
 - [x] Course-up navigation camera that turns with you, tilts, and zooms out as you speed up
 - [x] Speed limits and lane guidance on the navigation screen, sourced free from OpenStreetMap (Google's version needs a license I don't have)
 - [x] Live traffic congestion drawn right on the route line, not just a badge
+- [x] Liquid Glass home: floating search pill, category chips, glass tab bar (Explore, Discover, You) and a full-screen photo-led search page
+- [x] Discover and Waypoint Guides — numbered map pins and a swipeable strip that flies the map place to place
+- [x] Distinct map modes (Explore, Driving, Transit, Satellite) plus a Map Light picker (Auto, Day, Dawn, Dusk, Night)
+- [x] Posted speed limits anywhere in the US (Mapbox Map Matching, with OpenStreetMap fallback and NYC DOT inside the five boroughs)
+- [x] Indoor maps for airport terminals and NYC venues, scoped to each venue's outline, with a floor picker and tappable POI badges
+- [x] Restaurant pages with a Menu card: typical spend per person and menu pages found in the place's own photos by on-device text recognition
+- [x] iPhone Duo support: layouts for the closed screen, unfolded, and wide windows with a side search panel
+- [x] Smooth driving camera: timestamped GPS fixes with bounded route prediction, course-up follow camera
+- [x] Search along route, leave-at / arrive-by, and account deletion from inside the app
+- [x] Region gating: New York-only data (MTA, bundled venues, NYC DOT) never leaks onto other cities
 - [x] Traffic incident reports, shared through Supabase
 - [x] Trip persistence — a trip you leave survives the app being killed
 - [x] Sign in with Apple or Google, with favorites and recents syncing across your devices
@@ -65,8 +77,10 @@ Check the [Roadmap](#roadmap) below for what's done vs. what's next.
 - WeatherKit for the weather widget
 - Speech framework + AVFoundation for voice search and voice guidance
 - Google Places API for place content (photos, ratings, reviews, hours)
-- Google Routes API for transit, traffic-aware driving, and bike routes where MapKit has no coverage — walking runs on MapKit, and driving falls back to it
-- OpenStreetMap's Overpass API for speed limits and lane guidance (free, keyless), with NYC DOT open data layered in inside the five boroughs
+- MapKit's `MKDirections` for driving, walking and cycling, with traffic colours estimated from live vs. night-time drive times
+- Mapbox Map Matching for nationwide speed limits
+- Google Routes API for transit and for bike routes where MapKit has no cycling coverage
+- OpenStreetMap's Overpass API for lane guidance, indoor geometry and fallback speed limits (free, keyless, with a second server when the first is busy), with NYC DOT open data layered in inside the five boroughs
 - MTA's real-time feeds (GTFS-Realtime for subway, SIRI for buses) for live arrival times
 - Supabase (Postgres + Auth) for accounts, favorites/recents sync, and traffic reports
 - ActivityKit + WidgetKit for Live Activities and home screen widgets
@@ -195,6 +209,10 @@ flowchart TD
     subgraph VM["ViewModels — MVVM, @Observable"]
         MapViewModel
         SearchViewModel
+        DiscoverViewModel
+        GuidesViewModel
+        IndoorViewModel
+        SearchAlongRouteViewModel
         DirectionsViewModel
         NavigationViewModel
         PlaceDetailViewModel
@@ -203,6 +221,12 @@ flowchart TD
     subgraph AppleServices["Apple-only services"]
         LocationManager
         AppleRoutesService
+        DrivingRoutesService
+        AppleTrafficEstimator
+        BicycleRoutesService
+        AppleIndoorPlacesService
+        MenuPhotoDetector
+        ActiveTripStore
         WeatherService
         VoiceGuidanceService
         LiveActivityService
@@ -215,13 +239,13 @@ flowchart TD
     subgraph GoogleServices["Google — all through GoogleAPIRequest"]
         GooglePlacesService
         GoogleTransitService
-        GoogleDrivingService
         GoogleBicycleService
     end
 
     subgraph FreeDataServices["Free/open data"]
         SpeedLimitService
         LaneGuidanceService
+        IndoorMapService
     end
 
     subgraph MTAServices["MTA real-time"]
@@ -270,7 +294,6 @@ flowchart TD
     GooglePlacesService --> DiskCache
     GooglePlacesService --> PhotoCache
     GoogleTransitService --> DiskCache
-    GoogleDrivingService --> DiskCache
     GoogleBicycleService --> DiskCache
     SpeedLimitService --> DiskCache
     LaneGuidanceService --> DiskCache
@@ -282,6 +305,12 @@ flowchart TD
     LocationManager --> AppleFrameworks
     WeatherService --> AppleFrameworks
     WeatherService -. fallback .-> OpenMeteo
+    DrivingRoutesService --> AppleTrafficEstimator
+    DrivingRoutesService --> AppleFrameworks
+    BicycleRoutesService --> AppleFrameworks
+    BicycleRoutesService -. no cycling coverage .-> GoogleBicycleService
+    AppleIndoorPlacesService --> AppleFrameworks
+    IndoorMapService --> Overpass
     SpeedLimitService --> Overpass
     SpeedLimitService -. inside NYC .-> NYCOpenData
     LaneGuidanceService --> Overpass
@@ -297,8 +326,8 @@ flowchart TD
 
 - **Views only talk to ViewModels** — every screen (`MapScreen`, `SearchSheet`, `PlaceDetailContent`, etc.) is plain SwiftUI reading `@Observable` state, no networking or persistence code in the view layer.
 - **ViewModels own the async work** — they call into `Services` and publish results back to the view; this is the MVVM boundary. `DirectionsViewModel` in particular juggles three separate routing backends depending on the mode (below).
-- **Each mode picks its routing provider** — walking is `AppleRoutesService` over `MKDirections`. Driving goes to `GoogleDrivingService` first, since MapKit won't say where along a route the traffic is, and Google's slow/jammed stretches are only trustworthy on Google's own route; arrive-by trips and any Google failure fall back to MapKit. Bikes ask MapKit first and only fall back to `GoogleBicycleService` where Apple has no cycling coverage. Transit is Google's alone, because `MKDirections` doesn't return transit legs to third-party apps.
-- **Every Google call goes through a shared `GoogleAPIRequest` helper, then a cache** — it's what attaches the `X-Ios-Bundle-Identifier` header Google's key restriction requires, so `GooglePlacesService`, `GoogleTransitService`, `GoogleBicycleService`, and `GoogleDrivingService` all set it the same way instead of four places that could drift. Each checks `DiskCache` first and only calls out on a real miss. Photos go through a separate `PhotoCache` that also decodes bitmaps off the main thread so scrolling doesn't stutter.
+- **Each mode picks its routing provider** — walking is `AppleRoutesService` over `MKDirections`. Driving is `DrivingRoutesService` over MapKit, which is free and already includes live traffic in its ETA. MapKit won't say *where* along a route the traffic is, so `AppleTrafficEstimator` compares each chunk's drive time now against the same chunk at 3am and colours the line accordingly. Bikes ask MapKit first (`BicycleRoutesService`) and only fall back to `GoogleBicycleService` where Apple has no cycling coverage. Transit is Google's alone, because `MKDirections` doesn't return transit legs to third-party apps.
+- **Every Google call goes through a shared `GoogleAPIRequest` helper, then a cache** — it's what attaches the `X-Ios-Bundle-Identifier` header Google's key restriction requires, so `GooglePlacesService`, `GoogleTransitService` and `GoogleBicycleService` all set it the same way instead of places that could drift. Each checks `DiskCache` first and only calls out on a real miss. Photos go through a separate `PhotoCache` that also decodes bitmaps off the main thread so scrolling doesn't stutter.
 - **`DiskCache<T>` is generic and TTL'd, with an offline fallback** — place details cache for 6 hours, nearby search for 2 hours (a week for "long-lived" categories like landmarks), transit routes for 3 minutes since departure times go stale fast. `NetworkMonitor` lets a place card serve stale cache instead of spinning forever when there's no connection at all.
 - **Speed limits and lane guidance are free, not Google** — Google's Roads API is gated behind an Asset Tracking license this account doesn't have, so both come from OpenStreetMap's Overpass API instead, with NYC DOT's own open data layered in inside the five boroughs since OSM's coverage has real gaps on NYC residential streets. The sign/lane markers just hide when neither source has data, rather than guessing.
 - **Real-time transit is its own path** — bundled, offline GTFS data (`MTASubwayData`) gives stop names and line geometry for free; `MTARealtimeService` (GTFS-Realtime) and `MTABusRealtimeService` (SIRI, a different protocol) hit MTA's live feeds for actual arrival times, and fall back to the static schedule if a feed's unreachable.
@@ -319,7 +348,10 @@ flowchart TD
 - [x] Voice guidance + auto-reroute
 - [x] Accounts / sign in (Apple + Google, synced through Supabase)
 - [x] CarPlay
-- [x] Speed limits, lane guidance, traffic reports
+- [x] Speed limits (nationwide), lane guidance, traffic reports
+- [x] Liquid Glass home, Discover and Guides
+- [x] Indoor maps, iPhone Duo layouts, menu cards
+- [x] Apple-routed driving with estimated traffic colours
 - [x] Home screen widgets + Live Activities
 - [x] Siri Shortcuts + Spotlight search
 
