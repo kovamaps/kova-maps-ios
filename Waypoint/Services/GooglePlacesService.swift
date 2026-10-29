@@ -24,7 +24,7 @@ struct GooglePlacesService {
         "id", "displayName", "primaryTypeDisplayName", "formattedAddress",
         "internationalPhoneNumber", "websiteUri", "rating", "userRatingCount",
         "businessStatus", "currentOpeningHours", "photos", "reviews", "editorialSummary",
-        "location", "priceLevel", "googleMapsUri", "paymentOptions", "goodForChildren",
+        "location", "priceLevel", "priceRange", "googleMapsUri", "paymentOptions", "goodForChildren",
         "restroom", "outdoorSeating", "servesVegetarianFood", "takeout", "delivery", "dineIn",
     ].joined(separator: ",")
 
@@ -93,10 +93,20 @@ struct GooglePlacesService {
         guard let found = place.coordinate else { return true }
         let metres = CLLocation(latitude: found.latitude, longitude: found.longitude)
             .distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
-        // Past the search's own 200m bias there's nothing left tying the result to what was tapped.
-        if metres > 250 { return false }
+        // A campus, park or stadium can put its map pin a long way from Google's centre point —
+        // City College's sit ~400m apart. A long, specific name still carries the match out to a
+        // kilometre; a short one ("Starbucks") is too likely to be another branch.
+        if metres > 1_000 { return false }
+        if metres > 250 {
+            return isDistinctive(name) && namesAgree(place.displayName?.text ?? "", name)
+        }
         if metres <= 75 { return true }
         return namesAgree(place.displayName?.text ?? "", name)
+    }
+
+    /// Long enough that two different places nearby are unlikely to share it.
+    private static func isDistinctive(_ name: String) -> Bool {
+        normalized(name).count >= 14
     }
 
     private static func namesAgree(_ a: String, _ b: String) -> Bool {
@@ -228,8 +238,8 @@ struct GooglePlacesService {
 private enum DetailsCache {
     /// 6 hours: long enough that reopening the same place all day is free, short enough that
     /// ratings and opening hours don't drift far.
-    private static let store = DiskCache<DetailedPlace>(name: "details", ttl: 6 * 3600)
-    private static let byIDStore = DiskCache<DetailedPlace>(name: "details-by-id", ttl: 6 * 3600)
+    private static let store = DiskCache<DetailedPlace>(name: "details-v2", ttl: 6 * 3600)
+    private static let byIDStore = DiskCache<DetailedPlace>(name: "details-by-id-v2", ttl: 6 * 3600)
 
     /// With no network there is nothing to refresh from, so an expired card is served rather
     /// than dropped — see `DiskCache.value(forKey:allowingStale:)`.

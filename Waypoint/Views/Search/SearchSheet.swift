@@ -3,23 +3,13 @@ import MapKit
 import OSLog
 import SwiftUI
 
-// Emoji matched against Apple Maps' own category pills rather than picked for looking
-// food-adjacent. `types` are Google Places (New) place types, each verified against the live API
-// rather than guessed — the pills *browse* by type the way Apple's do, instead of pushing the
-// word through autocomplete. `symbol` is what the results' map pins wear.
-private let categories: [(title: String, emoji: String, symbol: String, types: [String])] = [
-    ("Restaurants", "🍴", "fork.knife", ["restaurant"]),
-    ("Fast Food", "🥪", "takeoutbag.and.cup.and.straw.fill", ["fast_food_restaurant"]),
-    ("Gas Stations", "⛽", "fuelpump.fill", ["gas_station"]),
-    ("Coffee", "☕", "cup.and.saucer.fill", ["coffee_shop"]),
-    ("Groceries", "🛒", "cart.fill", ["supermarket"]),
-    ("Movies", "🍿", "popcorn.fill", ["movie_theater"]),
-]
+// The category list lives in `SearchCategory.all` (HomeChrome.swift), shared with the home chips.
+private let categories = SearchCategory.all
 
 extension PresentationDetent {
     /// Where the card rests when the app opens: search bar, the Places row, and the top of
     /// Recents — the same partial height Apple Maps starts at before you pull it up.
-    static let home = PresentationDetent.fraction(0.47)
+    static let home = PresentationDetent.custom(HomeDetent.self)
 
     /// Where the directions card rests. A fixed fraction rather than a measured content height:
     /// a detent whose value moves makes the whole detent set unstable and breaks the drag.
@@ -43,10 +33,30 @@ extension PresentationDetent {
     /// aligned, so lowering the card's top edge carries the mode picker, endpoints and route
     /// card down with it. Shrink the content first if you shrink this further; going tighter
     /// without that clips the route card and drops the page dots onto it.
-    static let directionsRest = PresentationDetent.fraction(0.46)
+    static let directionsRest = PresentationDetent.custom(DirectionsRestDetent.self)
     /// Apple's collapsed directions peek: title, Options, share and close, and nothing else.
     /// Tall enough for exactly that header and no more.
     static let directionsCollapsed = PresentationDetent.height(78)
+}
+
+/// 47% of the window, but never shorter than the place card's photo, title and action row. On
+/// an iPhone that's the plain fraction (~450pt on a Pro Max); on a short window — iPhone Duo
+/// unfolded is ~670pt tall — 47% alone cut the action buttons off the bottom.
+struct HomeDetent: CustomPresentationDetent {
+    static func height(forWindow height: CGFloat) -> CGFloat {
+        min(max(height * 0.47, 430), height * 0.8)
+    }
+
+    static func height(in context: Context) -> CGFloat? { height(forWindow: context.maxDetentValue) }
+}
+
+/// The directions card's 46%, floored at the ~428pt its content needs (see `directionsRest`).
+struct DirectionsRestDetent: CustomPresentationDetent {
+    static func height(forWindow height: CGFloat) -> CGFloat {
+        min(max(height * 0.46, 428), height * 0.8)
+    }
+
+    static func height(in context: Context) -> CGFloat? { height(forWindow: context.maxDetentValue) }
 }
 
 struct SearchSheet: View {
@@ -64,6 +74,11 @@ struct SearchSheet: View {
     /// Bubbled up to MapScreen, which owns the actual sheet presentation — see the comment on
     /// DirectionsCard's matching properties for why this can't be presented from in here.
     let onShowSteps: (RouteOption) -> Void
+    /// Owned by MapScreen now: the home screen's glass pill and chips start a search session,
+    /// and the sheet itself is only presented while one (or a place, or directions) is open.
+    @Binding var isSearching: Bool
+    /// Raise the keyboard as soon as the sheet appears — set when the home pill opened it.
+    var focusOnAppear = false
     @FocusState private var isFieldFocused: Bool
     /// Every sheet this view presents, as one value — see the `.sheet(item:)` below for why.
     enum ActiveSheet: Identifiable {
@@ -86,9 +101,6 @@ struct SearchSheet: View {
 
     @State private var activeSheet: ActiveSheet?
 
-    /// Stays true for the whole search session — scrolling dismisses the keyboard but must NOT
-    /// drop you back to the map, so the results list is driven by this, not by keyboard focus.
-    @State private var isSearching = false
     @State private var isAddingFavorite = false
     /// Which "see all" list the user opened from a section header chevron.
     /// The favorite currently open in the rename/emoji/color editor, from either the home row
@@ -188,13 +200,16 @@ struct SearchSheet: View {
                             categoryResultsSection
                         } else if viewModel.queryText.isEmpty {
                             tipSection
-                            recentsSection
-                            DiscoverSections(
+                            // Waypoint's photo-led search home — glass recents, Near You
+                            // carousel, trending grid. See SearchHome.swift.
+                            SearchHomeSections(
                                 discover: viewModel.discover,
-                                currentLocation: currentLocation
-                            ) { place in
-                                selectDiscover(place)
-                            }
+                                recents: viewModel.recentsStore.recents,
+                                currentLocation: currentLocation,
+                                onSelectPlace: { selectDiscover($0) },
+                                onSelectRecent: { select(recent: $0) },
+                                onShowAllRecents: { activeSheet = .savedList(.recents) }
+                            )
                             GuidesSection(guides: viewModel.guides) { guide in
                                 activeSheet = .guideDetail(guide)
                             }
@@ -221,6 +236,14 @@ struct SearchSheet: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .task {
+            guard isSearching else { return }
+            viewModel.loadDiscover()
+            guard focusOnAppear else { return }
+            // Wait out the presentation, or the field can't become first responder yet.
+            try? await Task.sleep(for: .milliseconds(350))
+            isFieldFocused = true
+        }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.selectedResult)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isSearching)

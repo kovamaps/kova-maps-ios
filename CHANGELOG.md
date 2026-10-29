@@ -4,6 +4,30 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### iPhone Duo (Mapbox) — October 27, 2026
+
+- On iPhone Duo unfolded, move the weather pill and the right-hand map controls in from the display's rounded corners, so the air-quality pill is no longer clipped and the buttons no longer hug the bezel.
+- On iPhone Duo's closed screen, stretch the place card's buttons, Menu card, stats and sections across the full card with even margins, instead of stopping short of the status-bar column and leaving a lopsided gap on the right.
+- Keep the home category chips inside the safe area, so on iPhone Duo they stop before the status-bar column on the right instead of scrolling under the clock and Wi-Fi icons.
+- On wide windows (600 pt or more: iPhone Duo on its side, or a large iPhone in landscape), show the search page as a glass panel down the leading edge with the map live beside it, and cap the home search pill and chips at the panel's width.
+- Track the window's width as well as its height, so folding or unfolding iPhone Duo mid-session re-lays out the screen.
+- Unfolded, keep the search pill phone-sized and let the category chips run across beside the map instead of cutting off after "Coffee".
+- Give the place card and directions card a minimum resting height, so on a short window (iPhone Duo unfolded is ~670 pt tall) the Directions, Save, Call and Website buttons are no longer cut off.
+- Lift the 3D and Look Around buttons above the Mapbox wordmark while a place card is open, and hide the scale bar, which ran under the directions button and tab bar.
+- Tint the turn banner dark so its white text reads on a Day map, cap the banner and trip bar at phone width on wide windows, and move the Mapbox wordmark beside the recenter button during navigation instead of mid-map.
+- Unfolded, keep the search pill phone-sized and let the category chips run across beside the map instead of cutting off after "Coffee".
+- Give the place card and directions card a minimum resting height, so on a short window (iPhone Duo unfolded is ~670 pt tall) the Directions, Save, Call and Website buttons are no longer cut off.
+- Lift the 3D and Look Around buttons above the Mapbox wordmark while a place card is open, and hide the scale bar, which ran under the directions button and tab bar.
+- Tint the turn banner dark so its white text reads on a Day map, cap the banner and trip bar at phone width on wide windows, and move the Mapbox wordmark beside the recenter button during navigation instead of mid-map.
+- Show a row of the place's own photos under each search result, like Google Maps' list, so you can see the food before you tap; tapping one opens the place.
+- Put the photo carousel straight under the action buttons on a place page, and add a Menu row for places that serve food. Google doesn't give apps menu data, so it opens the place's Google Maps page (or its website) where the menu lives.
+- Fix the search page showing the map through its right edge on iPhone Duo's closed screen.
+- Replace the Menu link with a glass Menu card on restaurant pages: Google's typical spend per person ("$30–40 per person"), menu pages picked out of the place's own photos by on-device text recognition (a photo that's mostly text and prices), and a link to the full menu. Google doesn't label menu photos for apps, so the pages are only shown when a photo reads as one.
+- Unfolded, dock the place and directions card along the left edge beside the map (iOS 27 sheet placement) instead of floating it over the middle.
+- On iPhone Duo's closed screen, run the place photos and buttons under the status-bar column, which only occupies the top corner, instead of leaving a dead strip down the card's right side.
+- Load Google photos and details for big places tapped on the map, such as campuses and parks, whose map pin sits far from Google's centre point (City College's are ~400 m apart). Retry a failed Google lookup once before falling back to Apple's photo-less card.
+- Keep more of the map cached: Mapbox's on-disk tile store grows from 50 MB to 500 MB, so areas you've browsed load instantly on the next launch, and the in-memory tile budget is raised so zooming back out or folding/unfolding redraws without blank tiles.
+
 ### Outside New York — October 25, 2026
 
 - Stop treating other cities' transit as New York's. A ride that boards outside the five boroughs (LA Metro's "A Line", Chicago's "L") no longer takes the NYC subway colours, track geometry, station chains, next-stop callouts or MTA live arrivals; it keeps the colours Google supplies and shows scheduled times.
@@ -21,6 +45,17 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Fall back to a second Overpass server when the main one is busy or rate-limited, so the sign survives heavy use.
 - Show no limit, rather than a guess, when no source has data for a road. Limits display in mph for US locales.
 - Speed cameras and school-zone warnings are not offered, since there is no nationwide licensed source.
+
+### Liquid Glass home redesign (Mapbox) — October 25, 2026
+
+- Redesign the home screen around floating Liquid Glass: search pill (mic, profile), scrolling category chips wired to category search, and map-mode, recenter and directions buttons. Explore, Discover and You live in a native glass tab bar.
+- Replace the Apple-style search sheet with a full-screen glass search page: recents, a photo-led "Near You" carousel, trending photo grid, live suggestions with a one-tap route button, and photo results for categories.
+- Add a Discover tab and Waypoint Guides: a photo shelf, a guide page, numbered map pins and a swipeable glass strip that flies the map from place to place. Guides are built from top-rated nearby Google places, not editorial.
+- Make map modes distinct: Driving gets gold highways, no shop labels, flat buildings and zoom-scaled traffic; Transit keeps the chosen light instead of snapping to day; the selected mode is remembered. Satellite shows a "Use Explore" banner when Mapbox can't load imagery.
+- Add a Map Light picker (Auto, Day, Dawn, Dusk, Night) to the map-modes card.
+- Move the Mapbox wordmark, attribution and scale bar to the bottom-left above the tab bar, and lift the 3D, Look Around, floor and Browse controls clear of them.
+- Make the profile avatar in the search pill readable in dark mode.
+- Update the UI tests for the new home screen.
 
 ### TestFlight readiness (Mapbox) — October 25, 2026
 

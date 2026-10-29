@@ -24,10 +24,12 @@ final class PlaceDetailViewModel {
 
         if googleService.isConfigured {
             do {
-                place = try await googleService.details(name: result.title, coordinate: result.coordinate)
+                place = try await Self.retryingOnce {
+                    try await googleService.details(name: result.title, coordinate: result.coordinate)
+                }
                 return
             } catch {
-                Logger.places.error("Google Places details failed, falling back to MapKit: \(error.localizedDescription)")
+                Logger.places.error("Google Places details failed, falling back to MapKit: \(String(describing: error), privacy: .public)")
                 // Fall through to MapKit rather than leaving the card empty.
             }
         }
@@ -36,6 +38,20 @@ final class PlaceDetailViewModel {
             place = try await appleService.findPlace(name: result.title, coordinate: result.coordinate)
         } catch {
             errorMessage = "Couldn't load place details."
+        }
+    }
+
+    /// One retry after a short pause: a single dropped request (radio waking up, a 5xx) used to
+    /// land the card on the MapKit fallback, which has no photos, rating, hours or price.
+    /// A real no-match fails the same way twice and still falls through.
+    private static func retryingOnce<T>(_ work: () async throws -> T) async throws -> T {
+        do {
+            return try await work()
+        } catch GooglePlacesError.noMatch {
+            throw GooglePlacesError.noMatch
+        } catch {
+            try? await Task.sleep(for: .milliseconds(600))
+            return try await work()
         }
     }
 

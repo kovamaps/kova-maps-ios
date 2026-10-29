@@ -16,6 +16,9 @@ final class SearchViewModel {
     /// Tracks where the search was initiated so we can show "Search Here" when user pans away.
     var lastSearchCenter: CLLocationCoordinate2D?
     var showSearchHereButton = false
+    /// The guide currently laid out on the map, and which of its stops is in focus.
+    var activeGuide: ActiveGuide?
+    var guideFocusID: String?
 
     var suggestions: [MKLocalSearchCompletion] {
         completerService.suggestions
@@ -67,6 +70,14 @@ final class SearchViewModel {
     func photoURL(forCategoryResult place: DetailedPlace, maxWidthPx: Int = 200) -> URL? {
         guard let photo = place.photos?.first else { return nil }
         return placesService.photoURL(photoName: photo.name, maxWidthPx: maxWidthPx)
+    }
+
+    /// The next few photos after the thumbnail, for the strip under each result — Google Maps'
+    /// "see the place before you tap it". Shelf-sized, and disk-cached like every other photo.
+    func extraPhotoURLs(forCategoryResult place: DetailedPlace, limit: Int = 3, maxWidthPx: Int = 320) -> [URL] {
+        (place.photos ?? []).dropFirst().prefix(limit).compactMap {
+            placesService.photoURL(photoName: $0.name, maxWidthPx: maxWidthPx)
+        }
     }
 
     /// Tapping the open category again closes it, matching how the rest of the card's toggles
@@ -191,8 +202,10 @@ final class SearchViewModel {
         }
     }
 
-    func loadDiscover() {
-        guard let center = lastRegionCenter else { return }
+    /// `fallback` is for callers with no map behind them (the Discover tab): the map's own centre
+    /// wins when there is one, so the shelves match what Explore is showing.
+    func loadDiscover(fallback: CLLocationCoordinate2D? = nil) {
+        guard let center = lastRegionCenter ?? fallback else { return }
         Task { await discover.loadIfNeeded(around: center) }
         Task { await guides.loadIfNeeded(around: center) }
         Task { await cityGuides.loadIfNeeded(around: center) }
@@ -245,6 +258,17 @@ final class SearchViewModel {
         // fail to resolve. The nickname is a label for browsing the Favorites list, not a query.
         selectedResult = syntheticResult(title: favorite.title, coordinate: favorite.coordinate)
         queryText = favorite.title
+    }
+
+    /// Lays a guide out on the map; `place` is the stop to start on (the first by default).
+    func showGuide(_ guide: ActiveGuide, focusing place: DetailedPlace? = nil) {
+        activeGuide = guide
+        guideFocusID = (place ?? guide.stops.first?.place)?.id
+    }
+
+    func closeGuide() {
+        activeGuide = nil
+        guideFocusID = nil
     }
 
     func selectDiscover(_ place: DetailedPlace) {

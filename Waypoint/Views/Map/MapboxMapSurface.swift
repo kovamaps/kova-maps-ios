@@ -133,6 +133,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     let position: MapCameraPosition
     let flight: MapCameraFlight?
     let mode: MapMode
+    /// The map's light, chosen separately from the phone's appearance.
+    var look: MapLook = .auto
     let bottomCoverage: CGFloat
     /// How long a camera move takes. Follow updates arrive about once a second, so the move is
     /// as long as the gap between them: chained linear segments read as one continuous glide.
@@ -147,6 +149,15 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var followsPuck = false
     var courseUp = false
     var topCoverage: CGFloat = 0
+    /// Extra room the top-right credits and scale bar step down by, so the home screen's glass
+    /// search pill, chips and layers button never cover the required Mapbox attribution.
+    var ornamentTopInset: CGFloat = 0
+    /// How far above the bottom edge the credits ride, so they sit clear of the tab bar or the
+    /// card instead of under the search chrome at the top.
+    var ornamentBottomInset: CGFloat = 0
+    /// Satellite imagery failed to load (e.g. the account can't fetch raster tiles), so the
+    /// "satellite" map is really a blank base with labels. Lets the screen say so.
+    var onImageryUnavailable: () -> Void = {}
     let onCameraChange: (MapboxCameraContext) -> Void
     let onGesture: () -> Void
     let onSelectPlace: (MKMapItem) -> Void
@@ -172,8 +183,17 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                         LineLayer(id: "waypoint-traffic-lines", source: "waypoint-traffic")
                             .sourceLayer("traffic")
                             .slot(.middle)
-                            .lineWidth(2)
-                            .lineOpacity(0.8)
+                            // Grows with zoom so traffic reads as the point of the mode at city
+                            // scale and still sits inside the road when you're close in.
+                            .lineWidth(Exp(.interpolate) {
+                                Exp(.linear)
+                                Exp(.zoom)
+                                10; 1.5
+                                14; 3.5
+                                17; 7
+                            })
+                            .lineCap(.round)
+                            .lineOpacity(0.85)
                             .lineColor(Exp(.match) {
                                 Exp(.get) { "congestion" }
                                 "moderate"; UIColor.systemOrange
@@ -184,12 +204,21 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     }
                 }
                 .mapStyle(mode == .satellite
-                          ? .standardSatellite(lightPreset: colorScheme == .dark ? .night : .day)
-                          // Transit stays on the day preset and the faded theme: night darkens the
-                          // roads until the line colours stop standing out, and the default theme's
-                          // saturated roads compete with them. Faded is Apple's muted transit base.
+                          ? .standardSatellite(lightPreset: lightPreset)
+                          : mode == .driving
+                          // Driving is about the roads: shop and transit labels off, highways
+                          // picked out in gold, buildings flat so traffic isn't hidden behind them.
+                          ? .standard(theme: .default,
+                                      lightPreset: lightPreset,
+                                      showPointOfInterestLabels: false,
+                                      showTransitLabels: false,
+                                      show3dObjects: false,
+                                      colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
+                                      colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)))
+                          // Transit takes the faded theme (Apple's muted transit base) and keeps
+                          // whatever light you picked — it no longer snaps to day.
                           : .standard(theme: mode == .transit ? .faded : .default,
-                                      lightPreset: colorScheme == .dark && mode != .transit ? .night : .day,
+                                      lightPreset: lightPreset,
                                       showPointOfInterestLabels: mode != .transit && !flattenBuildings,
                                       showTransitLabels: mode != .transit,
                                       show3dObjects: mode != .transit && !flattenBuildings))
@@ -198,8 +227,20 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 // and a 120Hz ProMotion one cover the same ground per second.
                 .frameRate(range: 30...120, preferred: 120)
                 .ornamentOptions(ornaments)
+                .onMapLoadingError { error in
+                    // Only imagery matters here; a stray vector tile miss elsewhere isn't news.
+                    guard mode == .satellite, error.type == .tile || error.type == .source else { return }
+                    let source = (error.sourceId ?? "") + error.message
+                    guard source.localizedCaseInsensitiveContains("satellite")
+                        || source.contains("429") || source.localizedCaseInsensitiveContains("raster") else { return }
+                    DispatchQueue.main.async { onImageryUnavailable() }
+                }
                 .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
                 .onMapLoaded { _ in
+                    // Hold more decoded tiles in memory than the default screen-sized budget, so
+                    // zooming back out or swinging the map around after a fold/unfold redraws
+                    // from memory instead of re-parsing tiles and flashing blank squares.
+                    proxy.map?.setTileCacheBudget(size: .megabytes(160))
                     puckFeed.install(on: proxy)
                     puckFeed.push(puck)
                     if !reduceMotion, scenePhase == .active, let map = proxy.map {
@@ -297,18 +338,41 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         return options
     }
 
+    private var lightPreset: StandardLightPreset {
+        switch look {
+        case .auto: colorScheme == .dark ? .night : .day
+        case .day: .day
+        case .dawn: .dawn
+        case .dusk: .dusk
+        case .night: .night
+        }
+    }
+
     private var ornaments: OrnamentOptions {
         var options = OrnamentOptions()
         options.compass.visibility = .hidden
-        options.scaleBar.visibility = puck?.isNavigating == true ? .hidden : .adaptive
-        options.scaleBar.position = .topRight
-        options.scaleBar.margins = CGPoint(x: 12, y: 8)
-        // Both required credits sit under the scale bar, top right: the bottom-left corner is
-        // where Apple puts the venue's Browse button, and the floating sheet covers the bottom.
-        options.logo.position = .topRight
-        options.logo.margins = CGPoint(x: 44, y: puck?.isNavigating == true ? topCoverage + 12 : 34)
-        options.attributionButton.position = .topRight
-        options.attributionButton.margins = CGPoint(x: 12, y: puck?.isNavigating == true ? topCoverage + 8 : 30)
+        // Hidden everywhere: on a narrow window it ran under the directions button and tab bar,
+        // and Mapbox's terms only ask for the wordmark and attribution.
+        options.scaleBar.visibility = .hidden
+        if puck?.isNavigating == true {
+            // Just above the trip bar, beside the recenter button. Under the banner, top right,
+            // it floated mid-map once the banner stopped spanning the window (iPhone Duo open)
+            // and crowded the status bar on the Duo's outer screen.
+            options.logo.position = .bottomLeft
+            options.logo.margins = CGPoint(x: 72, y: bottomCoverage - 22)
+            options.attributionButton.position = .bottomLeft
+            options.attributionButton.margins = CGPoint(x: 156, y: bottomCoverage - 20)
+        } else {
+            // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
+            // Mapbox's terms, so they stay visible; the scale bar stacks above them and only
+            // shows while you zoom.
+            options.logo.position = .bottomLeft
+            options.logo.margins = CGPoint(x: 12, y: ornamentBottomInset)
+            options.attributionButton.position = .bottomLeft
+            options.attributionButton.margins = CGPoint(x: 96, y: ornamentBottomInset + 2)
+            options.scaleBar.position = .bottomLeft
+            options.scaleBar.margins = CGPoint(x: 12, y: ornamentBottomInset + 34)
+        }
         return options
     }
 

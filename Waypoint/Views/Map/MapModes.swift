@@ -20,9 +20,42 @@ enum MapMode: String, CaseIterable, Identifiable {
     var showsTransitLines: Bool { self == .transit }
 }
 
+/// Which time of day the map is drawn in. `auto` follows the system appearance; the rest pin the
+/// map to one of Mapbox Standard's light presets whatever the phone is set to, so a dark-mode
+/// phone can browse a day map and a light-mode one can keep a night map.
+enum MapLook: String, CaseIterable, Identifiable {
+    case auto, day, dawn, dusk, night
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .auto: "Auto"
+        case .day: "Day"
+        case .dawn: "Dawn"
+        case .dusk: "Dusk"
+        case .night: "Night"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .auto: "circle.lefthalf.filled"
+        case .day: "sun.max.fill"
+        case .dawn: "sunrise.fill"
+        case .dusk: "sunset.fill"
+        case .night: "moon.stars.fill"
+        }
+    }
+
+    static let storageKey = "waypoint.mapLook"
+    static var stored: MapLook { MapLook(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .auto }
+}
+
 /// Shared mode picker. Preview tiles are illustrations; MapboxMapSurface applies each style.
 struct MapModesCard: View {
     @Binding var mode: MapMode
+    @Binding var look: MapLook
     let onClose: () -> Void
 
     var body: some View {
@@ -61,9 +94,46 @@ struct MapModesCard: View {
                     }
                 }
             }
+
+            lookPicker
         }
         .padding(.horizontal, 26)
         .padding(.top, 20)
+    }
+
+    /// Waypoint's own addition: the map's light is yours to choose, separate from the phone's.
+    private var lookPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Map Light")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.secondary)
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    ForEach(MapLook.allCases) { candidate in
+                        Button {
+                            Haptics.tap()
+                            look = candidate
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: candidate.symbol)
+                                    .scaledFont(size: 17, weight: .semibold, relativeTo: .body)
+                                Text(candidate.title)
+                                    .font(.caption2.weight(.medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                            }
+                            .foregroundStyle(candidate == look ? Color.white : Color.primary)
+                            .frame(maxWidth: .infinity, minHeight: 54)
+                            .glassEffect(candidate == look ? .regular.tint(.accentColor).interactive() : .regular.interactive(),
+                                         in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("mapLook-\(candidate.rawValue)")
+                        .accessibilityAddTraits(candidate == look ? [.isSelected] : [])
+                    }
+                }
+            }
+        }
     }
 }
 
