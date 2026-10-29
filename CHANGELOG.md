@@ -14,6 +14,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Document the Google OAuth client for the Mapbox bundle ID, the Supabase Google/Apple provider updates, and the Google consent-screen Testing-mode limit.
 - Add `PRIVACY_LABEL.md` (App Privacy answers draft) and rewrite `TESTFLIGHT.md` with the ordered portal checklist, key requirements, NYC-only limits, and paste-ready beta description and "What to test".
 - Document the published privacy policy URL, the saved TestFlight Test Information and the Mapbox billing/token setup in `TESTFLIGHT.md`. Record the published App Store Connect App Privacy answers.
+- Record Mapbox usage notifications and the US-only App Store availability in `TESTFLIGHT.md`.
 
 ### Navigation presentation — October 13, 2026
 - Keep the location marker circular and visible over 3D buildings using a viewport-facing symbol.
