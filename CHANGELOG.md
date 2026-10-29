@@ -68,7 +68,11 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - `ci_post_clone.sh` writes the optional MTA, Supabase and Google Sign-In settings from Xcode Cloud environment variables.
 - Remove a release-build `print` from Sign in with Apple failure handling.
 - Point simulator permission commands, Secrets example and Supabase notes at the new bundle ID.
+- Record the registered App Group, existing App IDs and the new App Store Connect record (Waypoint: Maps & Navigation) in `TESTFLIGHT.md`, and reduce the portal checklist to what remains.
+- Document the Google OAuth client for the Mapbox bundle ID, the Supabase Google/Apple provider updates, and the Google consent-screen Testing-mode limit.
 - Add `PRIVACY_LABEL.md` (App Privacy answers draft) and rewrite `TESTFLIGHT.md` with the ordered portal checklist, key requirements, NYC-only limits, and paste-ready beta description and "What to test".
+- Document the published privacy policy URL, the saved TestFlight Test Information and the Mapbox billing/token setup in `TESTFLIGHT.md`. Record the published App Store Connect App Privacy answers.
+- Record Mapbox usage notifications and the US-only App Store availability in `TESTFLIGHT.md`.
 
 ### Navigation presentation — October 13, 2026
 
