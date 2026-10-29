@@ -6,6 +6,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### iPhone Duo (Mapbox) — October 27, 2026
 
+- On iPhone Duo unfolded, move the weather pill and the right-hand map controls in from the display's rounded corners, so the air-quality pill is no longer clipped and the buttons no longer hug the bezel.
 - On iPhone Duo's closed screen, stretch the place card's buttons, Menu card, stats and sections across the full card with even margins, instead of stopping short of the status-bar column and leaving a lopsided gap on the right.
 - Keep the home category chips inside the safe area, so on iPhone Duo they stop before the status-bar column on the right instead of scrolling under the clock and Wi-Fi icons.
 - On wide windows (600 pt or more: iPhone Duo on its side, or a large iPhone in landscape), show the search page as a glass panel down the leading edge with the map live beside it, and cap the home search pill and chips at the panel's width.

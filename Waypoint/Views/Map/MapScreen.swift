@@ -835,6 +835,9 @@ struct MapScreen: View {
     /// Wide enough for the search page to sit beside the map rather than over it.
     private var isWideLayout: Bool { screenWidth >= 600 }
 
+    /// Edge margin for floating controls on a wide window, clear of the display's rounded corners.
+    private static let wideCornerInset: CGFloat = 28
+
     /// Width of the search page, and of the home pill and chips, on a wide window.
     private static let widePanelWidth: CGFloat = 400
 
@@ -1733,8 +1736,8 @@ struct MapScreen: View {
                 }
                 .accessibilityIdentifier("mapModesButton")
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 12)
+            .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
+            .padding(.top, isWideLayout ? Self.wideCornerInset : 12)
             .overlay(alignment: .top) {
                 if searchViewModel.showSearchHereButton {
                     searchHereOverlay
@@ -1805,7 +1808,7 @@ struct MapScreen: View {
                     }
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.bottom, 12)
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
@@ -1887,7 +1890,9 @@ struct MapScreen: View {
                     )
                 }
             }
-            .padding(.horizontal, 12)
+            // The unfolded panel's corners are deeply rounded and its edge sits right at the
+            // bezel; controls at the usual 12 pt hug the corner.
+            .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.bottom, mapControlsBottomPadding)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
@@ -2401,8 +2406,8 @@ struct MapScreen: View {
             VStack {
                 HStack {
                     WeatherWidgetView(temperature: temperature, symbolName: symbolName, airQualityIndex: weatherService.airQualityIndex)
-                        .padding(.leading, 12)
-                        .padding(.top, isSearchSheetPresented ? 8 : homeChromeHeight + 20)
+                        .padding(.leading, isWideLayout ? Self.wideCornerInset : 12)
+                        .padding(.top, isSearchSheetPresented ? (isWideLayout ? Self.wideCornerInset : 8) : homeChromeHeight + 20)
                     Spacer()
                 }
                 Spacer()
