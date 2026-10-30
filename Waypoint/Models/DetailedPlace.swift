@@ -6,6 +6,9 @@ struct DetailedPlace: Codable, Identifiable {
     let id: String
     let displayName: LocalizedText?
     let primaryTypeDisplayName: LocalizedText?
+    /// Google's machine type for the place's main business ("french_restaurant", "hotel"). Only
+    /// nearby searches request it; nil from every other source.
+    var primaryType: String? = nil
     let formattedAddress: String?
     let internationalPhoneNumber: String?
     let websiteUri: String?
@@ -212,5 +215,25 @@ extension DetailedPlace {
         self.takeout = nil
         self.delivery = nil
         self.dineIn = nil
+    }
+}
+
+extension DetailedPlace {
+    /// Whether this place's main business is one of `types` — "french_restaurant" counts as a
+    /// "restaurant", a hotel with a restaurant inside does not. Places with no known primary type
+    /// are kept, since there's nothing to judge them by.
+    func isPrimarily(_ types: [String]) -> Bool {
+        guard let primaryType else { return true }
+        return types.contains { primaryType == $0 || primaryType.hasSuffix("_\($0)") }
+    }
+}
+
+extension Array where Element == DetailedPlace {
+    /// Drops places that only match a category incidentally (a mall with a food court under
+    /// "Restaurants"). If that would leave nothing — a type naming scheme this doesn't expect —
+    /// the original list is returned rather than an empty one.
+    func filtered(primarilyOf types: [String]) -> [DetailedPlace] {
+        let kept = filter { $0.isPrimarily(types) }
+        return kept.isEmpty ? self : kept
     }
 }

@@ -4,6 +4,10 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Category results — October 30, 2026
+
+- Keep hotels, malls and cinemas out of the Restaurants chip and Around Me food results: nearby searches now ask Google for each place's primary type and drop places whose main business isn't the category (cuisine subtypes like French or steak house stay). If that would leave nothing, the unfiltered list is shown.
+
 ### Rural search — October 30, 2026
 
 - Category and Around Me searches widen from 5–8 km to 50 km when nothing is found, so rural areas find the nearest town; the empty message now says "within 30 miles".
