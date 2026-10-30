@@ -4,6 +4,10 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Rural search — October 30, 2026
+
+- Category and Around Me searches widen from 5–8 km to 50 km when nothing is found, so rural areas find the nearest town; the empty message now says "within 30 miles".
+
 ### Outside New York — October 25, 2026
 
 - Stop treating other cities' transit as New York's. A ride that boards outside the five boroughs (LA Metro's "A Line", Chicago's "L") no longer takes the NYC subway colours, track geometry, station chains, next-stop callouts or MTA live arrivals; it keeps the colours Google supplies and shows scheduled times.
