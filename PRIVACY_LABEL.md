@@ -1,4 +1,4 @@
-# App Privacy ("nutrition label") draft: Waypoint (Mapbox build)
+# App Privacy ("nutrition label") draft: Kova Maps (Mapbox build)
 
 Answers for App Store Connect → App Privacy. Derived from the code on this branch; re-check
 if a feature or SDK changes. `Waypoint/Resources/PrivacyInfo.xcprivacy` is kept consistent with this.
@@ -40,9 +40,9 @@ Audio Data (voice search audio is processed by Apple's speech recognizer and nev
 
 ## Permission strings (Info.plist)
 
-- Location (when in use): "Waypoint uses your location to center the map and show places near you."
-- Location (always and when in use): "Waypoint uses your location in the background to keep tracking your trip and reroute you if you drift off course while another app is open."
-- Microphone: "Waypoint uses the microphone for voice search."
-- Speech recognition: "Waypoint uses speech recognition to turn your voice into a search query."
+- Location (when in use): "Kova Maps uses your location to center the map and show places near you."
+- Location (always and when in use): "Kova Maps uses your location in the background to keep tracking your trip and reroute you if you drift off course while another app is open."
+- Microphone: "Kova Maps uses the microphone for voice search."
+- Speech recognition: "Kova Maps uses speech recognition to turn your voice into a search query."
 - Photos, camera, contacts, Face ID, tracking (ATT): not used, so no strings and no ATT prompt.
 - Background mode: `location` only (turn-by-turn). Review notes should say so.

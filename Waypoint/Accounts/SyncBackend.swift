@@ -105,7 +105,7 @@ enum SyncError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .notConfigured:
-            "Waypoint has no server yet, so there's nothing to sync with."
+            "Kova Maps has no server yet, so there's nothing to sync with."
         case .noIdentityToken:
             "Sign-in didn't return a usable identity token."
         }

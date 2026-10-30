@@ -356,7 +356,7 @@ struct DiscoverTabView: View {
                         ContentUnavailableView(
                             "Nothing to discover yet",
                             systemImage: "sparkles",
-                            description: Text("Waypoint needs your location to find places nearby. Pull down to try again.")
+                            description: Text("Kova Maps needs your location to find places nearby. Pull down to try again.")
                         )
                         .listRowBackground(Color.clear)
                     }

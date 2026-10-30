@@ -77,6 +77,8 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Add `PRIVACY_LABEL.md` (App Privacy answers draft) and rewrite `TESTFLIGHT.md` with the ordered portal checklist, key requirements, NYC-only limits, and paste-ready beta description and "What to test".
 - Document the published privacy policy URL, the saved TestFlight Test Information and the Mapbox billing/token setup in `TESTFLIGHT.md`. Record the published App Store Connect App Privacy answers.
 - Record Mapbox usage notifications and the US-only App Store availability in `TESTFLIGHT.md`.
+- Rename the app to **Kova Maps**, the first app under the Kova brand: home-screen name (`APP_DISPLAY_NAME`), permission prompts, in-app messages, the navigation notification title, `PRIVACY_LABEL.md`, README and `TESTFLIGHT.md`. The bundle ID, App Group, project and repo names are unchanged.
+- Record the Kova umbrella privacy policy (`xDaniel1/kova-privacy`) replacing the Waypoint-only page.
 
 ### Navigation presentation — October 13, 2026
 
