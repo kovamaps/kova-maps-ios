@@ -165,6 +165,33 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var onIndoorData: (([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void)? = nil
     @MapboxMaps.MapContentBuilder var content: () -> Content
 
+    /// Split out of `body`: with the density argument the inline conditional is too much for the
+    /// type checker.
+    private var mapStyle: MapboxMaps.MapStyle {
+        if mode == .satellite { return .standardSatellite(lightPreset: lightPreset) }
+        if mode == .driving {
+            // Driving is about the roads: shop and transit labels off, highways picked out in
+            // gold, buildings flat so traffic isn't hidden behind them.
+            return .standard(theme: .default,
+                             lightPreset: lightPreset,
+                             showPointOfInterestLabels: false,
+                             showTransitLabels: false,
+                             show3dObjects: false,
+                             colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
+                             colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)))
+        }
+        let isTransit = mode == .transit
+        // Transit takes the faded theme (Apple's muted transit base) and keeps whatever light you
+        // picked — it no longer snaps to day.
+        return .standard(theme: isTransit ? .faded : .default,
+                         lightPreset: lightPreset,
+                         showPointOfInterestLabels: !isTransit && !flattenBuildings,
+                         showTransitLabels: !isTransit,
+                         show3dObjects: !isTransit && !flattenBuildings,
+                         // Mapbox's default of 3 thins shops and cafés out at street zoom.
+                         densityPointOfInterestLabels: 5)
+    }
+
     var body: some View {
         GeometryReader { geometry in
             MapReader { proxy in
@@ -173,8 +200,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 )) {
                     content()
                     TapInteraction(.standardPoi) { poi, _ in
-                        let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude,
-                                                                  longitude: poi.coordinate.longitude), address: nil)
+                        // Built from a placemark, as the MapKit map's tapped-place path is: the card
+                        // reads the coordinate back off `placemark` to look the place up.
+                        let item = MKMapItem(placemark: MKPlacemark(coordinate: poi.coordinate))
                         item.name = poi.name
                         onSelectPlace(item)
                         return true
@@ -205,25 +233,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                             })
                     }
                 }
-                .mapStyle(mode == .satellite
-                          ? .standardSatellite(lightPreset: lightPreset)
-                          : mode == .driving
-                          // Driving is about the roads: shop and transit labels off, highways
-                          // picked out in gold, buildings flat so traffic isn't hidden behind them.
-                          ? .standard(theme: .default,
-                                      lightPreset: lightPreset,
-                                      showPointOfInterestLabels: false,
-                                      showTransitLabels: false,
-                                      show3dObjects: false,
-                                      colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
-                                      colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)))
-                          // Transit takes the faded theme (Apple's muted transit base) and keeps
-                          // whatever light you picked — it no longer snaps to day.
-                          : .standard(theme: mode == .transit ? .faded : .default,
-                                      lightPreset: lightPreset,
-                                      showPointOfInterestLabels: mode != .transit && !flattenBuildings,
-                                      showTransitLabels: mode != .transit,
-                                      show3dObjects: mode != .transit && !flattenBuildings))
+                .mapStyle(mapStyle)
                 // Ask for the display's full rate; the system picks what it can give. Everything
                 // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
                 // and a 120Hz ProMotion one cover the same ground per second.

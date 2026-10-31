@@ -4,6 +4,11 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Explore map
+
+- Show more shops, cafés and other places on the map by raising Mapbox's POI label density.
+- Build the tapped-place card's map item from a placemark so the card looks the place up by its real coordinate.
+
 ### Documentation
 
 - Make this edition the repository's front page: describe Waypoint as its own Mapbox-rendered app, add a table of what Mapbox does versus Apple frameworks, Google, Supabase and the MTA, add the Mapbox token to setup, and link to the parked MapKit edition on `main`.
