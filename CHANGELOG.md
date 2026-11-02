@@ -4,6 +4,11 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Own identity, first pass (draft, not for merge) — November 1, 2026
+
+- Replace system blue with a single teal brand colour (`Brand`) for the route line, position puck, selection and tappable text, so the app no longer reads as Apple Maps blue. Transit line colours keep the MTA's own.
+- Navigation banner is now a solid ink card with a teal turn tile instead of a Liquid Glass slab.
+
 ### Category results — October 30, 2026
 
 - Keep hotels, malls and cinemas out of the Restaurants chip and Around Me food results: nearby searches now ask Google for each place's primary type and drop places whose main business isn't the category (cuisine subtypes like French or steak house stay). If that would leave nothing, the unfiltered list is shown.

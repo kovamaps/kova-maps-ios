@@ -191,7 +191,7 @@ struct TransitItinerarySheet: View {
                             connector(tint: lineColor(step))
                             Text(expandedStepIDs.contains(step.id) ? "Hide stops" : rideSummary(for: step))
                                 .font(.subheadline)
-                                .foregroundStyle(.blue)
+                                .foregroundStyle(Brand.accent)
                             Spacer(minLength: 0)
                         }
                     }
@@ -216,7 +216,7 @@ struct TransitItinerarySheet: View {
                         connector(tint: lineColor(step))
                         Text(rideSummary(for: step))
                             .font(.subheadline)
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(Brand.accent)
                     }
                 }
 

@@ -196,10 +196,10 @@ struct DirectionsCard: View {
         } label: {
             Text(viewModel.hasAvoidPreferences ? viewModel.avoidSummary : "Options")
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.blue)
+                .foregroundStyle(Brand.accent)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 3)
-                .background(.blue.opacity(0.15), in: Capsule())
+                .background(Brand.accent.opacity(0.15), in: Capsule())
         }
         .accessibilityIdentifier("avoidMenu")
     }
@@ -256,7 +256,7 @@ struct DirectionsCard: View {
             VStack(spacing: 0) {
                 endpointRow(
                     symbol: "arrow.triangle.turn.up.right.circle.fill",
-                    symbolColor: .blue,
+                    symbolColor: Brand.accent,
                     text: "My Location",
                     isPlaceholder: false
                 )
@@ -305,7 +305,7 @@ struct DirectionsCard: View {
                     } label: {
                         endpointRow(
                             symbol: "plus.circle.fill",
-                            symbolColor: .blue,
+                            symbolColor: Brand.accent,
                             text: "Add Stop",
                             isPlaceholder: true,
                             showMic: true
@@ -339,10 +339,10 @@ struct DirectionsCard: View {
                         Text(viewModel.isOptimizingStops ? "Working out the best order…" : "Optimize Stop Order")
                     }
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(Brand.accent)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                    .background(.blue.opacity(0.15), in: Capsule())
+                    .background(Brand.accent.opacity(0.15), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(viewModel.isOptimizingStops)
@@ -383,7 +383,7 @@ struct DirectionsCard: View {
 
             Text(text)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(isPlaceholder ? .blue : .primary)
+                .foregroundStyle(isPlaceholder ? Brand.accent : .primary)
                 .lineLimit(1)
 
             Spacer()
@@ -564,7 +564,7 @@ struct DirectionsCard: View {
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18))
         .overlay(
             RoundedRectangle(cornerRadius: 18)
-                .stroke(isSelected ? Color.blue : .clear, lineWidth: 2)
+                .stroke(isSelected ? Brand.accent : .clear, lineWidth: 2)
         )
     }
 
@@ -671,7 +671,7 @@ private struct TransitCard: View {
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18))
             .overlay(
                 RoundedRectangle(cornerRadius: 18)
-                    .stroke(isSelected ? Color.blue : .clear, lineWidth: 2)
+                    .stroke(isSelected ? Brand.accent : .clear, lineWidth: 2)
             )
         }
         .buttonStyle(.plain)
@@ -823,7 +823,7 @@ struct RouteStepsSheet: View {
                     Section("Steps") {
                         ForEach(route.steps) { step in
                             HStack(alignment: .top, spacing: 12) {
-                                Image(systemName: "arrow.turn.up.right").foregroundStyle(.blue).frame(width: 24)
+                                Image(systemName: "arrow.turn.up.right").foregroundStyle(Brand.accent).frame(width: 24)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(step.instruction).font(.subheadline)
                                     Text(step.formattedDistance).font(.caption).foregroundStyle(.secondary)

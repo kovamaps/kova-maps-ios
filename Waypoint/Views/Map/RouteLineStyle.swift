@@ -1,18 +1,17 @@
 import SwiftUI
 
-/// Apple Maps' route colours: a bright blue line with a darker blue edge, alternates in a pale
-/// blue, and traffic drawn as the whole width of the line in amber or red with its own edge.
+/// Kova's route colours: a teal line with a deeper teal edge, alternates in a pale teal, and traffic drawn as the whole width of the line in amber or red with its own edge.
 ///
 /// The edge used to be the line colour mixed toward black, which turned the route navy-outlined
 /// and heavy — closer to Google's look than Apple's. Apple's edge is a deeper shade of the same
 /// blue, so the line reads as one bright ribbon.
 enum RouteLineStyle {
-    static let blue = Color(red: 0.16, green: 0.51, blue: 1.0)
-    static let blueEdge = Color(red: 0.04, green: 0.34, blue: 0.86)
+    static let blue = Brand.accent
+    static let blueEdge = Brand.accentDeep
     /// The routes you didn't pick: the same blue, washed out, so they read as options for this
     /// trip rather than as unrelated grey roads.
-    static let alternate = Color(red: 0.62, green: 0.78, blue: 1.0)
-    static let alternateEdge = Color(red: 0.42, green: 0.63, blue: 0.97)
+    static let alternate = Brand.accentSoft
+    static let alternateEdge = Brand.accent.opacity(0.55)
 
     /// The edge drawn under a line of `color`.
     static func edge(for color: Color) -> Color {

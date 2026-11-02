@@ -2108,7 +2108,7 @@ struct MapScreen: View {
                             // dropped follow.
                             Image(systemName: navigationLocationSymbol)
                                 .scaledFont(size: 18, weight: .medium, relativeTo: .body)
-                                .foregroundStyle(isCameraUserControlled ? Color.primary : Color.blue)
+                                .foregroundStyle(isCameraUserControlled ? Color.primary : Brand.accent)
                                 .frame(width: 48, height: 48)
                                 .contentShape(Circle())
                                 .contentTransition(.symbolEffect(.replace))
@@ -2449,7 +2449,7 @@ private struct RouteTimeBubble: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(
-                isSelected ? AnyShapeStyle(Color.blue) : AnyShapeStyle(.ultraThickMaterial),
+                isSelected ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.ultraThickMaterial),
                 in: RoundedRectangle(cornerRadius: 12)
             )
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(isSelected ? 0.6 : 0.2), lineWidth: 1))
@@ -2654,7 +2654,7 @@ private struct BusStopLabel: View {
                 .font(.system(size: 8, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 14, height: 14)
-                .background(Color.blue, in: RoundedRectangle(cornerRadius: 4))
+                .background(Brand.accent, in: RoundedRectangle(cornerRadius: 4))
             if showsName {
                 Text(stop.name)
                     .font(.caption2.weight(.semibold))
@@ -2668,7 +2668,7 @@ private struct BusStopLabel: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 3)
                     .frame(height: 14)
-                    .background(Color.blue.opacity(0.85), in: RoundedRectangle(cornerRadius: 4))
+                    .background(Brand.accent.opacity(0.85), in: RoundedRectangle(cornerRadius: 4))
             }
         }
         .fixedSize()
@@ -2904,7 +2904,7 @@ private struct TransitNavigationCardView: View {
                     Button(action: onMore) {
                         Text("More")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(Brand.accent)
                             .frame(minWidth: 44, minHeight: 44)
                             .contentShape(Rectangle())
                     }

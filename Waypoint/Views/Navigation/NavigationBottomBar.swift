@@ -121,7 +121,7 @@ struct NavigationBottomBar: View {
 
             VStack(spacing: 0) {
                 if isDriving {
-                actionRow(icon: "plus", tint: .blue, title: "Add Stop", action: onAddStop)
+                actionRow(icon: "plus", tint: Brand.accent, title: "Add Stop", action: onAddStop)
                 Divider().padding(.leading, 56)
                 }
                 shareETARow
@@ -130,7 +130,7 @@ struct NavigationBottomBar: View {
                 actionRow(icon: "exclamationmark.bubble.fill", tint: .red, title: "Report an Incident", action: onReportIncident)
                 Divider().padding(.leading, 56)
                 }
-                actionRow(icon: "list.bullet", tint: .blue, title: "Details", action: onShowDetails)
+                actionRow(icon: "list.bullet", tint: Brand.accent, title: "Details", action: onShowDetails)
                 Divider().padding(.leading, 56)
                 actionRow(
                     icon: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
@@ -174,7 +174,7 @@ struct NavigationBottomBar: View {
                 } label: {
                     Image(systemName: "phone.fill")
                         .scaledFont(size: 17, relativeTo: .body)
-                        .foregroundStyle(.blue)
+                        .foregroundStyle(Brand.accent)
                         .frame(width: 38, height: 38)
                         .background(.quaternary, in: Circle())
                 }

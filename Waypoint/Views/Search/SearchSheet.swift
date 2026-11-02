@@ -705,7 +705,7 @@ struct SearchSheet: View {
                             .padding(.vertical, 12)
                             .glassEffect(
                                 viewModel.activeCategory == category.title
-                                    ? .regular.tint(.blue.opacity(0.5)).interactive()
+                                    ? .regular.tint(Brand.accent.opacity(0.5)).interactive()
                                     : .regular.interactive(),
                                 in: Capsule()
                             )
@@ -981,7 +981,7 @@ private struct SavedListSheet: View {
                             Button { editingFavorite = favorite } label: {
                                 Label("Edit", systemImage: "pencil")
                             }
-                            .tint(.blue)
+                            .tint(Brand.accent)
                         }
                     }
                 case .recents:
@@ -1190,7 +1190,7 @@ private struct TipCard: View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: symbol)
                 .font(.title2)
-                .foregroundStyle(.blue)
+                .foregroundStyle(Brand.accent)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)

@@ -15,7 +15,7 @@ struct NavigationPuck: View {
             HeadingCone(spread: coneSpread)
                 .fill(
                     RadialGradient(
-                        colors: [Color.blue.opacity(0.45), Color.blue.opacity(0.0)],
+                        colors: [Brand.accent.opacity(0.45), Brand.accent.opacity(0.0)],
                         center: .center,
                         startRadius: 8,
                         endRadius: 60
@@ -31,7 +31,7 @@ struct NavigationPuck: View {
                 .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
 
             Circle()
-                .fill(Color.blue)
+                .fill(Brand.accent)
                 .frame(width: 24, height: 24)
 
             Image(systemName: "location.north.fill")
@@ -95,8 +95,8 @@ struct UserLocationDot: View {
         ZStack {
             if accuracyRadiusPoints > 0 {
                 Circle()
-                    .fill(Color.blue.opacity(0.14))
-                    .overlay(Circle().stroke(Color.blue.opacity(0.22), lineWidth: 1))
+                    .fill(Brand.accent.opacity(0.14))
+                    .overlay(Circle().stroke(Brand.accent.opacity(0.22), lineWidth: 1))
                     .frame(width: accuracyRadiusPoints * 2, height: accuracyRadiusPoints * 2)
                     .allowsHitTesting(false)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.5), value: accuracyRadiusPoints)
@@ -106,7 +106,7 @@ struct UserLocationDot: View {
                 HeadingCone(spread: min(max(headingAccuracy, 18), 70))
                     .fill(
                         RadialGradient(
-                            colors: [Color.blue.opacity(0.40), Color.blue.opacity(0.0)],
+                            colors: [Brand.accent.opacity(0.40), Brand.accent.opacity(0.0)],
                             center: .center,
                             startRadius: 6,
                             endRadius: 46
@@ -123,7 +123,7 @@ struct UserLocationDot: View {
                 .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
 
             Circle()
-                .fill(Color.blue)
+                .fill(Brand.accent)
                 .frame(width: 18, height: 18)
         }
         .animation(reduceMotion ? nil : .linear(duration: 0.25), value: displayedHeading)

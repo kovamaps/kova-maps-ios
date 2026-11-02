@@ -29,7 +29,7 @@ enum PlaceCategoryIcon {
     /// than a substring, because "Home Depot" and "Workshop" are not your house and your office.
     private static let labelRules: [(titles: Set<String>, symbol: String, color: Color)] = [
         (["home", "my home", "house"], "house.fill", Color(red: 0.32, green: 0.74, blue: 0.93)),
-        (["work", "my work", "office"], "briefcase.fill", .blue),
+        (["work", "my work", "office"], "briefcase.fill", Brand.accent),
         (["school", "my school"], "graduationcap.fill", .brown),
         (["gym", "my gym"], "figure.run", .pink),
     ]

@@ -94,18 +94,18 @@ private enum MapboxPuckImages {
 
     static let dot = render(ZStack {
         Circle().fill(.white).frame(width: 24, height: 24).shadow(color: .black.opacity(0.25), radius: 3, y: 1)
-        Circle().fill(Color.blue).frame(width: 18, height: 18)
+        Circle().fill(Brand.accent).frame(width: 18, height: 18)
     }.frame(width: 36, height: 36))
 
     /// Rotating layer for browsing: the heading wedge with the blue core in its middle.
     static func browsingBearing(spread: Double) -> UIImage? {
         render(ZStack {
             Cone(spread: spread)
-                .fill(RadialGradient(colors: [Color.blue.opacity(0.40), Color.blue.opacity(0)],
+                .fill(RadialGradient(colors: [Brand.accent.opacity(0.40), Brand.accent.opacity(0)],
                                      center: .center, startRadius: 6, endRadius: 46))
                 .frame(width: 92, height: 92)
             Circle().fill(.white).frame(width: 24, height: 24)
-            Circle().fill(Color.blue).frame(width: 18, height: 18)
+            Circle().fill(Brand.accent).frame(width: 18, height: 18)
         }.frame(width: 92, height: 92))
     }
 
@@ -113,11 +113,11 @@ private enum MapboxPuckImages {
     static func navigationBearing(spread: Double) -> UIImage? {
         render(ZStack {
             Cone(spread: spread)
-                .fill(RadialGradient(colors: [Color.blue.opacity(0.45), Color.blue.opacity(0)],
+                .fill(RadialGradient(colors: [Brand.accent.opacity(0.45), Brand.accent.opacity(0)],
                                      center: .center, startRadius: 8, endRadius: 60))
                 .frame(width: 120, height: 120)
             Circle().fill(.white).frame(width: 30, height: 30).shadow(color: .black.opacity(0.25), radius: 3, y: 1)
-            Circle().fill(Color.blue).frame(width: 24, height: 24)
+            Circle().fill(Brand.accent).frame(width: 24, height: 24)
             Chevron().fill(.white).frame(width: 12, height: 13)
         }.frame(width: 120, height: 120))
     }
