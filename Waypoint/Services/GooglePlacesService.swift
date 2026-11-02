@@ -167,7 +167,7 @@ struct GooglePlacesService {
         GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
         request.setValue(
             [
-                "places.id", "places.displayName", "places.primaryTypeDisplayName",
+                "places.id", "places.displayName", "places.primaryTypeDisplayName", "places.primaryType",
                 "places.rating", "places.userRatingCount", "places.photos",
                 "places.formattedAddress", "places.location", "places.priceLevel",
                 "places.currentOpeningHours.openNow", "places.currentOpeningHours.periods",

@@ -114,13 +114,20 @@ final class SearchViewModel {
             isLoadingCategory = true
             defer { isLoadingCategory = false }
             do {
-                let places = try await placesService.searchNearby(
+                var places = try await placesService.searchNearby(
                     includedTypes: includedTypes, coordinate: coordinate, radius: 5000, maxResults: 20
                 )
+                // Outside a city 5 km can be empty fields. Widen once, to Google's 50 km maximum,
+                // so a rural search still finds the nearest town instead of a dead end.
+                if places.isEmpty, !Task.isCancelled {
+                    places = try await placesService.searchNearby(
+                        includedTypes: includedTypes, coordinate: coordinate, radius: 50_000, maxResults: 20
+                    )
+                }
                 if Task.isCancelled { return }
-                categoryResults = places
+                categoryResults = places.filtered(primarilyOf: includedTypes)
                 if places.isEmpty {
-                    categoryErrorMessage = "No \(title.lowercased()) found nearby."
+                    categoryErrorMessage = "No \(title.lowercased()) found within 30 miles."
                 }
             } catch {
                 if Task.isCancelled { return }

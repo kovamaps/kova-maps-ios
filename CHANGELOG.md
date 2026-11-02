@@ -4,6 +4,21 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Category results — October 30, 2026
+
+- Keep hotels, malls and cinemas out of the Restaurants chip and Around Me food results: nearby searches now ask Google for each place's primary type and drop places whose main business isn't the category (cuisine subtypes like French or steak house stay). If that would leave nothing, the unfiltered list is shown.
+
+### Rural search — October 30, 2026
+
+- Category and Around Me searches widen from 5–8 km to 50 km when nothing is found, so rural areas find the nearest town; the empty message now says "within 30 miles".
+
+### Outside New York — October 25, 2026
+
+- Stop treating other cities' transit as New York's. A ride that boards outside the five boroughs (LA Metro's "A Line", Chicago's "L") no longer takes the NYC subway colours, track geometry, station chains, next-stop callouts or MTA live arrivals; it keeps the colours Google supplies and shows scheduled times.
+- Name New York in the Sources list, since the MTA and speed-limit data cover only that city.
+- Voice search recognises the device language instead of only US English, falling back to US English if unsupported.
+- Add region-gating tests. Still New York only: the MTA map overlay, bundled indoor venues, and NYC DOT speed limits.
+
 ### Documentation
 - Label this README as the parked MapKit edition and point to the Mapbox edition, which is now the repository's front page.
 
@@ -14,7 +29,9 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 - Delete your account from inside the app: Profile → Delete Account permanently removes the account, its synced Favorites/Recents backup, and your traffic reports.
 - Profile links to the Privacy Policy, Terms of Use, and Support, and shows the build number next to the version (for example "v1.0.0 (412)") so bug reports name the exact build.
 
+
 ### Navigation refinement — September 23, 2026
+
 - Immediately invalidate old routes when travel mode or route preferences change, so the previous mode's GO action cannot remain available during the request debounce. Ending directions clears loading state.
 - Keep the blue-dot heading cone and navigation arrow rotating through north along the shortest arc.
 - Honor Reduce Motion for search cards, compass/3D controls, speed/lane overlays, location indicators, and transit cards.
@@ -22,6 +39,7 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 - Add opt-in live driving, walking, cycling, bus, and subway route replays through the navigation engine (`TEST_RUNNER_WAYPOINT_LIVE_TESTS=1`). These test actual provider geometry with simulated GPS; they do not measure on-device frame time, battery, or real transit travel.
 
 ### Added
+
 - Bicycle directions — MapKit first, with Google Routes as the fallback where Apple has no cycling coverage.
 - Driving routes come from Google's traffic-aware routing, so the amber and red stretches sit on the exact road they were measured on and survive a reroute. Arrive-by trips and any Google failure fall back to MapKit.
 - Traffic you've already driven through stops being painted, the camera eases in as a turn gets close, and walking routes are dotted like Apple's.
@@ -32,17 +50,21 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 ## [0.2.0] - 2026-08-02
 
 ### Fixed
+
 - Search bar needed two taps before the keyboard would actually pop up — the glass background was eating the first tap for its press animation. Fixed with a `simultaneousGesture` so focus happens right away.
 - Was hammering the Google API way more than needed. Place detail was re-fetching full details every time you opened the same place, even ones you'd already seen. Added a simple in-memory cache (1 hour TTL) so repeat opens are free. Also added a debounce on route recalculation so flipping avoid-tolls/highways toggles back to back doesn't fire a request per toggle.
 
 ### Fixed
+
 - Favorites were unreachable: the only "Add to Favorites" control (a circle in the search-results list) only rendered when the results list was showing an empty query *and* a place was already selected — a state combination the app's own navigation never produced, since selecting a place always cleared the query-empty condition and left the results list. Added a real favorite-star toggle to the place detail card itself (`favoriteButton`, next to share/close), the reachable, expected location.
 
 ### Fixed
+
 - All Google API calls (Places, Routes, Weather, Air Quality, Roads) started failing app-wide — place details, search, directions, weather, and Around Me all broke — after the Google API key was restricted to this app's iOS bundle ID in Cloud Console (the security fix flagged earlier in this project). That restriction is enforced by an explicit `X-Ios-Bundle-Identifier` request header, not inferred automatically, and nothing in the app was setting it. Added a shared `GoogleAPIRequest.addBundleIdentifierHeader()` used by every Google-calling service. Places *photos* needed a separate fix — `AsyncImage` has no way to attach custom headers — so added `GooglePhotoImage`, which fetches the image data manually with the header set, as a drop-in replacement everywhere a Google photo URL was rendered.
 - Directions card's route-pager page dots read as jammed against the sheet's bottom edge with no breathing room, unlike Apple Maps' spacing — added bottom padding to match.
 
 ### Added
+
 - Search-along-route — while navigating, a search button on the nav overlay lets you pull up Gas/Food/Coffee/EV Charging/Parking near where you're headed and add one as a stop without leaving the route. Right now it searches near a point about a third of the way down the remaining route rather than the whole path — good enough for now, might revisit later.
 - Real multi-stop routing — "Add Stop" opens a search sheet and adds the place as an actual waypoint sent to Google Routes, so it's one real route through all your stops instead of separate legs glued together. Only shows one route option when you have stops since Google's Routes API doesn't do alternates + waypoints at the same time.
 - Spoken turn-by-turn voice guidance using AVSpeechSynthesizer — announces the current turn, a heads-up before the next one, and arrival. Mute button actually works now.
@@ -81,9 +103,11 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 - Base MapKit map view centered on the user's current location, using `CLLocationUpdate.liveUpdates()` via `LocationManager` and `MapViewModel`. Shows a graceful in-app prompt with a link to Settings when location permission is denied or restricted, instead of a blank map.
 
 ### Fixed
+
 - API key wasn't actually being read at runtime — Xcode's auto-generated Info.plist doesn't support custom keys, so `GOOGLE_PLACES_API_KEY` never made it into the app no matter what was in Secrets.xcconfig. Switched to a real Info.plist to fix it.
 - Drive/Walk/Transit picker didn't actually switch modes when tapped. Swapped the native segmented picker for custom buttons wired directly to the view model.
 
 ### Changed
+
 - Moved route preferences (avoid tolls/highways/etc) into the "Options" chip instead of a separate row, matching where Apple puts it.
 - Bumped deployment target to iOS 26 to use Liquid Glass instead of the old material backgrounds.

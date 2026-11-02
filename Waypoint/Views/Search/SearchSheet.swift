@@ -440,7 +440,7 @@ struct SearchSheet: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else if aroundMe.results.isEmpty {
-            Text("No \(category.title.lowercased()) found nearby.")
+            Text("No \(category.title.lowercased()) found within 30 miles.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else {

@@ -56,7 +56,8 @@ struct TransitItinerarySheet: View {
         }
         .presentationDetents([.medium, .large])
         .task {
-            guard let ride = route.transitSteps.first else { return }
+            // The live feeds are the MTA's; a ride anywhere else has none, and shows scheduled times.
+            guard let ride = route.transitSteps.first, ride.usesMTAData else { return }
             await realtime.load(
                 line: ride.displayLine,
                 boardingStop: ride.departureStop,
@@ -276,6 +277,7 @@ struct TransitItinerarySheet: View {
     }
 
     private func intermediateStops(for step: TransitStep) -> [(stop: MTASubwayData.Stop, minutesFromBoarding: Int)]? {
+        guard step.usesMTAData else { return nil }
         let stops = MTASubwayData.intermediateStops(
             line: step.displayLine,
             from: step.departureStop,
