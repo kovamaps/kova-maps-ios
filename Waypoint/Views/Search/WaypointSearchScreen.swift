@@ -32,7 +32,7 @@ struct WaypointSearchScreen: View {
         }
         .background {
             GeometryReader { proxy in
-                Color.clear.onChange(of: Self.statusColumnBottom(in: proxy), initial: true) { _, bottom in
+                Color.clear.onChange(of: StatusColumn.bottom(in: proxy), initial: true) { _, bottom in
                     statusColumnBottom = bottom
                 }
             }
@@ -134,41 +134,36 @@ struct WaypointSearchScreen: View {
 
     // MARK: - Content
 
-    @ViewBuilder
+    /// iPhone Duo's closed screen: a title fills the space beside the status column and the page
+    /// starts below it, so it can take the full width without ever scrolling under the clock or
+    /// changing size. Elsewhere it's a plain scrolling page.
     private var content: some View {
-        if viewModel.activeCategory != nil {
-            categoryPage
-        } else {
-            list
-        }
-    }
-
-    /// Category results on iPhone Duo's closed screen: the title fills the space beside the
-    /// status-bar column and the list starts below it, so the cards can take the full width
-    /// without ever scrolling under the clock or changing size. Elsewhere it's a plain list.
-    private var categoryPage: some View {
         let isBesideColumn = statusColumnBottom > headerHeight
         return VStack(spacing: 0) {
             if isBesideColumn {
-                categoryTitle
+                pageTitle
                     .frame(height: statusColumnBottom - headerHeight + 8, alignment: .leading)
             }
             ScrollView {
-                LazyVStack(spacing: 10) { categoryResults }
-                    .padding(.horizontal, 12)
+                LazyVStack(spacing: 10) { pageContent }
                     .padding(.vertical, 5)
             }
             .scrollDismissesKeyboard(.immediately)
             .ignoresSafeArea(.container, edges: isBesideColumn ? .horizontal : [])
         }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: viewModel.activeCategory)
     }
 
-    private var categoryTitle: some View {
+    private var pageTitle: some View {
         let count = SearchHomeSections.unique(viewModel.categoryResults).count
         return HStack(spacing: 6) {
-            Text(viewModel.activeCategory ?? "").font(.headline)
-            if count > 0 {
-                Text("· \(count) places").font(.subheadline).foregroundStyle(.secondary)
+            if let category = viewModel.activeCategory {
+                Text(category).font(.headline)
+                if count > 0 {
+                    Text("· \(count) places").font(.subheadline).foregroundStyle(.secondary)
+                }
+            } else {
+                Text(viewModel.queryText.isEmpty ? "Explore nearby" : "Suggestions").font(.headline)
             }
         }
         .lineLimit(1)
@@ -176,54 +171,31 @@ struct WaypointSearchScreen: View {
         .padding(.horizontal, 20)
     }
 
-    /// Bottom of the clock and signal stack on iPhone Duo's closed screen, in points from the top
-    /// of the screen. The occlusion region only covers the camera corner, not the clock, so no
-    /// API reports this; it's measured from the device.
-    private static let closedScreenStatusStackBottom: CGFloat = 165
-
-    private static func statusColumnBottom(in proxy: GeometryProxy) -> CGFloat {
-        // A wide trailing inset on a portrait window is the side status-bar column.
-        guard proxy.safeAreaInsets.trailing >= 60, proxy.size.height > proxy.size.width else { return 0 }
-        var bottom = closedScreenStatusStackBottom - proxy.frame(in: .global).minY
-        if #available(iOS 27.1, *) {
-            // A Live Activity grows the camera region; stay below it when it's taller than the stack.
-            let regions = proxy.reservedRegions(kind: .occlusion).filter { $0.frame.maxY < proxy.size.height * 0.4 }
-            bottom = max(bottom, regions.map(\.frame.maxY).max() ?? 0)
-        }
-        return bottom
-    }
-
-    private var list: some View {
-        List {
-            if viewModel.queryText.isEmpty {
-                SearchHomeSections(
-                    discover: viewModel.discover,
-                    recents: viewModel.recentsStore.recents,
-                    currentLocation: currentLocation,
-                    onSelectPlace: { place in
-                        viewModel.selectDiscover(place)
-                        close()
-                    },
-                    onSelectRecent: { recent in
-                        viewModel.selectRecent(recent)
-                        close()
-                    },
-                    onShowAllRecents: nil
-                )
-                if !viewModel.discover.suggestedPlaces.isEmpty {
-                    Section {
-                        GoogleMapsAttribution().listRowSeparator(.hidden)
-                    }
-                    .listRowBackground(Color.clear)
-                }
-            } else {
-                suggestions
+    @ViewBuilder
+    private var pageContent: some View {
+        if viewModel.activeCategory != nil {
+            categoryResults.padding(.horizontal, 12)
+        } else if viewModel.queryText.isEmpty {
+            SearchHomeSections(
+                discover: viewModel.discover,
+                recents: viewModel.recentsStore.recents,
+                currentLocation: currentLocation,
+                onSelectPlace: { place in
+                    viewModel.selectDiscover(place)
+                    close()
+                },
+                onSelectRecent: { recent in
+                    viewModel.selectRecent(recent)
+                    close()
+                },
+                onShowAllRecents: nil
+            )
+            if !viewModel.discover.suggestedPlaces.isEmpty {
+                GoogleMapsAttribution()
             }
+        } else {
+            suggestions.padding(.horizontal, 12)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .scrollDismissesKeyboard(.immediately)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: viewModel.activeCategory)
     }
 
     private var suggestions: some View {
@@ -233,9 +205,6 @@ struct WaypointSearchScreen: View {
                 onSelect: { Task { await select(suggestion) } },
                 onRoute: { Task { await route(suggestion) } }
             )
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
         }
     }
 

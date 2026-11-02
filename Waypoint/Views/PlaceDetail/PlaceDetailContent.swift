@@ -133,6 +133,7 @@ struct PlaceDetailContent: View {
                 }
             }
         }
+        .usesFullWidthBelowStatusColumn()
     }
 
     private func openLightbox(_ photos: [DetailedPlace.Photo], at index: Int) {

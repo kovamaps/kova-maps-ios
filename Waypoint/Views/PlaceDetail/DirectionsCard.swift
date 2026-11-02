@@ -62,6 +62,7 @@ struct DirectionsCard: View {
                 }
             }
         }
+        .usesFullWidthBelowStatusColumn()
         .fixedSize(horizontal: false, vertical: !isExpanded && !dynamicTypeSize.isAccessibilitySize)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.mode)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.selectedRouteID)
