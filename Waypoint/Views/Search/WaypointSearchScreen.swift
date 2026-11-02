@@ -155,6 +155,10 @@ struct WaypointSearchScreen: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.immediately)
+        // Category results run the full width. iPhone Duo's safe area reserves its whole
+        // right edge for the status-bar column, which only sits in the top corner; each card
+        // pads itself clear of the clock only where it actually overlaps it.
+        .ignoresSafeArea(.container, edges: viewModel.activeCategory != nil ? .horizontal : [])
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: viewModel.activeCategory)
     }
 
@@ -201,6 +205,7 @@ struct WaypointSearchScreen: View {
                 .padding(.horizontal, 4)
                 .padding(.bottom, 4)
                 .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .clearsReservedRegions()
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
