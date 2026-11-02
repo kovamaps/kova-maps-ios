@@ -53,7 +53,10 @@ struct HomeDetent: CustomPresentationDetent {
 /// The directions card's 46%, floored at the ~428pt its content needs (see `directionsRest`).
 struct DirectionsRestDetent: CustomPresentationDetent {
     static func height(forWindow height: CGFloat) -> CGFloat {
-        min(max(height * 0.46, 428), height * 0.8)
+        // The closed iPhone Duo's map is short, so its card runs tighter (see `DirectionsCard`).
+        // 392 fits the route card with one added stop.
+        if MainActor.assumeIsolated({ StatusColumn.isPresent }) { return 392 }
+        return min(max(height * 0.46, 428), height * 0.8)
     }
 
     static func height(in context: Context) -> CGFloat? { height(forWindow: context.maxDetentValue) }

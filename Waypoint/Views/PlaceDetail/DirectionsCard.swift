@@ -39,7 +39,7 @@ struct DirectionsCard: View {
                 // sized for the taller detents, where content sits below the header — leaving it
                 // in place when there's nothing underneath is what left the dead band under
                 // "Options".
-                .padding(.top, isCollapsed ? 20 : 44)
+                .padding(.top, isCollapsed ? 20 : (StatusColumn.isPresent ? 22 : 44))
                 .padding(.bottom, isCollapsed ? 8 : 4)
 
             // A ScrollView always fills its container regardless of how tall its content
@@ -424,7 +424,7 @@ struct DirectionsCard: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .padding(.vertical, StatusColumn.isPresent ? 5 : 9)
         // Without this the row's hit region collapses to just its text — the accessibility frame
         // came back 19.8pt tall for a ~40pt row, and taps on "Add Stop" never reached the button.
         .contentShape(Rectangle())
@@ -469,7 +469,7 @@ struct DirectionsCard: View {
         // The route card sits centred in this frame and the dots pin to its bottom, so making it
         // taller is what moves both down the card — measured against Apple, whose route card
         // ends ~70px lower and whose dots sit ~30px nearer the card's bottom edge than ours did.
-        .frame(height: viewModel.mode == .transit ? 170 : 140)
+        .frame(height: viewModel.mode == .transit ? 170 : (StatusColumn.isPresent ? 124 : 140))
         .accessibilityIdentifier("routePager")
     }
 

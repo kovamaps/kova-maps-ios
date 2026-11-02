@@ -6,6 +6,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Explore map
 
+- Make the directions card shorter on iPhone Duo's closed screen, leaving more of the route visible.
 - Make the keyboard's Search button show a results page, using on-device Apple Intelligence where available to pick out "open now" and minimum-rating requests. Siri searches open the same page.
 - Send Siri directions to a saved place when the name matches one.
 - Keep route previews clear of the 3D and Look Around buttons on iPhone Duo's closed screen.
