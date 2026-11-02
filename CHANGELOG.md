@@ -7,7 +7,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 ### Own identity, first pass (draft, not for merge) — November 1, 2026
 
 - Replace system blue with a single teal brand colour (`Brand`) for the route line, position puck, selection and tappable text, so the app no longer reads as Apple Maps blue. Transit line colours keep the MTA's own.
-- Navigation banner is now a solid ink card with a teal turn tile instead of a Liquid Glass slab.
+- Navigation banner keeps Liquid Glass but is tinted deep teal and gets a teal turn tile.
 
 ### Category results — October 30, 2026
 

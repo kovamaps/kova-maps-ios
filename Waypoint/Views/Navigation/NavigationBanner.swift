@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Top-of-screen next-maneuver banner during driving navigation.
 ///
-/// A floating solid ink maneuver card with a brand-coloured turn tile.
+/// A floating Liquid Glass maneuver card, tinted deep teal, with a brand-coloured turn tile.
 struct NavigationBanner: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let currentInstruction: String
@@ -71,9 +71,9 @@ struct NavigationBanner: View {
         }
         // Tinted dark so the white maneuver text reads on any map light — on a Day map the
         // untinted glass went near-white and "Head east" all but vanished.
-        // Kova's own card: solid deep ink with a hairline edge instead of Apple's glass slab.
-        .background(Color(red: 0.05, green: 0.11, blue: 0.13), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.12), lineWidth: 1))
+        // Liquid Glass stays, tinted dark so the white text reads on any map light, with a faint
+        // teal wash so the card carries the brand rather than Apple's neutral grey.
+        .glassEffect(.regular.tint(Brand.accentDeep.opacity(0.6)), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .padding(.horizontal, 10)
         .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
         // Scales with the user's text size, but capped: past accessibility1 the maneuver text
