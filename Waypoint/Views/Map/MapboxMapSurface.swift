@@ -428,7 +428,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             let bounds = CoordinateBounds(
                 southwest: MKMapPoint(x: rect.minX, y: rect.maxY).coordinate,
                 northeast: MKMapPoint(x: rect.maxX, y: rect.minY).coordinate)
-            options = map.camera(for: bounds, padding: UIEdgeInsets(top: 80, left: 40, bottom: bottomCoverage + 30, right: 40),
+            // On the Duo's closed screen the 3D and Look Around buttons take a real share of the
+            // narrow map; keep the route's ends out from under them.
+            let hasStatusColumn = StatusColumn.isPresent
+            options = map.camera(for: bounds, padding: UIEdgeInsets(top: 80, left: hasStatusColumn ? 72 : 40, bottom: bottomCoverage + 30, right: hasStatusColumn ? 60 : 40),
                                  bearing: 0, pitch: 0, maxZoom: 19, offset: nil)
         } else { return }
         if animated { proxy.camera?.ease(to: options, duration: cameraEaseDuration, curve: .linear) }

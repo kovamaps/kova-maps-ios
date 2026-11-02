@@ -6,6 +6,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Explore map
 
+- Make the keyboard's Search button show a results page, using on-device Apple Intelligence where available to pick out "open now" and minimum-rating requests. Siri searches open the same page.
+- Send Siri directions to a saved place when the name matches one.
+- Keep route previews clear of the 3D and Look Around buttons on iPhone Duo's closed screen.
 - Move the place card's save and close buttons to the card's right corner on iPhone Duo's closed screen.
 - Hide the weather pill during directions on iPhone Duo's closed screen, where it collided with the 3D button.
 - Stretch category search results across the full width on iPhone Duo's closed screen. A title row fills the space beside the status-bar column and the list starts below it, so cards keep one size and never scroll under the clock.

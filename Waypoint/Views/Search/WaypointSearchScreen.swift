@@ -86,6 +86,10 @@ struct WaypointSearchScreen: View {
                         TextField("Where to?", text: $viewModel.queryText)
                             .focused($isFieldFocused)
                             .submitLabel(.search)
+                            .onSubmit {
+                                isFieldFocused = false
+                                viewModel.searchPhrase(viewModel.queryText, near: currentLocation?.coordinate)
+                            }
                             .autocorrectionDisabled()
                             .accessibilityIdentifier("searchField")
                         if !viewModel.queryText.isEmpty {

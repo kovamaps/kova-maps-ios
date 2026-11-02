@@ -23,3 +23,21 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
         return customTitle
     }
 }
+
+extension FavoritePlace {
+    /// The saved place a spoken name refers to. Exact names only (after dropping "my" and "the"),
+    /// so "Trader Joe's in Boston" still goes to a map search instead of the saved store.
+    static func bestMatch(for spoken: String, in favorites: [FavoritePlace]) -> FavoritePlace? {
+        func normalized(_ text: String) -> String {
+            text.lowercased()
+                .replacingOccurrences(of: "’", with: "'")
+                .split(separator: " ")
+                .filter { $0 != "my" && $0 != "the" }
+                .joined(separator: " ")
+        }
+        let target = normalized(spoken)
+        guard !target.isEmpty else { return nil }
+        return favorites.first { normalized($0.displayTitle) == target }
+            ?? favorites.first { normalized($0.title) == target }
+    }
+}

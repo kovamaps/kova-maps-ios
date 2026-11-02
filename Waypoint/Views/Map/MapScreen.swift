@@ -161,6 +161,22 @@ struct MapScreen: View {
         guard let request = PendingIntent.shared.request else { return }
         PendingIntent.shared.request = nil
 
+        // Spoken searches get the same results page as the search field.
+        if case .search(let phrase) = request, GooglePlacesService().isConfigured {
+            searchViewModel.searchPhrase(phrase, near: viewModel.currentLocation?.coordinate)
+            openSearch(focus: false)
+            return
+        }
+        // "Directions to Mom's" means the saved place, not whatever a map search finds.
+        if case .directions(let name) = request,
+           let saved = FavoritePlace.bestMatch(for: name, in: searchViewModel.favoritesStore.favorites) {
+            let item = MKMapItem(placemark: MKPlacemark(coordinate: saved.coordinate))
+            item.name = saved.title
+            searchViewModel.selectResult(SearchResult(mapItem: item))
+            directionsViewModel.start(destination: item, from: viewModel.currentLocation)
+            return
+        }
+
         let query: String
         let startsDirections: Bool
         switch request {

@@ -204,6 +204,43 @@ struct GooglePlacesService {
         return places
     }
 
+    /// Free-text search, for what the category chips can't express. Biased to, not limited to,
+    /// the area, so a named place further away can still be found.
+    func searchText(_ query: NaturalPlaceQuery, near coordinate: CLLocationCoordinate2D, maxResults: Int = 20) async throws -> [DetailedPlace] {
+        guard isConfigured else { throw GooglePlacesError.missingAPIKey }
+        var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchText")!)
+        request.httpMethod = "POST"
+        request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
+        GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
+        request.setValue(
+            [
+                "places.id", "places.displayName", "places.primaryTypeDisplayName",
+                "places.rating", "places.userRatingCount", "places.photos",
+                "places.formattedAddress", "places.location", "places.priceLevel",
+                "places.currentOpeningHours.openNow", "places.currentOpeningHours.periods",
+            ].joined(separator: ","),
+            forHTTPHeaderField: "X-Goog-FieldMask"
+        )
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        var body: [String: Any] = [
+            "textQuery": query.text,
+            "pageSize": maxResults,
+            "locationBias": [
+                "circle": [
+                    "center": ["latitude": coordinate.latitude, "longitude": coordinate.longitude],
+                    "radius": 5000,
+                ]
+            ],
+        ]
+        if query.openNow { body["openNow"] = true }
+        if let rating = query.minimumRating { body["minRating"] = rating }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await session.data(for: request)
+        try Self.validate(response)
+        return try JSONDecoder().decode(NearbyResponse.self, from: data).places ?? []
+    }
+
     /// Deliberately unauthenticated: this returns the photo's address, not a request for it.
     /// The key and bundle-ID headers go on at fetch time in `GooglePhotoImage`, because a URL
     /// built here gets passed through view models, cached by absolute string, and generally

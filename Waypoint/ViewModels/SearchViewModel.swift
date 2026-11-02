@@ -51,6 +51,8 @@ final class SearchViewModel {
     /// Kept so "Search Here" can rerun the same category at the new map centre. The title alone
     /// isn't enough to search with — the Google place types are what the request actually needs.
     private var activeCategoryTypes: [String] = []
+    /// Set when the results came from a typed or spoken search rather than a chip.
+    private var activePhrase: String?
     private(set) var categoryResults: [DetailedPlace] = [] {
         didSet { categoryPins = categoryResults.compactMap { CategoryPin(place: $0) } }
     }
@@ -98,6 +100,7 @@ final class SearchViewModel {
             return
         }
         activeCategory = title
+        activePhrase = nil
         activeCategoryTypes = includedTypes
         categorySymbol = symbol
         categoryResults = []
@@ -111,13 +114,56 @@ final class SearchViewModel {
         runCategorySearch(title: title, includedTypes: includedTypes, coordinate: coordinate)
     }
 
+    /// Runs what was typed or spoken as a results page, the same way a category chip does.
+    func searchPhrase(_ phrase: String, near coordinate: CLLocationCoordinate2D?) {
+        let phrase = phrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !phrase.isEmpty else { return }
+        guard let coordinate = coordinate ?? lastRegionCenter else {
+            categoryErrorMessage = "Waiting for your location."
+            return
+        }
+        categoryTask?.cancel()
+        activeCategory = phrase
+        activeCategoryTypes = []
+        activePhrase = phrase
+        categorySymbol = "mappin"
+        categoryResults = []
+        categoryErrorMessage = nil
+        lastSearchCenter = coordinate
+        showSearchHereButton = false
+        queryText = phrase
+        runPhraseSearch(phrase, coordinate: coordinate)
+    }
+
+    private func runPhraseSearch(_ phrase: String, coordinate: CLLocationCoordinate2D) {
+        categoryTask = Task {
+            isLoadingCategory = true
+            defer { isLoadingCategory = false }
+            do {
+                let query = await NaturalPlaceQuery.parse(phrase)
+                if Task.isCancelled { return }
+                let places = try await placesService.searchText(query, near: coordinate)
+                if Task.isCancelled { return }
+                categoryResults = places
+                if places.isEmpty { categoryErrorMessage = "No results for \"\(phrase)\" nearby." }
+            } catch {
+                if Task.isCancelled { return }
+                categoryErrorMessage = "Couldn't search for \"\(phrase)\"."
+            }
+        }
+    }
+
     /// "Search Here" for a category: the same query, re-centred, without the toggle-off behaviour
     /// `browseCategory` has when you tap an already-active pill.
     private func refreshActiveCategory(at coordinate: CLLocationCoordinate2D) {
         guard let title = activeCategory else { return }
         categoryTask?.cancel()
         lastSearchCenter = coordinate
-        runCategorySearch(title: title, includedTypes: activeCategoryTypes, coordinate: coordinate)
+        if let activePhrase {
+            runPhraseSearch(activePhrase, coordinate: coordinate)
+        } else {
+            runCategorySearch(title: title, includedTypes: activeCategoryTypes, coordinate: coordinate)
+        }
     }
 
     private func runCategorySearch(title: String, includedTypes: [String], coordinate: CLLocationCoordinate2D) {
@@ -146,6 +192,7 @@ final class SearchViewModel {
             queryText = ""
         }
         activeCategory = nil
+        activePhrase = nil
         activeCategoryTypes = []
         categoryResults = []
         categoryErrorMessage = nil
