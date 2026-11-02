@@ -6,7 +6,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Explore map
 
-- Stretch category search results across the full width on iPhone Duo's closed screen; each card steps in only where it would run under the status-bar clock.
+- Stretch category search results across the full width on iPhone Duo's closed screen. A title row fills the space beside the status-bar column and the list starts below it, so cards keep one size and never scroll under the clock.
 - Show more shops, cafés and other places on the map by raising Mapbox's POI label density.
 - Build the tapped-place card's map item from a placemark so the card looks the place up by its real coordinate.
 

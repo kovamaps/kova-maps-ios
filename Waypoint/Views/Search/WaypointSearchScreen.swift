@@ -20,10 +20,22 @@ struct WaypointSearchScreen: View {
     @FocusState private var isFieldFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    /// Where iPhone Duo's status-bar column ends, in this page's coordinates; 0 on other phones.
+    @State private var statusColumnBottom: CGFloat = 0
+    @State private var headerHeight: CGFloat = 0
+
     var body: some View {
         VStack(spacing: 0) {
             header
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
             content
+        }
+        .background {
+            GeometryReader { proxy in
+                Color.clear.onChange(of: Self.statusColumnBottom(in: proxy), initial: true) { _, bottom in
+                    statusColumnBottom = bottom
+                }
+            }
         }
         .background {
             // The map stays faintly visible behind the page — the glass needs something to
@@ -124,10 +136,59 @@ struct WaypointSearchScreen: View {
 
     @ViewBuilder
     private var content: some View {
+        if viewModel.activeCategory != nil {
+            categoryPage
+        } else {
+            list
+        }
+    }
+
+    /// Category results on iPhone Duo's closed screen: the title fills the space beside the
+    /// status-bar column and the list starts below it, so the cards can take the full width
+    /// without ever scrolling under the clock or changing size. Elsewhere it's a plain list.
+    private var categoryPage: some View {
+        let isBesideColumn = statusColumnBottom > headerHeight
+        return VStack(spacing: 0) {
+            if isBesideColumn {
+                categoryTitle
+                    .frame(height: statusColumnBottom - headerHeight + 8, alignment: .leading)
+            }
+            ScrollView {
+                LazyVStack(spacing: 10) { categoryResults }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+            }
+            .scrollDismissesKeyboard(.immediately)
+            .ignoresSafeArea(.container, edges: isBesideColumn ? .horizontal : [])
+        }
+    }
+
+    private var categoryTitle: some View {
+        let count = SearchHomeSections.unique(viewModel.categoryResults).count
+        return HStack(spacing: 6) {
+            Text(viewModel.activeCategory ?? "").font(.headline)
+            if count > 0 {
+                Text("· \(count) places").font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+    }
+
+    private static func statusColumnBottom(in proxy: GeometryProxy) -> CGFloat {
+        guard #available(iOS 27.1, *) else { return 0 }
+        let bounds = CGRect(origin: .zero, size: proxy.size)
+        // Only a corner region: anything reaching far down the page can't be built around.
+        return proxy.reservedRegions(kind: .occlusion)
+            .filter { $0.frame.intersects(bounds) && $0.frame.minY < bounds.midY && $0.frame.maxY < bounds.height * 0.4 }
+            .map(\.frame.maxY)
+            .max() ?? 0
+    }
+
+    private var list: some View {
         List {
-            if viewModel.activeCategory != nil {
-                categoryResults
-            } else if viewModel.queryText.isEmpty {
+            if viewModel.queryText.isEmpty {
                 SearchHomeSections(
                     discover: viewModel.discover,
                     recents: viewModel.recentsStore.recents,
@@ -155,10 +216,6 @@ struct WaypointSearchScreen: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.immediately)
-        // Category results run the full width. iPhone Duo's safe area reserves its whole
-        // right edge for the status-bar column, which only sits in the top corner; each card
-        // pads itself clear of the clock only where it actually overlaps it.
-        .ignoresSafeArea(.container, edges: viewModel.activeCategory != nil ? .horizontal : [])
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: viewModel.activeCategory)
     }
 
@@ -180,12 +237,8 @@ struct WaypointSearchScreen: View {
         if viewModel.isLoadingCategory {
             HStack { Spacer(); ProgressView(); Spacer() }
                 .padding(.vertical, 40)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
         } else if let message = viewModel.categoryErrorMessage {
             ContentUnavailableView(message, systemImage: "mappin.slash")
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
         } else {
             ForEach(SearchHomeSections.unique(viewModel.categoryResults)) { place in
                 VStack(alignment: .leading, spacing: 8) {
@@ -205,10 +258,6 @@ struct WaypointSearchScreen: View {
                 .padding(.horizontal, 4)
                 .padding(.bottom, 4)
                 .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .clearsReservedRegions()
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
             }
         }
     }
