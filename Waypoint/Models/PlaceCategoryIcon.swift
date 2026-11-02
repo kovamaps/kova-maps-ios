@@ -38,14 +38,11 @@ enum PlaceCategoryIcon {
         let lowercased = text.lowercased()
         let trimmed = lowercased.trimmingCharacters(in: .whitespacesAndNewlines)
         for rule in labelRules where rule.titles.contains(trimmed) {
-            return (rule.symbol, rule.color)
+            return (rule.symbol, Brand.warm)
         }
         for rule in rules where rule.keywords.contains(where: lowercased.contains) {
-            return (rule.symbol, rule.color)
+            return (rule.symbol, Brand.accent)
         }
-        // Apple's unmatched favourite is a white pin on their pink, not a grey disc. A saved
-        // address like "77 Varet St" matches nothing here, so grey was what most of the row
-        // actually rendered as — a row of identical placeholders.
-        return ("mappin", Color(red: 0.91, green: 0.28, blue: 0.41))
+        return ("mappin", Brand.accent)
     }
 }

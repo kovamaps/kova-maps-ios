@@ -13,7 +13,7 @@ struct CityGuidesSection: View {
     var body: some View {
         if !cityGuides.cityGuides.isEmpty {
             Section {
-                SectionHeader(title: "City Guides", showsChevron: false)
+                SectionHeader(title: "Cities", showsChevron: false)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
                         ForEach(cityGuides.cityGuides) { city in

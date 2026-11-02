@@ -66,60 +66,36 @@ private enum MapboxPuckImages {
         return renderer.uiImage
     }
 
-    private struct Cone: Shape {
-        let spread: Double
-        func path(in rect: CGRect) -> Path {
-            let c = CGPoint(x: rect.midX, y: rect.midY)
-            var p = Path()
-            p.move(to: c)
-            p.addArc(center: c, radius: min(rect.width, rect.height) / 2,
-                     startAngle: .degrees(-90 - spread), endAngle: .degrees(-90 + spread), clockwise: false)
-            p.closeSubpath()
-            return p
+
+    private static func kite(width: CGFloat, height: CGFloat, halo: CGFloat, frame: CGFloat) -> some View {
+        ZStack {
+            Circle().fill(Brand.accent.opacity(0.18)).frame(width: halo, height: halo)
+            Brand.Kite().fill(Brand.accent)
+                .overlay(Brand.Kite().stroke(.white, style: StrokeStyle(lineWidth: 3, lineJoin: .round)))
+                .frame(width: width, height: height)
+                .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
         }
+        .frame(width: frame, height: frame)
     }
 
-    /// `ImageRenderer` drops SF Symbols, so the course arrow is drawn rather than looked up.
-    private struct Chevron: Shape {
-        func path(in rect: CGRect) -> Path {
-            var p = Path()
-            p.move(to: CGPoint(x: rect.midX, y: rect.minY))
-            p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-            p.addLine(to: CGPoint(x: rect.midX, y: rect.maxY - rect.height * 0.25))
-            p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-            p.closeSubpath()
-            return p
-        }
-    }
+    /// No compass fix yet, so nothing points anywhere: a plain diamond.
+    static let dot = render(
+        RoundedRectangle(cornerRadius: 4, style: .continuous)
+            .fill(Brand.accent)
+            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).stroke(.white, lineWidth: 3))
+            .frame(width: 16, height: 16)
+            .rotationEffect(.degrees(45))
+            .shadow(color: .black.opacity(0.3), radius: 3, y: 1)
+            .frame(width: 36, height: 36))
 
-    static let dot = render(ZStack {
-        Circle().fill(.white).frame(width: 24, height: 24).shadow(color: .black.opacity(0.25), radius: 3, y: 1)
-        Circle().fill(Brand.accent).frame(width: 18, height: 18)
-    }.frame(width: 36, height: 36))
-
-    /// Rotating layer for browsing: the heading wedge with the blue core in its middle.
+    /// Rotating layer for browsing. `spread` is kept for the caller; the kite has no cone.
     static func browsingBearing(spread: Double) -> UIImage? {
-        render(ZStack {
-            Cone(spread: spread)
-                .fill(RadialGradient(colors: [Brand.accent.opacity(0.40), Brand.accent.opacity(0)],
-                                     center: .center, startRadius: 6, endRadius: 46))
-                .frame(width: 92, height: 92)
-            Circle().fill(.white).frame(width: 24, height: 24)
-            Circle().fill(Brand.accent).frame(width: 18, height: 18)
-        }.frame(width: 92, height: 92))
+        render(kite(width: 22, height: 30, halo: 56, frame: 92))
     }
 
-    /// Rotating layer for navigation: cone, blue disc and the chevron that shows the course.
+    /// Rotating layer for navigation: the same kite, larger.
     static func navigationBearing(spread: Double) -> UIImage? {
-        render(ZStack {
-            Cone(spread: spread)
-                .fill(RadialGradient(colors: [Brand.accent.opacity(0.45), Brand.accent.opacity(0)],
-                                     center: .center, startRadius: 8, endRadius: 60))
-                .frame(width: 120, height: 120)
-            Circle().fill(.white).frame(width: 30, height: 30).shadow(color: .black.opacity(0.25), radius: 3, y: 1)
-            Circle().fill(Brand.accent).frame(width: 24, height: 24)
-            Chevron().fill(.white).frame(width: 12, height: 13)
-        }.frame(width: 120, height: 120))
+        render(kite(width: 34, height: 46, halo: 78, frame: 120))
     }
 }
 
@@ -215,15 +191,21 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                       showPointOfInterestLabels: false,
                                       showTransitLabels: false,
                                       show3dObjects: false,
+                                      colorGreenspace: kovaGreen,
+                                      colorLand: kovaLand,
                                       colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
-                                      colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)))
+                                      colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)),
+                                      colorWater: kovaWater)
                           // Transit takes the faded theme (Apple's muted transit base) and keeps
                           // whatever light you picked — it no longer snaps to day.
                           : .standard(theme: mode == .transit ? .faded : .default,
                                       lightPreset: lightPreset,
                                       showPointOfInterestLabels: mode != .transit && !flattenBuildings,
                                       showTransitLabels: mode != .transit,
-                                      show3dObjects: mode != .transit && !flattenBuildings))
+                                      show3dObjects: mode != .transit && !flattenBuildings,
+                                      colorGreenspace: kovaGreen,
+                                      colorLand: kovaLand,
+                                      colorWater: kovaWater))
                 // Ask for the display's full rate; the system picks what it can give. Everything
                 // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
                 // and a 120Hz ProMotion one cover the same ground per second.
@@ -372,6 +354,22 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         case .dusk: .dusk
         case .night: .night
         }
+    }
+
+    // Kova's own base map: warm paper land, sage parks and deep teal water, with darker versions
+    // for the dusk and night presets.
+    private var isDarkPreset: Bool { lightPreset == .night || lightPreset == .dusk }
+    private var kovaLand: StyleColor {
+        StyleColor(isDarkPreset ? UIColor(red: 0.09, green: 0.12, blue: 0.13, alpha: 1)
+                                : UIColor(red: 0.96, green: 0.94, blue: 0.89, alpha: 1))
+    }
+    private var kovaGreen: StyleColor {
+        StyleColor(isDarkPreset ? UIColor(red: 0.12, green: 0.20, blue: 0.16, alpha: 1)
+                                : UIColor(red: 0.74, green: 0.83, blue: 0.68, alpha: 1))
+    }
+    private var kovaWater: StyleColor {
+        StyleColor(isDarkPreset ? UIColor(red: 0.03, green: 0.20, blue: 0.25, alpha: 1)
+                                : UIColor(red: 0.55, green: 0.80, blue: 0.84, alpha: 1))
     }
 
     private var ornaments: OrnamentOptions {

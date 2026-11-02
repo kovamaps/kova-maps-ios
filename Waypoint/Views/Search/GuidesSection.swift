@@ -20,7 +20,7 @@ struct GuidesSection: View {
     var body: some View {
         if !guides.guides.isEmpty {
             Section {
-                SectionHeader(title: "Guides", showsChevron: false)
+                SectionHeader(title: "Collections", showsChevron: false)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
                         ForEach(guides.guides) { guide in

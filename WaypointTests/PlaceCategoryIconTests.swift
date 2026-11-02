@@ -20,7 +20,7 @@ struct PlaceCategoryIconTests {
         #expect(PlaceCategoryIcon.icon(for: "City College of New York").symbol == "graduationcap.fill")
     }
 
-    @Test func anUnmatchedAddressGetsApplesPinNotAGreyDisc() {
+    @Test func anUnmatchedAddressGetsAPinNotAGreyDisc() {
         let icon = PlaceCategoryIcon.icon(for: "77 Varet St")
         #expect(icon.symbol == "mappin")
         #expect(icon.color != .gray)

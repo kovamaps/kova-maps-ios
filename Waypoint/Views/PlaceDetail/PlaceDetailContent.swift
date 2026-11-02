@@ -514,7 +514,7 @@ struct PlaceDetailContent: View {
     @ViewBuilder
     private func lookAroundSection() -> some View {
         if let scene = lookAroundScene {
-            sectionContainer(title: "Look Around") {
+            sectionContainer(title: "See the street") {
                 Button {
                     isShowingLookAround = true
                 } label: {

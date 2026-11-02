@@ -339,7 +339,7 @@ struct DepartureBoard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Upcoming Departures")
+            Text("Next up")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
 

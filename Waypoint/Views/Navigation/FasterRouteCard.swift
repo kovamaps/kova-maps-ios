@@ -22,9 +22,9 @@ struct FasterRouteCard: View {
                 .font(.system(size: 18, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 40, height: 40)
-                .background(Color.green, in: Circle())
+                .background(Brand.accent, in: Brand.smallTile)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Faster Route Available")
+                Text("Quicker way found")
                     .font(.headline)
                 Text(offer.route.summary.isEmpty
                      ? "Saves \(offer.savedMinutes) min"
@@ -48,7 +48,7 @@ struct FasterRouteCard: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 18)
                 .frame(height: 40)
-                .background(Color.green, in: Capsule())
+                .background(Brand.accent, in: Brand.smallTile)
                 .buttonStyle(.plain)
                 .accessibilityLabel("Take faster route, saves \(offer.savedMinutes) minutes")
                 .accessibilityIdentifier("acceptFasterRoute")

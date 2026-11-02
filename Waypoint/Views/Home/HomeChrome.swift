@@ -40,12 +40,14 @@ struct HomeSearchPill: View {
         HStack(spacing: 4) {
             Button(action: onSearch) {
                 HStack(spacing: 12) {
-                    Image(systemName: "mappin.circle.fill")
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, Color.accentColor)
-                        .scaledFont(size: 26, relativeTo: .title2)
+                    Brand.Kite()
+                        .fill(.white)
+                        .frame(width: 13, height: 19)
+                        .rotationEffect(.degrees(20))
+                        .frame(width: 32, height: 32)
+                        .background(Brand.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .accessibilityHidden(true)
-                    Text("Search here")
+                    Text("Where to?")
                         .font(.body)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -56,7 +58,7 @@ struct HomeSearchPill: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Search here")
+            .accessibilityLabel("Where to?")
             .accessibilityIdentifier("homeSearchPill")
 
             Button(action: onVoice) {
@@ -85,7 +87,7 @@ struct HomeSearchPill: View {
             .accessibilityIdentifier("profileButton")
             .padding(.trailing, 4)
         }
-        .glassEffect(.regular.interactive(), in: Capsule())
+        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 }
 
@@ -112,7 +114,7 @@ struct HomeCategoryChips: View {
                                 .padding(.vertical, 9)
                                 .glassEffect(
                                     isActive ? .regular.tint(.accentColor).interactive() : .regular.interactive(),
-                                    in: Capsule()
+                                    in: Brand.smallTile
                                 )
                         }
                         .buttonStyle(.plain)
@@ -132,8 +134,8 @@ struct HomeCategoryChips: View {
     }
 }
 
-/// A single round glass map button — layers, recenter.
-struct HomeGlassCircleButton: View {
+/// A single glass tile map button — layers, recenter.
+struct HomeGlassTileButton: View {
     let systemName: String
     var tint: Color = .primary
     let accessibilityLabel: String
@@ -144,12 +146,12 @@ struct HomeGlassCircleButton: View {
             Image(systemName: systemName)
                 .scaledFont(size: 18, weight: .medium, relativeTo: .body)
                 .foregroundStyle(tint)
-                .frame(width: 52, height: 52)
-                .contentShape(Circle())
+                .frame(width: 48, height: 48)
+                .contentShape(Brand.tile)
                 .contentTransition(.symbolEffect(.replace))
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Circle())
+        .glassEffect(.regular.interactive(), in: Brand.tile)
         .accessibilityLabel(accessibilityLabel)
     }
 }
@@ -160,14 +162,14 @@ struct HomeDirectionsButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
-                .scaledFont(size: 22, weight: .semibold, relativeTo: .title3)
+            Text("Go")
+                .scaledFont(size: 19, weight: .bold, relativeTo: .title3)
                 .foregroundStyle(.white)
-                .frame(width: 58, height: 58)
-                .contentShape(RoundedRectangle(cornerRadius: 18))
+                .frame(width: 66, height: 48)
+                .contentShape(Brand.tile)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.tint(.accentColor).interactive(), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .glassEffect(.regular.tint(.accentColor).interactive(), in: Brand.tile)
         .accessibilityLabel("Directions")
         .accessibilityIdentifier("homeDirectionsButton")
     }
@@ -361,8 +363,8 @@ struct DiscoverTabView: View {
                         .listRowBackground(Color.clear)
                     }
                 }
-                GuideShelf(title: "Guides", guides: guides) { openGuide = $0 }
-                GuideShelf(title: "City Guides", guides: cityGuides) { openGuide = $0 }
+                GuideShelf(title: "Collections", guides: guides) { openGuide = $0 }
+                GuideShelf(title: "Cities", guides: cityGuides) { openGuide = $0 }
                 DiscoverSections(discover: searchViewModel.discover, currentLocation: currentLocation) { place in
                     show(place)
                 }

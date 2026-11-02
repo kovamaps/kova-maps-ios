@@ -14,7 +14,7 @@ struct NavigationBanner: View {
     var nextManeuverIcon: String = "arrow.up"
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center, spacing: 16) {
                 Image(systemName: currentManeuverIcon)
                     .scaledFont(size: 30, weight: .bold, relativeTo: .title)
@@ -39,14 +39,13 @@ struct NavigationBanner: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 18)
-            .padding(.top, 14)
-            .padding(.bottom, nextInstruction == nil ? 16 : 12)
+            .padding(.vertical, 14)
+            .glassEffect(.regular.tint(Brand.accentDeep.opacity(0.6)), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
 
-            // Apple renders the upcoming maneuver as a "Then" line on a slightly darker shelf
-            // inside the same panel, not as a second full-strength banner.
+            // The step after this one hangs off the card as its own small chip.
             if let nextInstruction {
                 HStack(spacing: 10) {
-                    Text("Then")
+                    Text("Next")
                         .scaledFont(size: 15, weight: .semibold, relativeTo: .subheadline)
                         .foregroundStyle(.white.opacity(0.75))
                     Image(systemName: nextManeuverIcon)
@@ -56,24 +55,14 @@ struct NavigationBanner: View {
                         .scaledFont(size: 15, relativeTo: .subheadline)
                         .foregroundStyle(.white.opacity(0.9))
                         .lineLimit(1)
-                    Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 11)
-                .frame(maxWidth: .infinity)
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(Color.white.opacity(0.18))
-                        .frame(height: 0.5)
-                        .padding(.horizontal, 16)
-                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .glassEffect(.regular.tint(Brand.accentDeep.opacity(0.6)), in: Brand.tile)
             }
         }
         // Tinted dark so the white maneuver text reads on any map light — on a Day map the
         // untinted glass went near-white and "Head east" all but vanished.
-        // Liquid Glass stays, tinted dark so the white text reads on any map light, with a faint
-        // teal wash so the card carries the brand rather than Apple's neutral grey.
-        .glassEffect(.regular.tint(Brand.accentDeep.opacity(0.6)), in: RoundedRectangle(cornerRadius: 28, style: .continuous))
         .padding(.horizontal, 10)
         .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
         // Scales with the user's text size, but capped: past accessibility1 the maneuver text

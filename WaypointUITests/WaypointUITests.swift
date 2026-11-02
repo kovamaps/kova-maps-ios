@@ -219,7 +219,7 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(app.buttons["trending-1"].waitForExistence(timeout: 25), "Discover shelves should load first")
 
         // Guides render below Trending, so scroll until a card is actually hittable.
-        let guidesHeader = app.staticTexts["Guides"]
+        let guidesHeader = app.staticTexts["Collections"]
         var attempts = 0
         while !guidesHeader.exists && attempts < 8 {
             app.swipeUp()
@@ -244,7 +244,7 @@ final class WaypointUITests: XCTestCase {
         searchField.tap()
         XCTAssertTrue(app.buttons["trending-1"].waitForExistence(timeout: 25))
 
-        let header = app.staticTexts["City Guides"]
+        let header = app.staticTexts["Cities"]
         // The header can exist in the hierarchy while still sitting below the fold — the shelf's
         // cards render below it, so scrolling has to continue until the header is actually
         // hittable, not just present.

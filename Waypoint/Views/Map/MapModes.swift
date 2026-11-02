@@ -61,7 +61,7 @@ struct MapModesCard: View {
     var body: some View {
         VStack(spacing: 16) {
             ZStack {
-                Text("Map Modes")
+                Text("Map style")
                     .scaledFont(size: 20, weight: .bold, relativeTo: .title3)
                     .foregroundStyle(.primary)
 

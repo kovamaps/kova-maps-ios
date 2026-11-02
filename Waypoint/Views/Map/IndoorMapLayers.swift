@@ -258,7 +258,7 @@ struct IndoorFloorButton: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: Circle())
+                .glassEffect(.regular.interactive(), in: Brand.tile)
                 .accessibilityLabel("Floor \(currentLabel)")
                 .accessibilityHint("Shows the other floors")
                 .accessibilityIdentifier("indoorFloorButton")
@@ -285,7 +285,7 @@ struct IndoorBrowseButton: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Capsule())
+        .glassEffect(.regular.interactive(), in: Brand.tile)
         .accessibilityIdentifier("indoorBrowseButton")
     }
 

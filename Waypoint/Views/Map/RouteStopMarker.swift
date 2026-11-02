@@ -13,8 +13,8 @@ struct RouteStopMarker: View {
             .font(.caption.weight(.bold))
             .foregroundStyle(.white)
             .frame(width: 22, height: 22)
-            .background(Color.orange, in: Circle())
-            .overlay(Circle().stroke(.white, lineWidth: 2))
+            .background(Brand.accent, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(.white, lineWidth: 2))
             .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
             .accessibilityLabel("Stop \(number)")
     }

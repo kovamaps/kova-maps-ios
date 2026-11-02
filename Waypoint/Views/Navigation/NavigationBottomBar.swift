@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Bottom navigation card. Collapsed it's just arrival / min / mi; dragging or tapping expands it
 /// into the destination row plus Add Stop, Share ETA, Report an Incident, Voice Controls, and
-/// End Route — matching Apple Maps' navigation sheet.
+/// End trip.
 struct NavigationBottomBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let arrival: String
@@ -28,8 +28,8 @@ struct NavigationBottomBar: View {
         VStack(spacing: 0) {
             summaryRow
                 .padding(.horizontal, 18)
-                .padding(.top, 24)
-                .padding(.bottom, isExpanded ? 12 : 10)
+                .padding(.top, 14)
+                .padding(.bottom, isExpanded ? 12 : 14)
 
             if isExpanded {
                 expandedContent
@@ -39,23 +39,7 @@ struct NavigationBottomBar: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 34))
-        .overlay(alignment: .top) {
-            Button {
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded.toggle() }
-            } label: {
-                VStack(spacing: 0) {
-                    Capsule().fill(.secondary.opacity(0.5)).frame(width: 36, height: 4)
-                        .padding(.top, 10)
-                    Spacer(minLength: 0)
-                }
-                .frame(width: 80, height: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isExpanded ? "Collapse" : "Expand")
-            .accessibilityIdentifier("navigationBottomBarToggle")
-        }
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(.horizontal, 10)
         .contentShape(Rectangle())
         // Dragging can start anywhere on the card, but tap-to-expand belongs only to the
@@ -78,13 +62,32 @@ struct NavigationBottomBar: View {
         .accessibilityIdentifier("navigationBottomBar")
     }
 
+    /// Time left is the headline; arrival and distance share one quiet line under it.
     private var summaryRow: some View {
-        HStack {
-            stat(value: arrival, label: "arrival")
-            Spacer()
-            stat(value: minutes, label: "min")
-            Spacer()
-            stat(value: distanceValue, label: distanceUnit)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(minutes) min")
+                    .scaledFont(size: 30, weight: .bold, relativeTo: .title)
+                    .foregroundStyle(.primary)
+                Text("Arrive \(arrival) · \(distance)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded.toggle() }
+            } label: {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.up")
+                    .scaledFont(size: 16, weight: .bold, relativeTo: .body)
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .background(Color.primary.opacity(0.08), in: Brand.smallTile)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isExpanded ? "Collapse" : "Expand")
+            .accessibilityIdentifier("navigationBottomBarToggle")
         }
         .contentShape(Rectangle())
         .onTapGesture {
@@ -92,46 +95,19 @@ struct NavigationBottomBar: View {
         }
     }
 
-    /// `distance` arrives already formatted with its unit ("0.4 mi"), so it gets split back apart
-    /// to sit under the big number the way Apple stacks it. It used to be hardcoded to "mi",
-    /// which was simply wrong on a phone set to kilometres.
-    private var distanceParts: (value: String, unit: String) {
-        let parts = distance.split(separator: " ", maxSplits: 1)
-        guard parts.count == 2 else { return (distance, "") }
-        return (String(parts[0]), String(parts[1]))
-    }
-
-    private var distanceValue: String { distanceParts.value }
-    private var distanceUnit: String { distanceParts.unit }
-
-    private func stat(value: String, label: String) -> some View {
-        VStack(spacing: 0) {
-            Text(value)
-                .scaledFont(size: 26, weight: .semibold, relativeTo: .title2)
-                .foregroundStyle(.primary)
-            Text(label)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
     private var expandedContent: some View {
         VStack(spacing: 12) {
             destinationRow
 
-            VStack(spacing: 0) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                 if isDriving {
-                actionRow(icon: "plus", tint: Brand.accent, title: "Add Stop", action: onAddStop)
-                Divider().padding(.leading, 56)
+                    actionRow(icon: "plus", tint: Brand.accent, title: "Add Stop", action: onAddStop)
                 }
                 shareETARow
-                Divider().padding(.leading, 56)
                 if isDriving {
-                actionRow(icon: "exclamationmark.bubble.fill", tint: .red, title: "Report an Incident", action: onReportIncident)
-                Divider().padding(.leading, 56)
+                    actionRow(icon: "exclamationmark.bubble.fill", tint: Brand.warm, title: "Report", action: onReportIncident)
                 }
                 actionRow(icon: "list.bullet", tint: Brand.accent, title: "Details", action: onShowDetails)
-                Divider().padding(.leading, 56)
                 actionRow(
                     icon: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                     tint: .secondary,
@@ -140,19 +116,18 @@ struct NavigationBottomBar: View {
                 )
                 if isDriving {
                     actionRow(icon: "exclamationmark.bubble", tint: .secondary,
-                              title: alertsOnly ? "Alerts Only: On" : "Alerts Only: Off",
+                              title: alertsOnly ? "Alerts Only" : "All Alerts",
                               action: onToggleAlertsOnly)
                 }
             }
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
 
             Button(action: onEndRoute) {
-                Text("End Route")
+                Text("End trip")
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 15)
-                    .background(.red, in: RoundedRectangle(cornerRadius: 16))
+                    .background(Brand.warm, in: Brand.tile)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("endRouteButton")
@@ -161,9 +136,11 @@ struct NavigationBottomBar: View {
 
     private var destinationRow: some View {
         HStack(spacing: 12) {
-            Image(systemName: "mappin.circle.fill")
-                .scaledFont(size: 32, relativeTo: .title)
-                .foregroundStyle(.white, .pink)
+            Image(systemName: "mappin")
+                .scaledFont(size: 16, weight: .bold, relativeTo: .body)
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(Brand.warm, in: Brand.smallTile)
             Text(destinationName)
                 .font(.title3)
                 .lineLimit(1)
@@ -176,7 +153,7 @@ struct NavigationBottomBar: View {
                         .scaledFont(size: 17, relativeTo: .body)
                         .foregroundStyle(Brand.accent)
                         .frame(width: 38, height: 38)
-                        .background(.quaternary, in: Circle())
+                        .background(.quaternary, in: Brand.smallTile)
                 }
                 .buttonStyle(.plain)
             }
@@ -192,19 +169,7 @@ struct NavigationBottomBar: View {
     /// once, same as sharing any other piece of text.
     private var shareETARow: some View {
         ShareLink(item: shareText) {
-            HStack(spacing: 14) {
-                Image(systemName: "person.crop.circle.badge.plus")
-                    .scaledFont(size: 20, relativeTo: .title3)
-                    .foregroundStyle(.green)
-                    .frame(width: 30)
-                Text("Share Current ETA")
-                    .font(.title3)
-                    .foregroundStyle(.primary)
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .contentShape(Rectangle())
+            actionTile(icon: "person.crop.circle.badge.plus", tint: Brand.accent, title: "Share ETA")
         }
         .buttonStyle(.plain)
     }
@@ -215,20 +180,26 @@ struct NavigationBottomBar: View {
 
     private func actionRow(icon: String, tint: Color, title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: icon)
-                    .scaledFont(size: 20, relativeTo: .title3)
-                    .foregroundStyle(tint)
-                    .frame(width: 30)
-                Text(title)
-                    .font(.title3)
-                    .foregroundStyle(.primary)
-                Spacer()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .contentShape(Rectangle())
+            actionTile(icon: icon, tint: tint, title: title)
         }
         .buttonStyle(.plain)
+    }
+
+    private func actionTile(icon: String, tint: Color, title: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon)
+                .scaledFont(size: 20, relativeTo: .title3)
+                .foregroundStyle(tint)
+                .frame(height: 26)
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(Color.primary.opacity(0.07), in: Brand.tile)
+        .contentShape(Brand.tile)
     }
 }

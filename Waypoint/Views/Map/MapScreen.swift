@@ -970,7 +970,7 @@ struct MapScreen: View {
             // `Marker(item:)` rather than `Marker(_:coordinate:)`: the item form is what
             // MapKit can tie to a `MapSelection`, so this pin is now tappable instead of
             // being a shape drawn on the map.
-            placePin(result.mapItem, color: .indigo, symbol: "mappin")
+            placePin(result.mapItem, color: Brand.warm, symbol: "mappin")
         }
         // Browsing a category drops a pin for every hit, the way Apple fills the map
         // when you tap "Restaurants" — the list alone told you what was nearby without
@@ -983,7 +983,7 @@ struct MapScreen: View {
         // is skipped here and redrawn above in its selected tint.
         ForEvery(searchViewModel.categoryPins) { pin in
             if pin.mapItem !== searchViewModel.selectedResult?.mapItem {
-                placePin(pin.mapItem, color: .orange, symbol: searchViewModel.categorySymbol)
+                placePin(pin.mapItem, color: Brand.accent, symbol: searchViewModel.categorySymbol)
             }
         }
         // Numbered rather than three identical pins: the whole point of a stop list is the
@@ -1031,7 +1031,7 @@ struct MapScreen: View {
                         coordinates: option.coordinates,
                         color: directionsViewModel.mode == .walking ? Color(.systemGray2) : RouteLineStyle.alternate,
                         width: directionsViewModel.mode == .walking ? 4.5 : 7,
-                        dash: directionsViewModel.mode == .walking ? [1, 12] : [],
+                        dash: directionsViewModel.mode == .walking ? [1, 12] : [10, 10],
                         casingWidth: directionsViewModel.mode == .walking ? 1.5 : 3
                     )
                 }
@@ -1143,9 +1143,13 @@ struct MapScreen: View {
                     Image(systemName: symbol)
                         .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(.white)
-                        .padding(10)
-                        .background(color, in: Circle())
-                        .overlay(Circle().stroke(.white, lineWidth: 2))
+                        .padding(9)
+                        .background(color, in: Brand.smallTile)
+                        .overlay(Brand.smallTile.stroke(.white, lineWidth: 2))
+                        .overlay(alignment: .bottom) {
+                            Brand.Stem().fill(.white).frame(width: 12, height: 7).offset(y: 7)
+                        }
+                        .padding(.bottom, 5)
                     Text(item.name ?? "Place")
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
@@ -1736,92 +1740,94 @@ struct MapScreen: View {
             .padding(.top, 8)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { homeChromeHeight = $0 }
 
-            HStack(alignment: .top) {
-                Spacer()
-                HomeGlassCircleButton(systemName: "square.3.layers.3d", accessibilityLabel: "Map modes") {
-                    Haptics.tap()
-                    homeSheet = .mapModes
-                }
-                .accessibilityIdentifier("mapModesButton")
-            }
-            .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
-            .padding(.top, isWideLayout ? Self.wideCornerInset : 12)
-            .overlay(alignment: .top) {
-                if searchViewModel.showSearchHereButton {
-                    searchHereOverlay
-                        .padding(.top, 12)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
+            if searchViewModel.showSearchHereButton {
+                searchHereOverlay
+                    .padding(.top, 12)
+                    .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             Spacer()
 
-            HStack(alignment: .bottom) {
-                if isCloseEnoughForStreetControls || indoor.isShowing {
-                    GlassEffectContainer(spacing: 4) {
-                        VStack(spacing: 4) {
-                            if indoor.levels.count > 1 {
-                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
-                            }
-                            ClearMapButton {
-                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
-                                    viewModel.toggle3D(from: currentCamera)
-                                }
-                            } label: {
-                                Text(is3D ? "2D" : "3D")
-                                    .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
-                            }
-                            LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
+            VStack(spacing: 10) {
+                if indoor.isShowing {
+                    HStack(spacing: 8) {
+                        if indoor.levels.count > 1 {
+                            IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
                         }
+                        if let venue = indoor.venueName {
+                            IndoorBrowseButton(venueName: venue) {
+                                Haptics.tap()
+                                isShowingVenueDirectory = true
+                            }
+                        }
+                        Spacer()
                     }
-                    .padding(.bottom, Self.creditsClearance)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                if indoor.isShowing, let venue = indoor.venueName {
-                    IndoorBrowseButton(venueName: venue) {
-                        Haptics.tap()
-                        isShowingVenueDirectory = true
-                    }
-                    .padding(.leading, 8)
-                    .padding(.bottom, Self.creditsClearance)
-                }
-                Spacer()
-                GlassEffectContainer(spacing: 12) {
-                    VStack(spacing: 12) {
-                        if isMapRotated {
-                            CompassRoseButton(heading: currentCamera?.heading ?? 0) {
-                                if trackingMode == .followHeading { trackingMode = .follow }
-                                withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
-                                    viewModel.resetHeading(from: currentCamera)
-                                }
-                            }
-                            .transition(.scale.combined(with: .opacity))
-                        }
-                        HomeGlassCircleButton(
-                            systemName: trackingMode.locationSymbol,
-                            tint: trackingMode == .off ? .primary : .accentColor,
-                            accessibilityLabel: trackingMode == .off ? "Recenter on my location" : "Following my location",
-                            action: handleLocationButtonTap
-                        )
-                        .accessibilityIdentifier("locationButton")
-                        HomeDirectionsButton {
-                            Haptics.tap()
-                            if let selected = searchViewModel.selectedResult {
-                                directionsViewModel.start(destination: selected.mapItem, from: viewModel.currentLocation)
-                            } else {
-                                routesToNextSelection = true
-                                openSearch(focus: true)
-                            }
-                        }
-                    }
+                // Falls back to the shorter row where a narrow window can't fit street view.
+                ViewThatFits(in: .horizontal) {
+                    homeDock(includesStreetView: true)
+                    homeDock(includesStreetView: false)
                 }
             }
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
-            .padding(.bottom, 12)
+            // Clears the Mapbox wordmark, which must stay visible at the bottom left.
+            .padding(.bottom, Self.creditsClearance)
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)
         .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
+    }
+
+    /// Kova's one control dock: a single row of glass tiles at the bottom of the map, ending in Go.
+    private func homeDock(includesStreetView: Bool) -> some View {
+        GlassEffectContainer(spacing: 6) {
+            HStack(spacing: 6) {
+                if isMapRotated {
+                    CompassRoseButton(heading: currentCamera?.heading ?? 0) {
+                        if trackingMode == .followHeading { trackingMode = .follow }
+                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
+                            viewModel.resetHeading(from: currentCamera)
+                        }
+                    }
+                    .transition(.scale.combined(with: .opacity))
+                }
+                HomeGlassTileButton(systemName: "square.3.layers.3d", accessibilityLabel: "Map modes") {
+                    Haptics.tap()
+                    homeSheet = .mapModes
+                }
+                .accessibilityIdentifier("mapModesButton")
+                HomeGlassTileButton(
+                    systemName: trackingMode.locationSymbol,
+                    tint: trackingMode == .off ? .primary : .accentColor,
+                    accessibilityLabel: trackingMode == .off ? "Recenter on my location" : "Following my location",
+                    action: handleLocationButtonTap
+                )
+                .accessibilityIdentifier("locationButton")
+                if isCloseEnoughForStreetControls || indoor.isShowing {
+                    ClearMapButton {
+                        withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
+                            viewModel.toggle3D(from: currentCamera)
+                        }
+                    } label: {
+                        Text(is3D ? "2D" : "3D")
+                            .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
+                    }
+                    if includesStreetView {
+                        LookAroundButton(coordinate: mapCenter ?? viewModel.currentLocation?.coordinate)
+                    }
+                }
+                HomeDirectionsButton {
+                    Haptics.tap()
+                    if let selected = searchViewModel.selectedResult {
+                        directionsViewModel.start(destination: selected.mapItem, from: viewModel.currentLocation)
+                    } else {
+                        routesToNextSelection = true
+                        openSearch(focus: true)
+                    }
+                }
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var mapControlsOverlay: some View {
@@ -1835,7 +1841,7 @@ struct MapScreen: View {
             HStack(alignment: .bottom) {
                 if isCloseEnoughForStreetControls || indoor.isShowing || airportIndoor.isShowing {
                     GlassEffectContainer(spacing: 4) {
-                        VStack(spacing: 4) {
+                        HStack(spacing: 4) {
                             // Apple stacks the floor above 3D and Look Around inside a venue.
                             if airportIndoor.levels.count > 1 {
                                 IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.selectedLevel)
@@ -2069,7 +2075,7 @@ struct MapScreen: View {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.subheadline.weight(.semibold))
-                Text("Search Here")
+                Text("Search this area")
                     .font(.subheadline.weight(.semibold))
             }
             .foregroundStyle(.primary)
@@ -2077,7 +2083,7 @@ struct MapScreen: View {
             .padding(.vertical, 10)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Capsule())
+        .glassEffect(.regular.interactive(), in: Brand.tile)
         .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
     }
 
@@ -2114,7 +2120,7 @@ struct MapScreen: View {
                                 .contentTransition(.symbolEffect(.replace))
                         }
                         .buttonStyle(.plain)
-                        .glassEffect(.regular.interactive(), in: Circle())
+                        .glassEffect(.regular.interactive(), in: Brand.tile)
                         .accessibilityIdentifier("navigationLocationButton")
                         .accessibilityLabel(navigationLocationAccessibilityLabel)
                         .accessibilityValue(isCameraUserControlled
@@ -2299,7 +2305,7 @@ struct MapScreen: View {
             } message: { trip in
                 Text("Kova Maps was navigating to \(trip.destinationName) when it closed.")
             }
-            .confirmationDialog("Report an Incident", isPresented: $isReportingIncident, titleVisibility: .visible) {
+            .confirmationDialog("Report", isPresented: $isReportingIncident, titleVisibility: .visible) {
                 ForEach(ReportedIncident.Kind.allCases, id: \.self) { kind in
                     Button(kind.rawValue) {
                         guard let coordinate = viewModel.currentLocation?.coordinate else { return }
@@ -2361,7 +2367,7 @@ struct MapScreen: View {
     /// Route-overview / mute / report stack on the right, matching Apple Maps' nav controls.
     private var navigationSideButtons: some View {
         GlassEffectContainer(spacing: 0) {
-            VStack(spacing: 0) {
+            HStack(spacing: 0) {
                 Button {
                     if let route = navigationViewModel.route {
                         isCameraUserControlled = true
@@ -2379,7 +2385,7 @@ struct MapScreen: View {
                 .accessibilityLabel("Show whole route")
                 .accessibilityIdentifier("routeOverviewButton")
 
-                Divider().frame(width: 30).overlay(Color.primary.opacity(0.15))
+                Divider().frame(height: 30).overlay(Color.primary.opacity(0.15))
 
                 Button {
                     isSearchingAlongRoute = true
@@ -2389,7 +2395,7 @@ struct MapScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("searchAlongRouteButton")
 
-                Divider().frame(width: 30).overlay(Color.primary.opacity(0.15))
+                Divider().frame(height: 30).overlay(Color.primary.opacity(0.15))
 
                 Button {
                     voiceGuidance.isMuted.toggle()
@@ -2399,7 +2405,7 @@ struct MapScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("muteButton")
             }
-            .glassEffect(.regular.interactive(), in: Capsule())
+            .glassEffect(.regular.interactive(), in: Brand.tile)
         }
     }
 
@@ -2453,6 +2459,12 @@ private struct RouteTimeBubble: View {
                 in: RoundedRectangle(cornerRadius: 12)
             )
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(.white.opacity(isSelected ? 0.6 : 0.2), lineWidth: 1))
+            .overlay(alignment: .bottom) {
+                Brand.Stem()
+                    .fill(isSelected ? AnyShapeStyle(Brand.accent) : AnyShapeStyle(.ultraThickMaterial))
+                    .frame(width: 12, height: 6)
+                    .offset(y: 6)
+            }
             .shadow(radius: 2)
         }
         .buttonStyle(.plain)
@@ -2475,7 +2487,7 @@ private struct ClearMapButton<Label: View>: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Circle())
+        .glassEffect(.regular.interactive(), in: Brand.tile)
     }
 }
 
@@ -2488,7 +2500,7 @@ private struct FusedRightControls: View {
 
     var body: some View {
         GlassEffectContainer(spacing: 0) {
-            VStack(spacing: 0) {
+            HStack(spacing: 0) {
                 Button(action: onRecenter) {
                     Image(systemName: trackingMode.locationSymbol)
                         .scaledFont(size: 17, weight: .medium, relativeTo: .body)
@@ -2510,7 +2522,7 @@ private struct FusedRightControls: View {
                 }())
 
                 Divider()
-                    .frame(width: 30)
+                    .frame(height: 30)
                     .overlay(Color.primary.opacity(0.15))
 
                 // Apple opens a card of live previews here rather than a list of style names,
@@ -2526,7 +2538,7 @@ private struct FusedRightControls: View {
                 .accessibilityIdentifier("mapModesButton")
                 .accessibilityLabel("Map modes")
             }
-            .glassEffect(.regular.interactive(), in: Capsule())
+            .glassEffect(.regular.interactive(), in: Brand.tile)
         }
     }
 }
@@ -2557,7 +2569,7 @@ private struct LookAroundButton: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Circle())
+        .glassEffect(.regular.interactive(), in: Brand.tile)
         .accessibilityIdentifier("lookAroundButton")
         .task(id: coordinateKey) {
             await refreshScene()
@@ -2749,15 +2761,15 @@ private struct CompassRoseButton: View {
 
     var body: some View {
         Button(action: onReset) {
-            Image(systemName: "location.north.circle.fill")
-                .scaledFont(size: 24, weight: .medium, relativeTo: .title2)
-                .foregroundStyle(.red, .primary)
+            Brand.Kite()
+                .fill(Brand.warm)
+                .frame(width: 16, height: 26)
                 .frame(width: 48, height: 48)
                 .contentShape(Circle())
                 .rotationEffect(.degrees(-heading))
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Circle())
+        .glassEffect(.regular.interactive(), in: Brand.tile)
         .accessibilityLabel("Reset map to North")
     }
 }

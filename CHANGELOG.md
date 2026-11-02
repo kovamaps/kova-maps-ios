@@ -4,10 +4,17 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
-### Own identity, first pass (draft, not for merge) — November 1, 2026
+### Own identity (draft, not for merge) — November 2, 2026
 
-- Replace system blue with a single teal brand colour (`Brand`) for the route line, position puck, selection and tappable text, so the app no longer reads as Apple Maps blue. Transit line colours keep the MTA's own.
-- Navigation banner keeps Liquid Glass but is tinted deep teal and gets a teal turn tile.
+Replaces what still read as Apple Maps. Liquid Glass stays.
+
+- Position marker is a teal kite (a diamond until there's a compass fix) instead of a blue dot and cone. The compass needle and search mark use the same kite.
+- Map buttons are one horizontal dock of glass tiles at the bottom of the map, ending in Go. Round buttons and vertical pills are gone across browsing, directions and navigation.
+- Route is a teal ribbon with a white edge; alternates are dashed; time tags and place pins are tiles with a small point.
+- Base map has its own land, park and water colours, day and night.
+- Navigation: the next step is a separate chip under the turn card, and the bottom bar leads with time left and opens to a grid of tiles.
+- Rounded type across the app. Place icons use one colour rule instead of Apple's multi-colour discs.
+- Renames: "Where to?", Collections, Cities, Next up, Map style, Quicker way found, End trip, Search this area, See the street.
 
 ### Category results — October 30, 2026
 

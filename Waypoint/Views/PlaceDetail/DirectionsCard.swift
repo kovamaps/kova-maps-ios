@@ -745,12 +745,12 @@ private struct GoButton: View {
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            Text("GO")
+            Text("Go")
                 .scaledFont(size: 20, weight: .bold, design: .rounded, relativeTo: .title2)
                 .foregroundStyle(.white)
                 .frame(width: 62, height: 62)
-                .background(Color(red: 0.2, green: 0.82, blue: 0.35), in: RoundedRectangle(cornerRadius: 18))
-                .shadow(color: Color.green.opacity(0.3), radius: 6, y: 3)
+                .background(Brand.accent, in: Brand.tile)
+                .shadow(color: Brand.accent.opacity(0.3), radius: 6, y: 3)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("goButton")

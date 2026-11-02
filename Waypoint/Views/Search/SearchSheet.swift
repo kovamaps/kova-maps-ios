@@ -598,7 +598,7 @@ struct SearchSheet: View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
-            TextField(isAddingFavorite ? "Search to Add Favorite" : "Search Maps", text: $viewModel.queryText)
+            TextField(isAddingFavorite ? "Search to Add Favorite" : "Where to?", text: $viewModel.queryText)
                 .focused($isFieldFocused)
                 .submitLabel(.search)
                 .accessibilityIdentifier("searchField")
@@ -620,7 +620,7 @@ struct SearchSheet: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .glassEffect(.regular.interactive(), in: Capsule())
+        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         // The glass capsule's own interactive touch-tracking wins the first tap for its press
         // animation, so the TextField only picks up first-responder on a second tap. A
         // simultaneous gesture fires alongside that (never blocking it) and sets focus directly,
@@ -642,7 +642,7 @@ struct SearchSheet: View {
                 .foregroundStyle(.secondary)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Circle())
+        .glassEffect(.regular.interactive(), in: Brand.tile)
         .accessibilityIdentifier("profileButton")
     }
 
@@ -692,7 +692,7 @@ struct SearchSheet: View {
                             )
                         } label: {
                             HStack(spacing: 6) {
-                                Text(category.emoji).font(.callout)
+                                Image(systemName: category.symbol).font(.callout)
                                 Text(category.title).font(.callout.weight(.semibold))
                             }
                             .foregroundStyle(.primary)
@@ -707,7 +707,7 @@ struct SearchSheet: View {
                                 viewModel.activeCategory == category.title
                                     ? .regular.tint(Brand.accent.opacity(0.5)).interactive()
                                     : .regular.interactive(),
-                                in: Capsule()
+                                in: Brand.smallTile
                             )
                         }
                         .buttonStyle(.pressableRow)

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Kova's route colours: a teal line with a deeper teal edge, alternates in a pale teal, and traffic drawn as the whole width of the line in amber or red with its own edge.
+/// Kova's route: a teal ribbon with a white edge, alternates dashed in pale teal, and traffic drawn as the whole width of the line in amber or red with its own edge.
 ///
 /// The edge used to be the line colour mixed toward black, which turned the route navy-outlined
 /// and heavy — closer to Google's look than Apple's. Apple's edge is a deeper shade of the same
@@ -15,8 +15,8 @@ enum RouteLineStyle {
 
     /// The edge drawn under a line of `color`.
     static func edge(for color: Color) -> Color {
-        if color == blue || color == .blue { return blueEdge }
-        if color == alternate { return alternateEdge }
+        if color == blue || color == .blue { return .white }
+        if color == alternate { return .white.opacity(0.75) }
         return color.mix(with: .black, by: 0.25)
     }
 
