@@ -136,7 +136,7 @@ final class SearchViewModel {
                     )
                 }
                 if Task.isCancelled { return }
-                categoryResults = places
+                categoryResults = places.filtered(primarilyOf: includedTypes)
                 if places.isEmpty {
                     categoryErrorMessage = "No \(title.lowercased()) found within 30 miles."
                 }

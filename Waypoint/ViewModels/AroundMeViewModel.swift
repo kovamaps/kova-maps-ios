@@ -72,7 +72,7 @@ final class AroundMeViewModel {
                     )
                 }
                 if Task.isCancelled { return }
-                results = places
+                results = places.filtered(primarilyOf: category.includedTypes)
             } catch {
                 if Task.isCancelled { return }
                 errorMessage = "Couldn't load nearby \(category.title.lowercased())."
