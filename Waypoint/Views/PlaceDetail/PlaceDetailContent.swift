@@ -98,7 +98,10 @@ struct PlaceDetailContent: View {
             .scrollClipDisabled(false)
             .coordinateSpace(name: "placeDetailScroll")
 
+            // Out to the card's real corners while they're clear of the status column; the safe
+            // area stopped the close button well short of the right edge.
             floatingHeaderControls
+                .usesFullWidthBelowStatusColumn()
                 .clearsReservedRegions()
         }
         .task(id: result.id) {

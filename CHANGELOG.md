@@ -6,6 +6,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Explore map
 
+- Move the place card's save and close buttons to the card's right corner on iPhone Duo's closed screen.
 - Hide the weather pill during directions on iPhone Duo's closed screen, where it collided with the 3D button.
 - Stretch category search results across the full width on iPhone Duo's closed screen. A title row fills the space beside the status-bar column and the list starts below it, so cards keep one size and never scroll under the clock.
 - Use the same full-width layout on the search home and typed suggestions, and let the directions card fill the width while it sits below the status-bar column.
