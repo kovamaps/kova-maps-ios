@@ -176,14 +176,21 @@ struct WaypointSearchScreen: View {
         .padding(.horizontal, 20)
     }
 
+    /// Bottom of the clock and signal stack on iPhone Duo's closed screen, in points from the top
+    /// of the screen. The occlusion region only covers the camera corner, not the clock, so no
+    /// API reports this; it's measured from the device.
+    private static let closedScreenStatusStackBottom: CGFloat = 165
+
     private static func statusColumnBottom(in proxy: GeometryProxy) -> CGFloat {
-        guard #available(iOS 27.1, *) else { return 0 }
-        let bounds = CGRect(origin: .zero, size: proxy.size)
-        // Only a corner region: anything reaching far down the page can't be built around.
-        return proxy.reservedRegions(kind: .occlusion)
-            .filter { $0.frame.intersects(bounds) && $0.frame.minY < bounds.midY && $0.frame.maxY < bounds.height * 0.4 }
-            .map(\.frame.maxY)
-            .max() ?? 0
+        // A wide trailing inset on a portrait window is the side status-bar column.
+        guard proxy.safeAreaInsets.trailing >= 60, proxy.size.height > proxy.size.width else { return 0 }
+        var bottom = closedScreenStatusStackBottom - proxy.frame(in: .global).minY
+        if #available(iOS 27.1, *) {
+            // A Live Activity grows the camera region; stay below it when it's taller than the stack.
+            let regions = proxy.reservedRegions(kind: .occlusion).filter { $0.frame.maxY < proxy.size.height * 0.4 }
+            bottom = max(bottom, regions.map(\.frame.maxY).max() ?? 0)
+        }
+        return bottom
     }
 
     private var list: some View {
