@@ -274,8 +274,12 @@ struct MapScreen: View {
                     homeControlsOverlay
                         .transition(.opacity)
                 }
-                weatherWidgetOverlay
-                    .transition(.opacity)
+                // The Duo's closed screen has too little map above the directions card for the
+                // weather pill and the 3D and Look Around buttons; the route matters more.
+                if !(directionsViewModel.isActive && StatusColumn.isPresent) {
+                    weatherWidgetOverlay
+                        .transition(.opacity)
+                }
             }
             if navigationViewModel.isActive {
                 navigationOverlay
