@@ -30,16 +30,22 @@ struct DirectionsCard: View {
     private var isExpanded: Bool { detent == .large }
     private var isCollapsed: Bool { detent == .directionsCollapsed }
 
+    /// True while the card's top sits below the closed iPhone Duo's clock and signal column.
+    @State private var isBelowStatusColumn = false
+
     var body: some View {
         VStack(spacing: 0) {
             // Header stays pinned so the close button is reachable at every detent height.
             header
                 .padding(.horizontal)
+                .bleedsThroughHorizontalSafeArea(when: isBelowStatusColumn)
                 // Collapsed hugs its own content the way Apple's peek does. The 44pt clearance is
                 // sized for the taller detents, where content sits below the header — leaving it
                 // in place when there's nothing underneath is what left the dead band under
                 // "Options".
-                .padding(.top, isCollapsed ? 20 : (StatusColumn.isPresent ? 22 : 44))
+                // Expanded on the closed iPhone Duo, this also lowers the rows that follow the mode
+                // picker to below the clock, so they can take the full width.
+                .padding(.top, isCollapsed ? 20 : (hasStatusColumn && !isExpanded ? 22 : (hasStatusColumn ? 52 : 44)))
                 .padding(.bottom, isCollapsed ? 8 : 4)
 
             // A ScrollView always fills its container regardless of how tall its content
@@ -51,7 +57,15 @@ struct DirectionsCard: View {
             // top off — which is how the mode picker ended up jammed under the grabber with the
             // title, Options and close button pushed off screen entirely.
             if !isCollapsed {
-                if isExpanded || dynamicTypeSize.isAccessibilitySize {
+                // Pinned on the Duo: it's level with the clock when expanded, so it can't scroll
+                // or share the full width of the rows below it.
+                if hasStatusColumn {
+                    modePicker
+                        .padding(.horizontal)
+                        .bleedsThroughHorizontalSafeArea(when: isBelowStatusColumn)
+                        .padding(.bottom, 12)
+                }
+                if isExpanded || dynamicTypeSize.isAccessibilitySize || hasOverflowingStops {
                     ScrollView {
                         contentStack
                     }
@@ -62,8 +76,14 @@ struct DirectionsCard: View {
                 }
             }
         }
-        .usesFullWidthBelowStatusColumn()
-        .fixedSize(horizontal: false, vertical: !isExpanded && !dynamicTypeSize.isAccessibilitySize)
+        .fixedSize(horizontal: false, vertical: !isExpanded && !dynamicTypeSize.isAccessibilitySize && !hasOverflowingStops)
+        .background {
+            GeometryReader { proxy in
+                Color.clear.onChange(of: hasStatusColumn && StatusColumn.bottom(in: proxy) <= 0, initial: true) { _, below in
+                    isBelowStatusColumn = below
+                }
+            }
+        }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.mode)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.selectedRouteID)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.isCalculating)
@@ -77,7 +97,7 @@ struct DirectionsCard: View {
 
     private var contentStack: some View {
         VStack(spacing: 12) {
-            modePicker
+            if !hasStatusColumn { modePicker }
             endpointsCard
             optimizeStopsRow
             if showsTiming {
@@ -127,7 +147,14 @@ struct DirectionsCard: View {
         }
         .padding(.horizontal)
         .padding(.bottom, 0)
+        .bleedsThroughHorizontalSafeArea(when: hasStatusColumn)
     }
+
+    private var hasStatusColumn: Bool { StatusColumn.isPresent }
+
+    /// The closed Duo's card is sized for the usual two rows and Add Stop; added stops scroll
+    /// rather than overflow, which would clip the header.
+    private var hasOverflowingStops: Bool { hasStatusColumn && !viewModel.stops.isEmpty }
 
     // MARK: Header
 
@@ -451,17 +478,17 @@ struct DirectionsCard: View {
                             onShowSteps(option)
                         }
                     )
-                    .padding(.bottom, 14)
+                    .padding(.bottom, hasStatusColumn ? 0 : 14)
                     .tag(option.id)
                 } else {
                     routeCard(option, isSelected: false)
                         // Route card sits just clear of the page dots.
-                        .padding(.bottom, 14)
+                        .padding(.bottom, hasStatusColumn ? 0 : 14)
                         .tag(option.id)
                 }
             }
         }
-        .tabViewStyle(.page(indexDisplayMode: viewModel.routeOptions.count > 1 ? .always : .never))
+        .tabViewStyle(.page(indexDisplayMode: viewModel.routeOptions.count > 1 && !hasStatusColumn ? .always : .never))
         .indexViewStyle(.page(backgroundDisplayMode: .interactive))
         // Fixed on purpose: letting this fill the sheet stretched the TabView, which clipped the
         // route card and laid the page dots over it.
@@ -469,8 +496,25 @@ struct DirectionsCard: View {
         // The route card sits centred in this frame and the dots pin to its bottom, so making it
         // taller is what moves both down the card — measured against Apple, whose route card
         // ends ~70px lower and whose dots sit ~30px nearer the card's bottom edge than ours did.
-        .frame(height: viewModel.mode == .transit ? 170 : (StatusColumn.isPresent ? 124 : 140))
+        .frame(height: hasStatusColumn ? (viewModel.mode == .transit ? 140 : 96) : (viewModel.mode == .transit ? 170 : 140))
         .accessibilityIdentifier("routePager")
+        .overlay(alignment: .bottom) {
+            // The system dots reserve about 30pt and landed on the card in the Duo's shorter
+            // frame, so here they're drawn clear below it.
+            if hasStatusColumn, viewModel.routeOptions.count > 1 { routeDots.offset(y: 16) }
+        }
+        .padding(.bottom, hasStatusColumn && viewModel.routeOptions.count > 1 ? 16 : 0)
+    }
+
+    private var routeDots: some View {
+        HStack(spacing: 8) {
+            ForEach(viewModel.routeOptions) { option in
+                Circle()
+                    .fill(option.id == (viewModel.selectedRoute?.id ?? viewModel.routeOptions.first?.id) ? Color.primary : Color.secondary.opacity(0.4))
+                    .frame(width: 7, height: 7)
+            }
+        }
+        .accessibilityHidden(true)
     }
 
     /// Swiping the pager is the same act as picking that route, so it drives the map selection.

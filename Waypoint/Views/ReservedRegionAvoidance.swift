@@ -5,8 +5,8 @@ extension View {
     /// status-bar column. The safe area reserves that whole right edge though the status bar
     /// only sits in the top corner, so a card that honours it everywhere framed its photos with
     /// a dead strip; with photos bleeding through it, the inset reads as margin around text.
-    func bleedsThroughHorizontalSafeArea() -> some View {
-        modifier(BleedsThroughHorizontalSafeArea())
+    func bleedsThroughHorizontalSafeArea(when isEnabled: Bool = true) -> some View {
+        modifier(BleedsThroughHorizontalSafeArea(isEnabled: isEnabled))
     }
 
     /// Pads the trailing edge just enough to clear any reserved region this view overlaps, and
@@ -17,15 +17,16 @@ extension View {
 }
 
 private struct BleedsThroughHorizontalSafeArea: ViewModifier {
+    let isEnabled: Bool
     @State private var insets = EdgeInsets()
 
     func body(content: Content) -> some View {
         // Ignoring the safe area inside the bled frame keeps the row's own children (a row of
         // stretching buttons, a card's background) from re-insetting for the same column.
         content
-            .ignoresSafeArea(.container, edges: .horizontal)
-            .padding(.leading, -insets.leading)
-            .padding(.trailing, -insets.trailing)
+            .ignoresSafeArea(.container, edges: isEnabled ? .horizontal : [])
+            .padding(.leading, isEnabled ? -insets.leading : 0)
+            .padding(.trailing, isEnabled ? -insets.trailing : 0)
             .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets = $0 }
     }
 }
