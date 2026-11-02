@@ -48,9 +48,12 @@ private struct FullWidthBelowStatusColumn: ViewModifier {
     func body(content: Content) -> some View {
         content
             .ignoresSafeArea(.container, edges: isBelow ? .horizontal : [])
-            .onGeometryChange(for: Bool.self) { proxy in
-                let bottom = StatusColumn.bottom(in: proxy)
-                return StatusColumn.isPresent && bottom <= 0
-            } action: { isBelow = $0 }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.onChange(of: StatusColumn.isPresent && StatusColumn.bottom(in: proxy) <= 0, initial: true) { _, below in
+                        isBelow = below
+                    }
+                }
+            }
     }
 }
