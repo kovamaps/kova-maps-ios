@@ -4,6 +4,10 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Rural search — October 30, 2026
+
+- Category and Around Me searches widen from 5–8 km to 50 km when nothing is found, so rural areas find the nearest town; the empty message now says "within 30 miles".
+
 ### Documentation
 
 - Make this edition the repository's front page: describe Waypoint as its own Mapbox-rendered app, add a table of what Mapbox does versus Apple frameworks, Google, Supabase and the MTA, add the Mapbox token to setup, and link to the parked MapKit edition on `main`.
