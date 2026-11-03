@@ -6,6 +6,8 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Fixes
 
+- Clear navigation camera padding when applying a browsing camera or place flight in Mapbox.
+
 - Preserve saved disk-cache entries when the app backgrounds before that cache has been read.
 
 ### Documentation
