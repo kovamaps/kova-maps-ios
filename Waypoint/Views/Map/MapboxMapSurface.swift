@@ -245,11 +245,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     proxy.map?.setTileCacheBudget(size: .megabytes(160))
                     puckFeed.install(on: proxy)
                     puckFeed.push(puck)
-                    if !reduceMotion, scenePhase == .active, let map = proxy.map {
+                    if glide, scenePhase == .active, let map = proxy.map {
                         glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                        glideDriver.followsCamera = glide
+                        glideDriver.followsCamera = true
                         glideDriver.courseUp = courseUp
-                        if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+                        if let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
                     }
                     guard !appliedInitialCamera else { return }
                     appliedInitialCamera = true
@@ -273,7 +273,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                           heading: camera.bearing, pitch: camera.pitch)))
                 }
                 .onChange(of: puck) { _, value in
-                    if !reduceMotion { glideDriver.setFix(value) } else { puckFeed.push(value) }
+                    if glide { glideDriver.setFix(value) } else { puckFeed.push(value) }
                 }
                 .onChange(of: glide) { _, value in
                     if value, scenePhase == .active, let map = proxy.map {
@@ -283,25 +283,30 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                             glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)
                         }
                     } else {
-                        glideDriver.followsCamera = false
-                        if reduceMotion { glideDriver.stop() }
+                        glideDriver.stop()
+                        puckFeed.push(puck)
                     }
                 }
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active, !reduceMotion, let map = proxy.map {
+                    if phase == .active, glide, let map = proxy.map {
                         glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                        glideDriver.followsCamera = glide
+                        glideDriver.followsCamera = true
                         glideDriver.courseUp = courseUp
-                        if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
-                    } else { glideDriver.stop() }
+                        if let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+                    } else {
+                        glideDriver.stop()
+                        puckFeed.push(puck)
+                    }
                 }
                 .onChange(of: reduceMotion) { _, value in
-                    if value { glideDriver.stop(); puckFeed.push(puck) }
-                    else if scenePhase == .active, let map = proxy.map {
+                    if value {
+                        glideDriver.stop()
+                        puckFeed.push(puck)
+                    } else if scenePhase == .active, glide, let map = proxy.map {
                         glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                        glideDriver.followsCamera = glide
+                        glideDriver.followsCamera = true
                         glideDriver.courseUp = courseUp
-                        if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+                        if let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
                     }
                 }
                 .onDisappear { glideDriver.stop() }
@@ -390,14 +395,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             options.attributionButton.margins = CGPoint(x: 156, y: bottomCoverage - 20)
         } else {
             // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
-            // Mapbox's terms, so they stay visible; the scale bar stacks above them and only
-            // shows while you zoom.
+            // Mapbox's terms, so they stay visible.
             options.logo.position = .bottomLeft
             options.logo.margins = CGPoint(x: 12, y: ornamentBottomInset)
             options.attributionButton.position = .bottomLeft
             options.attributionButton.margins = CGPoint(x: 96, y: ornamentBottomInset + 2)
-            options.scaleBar.position = .bottomLeft
-            options.scaleBar.margins = CGPoint(x: 12, y: ornamentBottomInset + 34)
         }
         return options
     }
@@ -473,6 +475,7 @@ final class MapboxPuckFeed {
     private static let sourceID = "waypoint-puck-source"
     private var map: MapboxMap?
     private var lastKind: String?
+    private var lastSpread: Double?
     private var lastPushed: MapboxPuckState?
 
     func install(on proxy: MapboxMaps.MapProxy) {
@@ -486,14 +489,22 @@ final class MapboxPuckFeed {
             if map.layerExists(withId: Self.symbolID) { try? map.removeLayer(withId: Self.symbolID) }
             if map.sourceExists(withId: Self.sourceID) { try? map.removeSource(withId: Self.sourceID) }
             lastKind = nil
+            lastSpread = nil
             lastPushed = nil
             return
         }
         guard state != lastPushed || !map.layerExists(withId: Self.symbolID) else { return }
         lastPushed = state
         let kind = state.isNavigating ? "nav" : (state.bearing != nil ? "browse" : "dot")
+        let spread = min(max(state.headingAccuracy, 18), 70).rounded()
         if !map.layerExists(withId: Self.layerID) || !map.layerExists(withId: Self.symbolID) || kind != lastKind {
-            rebuild(map, state: state, kind: kind)
+            rebuild(map, state: state, kind: kind, spread: spread)
+        } else if spread != lastSpread {
+            lastSpread = spread
+            if let image = (kind == "nav" ? MapboxPuckImages.navigationBearing(spread: spread)
+                                          : MapboxPuckImages.browsingBearing(spread: spread)) {
+                try? map.addImage(image, id: "waypoint-puck-bearing")
+            }
         }
         map.updateGeoJSONSource(withId: Self.sourceID, geoJSON: .feature(Feature(geometry: .point(Point(state.coordinate)))))
         try? map.updateLayer(withId: Self.symbolID, type: SymbolLayer.self) { layer in
@@ -506,10 +517,10 @@ final class MapboxPuckFeed {
         }
     }
 
-    private func rebuild(_ map: MapboxMap, state: MapboxPuckState, kind: String) {
+    private func rebuild(_ map: MapboxMap, state: MapboxPuckState, kind: String, spread: Double) {
         lastKind = kind
+        lastSpread = spread
         if map.layerExists(withId: Self.layerID) { try? map.removeLayer(withId: Self.layerID) }
-        let spread = min(max(state.headingAccuracy, 18), 70).rounded()
         let images: [(String, UIImage?)] = [
             ("waypoint-puck-dot", MapboxPuckImages.dot),
             ("waypoint-puck-bearing", kind == "nav" ? MapboxPuckImages.navigationBearing(spread: spread)
