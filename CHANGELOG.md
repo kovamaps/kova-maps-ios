@@ -4,6 +4,21 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Performance and hardening (Mapbox)
+
+- Write the location puck's rotation, position and accuracy ring straight to the style each frame (`setLayerProperties`) instead of `updateLayer`, which reads the whole layer back out of the style and decodes it before every write — twice a frame while navigating.
+- Ask for 60 Hz instead of 120 Hz from the map and the glide driver while Low Power Mode is on or the phone is running hot (serious or critical thermal state), and switch back when it clears.
+- Cap the subway line roundels on the map at the 40 nearest, like stations (18) and bus stops (14–20), so a zoomed-out view can't put a hundred live SwiftUI annotations on the map.
+- Stop a vector-tile miss with "429" inside a tile path (e.g. `/14/4290/6105`) from tripping the satellite "imagery unavailable" fallback; only a standalone 429 status, or a satellite/raster source, does. The match now lives in one tested function.
+- CarPlay: follow the car's appearance with Mapbox's night driving style after dark, and drop the force-unwrapped style URL.
+- Pin Supabase (2.55.4) and GoogleSignIn (7.1.0) to the versions in use, as MapboxMaps already was, so a fresh checkout can't float to a newer release. The Xcode project is generated and not committed, so `Package.resolved` can't be checked in.
+- Move `MapboxPuckState` out of the map view file into `Models/`, next to `NavigationMotionPredictor`, which depends on it.
+- Declare `arm64` instead of `armv7` in `UIRequiredDeviceCapabilities`.
+- `traffic_reports`: constrain `kind` to the four incident kinds and latitude/longitude to valid ranges, with a guarded `alter` for a table that already exists.
+- `Scripts/archive.sh`: drop the unreachable `sk.` token check (the `pk.` check above it already rejects it) and the needless `-packageAuthorizationProvider netrc` flag.
+- Correct TESTFLIGHT.md: the Mapbox logo and ⓘ sit bottom left, not top right.
+- Add tests for the frame-rate policy, the imagery-error match and the CarPlay style choice.
+
 ### Documentation
 
 - Refresh the README: introduce Waypoint MB as the Mapbox edition, list the Liquid Glass home, Discover and Guides, nationwide speed limits, indoor maps, menu cards and iPhone Duo support, and bring the architecture diagram in line with the current services.
