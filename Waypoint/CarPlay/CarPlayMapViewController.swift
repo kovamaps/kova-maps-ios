@@ -2,9 +2,19 @@ import CarPlay
 import MapboxMaps
 import UIKit
 
+/// Mapbox's driving styles: bright by day, dark by night so the dash isn't a glare after sunset.
+enum CarPlayMapStyle {
+    static func uri(for interface: UIUserInterfaceStyle) -> StyleURI {
+        let raw = interface == .dark ? "mapbox://styles/mapbox/navigation-night-v1"
+                                     : "mapbox://styles/mapbox/navigation-day-v1"
+        return StyleURI(rawValue: raw) ?? .streets
+    }
+}
+
 /// Mapbox renders beneath CarPlay's system templates; routes still come from the existing services.
 final class CarPlayMapViewController: UIViewController {
-    private let mapView = MapView(frame: .zero, mapInitOptions: MapInitOptions(styleURI: StyleURI(rawValue: "mapbox://styles/mapbox/navigation-day-v1")!))
+    private let mapView = MapView(frame: .zero, mapInitOptions: MapInitOptions(styleURI: CarPlayMapStyle.uri(for: .light)))
+    private var appliedInterfaceStyle = UIUserInterfaceStyle.light
     private var routeCoordinates: [CLLocationCoordinate2D] = []
     private var routeManager: PolylineAnnotationManager?
     private var safeInsets = UIEdgeInsets.zero
@@ -21,6 +31,18 @@ final class CarPlayMapViewController: UIViewController {
         routeManager?.lineJoin = .round
         view.addSubview(mapView)
         draw(route: routeCoordinates)
+        // CarPlay flips the screen's appearance at dusk (or with the car's lights); follow it.
+        applyInterfaceStyle()
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.applyInterfaceStyle()
+        }
+    }
+
+    private func applyInterfaceStyle() {
+        let style: UIUserInterfaceStyle = traitCollection.userInterfaceStyle == .dark ? .dark : .light
+        guard style != appliedInterfaceStyle else { return }
+        appliedInterfaceStyle = style
+        mapView.mapboxMap.loadStyle(CarPlayMapStyle.uri(for: style))
     }
 
     func applySafeArea(_ insets: UIEdgeInsets) {
