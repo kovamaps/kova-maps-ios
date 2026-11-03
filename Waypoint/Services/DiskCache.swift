@@ -94,6 +94,8 @@ actor DiskCache<Value: Codable> {
     /// Flushes any debounced write immediately — for app backgrounding, where the 500ms window
     /// might otherwise be cut short by suspension.
     func flush() {
+        // An untouched cache has no pending data; do not overwrite its on-disk contents.
+        guard loaded else { return }
         pendingWrite?.cancel()
         pendingWrite = nil
         persist()

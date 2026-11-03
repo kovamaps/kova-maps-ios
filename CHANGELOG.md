@@ -9,6 +9,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Redraw the location puck's direction cone when compass accuracy changes, not only when switching between browsing and navigation, so the cone narrows or widens as the heading settles.
 - Skip rewriting the puck's map layers when a fix changes only its timestamp, speed or predicted path; the skip used to compare those too and never fired.
 - Log failed puck style edits instead of discarding them, and read the Mapbox token for speed-limit lookups once instead of on every request.
+### Fixes
+
+- Preserve saved disk-cache entries when the app backgrounds before that cache has been read.
 
 ### Documentation
 
