@@ -572,9 +572,13 @@ enum MapboxFrameRate {
 /// the way Apple Maps' dot rides along with the car rather than hopping between fixes.
 @MainActor
 final class MapboxGlideDriver: NSObject {
-    var followsCamera = true
-    var courseUp = false
+    var followsCamera = true { didSet { wake() } }
+    var courseUp = false { didSet { wake() } }
     private var link: CADisplayLink?
+    /// Frames in a row where nothing visible moved. Past `idleFramesBeforePause` the link pauses,
+    /// so a parked phone isn't redrawing the map 120 times a second; any new input wakes it.
+    private var stillFrames = 0
+    nonisolated static let idleFramesBeforePause = 30
     private var observers: [NSObjectProtocol] = []
     private var map: MapboxMap?
     private var feed: MapboxPuckFeed?
@@ -630,7 +634,21 @@ final class MapboxGlideDriver: NSObject {
         }
     }
 
+    /// Resumes a paused link; called whenever a fix, camera target or mode arrives.
+    private func wake() {
+        stillFrames = 0
+        guard let link, link.isPaused else { return }
+        lastTick = CACurrentMediaTime()
+        link.isPaused = false
+    }
+
+    /// True when a frame's change is too small to see: well under a millimetre and a tenth of a degree.
+    nonisolated static func isStill(moved degrees: Double, turned: Double) -> Bool {
+        degrees < 1e-8 && turned < 0.1
+    }
+
     func stop() {
+        stillFrames = 0
         link?.invalidate()
         link = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
@@ -646,6 +664,7 @@ final class MapboxGlideDriver: NSObject {
     }
 
     func setFix(_ state: MapboxPuckState?) {
+        wake()
         guard let state else {
             fix = nil
             predictor = NavigationMotionPredictor()
@@ -665,23 +684,27 @@ final class MapboxGlideDriver: NSObject {
     }
 
     func setTarget(_ options: CameraOptions, fix state: MapboxPuckState?) {
+        wake()
         target = options
         guard let center = options.center, let anchor = state?.coordinate ?? fix?.coordinate else { return }
         offset = (center.latitude - anchor.latitude, center.longitude - anchor.longitude)
     }
 
     @objc private func tick(_ link: CADisplayLink) {
-        guard let map, let fix, primed else { return }
+        // Nothing to draw yet: idle until a fix wakes the link.
+        guard let map, let fix, primed else { idle(link); return }
         let now = link.timestamp
         let dt = min(max(now - lastTick, 0.001), 0.1)
         lastTick = now
 
         let presentationTime = Date()
-        guard let predicted = predictor.coordinate(at: presentationTime) else { return }
+        guard let predicted = predictor.coordinate(at: presentationTime) else { idle(link); return }
         let predictedBearing = predictor.bearing(at: presentationTime)
         let predictedLat = predicted.latitude
         let predictedLon = predicted.longitude
         let follow = 1 - exp(-dt / 0.18)
+        let before = (lat: shownLat, lon: shownLon, zoom: zoom, pitch: pitch, bearing: bearing,
+                      puck: puckBearing, padding: padding)
         shownLat += (predictedLat - shownLat) * follow
         shownLon += (predictedLon - shownLon) * follow
 
@@ -722,6 +745,22 @@ final class MapboxGlideDriver: NSObject {
         shown.coordinate = CLLocationCoordinate2D(latitude: shownLat, longitude: shownLon)
         shown.bearing = fix.bearing == nil ? nil : puckBearing
         feed?.push(shown)
+
+        let paddingMoved = abs(padding.top - before.padding.top) + abs(padding.bottom - before.padding.bottom)
+            + abs(padding.left - before.padding.left) + abs(padding.right - before.padding.right)
+        let moved = abs(shownLat - before.lat) + abs(shownLon - before.lon)
+        let turned = abs(bearing - before.bearing) + abs(puckBearing - before.puck)
+            + abs(zoom - before.zoom) + abs(pitch - before.pitch) + paddingMoved
+        if recenterOrigin == nil, Self.isStill(moved: moved, turned: turned) {
+            idle(link)
+        } else {
+            stillFrames = 0
+        }
+    }
+
+    private func idle(_ link: CADisplayLink) {
+        stillFrames += 1
+        if stillFrames >= Self.idleFramesBeforePause { link.isPaused = true }
     }
 
     private static func turn(from: Double, to: Double, fraction: Double) -> Double {
