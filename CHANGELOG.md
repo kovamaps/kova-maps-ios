@@ -4,6 +4,15 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Mapbox performance & fixes
+
+- Avoid per-frame `MKPolyline` coordinate unpacking for MTA subway lines by caching pre-computed display coordinates (`drawnCoordinates`) at load time, eliminating 29 redundant coordinate array allocations every frame.
+- Stop the map glide `CADisplayLink` whenever gliding is inactive, the app is backgrounded, or reduce motion is enabled, and push the latest puck fix directly; prevents an unnecessary 60–120Hz display link running while stationary or panning.
+- Update the Mapbox puck bearing cone width whenever heading accuracy changes, ensuring the accuracy cone reflects current sensor precision rather than freezing at its initial value.
+- Fix CarPlay navigation camera bearing snapping to North (0°) when stationary or when GPS course is -1; preserve the current camera bearing when neither heading nor course is available.
+- Safely initialize CarPlay `MapView` style URI without force-unwrapping.
+- Clean up redundant position and margin assignments for the hidden scale bar in `MapboxMapSurface`.
+
 ### Documentation
 
 - Refresh the README: introduce Waypoint MB as the Mapbox edition, list the Liquid Glass home, Discover and Guides, nationwide speed limits, indoor maps, menu cards and iPhone Duo support, and bring the architecture diagram in line with the current services.
