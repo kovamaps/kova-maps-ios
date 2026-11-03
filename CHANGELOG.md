@@ -13,6 +13,10 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Keep each subway line's drawn coordinates instead of unpacking its polyline on every map update.
 - Prefer vehicle course over the phone compass on CarPlay, and keep the map's bearing when neither reading is valid instead of snapping north.
 - Clear navigation camera padding when applying a browsing camera or place flight.
+- Ask for 60 Hz instead of 120 Hz in Low Power Mode or when the phone runs hot.
+- Only treat a standalone 429 as lost satellite imagery, so a tile path like /14/4290/6105 no longer flips the map out of satellite.
+- Use Mapbox's night driving style on CarPlay after dark.
+- Cap the subway line roundels at the 40 nearest.
 - Preserve saved disk-cache entries when the app backgrounds before that cache has been read.
 - Keep category loading state owned by the current search: cancelled requests can no longer clear a replacement's spinner. Clear old errors when retrying.
 
