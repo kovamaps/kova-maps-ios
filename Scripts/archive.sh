@@ -33,6 +33,7 @@ xcodegen generate
 
 echo "== Archiving (build $BUILD_NUMBER) =="
 xcodebuild archive \
+  -packageAuthorizationProvider netrc \
   -allowProvisioningUpdates \
   -project Waypoint.xcodeproj \
   -scheme Waypoint \
