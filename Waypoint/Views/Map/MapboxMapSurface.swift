@@ -202,15 +202,15 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                       show3dObjects: mode != .transit && !flattenBuildings))
                 // Ask for the display's full rate; the system picks what it can give. Everything
                 // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
-                // and a 120Hz ProMotion one cover the same ground per second.
-                .frameRate(range: 30...120, preferred: 120)
+                // and a 120Hz ProMotion one cover the same ground per second. Low Power Mode and
+                // a hot phone ask for 60 instead — see `MapboxFrameRate`.
+                .frameRate(range: 30...120, preferred: MapboxFrameRate.current)
                 .ornamentOptions(ornaments)
                 .onMapLoadingError { error in
                     // Only imagery matters here; a stray vector tile miss elsewhere isn't news.
-                    guard mode == .satellite, error.type == .tile || error.type == .source else { return }
-                    let source = (error.sourceId ?? "") + error.message
-                    guard source.localizedCaseInsensitiveContains("satellite")
-                        || source.contains("429") || source.localizedCaseInsensitiveContains("raster") else { return }
+                    guard mode == .satellite, error.type == .tile || error.type == .source,
+                          MapboxImageryError.indicatesLostImagery(sourceId: error.sourceId, message: error.message)
+                    else { return }
                     DispatchQueue.main.async { onImageryUnavailable() }
                 }
                 .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
@@ -528,6 +528,42 @@ final class MapboxPuckFeed {
     }
 }
 
+/// Decides whether a Mapbox loading error means the satellite imagery is gone.
+///
+/// The SDK only gives the error as free text plus a source id, so this is a string match, kept in
+/// one place so it can be tested. Rate-limit responses ("429") count, but only as a standalone
+/// status: a tile path like `/14/4290/6105` must not trip it, or one stray vector-tile miss would
+/// flip the whole map out of satellite.
+enum MapboxImageryError {
+    static func indicatesLostImagery(sourceId: String?, message: String) -> Bool {
+        let text = (sourceId ?? "") + " " + message
+        if text.localizedCaseInsensitiveContains("satellite") || text.localizedCaseInsensitiveContains("raster") { return true }
+        return text.range(of: #"(?<![\d/.])429(?![\d/])"#, options: .regularExpression) != nil
+    }
+}
+
+/// How fast the map and the glide driver ask the display to run.
+///
+/// 120 Hz on a ProMotion phone roughly doubles the per-frame style writes and camera updates, so
+/// it is only worth it while the phone has the power and thermal room: Low Power Mode and a
+/// serious or critical thermal state ask for 60 instead. Everything animated is driven by
+/// elapsed time, so the slower rate covers the same ground per second.
+enum MapboxFrameRate {
+    static func preferred(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState) -> Float {
+        if lowPowerMode { return 60 }
+        switch thermalState {
+        case .serious, .critical: return 60
+        case .nominal, .fair: return 120
+        @unknown default: return 60
+        }
+    }
+
+    static var current: Float {
+        preferred(lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                  thermalState: ProcessInfo.processInfo.thermalState)
+    }
+}
+
 /// Moves the camera and the puck every display frame along the predicted path.
 ///
 /// Fixes arrive about once a second, and an ease per fix always ends before the next one starts,
@@ -539,6 +575,7 @@ final class MapboxGlideDriver: NSObject {
     var followsCamera = true
     var courseUp = false
     private var link: CADisplayLink?
+    private var observers: [NSObjectProtocol] = []
     private var map: MapboxMap?
     private var feed: MapboxPuckFeed?
 
@@ -571,14 +608,33 @@ final class MapboxGlideDriver: NSObject {
         if let fix { setFix(fix) }
         lastTick = CACurrentMediaTime()
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.preferredFrameRateRange = Self.frameRateRange
         link.add(to: .main, forMode: .common)
         self.link = link
+        observeThrottling()
+    }
+
+    private static var frameRateRange: CAFrameRateRange {
+        CAFrameRateRange(minimum: 60, maximum: 120, preferred: MapboxFrameRate.current)
+    }
+
+    /// Drops the glide to 60 Hz when Low Power Mode comes on or the phone heats up mid-drive,
+    /// and goes back to 120 when it clears, without restarting the driver.
+    private func observeThrottling() {
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification]
+        observers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.link?.preferredFrameRateRange = Self.frameRateRange }
+            }
+        }
     }
 
     func stop() {
         link?.invalidate()
         link = nil
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
         map = nil
         feed = nil
         target = nil
