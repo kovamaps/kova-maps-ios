@@ -13,13 +13,10 @@ if [ ! -f Secrets.xcconfig ]; then
 fi
 
 # Secrets.xcconfig is gitignored. Missing/placeholder Mapbox token = blank map for every tester,
-# so fail here rather than after a 90-day-clock TestFlight upload.
+# so fail here rather than after a 90-day-clock TestFlight upload. Requiring a `pk.` prefix also
+# rules out a secret `sk.` token, which must never be embedded in the app.
 if ! grep -Eq '^MAPBOX_ACCESS_TOKEN *= *pk\.' Secrets.xcconfig; then
   echo "error: MAPBOX_ACCESS_TOKEN in Secrets.xcconfig must be a public pk. token." >&2
-  exit 1
-fi
-if grep -Eq '^MAPBOX_ACCESS_TOKEN *= *sk\.' Secrets.xcconfig; then
-  echo "error: a secret sk. token must never be embedded in the app." >&2
   exit 1
 fi
 if grep -Eq 'YOUR_|_HERE' Secrets.xcconfig; then
@@ -36,7 +33,6 @@ xcodegen generate
 
 echo "== Archiving (build $BUILD_NUMBER) =="
 xcodebuild archive \
-  -packageAuthorizationProvider netrc \
   -allowProvisioningUpdates \
   -project Waypoint.xcodeproj \
   -scheme Waypoint \

@@ -11,10 +11,10 @@ packages:
     exactVersion: 11.31.0
   Supabase:
     url: https://github.com/supabase/supabase-swift
-    from: 2.20.0
+    exactVersion: 2.55.4
   GoogleSignIn:
     url: https://github.com/google/GoogleSignIn-iOS
-    from: 7.1.0
+    exactVersion: 7.1.0
 
 settings:
   base:

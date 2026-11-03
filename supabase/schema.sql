@@ -40,11 +40,30 @@ create table if not exists public.traffic_reports (
     id uuid primary key default gen_random_uuid(),
     user_id uuid not null references auth.users (id) on delete cascade,
     -- Matches ReportedIncident.Kind's raw values: Accident, Hazard, Road Closed, Slow Traffic.
-    kind text not null,
-    latitude double precision not null,
-    longitude double precision not null,
+    kind text not null check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic')),
+    latitude double precision not null check (latitude between -90 and 90),
+    longitude double precision not null check (longitude between -180 and 180),
     created_at timestamptz not null default now()
 );
+
+-- A table created before those checks were added keeps its old shape, because "if not exists"
+-- skips it. Add them here; run once, the guard makes it safe to run again. Any existing row that
+-- breaks one needs deleting first.
+do $$
+begin
+    if not exists (select 1 from pg_constraint where conname = 'traffic_reports_kind_check') then
+        alter table public.traffic_reports add constraint traffic_reports_kind_check
+            check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic'));
+    end if;
+    if not exists (select 1 from pg_constraint where conname = 'traffic_reports_latitude_check') then
+        alter table public.traffic_reports add constraint traffic_reports_latitude_check
+            check (latitude between -90 and 90);
+    end if;
+    if not exists (select 1 from pg_constraint where conname = 'traffic_reports_longitude_check') then
+        alter table public.traffic_reports add constraint traffic_reports_longitude_check
+            check (longitude between -180 and 180);
+    end if;
+end $$;
 
 -- The app asks for a bounding box of recent reports, so that's what gets indexed.
 create index if not exists traffic_reports_area_idx

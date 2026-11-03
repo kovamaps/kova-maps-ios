@@ -60,7 +60,7 @@ numbered list below is what only you can do, in order.
 
 ## Known tester-facing limits
 
-- Mapbox ornaments: logo and ⓘ attribution button are **visible** (top right, under the scale bar) in this tree. If any later commit hides them, that violates Mapbox's terms (logo and attribution must stay visible; the ⓘ button also hosts the telemetry opt-out).
+- Mapbox ornaments: logo and ⓘ attribution button are **visible** (bottom left, just above the tab bar or place card; during navigation, beside the recenter button) in this tree. If any later commit hides them, that violates Mapbox's terms (logo and attribution must stay visible; the ⓘ button also hosts the telemetry opt-out).
 - NYC-only features (everyone else sees them empty or silently off): MTA subway/bus data, live arrivals and subway line colours, NYC DOT speed limits (OSM fallback elsewhere), indoor venue maps (15 bundled venues), and the Apple-style traffic estimator baselines are tuned on NYC data. The city-guides list is global.
 - Voice search recogniser is fixed to US English.
 
