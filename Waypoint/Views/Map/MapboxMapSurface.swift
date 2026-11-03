@@ -32,31 +32,6 @@ enum MapboxCameraBridge {
     }
 }
 
-/// Where the location puck should be and which way it faces, handed to Mapbox's own puck.
-///
-/// The puck used to be a SwiftUI view pinned to a coordinate, which teleports on every fix while
-/// the camera glides toward it — so the dot sawtoothed against the screen. Mapbox's puck
-/// interpolates between fixes on the GPU, on the same clock as the camera, so it stays put.
-struct MapboxPuckState: Equatable {
-    var coordinate: CLLocationCoordinate2D
-    /// Direction of travel while navigating, or the compass heading while browsing. Nil hides the cone.
-    var bearing: Double?
-    var isNavigating: Bool
-    var headingAccuracy: Double
-    var accuracyMetres: Double
-    var timestamp: Date = .distantPast
-    var speed: Double = -1
-    var predictionPath: [CLLocationCoordinate2D] = []
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.coordinate.latitude == rhs.coordinate.latitude && lhs.coordinate.longitude == rhs.coordinate.longitude
-            && lhs.bearing == rhs.bearing && lhs.isNavigating == rhs.isNavigating
-            && lhs.headingAccuracy == rhs.headingAccuracy && lhs.accuracyMetres == rhs.accuracyMetres
-            && lhs.timestamp == rhs.timestamp && lhs.speed == rhs.speed
-            && lhs.predictionPath.elementsEqual(rhs.predictionPath, by: { $0.latitude == $1.latitude && $0.longitude == $1.longitude })
-    }
-}
-
 /// Draws the puck artwork once; Mapbox rotates and scales it.
 @MainActor
 private enum MapboxPuckImages {
@@ -496,14 +471,15 @@ final class MapboxPuckFeed {
             rebuild(map, state: state, kind: kind)
         }
         map.updateGeoJSONSource(withId: Self.sourceID, geoJSON: .feature(Feature(geometry: .point(Point(state.coordinate)))))
-        try? map.updateLayer(withId: Self.symbolID, type: SymbolLayer.self) { layer in
-            layer.iconRotate = .constant(state.bearing ?? 0)
-        }
-        try? map.updateLayer(withId: Self.layerID, type: LocationIndicatorLayer.self) { layer in
-            layer.location = .constant([state.coordinate.latitude, state.coordinate.longitude, 0])
-            layer.bearing = .constant(state.bearing ?? 0)
-            layer.accuracyRadius = .constant(state.accuracyMetres >= 25 ? state.accuracyMetres : 0)
-        }
+        // Runs every display frame while gliding. `updateLayer` reads the layer's whole property
+        // dictionary back out of the style and decodes it into a typed layer before writing, so
+        // here the changed properties are written directly, with no read.
+        try? map.setLayerProperties(for: Self.symbolID, properties: ["icon-rotate": state.bearing ?? 0])
+        try? map.setLayerProperties(for: Self.layerID, properties: [
+            "location": [state.coordinate.latitude, state.coordinate.longitude, 0],
+            "bearing": state.bearing ?? 0,
+            "accuracy-radius": state.accuracyMetres >= 25 ? state.accuracyMetres : 0,
+        ])
     }
 
     private func rebuild(_ map: MapboxMap, state: MapboxPuckState, kind: String) {
