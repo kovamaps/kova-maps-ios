@@ -6,18 +6,19 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Fixed (Mapbox)
 
-- Redraw the location puck's direction cone when compass accuracy changes, not only when switching between browsing and navigation, so the cone narrows or widens as the heading settles.
+- Redraw the location puck's direction cone when compass accuracy changes, so the cone narrows or widens as the heading settles.
 - Skip rewriting the puck's map layers when a fix changes only its timestamp, speed or predicted path; the skip used to compare those too and never fired.
-- Log failed puck style edits instead of discarding them, and read the Mapbox token for speed-limit lookups once instead of on every request.
-### Fixes
-
-- Clear navigation camera padding when applying a browsing camera or place flight in Mapbox.
-
+- Write the puck's per-frame properties straight to the style instead of reading each layer back first.
+- Log failed puck style edits instead of discarding them, and read the Mapbox token for speed-limit lookups once.
+- Keep each subway line's drawn coordinates instead of unpacking its polyline on every map update.
+- Prefer vehicle course over the phone compass on CarPlay, and keep the map's bearing when neither reading is valid instead of snapping north.
+- Clear navigation camera padding when applying a browsing camera or place flight.
 - Preserve saved disk-cache entries when the app backgrounds before that cache has been read.
-### Mapbox correctness — November 3, 2026
+- Keep category loading state owned by the current search: cancelled requests can no longer clear a replacement's spinner. Clear old errors when retrying.
 
-- Keep category loading state owned by the current search: cancelled requests can no longer clear a replacement's spinner or restore loading after dismissal. Clear old errors when retrying.
-- Prefer vehicle course over the phone compass on CarPlay, and preserve the map's bearing when neither reading is valid instead of snapping north.
+### Build and backend
+
+- Pin Supabase (2.55.6) and GoogleSignIn (7.1.0) exactly, require arm64 instead of armv7, and add check constraints on traffic report kind and coordinates.
 
 ### Documentation
 
