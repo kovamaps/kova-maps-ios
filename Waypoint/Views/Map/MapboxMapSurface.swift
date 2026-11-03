@@ -33,50 +33,6 @@ enum MapboxCameraBridge {
     }
 }
 
-/// Where the location puck should be and which way it faces, handed to Mapbox's own puck.
-///
-/// The puck used to be a SwiftUI view pinned to a coordinate, which teleports on every fix while
-/// the camera glides toward it — so the dot sawtoothed against the screen. Mapbox's puck
-/// interpolates between fixes on the GPU, on the same clock as the camera, so it stays put.
-struct MapboxPuckState: Equatable {
-    var coordinate: CLLocationCoordinate2D
-    /// Direction of travel while navigating, or the compass heading while browsing. Nil hides the cone.
-    var bearing: Double?
-    var isNavigating: Bool
-    var headingAccuracy: Double
-    var accuracyMetres: Double
-    var timestamp: Date = .distantPast
-    var speed: Double = -1
-    var predictionPath: [CLLocationCoordinate2D] = []
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.coordinate.latitude == rhs.coordinate.latitude && lhs.coordinate.longitude == rhs.coordinate.longitude
-            && lhs.bearing == rhs.bearing && lhs.isNavigating == rhs.isNavigating
-            && lhs.headingAccuracy == rhs.headingAccuracy && lhs.accuracyMetres == rhs.accuracyMetres
-            && lhs.timestamp == rhs.timestamp && lhs.speed == rhs.speed
-            && lhs.predictionPath.elementsEqual(rhs.predictionPath, by: { $0.latitude == $1.latitude && $0.longitude == $1.longitude })
-    }
-
-    /// Which artwork the puck shows.
-    enum Kind: Equatable { case navigation, browsing, dot }
-
-    var kind: Kind { isNavigating ? .navigation : (bearing != nil ? .browsing : .dot) }
-
-    /// Width of the direction cone in degrees, from the heading accuracy (clamped, whole degrees).
-    var coneSpread: Double { min(max(headingAccuracy, 18), 70).rounded() }
-
-    /// True when the two states draw the same puck. Timestamp, speed and the prediction path only
-    /// feed the glide driver, so a fix that changes just those needn't touch the map's layers.
-    func rendersSame(as other: Self) -> Bool {
-        coordinate.latitude == other.coordinate.latitude && coordinate.longitude == other.coordinate.longitude
-            && bearing == other.bearing && kind == other.kind && coneSpread == other.coneSpread
-            && Self.shownAccuracy(accuracyMetres) == Self.shownAccuracy(other.accuracyMetres)
-    }
-
-    /// The accuracy ring radius actually drawn: hidden under 25 m.
-    static func shownAccuracy(_ metres: Double) -> Double { metres >= 25 ? metres : 0 }
-}
-
 /// Draws the puck artwork once; Mapbox rotates and scales it.
 @MainActor
 private enum MapboxPuckImages {
@@ -410,14 +366,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             options.attributionButton.margins = CGPoint(x: 156, y: bottomCoverage - 20)
         } else {
             // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
-            // Mapbox's terms, so they stay visible; the scale bar stacks above them and only
-            // shows while you zoom.
+            // Mapbox's terms, so they stay visible.
             options.logo.position = .bottomLeft
             options.logo.margins = CGPoint(x: 12, y: ornamentBottomInset)
             options.attributionButton.position = .bottomLeft
             options.attributionButton.margins = CGPoint(x: 96, y: ornamentBottomInset + 2)
-            options.scaleBar.position = .bottomLeft
-            options.scaleBar.margins = CGPoint(x: 12, y: ornamentBottomInset + 34)
         }
         return options
     }
@@ -525,14 +478,15 @@ final class MapboxPuckFeed {
             rebuild(map, state: state, kind: kind)
         }
         map.updateGeoJSONSource(withId: Self.sourceID, geoJSON: .feature(Feature(geometry: .point(Point(state.coordinate)))))
-        Self.attempt { try map.updateLayer(withId: Self.symbolID, type: SymbolLayer.self) { layer in
-            layer.iconRotate = .constant(state.bearing ?? 0)
-        } }
-        Self.attempt { try map.updateLayer(withId: Self.layerID, type: LocationIndicatorLayer.self) { layer in
-            layer.location = .constant([state.coordinate.latitude, state.coordinate.longitude, 0])
-            layer.bearing = .constant(state.bearing ?? 0)
-            layer.accuracyRadius = .constant(MapboxPuckState.shownAccuracy(state.accuracyMetres))
-        } }
+        // Runs every display frame while gliding. `updateLayer` reads the layer's whole property
+        // dictionary back out of the style and decodes it before writing, so the changed
+        // properties are written directly instead, with no read.
+        Self.attempt { try map.setLayerProperties(for: Self.symbolID, properties: ["icon-rotate": state.bearing ?? 0]) }
+        Self.attempt { try map.setLayerProperties(for: Self.layerID, properties: [
+            "location": [state.coordinate.latitude, state.coordinate.longitude, 0],
+            "bearing": state.bearing ?? 0,
+            "accuracy-radius": MapboxPuckState.shownAccuracy(state.accuracyMetres),
+        ]) }
     }
 
     private func rebuild(_ map: MapboxMap, state: MapboxPuckState, kind: MapboxPuckState.Kind) {
