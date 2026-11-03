@@ -1187,7 +1187,8 @@ struct MapScreen: View {
               let center = mapCenter, let distance = currentCamera?.distance, distance < 22_000
         else { return [] }
         let radius = max(distance, 1_000) * 0.8
-        return MTASubwayLines.bulletIndex.items(within: radius, of: center)
+        // Each roundel is a live SwiftUI view on the map, so cap them like stations and stops.
+        return nearest(MTASubwayLines.bulletIndex.items(within: radius, of: center), to: center, limit: 40) { $0.coordinate }
     }
 
     private var visibleSubwayStations: [MTASubwayData.Station] {
