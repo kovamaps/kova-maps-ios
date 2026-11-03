@@ -4,7 +4,7 @@ import UIKit
 
 /// Mapbox renders beneath CarPlay's system templates; routes still come from the existing services.
 final class CarPlayMapViewController: UIViewController {
-    private let mapView = MapView(frame: .zero, mapInitOptions: MapInitOptions(styleURI: StyleURI(rawValue: "mapbox://styles/mapbox/navigation-day-v1")!))
+    private let mapView = MapView(frame: .zero, mapInitOptions: MapInitOptions(styleURI: StyleURI(rawValue: "mapbox://styles/mapbox/navigation-day-v1")))
     private var routeCoordinates: [CLLocationCoordinate2D] = []
     private var routeManager: PolylineAnnotationManager?
     private var safeInsets = UIEdgeInsets.zero
@@ -49,11 +49,23 @@ final class CarPlayMapViewController: UIViewController {
         mapView.camera.ease(to: camera, duration: 0.5)
     }
 
+    static func resolvedBearing(heading: CLLocationDirection?, course: CLLocationDirection, fallbackBearing: CLLocationDirection) -> CLLocationDirection {
+        if let heading, heading >= 0 {
+            return heading
+        } else if course >= 0 {
+            return course
+        } else {
+            return fallbackBearing
+        }
+    }
+
     func follow(_ location: CLLocation, heading: CLLocationDirection?) {
         let zoom = MapboxCameraBridge.zoom(distance: 500, latitude: location.coordinate.latitude,
                                            height: max(view.bounds.height, 1))
+        let bearing = Self.resolvedBearing(heading: heading, course: location.course,
+                                           fallbackBearing: mapView.mapboxMap.cameraState.bearing)
         mapView.camera.ease(to: CameraOptions(center: location.coordinate, padding: safeInsets,
-                                              zoom: zoom, bearing: max(heading ?? location.course, 0), pitch: 50),
+                                              zoom: zoom, bearing: bearing, pitch: 50),
                             duration: 0.4, curve: .linear)
     }
 
