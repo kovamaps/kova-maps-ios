@@ -4,6 +4,10 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Fixes
+
+- Preserve saved disk-cache entries when the app backgrounds before that cache has been read.
+
 ### Documentation
 
 - Refresh the README: introduce Waypoint MB as the Mapbox edition, list the Liquid Glass home, Discover and Guides, nationwide speed limits, indoor maps, menu cards and iPhone Duo support, and bring the architecture diagram in line with the current services.

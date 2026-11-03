@@ -107,6 +107,20 @@ final class DiskCacheTests: XCTestCase {
         }
     }
 
+    func testFlushingAnUnreadCachePreservesStoredValues() async {
+        let name = "test-\(UUID().uuidString)"
+        let writer = DiskCache<[String]>(name: name, ttl: 3600)
+        await writer.store(["saved"], forKey: "k")
+        await writer.flush()
+
+        let untouched = DiskCache<[String]>(name: name, ttl: 3600)
+        await untouched.flush()
+
+        let reader = DiskCache<[String]>(name: name, ttl: 3600)
+        let value = await reader.value(forKey: "k")
+        XCTAssertEqual(value, ["saved"])
+    }
+
     func testMissingKeyReturnsNil() async {
         let cache = DiskCache<[String]>(name: "test-\(UUID().uuidString)", ttl: 3600)
         let value = await cache.value(forKey: "absent")
