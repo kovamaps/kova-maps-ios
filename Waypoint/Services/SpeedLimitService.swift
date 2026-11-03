@@ -540,9 +540,9 @@ final class SpeedLimitService {
     /// Map Matching takes at most 100 coordinates per request.
     nonisolated static let mapboxMaxCoordinates = 100
 
-    private static var mapboxToken: String {
+    /// Read once: the Info.plist value can't change while the app runs.
+    private static let mapboxToken: String =
         Bundle.main.object(forInfoDictionaryKey: "MBXAccessToken") as? String ?? ""
-    }
 
     /// The request that asks Mapbox for the posted limit along a run of route samples, or nil when
     /// there's no token (an unconfigured build) or nothing to match.

@@ -4,6 +4,12 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed (Mapbox)
+
+- Redraw the location puck's direction cone when compass accuracy changes, not only when switching between browsing and navigation, so the cone narrows or widens as the heading settles.
+- Skip rewriting the puck's map layers when a fix changes only its timestamp, speed or predicted path; the skip used to compare those too and never fired.
+- Log failed puck style edits instead of discarding them, and read the Mapbox token for speed-limit lookups once instead of on every request.
+
 ### Documentation
 
 - Refresh the README: introduce Waypoint MB as the Mapbox edition, list the Liquid Glass home, Discover and Guides, nationwide speed limits, indoor maps, menu cards and iPhone Duo support, and bring the architecture diagram in line with the current services.
