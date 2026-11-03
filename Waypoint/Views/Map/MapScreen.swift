@@ -928,7 +928,7 @@ struct MapScreen: View {
         if shouldDrawTransitLines {
             // The bundled subway geometry is shared with the existing transit services.
             ForEvery(MTASubwayLines.all) { line in
-                MapboxRouteLine(line.polyline)
+                MapboxRouteLine(coordinates: line.drawnCoordinates)
                     .stroke(line.color, style: StrokeStyle(lineWidth: subwayLineWidth, lineCap: .round, lineJoin: .round))
             }
             // Apple's line roundels — the "A" in its blue circle, stacked where
