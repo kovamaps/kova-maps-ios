@@ -27,7 +27,7 @@ enum MapboxCameraBridge {
     }
 
     static func options(_ camera: MapCamera, height: Double) -> CameraOptions {
-        CameraOptions(center: camera.centerCoordinate,
+        CameraOptions(center: camera.centerCoordinate, padding: .zero,
                       zoom: zoom(distance: camera.distance, latitude: camera.centerCoordinate.latitude, height: height),
                       bearing: camera.heading, pitch: camera.pitch)
     }

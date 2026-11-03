@@ -11,6 +11,8 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Log failed puck style edits instead of discarding them, and read the Mapbox token for speed-limit lookups once instead of on every request.
 ### Fixes
 
+- Clear navigation camera padding when applying a browsing camera or place flight in Mapbox.
+
 - Preserve saved disk-cache entries when the app backgrounds before that cache has been read.
 
 ### Documentation
