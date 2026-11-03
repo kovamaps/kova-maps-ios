@@ -20,6 +20,9 @@ enum MTASubwayLines {
         let id: String
         let color: Color
         let coordinates: [CLLocationCoordinate2D]
+        /// Drawn coordinates nudged off the true centreline for display.
+        /// Preserved directly so map rendering does not unpack `polyline` on every frame.
+        let drawnCoordinates: [CLLocationCoordinate2D]
         /// Built once at load. The map's content closure re-runs on every location fix, and
         /// handing `MapPolyline` raw coordinates there meant re-copying all 29 lines' points
         /// each time — for a rider moving through the city, several times a second.
@@ -50,6 +53,7 @@ enum MTASubwayLines {
                     id: id,
                     color: Color(hex: raw.color) ?? .gray,
                     coordinates: coordinates,
+                    drawnCoordinates: drawn,
                     polyline: MKPolyline(coordinates: drawn, count: drawn.count)
                 )
             }
