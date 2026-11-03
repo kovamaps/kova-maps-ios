@@ -13,6 +13,8 @@ extension Logger {
     static let speedLimit = Logger(subsystem: subsystem, category: "speed-limit")
     /// Routing and active navigation.
     static let navigation = Logger(subsystem: subsystem, category: "navigation")
+    /// Map style edits (the location puck's layers and images).
+    static let mapStyle = Logger(subsystem: subsystem, category: "map-style")
 }
 
 /// Signposters, for the things worth timing in Instruments rather than guessing at.

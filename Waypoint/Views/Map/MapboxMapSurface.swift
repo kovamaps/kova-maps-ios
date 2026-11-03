@@ -2,6 +2,7 @@ import Combine
 import CoreLocation
 import MapKit
 import MapboxMaps
+import OSLog
 import SwiftUI
 
 /// Keeps the app's existing camera/search models at the rendering boundary.
@@ -55,6 +56,25 @@ struct MapboxPuckState: Equatable {
             && lhs.timestamp == rhs.timestamp && lhs.speed == rhs.speed
             && lhs.predictionPath.elementsEqual(rhs.predictionPath, by: { $0.latitude == $1.latitude && $0.longitude == $1.longitude })
     }
+
+    /// Which artwork the puck shows.
+    enum Kind: Equatable { case navigation, browsing, dot }
+
+    var kind: Kind { isNavigating ? .navigation : (bearing != nil ? .browsing : .dot) }
+
+    /// Width of the direction cone in degrees, from the heading accuracy (clamped, whole degrees).
+    var coneSpread: Double { min(max(headingAccuracy, 18), 70).rounded() }
+
+    /// True when the two states draw the same puck. Timestamp, speed and the prediction path only
+    /// feed the glide driver, so a fix that changes just those needn't touch the map's layers.
+    func rendersSame(as other: Self) -> Bool {
+        coordinate.latitude == other.coordinate.latitude && coordinate.longitude == other.coordinate.longitude
+            && bearing == other.bearing && kind == other.kind && coneSpread == other.coneSpread
+            && Self.shownAccuracy(accuracyMetres) == Self.shownAccuracy(other.accuracyMetres)
+    }
+
+    /// The accuracy ring radius actually drawn: hidden under 25 m.
+    static func shownAccuracy(_ metres: Double) -> Double { metres >= 25 ? metres : 0 }
 }
 
 /// Draws the puck artwork once; Mapbox rotates and scales it.
@@ -472,8 +492,14 @@ final class MapboxPuckFeed {
     private static let symbolID = "waypoint-puck-symbol"
     private static let sourceID = "waypoint-puck-source"
     private var map: MapboxMap?
-    private var lastKind: String?
+    private var lastKind: MapboxPuckState.Kind?
+    private var lastSpread: Double?
     private var lastPushed: MapboxPuckState?
+
+    /// Runs a style edit, logging a failure rather than dropping it silently.
+    private static func attempt(_ edit: () throws -> Void, line: Int = #line) {
+        do { try edit() } catch { Logger.mapStyle.error("Puck style edit failed (line \(line)): \(error.localizedDescription)") }
+    }
 
     func install(on proxy: MapboxMaps.MapProxy) {
         map = proxy.map
@@ -482,42 +508,46 @@ final class MapboxPuckFeed {
     func push(_ state: MapboxPuckState?) {
         guard let map else { return }
         guard let state else {
-            if map.layerExists(withId: Self.layerID) { try? map.removeLayer(withId: Self.layerID) }
-            if map.layerExists(withId: Self.symbolID) { try? map.removeLayer(withId: Self.symbolID) }
-            if map.sourceExists(withId: Self.sourceID) { try? map.removeSource(withId: Self.sourceID) }
+            if map.layerExists(withId: Self.layerID) { Self.attempt { try map.removeLayer(withId: Self.layerID) } }
+            if map.layerExists(withId: Self.symbolID) { Self.attempt { try map.removeLayer(withId: Self.symbolID) } }
+            if map.sourceExists(withId: Self.sourceID) { Self.attempt { try map.removeSource(withId: Self.sourceID) } }
             lastKind = nil
+            lastSpread = nil
             lastPushed = nil
             return
         }
-        guard state != lastPushed || !map.layerExists(withId: Self.symbolID) else { return }
+        let layersPresent = map.layerExists(withId: Self.layerID) && map.layerExists(withId: Self.symbolID)
+        if layersPresent, let lastPushed, state.rendersSame(as: lastPushed) { return }
         lastPushed = state
-        let kind = state.isNavigating ? "nav" : (state.bearing != nil ? "browse" : "dot")
-        if !map.layerExists(withId: Self.layerID) || !map.layerExists(withId: Self.symbolID) || kind != lastKind {
+        let kind = state.kind
+        // The cone's width is baked into its image, so a change in heading accuracy needs a redraw too.
+        if !layersPresent || kind != lastKind || (kind != .dot && state.coneSpread != lastSpread) {
             rebuild(map, state: state, kind: kind)
         }
         map.updateGeoJSONSource(withId: Self.sourceID, geoJSON: .feature(Feature(geometry: .point(Point(state.coordinate)))))
-        try? map.updateLayer(withId: Self.symbolID, type: SymbolLayer.self) { layer in
+        Self.attempt { try map.updateLayer(withId: Self.symbolID, type: SymbolLayer.self) { layer in
             layer.iconRotate = .constant(state.bearing ?? 0)
-        }
-        try? map.updateLayer(withId: Self.layerID, type: LocationIndicatorLayer.self) { layer in
+        } }
+        Self.attempt { try map.updateLayer(withId: Self.layerID, type: LocationIndicatorLayer.self) { layer in
             layer.location = .constant([state.coordinate.latitude, state.coordinate.longitude, 0])
             layer.bearing = .constant(state.bearing ?? 0)
-            layer.accuracyRadius = .constant(state.accuracyMetres >= 25 ? state.accuracyMetres : 0)
-        }
+            layer.accuracyRadius = .constant(MapboxPuckState.shownAccuracy(state.accuracyMetres))
+        } }
     }
 
-    private func rebuild(_ map: MapboxMap, state: MapboxPuckState, kind: String) {
+    private func rebuild(_ map: MapboxMap, state: MapboxPuckState, kind: MapboxPuckState.Kind) {
         lastKind = kind
-        if map.layerExists(withId: Self.layerID) { try? map.removeLayer(withId: Self.layerID) }
-        let spread = min(max(state.headingAccuracy, 18), 70).rounded()
+        let spread = state.coneSpread
+        lastSpread = spread
+        if map.layerExists(withId: Self.layerID) { Self.attempt { try map.removeLayer(withId: Self.layerID) } }
         let images: [(String, UIImage?)] = [
             ("waypoint-puck-dot", MapboxPuckImages.dot),
-            ("waypoint-puck-bearing", kind == "nav" ? MapboxPuckImages.navigationBearing(spread: spread)
+            ("waypoint-puck-bearing", kind == .navigation ? MapboxPuckImages.navigationBearing(spread: spread)
                                                      : MapboxPuckImages.browsingBearing(spread: spread)),
         ]
         for (id, image) in images {
             guard let image else { continue }
-            try? map.addImage(image, id: id)
+            Self.attempt { try map.addImage(image, id: id) }
         }
         var layer = LocationIndicatorLayer(id: Self.layerID)
         layer.perspectiveCompensation = .constant(1)
@@ -525,22 +555,22 @@ final class MapboxPuckFeed {
         layer.accuracyRadiusColor = .constant(StyleColor(UIColor.systemBlue.withAlphaComponent(0.14)))
         layer.accuracyRadiusBorderColor = .constant(StyleColor(UIColor.systemBlue.withAlphaComponent(0.22)))
         layer.slot = .top
-        try? map.addLayer(layer)
-        if map.layerExists(withId: Self.symbolID) { try? map.removeLayer(withId: Self.symbolID) }
+        Self.attempt { try map.addLayer(layer) }
+        if map.layerExists(withId: Self.symbolID) { Self.attempt { try map.removeLayer(withId: Self.symbolID) } }
         if !map.sourceExists(withId: Self.sourceID) {
             var source = GeoJSONSource(id: Self.sourceID)
             source.data = .feature(Feature(geometry: .point(Point(state.coordinate))))
-            try? map.addSource(source)
+            Self.attempt { try map.addSource(source) }
         }
         var symbol = SymbolLayer(id: Self.symbolID, source: Self.sourceID)
-        symbol.iconImage = .constant(.name(kind == "dot" ? "waypoint-puck-dot" : "waypoint-puck-bearing"))
+        symbol.iconImage = .constant(.name(kind == .dot ? "waypoint-puck-dot" : "waypoint-puck-bearing"))
         symbol.iconPitchAlignment = .constant(.viewport)
         symbol.iconRotationAlignment = .constant(.map)
         symbol.iconOcclusionOpacity = .constant(1)
         symbol.iconAllowOverlap = .constant(true)
         symbol.iconIgnorePlacement = .constant(true)
         symbol.slot = .top
-        try? map.addLayer(symbol)
+        Self.attempt { try map.addLayer(symbol) }
     }
 }
 
