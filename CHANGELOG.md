@@ -4,6 +4,10 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Mapbox correctness — November 3, 2026
+
+- Prefer vehicle course over the phone compass on CarPlay, and preserve the map's bearing when neither reading is valid instead of snapping north.
+
 ### Documentation
 
 - Refresh the README: introduce Waypoint MB as the Mapbox edition, list the Liquid Glass home, Discover and Guides, nationwide speed limits, indoor maps, menu cards and iPhone Duo support, and bring the architecture diagram in line with the current services.

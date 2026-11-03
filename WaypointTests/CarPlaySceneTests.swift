@@ -7,6 +7,20 @@ import XCTest
 /// or move the class and the car screen just silently never connects — there's no crash and no
 /// warning, which is the single easiest way to break CarPlay without noticing.
 final class CarPlaySceneTests: XCTestCase {
+    @MainActor
+    func testFollowBearingPrefersVehicleCourse() {
+        XCTAssertEqual(CarPlayMapViewController.followBearing(course: 120, heading: 30), 120)
+        XCTAssertEqual(CarPlayMapViewController.followBearing(course: 0, heading: 30), 0)
+    }
+
+    @MainActor
+    func testFollowBearingFallsBackWithoutSnappingNorth() {
+        XCTAssertEqual(CarPlayMapViewController.followBearing(course: -1, heading: 270), 270)
+        XCTAssertNil(CarPlayMapViewController.followBearing(course: -1, heading: nil))
+        XCTAssertNil(CarPlayMapViewController.followBearing(course: .nan, heading: .infinity))
+        XCTAssertNil(CarPlayMapViewController.followBearing(course: 360, heading: -1))
+    }
+
     private func sceneManifest() throws -> [String: Any] {
         let bundle = Bundle(for: type(of: self))
         // The tests run in their own bundle; the manifest lives in the app's.
