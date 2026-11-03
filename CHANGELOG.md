@@ -14,6 +14,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Clear navigation camera padding when applying a browsing camera or place flight in Mapbox.
 
 - Preserve saved disk-cache entries when the app backgrounds before that cache has been read.
+### Mapbox correctness — November 3, 2026
+
+- Prefer vehicle course over the phone compass on CarPlay, and preserve the map's bearing when neither reading is valid instead of snapping north.
 
 ### Documentation
 

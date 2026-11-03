@@ -53,8 +53,16 @@ final class CarPlayMapViewController: UIViewController {
         let zoom = MapboxCameraBridge.zoom(distance: 500, latitude: location.coordinate.latitude,
                                            height: max(view.bounds.height, 1))
         mapView.camera.ease(to: CameraOptions(center: location.coordinate, padding: safeInsets,
-                                              zoom: zoom, bearing: max(heading ?? location.course, 0), pitch: 50),
+                                              zoom: zoom, bearing: Self.followBearing(course: location.course, heading: heading), pitch: 50),
                             duration: 0.4, curve: .linear)
+    }
+
+    /// Vehicle course wins over a phone that may be lying sideways in a cup holder.
+    /// A nil bearing leaves Mapbox's current orientation alone when neither sensor is valid.
+    static func followBearing(course: CLLocationDirection, heading: CLLocationDirection?) -> CLLocationDirection? {
+        if course.isFinite, (0..<360).contains(course) { return course }
+        if let heading, heading.isFinite, (0..<360).contains(heading) { return heading }
+        return nil
     }
 
     func center(on location: CLLocation) {
