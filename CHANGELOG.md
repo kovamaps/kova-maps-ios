@@ -6,6 +6,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Mapbox correctness — November 3, 2026
 
+- Keep category loading state owned by the current search: cancelled requests can no longer clear a replacement's spinner or restore loading after dismissal. Clear old errors when retrying.
 - Prefer vehicle course over the phone compass on CarPlay, and preserve the map's bearing when neither reading is valid instead of snapping north.
 
 ### Documentation

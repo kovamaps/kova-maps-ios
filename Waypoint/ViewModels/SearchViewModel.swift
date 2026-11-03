@@ -66,6 +66,7 @@ final class SearchViewModel {
 
     private let placesService = GooglePlacesService()
     private var categoryTask: Task<Void, Never>?
+    private let categorySearch: @MainActor ([String], CLLocationCoordinate2D) async throws -> [DetailedPlace]
 
     func photoURL(forCategoryResult place: DetailedPlace, maxWidthPx: Int = 200) -> URL? {
         guard let photo = place.photos?.first else { return nil }
@@ -88,7 +89,6 @@ final class SearchViewModel {
         includedTypes: [String],
         near coordinate: CLLocationCoordinate2D?
     ) {
-        categoryTask?.cancel()
         guard activeCategory != title else {
             clearCategory()
             return
@@ -97,6 +97,7 @@ final class SearchViewModel {
             categoryErrorMessage = "Waiting for your location."
             return
         }
+        categoryTask?.cancel()
         activeCategory = title
         activeCategoryTypes = includedTypes
         categorySymbol = symbol
@@ -121,13 +122,16 @@ final class SearchViewModel {
     }
 
     private func runCategorySearch(title: String, includedTypes: [String], coordinate: CLLocationCoordinate2D) {
+        isLoadingCategory = true
+        categoryErrorMessage = nil
         categoryTask = Task {
-            isLoadingCategory = true
-            defer { isLoadingCategory = false }
+            // A cancelled task may not have started yet, or may finish after its replacement.
+            guard !Task.isCancelled else { return }
+            defer {
+                if !Task.isCancelled { isLoadingCategory = false }
+            }
             do {
-                let places = try await placesService.searchNearby(
-                    includedTypes: includedTypes, coordinate: coordinate, radius: 5000, maxResults: 20
-                )
+                let places = try await categorySearch(includedTypes, coordinate)
                 if Task.isCancelled { return }
                 categoryResults = places
                 if places.isEmpty {
@@ -154,7 +158,12 @@ final class SearchViewModel {
 
     // Explicit so `syncCoordinator` can wire itself into `favoritesStore`/`recentsStore` after
     // their own (default-valued) initializers have already run.
-    init() {
+    init(categorySearch: (@MainActor ([String], CLLocationCoordinate2D) async throws -> [DetailedPlace])? = nil) {
+        self.categorySearch = categorySearch ?? { types, coordinate in
+            try await GooglePlacesService().searchNearby(
+                includedTypes: types, coordinate: coordinate, radius: 5000, maxResults: 20
+            )
+        }
         syncCoordinator = SyncCoordinator(favoritesStore: favoritesStore, recentsStore: recentsStore)
     }
 
