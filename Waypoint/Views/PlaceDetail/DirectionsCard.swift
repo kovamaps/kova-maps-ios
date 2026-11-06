@@ -24,6 +24,7 @@ struct DirectionsCard: View {
 
     @Namespace private var modeNamespace
     @State private var showsTiming = false
+    @State private var transitPreference: MapboxTransitTradeoffs.Preference = .fastest
     @State private var arriveBy = false
     @State private var chosenTime = Date().addingTimeInterval(3600)
 
@@ -113,6 +114,10 @@ struct DirectionsCard: View {
             } else if let errorMessage = viewModel.errorMessage {
                 errorView(errorMessage)
             } else if !viewModel.routeOptions.isEmpty {
+                // Nothing to choose between with a single alternative.
+                if viewModel.mode == .transit, viewModel.routeOptions.count > 1 {
+                    transitPreferencePicker
+                }
                 if isExpanded {
                     if viewModel.mode == .transit {
                         transitList
@@ -435,10 +440,11 @@ struct DirectionsCard: View {
     /// alternates and re-highlights the matching line on the map, like Apple Maps.
     private var pagedRoutes: some View {
         TabView(selection: pagedSelection) {
-            ForEach(viewModel.routeOptions) { option in
+            ForEach(displayedRoutes) { option in
                 if viewModel.mode == .transit {
                     TransitCard(
                         option: option,
+                        tradeoffSummary: MapboxTransitTradeoffs.summary(option, among: viewModel.routeOptions),
                         isSelected: false,
                         onSelect: { viewModel.select(option) },
                         onGo: {
@@ -468,7 +474,7 @@ struct DirectionsCard: View {
         // The route card sits centred in this frame and the dots pin to its bottom, so making it
         // taller is what moves both down the card — measured against Apple, whose route card
         // ends ~70px lower and whose dots sit ~30px nearer the card's bottom edge than ours did.
-        .frame(height: viewModel.mode == .transit ? 170 : 140)
+        .frame(height: viewModel.mode == .transit ? (dynamicTypeSize.isAccessibilitySize ? 300 : 225) : 140)
         .accessibilityIdentifier("routePager")
     }
 
@@ -572,14 +578,40 @@ struct DirectionsCard: View {
         viewModel.routeOptions.first?.id == option.id
     }
 
+    private var displayedRoutes: [RouteOption] {
+        viewModel.mode == .transit
+            ? MapboxTransitTradeoffs.ranked(viewModel.routeOptions, by: transitPreference)
+            : viewModel.routeOptions
+    }
+
+    private var transitPreferencePicker: some View {
+        HStack {
+            Text("Prioritize")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Spacer()
+            Picker("Transit priority", selection: $transitPreference) {
+                ForEach(MapboxTransitTradeoffs.Preference.allCases) { preference in
+                    Text(preference.rawValue).tag(preference)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("transitPriorityPicker")
+            .onChange(of: transitPreference) { _, _ in
+                if let best = displayedRoutes.first { viewModel.select(best) }
+            }
+        }
+    }
+
     // MARK: Transit — rich vertical list
 
     private var transitList: some View {
         ScrollView {
             VStack(spacing: 10) {
-                ForEach(Array(viewModel.routeOptions.enumerated()), id: \.element.id) { _, option in
+                ForEach(displayedRoutes) { option in
                     TransitCard(
                         option: option,
+                        tradeoffSummary: MapboxTransitTradeoffs.summary(option, among: viewModel.routeOptions),
                         isSelected: option.id == viewModel.selectedRoute?.id,
                         onSelect: { viewModel.select(option) },
                         // GO starts the trip, same as every other mode. This used to call
@@ -615,6 +647,7 @@ struct DirectionsCard: View {
 
 private struct TransitCard: View {
     let option: RouteOption
+    let tradeoffSummary: String
     let isSelected: Bool
     let onSelect: () -> Void
     let onGo: () -> Void
@@ -662,6 +695,12 @@ private struct TransitCard: View {
                     Spacer()
                     GoButton(action: onGo)
                 }
+
+                Text(tradeoffSummary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("transitTradeoffSummary")
 
                 TransitLegRow(legs: option.transitLegs)
                     .padding(.top, 2)
