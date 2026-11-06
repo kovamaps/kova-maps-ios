@@ -6,6 +6,8 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Fixed (Mapbox)
 
+- Make airport indoor place labels, dots, connectors and gate tags tappable, opening the existing place card at the label’s location; hidden floors remain unselectable.
+
 - Redraw the location puck's direction cone when compass accuracy changes, so the cone narrows or widens as the heading settles.
 - Skip rewriting the puck's map layers when a fix changes only its timestamp, speed or predicted path; the skip used to compare those too and never fired.
 - Write the puck's per-frame properties straight to the style instead of reading each layer back first.

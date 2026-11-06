@@ -141,6 +141,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var onIndoorData: (([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void)? = nil
     @MapboxMaps.MapContentBuilder var content: () -> Content
 
+    private func selectIndoorPlace(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
+        guard let item = MapboxIndoorSelection.mapItem(for: feature.originalFeature) else { return false }
+        onSelectPlace(item)
+        return true
+    }
+
     var body: some View {
         GeometryReader { geometry in
             MapReader { proxy in
@@ -155,6 +161,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                         onSelectPlace(item)
                         return true
                     }
+                    // Hit-test the rendered indoor layers, so hidden floors cannot be selected.
+                    TapInteraction(.layer("waypoint-indoor-names"), action: selectIndoorPlace)
+                    TapInteraction(.layer("waypoint-indoor-dots"), action: selectIndoorPlace)
+                    TapInteraction(.layer("waypoint-indoor-connectors"), action: selectIndoorPlace)
+                    TapInteraction(.layer("waypoint-indoor-gates"), action: selectIndoorPlace)
                     if mode == .driving {
                         VectorSource(id: "waypoint-traffic")
                             .url("mapbox://mapbox.mapbox-traffic-v1")
