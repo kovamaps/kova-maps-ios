@@ -439,6 +439,7 @@ struct DirectionsCard: View {
                 if viewModel.mode == .transit {
                     TransitCard(
                         option: option,
+                        effortComparison: MapboxTransitEffort.comparison(for: option, alternatives: viewModel.routeOptions),
                         isSelected: false,
                         onSelect: { viewModel.select(option) },
                         onGo: {
@@ -468,7 +469,7 @@ struct DirectionsCard: View {
         // The route card sits centred in this frame and the dots pin to its bottom, so making it
         // taller is what moves both down the card — measured against Apple, whose route card
         // ends ~70px lower and whose dots sit ~30px nearer the card's bottom edge than ours did.
-        .frame(height: viewModel.mode == .transit ? 170 : 140)
+        .frame(height: viewModel.mode == .transit ? 270 : 140)
         .accessibilityIdentifier("routePager")
     }
 
@@ -580,6 +581,7 @@ struct DirectionsCard: View {
                 ForEach(Array(viewModel.routeOptions.enumerated()), id: \.element.id) { _, option in
                     TransitCard(
                         option: option,
+                        effortComparison: MapboxTransitEffort.comparison(for: option, alternatives: viewModel.routeOptions),
                         isSelected: option.id == viewModel.selectedRoute?.id,
                         onSelect: { viewModel.select(option) },
                         // GO starts the trip, same as every other mode. This used to call
@@ -615,6 +617,7 @@ struct DirectionsCard: View {
 
 private struct TransitCard: View {
     let option: RouteOption
+    let effortComparison: String?
     let isSelected: Bool
     let onSelect: () -> Void
     let onGo: () -> Void
@@ -665,6 +668,8 @@ private struct TransitCard: View {
 
                 TransitLegRow(legs: option.transitLegs)
                     .padding(.top, 2)
+
+                MapboxTransitEffortView(route: option, comparison: effortComparison)
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)

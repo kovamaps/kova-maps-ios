@@ -21,6 +21,14 @@ struct TransitItinerarySheet: View {
     var body: some View {
         NavigationStack {
             List {
+                if MapboxTransitEffort.summary(for: route) != nil {
+                    Section("Trip effort") {
+                        MapboxTransitEffortView(route: route)
+                        Text("Walking estimates include getting to your stop, transfers, and reaching your destination when all step times are available. Transfer counts describe changes of vehicle, not stairs or accessibility.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 ForEach(Array(route.transitLegs.enumerated()), id: \.offset) { index, leg in
                     switch leg {
                     case .walk(let minutes):
