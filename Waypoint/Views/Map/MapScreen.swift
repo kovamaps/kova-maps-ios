@@ -717,6 +717,8 @@ struct MapScreen: View {
                     TransitItinerarySheet(
                         route: route,
                         destinationName: directionsViewModel.destinationTitle,
+                        isLeavingNow: (directionsViewModel.departureDate.map { $0 <= Date() } ?? true)
+                            && directionsViewModel.arrivalDate == nil,
                         onClose: { stepsRoute = nil }
                     )
                 }

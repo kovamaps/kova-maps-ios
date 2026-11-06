@@ -10,6 +10,9 @@ import SwiftUI
 struct TransitItinerarySheet: View {
     let route: RouteOption
     let destinationName: String
+    /// False when the trip was planned for a later departure or arrival time: then the live
+    /// "catch this train" cue would be advice for the wrong moment.
+    var isLeavingNow: Bool = true
     let onClose: () -> Void
 
     /// Which rides have their stop list open. Keyed by step so a multi-leg trip tracks each
@@ -122,7 +125,7 @@ struct TransitItinerarySheet: View {
     }
 
     private var catchableDepartureText: String? {
-        guard case .live = realtime.status,
+        guard isLeavingNow, case .live = realtime.status,
               case .walk(let walkMinutes)? = route.transitLegs.first,
               !realtime.departures.isEmpty else { return nil }
         return TransitCatchability.message(walkMinutes: walkMinutes,
@@ -180,7 +183,7 @@ struct TransitItinerarySheet: View {
                        let catchableDepartureText {
                         Label(catchableDepartureText, systemImage: "figure.walk.arrival")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(lineColor(step))
                             .padding(.top, 4)
                     }
 
@@ -440,7 +443,7 @@ enum TransitCatchability {
         guard walkMinutes >= 0, !departures.isEmpty else { return nil }
         let needed = walkMinutes + 2
         guard let train = departures.sorted().first(where: { $0 >= needed }) else {
-            return "No listed train allows time to walk to the platform"
+            return "Next catchable train isn't listed yet"
         }
         return "Leave now · catch the train in \(train) min (\(walkMinutes) min walk + 2 min to enter)"
     }

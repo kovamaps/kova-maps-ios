@@ -9,7 +9,7 @@ final class TransitCatchabilityTests: XCTestCase {
 
     func testNoReachableListedTrain() {
         XCTAssertEqual(TransitCatchability.message(walkMinutes: 8, departures: [2, 6]),
-                       "No listed train allows time to walk to the platform")
+                       "Next catchable train isn't listed yet")
     }
 
     func testNoPredictionMakesNoClaim() {
