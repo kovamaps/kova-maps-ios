@@ -19,6 +19,7 @@ struct ProfileSheet: View {
         NavigationStack {
             List {
                 accountSection
+                feedbackSection
                 diagnosticsSection
                 DataSourcesSection()
 
@@ -139,6 +140,19 @@ struct ProfileSheet: View {
             Label(message, systemImage: "exclamationmark.icloud")
                 .font(.caption)
                 .foregroundStyle(.orange)
+        }
+    }
+
+    private var feedbackSection: some View {
+        Section {
+            NavigationLink {
+                FeedbackForm(isSignedIn: coordinator.account != nil)
+            } label: {
+                Label("Send Feedback", systemImage: "bubble.left.and.exclamationmark.bubble.right")
+            }
+            .accessibilityIdentifier("sendFeedbackRow")
+        } footer: {
+            Text("Report a bug, wrong map or transit data, or share an idea. Shaking your phone opens this too.")
         }
     }
 

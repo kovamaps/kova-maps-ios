@@ -4,6 +4,10 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ## [Unreleased]
 
+### Added (Mapbox)
+
+- Send Feedback in the Profile sheet: report a bug, an idea, wrong map or transit data, or anything else, with an optional reply email when signed out, an optional screenshot, and diagnostics (app/iOS version, device model, renderer, map mode; approximate location only if opted in). Reports go to a write-only Supabase `feedback` table and private `feedback-screenshots` bucket, are queued on disk and retried on launch or reconnect when sending fails, and are limited to one every 30 seconds. Shaking the phone opens the form with a screenshot of the current screen.
+
 ### Fixed (Mapbox)
 
 - Make airport indoor place labels, dots, connectors and gate tags tappable, opening the existing place card at the label’s location; hidden floors remain unselectable.

@@ -144,6 +144,46 @@ final class SupabaseBackend: SyncBackend, Sendable {
         return try? await client.auth.session.user.id.uuidString
     }
 
+    // MARK: - Feedback
+
+    /// Inserts a feedback row (and uploads its screenshot first, if any). Works signed out: the
+    /// table and bucket allow anonymous inserts and nothing else, see `supabase/schema.sql`.
+    /// A retry of a report whose insert already landed fails on the primary key, which counts as
+    /// delivered.
+    func sendFeedback(_ report: FeedbackReport) async throws {
+        guard let client else { throw SyncError.notConfigured }
+        let userID = try? await client.auth.session.user.id.uuidString
+        var screenshotPath: String?
+        if let screenshot = report.screenshot {
+            let path = "\(report.id.uuidString.lowercased()).jpg"
+            do {
+                try await client.storage
+                    .from("feedback-screenshots")
+                    .upload(path, data: screenshot, options: FileOptions(contentType: "image/jpeg", upsert: false))
+            } catch let error as StorageError where error.statusCode == "409" || error.message.contains("exists") {
+                // Uploaded on an earlier attempt.
+            }
+            screenshotPath = path
+        }
+        do {
+            try await client
+                .from("feedback")
+                .insert(FeedbackRow(
+                    id: report.id,
+                    createdAt: report.createdAt,
+                    userID: userID,
+                    kind: report.kind.rawValue,
+                    message: report.message,
+                    contact: report.contact,
+                    diagnostics: report.diagnostics,
+                    screenshotPath: screenshotPath
+                ), returning: .minimal)
+                .execute()
+        } catch let error as PostgrestError where error.code == "23505" {
+            return
+        }
+    }
+
     // MARK: - SyncBackend
 
     func pull(for account: Account) async throws -> SyncSnapshot {
@@ -190,6 +230,27 @@ private struct TrafficReportRow: Codable {
         case latitude
         case longitude
         case createdAt = "created_at"
+    }
+}
+
+extension SupabaseBackend: FeedbackSending {}
+
+private struct FeedbackRow: Encodable {
+    let id: UUID
+    let createdAt: Date
+    let userID: String?
+    let kind: String
+    let message: String
+    let contact: String?
+    let diagnostics: FeedbackDiagnostics?
+    let screenshotPath: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case createdAt = "created_at"
+        case userID = "user_id"
+        case kind, message, contact, diagnostics
+        case screenshotPath = "screenshot_path"
     }
 }
 

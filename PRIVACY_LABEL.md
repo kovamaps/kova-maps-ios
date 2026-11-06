@@ -15,7 +15,11 @@ if a feature or SDK changes. `Waypoint/Resources/PrivacyInfo.xcprivacy` is kept 
 | User ID | Yes, only if user signs in | Yes | No | App Functionality | Supabase account ID |
 | Search History | Yes | No when signed out; Yes if synced | No | App Functionality | Queries go to Google Places; recents sync to Supabase when signed in |
 | Other User Content | Yes, only if user signs in | Yes | No | App Functionality | Favorites/saved places synced to Supabase |
-| Diagnostics / Crash Data | **No**: MetricKit reports stay on-device (`CrashReportingService`) | n/a | n/a | n/a | Nothing is uploaded |
+| Crash Data | **No**: MetricKit reports stay on-device (`CrashReportingService`) | n/a | n/a | n/a | Nothing is uploaded |
+| Customer Support | Yes, only when the user sends feedback | Yes if signed in, otherwise No | No | App Functionality | "Send Feedback" form / shake-to-report: report type, message, optional reply email (Supabase `feedback` table) |
+| Other Diagnostic Data | Yes, only with a feedback report and its "Include diagnostics" toggle on (default on) | Yes if signed in, otherwise No | No | App Functionality | App version/build, iOS version, hardware model, renderer, map mode, locale |
+| Coarse Location | Yes, only if the user turns on "Include approximate location" in a feedback report (default off) | Yes if signed in, otherwise No | No | App Functionality | Location rounded to 2 decimals (~1 km) |
+| Photos or Videos | Yes, only a screenshot the user attaches to feedback | Yes if signed in, otherwise No | No | App Functionality | Private `feedback-screenshots` Storage bucket |
 
 Mapbox Maps SDK sends anonymous usage and location-derived telemetry. Mapbox documents this
 as "Product Interaction", "Coarse/Precise Location" and "Diagnostics", not linked to identity,
@@ -24,7 +28,7 @@ Mapbox's published guidance, also **Product Interaction → Analytics, not linke
 Verify against https://docs.mapbox.com/ios/maps/guides/privacy/ before submitting. Telemetry
 opt-out lives in the Mapbox attribution (ⓘ) button, which is one more reason it must stay visible.
 
-Not collected: Contacts, Photos, Health, Financial, Browsing History, Purchases, Advertising Data,
+Not collected: Contacts, Health, Financial, Browsing History, Purchases, Advertising Data,
 Audio Data (voice search audio is processed by Apple's speech recognizer and never stored or sent to us).
 
 ## Manifest coverage
@@ -44,5 +48,5 @@ Audio Data (voice search audio is processed by Apple's speech recognizer and nev
 - Location (always and when in use): "Waypoint uses your location in the background to keep tracking your trip and reroute you if you drift off course while another app is open."
 - Microphone: "Waypoint uses the microphone for voice search."
 - Speech recognition: "Waypoint uses speech recognition to turn your voice into a search query."
-- Photos, camera, contacts, Face ID, tracking (ATT): not used, so no strings and no ATT prompt.
+- Photos: PhotosPicker runs out of process and needs no permission string. Camera, contacts, Face ID, tracking (ATT): not used, so no strings and no ATT prompt.
 - Background mode: `location` only (turn-by-turn). Review notes should say so.
