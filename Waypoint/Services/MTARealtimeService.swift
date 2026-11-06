@@ -6,8 +6,9 @@ import OSLog
 ///
 /// Free, no API key, no per-request billing — the MTA dropped the key requirement in 2023. The
 /// bundled schedule in `MTASubwayData` says when a train *should* come; this says when one
-/// actually is. When the feed is unreachable (underground, most of the time you'd want it) the
-/// UI falls back to the schedule rather than showing nothing.
+/// actually is. When the feed is unreachable (underground, most of the time you'd want it) or
+/// stale, `status` says so and the UI labels the times it shows as scheduled instead of passing
+/// old predictions off as live.
 @MainActor
 @Observable
 final class MTARealtimeService {
@@ -20,21 +21,41 @@ final class MTARealtimeService {
         static func == (lhs: Departure, rhs: Departure) -> Bool { lhs.time == rhs.time }
     }
 
+    /// How much the departures can be trusted. Never "live" unless the feed itself says its
+    /// predictions are recent.
+    enum Status: Equatable {
+        /// Nothing requested yet, or this line has no MTA feed.
+        case idle
+        case live(asOf: Date)
+        /// The feed answered, but its own timestamp is too old to call these times live.
+        case stale(asOf: Date)
+        /// The feed couldn't be reached or parsed.
+        case unavailable
+    }
+
     private(set) var departures: [Departure] = []
     private(set) var alerts: [String] = []
+    private(set) var status: Status = .idle
+    /// False when the alerts feed failed, so "no alerts" isn't mistaken for "good service".
+    private(set) var alertsAvailable = true
     private(set) var isLoading = false
 
+    /// A feed whose header timestamp is older than this is stale. The MTA publishes every ~30s,
+    /// so three minutes means something upstream is stuck.
+    nonisolated static let staleAfter: TimeInterval = 180
+
     /// Realtime is only meaningful for about a minute, so this is a short in-memory guard against
-    /// re-fetching on every re-render rather than a real cache — the feeds are free, but they're
-    /// also 20KB-1MB each and there's no reason to pull them repeatedly while a sheet is open.
-    private var lastFetch: Date = .distantPast
+    /// re-fetching on every re-render rather than a real cache. Only a *successful* fetch starts
+    /// the guard, so a failure can be retried straight away.
+    private var lastSuccess: Date = .distantPast
     private var lastKey: String?
 
-    /// One feed per line group, the way the MTA splits them.
-    private static func feedURL(routeID: String) -> URL? {
+    /// One feed per line group, the way the MTA splits them. Express variants (6X, 7X, FX) ride
+    /// in their base line's feed.
+    nonisolated static func feedURL(routeID: String) -> URL? {
         let base = "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/nyct%2F"
         let suffix: String
-        switch routeID {
+        switch baseRoute(routeID) {
         case "A", "C", "E", "H", "FS": suffix = "gtfs-ace"
         case "B", "D", "F", "M": suffix = "gtfs-bdfm"
         case "G": suffix = "gtfs-g"
@@ -50,50 +71,110 @@ final class MTARealtimeService {
         return URL(string: base + suffix)
     }
 
-    func load(line: String, boardingStop: String, exitStop: String) async {
+    /// "6X" → "6". The diamond express and the local share a feed and, for alerts, a route.
+    nonisolated static func baseRoute(_ routeID: String) -> String {
+        routeID.count == 2 && routeID.hasSuffix("X") ? String(routeID.dropLast()) : routeID
+    }
+
+    nonisolated static func status(feedTimestamp: Date?, now: Date) -> Status {
+        guard let feedTimestamp else { return .unavailable }
+        return now.timeIntervalSince(feedTimestamp) > staleAfter
+            ? .stale(asOf: feedTimestamp)
+            : .live(asOf: feedTimestamp)
+    }
+
+    func load(line: String, boardingStop: String, exitStop: String, force: Bool = false) async {
         guard let routeID = MTASubwayData.routeID(for: line),
               let stations = MTASubwayData.stationIDs(line: line, from: boardingStop, to: exitStop),
               let url = Self.feedURL(routeID: routeID) else {
             departures = []
             alerts = []
+            status = .idle
             return
         }
 
         let key = "\(routeID)|\(stations.boarding)|\(stations.exit)"
-        if key == lastKey, Date().timeIntervalSince(lastFetch) < 45 { return }
+        if !force, key == lastKey, Date().timeIntervalSince(lastSuccess) < 45 { return }
         lastKey = key
-        lastFetch = Date()
 
         isLoading = true
         defer { isLoading = false }
 
-        async let departureTimes = fetchDepartures(
-            url: url, routeID: routeID, boarding: stations.boarding, exit: stations.exit
-        )
-        async let serviceAlerts = fetchAlerts(routeID: routeID)
-        let (times, alertTexts) = await (departureTimes, serviceAlerts)
+        async let tripData = Self.fetch(url)
+        async let alertData = Self.fetch(Self.alertsURL)
+        let (trips, alertsPayload) = await (tripData, alertData)
+        let now = Date()
 
-        departures = times.prefix(4).map(Departure.init)
-        alerts = alertTexts
+        if let trips, let parsed = Self.parseDepartures(
+            trips, routeID: routeID, boarding: stations.boarding, exit: stations.exit, now: now
+        ) {
+            status = Self.status(feedTimestamp: parsed.feedTimestamp, now: now)
+            // Stale predictions aren't shown at all: the schedule is a more honest fallback.
+            if case .live = status {
+                departures = parsed.times.prefix(4).map(Departure.init)
+                lastSuccess = now
+            } else {
+                departures = []
+            }
+        } else {
+            Logger.navigation.error("MTA realtime feed unreachable for \(routeID)")
+            status = .unavailable
+            departures = []
+        }
+
+        if let alertsPayload, let parsed = Self.parseAlerts(alertsPayload, routeID: routeID, stations: [stations.boarding, stations.exit], now: now) {
+            alerts = parsed
+            alertsAvailable = true
+        } else {
+            alerts = []
+            alertsAvailable = false
+        }
+    }
+
+    /// 10s rather than URLSession's 60s default: a departure board that arrives a minute late is
+    /// a departure board nobody reads, and the scheduled times are a fine fallback.
+    private nonisolated static func fetch(_ url: URL) async -> Data? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode ?? 200 == 200 else { return nil }
+        return data
     }
 
     // MARK: Trip updates
 
-    private func fetchDepartures(url: URL, routeID: String, boarding: String, exit: String) async -> [Date] {
-        // 10s rather than URLSession's 60s default: a departure board that arrives a minute late
-        // is a departure board nobody reads, and the scheduled times are a fine fallback.
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 10
-        guard let data = try? await URLSession.shared.data(for: request).0 else {
-            Logger.navigation.error("MTA realtime feed unreachable for \(routeID)")
-            return []
-        }
+    struct ParsedDepartures: Equatable {
+        /// FeedHeader.timestamp: when the MTA generated these predictions.
+        let feedTimestamp: Date?
+        let times: [Date]
+    }
 
+    /// Upcoming departures from `boarding` on trips that go on to stop at `exit`. Returns nil
+    /// when the data isn't a GTFS-RT feed at all (no header), so a captive-portal HTML page
+    /// reads as "unavailable" rather than "no trains".
+    nonisolated static func parseDepartures(
+        _ data: Data, routeID: String, boarding: String, exit: String, now: Date
+    ) -> ParsedDepartures? {
+        let acceptedRoutes: Set<String> = [baseRoute(routeID), baseRoute(routeID) + "X"]
         var times: [Date] = []
+        var feedTimestamp: Date?
+        var sawHeader = false
         var feed = ProtobufReader(data)
 
-        // FeedMessage.entity == 2
         while let field = feed.nextField() {
+            // FeedMessage.header == 1 -> FeedHeader.timestamp == 3
+            if field.number == 1, case .bytes(let headerRange) = field.value {
+                sawHeader = true
+                var header = feed.reader(for: headerRange)
+                while let headerField = header.nextField() {
+                    if headerField.number == 3, case .varint(let seconds) = headerField.value {
+                        feedTimestamp = Date(timeIntervalSince1970: TimeInterval(seconds))
+                    }
+                }
+                continue
+            }
+            // FeedMessage.entity == 2
             guard field.number == 2, case .bytes(let entityRange) = field.value else { continue }
             var entity = feed.reader(for: entityRange)
 
@@ -122,6 +203,7 @@ final class MTARealtimeService {
                         guard case .bytes(let stopRange) = updateField.value else { break }
                         var stop = feed.reader(for: stopRange)
                         var stopID: String?
+                        var arrival: Date?
                         var departure: Date?
                         while let stopField = stop.nextField() {
                             switch stopField.number {
@@ -132,7 +214,8 @@ final class MTARealtimeService {
                                 var event = feed.reader(for: eventRange)
                                 while let eventField = event.nextField() {
                                     if eventField.number == 2, case .varint(let seconds) = eventField.value {
-                                        departure = Date(timeIntervalSince1970: TimeInterval(seconds))
+                                        let time = Date(timeIntervalSince1970: TimeInterval(seconds))
+                                        if stopField.number == 2 { arrival = time } else { departure = time }
                                     }
                                 }
                             default:
@@ -141,13 +224,14 @@ final class MTARealtimeService {
                         }
                         // Platform ids carry an N/S suffix; the bundled data is station-level.
                         let station = stopID.map { String($0.dropLast()) }
-                        if station == boarding, let departure {
+                        // Departure is when the doors close; fall back to arrival (origin
+                        // terminals often publish only one).
+                        if station == boarding, let time = departure ?? arrival {
                             seenBoarding = true
-                            boardingTime = departure
+                            boardingTime = time
                         } else if seenBoarding, station == exit {
                             // The exit appears later in this same trip, so it genuinely serves
-                            // this ride. Checking order like this avoids having to map GTFS
-                            // direction ids onto the N/S platform suffixes.
+                            // this ride — which also settles direction (uptown vs downtown).
                             reachesExit = true
                         }
                     default:
@@ -155,32 +239,46 @@ final class MTARealtimeService {
                     }
                 }
 
-                if tripRoute == routeID, reachesExit, let boardingTime, boardingTime > Date() {
+                if let tripRoute, acceptedRoutes.contains(tripRoute), reachesExit,
+                   let boardingTime, boardingTime > now {
                     times.append(boardingTime)
                 }
             }
         }
-        return times.sorted()
+        guard sawHeader else { return nil }
+        return ParsedDepartures(feedTimestamp: feedTimestamp, times: times.sorted())
     }
 
     // MARK: Alerts
 
-    private func fetchAlerts(routeID: String) async -> [String] {
-        guard let url = URL(string: "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts.json"),
-              let data = try? await URLSession.shared.data(from: url).0,
-              let feed = try? JSONDecoder().decode(AlertFeed.self, from: data) else {
-            return []
-        }
+    nonisolated static let alertsURL = URL(string: "https://api-endpoint.mta.info/Dataservice/mtagtfsfeeds/camsys%2Fsubway-alerts.json")!
 
-        let now = Date().timeIntervalSince1970
+    /// Header texts of alerts active at `now` that affect this line (any variant), or one of the
+    /// ride's stations. Nil when the payload isn't an alerts feed.
+    nonisolated static func parseAlerts(_ data: Data, routeID: String, stations: [String], now: Date) -> [String]? {
+        guard let feed = try? JSONDecoder().decode(AlertFeed.self, from: data) else { return nil }
+        let routes: Set<String> = [baseRoute(routeID), baseRoute(routeID) + "X"]
+        let stationSet = Set(stations)
+        let nowSeconds = now.timeIntervalSince1970
+
+        var seen: Set<String> = []
         return feed.entity.compactMap { entity -> String? in
             guard let alert = entity.alert else { return nil }
-            // Only alerts affecting this line, and only ones active right now.
-            guard alert.informed_entity?.contains(where: { $0.route_id == routeID }) == true else { return nil }
+            let affects = alert.informed_entity?.contains { informed in
+                if let route = informed.route_id { return routes.contains(route) }
+                // Station-only entities (elevator outages, closures) use parent station ids.
+                if let stop = informed.stop_id {
+                    let station = stop.last.map { "NS".contains($0) } == true ? String(stop.dropLast()) : stop
+                    return stationSet.contains(station)
+                }
+                return false
+            } ?? false
+            guard affects else { return nil }
             if let periods = alert.active_period, !periods.isEmpty {
                 let active = periods.contains { period in
-                    let started = period.start.map { Double($0) <= now } ?? true
-                    let notEnded = period.end.map { Double($0) >= now } ?? true
+                    let started = period.start.map { Double($0) <= nowSeconds } ?? true
+                    // end == 0 is how some producers spell "open-ended".
+                    let notEnded = period.end.map { $0 == 0 || Double($0) >= nowSeconds } ?? true
                     return started && notEnded
                 }
                 guard active else { return nil }
@@ -188,8 +286,8 @@ final class MTARealtimeService {
             return alert.header_text?.translation?.first(where: { $0.language == "en" })?.text
                 ?? alert.header_text?.translation?.first?.text
         }
-        .uniqued()
-        .prefix(2)
+        .filter { seen.insert($0).inserted }
+        .prefix(3)
         .map { $0 }
     }
 
@@ -205,15 +303,8 @@ final class MTARealtimeService {
         }
 
         struct Period: Decodable { let start: Int?; let end: Int? }
-        struct InformedEntity: Decodable { let route_id: String? }
+        struct InformedEntity: Decodable { let route_id: String?; let stop_id: String? }
         struct Translated: Decodable { let translation: [Translation]? }
         struct Translation: Decodable { let text: String?; let language: String? }
-    }
-}
-
-private extension Sequence where Element: Hashable {
-    func uniqued() -> [Element] {
-        var seen: Set<Element> = []
-        return filter { seen.insert($0).inserted }
     }
 }
