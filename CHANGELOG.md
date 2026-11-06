@@ -6,6 +6,8 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Added (Mapbox)
 
+- Transit effort comparison: see transfer counts and total estimated walking on route cards and in the itinerary, with fewer-transfer/less-walking tradeoffs against the fastest returned option. Walking totals include access, transfer, and destination steps; incomplete estimates and older cached totals remain unknown. Comparisons do not change route ordering or claim accessibility or service reliability.
+
 - Send Feedback in the Profile sheet: report a bug, an idea, wrong map or transit data, or anything else, with an optional reply email when signed out, an optional screenshot, and diagnostics (app/iOS version, device model, renderer, map mode; approximate location only if opted in). Reports go to a write-only Supabase `feedback` table and private `feedback-screenshots` bucket, are queued on disk and retried on launch or reconnect when sending fails, and are limited to one every 30 seconds. Shaking the phone opens the form with a screenshot of the current screen.
 
 ### Fixed (Mapbox)

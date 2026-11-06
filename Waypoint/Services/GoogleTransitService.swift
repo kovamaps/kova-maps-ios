@@ -169,6 +169,8 @@ private struct ParsedRoute: Codable {
     var fare: String?
     var steps: [ParsedTransitStep]
     var walkMinutes: [Int]
+    /// Optional for compatibility with existing cached routes.
+    var totalWalkingMinutes: Int?
     /// Every step's own geometry, in trip order. Optional so a cache file written before this
     /// existed still decodes — those entries just fall back to the single-colour whole-route
     /// line until their 3-minute TTL expires.
@@ -189,6 +191,9 @@ private struct ParsedRoute: Codable {
             let minutes = Int(ParsedRoute.parseDuration(step.staticDuration) / 60)
             return minutes > 0 ? minutes : nil
         }
+        totalWalkingMinutes = MapboxTransitEffort.walkingMinutes(
+            durations: allSteps.filter { $0.travelMode == "WALK" }.map(\.staticDuration)
+        )
         // Walk the steps once more to pair each stretch of geometry with the ride it belongs to.
         // `transitStepIndex` points back into `steps`, which only holds the rides, so the walks
         // in between carry no index and draw grey.
@@ -240,6 +245,7 @@ private struct ParsedRoute: Codable {
         )
         option.transitSegments = split.segments
         option.fare = fare
+        option.transitWalkingMinutes = totalWalkingMinutes
         option.transitStops = steps.flatMap(\.namedStops)
         // Walk legs first, then each ride, in the order Google returned them.
         option.transitLegs = zip(walkMinutes, transitSteps).flatMap {
