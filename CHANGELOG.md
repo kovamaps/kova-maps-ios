@@ -12,6 +12,8 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 - Persist Mapbox Map Matching speed limits for repeat trips using the exact ordered road trace, without storing access tokens; reuse fresh matches for 30 days and retain a 90-day fallback when refresh requests fail. Failed or empty lookups never become cached coverage.
 
+- Transit sheet: show how fresh live subway times are ("Live · updated 20s ago"). A feed more than 3 minutes old, or one that can't be reached, now says so and shows the schedule instead of passing old predictions off as live. The board refreshes every 30 s while open, and a failed fetch can be retried right away.
+- Live departures and service alerts now cover express variants (6X, 7X, FX), which had no feed at all. Alerts also include outages at the boarding or exit station and alerts with no end time. If the alerts feed fails, the sheet says so instead of implying good service.
 - Make airport indoor place labels, dots, connectors and gate tags tappable, opening the existing place card at the label’s location; hidden floors remain unselectable.
 
 - Redraw the location puck's direction cone when compass accuracy changes, so the cone narrows or widens as the heading settles.

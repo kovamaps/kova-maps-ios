@@ -58,18 +58,26 @@ struct TransitItinerarySheet: View {
         .task {
             // The live feeds are the MTA's; a ride anywhere else has none, and shows scheduled times.
             guard let ride = route.transitSteps.first, ride.usesMTAData else { return }
-            await realtime.load(
-                line: ride.displayLine,
-                boardingStop: ride.departureStop,
-                exitStop: ride.arrivalStop
-            )
-            // Buses aren't on GTFS-RT, so when the subway feeds have nothing for this line try
-            // Bus Time with the boarding stop's GTFS id.
-            if realtime.departures.isEmpty,
-               let ids = MTASubwayData.stationIDs(
-                   line: ride.displayLine, from: ride.departureStop, to: ride.arrivalStop
-               ) {
-                await busRealtime.load(line: ride.displayLine, boardingStopID: "MTA_\(ids.boarding)")
+            // Keep the board current while the sheet is open: a prediction from five minutes
+            // ago is how riders miss trains. Cancelled automatically when the sheet closes.
+            var first = true
+            while !Task.isCancelled {
+                await realtime.load(
+                    line: ride.displayLine,
+                    boardingStop: ride.departureStop,
+                    exitStop: ride.arrivalStop,
+                    force: !first
+                )
+                // Buses aren't on GTFS-RT, so when the subway feeds have nothing for this line
+                // try Bus Time with the boarding stop's GTFS id.
+                if realtime.departures.isEmpty, realtime.status == .idle,
+                   let ids = MTASubwayData.stationIDs(
+                       line: ride.displayLine, from: ride.departureStop, to: ride.arrivalStop
+                   ) {
+                    await busRealtime.load(line: ride.displayLine, boardingStopID: "MTA_\(ids.boarding)")
+                }
+                first = false
+                try? await Task.sleep(for: .seconds(30))
             }
         }
     }
@@ -79,6 +87,11 @@ struct TransitItinerarySheet: View {
         realtime.departures.isEmpty
             ? busRealtime.arrivals.map(\.minutesAway)
             : realtime.departures.map(\.minutesAway)
+    }
+
+    /// "Live · updated 20s ago", or why the times shown are only scheduled.
+    private var freshnessText: String? {
+        TransitFreshness.text(for: realtime.status, now: Date())
     }
 
     /// "Departs in 6, 12 min" — the next couple of real vehicles, the way Apple phrases it.
@@ -148,10 +161,22 @@ struct TransitItinerarySheet: View {
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.primary)
                     }
+                    if let freshness = freshnessText {
+                        // Say how current the times are, or that they aren't live at all.
+                        Text(freshness)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
 
                     if !liveMinutes.isEmpty {
                         DepartureBoard(minutes: liveMinutes, tint: lineColor(step))
                             .padding(.top, 6)
+                    }
+
+                    if !realtime.alertsAvailable, realtime.status != .idle {
+                        Text("Service alerts unavailable. Check the MTA before you go.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
 
                     ForEach(realtime.alerts, id: \.self) { alert in
@@ -370,6 +395,24 @@ struct DepartureBoard: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Wording for how much to trust the departure times on screen.
+enum TransitFreshness {
+    static func text(for status: MTARealtimeService.Status, now: Date) -> String? {
+        switch status {
+        case .idle:
+            return nil
+        case .live(let asOf):
+            let seconds = max(0, Int(now.timeIntervalSince(asOf)))
+            return seconds < 60 ? "Live · updated \(seconds)s ago" : "Live · updated \(seconds / 60) min ago"
+        case .stale(let asOf):
+            let minutes = max(1, Int(now.timeIntervalSince(asOf) / 60))
+            return "Live times are \(minutes) min old. Showing the schedule"
+        case .unavailable:
+            return "Live times unavailable. Showing the schedule"
         }
     }
 }
