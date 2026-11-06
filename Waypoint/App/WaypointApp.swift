@@ -10,6 +10,7 @@ struct WaypointApp: App {
     /// lifecycle as possible, and that the "dirty until proven clean" flag for this launch gets
     /// set immediately.
     private let crashReporting = CrashReportingService.shared
+    private let network = NetworkMonitor.shared
 
     init() {
         // Mapbox keeps downloaded tiles on disk in a shared tile store, 50 MB by default — about
@@ -26,6 +27,15 @@ struct WaypointApp: App {
                 // (see GOOGLE_IOS_URL_SCHEME in Secrets.xcconfig) rather than a completion handler.
                 .onOpenURL { url in
                     GIDSignIn.sharedInstance.handle(url)
+                }
+                // Feedback that couldn't be sent earlier goes out on launch and whenever the
+                // network comes back.
+                .task { await FeedbackService.shared.flushQueue() }
+                .onChange(of: network.isConnected) { _, connected in
+                    if connected { Task { await FeedbackService.shared.flushQueue() } }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .feedbackShake)) { note in
+                    if let window = note.object as? UIWindow { ShakeToReport.present(from: window) }
                 }
         }
         .onChange(of: scenePhase) { _, newPhase in

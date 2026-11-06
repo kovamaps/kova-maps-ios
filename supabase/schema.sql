@@ -95,3 +95,62 @@ create policy "Users delete their own reports"
 -- server-side keeps the table from growing forever; run it on a schedule (Database -> Cron) or by
 -- hand.
 --   delete from public.traffic_reports where created_at < now() - interval '1 day';
+
+-- ---------------------------------------------------------------------------
+-- Feedback: the Profile sheet's "Send Feedback" form (and shake-to-report).
+-- See Waypoint/Services/FeedbackService.swift and SupabaseBackend.sendFeedback.
+--
+-- Write-only from the app. Anyone, signed in or not, can insert a row; nobody can read, change
+-- or delete one through the API. Read reports in the dashboard (Table Editor) or with the
+-- service role key, which bypasses RLS.
+-- ---------------------------------------------------------------------------
+
+create table if not exists public.feedback (
+    -- Generated on the phone so a retried send can't create a duplicate row.
+    id uuid primary key default gen_random_uuid(),
+    created_at timestamptz not null default now(),
+    user_id uuid references auth.users (id) on delete set null,
+    -- Matches FeedbackKind's raw values.
+    kind text not null check (kind in ('bug', 'idea', 'map_data', 'other')),
+    message text not null check (char_length(message) between 1 and 4000),
+    contact text check (contact is null or char_length(contact) <= 254),
+    -- App version/build, iOS version, device model, renderer, map mode, locale, and an
+    -- approximate (2-decimal) location only if the user opted in.
+    diagnostics jsonb check (diagnostics is null or pg_column_size(diagnostics) <= 4096),
+    -- Object name inside the feedback-screenshots bucket, e.g. '<id>.jpg'.
+    screenshot_path text check (screenshot_path is null or char_length(screenshot_path) <= 200)
+);
+
+create index if not exists feedback_created_idx on public.feedback (created_at desc);
+
+alter table public.feedback enable row level security;
+
+-- Insert only. A signed-in sender may only attribute a report to themselves; a signed-out one
+-- must leave user_id empty. No select/update/delete policies exist, so those are denied.
+drop policy if exists "Anyone can send feedback" on public.feedback;
+create policy "Anyone can send feedback"
+    on public.feedback
+    for insert
+    to anon, authenticated
+    with check (user_id is null or user_id = auth.uid());
+
+-- The app inserts with Prefer: return=minimal, so it never needs SELECT. Belt and braces:
+revoke select, update, delete on public.feedback from anon, authenticated;
+
+-- Screenshots: a private Storage bucket, insert-only from the app.
+--   Either create it in the dashboard (Storage -> New bucket -> name "feedback-screenshots",
+--   Public OFF, file size limit 5 MB, allowed MIME types image/jpeg) or run:
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('feedback-screenshots', 'feedback-screenshots', false, 5242880, array['image/jpeg'])
+on conflict (id) do nothing;
+
+-- Upload only, no reading, overwriting (upsert needs UPDATE) or deleting back.
+drop policy if exists "Anyone can upload feedback screenshots" on storage.objects;
+create policy "Anyone can upload feedback screenshots"
+    on storage.objects
+    for insert
+    to anon, authenticated
+    with check (bucket_id = 'feedback-screenshots');
+
+-- Clean up old screenshots on a schedule if you like; rows keep the path, so delete both:
+--   delete from public.feedback where created_at < now() - interval '1 year';
