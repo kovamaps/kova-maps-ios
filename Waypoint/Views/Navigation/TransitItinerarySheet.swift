@@ -121,6 +121,14 @@ struct TransitItinerarySheet: View {
         }
     }
 
+    private var catchableDepartureText: String? {
+        guard case .live = realtime.status,
+              case .walk(let walkMinutes)? = route.transitLegs.first,
+              !realtime.departures.isEmpty else { return nil }
+        return TransitCatchability.message(walkMinutes: walkMinutes,
+                                           departures: realtime.departures.map(\.minutesAway))
+    }
+
     private var walkToStationTitle: String {
         guard let stop = route.transitSteps.first?.departureStop, !stop.isEmpty else {
             return "Walk to your stop"
@@ -166,6 +174,14 @@ struct TransitItinerarySheet: View {
                         Text(freshness)
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    }
+
+                    if step.id == route.transitSteps.first?.id,
+                       let catchableDepartureText {
+                        Label(catchableDepartureText, systemImage: "figure.walk.arrival")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.blue)
+                            .padding(.top, 4)
                     }
 
                     if !liveMinutes.isEmpty {
@@ -414,5 +430,18 @@ enum TransitFreshness {
         case .unavailable:
             return "Live times unavailable. Showing the schedule"
         }
+    }
+}
+
+/// Combines the route walking estimate with live MTA predictions. A two-minute buffer
+/// covers entering the station and reaching the platform; this is guidance, not a guarantee.
+enum TransitCatchability {
+    static func message(walkMinutes: Int, departures: [Int]) -> String? {
+        guard walkMinutes >= 0, !departures.isEmpty else { return nil }
+        let needed = walkMinutes + 2
+        guard let train = departures.sorted().first(where: { $0 >= needed }) else {
+            return "No listed train allows time to walk to the platform"
+        }
+        return "Leave now · catch the train in \(train) min (\(walkMinutes) min walk + 2 min to enter)"
     }
 }
