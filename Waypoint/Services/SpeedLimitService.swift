@@ -29,6 +29,8 @@ final class SpeedLimitService {
     private(set) var speedLimitKph: Int?
 
     private let session: URLSession
+    private let matchingCache: DiskCache<Data>
+    private let matchingToken: String
     private var lastFetch: Date = .distantPast
     private var lastCoordinate: CLLocationCoordinate2D?
     private var inFlight: Task<Void, Never>?
@@ -190,8 +192,14 @@ final class SpeedLimitService {
     /// onto a side street lands on a road the table already knows.
     private let prefetchSampleSpacingMetres: Double = 200
 
-    init(session: URLSession = .shared) {
+    init(
+        session: URLSession = .shared,
+        matchingCache: DiskCache<Data>? = nil,
+        matchingToken: String? = nil
+    ) {
         self.session = session
+        self.matchingCache = matchingCache ?? Self.mapboxCache
+        self.matchingToken = matchingToken ?? Self.mapboxToken
     }
 
     /// Converted for display in the device's own units.
@@ -562,21 +570,46 @@ final class SpeedLimitService {
         return components?.url
     }
 
-    /// Posted limits for the matched road, from Mapbox's `maxspeed` annotation: the one source
-    /// here that covers residential streets and rural roads across the whole US without us hosting
-    /// anything. Not cached to disk — it's tied to this particular route, and costs one request
-    /// per ~15km driven. Any failure just yields no segments; OSM/DOT tiles still apply.
-    private func mapboxSegments(along samples: [CLLocationCoordinate2D]) async -> [RoadSegment] {
-        guard let url = Self.mapboxMatchingURL(for: samples, token: Self.mapboxToken) else { return [] }
+    // Keep the original response so restoring it preserves geometry and source priority through
+    // the same parser. Separate from whole-tile OSM/DOT coverage: a match covers only its trace.
+    private static let mapboxCache = DiskCache<Data>(
+        name: "mapbox-speed-limits-v1", ttl: 30 * 24 * 3600, retention: 90 * 24 * 3600
+    )
+
+    /// Reuse only the exact ordered trace sent to Mapbox, including its six-decimal precision
+    /// and 100-point cap. The key contains no access token; v1 identifies the request options.
+    nonisolated static func mapboxMatchingCacheKey(for samples: [CLLocationCoordinate2D]) -> String {
+        let path = samples.prefix(mapboxMaxCoordinates)
+            .map { String(format: "%.6f,%.6f", $0.longitude, $0.latitude) }.joined(separator: ";")
+        return "driving-maxspeed-v1:" + path
+    }
+
+    /// Fresh matches avoid another request on a repeat trip. Failed refreshes can use retained
+    /// matches for up to 90 days, just like the existing posted-limit tile cache.
+    func mapboxSegments(along samples: [CLLocationCoordinate2D]) async -> [RoadSegment] {
+        guard samples.count >= 2, !Task.isCancelled else { return [] }
+        let key = Self.mapboxMatchingCacheKey(for: samples)
+        let cached = await matchingCache.cached(forKey: key)
+        guard !Task.isCancelled else { return [] }
+        if let cached, cached.isFresh { return Self.parseMapboxMatching(cached.value) }
+        let fallback = cached.map { Self.parseMapboxMatching($0.value) } ?? []
+        guard let url = Self.mapboxMatchingURL(for: samples, token: matchingToken) else { return fallback }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  !Task.isCancelled else { return [] }
-            return Self.parseMapboxMatching(data)
+            guard !Task.isCancelled else { return [] }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return fallback
+            }
+            let segments = Self.parseMapboxMatching(data)
+            // Never record an error, malformed reply or unknown limit as month-long coverage.
+            // A successful empty response still clears this trip's result, rather than reviving
+            // old limits that the provider may have removed.
+            if !segments.isEmpty { await matchingCache.store(data, forKey: key) }
+            return segments
         } catch {
-            return []
+            return Task.isCancelled ? [] : fallback
         }
     }
 

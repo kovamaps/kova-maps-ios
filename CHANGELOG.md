@@ -6,6 +6,8 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Fixed (Mapbox)
 
+- Persist Mapbox Map Matching speed limits for repeat trips using the exact ordered road trace, without storing access tokens; reuse fresh matches for 30 days and retain a 90-day fallback when refresh requests fail. Failed or empty lookups never become cached coverage.
+
 - Make airport indoor place labels, dots, connectors and gate tags tappable, opening the existing place card at the label’s location; hidden floors remain unselectable.
 
 - Redraw the location puck's direction cone when compass accuracy changes, so the cone narrows or widens as the heading settles.
