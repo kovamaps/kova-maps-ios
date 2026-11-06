@@ -113,7 +113,7 @@ struct DirectionsCard: View {
             } else if let errorMessage = viewModel.errorMessage {
                 errorView(errorMessage)
             } else if !viewModel.routeOptions.isEmpty {
-                if isExpanded {
+                if isExpanded || (viewModel.mode == .transit && dynamicTypeSize.isAccessibilitySize) {
                     if viewModel.mode == .transit {
                         transitList
                     } else {

@@ -18,9 +18,9 @@ struct RouteOption: Identifiable {
     var congestionSpans: [CongestionSpan] = []
     /// Ordered walk/transit legs for the transit card's icon sequence.
     var transitLegs: [DirectionsLeg] = []
-    /// e.g. "$3.00"
     /// Complete provider walking estimate for the Mapbox transit effort comparison.
     var transitWalkingMinutes: Int? = nil
+    /// e.g. "$3.00"
     var fare: String?
     /// e.g. "Bus departs in 6 min" or "Leave by 7:49 PM"
     var departureText: String?
