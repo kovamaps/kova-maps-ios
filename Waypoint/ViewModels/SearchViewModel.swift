@@ -269,6 +269,12 @@ final class SearchViewModel {
         queryText = favorite.title
     }
 
+    /// The parked-car pin is a place like any other once selected: a card, directions, walking.
+    func selectParkedCar(_ car: ParkedCar) {
+        selectedResult = syntheticResult(title: "Parked Car", coordinate: car.coordinate)
+        queryText = "Parked Car"
+    }
+
     /// Lays a guide out on the map; `place` is the stop to start on (the first by default).
     func showGuide(_ guide: ActiveGuide, focusing place: DetailedPlace? = nil) {
         activeGuide = guide

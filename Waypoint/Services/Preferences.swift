@@ -103,6 +103,29 @@ enum Units {
             : format(metres.converted(to: .miles), fractionDigits: 1)
     }
 
+    /// The same distance for voice guidance, spelled out ("a quarter mile", "500 feet", "1.2 kilometers")
+    /// so the speech engine never reads an abbreviation.
+    static func spokenDistance(meters: Double, usesMiles: Bool = Preferences.usesMiles()) -> String {
+        let metres = Measurement(value: meters, unit: UnitLength.meters)
+        func format(_ value: Measurement<UnitLength>, fractionDigits: Int) -> String {
+            value.formatted(.measurement(width: .wide, usage: .asProvided,
+                                         numberFormatStyle: .number.precision(.fractionLength(fractionDigits))))
+        }
+        guard usesMiles else {
+            return meters < 1_000
+                ? format(Measurement(value: (meters / 10).rounded() * 10, unit: .meters), fractionDigits: 0)
+                : format(metres.converted(to: .kilometers), fractionDigits: 1)
+        }
+        let miles = metres.converted(to: .miles).value
+        switch miles {
+        case ..<0.19: return format(Measurement(value: (metres.converted(to: .feet).value / 50).rounded() * 50, unit: .feet), fractionDigits: 0)
+        case 0.19..<0.375: return "a quarter mile"
+        case 0.375..<0.625: return "half a mile"
+        case 0.625..<0.875: return "three quarters of a mile"
+        default: return format(metres.converted(to: .miles), fractionDigits: miles < 10 ? 1 : 0)
+        }
+    }
+
     /// Speed from CoreLocation (m/s) in the display unit, or nil when the fix has no speed.
     static func speedValue(metersPerSecond speed: Double, usesMiles: Bool = Preferences.usesMiles()) -> Int? {
         guard speed.isFinite, speed >= 0 else { return nil }

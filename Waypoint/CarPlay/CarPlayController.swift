@@ -306,6 +306,7 @@ final class CarPlayController: NSObject {
     }
 
     private func endNavigation() {
+        ParkedCarStore.shared.tripEnded(mode: .automobile, at: locationManager.currentLocation)
         navigationSession = nil
         activeTrip = nil
         pendingRoute = nil

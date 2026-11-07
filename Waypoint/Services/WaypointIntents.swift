@@ -50,6 +50,25 @@ struct GoToWorkIntent: AppIntent {
     }
 }
 
+struct FindMyCarIntent: AppIntent {
+    static let title: LocalizedStringResource = "Find My Car"
+    static let description = IntentDescription("Show where Waypoint last saw you park.")
+    static let openAppWhenRun: Bool = true
+
+    struct NotParked: Error, CustomLocalizedStringResourceConvertible {
+        var localizedStringResource: LocalizedStringResource {
+            "Waypoint hasn't seen you park yet. It remembers your spot when a drive ends."
+        }
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        guard ParkedCarStore.shared.parkedCar != nil else { throw NotParked() }
+        PendingIntent.shared.request = .parkedCar
+        return .result()
+    }
+}
+
 enum ShortcutIntent {
     struct NotSet: Error, CustomLocalizedStringResourceConvertible {
         let role: FavoritePlace.Role
@@ -91,6 +110,7 @@ final class PendingIntent {
         case search(query: String)
         case directions(query: String)
         case shortcut(FavoritePlace.Role)
+        case parkedCar
     }
 
     var request: Request?
@@ -130,6 +150,15 @@ struct WaypointShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Work",
             systemImageName: "briefcase.fill"
+        )
+        AppShortcut(
+            intent: FindMyCarIntent(),
+            phrases: [
+                "Where did I park with \(.applicationName)",
+                "Find my car with \(.applicationName)"
+            ],
+            shortTitle: "Find My Car",
+            systemImageName: "car.fill"
         )
         AppShortcut(
             intent: SearchNearbyIntent(),

@@ -11,6 +11,8 @@ struct SettingsSection: View {
     @AppStorage(Preferences.avoidTollsKey) private var avoidTolls = false
     @AppStorage(Preferences.avoidHighwaysKey) private var avoidHighways = false
     @AppStorage(Preferences.voiceMutedKey) private var voiceMuted = false
+    @AppStorage(ParkedCarStore.rememberParkingKey) private var rememberParking = true
+    private let parkedCar = ParkedCarStore.shared
 
     var body: some View {
         Section("Home & Work") {
@@ -39,10 +41,16 @@ struct SettingsSection: View {
             Toggle("Avoid Tolls", isOn: $avoidTolls)
             Toggle("Avoid Highways", isOn: $avoidHighways)
             Toggle("Spoken Directions", isOn: Binding(get: { !voiceMuted }, set: { voiceMuted = !$0 }))
+            Toggle("Remember Where I Park", isOn: $rememberParking)
+            if let car = parkedCar.parkedCar {
+                Button(role: .destructive) { parkedCar.forget() } label: {
+                    LabeledContent("Forget Parked Car", value: car.parkedText)
+                }
+            }
         } header: {
             Text("Driving")
         } footer: {
-            Text("Starting choices for new routes. You can still change them on each route's Options menu.")
+            Text("Starting choices for new routes; you can still change them on each route's Options menu. When a drive ends, Waypoint pins where you parked so you can walk back to it.")
         }
     }
 

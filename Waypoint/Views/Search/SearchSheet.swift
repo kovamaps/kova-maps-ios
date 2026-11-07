@@ -103,6 +103,7 @@ struct SearchSheet: View {
     @State private var activeSheet: ActiveSheet?
 
     @State private var isAddingFavorite = false
+    private let parkedCar = ParkedCarStore.shared
     /// Which "see all" list the user opened from a section header chevron.
     /// The favorite currently open in the rename/emoji/color editor, from either the home row
     /// or a search-results circle — `SavedListSheet` has its own copy of this for edits started
@@ -401,6 +402,19 @@ struct SearchSheet: View {
                 // fourth favourite off screen, and Apple's own row sits nearly shoulder to
                 // shoulder.
                 HStack(alignment: .top, spacing: 8) {
+                    if let car = parkedCar.parkedCar {
+                        PlaceCircle(
+                            title: "Parked Car",
+                            subtitle: distanceText(to: car.coordinate) ?? car.parkedText,
+                            symbol: "car.fill",
+                            tint: .indigo,
+                            onForget: { parkedCar.forget() }
+                        ) {
+                            isFieldFocused = false
+                            isSearching = false
+                            viewModel.selectParkedCar(car)
+                        }
+                    }
                     ForEach(viewModel.favoritesStore.orderedFavorites) { favorite in
                         PlaceCircle(
                             title: favorite.role?.title ?? favorite.displayTitle,
@@ -592,8 +606,7 @@ struct SearchSheet: View {
         guard let currentLocation else { return nil }
         let meters = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
             .distance(from: currentLocation)
-        return Measurement(value: meters, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
+        return Units.formatDistance(meters: meters)
     }
 
     private var searchField: some View {
@@ -841,6 +854,7 @@ private struct PlaceCircle: View {
     var emoji: String? = nil
     var isPlaceholder = false
     var onEdit: (() -> Void)? = nil
+    var onForget: (() -> Void)? = nil
     let action: () -> Void
 
     var body: some View {
@@ -885,6 +899,11 @@ private struct PlaceCircle: View {
             if let onEdit {
                 Button(action: onEdit) {
                     Label("Edit", systemImage: "pencil")
+                }
+            }
+            if let onForget {
+                Button(role: .destructive, action: onForget) {
+                    Label("Forget Parked Car", systemImage: "car.slash")
                 }
             }
         }

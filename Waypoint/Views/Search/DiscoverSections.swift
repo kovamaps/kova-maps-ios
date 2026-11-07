@@ -110,8 +110,7 @@ struct DiscoverSections: View {
         let meters = currentLocation.distance(
             from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         )
-        return Measurement(value: meters, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
+        return Units.formatDistance(meters: meters)
     }
 }
 

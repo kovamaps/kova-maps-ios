@@ -373,8 +373,7 @@ struct PlaceDetailContent: View {
     private func distanceText(_ place: DetailedPlace) -> String? {
         guard let currentLocation, let coordinate = place.coordinate else { return nil }
         let meters = currentLocation.distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
-        return Measurement(value: meters, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
+        return Units.formatDistance(meters: meters)
     }
 
     /// Horizontally scrolling photo cards, mirroring Apple's "From the Business / All Photos".

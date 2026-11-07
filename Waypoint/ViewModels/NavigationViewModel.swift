@@ -178,8 +178,7 @@ final class NavigationViewModel {
 
     var formattedDistanceToNextStep: String? {
         guard let distance = distanceToNextManeuver, distance > 5 else { return nil }
-        return Measurement(value: distance, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
+        return Units.formatDistance(meters: distance)
     }
 
     /// The same 30m threshold `update(with:)` uses to announce arrival, exposed so CarPlay can
@@ -201,8 +200,7 @@ final class NavigationViewModel {
     }
 
     var formattedRemainingDistance: String {
-        Measurement(value: remainingDistance, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
+        Units.formatDistance(meters: remainingDistance)
     }
 
     func start(
@@ -417,8 +415,7 @@ final class NavigationViewModel {
         let announcementDistance = isWalking ? 40.0 : max(150, min(800, (currentLocation?.speed ?? 0) * 20))
         if toNext < announcementDistance, announcedUpcomingForStep != currentStepIndex {
             announcedUpcomingForStep = currentStepIndex
-            let distanceText = Measurement(value: toNext, unit: UnitLength.meters)
-                .formatted(.measurement(width: .wide, usage: .road))
+            let distanceText = Units.spokenDistance(meters: toNext)
             onAnnouncement?("In \(distanceText), \(route.steps[currentStepIndex].instruction)")
         }
 

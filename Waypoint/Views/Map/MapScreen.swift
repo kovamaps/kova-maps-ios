@@ -184,6 +184,10 @@ struct MapScreen: View {
             searchViewModel.selectFavorite(favorite)
             directionsViewModel.start(destination: item, from: viewModel.currentLocation)
             return
+        case .parkedCar:
+            guard let car = ParkedCarStore.shared.parkedCar else { return }
+            searchViewModel.selectParkedCar(car)
+            return
         }
 
         let searchRequest = MKLocalSearch.Request()
@@ -2265,6 +2269,7 @@ struct MapScreen: View {
                                 voiceGuidance.alertsOnly.toggle()
                             },
                             onEndRoute: {
+                                ParkedCarStore.shared.tripEnded(mode: directionsViewModel.mode, at: viewModel.currentLocation)
                                 navigationViewModel.end()
                                 speedLimitService.reset()
                                 laneGuidance.reset()
