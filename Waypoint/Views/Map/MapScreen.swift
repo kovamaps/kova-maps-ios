@@ -1,3 +1,4 @@
+import Combine
 import MapKit
 import MapboxMaps
 import OSLog
@@ -170,6 +171,18 @@ struct MapScreen: View {
         case .directions(let text):
             query = text
             startsDirections = true
+        case .shortcut(let role):
+            // Home and Work are saved places, so there's nothing to look up — the coordinate is
+            // already on the favorite. Missing ones are refused by the intent before it gets here.
+            guard let favorite = searchViewModel.favoritesStore.favorite(with: role) else {
+                Logger.navigation.error("\(role.rawValue) shortcut used with no favorite assigned")
+                return
+            }
+            let item = MKMapItem(placemark: MKPlacemark(coordinate: favorite.coordinate))
+            item.name = favorite.displayTitle
+            searchViewModel.selectFavorite(favorite)
+            directionsViewModel.start(destination: item, from: viewModel.currentLocation)
+            return
         }
 
         let searchRequest = MKLocalSearch.Request()
@@ -313,6 +326,12 @@ struct MapScreen: View {
         .onChange(of: PendingIntent.shared.request) { _, newValue in
             guard newValue != nil else { return }
             Task { await handlePendingIntent() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+            // Profile → Map Light writes the same key the map-modes card does; follow it without
+            // a relaunch. Only assigned when it differs so the style isn't reloaded on every save.
+            let stored = MapLook.stored
+            if stored != mapLook { mapLook = stored }
         }
         .task {
             // Apple Maps opens centred on you with the arrow already filled — it's following
@@ -727,7 +746,7 @@ struct MapScreen: View {
         .sheet(item: $homeSheet) { sheet in
             switch sheet {
             case .profile:
-                ProfileSheet(coordinator: searchViewModel.syncCoordinator)
+                ProfileSheet(coordinator: searchViewModel.syncCoordinator, favorites: searchViewModel.favoritesStore)
             case .mapModes:
                 MapModesCard(mode: $mapMode, look: $mapLook, onClose: { homeSheet = nil })
                     .presentationDetents([.height(300)])
@@ -2355,9 +2374,8 @@ struct MapScreen: View {
     /// CLLocation reports speed in m/s (negative when invalid); converted to whichever unit
     /// the speed limit sign is already using so the two numbers are directly comparable.
     private func currentSpeedValue(matching unit: String) -> Int? {
-        guard let speed = viewModel.currentLocation?.speed, speed >= 0 else { return nil }
-        let converted = unit == "mph" ? speed * 2.23694 : speed * 3.6
-        return Int(converted.rounded())
+        guard let speed = viewModel.currentLocation?.speed else { return nil }
+        return Units.speedValue(metersPerSecond: speed, usesMiles: unit == "mph")
     }
 
 

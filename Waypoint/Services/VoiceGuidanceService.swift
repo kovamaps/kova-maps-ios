@@ -7,8 +7,10 @@ import Observation
 @Observable
 @MainActor
 final class VoiceGuidanceService {
-    var isMuted = false {
+    /// Remembered across launches and shared with the Profile sheet's "Spoken Directions" switch.
+    var isMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey) {
         didSet {
+            UserDefaults.standard.set(isMuted, forKey: Preferences.voiceMutedKey)
             if isMuted { synthesizer.stopSpeaking(at: .immediate) }
         }
     }

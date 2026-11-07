@@ -6,6 +6,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Added (Mapbox)
 
+- Settings in the Profile sheet: distances and speeds in miles or kilometres (or automatic from the phone's region), temperature in °F or °C, the map's light preset, default toll and highway avoidance for new routes, and spoken directions on or off. Route cards, the speed-limit sign, turn steps and the weather widget all follow the choice.
+- Home and Work: assign either to a saved place from the Profile sheet or the place editor. They lead the Places row on the home sheet, head the CarPlay Favorites list, and a Home button on the CarPlay map starts the drive home in one tap. Siri and Shortcuts gain "Take me home with Waypoint" and "Take me to work with Waypoint", which tell you to set one first instead of opening an idle map.
+
 - Connection Lab: rehearse a 0–15 minute inbound delay across every loaded transit alternative. Each transfer shows scheduled time minus all intermediate walking and the hypothetical delay, exposing fragile connections before departure. Runs locally without extra requests; missing or inconsistent schedule/step data stays unavailable. Explicitly a schedule simulation, not a live prediction or boarding guarantee. Open Transit directions → Connection Lab.
 
 - Transit tradeoffs: prioritize Fastest, Less walking, or Fewer transfers among existing alternatives. Each transit card shows transfers, estimated total walking (including the final walk when complete step data is available), and extra scheduled minutes versus the fastest option. Missing walking durations say unavailable rather than implying no walk.

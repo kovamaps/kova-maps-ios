@@ -294,11 +294,11 @@ struct SearchSheet: View {
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .profile:
-                ProfileSheet(coordinator: viewModel.syncCoordinator)
+                ProfileSheet(coordinator: viewModel.syncCoordinator, favorites: viewModel.favoritesStore)
             case .savedList(let list):
                 SavedListSheet(
                     list: list,
-                    favorites: viewModel.favoritesStore.favorites,
+                    favorites: viewModel.favoritesStore.orderedFavorites,
                     recents: viewModel.recentsStore.recents,
                     distanceText: distanceText(to:),
                     onSelectFavorite: { favorite in
@@ -311,13 +311,13 @@ struct SearchSheet: View {
                     },
                     onRemoveFavorite: { viewModel.favoritesStore.remove($0) },
                     onRemoveRecent: { viewModel.recentsStore.remove($0) },
-                    onUpdateFavorite: { favorite, title, emoji, colorHex in
-                        viewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex)
+                    onUpdateFavorite: { favorite, title, emoji, colorHex, role in
+                        viewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex, role: role)
                     }
                 )
             case .editFavorite(let favorite):
-                EditFavoriteSheet(favorite: favorite) { title, emoji, colorHex in
-                    viewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex)
+                EditFavoriteSheet(favorite: favorite) { title, emoji, colorHex, role in
+                    viewModel.favoritesStore.update(favorite, title: title, emoji: emoji, colorHex: colorHex, role: role)
                 }
             case .guideDetail(let guide):
                 PlaceListDetailSheet(
@@ -399,12 +399,12 @@ struct SearchSheet: View {
                 // fourth favourite off screen, and Apple's own row sits nearly shoulder to
                 // shoulder.
                 HStack(alignment: .top, spacing: 8) {
-                    ForEach(viewModel.favoritesStore.favorites) { favorite in
+                    ForEach(viewModel.favoritesStore.orderedFavorites) { favorite in
                         PlaceCircle(
-                            title: favorite.displayTitle,
+                            title: favorite.role?.title ?? favorite.displayTitle,
                             subtitle: distanceText(to: favorite.coordinate),
-                            symbol: PlaceCategoryIcon.icon(for: favorite.title).symbol,
-                            tint: Color(hex: favorite.colorHex) ?? PlaceCategoryIcon.icon(for: favorite.title).color,
+                            symbol: favorite.role?.symbol ?? PlaceCategoryIcon.icon(for: favorite.title).symbol,
+                            tint: Color(hex: favorite.colorHex) ?? (favorite.role == nil ? PlaceCategoryIcon.icon(for: favorite.title).color : .blue),
                             emoji: favorite.emoji,
                             onEdit: { activeSheet = .editFavorite(favorite) }
                         ) {
@@ -950,7 +950,7 @@ private struct SavedListSheet: View {
     let onSelectRecent: (RecentSearch) -> Void
     let onRemoveFavorite: (FavoritePlace) -> Void
     let onRemoveRecent: (RecentSearch) -> Void
-    let onUpdateFavorite: (FavoritePlace, String, String?, String?) -> Void
+    let onUpdateFavorite: (FavoritePlace, String, String?, String?, FavoritePlace.Role?) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var editingFavorite: FavoritePlace?
 
@@ -967,7 +967,7 @@ private struct SavedListSheet: View {
                             onSelectFavorite(favorite)
                         } label: {
                             row(
-                                title: favorite.displayTitle,
+                                title: favorite.role.map { "\($0.title) · \(favorite.displayTitle)" } ?? favorite.displayTitle,
                                 subtitle: distanceText(favorite.coordinate) ?? favorite.subtitle,
                                 emoji: favorite.emoji,
                                 colorOverride: Color(hex: favorite.colorHex)
@@ -1013,8 +1013,8 @@ private struct SavedListSheet: View {
         }
         .presentationDetents([.medium, .large])
         .sheet(item: $editingFavorite) { favorite in
-            EditFavoriteSheet(favorite: favorite) { title, emoji, colorHex in
-                onUpdateFavorite(favorite, title, emoji, colorHex)
+            EditFavoriteSheet(favorite: favorite) { title, emoji, colorHex, role in
+                onUpdateFavorite(favorite, title, emoji, colorHex, role)
             }
         }
     }

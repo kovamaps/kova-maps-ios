@@ -8,6 +8,7 @@ import SwiftUI
 struct ProfileSheet: View {
     @Environment(\.dismiss) private var dismiss
     var coordinator: SyncCoordinator
+    var favorites: FavoritesStore
 
     private let diagnostics = CrashReportingService.shared
 
@@ -19,6 +20,7 @@ struct ProfileSheet: View {
         NavigationStack {
             List {
                 accountSection
+                SettingsSection(favorites: favorites)
                 feedbackSection
                 diagnosticsSection
                 DataSourcesSection()

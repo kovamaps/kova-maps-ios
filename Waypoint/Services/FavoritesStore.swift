@@ -67,14 +67,46 @@ final class FavoritesStore {
         save()
     }
 
+    /// Home first, then Work, then everything else in the order it was saved — the order Apple
+    /// Maps shows them in, so the two places people go most are never scrolled off the row.
+    var orderedFavorites: [FavoritePlace] {
+        favorites.sorted { lhs, rhs in
+            let l = lhs.role.map { $0 == .home ? 0 : 1 } ?? 2
+            let r = rhs.role.map { $0 == .home ? 0 : 1 } ?? 2
+            return l < r
+        }
+    }
+
+    func favorite(with role: FavoritePlace.Role) -> FavoritePlace? {
+        favorites.first { $0.role == role }
+    }
+
+    /// Makes `favorite` the Home (or Work) place, taking the role away from whichever favorite
+    /// held it before. `nil` clears the role from everything.
+    func setRole(_ role: FavoritePlace.Role, for favorite: FavoritePlace?) {
+        for index in favorites.indices where favorites[index].role == role {
+            favorites[index].role = nil
+        }
+        if let favorite, let index = favorites.firstIndex(where: { $0.id == favorite.id }) {
+            favorites[index].role = role
+        }
+        save()
+    }
+
     /// Applies a rename and/or custom emoji/color from the edit sheet. `title` empty or
     /// unchanged from the original clears the override rather than storing a redundant copy.
-    func update(_ favorite: FavoritePlace, title: String, emoji: String?, colorHex: String?) {
+    func update(_ favorite: FavoritePlace, title: String, emoji: String?, colorHex: String?, role: FavoritePlace.Role? = nil) {
         guard let index = favorites.firstIndex(where: { $0.id == favorite.id }) else { return }
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         favorites[index].customTitle = (trimmedTitle.isEmpty || trimmedTitle == favorites[index].title) ? nil : trimmedTitle
         favorites[index].emoji = emoji
         favorites[index].colorHex = colorHex
+        if let role {
+            for other in favorites.indices where other != index && favorites[other].role == role {
+                favorites[other].role = nil
+            }
+        }
+        favorites[index].role = role
         save()
     }
 

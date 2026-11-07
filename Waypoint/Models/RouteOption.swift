@@ -78,35 +78,10 @@ struct RouteOption: Identifiable {
         return "\(minutes) min"
     }
 
-    /// Feet (or metres) up close, then miles/kilometres to one decimal — Apple's own rounding.
-    ///
-    /// `.road` usage alone reads a third of a mile as "1,750 ft", where Apple Maps says "0.3 mi".
-    /// Past about a thousand feet the big number stops being the useful one.
+    /// Feet (or metres) up close, then miles/kilometres to one decimal, in the unit chosen under
+    /// Profile → Map — see `Units.formatDistance`.
     var formattedDistance: String {
-        let metres = Measurement(value: distanceMeters, unit: UnitLength.meters)
-        // `.asProvided` matters: without it the format style re-converts to whatever unit it
-        // thinks the locale wants, which threw away the conversion above and handed back
-        // "1,748.7 ft" for a distance this deliberately wants to show as "0.3 mi".
-        func format(_ value: Measurement<UnitLength>, fractionDigits: Int) -> String {
-            value.formatted(
-                .measurement(
-                    width: .abbreviated,
-                    usage: .asProvided,
-                    numberFormatStyle: .number.precision(.fractionLength(fractionDigits))
-                )
-            )
-        }
-
-        if Locale.current.measurementSystem == .metric {
-            return distanceMeters < 1_000
-                ? format(metres, fractionDigits: 0)
-                : format(metres.converted(to: .kilometers), fractionDigits: 1)
-        }
-
-        let feet = metres.converted(to: .feet)
-        return feet.value < 1_000
-            ? format(feet, fractionDigits: 0)
-            : format(metres.converted(to: .miles), fractionDigits: 1)
+        Units.formatDistance(meters: distanceMeters)
     }
 
     var formattedETA: String {
@@ -210,8 +185,7 @@ struct RouteStep: Identifiable {
     var maneuver: String?
 
     var formattedDistance: String {
-        Measurement(value: distanceMeters, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
+        Units.formatDistance(meters: distanceMeters)
     }
 
     /// SF Symbol matching the maneuver type, falling back to a plain straight arrow for

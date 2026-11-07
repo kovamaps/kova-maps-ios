@@ -39,6 +39,7 @@ final class CarPlayController: NSObject {
 
         mapTemplate.mapDelegate = self
         configureButtons()
+        observeFavorites()
         interfaceController.setRootTemplate(mapTemplate, animated: false, completion: nil)
 
         locationManager.requestPermission()
@@ -61,14 +62,33 @@ final class CarPlayController: NSObject {
 
         // Favorites and recents lead, because they're the two lists a driver can use without
         // typing. Search is there for the cars that offer a keyboard, but it isn't the primary
-        // way in.
-        mapTemplate.leadingNavigationBarButtons = [
-            CPBarButton(title: "Favorites") { [weak self] _ in self?.presentFavorites() },
-            CPBarButton(title: "Recents") { [weak self] _ in self?.presentRecents() },
-        ]
-        mapTemplate.trailingNavigationBarButtons = [
-            CPBarButton(title: "Search") { [weak self] _ in self?.presentSearch() },
-        ]
+        // way in. With a Home saved, one tap on the house starts the drive home — CarPlay
+        // allows two buttons a side, so Recents moves across to make room.
+        let favoritesButton = CPBarButton(title: "Favorites") { [weak self] _ in self?.presentFavorites() }
+        let recentsButton = CPBarButton(title: "Recents") { [weak self] _ in self?.presentRecents() }
+        let searchButton = CPBarButton(title: "Search") { [weak self] _ in self?.presentSearch() }
+        if let home = favorites.favorite(with: .home) {
+            let homeButton = CPBarButton(image: UIImage(systemName: "house.fill") ?? UIImage()) { [weak self] _ in
+                self?.previewTrip(to: home.coordinate, named: "Home")
+            }
+            mapTemplate.leadingNavigationBarButtons = [homeButton, favoritesButton]
+            mapTemplate.trailingNavigationBarButtons = [recentsButton, searchButton]
+        } else {
+            mapTemplate.leadingNavigationBarButtons = [favoritesButton, recentsButton]
+            mapTemplate.trailingNavigationBarButtons = [searchButton]
+        }
+    }
+
+    /// Re-lays the bar out when Home is set or cleared on the phone while the car is connected.
+    private func observeFavorites() {
+        withObservationTracking {
+            _ = favorites.favorites
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.configureButtons()
+                self?.observeFavorites()
+            }
+        }
     }
 
     func updateSafeArea(_ insets: UIEdgeInsets) {
@@ -107,8 +127,12 @@ final class CarPlayController: NSObject {
     // MARK: - Destination lists
 
     private func presentFavorites() {
-        let items = favorites.favorites.map { favorite -> CPListItem in
+        let items = favorites.orderedFavorites.map { favorite -> CPListItem in
             let item = CPListItem(text: favorite.displayTitle, detailText: favorite.subtitle)
+            if let role = favorite.role {
+                item.setImage(UIImage(systemName: role.symbol))
+                item.setText("\(role.title) · \(favorite.displayTitle)")
+            }
             item.handler = { [weak self] _, completion in
                 self?.previewTrip(to: favorite.coordinate, named: favorite.displayTitle)
                 completion()

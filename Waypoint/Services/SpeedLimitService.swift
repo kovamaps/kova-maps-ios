@@ -212,7 +212,7 @@ final class SpeedLimitService {
     }
 
     private var usesMiles: Bool {
-        Locale.current.measurementSystem != .metric
+        Preferences.usesMiles()
     }
 
     func reset() {

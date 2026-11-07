@@ -284,7 +284,7 @@ struct YouTabView: View {
                 }
             }
             .sheet(isPresented: $isShowingProfile) {
-                ProfileSheet(coordinator: searchViewModel.syncCoordinator)
+                ProfileSheet(coordinator: searchViewModel.syncCoordinator, favorites: searchViewModel.favoritesStore)
             }
         }
     }

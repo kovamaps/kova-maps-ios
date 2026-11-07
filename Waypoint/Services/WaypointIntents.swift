@@ -24,6 +24,47 @@ struct GetDirectionsIntent: AppIntent {
     }
 }
 
+/// "Take me home" — the one phrase people actually say to a maps app. Refused with a spoken
+/// reason when no Home is saved, rather than opening the app to a map that then does nothing.
+struct GoHomeIntent: AppIntent {
+    static let title: LocalizedStringResource = "Take Me Home"
+    static let description = IntentDescription("Start directions to your saved Home in Waypoint.")
+    static let openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try ShortcutIntent.request(.home)
+        return .result()
+    }
+}
+
+struct GoToWorkIntent: AppIntent {
+    static let title: LocalizedStringResource = "Go to Work"
+    static let description = IntentDescription("Start directions to your saved Work in Waypoint.")
+    static let openAppWhenRun: Bool = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try ShortcutIntent.request(.work)
+        return .result()
+    }
+}
+
+enum ShortcutIntent {
+    struct NotSet: Error, CustomLocalizedStringResourceConvertible {
+        let role: FavoritePlace.Role
+        var localizedStringResource: LocalizedStringResource {
+            "Set \(role.title) first: in Waypoint, open your profile and choose a saved place."
+        }
+    }
+
+    @MainActor
+    static func request(_ role: FavoritePlace.Role, favorites: FavoritesStore = FavoritesStore()) throws {
+        guard favorites.favorite(with: role) != nil else { throw NotSet(role: role) }
+        PendingIntent.shared.request = .shortcut(role)
+    }
+}
+
 struct SearchNearbyIntent: AppIntent {
     static let title: LocalizedStringResource = "Search Nearby"
     static let description = IntentDescription("Search for places near you in Waypoint.")
@@ -49,6 +90,7 @@ final class PendingIntent {
     enum Request: Equatable {
         case search(query: String)
         case directions(query: String)
+        case shortcut(FavoritePlace.Role)
     }
 
     var request: Request?
@@ -69,6 +111,25 @@ struct WaypointShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "Directions",
             systemImageName: "arrow.triangle.turn.up.right.circle.fill"
+        )
+        AppShortcut(
+            intent: GoHomeIntent(),
+            phrases: [
+                "Take me home with \(.applicationName)",
+                "Go home with \(.applicationName)",
+                "Directions home with \(.applicationName)"
+            ],
+            shortTitle: "Home",
+            systemImageName: "house.fill"
+        )
+        AppShortcut(
+            intent: GoToWorkIntent(),
+            phrases: [
+                "Take me to work with \(.applicationName)",
+                "Go to work with \(.applicationName)"
+            ],
+            shortTitle: "Work",
+            systemImageName: "briefcase.fill"
         )
         AppShortcut(
             intent: SearchNearbyIntent(),

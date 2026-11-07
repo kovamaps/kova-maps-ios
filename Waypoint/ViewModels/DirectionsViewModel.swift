@@ -44,11 +44,19 @@ final class DirectionsViewModel {
         didSet { scheduleCalculation() }
     }
 
-    var avoidTolls = false {
-        didSet { scheduleCalculation() }
+    /// Start from the Profile sheet's choices and remember changes made on the route card, so
+    /// someone who avoids tolls doesn't re-tick the box on every trip.
+    var avoidTolls = UserDefaults.standard.bool(forKey: Preferences.avoidTollsKey) {
+        didSet {
+            UserDefaults.standard.set(avoidTolls, forKey: Preferences.avoidTollsKey)
+            scheduleCalculation()
+        }
     }
-    var avoidHighways = false {
-        didSet { scheduleCalculation() }
+    var avoidHighways = UserDefaults.standard.bool(forKey: Preferences.avoidHighwaysKey) {
+        didSet {
+            UserDefaults.standard.set(avoidHighways, forKey: Preferences.avoidHighwaysKey)
+            scheduleCalculation()
+        }
     }
     var avoidFerries = false {
         didSet { scheduleCalculation() }
