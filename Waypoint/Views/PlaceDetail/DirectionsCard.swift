@@ -605,6 +605,7 @@ struct DirectionsCard: View {
                     }
                 }
             }
+            if viewModel.routeOptions.contains(where: { $0.transitSteps.count > 1 }) {
             Button {
                 showConnectionLab = true
             } label: {
@@ -613,6 +614,7 @@ struct DirectionsCard: View {
                     .foregroundStyle(.teal)
             }
             .accessibilityIdentifier("connectionLabButton")
+            }
         }
         .sheet(isPresented: $showConnectionLab) {
             MapboxConnectionLabView(routes: displayedRoutes)
