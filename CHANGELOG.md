@@ -6,6 +6,8 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Added (Mapbox)
 
+- Transit directions now present a Kova journey timeline with duration-weighted line colors and roundels, visible walks and scheduled transfer waits, tappable transfer cushions opening Connection Lab, compact selectable alternatives, and a full-width Start journey button. Unknown timing stays explicit; prioritization, tradeoffs, journey details and timing options remain available.
+
 - Connection Lab: rehearse a 0–15 minute inbound delay across every loaded transit alternative. Each transfer shows scheduled time minus all intermediate walking and the hypothetical delay, exposing fragile connections before departure. Runs locally without extra requests; missing or inconsistent schedule/step data stays unavailable. Explicitly a schedule simulation, not a live prediction or boarding guarantee. Open Transit directions → Connection Lab.
 
 - Transit tradeoffs: prioritize Fastest, Less walking, or Fewer transfers among existing alternatives. Each transit card shows transfers, estimated total walking (including the final walk when complete step data is available), and extra scheduled minutes versus the fastest option. Missing walking durations say unavailable rather than implying no walk.

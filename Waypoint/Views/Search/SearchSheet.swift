@@ -74,6 +74,7 @@ struct SearchSheet: View {
     /// Bubbled up to MapScreen, which owns the actual sheet presentation — see the comment on
     /// DirectionsCard's matching properties for why this can't be presented from in here.
     let onShowSteps: (RouteOption) -> Void
+    let onShowConnectionLab: () -> Void
     /// Owned by MapScreen now: the home screen's glass pill and chips start a search session,
     /// and the sheet itself is only presented while one (or a place, or directions) is open.
     @Binding var isSearching: Bool
@@ -138,7 +139,8 @@ struct SearchSheet: View {
                         detent = .large
                         isAddingStop = true
                     },
-                    onShowSteps: onShowSteps
+                    onShowSteps: onShowSteps,
+                    onShowConnectionLab: onShowConnectionLab
                 )
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             } else if let selected = viewModel.selectedResult, !isSearching {
