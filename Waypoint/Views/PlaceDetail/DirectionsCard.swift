@@ -24,6 +24,7 @@ struct DirectionsCard: View {
 
     @Namespace private var modeNamespace
     @State private var showsTiming = false
+    @State private var showConnectionLab = false
     @State private var transitPreference: MapboxTransitTradeoffs.Preference = .fastest
     @State private var arriveBy = false
     @State private var chosenTime = Date().addingTimeInterval(3600)
@@ -114,8 +115,8 @@ struct DirectionsCard: View {
             } else if let errorMessage = viewModel.errorMessage {
                 errorView(errorMessage)
             } else if !viewModel.routeOptions.isEmpty {
-                // Nothing to choose between with a single alternative.
-                if viewModel.mode == .transit, viewModel.routeOptions.count > 1 {
+                // Connection rehearsal is useful even when only one route is returned.
+                if viewModel.mode == .transit {
                     transitPreferencePicker
                 }
                 if isExpanded {
@@ -585,21 +586,36 @@ struct DirectionsCard: View {
     }
 
     private var transitPreferencePicker: some View {
-        HStack {
-            Text("Prioritize")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Picker("Transit priority", selection: $transitPreference) {
-                ForEach(MapboxTransitTradeoffs.Preference.allCases) { preference in
-                    Text(preference.rawValue).tag(preference)
+        VStack(alignment: .leading, spacing: 8) {
+            if viewModel.routeOptions.count > 1 {
+                HStack {
+                    Text("Prioritize")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Transit priority", selection: $transitPreference) {
+                        ForEach(MapboxTransitTradeoffs.Preference.allCases) { preference in
+                            Text(preference.rawValue).tag(preference)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("transitPriorityPicker")
+                    .onChange(of: transitPreference) { _, _ in
+                        if let best = displayedRoutes.first { viewModel.select(best) }
+                    }
                 }
             }
-            .pickerStyle(.menu)
-            .accessibilityIdentifier("transitPriorityPicker")
-            .onChange(of: transitPreference) { _, _ in
-                if let best = displayedRoutes.first { viewModel.select(best) }
+            Button {
+                showConnectionLab = true
+            } label: {
+                Label("Connection Lab · test a delay", systemImage: "arrow.triangle.branch")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.teal)
             }
+            .accessibilityIdentifier("connectionLabButton")
+        }
+        .sheet(isPresented: $showConnectionLab) {
+            MapboxConnectionLabView(routes: displayedRoutes)
         }
     }
 
