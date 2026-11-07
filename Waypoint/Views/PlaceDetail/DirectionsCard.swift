@@ -21,10 +21,10 @@ struct DirectionsCard: View {
     /// ask it to show them.
     let onAddStop: () -> Void
     let onShowSteps: (RouteOption) -> Void
+    let onShowConnectionLab: () -> Void
 
     @Namespace private var modeNamespace
     @State private var showsTiming = false
-    @State private var showConnectionLab = false
     @State private var transitPreference: MapboxTransitTradeoffs.Preference = .fastest
     @State private var arriveBy = false
     @State private var chosenTime = Date().addingTimeInterval(3600)
@@ -53,7 +53,7 @@ struct DirectionsCard: View {
             // top off — which is how the mode picker ended up jammed under the grabber with the
             // title, Options and close button pushed off screen entirely.
             if !isCollapsed {
-                if isExpanded || dynamicTypeSize.isAccessibilitySize {
+                if isExpanded || dynamicTypeSize.isAccessibilitySize || viewModel.mode == .transit {
                     ScrollView {
                         contentStack
                     }
@@ -64,7 +64,7 @@ struct DirectionsCard: View {
                 }
             }
         }
-        .fixedSize(horizontal: false, vertical: !isExpanded && !dynamicTypeSize.isAccessibilitySize)
+        .fixedSize(horizontal: false, vertical: isCollapsed || (!isExpanded && !dynamicTypeSize.isAccessibilitySize && viewModel.mode != .transit))
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.mode)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.selectedRouteID)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.isCalculating)
@@ -115,16 +115,11 @@ struct DirectionsCard: View {
             } else if let errorMessage = viewModel.errorMessage {
                 errorView(errorMessage)
             } else if !viewModel.routeOptions.isEmpty {
-                // Connection rehearsal is useful even when only one route is returned.
                 if viewModel.mode == .transit {
                     transitPreferencePicker
-                }
-                if isExpanded {
-                    if viewModel.mode == .transit {
-                        transitList
-                    } else {
-                        routeList
-                    }
+                    transitList
+                } else if isExpanded {
+                    routeList
                 } else {
                     pagedRoutes
                 }
@@ -442,29 +437,9 @@ struct DirectionsCard: View {
     private var pagedRoutes: some View {
         TabView(selection: pagedSelection) {
             ForEach(displayedRoutes) { option in
-                if viewModel.mode == .transit {
-                    TransitCard(
-                        option: option,
-                        tradeoffSummary: MapboxTransitTradeoffs.summary(option, among: viewModel.routeOptions),
-                        isSelected: false,
-                        onSelect: { viewModel.select(option) },
-                        onGo: {
-                            viewModel.select(option)
-                            onStartNavigation(option)
-                        },
-                        onShowDetails: {
-                            viewModel.select(option)
-                            onShowSteps(option)
-                        }
-                    )
+                routeCard(option, isSelected: false)
                     .padding(.bottom, 14)
                     .tag(option.id)
-                } else {
-                    routeCard(option, isSelected: false)
-                        // Route card sits just clear of the page dots.
-                        .padding(.bottom, 14)
-                        .tag(option.id)
-                }
             }
         }
         .tabViewStyle(.page(indexDisplayMode: viewModel.routeOptions.count > 1 ? .always : .never))
@@ -475,7 +450,7 @@ struct DirectionsCard: View {
         // The route card sits centred in this frame and the dots pin to its bottom, so making it
         // taller is what moves both down the card — measured against Apple, whose route card
         // ends ~70px lower and whose dots sit ~30px nearer the card's bottom edge than ours did.
-        .frame(height: viewModel.mode == .transit ? (dynamicTypeSize.isAccessibilitySize ? 300 : 225) : 140)
+        .frame(height: 140)
         .accessibilityIdentifier("routePager")
     }
 
@@ -605,51 +580,91 @@ struct DirectionsCard: View {
                     }
                 }
             }
-            if viewModel.routeOptions.contains(where: { $0.transitSteps.count > 1 }) {
-            Button {
-                showConnectionLab = true
-            } label: {
-                Label("Connection Lab · test a delay", systemImage: "arrow.triangle.branch")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.teal)
-            }
-            .accessibilityIdentifier("connectionLabButton")
-            }
+
         }
-        .sheet(isPresented: $showConnectionLab) {
-            MapboxConnectionLabView(routes: displayedRoutes)
+
+    }
+
+    // MARK: Transit — journey timeline
+
+    private var transitList: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let option = viewModel.selectedRoute {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("YOUR JOURNEY")
+                        .font(.caption.weight(.bold)).tracking(2).foregroundStyle(.teal)
+                    Text(option.shortDuration)
+                        .font(.largeTitle.bold())
+                    Text([option.departureText, MapboxJourneyTimeline.arrival(for: option), option.fare]
+                        .compactMap { $0 }.joined(separator: " · "))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Text(MapboxTransitTradeoffs.summary(option, among: viewModel.routeOptions))
+                        .font(.subheadline)
+                        .accessibilityIdentifier("transitTradeoffSummary")
+                    JourneyShapeStrip(option: option, compact: false) {
+                        onShowConnectionLab()
+                    }
+                    ForEach(MapboxConnectionLab.connections(for: option)) { connection in
+                        Button {
+                            onShowConnectionLab()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label("\(connection.arrivingLine) → \(connection.departingLine)",
+                                      systemImage: "arrow.triangle.branch")
+                                    .font(.headline)
+                                Text(connection.departureStop).font(.subheadline)
+                                Text(cushionLabel(connection)).font(.subheadline)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Opens Connection Lab to test a delay")
+                    }
+                    Text("Scheduled times · short segments have a minimum visible width. Unknown durations are marked ?.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Journey details", systemImage: "list.bullet") { onShowSteps(option) }
+                        .tint(.teal)
+                    Button { onStartNavigation(option) } label: {
+                        Label("Start journey", systemImage: "arrow.up.right")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                    }
+                    .buttonStyle(.borderedProminent).tint(.teal)
+                    .accessibilityIdentifier("goButton")
+                }
+                .padding(16)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+            }
+            ForEach(displayedRoutes.filter { $0.id != viewModel.selectedRoute?.id }) { option in
+                Button {
+                    Haptics.select()
+                    viewModel.select(option)
+                } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("\(option.shortDuration) · \(MapboxJourneyTimeline.arrival(for: option))")
+                            .font(.headline)
+                        JourneyShapeStrip(option: option, compact: true, onTransfer: {})
+                        Text(MapboxTransitTradeoffs.summary(option, among: viewModel.routeOptions))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14))
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint("Select this journey via " + option.transitSteps.map(\.displayLine).joined(separator: ", "))
+            }
         }
     }
 
-    // MARK: Transit — rich vertical list
-
-    private var transitList: some View {
-        ScrollView {
-            VStack(spacing: 10) {
-                ForEach(displayedRoutes) { option in
-                    TransitCard(
-                        option: option,
-                        tradeoffSummary: MapboxTransitTradeoffs.summary(option, among: viewModel.routeOptions),
-                        isSelected: option.id == viewModel.selectedRoute?.id,
-                        onSelect: { viewModel.select(option) },
-                        // GO starts the trip, same as every other mode. This used to call
-                        // `onShowSteps`, which layered the itinerary sheet on top of a directions
-                        // card that was still sitting there behind it.
-                        onGo: {
-                            viewModel.select(option)
-                            onStartNavigation(option)
-                        },
-                        onShowDetails: {
-                            viewModel.select(option)
-                            onShowSteps(option)
-                        }
-                    )
-                }
-            }
-            .padding(.bottom, 8)
+    private func cushionLabel(_ connection: MapboxConnectionLab.Connection) -> String {
+        guard let cushion = connection.cushion(delayMinutes: 0) else {
+            return "Scheduled cushion unavailable"
         }
-        .frame(maxHeight: .infinity)
-        .scrollIndicators(.hidden)
+        if cushion < 0 { return "\(MapboxConnectionLab.duration(cushion)) short after walking" }
+        return "\(MapboxConnectionLab.duration(cushion)) scheduled cushion after walking"
     }
 
     private func errorView(_ message: String) -> some View {
@@ -661,113 +676,88 @@ struct DirectionsCard: View {
     }
 }
 
-// MARK: - Transit card
+// MARK: - Journey strip
 
-private struct TransitCard: View {
+private struct JourneyShapeStrip: View {
     let option: RouteOption
-    let tradeoffSummary: String
-    let isSelected: Bool
-    let onSelect: () -> Void
-    let onGo: () -> Void
-    /// Tapping the card body opens the itinerary; GO starts the trip.
-    let onShowDetails: () -> Void
-
-    /// "Departs 1:55 PM · 2:40 ETA", dropping the departure half when Google didn't give one.
-    private var subtitle: String {
-        let eta = "\(option.formattedETA) ETA"
-        guard let departure = option.departureText else { return eta }
-        return "\(departure) · \(eta)"
-    }
+    let compact: Bool
+    let onTransfer: () -> Void
+    @ScaledMetric(relativeTo: .caption) private var cellWidth = 52.0
+    @ScaledMetric(relativeTo: .caption) private var stripHeight = 72.0
 
     var body: some View {
-        Button(action: onShowDetails) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 8) {
-                            Text(option.shortDuration)
-                                .scaledFont(size: 28, weight: .bold, relativeTo: .title)
-                                .foregroundStyle(.primary)
-
-                            // Only when Google actually priced the trip. The fallback here used
-                            // to be a hardcoded "$3.00", which is a guess dressed up as a fare.
-                            if let fare = option.fare {
-                                Text(fare)
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Color.secondary.opacity(0.15), in: Capsule())
-                            }
-                        }
-
-                        // One plain "Departs … · … ETA" line, like Apple's. The old version
-                        // padded this out with a hardcoded "Now 11:41 PM" and a wifi glyph that
-                        // were literals, not live data — they read as a realtime feed while
-                        // showing the same clock time on every route, forever.
-                        Text(subtitle)
-                            .font(.subheadline.weight(.regular))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer()
-                    GoButton(action: onGo)
-                }
-
-                Text(tradeoffSummary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("transitTradeoffSummary")
-
-                TransitLegRow(legs: option.transitLegs)
-                    .padding(.top, 2)
-            }
-            .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(
-                RoundedRectangle(cornerRadius: 18)
-                    .stroke(isSelected ? Color.blue : .clear, lineWidth: 2)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct TransitLegRow: View {
-    let legs: [DirectionsLeg]
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .center, spacing: 6) {
-                ForEach(Array(legs.enumerated()), id: \.offset) { index, leg in
-                    if index > 0 {
-                        Image(systemName: "chevron.right")
-                            .scaledFont(size: 10, weight: .bold, relativeTo: .caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    switch leg {
-                    case .walk(let minutes):
-                        HStack(alignment: .center, spacing: 2) {
-                            Image(systemName: "figure.walk")
-                                .scaledFont(size: 13, weight: .semibold, relativeTo: .footnote)
-                            Text("\(minutes)")
-                                .font(.caption2.weight(.bold))
-                        }
-                        .foregroundStyle(.secondary)
-                    case .transit(let step):
-                        HStack(alignment: .center, spacing: 5) {
-                            LineBadge(step: step)
-                            Image(systemName: step.vehicleSymbol)
-                                .scaledFont(size: 12, weight: .semibold, relativeTo: .caption)
-                                .foregroundStyle(.secondary)
+        let segments = MapboxJourneyTimeline.segments(for: option)
+        GeometryReader { geometry in
+            let minimum = compact ? 18.0 : cellWidth
+            let widths = MapboxJourneyTimeline.widths(segments.map(\.seconds),
+                available: max(0, geometry.size.width - Double(max(0, segments.count - 1)) * 4),
+                minimum: minimum)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
+                        if case .transfer = segment.kind, !compact {
+                            Button(action: onTransfer) { cell(segment, width: widths[index]) }
+                                .buttonStyle(.plain)
+                                .accessibilityHint("Opens Connection Lab")
+                        } else {
+                            cell(segment, width: widths[index])
                         }
                     }
                 }
             }
-            .frame(height: 26)
         }
+        .frame(height: compact ? 18 : stripHeight)
+        .accessibilityHidden(compact)
+    }
+
+    private func cell(_ segment: MapboxJourneyTimeline.Segment, width: Double) -> some View {
+        VStack(spacing: 5) {
+            if !compact {
+                switch segment.kind {
+                case .ride(let index): LineBadge(step: option.transitSteps[index])
+                case .walk: Image(systemName: "figure.walk")
+                case .transfer: Image(systemName: "hourglass")
+                case .arrive: Image(systemName: "flag.checkered")
+                }
+            }
+            RoundedRectangle(cornerRadius: compact ? 3 : 4)
+                .fill(color(segment))
+                .frame(height: compact ? 12 : 8)
+            if !compact {
+                Text(label(segment)).font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+            }
+        }
+        .frame(width: width, height: compact ? 18 : stripHeight)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel(segment))
+    }
+
+    private func color(_ segment: MapboxJourneyTimeline.Segment) -> Color {
+        switch segment.kind {
+        case .ride(let index): option.transitSteps[index].tintColor
+        case .walk: .secondary
+        case .transfer: .teal
+        case .arrive: .primary
+        }
+    }
+
+    private func label(_ segment: MapboxJourneyTimeline.Segment) -> String {
+        if case .arrive = segment.kind { return "Arrive" }
+        guard let seconds = segment.seconds, seconds.isFinite, seconds >= 0 else { return "?" }
+        return MapboxConnectionLab.duration(seconds)
+    }
+
+    private func accessibilityLabel(_ segment: MapboxJourneyTimeline.Segment) -> String {
+        let name: String
+        switch segment.kind {
+        case .ride(let index): name = "Ride " + option.transitSteps[index].displayLine
+        case .walk: name = "Walk"
+        case .transfer: name = "Transfer, scheduled wait"
+        case .arrive: return MapboxJourneyTimeline.arrival(for: option)
+        }
+        return name + ", " + (label(segment) == "?" ? "duration unavailable" : label(segment))
     }
 }
 

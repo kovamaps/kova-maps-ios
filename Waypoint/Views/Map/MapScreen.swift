@@ -120,6 +120,7 @@ struct MapScreen: View {
     /// picker back off. `detent` already lives here for the same reason.
     @State private var isAddingDirectionsStop = false
     @State private var stepsRoute: RouteOption?
+    @State private var showsConnectionLab = false
     @State private var isReportingIncident = false
     @State private var showingTransitDetails = false
     @State private var liveActivity = LiveActivityService()
@@ -692,6 +693,7 @@ struct MapScreen: View {
                     }
                 },
                 onShowSteps: { route in stepsRoute = route },
+                onShowConnectionLab: { showsConnectionLab = true },
                 isSearching: $isSearching,
                 focusOnAppear: focusSearchOnAppear
             )
@@ -725,6 +727,9 @@ struct MapScreen: View {
                 .presentationDragIndicator(.hidden)
                 .presentationBackground(.regularMaterial)
                 .presentationCornerRadius(28)
+            }
+            .sheet(isPresented: $showsConnectionLab) {
+                MapboxConnectionLabView(routes: directionsViewModel.routeOptions)
             }
             .sheet(item: $stepsRoute) { route in
                 // Transit has no `RouteStep` list by nature, so the generic steps sheet could

@@ -6,6 +6,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Added (Mapbox)
 
+- Transit directions now present a Kova journey timeline with duration-weighted line colors and roundels, visible walks and scheduled transfer waits, tappable transfer cushions opening Connection Lab, compact selectable alternatives, and a full-width Start journey button. Unknown timing stays explicit; prioritization, tradeoffs, journey details and timing options remain available.
 - Settings in the Profile sheet: distances and speeds in miles or kilometres (or automatic from the phone's region), temperature in °F or °C, the map's light preset, default toll and highway avoidance for new routes, and spoken directions on or off. Route cards, the speed-limit sign, turn steps and the weather widget all follow the choice.
 - Home and Work: assign either to a saved place from the Profile sheet or the place editor. They lead the Places row on the home sheet, head the CarPlay Favorites list, and a Home button on the CarPlay map starts the drive home in one tap. Siri and Shortcuts gain "Take me home with Waypoint" and "Take me to work with Waypoint", which tell you to set one first instead of opening an idle map.
 
