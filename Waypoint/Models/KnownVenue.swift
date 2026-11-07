@@ -51,5 +51,17 @@ struct KnownVenue: Equatable {
                    center: CLLocationCoordinate2D(latitude: 40.7570, longitude: -73.9912), radius: 160),
         KnownVenue(name: "The Shops at Columbus Circle", shortName: "Columbus Circle",
                    center: CLLocationCoordinate2D(latitude: 40.7684, longitude: -73.9827), radius: 110),
+        KnownVenue(name: "Macy's Herald Square", shortName: "Macy's",
+                   center: CLLocationCoordinate2D(latitude: 40.7508, longitude: -73.9895), radius: 110),
+        KnownVenue(name: "Atlantic Terminal", shortName: "Atlantic Terminal",
+                   center: CLLocationCoordinate2D(latitude: 40.6843, longitude: -73.9772), radius: 150),
+        KnownVenue(name: "Jamaica Station", shortName: "Jamaica",
+                   center: CLLocationCoordinate2D(latitude: 40.6999, longitude: -73.8080), radius: 160),
+        KnownVenue(name: "Newport Centre", shortName: "Newport Centre",
+                   center: CLLocationCoordinate2D(latitude: 40.7270, longitude: -74.0355), radius: 180),
+        KnownVenue(name: "Roosevelt Field", shortName: "Roosevelt Field",
+                   center: CLLocationCoordinate2D(latitude: 40.7395, longitude: -73.6130), radius: 320),
+        KnownVenue(name: "Staten Island Mall", shortName: "SI Mall",
+                   center: CLLocationCoordinate2D(latitude: 40.5810, longitude: -74.1660), radius: 320),
     ]
 }

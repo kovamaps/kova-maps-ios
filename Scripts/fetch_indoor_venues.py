@@ -24,6 +24,12 @@ VENUES = {
     # Piers and concourses that spill into neighbouring cells — gates live out here.
     "JFK T4 A gates": (40.6418, -73.7790), "JFK T4 B gates": (40.6395, -73.7860),
     "JFK T5 gates": (40.6470, -73.7740), "LGA B east pier": (40.7745, -73.8745),
+    # Malls and stations with real floor plans in OSM. Kings Plaza, Queens Center, American Dream,
+    # Garden State Plaza, Palisades, Cross County, Westchester Airport and the ferry terminals were
+    # tried and have no indoor data worth shipping yet.
+    "Staten Island Mall": (40.5810, -74.1660), "Roosevelt Field": (40.7395, -73.6130),
+    "Newport Centre": (40.7270, -74.0355), "Jamaica Station": (40.6999, -73.8080),
+    "Atlantic Terminal": (40.6843, -73.9772), "Macy's Herald Square": (40.7508, -73.9895),
     "LGA B west pier": (40.7760, -73.8800), "LGA C piers": (40.7700, -73.8600),
 }
 
