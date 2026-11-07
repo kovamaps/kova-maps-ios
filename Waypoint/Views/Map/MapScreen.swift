@@ -933,6 +933,9 @@ struct MapScreen: View {
         ) {
             mapOverlays
         }
+        // UI audits on iPhone Duo: the map's accessibility tree is big enough that XCTest's
+        // snapshots time out, so a launch argument hides it from the automation.
+        .accessibilityHidden(ProcessInfo.processInfo.arguments.contains("-WaypointAuditHidesMap"))
         .ignoresSafeArea()
         .sheet(isPresented: $isShowingVenueDirectory) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.pois) { poi in

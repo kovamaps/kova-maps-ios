@@ -16,8 +16,46 @@ extension View {
     }
 }
 
-private struct BleedsThroughHorizontalSafeArea: ViewModifier {
+/// The card's own safe-area insets, measured once at its root and handed down, so a bled section
+/// never measures itself. The first version did: it padded by its measured insets, which moved
+/// its frame into the reserved column, which changed the insets it measured, which changed the
+/// padding. On iPhone Duo's closed screen that loop never settled and the main thread spun in
+/// layout until the app was killed.
+private struct HorizontalSafeAreaInsetsKey: EnvironmentKey {
+    static let defaultValue = EdgeInsets()
+}
+
+extension EnvironmentValues {
+    var horizontalSafeAreaInsets: EdgeInsets {
+        get { self[HorizontalSafeAreaInsetsKey.self] }
+        set { self[HorizontalSafeAreaInsetsKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// Put this on the container (a card's scroll view) whose sections bleed; its frame is not
+    /// moved by what its children do, so the measurement is stable.
+    func measuresHorizontalSafeArea() -> some View {
+        modifier(MeasuresHorizontalSafeArea())
+    }
+}
+
+private struct MeasuresHorizontalSafeArea: ViewModifier {
     @State private var insets = EdgeInsets()
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { new in
+                if abs(new.leading - insets.leading) > 0.5 || abs(new.trailing - insets.trailing) > 0.5 {
+                    insets = new
+                }
+            }
+            .environment(\.horizontalSafeAreaInsets, insets)
+    }
+}
+
+private struct BleedsThroughHorizontalSafeArea: ViewModifier {
+    @Environment(\.horizontalSafeAreaInsets) private var insets
 
     func body(content: Content) -> some View {
         // Ignoring the safe area inside the bled frame keeps the row's own children (a row of
@@ -26,7 +64,6 @@ private struct BleedsThroughHorizontalSafeArea: ViewModifier {
             .ignoresSafeArea(.container, edges: .horizontal)
             .padding(.leading, -insets.leading)
             .padding(.trailing, -insets.trailing)
-            .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { insets = $0 }
     }
 }
 

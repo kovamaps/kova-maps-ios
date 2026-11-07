@@ -97,6 +97,7 @@ struct PlaceDetailContent: View {
             .scrollIndicators(.hidden)
             .scrollClipDisabled(false)
             .coordinateSpace(name: "placeDetailScroll")
+            .measuresHorizontalSafeArea()
 
             floatingHeaderControls
                 .clearsReservedRegions()

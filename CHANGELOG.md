@@ -22,6 +22,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Fixed (Mapbox)
 
+- Opening a place card on iPhone Duo's closed screen froze the app: the card's edge-to-edge photo rows measured their own safe-area insets, padded by them, and re-measured forever. The card now measures once at its root.
 - Persist Mapbox Map Matching speed limits for repeat trips using the exact ordered road trace, without storing access tokens; reuse fresh matches for 30 days and retain a 90-day fallback when refresh requests fail. Failed or empty lookups never become cached coverage.
 
 - Transit sheet: when you're leaving now and live times are fresh, point to the first train you can actually make, from the walk to the station plus two minutes to reach the platform. Hidden for trips planned for a later time.
