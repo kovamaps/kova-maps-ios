@@ -6,6 +6,10 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Added (Mapbox)
 
+- Every airport Mapbox maps inside now gets a floor picker, a directory and a "Browse" button on its own (the building names carry the airport code), with no hand-kept list: Atlanta, LAX, O'Hare, Dallas, Miami, Tampa, Heathrow and the rest.
+- Venues live in a `venues` table in Supabase (bundled list as the fallback): the app refreshes it once per launch, so a new station or mall is a row in the dashboard, not an app update.
+- Indoor floor plans are pre-built nightly for every venue in the table by a GitHub Actions job in the `waypoint-site` repo and served from its CDN; the app looks there before the public OpenStreetMap servers, which time out under load.
+- `Scripts/imdf_to_indoor.py` converts Apple IMDF indoor archives (what airports, stadiums and malls publish) into the floor-plan format the app renders, so venues with their own plans can be ingested without new models.
 - Orlando International Airport (MCO) joins the airports the app maps inside: Mapbox's floor plans for the main terminal, all four airsides and Terminal C, a floor picker, and "Browse MCO" listing the gates, shops and eateries from OpenStreetMap, prefetched into the app so the terminal loads instantly on airport Wi-Fi.
 - Delete Account in the Profile sheet removes the account and everything backed up to it (a Postgres function in `supabase/schema.sql` does the server side), and a Legal section links the Privacy Policy and Terms of Use, both of which App Review requires in the app.
 - Settings gains the essentials from Apple Maps and Google Maps: Preferred Travel (which mode the directions card opens with), Show Traffic, Show Speed Limit, Keep Map North Up, Keep Screen Awake while navigating, and Clear Recent Searches.

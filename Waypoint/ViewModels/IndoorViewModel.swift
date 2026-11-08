@@ -151,10 +151,23 @@ final class IndoorViewModel {
 
     var currentLevel: IndoorLevel? { selectedLevel.map(IndoorLevel.init(value:)) }
 
+    /// An airport the map found on its own from Mapbox's floor plans (see
+    /// `KnownVenue.airport(fromStructureName:center:)`), used when the directory has no entry.
+    var airportHint: KnownVenue? {
+        didSet {
+            guard airportHint != oldValue, let center = latestCenter else { return }
+            updateKnownVenue(center: center, distance: cameraDistance)
+        }
+    }
+
+    private func updateKnownVenue(center: CLLocationCoordinate2D, distance: Double) {
+        let venue = distance <= Self.maxCameraDistance ? (KnownVenue.at(center) ?? airportHint) : nil
+        if venue != knownVenue { knownVenue = venue }
+    }
+
     func cameraChanged(center: CLLocationCoordinate2D, distance: Double) {
         cameraDistance = distance
-        let venue = distance <= Self.maxCameraDistance ? KnownVenue.at(center) : nil
-        if venue != knownVenue { knownVenue = venue }
+        updateKnownVenue(center: center, distance: distance)
         let step = Int((log(max(distance, 1) / 100) / log(1.4)).rounded())
         if step != zoomStep { zoomStep = step }
         latestCenter = center

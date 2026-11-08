@@ -65,7 +65,29 @@ actor IndoorMapService {
         return true
     }
 
+    /// Plans built ahead of time for the venues in the directory (a nightly job in the
+    /// waypoint-site repo runs the same query and publishes the cells), served from GitHub
+    /// Pages' CDN: fast, keyless, and not at the mercy of the public Overpass servers.
+    static let publishedPlansBaseURL = URL(string: "https://xdaniel1.github.io/waypoint-site/indoor/")!
+
     private func fetch(_ cell: Cell) async -> [IndoorFeature]? {
+        if let published = await fetchPublished(cell) { return published }
+        return await fetchFromOverpass(cell)
+    }
+
+    private func fetchPublished(_ cell: Cell) async -> [IndoorFeature]? {
+        let url = Self.publishedPlansBaseURL.appendingPathComponent("indoor_\(cell.row)_\(cell.column).json")
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let features = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data).features else { return nil }
+        Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) published features")
+        Self.save(data, for: cell)
+        return features
+    }
+
+    private func fetchFromOverpass(_ cell: Cell) async -> [IndoorFeature]? {
         // Wide enough that a terminal straddling a cell edge still comes back whole in one request.
         let margin = 0.002
         let south = Double(cell.row) * Self.cellSize - margin

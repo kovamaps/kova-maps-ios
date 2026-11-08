@@ -181,3 +181,65 @@ $$;
 
 revoke all on function public.delete_my_account() from public;
 grant execute on function public.delete_my_account() to authenticated;
+
+-- ---------------------------------------------------------------------------------------------
+-- Venues mapped inside: airports, stations and malls with floor plans. The app ships a bundled
+-- list and refreshes it from here, so adding a venue is a row, not an app update.
+-- `kind` decides how the app treats it: an airport draws Mapbox's floor plans and keeps our
+-- OpenStreetMap plan off; anything else draws OpenStreetMap's. `radius_m` is how far from the
+-- centre still counts as inside. `sources` notes where the plan comes from, for the nightly
+-- job that pre-builds OpenStreetMap plans (see the waypoint-site repo).
+create table if not exists public.venues (
+    short_name text primary key,
+    name text not null,
+    latitude double precision not null check (latitude between -90 and 90),
+    longitude double precision not null check (longitude between -180 and 180),
+    radius_m integer not null check (radius_m between 50 and 5000),
+    kind text not null default 'other' check (kind in ('airport', 'station', 'mall', 'other')),
+    sources text[] not null default '{osm}',
+    enabled boolean not null default true,
+    updated_at timestamptz not null default now()
+);
+
+alter table public.venues enable row level security;
+
+-- The list is public data; anyone with the app (signed in or not) may read it. Only the
+-- dashboard writes it: no insert/update/delete policy for app roles.
+drop policy if exists "Anyone reads venues" on public.venues;
+create policy "Anyone reads venues"
+    on public.venues
+    for select
+    to anon, authenticated
+    using (true);
+
+insert into public.venues (short_name, name, latitude, longitude, radius_m, kind, sources) values
+    ('JFK', 'John F. Kennedy International Airport', 40.6440, -73.7830, 1500, 'airport', '{mapbox,osm}'),
+    ('LGA', 'LaGuardia Airport', 40.7740, -73.8720, 1300, 'airport', '{mapbox,osm}'),
+    ('EWR', 'Newark Liberty International Airport', 40.6900, -74.1790, 1300, 'airport', '{mapbox,osm}'),
+    ('MCO', 'Orlando International Airport', 28.4265, -81.3085, 2000, 'airport', '{mapbox,osm}'),
+    ('Grand Central', 'Grand Central Terminal', 40.7527, -73.9772, 230, 'station', '{osm}'),
+    ('Penn Station', 'Penn Station', 40.7506, -73.9935, 220, 'station', '{osm}'),
+    ('Moynihan', 'Moynihan Train Hall', 40.7518, -73.9966, 120, 'station', '{osm}'),
+    ('Westfield WTC', 'Westfield World Trade Center', 40.7116, -74.0110, 170, 'mall', '{osm}'),
+    ('Brookfield Pl', 'Brookfield Place', 40.7128, -74.0155, 200, 'mall', '{osm}'),
+    ('Fulton Center', 'Fulton Center', 40.7104, -74.0089, 90, 'station', '{osm}'),
+    ('Hudson Yards', 'The Shops at Hudson Yards', 40.7538, -74.0021, 140, 'mall', '{osm}'),
+    ('Port Authority', 'Port Authority Bus Terminal', 40.7570, -73.9912, 160, 'station', '{osm}'),
+    ('Columbus Circle', 'The Shops at Columbus Circle', 40.7684, -73.9827, 110, 'mall', '{osm}'),
+    ('Macy''s', 'Macy''s Herald Square', 40.7508, -73.9895, 110, 'mall', '{osm}'),
+    ('Atlantic Terminal', 'Atlantic Terminal', 40.6843, -73.9772, 150, 'station', '{osm}'),
+    ('Jamaica', 'Jamaica Station', 40.6999, -73.8080, 160, 'station', '{osm}'),
+    ('Newport Centre', 'Newport Centre', 40.7270, -74.0355, 180, 'mall', '{osm}'),
+    ('Roosevelt Field', 'Roosevelt Field', 40.7395, -73.6130, 320, 'mall', '{osm}'),
+    ('SI Mall', 'Staten Island Mall', 40.5810, -74.1660, 320, 'mall', '{osm}'),
+    -- Airports Mapbox maps inside beyond New York; the app also finds these on its own from
+    -- the floor plans, so this is for the directory name and the nightly OpenStreetMap job.
+    ('ATL', 'Hartsfield-Jackson Atlanta International Airport', 33.6407, -84.4277, 2500, 'airport', '{mapbox,osm}'),
+    ('LAX', 'Los Angeles International Airport', 33.9416, -118.4085, 2200, 'airport', '{mapbox,osm}'),
+    ('ORD', 'O''Hare International Airport', 41.9742, -87.9073, 2500, 'airport', '{mapbox,osm}'),
+    ('DFW', 'Dallas Fort Worth International Airport', 32.8998, -97.0403, 3000, 'airport', '{mapbox,osm}'),
+    ('MIA', 'Miami International Airport', 25.7959, -80.2870, 2000, 'airport', '{mapbox,osm}'),
+    ('TPA', 'Tampa International Airport', 27.9755, -82.5332, 1800, 'airport', '{mapbox,osm}')
+on conflict (short_name) do update set
+    name = excluded.name, latitude = excluded.latitude, longitude = excluded.longitude,
+    radius_m = excluded.radius_m, kind = excluded.kind, sources = excluded.sources, updated_at = now();

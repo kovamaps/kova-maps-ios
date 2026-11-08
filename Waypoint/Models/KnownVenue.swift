@@ -15,57 +15,79 @@ struct KnownVenue: Equatable {
 
     static func == (a: KnownVenue, b: KnownVenue) -> Bool { a.name == b.name }
 
-    var isAirport: Bool { ["JFK", "LGA", "EWR", "MCO"].contains(shortName) }
+    var kind: Kind = .other
+
+    enum Kind: String {
+        case airport, station, mall, other
+    }
+
+    /// Airports draw Mapbox's floor plans; our OpenStreetMap plan stays off them.
+    var isAirport: Bool { kind == .airport }
 
     /// The venue under `coordinate`, preferring the smallest one when they nest or overlap
-    /// (the Oculus sits beside Brookfield Place).
+    /// (the Oculus sits beside Brookfield Place). Reads the live directory: bundled venues
+    /// plus whatever the `venues` table has added since.
+    @MainActor
     static func at(_ coordinate: CLLocationCoordinate2D) -> KnownVenue? {
+        at(coordinate, in: VenueDirectory.shared.venues)
+    }
+
+    nonisolated static func at(_ coordinate: CLLocationCoordinate2D, in venues: [KnownVenue]) -> KnownVenue? {
         let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        return all
+        return venues
             .filter { CLLocation(latitude: $0.center.latitude, longitude: $0.center.longitude).distance(from: here) <= $0.radius }
             .min { $0.radius < $1.radius }
     }
 
-    static let all: [KnownVenue] = [
+    /// An airport the map itself has found: Mapbox names its buildings "MCO Terminal C",
+    /// "ATL Concourse D", so the airport code is the first word. Used where the directory has
+    /// no entry, so every airport Mapbox maps inside gets a "Browse" button and a directory.
+    nonisolated static func airport(fromStructureName name: String, center: CLLocationCoordinate2D) -> KnownVenue? {
+        guard let code = name.split(separator: " ").first.map(String.init),
+              code.count == 3, code.allSatisfy({ $0.isUppercase && $0.isLetter }) else { return nil }
+        return KnownVenue(name: "\(code) Airport", shortName: code, center: center, radius: 2_500, kind: .airport)
+    }
+
+    static let bundled: [KnownVenue] = [
         KnownVenue(name: "John F. Kennedy International Airport", shortName: "JFK",
-                   center: CLLocationCoordinate2D(latitude: 40.6440, longitude: -73.7830), radius: 1_500),
+                   center: CLLocationCoordinate2D(latitude: 40.6440, longitude: -73.7830), radius: 1_500, kind: .airport),
         KnownVenue(name: "LaGuardia Airport", shortName: "LGA",
-                   center: CLLocationCoordinate2D(latitude: 40.7740, longitude: -73.8720), radius: 1_300),
+                   center: CLLocationCoordinate2D(latitude: 40.7740, longitude: -73.8720), radius: 1_300, kind: .airport),
         KnownVenue(name: "Newark Liberty International Airport", shortName: "EWR",
-                   center: CLLocationCoordinate2D(latitude: 40.6900, longitude: -74.1790), radius: 1_300),
+                   center: CLLocationCoordinate2D(latitude: 40.6900, longitude: -74.1790), radius: 1_300, kind: .airport),
         // Outside New York, but mapped inside by Mapbox and OpenStreetMap alike (every airside,
         // the gates and the eateries), so it gets the same treatment as the three home airports.
         KnownVenue(name: "Orlando International Airport", shortName: "MCO",
-                   center: CLLocationCoordinate2D(latitude: 28.4265, longitude: -81.3085), radius: 2_000),
+                   center: CLLocationCoordinate2D(latitude: 28.4265, longitude: -81.3085), radius: 2_000, kind: .airport),
         KnownVenue(name: "Grand Central Terminal", shortName: "Grand Central",
-                   center: CLLocationCoordinate2D(latitude: 40.7527, longitude: -73.9772), radius: 230),
+                   center: CLLocationCoordinate2D(latitude: 40.7527, longitude: -73.9772), radius: 230, kind: .station),
         KnownVenue(name: "Penn Station", shortName: "Penn Station",
-                   center: CLLocationCoordinate2D(latitude: 40.7506, longitude: -73.9935), radius: 220),
+                   center: CLLocationCoordinate2D(latitude: 40.7506, longitude: -73.9935), radius: 220, kind: .station),
         KnownVenue(name: "Moynihan Train Hall", shortName: "Moynihan",
-                   center: CLLocationCoordinate2D(latitude: 40.7518, longitude: -73.9966), radius: 120),
+                   center: CLLocationCoordinate2D(latitude: 40.7518, longitude: -73.9966), radius: 120, kind: .station),
         KnownVenue(name: "Westfield World Trade Center", shortName: "Westfield WTC",
-                   center: CLLocationCoordinate2D(latitude: 40.7116, longitude: -74.0110), radius: 170),
+                   center: CLLocationCoordinate2D(latitude: 40.7116, longitude: -74.0110), radius: 170, kind: .mall),
         KnownVenue(name: "Brookfield Place", shortName: "Brookfield Pl",
-                   center: CLLocationCoordinate2D(latitude: 40.7128, longitude: -74.0155), radius: 200),
+                   center: CLLocationCoordinate2D(latitude: 40.7128, longitude: -74.0155), radius: 200, kind: .mall),
         KnownVenue(name: "Fulton Center", shortName: "Fulton Center",
-                   center: CLLocationCoordinate2D(latitude: 40.7104, longitude: -74.0089), radius: 90),
+                   center: CLLocationCoordinate2D(latitude: 40.7104, longitude: -74.0089), radius: 90, kind: .station),
         KnownVenue(name: "The Shops at Hudson Yards", shortName: "Hudson Yards",
-                   center: CLLocationCoordinate2D(latitude: 40.7538, longitude: -74.0021), radius: 140),
+                   center: CLLocationCoordinate2D(latitude: 40.7538, longitude: -74.0021), radius: 140, kind: .mall),
         KnownVenue(name: "Port Authority Bus Terminal", shortName: "Port Authority",
-                   center: CLLocationCoordinate2D(latitude: 40.7570, longitude: -73.9912), radius: 160),
+                   center: CLLocationCoordinate2D(latitude: 40.7570, longitude: -73.9912), radius: 160, kind: .station),
         KnownVenue(name: "The Shops at Columbus Circle", shortName: "Columbus Circle",
-                   center: CLLocationCoordinate2D(latitude: 40.7684, longitude: -73.9827), radius: 110),
+                   center: CLLocationCoordinate2D(latitude: 40.7684, longitude: -73.9827), radius: 110, kind: .mall),
         KnownVenue(name: "Macy's Herald Square", shortName: "Macy's",
-                   center: CLLocationCoordinate2D(latitude: 40.7508, longitude: -73.9895), radius: 110),
+                   center: CLLocationCoordinate2D(latitude: 40.7508, longitude: -73.9895), radius: 110, kind: .mall),
         KnownVenue(name: "Atlantic Terminal", shortName: "Atlantic Terminal",
-                   center: CLLocationCoordinate2D(latitude: 40.6843, longitude: -73.9772), radius: 150),
+                   center: CLLocationCoordinate2D(latitude: 40.6843, longitude: -73.9772), radius: 150, kind: .station),
         KnownVenue(name: "Jamaica Station", shortName: "Jamaica",
-                   center: CLLocationCoordinate2D(latitude: 40.6999, longitude: -73.8080), radius: 160),
+                   center: CLLocationCoordinate2D(latitude: 40.6999, longitude: -73.8080), radius: 160, kind: .station),
         KnownVenue(name: "Newport Centre", shortName: "Newport Centre",
-                   center: CLLocationCoordinate2D(latitude: 40.7270, longitude: -74.0355), radius: 180),
+                   center: CLLocationCoordinate2D(latitude: 40.7270, longitude: -74.0355), radius: 180, kind: .mall),
         KnownVenue(name: "Roosevelt Field", shortName: "Roosevelt Field",
-                   center: CLLocationCoordinate2D(latitude: 40.7395, longitude: -73.6130), radius: 320),
+                   center: CLLocationCoordinate2D(latitude: 40.7395, longitude: -73.6130), radius: 320, kind: .mall),
         KnownVenue(name: "Staten Island Mall", shortName: "SI Mall",
-                   center: CLLocationCoordinate2D(latitude: 40.5810, longitude: -74.1660), radius: 320),
+                   center: CLLocationCoordinate2D(latitude: 40.5810, longitude: -74.1660), radius: 320, kind: .mall),
     ]
 }

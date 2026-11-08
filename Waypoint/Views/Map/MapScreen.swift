@@ -880,6 +880,11 @@ struct MapScreen: View {
             onSelectPlace: { searchViewModel.selectMapItem($0) },
             onIndoorData: { floors, structures in
                 airportIndoor.update(floors: floors, structures: structures, center: mapCenter)
+                // Any airport Mapbox maps inside gets a directory and a Browse button, listed
+                // or not: the building names carry the airport code.
+                indoor.airportHint = airportIndoor.structure.flatMap {
+                    KnownVenue.airport(fromStructureName: $0.name, center: $0.center)
+                }
             }
         ) {
             mapOverlays
@@ -894,6 +899,7 @@ struct MapScreen: View {
         // page is up: that's when the right edge is wanted for buttons and content. The window's
         // root is where SwiftUI reads this from; the sheet carries its own copy below.
         .horizontalStatusBarOnDuo(wantsHorizontalStatusBar)
+        .task { await VenueDirectory.shared.refreshIfNeeded() }
         .onChange(of: wantsHorizontalStatusBar, initial: true) { _, horizontal in
             DuoStatusBar.set(horizontal: horizontal)
         }
