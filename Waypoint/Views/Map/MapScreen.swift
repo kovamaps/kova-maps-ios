@@ -73,6 +73,7 @@ struct MapScreen: View {
     /// iPhone Duo's closed screen reserves a status rail down the right edge; its width, and
     /// whether this window has ever shown it (see `usesInlineCard`).
     @State private var railWidth: CGFloat = 0
+    @Environment(\.scenePhase) private var scenePhase
     @State private var hasStatusRail = false
     @State private var inlineDragOffset: CGFloat = 0
     @State private var screenWidth: CGFloat = 440
@@ -769,6 +770,8 @@ struct MapScreen: View {
         // on either screen — a width read once on appear stayed at the inner screen's 950pt on
         // the 466pt outer one and kept the wide layout. This fires on every size change.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
+        // Folding or unfolding puts the vertical rail back whatever was asked before; ask again.
+        .onChange(of: screenWidth) { _, _ in DuoStatusBar.reassert() }
         .background {
             GeometryReader { proxy in
                 Color.clear.onAppear {
@@ -783,8 +786,16 @@ struct MapScreen: View {
                 .onChange(of: proxy.safeAreaInsets.trailing, initial: true) { _, trailing in
                     railWidth = trailing
                     if trailing > 20, !isWideLayout { hasStatusRail = true }
+                    // The rail coming back while a card is up means a fold reset it: ask
+                    // again. Once granted the inset drops to nothing, so this can't loop.
+                    if trailing > 20, DuoStatusBar.isHorizontal { DuoStatusBar.reassert() }
                 }
-                .onChange(of: isWideLayout) { _, wide in if wide { hasStatusRail = false } }
+                // Refolding reports the rail's inset before the width shrinks, so the inset
+                // change alone missed it and the card came back as a system sheet (which
+                // keeps the rail and shifts under it). Decide again once the width is known.
+                .onChange(of: isWideLayout) { _, wide in
+                    if wide { hasStatusRail = false } else if railWidth > 20 { hasStatusRail = true }
+                }
             }
         }
     }
@@ -886,6 +897,7 @@ struct MapScreen: View {
         .onChange(of: wantsHorizontalStatusBar, initial: true) { _, horizontal in
             DuoStatusBar.set(horizontal: horizontal)
         }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { DuoStatusBar.reassert() } }
         .sheet(isPresented: $isShowingVenueDirectory) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.pois) { poi in
                 if !poi.floors.contains(indoor.selectedLevel ?? .nan), let level = poi.floors.first { indoor.selectedLevel = level }
