@@ -6,6 +6,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Added (Mapbox)
 
+- Astra directions design: a compact 330-point resting card with labeled travel modes, side-by-side route summaries, scheduled arrivals and a pinned Start action. Expand to edit stops, compare all routes, inspect transit timelines and tradeoffs, or open Connection Lab; the unfolded Duo opens the full leading panel.
+- Astra search design: prominent recent searches, calm grouped suggestions with independent route actions, helpful empty states, and photo-led discovery and category results that become a two-column grid on the unfolded Duo. Controls retain horizontal safe-area protection.
+
 - Six more venues ship with indoor floor plans: Macy's Herald Square, Atlantic Terminal, Jamaica Station, Newport Centre, Roosevelt Field and the Staten Island Mall, with a Browse button like the airports and stations.
 - Parked Car: when a drive ends, on the phone or in CarPlay, Waypoint pins where you stopped. It leads the Places row with the distance back to it, opens as a place card with walking directions, and can be forgotten from its long-press menu or Settings. Siri: "Where did I park with Waypoint". Walking and transit trips never set it, and "Remember Where I Park" in Settings turns it off.
 - Every distance in the app, including the spoken "In a quarter mile, turn left", now follows the Distances setting; before, place rows, Discover, guides and the navigation bar still used the phone's region.

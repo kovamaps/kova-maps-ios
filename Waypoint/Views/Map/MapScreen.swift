@@ -272,7 +272,8 @@ struct MapScreen: View {
                         onRoute: { result in
                             routesToNextSelection = false
                             directionsViewModel.start(destination: result.mapItem, from: viewModel.currentLocation)
-                        }
+                        },
+                        isWideLayout: isWideLayout
                     )
                     // On a wide window (iPhone Duo on its side, a big iPhone in landscape) the
                     // page becomes a panel down the leading edge and the map stays live beside it.
@@ -701,7 +702,8 @@ struct MapScreen: View {
                 onShowSteps: { route in stepsRoute = route },
                 onShowConnectionLab: { showsConnectionLab = true },
                 isSearching: $isSearching,
-                focusOnAppear: focusSearchOnAppear
+                focusOnAppear: focusSearchOnAppear,
+                isWideLayout: isWideLayout
             )
             // The sheet's real height, not the detent's nominal one: the detents floor at
             // ~430pt, and on a short window the sheet is taller than the fraction suggests.
@@ -714,7 +716,7 @@ struct MapScreen: View {
             // Must name a detent that's actually in `sheetDetents` — otherwise the whole map
             // behind the sheet stops receiving touches.
             .presentationBackgroundInteraction(
-                .enabled(upThrough: directionsViewModel.isActive ? .directionsRest : .home)
+                .enabled(upThrough: isWideLayout ? .large : (directionsViewModel.isActive ? .directionsRest : .home))
             )
             // No `.presentationSizing(.page)` here: that's an iPad/Mac page-sizing API, and on
             // iPhone it overrode the detents entirely — the home card rendered at nearly full
@@ -826,7 +828,7 @@ struct MapScreen: View {
         }
         .onChange(of: directionsViewModel.isActive) { oldValue, active in
             if active {
-                searchDetent = .directionsRest
+                searchDetent = isWideLayout ? .large : .directionsRest
             } else if oldValue == true {
                 searchDetent = .home
                 if let currentCamera, currentCamera.pitch > 1 {
