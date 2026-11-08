@@ -272,11 +272,12 @@ struct MapScreen: View {
                         onRoute: { result in
                             routesToNextSelection = false
                             directionsViewModel.start(destination: result.mapItem, from: viewModel.currentLocation)
-                        }
+                        },
+                        isWideLayout: isWideLayout
                     )
                     // On a wide window (iPhone Duo on its side, a big iPhone in landscape) the
                     // page becomes a panel down the leading edge and the map stays live beside it.
-                    .frame(maxWidth: isWideLayout ? Self.widePanelWidth : .infinity)
+                    .frame(maxWidth: isWideLayout ? wideSearchPanelWidth : .infinity)
                     // Only the wide panel is clipped: any clip — even a zero radius — cut the
                     // page's material off at the safe area, and the map showed through under
                     // iPhone Duo's status-bar column.
@@ -877,6 +878,10 @@ struct MapScreen: View {
 
     /// Width of the search page, and of the home pill and chips, on a wide window.
     private static let widePanelWidth: CGFloat = 400
+    /// The search page on iPhone Duo's open display: a little over half the window, so two
+    /// photo cards sit side by side at a real size and the map still shows where they are. A
+    /// 400pt panel boxed the grid in and wasted the rest of the screen.
+    private var wideSearchPanelWidth: CGFloat { min(600, max(Self.widePanelWidth, screenWidth * 0.6)) }
 
     /// Width of the turn banner and the trip bar on a wide window.
     private static let wideNavigationWidth: CGFloat = 520

@@ -6,6 +6,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Added (Mapbox)
 
+- Search page rebuilt (GPT-6 Astra's design): a "Find your next stop" start with a Recent searches card and Near you photos, a Search results header, helpful empty states, and on iPhone Duo's open display a two-column photo grid in a panel that takes 60% of the screen instead of a 400pt box. On the closed screen the results run to the right edge instead of stopping short at the clock column.
 - Directions card redesigned as a route deck: a one-line \"To <place>\" header with one options button (leave time, avoidances, steps, share), a trip row that opens the stops editor, the chosen route as a hero with duration, arrival, distance, fact chips and a full-width Go, and the other routes as a chip row at rest or a full list when pulled up or on iPhone Duo's open display.
 - Search page: the best match gets a tinted card with a labelled Go button, and a typed query that has no matches yet says so instead of showing a blank list.
 - Six more venues ship with indoor floor plans: Macy's Herald Square, Atlantic Terminal, Jamaica Station, Newport Centre, Roosevelt Field and the Staten Island Mall, with a Browse button like the airports and stations.
