@@ -873,9 +873,11 @@ struct MapScreen: View {
         ) {
             mapOverlays
         }
+        #if DEBUG
         // UI audits on iPhone Duo: the map's accessibility tree is big enough that XCTest's
         // snapshots time out, so a launch argument hides it from the automation.
         .accessibilityHidden(ProcessInfo.processInfo.arguments.contains("-WaypointAuditHidesMap"))
+        #endif
         .ignoresSafeArea()
         // The vertical status rail goes back to a horizontal bar whenever a card or the search
         // page is up: that's when the right edge is wanted for buttons and content. The window's

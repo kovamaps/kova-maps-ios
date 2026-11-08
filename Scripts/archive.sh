@@ -24,14 +24,13 @@ if grep -Eq 'YOUR_|_HERE' Secrets.xcconfig; then
   echo "         Delete those lines for features you are not shipping, or testers get bogus config." >&2
 fi
 
-BUILD_NUMBER=$(git rev-list --count HEAD)
 ARCHIVE_PATH="build/Waypoint.xcarchive"
 EXPORT_PATH="build/export"
 
 echo "== Regenerating Xcode project =="
 xcodegen generate
 
-echo "== Archiving (build $BUILD_NUMBER) =="
+echo "== Archiving (version/build from project.yml) =="
 xcodebuild archive \
   -packageAuthorizationProvider netrc \
   -allowProvisioningUpdates \
@@ -39,8 +38,7 @@ xcodebuild archive \
   -scheme Waypoint \
   -configuration Release \
   -destination "generic/platform=iOS" \
-  -archivePath "$ARCHIVE_PATH" \
-  CURRENT_PROJECT_VERSION="$BUILD_NUMBER"
+  -archivePath "$ARCHIVE_PATH"
 
 echo "== Exporting .ipa =="
 xcodebuild -exportArchive \
@@ -50,7 +48,7 @@ xcodebuild -exportArchive \
   -exportOptionsPlist exportOptions.plist
 
 echo
-echo "Done: $EXPORT_PATH/Waypoint.ipa (build $BUILD_NUMBER)"
+echo "Done: $EXPORT_PATH/Waypoint.ipa"
 echo
 echo "Upload with Xcode Organizer / Transporter.app, or once you have an"
 echo "App Store Connect API key:"
