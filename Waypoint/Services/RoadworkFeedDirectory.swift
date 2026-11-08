@@ -57,7 +57,8 @@ final class RoadworkFeedDirectory {
         guard let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
               let key = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
               !key.isEmpty, key != "YOUR_SUPABASE_ANON_KEY",
-              let url = URL(string: rawURL.replacingOccurrences(of: "\\/", with: "/") + "/rest/v1/incident_feeds?select=state,name,url,format,enabled&enabled=eq.true") else { return }
+              let base = SupabaseBackend.projectURL(from: rawURL),
+              let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/rest/v1/incident_feeds?select=state,name,url,format,enabled&enabled=eq.true") else { return }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         request.setValue(key, forHTTPHeaderField: "apikey")

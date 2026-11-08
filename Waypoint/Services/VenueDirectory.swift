@@ -27,7 +27,8 @@ final class VenueDirectory {
         guard let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
               let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
               !anonKey.isEmpty, anonKey != "YOUR_SUPABASE_ANON_KEY",
-              let url = URL(string: rawURL.replacingOccurrences(of: "\\/", with: "/") + "/rest/v1/venues?select=short_name,name,latitude,longitude,radius_m,kind&enabled=eq.true") else { return }
+              let base = SupabaseBackend.projectURL(from: rawURL),
+              let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/rest/v1/venues?select=short_name,name,latitude,longitude,radius_m,kind&enabled=eq.true") else { return }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         request.setValue(anonKey, forHTTPHeaderField: "apikey")
