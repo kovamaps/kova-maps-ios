@@ -60,7 +60,10 @@ struct SettingsSection: View {
         Section {
             Toggle("Avoid Tolls", isOn: $avoidTolls)
             Toggle("Avoid Highways", isOn: $avoidHighways)
-            Toggle("Spoken Directions", isOn: Binding(get: { !voiceMuted }, set: { voiceMuted = !$0 }))
+            Picker("Voice Guidance", selection: $voiceMuted) {
+                Label("On", systemImage: "speaker.wave.2.fill").tag(false)
+                Label("Off", systemImage: "speaker.slash.fill").tag(true)
+            }
             Toggle("Show Speed Limit", isOn: $showsSpeedLimit)
             Toggle("Keep Map North Up", isOn: $navigationNorthUp)
             Toggle("Keep Screen Awake", isOn: $keepsScreenAwake)
@@ -73,7 +76,7 @@ struct SettingsSection: View {
         } header: {
             Text("Driving")
         } footer: {
-            Text("Starting choices for new routes; you can still change them on each route's Options menu. When a drive ends, Waypoint pins where you parked so you can walk back to it.")
+            Text("How every trip starts: voice on or off, tolls and highways. The speaker button and the Options menu on a trip change it for that trip only. When a drive ends, Waypoint pins where you parked so you can walk back to it.")
         }
 
         historySection

@@ -85,23 +85,94 @@ private struct ClearsReservedRegions: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .padding(.trailing, trailingInset)
             .background {
                 GeometryReader { proxy in
                     Color.clear
-                        .onChange(of: Self.inset(in: proxy), initial: true) { _, inset in
-                            trailingInset = inset
+                        .onChange(of: Self.inset(in: proxy, applied: trailingInset), initial: true) { _, inset in
+                            if abs(inset - trailingInset) > 0.5 { trailingInset = inset }
                         }
                 }
             }
+            .padding(.trailing, trailingInset)
     }
 
-    private static func inset(in proxy: GeometryProxy) -> CGFloat {
+    /// How far the content would overlap the reserved region if it had no padding. Adding the
+    /// padding already applied makes the answer independent of our own shift, which is what
+    /// kept the old version re-measuring itself forever at full height.
+    private static func inset(in proxy: GeometryProxy, applied: CGFloat) -> CGFloat {
         guard #available(iOS 27.1, *) else { return 0 }
-        let bounds = CGRect(origin: .zero, size: proxy.size)
+        // Regions come back in the proxy's own space, as the original check assumed.
+        let unpaddedMaxX = proxy.size.width + applied
+        let bounds = CGRect(x: 0, y: 0, width: unpaddedMaxX, height: proxy.size.height)
         return proxy.reservedRegions(kind: .occlusion)
             .filter { $0.frame.intersects(bounds) }
-            .map { max(0, bounds.maxX - $0.frame.minX) + 8 }
+            .map { max(0, unpaddedMaxX - $0.frame.minX) + 8 }
             .max() ?? 0
+    }
+}
+
+/// iOS 27.1 lets an app ask for the ordinary horizontal status bar instead of iPhone Duo's
+/// vertical rail. UIKit reads the answer from the window's root view controller (and from a
+/// presented sheet's), so the app-wide switch lives here and is flipped from the map screen:
+/// horizontal while a card rests over the map (the rail was covering the map buttons), back
+/// to the rail when the card is pulled to full height or nothing is up.
+@MainActor
+enum DuoStatusBar {
+    private(set) static var isHorizontal = false
+    private static var installed = false
+
+    static func set(horizontal: Bool) {
+        guard #available(iOS 27.1, *) else { return }
+        install()
+        guard isHorizontal != horizontal else { return }
+        isHorizontal = horizontal
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows {
+                var controller = window.rootViewController
+                while let current = controller {
+                    // SwiftUI's hosting and sheet controllers override the getter, so the base
+                    // replacement alone was ignored once a card was up. Replace it on each
+                    // concrete class the window is showing as well.
+                    replaceGetter(on: type(of: current))
+                    current.setNeedsUpdateOfVerticalBarConfiguration()
+                    controller = current.presentedViewController
+                }
+            }
+        }
+    }
+
+    @available(iOS 27.1, *)
+    private static var replacedClasses: Set<ObjectIdentifier> = []
+
+    @available(iOS 27.1, *)
+    private static func replaceGetter(on cls: UIViewController.Type) {
+        let id = ObjectIdentifier(cls)
+        guard !replacedClasses.contains(id) else { return }
+        replacedClasses.insert(id)
+        let selector = #selector(getter: UIViewController.preferredVerticalBarBehavior)
+        let block: @convention(block) (UIViewController) -> UIVerticalBarBehavior = { _ in
+            DuoStatusBar.isHorizontal ? .disabled : .automatic
+        }
+        let implementation = imp_implementationWithBlock(block)
+        if let method = class_getInstanceMethod(cls, selector) {
+            class_replaceMethod(cls, selector, implementation, method_getTypeEncoding(method))
+        }
+    }
+
+    /// Replaces UIViewController's base answer. Subclasses that override it (none of ours do)
+    /// keep their own.
+    @available(iOS 27.1, *)
+    private static func install() {
+        guard !installed else { return }
+        installed = true
+        let selector = #selector(getter: UIViewController.preferredVerticalBarBehavior)
+        let block: @convention(block) (UIViewController) -> UIVerticalBarBehavior = { _ in
+            DuoStatusBar.isHorizontal ? .disabled : .automatic
+        }
+        let implementation = imp_implementationWithBlock(block)
+        if let method = class_getInstanceMethod(UIViewController.self, selector) {
+            method_setImplementation(method, implementation)
+        }
+        replacedClasses.insert(ObjectIdentifier(UIViewController.self))
     }
 }

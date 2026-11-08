@@ -8,6 +8,9 @@ struct PlaceDetailContent: View {
     let currentLocation: CLLocation?
     let directionsViewModel: DirectionsViewModel
     let favoritesStore: FavoritesStore
+    /// Pulled down to the peek height: show the name and the three buttons, not a slice of
+    /// the photo. Apple's peek is the title row, and the photo strip read as "trees".
+    var isCollapsed = false
     let onClose: () -> Void
 
     @State private var viewModel = PlaceDetailViewModel()
@@ -23,6 +26,36 @@ struct PlaceDetailContent: View {
     @State private var menuPhotoNames: Set<String> = []
 
     var body: some View {
+        if isCollapsed {
+            collapsedPeek
+        } else {
+            fullCard
+        }
+    }
+
+    private var collapsedPeek: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(viewModel.place?.displayName?.text ?? result.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                if let type = viewModel.place?.primaryTypeDisplayName?.text ?? (result.subtitle.isEmpty ? nil : result.subtitle) {
+                    Text(type).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 8)
+            floatingHeaderControls
+                .padding(0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: result.id) {
+            if viewModel.place == nil { await viewModel.load(for: result) }
+        }
+    }
+
+    private var fullCard: some View {
         ZStack(alignment: .top) {
             // Explicitly vertical: without this, any section that measures wider than the sheet
             // lets the whole card pan sideways.
@@ -149,7 +182,7 @@ struct PlaceDetailContent: View {
                 floatingCircle("square.and.arrow.up")
             }
             .buttonStyle(.plain)
-            Spacer()
+            if !isCollapsed { Spacer() }
             Button {
                 favoritesStore.toggle(result)
             } label: {
@@ -165,8 +198,8 @@ struct PlaceDetailContent: View {
         }
         // Right in the corners, the way Apple's close button sits: the card already measures the
         // status rail, and with the bar back to horizontal there's nothing in the corner to avoid.
-        .padding(.horizontal, 8)
-        .padding(.top, 8)
+        .padding(.horizontal, isCollapsed ? 0 : 8)
+        .padding(.top, isCollapsed ? 0 : 8)
     }
 
     private var isFavorite: Bool {

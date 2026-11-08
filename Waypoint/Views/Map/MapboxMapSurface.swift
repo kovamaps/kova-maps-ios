@@ -788,9 +788,9 @@ enum MapboxTrafficLayers {
     /// expression drew every congested stretch in the fallback colour on the simulator, so the
     /// levels are kept apart where nothing can go wrong.
     static let levels: [(name: String, color: UIColor)] = [
-        ("moderate", UIColor(red: 1.0, green: 0.62, blue: 0.0, alpha: 1)),
-        ("heavy", UIColor(red: 0.93, green: 0.16, blue: 0.16, alpha: 1)),
-        ("severe", UIColor(red: 0.55, green: 0.05, blue: 0.08, alpha: 1)),
+        ("moderate", UIColor(red: 1.0, green: 0.84, blue: 0.0, alpha: 1)),   // yellow: slow
+        ("heavy", UIColor(red: 0.95, green: 0.15, blue: 0.15, alpha: 1)),   // red: heavy
+        ("severe", UIColor(red: 0.50, green: 0.02, blue: 0.06, alpha: 1)),  // dark red: jammed
     ]
 
     static func sync(on map: MapboxMap, enabled: Bool) {

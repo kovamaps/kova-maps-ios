@@ -625,6 +625,7 @@ struct MapScreen: View {
                         ?? viewModel.currentLocation?.coordinate
                         ?? CLLocationCoordinate2D()
                     navigationViewModel.isWalking = directionsViewModel.mode == .walking
+                    voiceGuidance.resetToPreference()
                     navigationViewModel.start(
                         route: route,
                         destinationName: name,
@@ -957,7 +958,10 @@ struct MapScreen: View {
         // The vertical status rail goes back to a horizontal bar whenever a card or the search
         // page is up: that's when the right edge is wanted for buttons and content. The window's
         // root is where SwiftUI reads this from; the sheet carries its own copy below.
-        .horizontalStatusBarOnDuo(isSearchSheetPresented || isShowingSearchScreen)
+        .horizontalStatusBarOnDuo(wantsHorizontalStatusBar)
+        .onChange(of: wantsHorizontalStatusBar, initial: true) { _, horizontal in
+            DuoStatusBar.set(horizontal: horizontal)
+        }
         .sheet(isPresented: $isShowingVenueDirectory) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.pois) { poi in
                 if !poi.floors.contains(indoor.selectedLevel ?? .nan), let level = poi.floors.first { indoor.selectedLevel = level }
@@ -1955,6 +1959,9 @@ struct MapScreen: View {
                         }
                     )
                 }
+                // With a card resting over the map these sit level with iPhone Duo's status
+                // rail, which covered them; step left of whatever the rail reserves.
+                .clearsReservedRegions()
             }
             // The unfolded panel's corners are deeply rounded and its edge sits right at the
             // bezel; controls at the usual 12 pt hug the corner.
@@ -2149,6 +2156,13 @@ struct MapScreen: View {
     /// The 3D / Look Around / floor column, and only while there's map enough to stand it in.
     private var showsStreetControls: Bool {
         visibleMapHeight >= 300 && (isCloseEnoughForStreetControls || indoor.isShowing || airportIndoor.isShowing)
+    }
+
+    /// Horizontal while a card rests over the map so the rail doesn't cover the map buttons;
+    /// back to the rail once the card is pulled to full height, and when nothing is up.
+    private var wantsHorizontalStatusBar: Bool {
+        if isShowingSearchScreen { return true }
+        return isSearchSheetPresented && searchDetent != .large && !isWideLayout
     }
 
     /// How much map is showing above the sheet. On iPhone Duo's closed screen a resting place

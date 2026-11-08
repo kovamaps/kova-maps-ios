@@ -7,12 +7,16 @@ import Observation
 @Observable
 @MainActor
 final class VoiceGuidanceService {
-    /// Remembered across launches and shared with the Profile sheet's "Spoken Directions" switch.
+    /// Starts from the Profile sheet's "Voice Guidance" choice on every trip (see
+    /// `resetToPreference`); the speaker button during a trip changes it for that trip only.
     var isMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey) {
         didSet {
-            UserDefaults.standard.set(isMuted, forKey: Preferences.voiceMutedKey)
             if isMuted { synthesizer.stopSpeaking(at: .immediate) }
         }
+    }
+
+    func resetToPreference() {
+        isMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
     }
 
     private let synthesizer = AVSpeechSynthesizer()

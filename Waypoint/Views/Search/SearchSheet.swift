@@ -148,13 +148,17 @@ struct SearchSheet: View {
                     onShowSteps: onShowSteps,
                     onShowConnectionLab: onShowConnectionLab
                 )
+                // Measured here, above the card, so the card's own environment carries the
+                // rail width its header steps around at full height.
+                .measuresHorizontalSafeArea()
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             } else if let selected = viewModel.selectedResult, !isSearching {
                 PlaceDetailContent(
                     result: selected,
                     currentLocation: currentLocation,
                     directionsViewModel: directionsViewModel,
-                    favoritesStore: viewModel.favoritesStore
+                    favoritesStore: viewModel.favoritesStore,
+                    isCollapsed: detent == .height(collapsedHeight)
                 ) {
                     viewModel.clearSelection()
                 }

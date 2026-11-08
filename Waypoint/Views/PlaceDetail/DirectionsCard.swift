@@ -20,6 +20,8 @@ import SwiftUI
 struct DirectionsCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// The status rail's width on iPhone Duo's closed screen, measured once at the card's root.
+    @Environment(\.horizontalSafeAreaInsets) private var safeAreaInsets
     @Bindable var viewModel: DirectionsViewModel
     @Binding var detent: PresentationDetent
     @Binding var contentHeight: CGFloat
@@ -46,6 +48,11 @@ struct DirectionsCard: View {
         VStack(spacing: 0) {
             header
                 .padding(.horizontal)
+                // Pulled to full height the card's top rows sit level with the status cluster;
+                // they step left by the rail's width (inside the bleed, or the two cancel out).
+                // At rest the rail is above the card.
+                .padding(.trailing, isExpanded ? safeAreaInsets.trailing : 0)
+                .bleedsThroughHorizontalSafeArea()
                 .padding(.top, isCollapsed ? 18 : 22)
                 .padding(.bottom, isCollapsed ? 10 : 4)
 
@@ -81,12 +88,7 @@ struct DirectionsCard: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Button(action: onClose) {
-                headerCircleIcon("xmark")
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close directions")
-            .accessibilityIdentifier("closeDirectionsButton")
+            optionsMenu
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("To \(viewModel.destinationTitle)")
@@ -101,8 +103,28 @@ struct DirectionsCard: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
 
-            optionsMenu
+            Button(action: onClose) {
+                headerCircleIcon("xmark")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close directions")
+            .accessibilityIdentifier("closeDirectionsButton")
         }
+    }
+
+    /// A sideways swipe on the hero moves to the next or previous route, the way the old
+    /// pager did, so the chips underneath aren't the only way to compare.
+    private var routeSwipe: some Gesture {
+        DragGesture(minimumDistance: 28, coordinateSpace: .local)
+            .onEnded { value in
+                let routes = displayedRoutes
+                guard routes.count > 1, abs(value.translation.width) > abs(value.translation.height),
+                      let current = routes.firstIndex(where: { $0.id == viewModel.selectedRoute?.id }) else { return }
+                let next = value.translation.width < 0 ? current + 1 : current - 1
+                guard routes.indices.contains(next) else { return }
+                Haptics.select()
+                viewModel.select(routes[next])
+            }
     }
 
     /// "Leave now · Avoid tolls" — the choices that shape every route, one line under the title.
@@ -158,7 +180,7 @@ struct DirectionsCard: View {
                 }
             }
         } label: {
-            headerCircleIcon(viewModel.hasAvoidPreferences ? "slider.horizontal.3" : "ellipsis")
+            headerCircleIcon("slider.horizontal.3")
         }
         .accessibilityLabel("Options")
         .accessibilityIdentifier("avoidMenu")
@@ -184,6 +206,7 @@ struct DirectionsCard: View {
     private var deck: some View {
         VStack(spacing: 8) {
             modePicker
+                .padding(.trailing, isExpanded && !isWideLayout ? safeAreaInsets.trailing : 0)
             tripRow
             if showsEndpoints || (viewModel.routeOptions.isEmpty && !viewModel.isCalculating) {
                 endpointsCard
@@ -206,6 +229,9 @@ struct DirectionsCard: View {
             }
         }
         .padding(.horizontal)
+        // The closed Duo screen reserves its whole right edge for a status cluster that only
+        // sits in the corner; the deck runs to the edge like the place card's photos do.
+        .bleedsThroughHorizontalSafeArea()
         .padding(.bottom, isExpanded ? 24 : 8)
     }
 
@@ -334,7 +360,9 @@ struct DirectionsCard: View {
         }
         .padding(12)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .highPriorityGesture(routeSwipe)
         .accessibilityElement(children: .contain)
+        .accessibilityHint(displayedRoutes.count > 1 ? "Swipe left or right for another route" : "")
     }
 
     /// The selected transit journey: the timeline strip, then Start journey.
@@ -387,6 +415,7 @@ struct DirectionsCard: View {
         }
         .padding(14)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .highPriorityGesture(routeSwipe)
     }
 
     @ViewBuilder
@@ -460,11 +489,11 @@ struct DirectionsCard: View {
         if routes.count > 1 {
             if listsAlternates {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(viewModel.mode == .transit ? "Other journeys" : "Other routes")
+                    Text(viewModel.mode == .transit ? "All journeys" : "All routes")
                         .font(.subheadline.weight(.semibold))
                         .padding(.top, 4)
-                    // The hero already shows the chosen route; the list is the others.
-                    ForEach(routes.filter { $0.id != viewModel.selectedRoute?.id }) { option in
+                    // Every route, the chosen one outlined, so pulling the card up is the overview.
+                    ForEach(routes) { option in
                         alternateRow(option)
                     }
                 }
