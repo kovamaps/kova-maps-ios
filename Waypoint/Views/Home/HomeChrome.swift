@@ -224,11 +224,15 @@ struct HomeTabView: View {
                     .onAppear { debugShowGuide() }
                     #endif
             }
+            // Full-width pages, like the search page: on iPhone Duo's closed screen the
+            // vertical status rail was sitting on top of the guide cards and the avatar.
             Tab("Discover", systemImage: "sparkles", value: HomeTab.discover) {
                 DiscoverTabView(searchViewModel: searchViewModel) { tab = .explore }
+                    .horizontalStatusBarOnDuo(true)
             }
             Tab("You", systemImage: "bookmark", value: HomeTab.you) {
                 YouTabView(searchViewModel: searchViewModel) { tab = .explore }
+                    .horizontalStatusBarOnDuo(true)
             }
         }
     }

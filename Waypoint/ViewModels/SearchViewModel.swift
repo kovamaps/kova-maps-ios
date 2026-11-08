@@ -308,7 +308,9 @@ final class SearchViewModel {
         selectedResult = result
         lastSearchCenter = result.coordinate
         showSearchHereButton = false
-        recentsStore.add(result)
+        // A tap on a bare stretch of map comes back as "Unknown Location"; that's not a place
+        // anyone searched for, so it stays out of Recents.
+        if result.title != "Unknown Location" { recentsStore.add(result) }
         queryText = result.title
     }
 
@@ -318,7 +320,7 @@ final class SearchViewModel {
         let title = feature.title ?? "Dropped Pin"
         let result = syntheticResult(title: title, coordinate: feature.coordinate)
         selectedResult = result
-        recentsStore.add(result)
+        if feature.title != nil { recentsStore.add(result) }
         queryText = title
     }
 

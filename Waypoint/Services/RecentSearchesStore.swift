@@ -38,6 +38,7 @@ final class RecentSearchesStore {
     }
 
     func add(_ result: SearchResult) {
+        guard result.title != "Unknown Location", result.title != "Dropped Pin" else { return }
         let entry = RecentSearch(
             id: UUID(),
             title: result.title,
