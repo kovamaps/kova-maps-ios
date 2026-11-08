@@ -49,7 +49,7 @@ final class TrafficReportsService {
     var blockedCoordinates: [CLLocationCoordinate2D] {
         // Slow traffic is worth knowing about and worth announcing, but it isn't a reason to send
         // someone the long way round — that's what the traffic-aware ETA is already for.
-        reports.filter { $0.kind != .slowTraffic }.map(\.coordinate)
+        reports.filter { $0.kind != .slowTraffic && $0.kind != .speedTrap }.map(\.coordinate)
     }
 
     /// Files a report. It lands on this map immediately whether or not the network cooperates —

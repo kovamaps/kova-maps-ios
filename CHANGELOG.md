@@ -6,6 +6,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Added (Mapbox)
 
+- Speed and red-light camera alerts while driving: a warning bar under the turn banner with the distance and the camera's limit, spoken once on the approach (and again only if you're over the limit inside the zone), camera pins on the map during the drive, a Speed Camera Alerts switch in Settings, and "Report Speed Trap" in the trip menu. Mapped cameras come from OpenStreetMap; reported traps are shared with everyone through the incident layer and expire on their own.
 - Every airport Mapbox maps inside now gets a floor picker, a directory and a "Browse" button on its own (the building names carry the airport code), with no hand-kept list: Atlanta, LAX, O'Hare, Dallas, Miami, Tampa, Heathrow and the rest.
 - Venues live in a `venues` table in Supabase (bundled list as the fallback): the app refreshes it once per launch, so a new station or mall is a row in the dashboard, not an app update.
 - Indoor floor plans are pre-built nightly for every venue in the table by a GitHub Actions job in the `waypoint-site` repo and served from its CDN; the app looks there before the public OpenStreetMap servers, which time out under load.

@@ -4,6 +4,7 @@ import SwiftUI
 /// `Preferences` reads, so there's no model object to keep in step.
 struct SettingsSection: View {
     var favorites: FavoritesStore
+    var currentBounds: OfflineMapBounds? = nil
 
     @AppStorage(Preferences.distanceUnitKey) private var distanceUnit = DistanceUnit.automatic.rawValue
     @AppStorage(Preferences.temperatureUnitKey) private var temperatureUnit = TemperatureUnit.automatic.rawValue
@@ -11,6 +12,7 @@ struct SettingsSection: View {
     @AppStorage(Preferences.avoidTollsKey) private var avoidTolls = false
     @AppStorage(Preferences.avoidHighwaysKey) private var avoidHighways = false
     @AppStorage(Preferences.voiceMutedKey) private var voiceMuted = false
+    @AppStorage(Preferences.speedCameraAlertsKey) private var speedCameraAlerts = true
     @AppStorage(ParkedCarStore.rememberParkingKey) private var rememberParking = true
     @AppStorage(Preferences.preferredTravelModeKey) private var preferredTravelMode = DirectionsViewModel.Mode.automobile.rawValue
     @AppStorage(Preferences.showsSpeedLimitKey) private var showsSpeedLimit = true
@@ -51,6 +53,7 @@ struct SettingsSection: View {
                 ForEach(MapLook.allCases) { Label($0.title, systemImage: $0.symbol).tag($0.rawValue) }
             }
             Toggle("Show Traffic", isOn: $showsTraffic)
+            NavigationLink("Offline Maps") { OfflineMapsSection(currentBounds: currentBounds) }
         } header: {
             Text("Map")
         } footer: {
@@ -65,6 +68,7 @@ struct SettingsSection: View {
                 Label("Off", systemImage: "speaker.slash.fill").tag(true)
             }
             Toggle("Show Speed Limit", isOn: $showsSpeedLimit)
+            Toggle("Speed Camera Alerts", isOn: $speedCameraAlerts)
             Toggle("Keep Map North Up", isOn: $navigationNorthUp)
             Toggle("Keep Screen Awake", isOn: $keepsScreenAwake)
             Toggle("Remember Where I Park", isOn: $rememberParking)

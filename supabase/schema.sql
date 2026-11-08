@@ -40,7 +40,7 @@ create table if not exists public.traffic_reports (
     id uuid primary key default gen_random_uuid(),
     user_id uuid not null references auth.users (id) on delete cascade,
     -- Matches ReportedIncident.Kind's raw values: Accident, Hazard, Road Closed, Slow Traffic.
-    kind text not null check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic')),
+    kind text not null check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic', 'Speed Trap')),
     latitude double precision not null check (latitude between -90 and 90),
     longitude double precision not null check (longitude between -180 and 180),
     created_at timestamptz not null default now()
@@ -53,7 +53,7 @@ do $$
 begin
     if not exists (select 1 from pg_constraint where conname = 'traffic_reports_kind_check') then
         alter table public.traffic_reports add constraint traffic_reports_kind_check
-            check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic'));
+            check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic', 'Speed Trap'));
     end if;
     if not exists (select 1 from pg_constraint where conname = 'traffic_reports_latitude_check') then
         alter table public.traffic_reports add constraint traffic_reports_latitude_check
@@ -243,3 +243,8 @@ insert into public.venues (short_name, name, latitude, longitude, radius_m, kind
 on conflict (short_name) do update set
     name = excluded.name, latitude = excluded.latitude, longitude = excluded.longitude,
     radius_m = excluded.radius_m, kind = excluded.kind, sources = excluded.sources, updated_at = now();
+
+-- Speed traps joined the report kinds (Nov 2026). Existing databases carry the old check; swap it.
+alter table public.traffic_reports drop constraint if exists traffic_reports_kind_check;
+alter table public.traffic_reports add constraint traffic_reports_kind_check
+    check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic', 'Speed Trap'));

@@ -18,6 +18,7 @@ struct NavigationBottomBar: View {
     var onAddStop: () -> Void = {}
     var onShowDetails: () -> Void = {}
     var onReportIncident: () -> Void = {}
+    var onReportSpeedTrap: () -> Void = {}
     var onToggleMute: () -> Void = {}
     /// Reports the card's rendered height so the floating map buttons can sit right above it.
     var onHeightChange: (CGFloat) -> Void = { _ in }
@@ -128,6 +129,8 @@ struct NavigationBottomBar: View {
                 Divider().padding(.leading, 56)
                 if isDriving {
                 actionRow(icon: "exclamationmark.bubble.fill", tint: .red, title: "Report an Incident", action: onReportIncident)
+                Divider().padding(.leading, 56)
+                actionRow(icon: "light.beacon.max.fill", tint: .pink, title: "Report Speed Trap", action: onReportSpeedTrap)
                 Divider().padding(.leading, 56)
                 }
                 actionRow(icon: "list.bullet", tint: .blue, title: "Details", action: onShowDetails)

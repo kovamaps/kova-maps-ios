@@ -53,6 +53,7 @@ enum Preferences {
     static let keepsScreenAwakeKey = "waypoint.keepsScreenAwake"
     /// Live congestion colours on the roads in Driving mode and during a drive.
     static let showsTrafficKey = "waypoint.showsTraffic"
+    static let speedCameraAlertsKey = "waypoint.speedCameraAlerts"
 
     /// Toggles that default to on read `true` when nothing was ever stored.
     static func bool(_ key: String, default fallback: Bool, _ defaults: UserDefaults = .standard) -> Bool {
@@ -63,6 +64,7 @@ enum Preferences {
     static func navigationNorthUp(_ defaults: UserDefaults = .standard) -> Bool { bool(navigationNorthUpKey, default: false, defaults) }
     static func keepsScreenAwake(_ defaults: UserDefaults = .standard) -> Bool { bool(keepsScreenAwakeKey, default: true, defaults) }
     static func showsTraffic(_ defaults: UserDefaults = .standard) -> Bool { bool(showsTrafficKey, default: true, defaults) }
+    static func speedCameraAlerts(_ defaults: UserDefaults = .standard) -> Bool { bool(speedCameraAlertsKey, default: true, defaults) }
 
     static func distanceUnit(_ defaults: UserDefaults = .standard) -> DistanceUnit {
         DistanceUnit(rawValue: defaults.string(forKey: distanceUnitKey) ?? "") ?? .automatic
