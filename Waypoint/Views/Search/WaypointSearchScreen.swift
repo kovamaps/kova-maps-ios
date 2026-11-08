@@ -158,16 +158,37 @@ struct WaypointSearchScreen: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: viewModel.activeCategory)
     }
 
+    @ViewBuilder
     private var suggestions: some View {
-        ForEach(Array(viewModel.suggestions.enumerated()), id: \.offset) { _, suggestion in
-            SearchSuggestionRow(
-                suggestion: suggestion,
-                onSelect: { Task { await select(suggestion) } },
-                onRoute: { Task { await route(suggestion) } }
-            )
+        if viewModel.suggestions.isEmpty {
+            // Typing fast outruns the completer for a moment; a blank list under the field read
+            // as "nothing here". Say what's happening, and offer the search itself.
+            VStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
+                Text("Looking for “\(viewModel.queryText)”…")
+                    .font(.subheadline.weight(.medium))
+                Text("Pick a category above to browse nearby instead.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 36)
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+        } else {
+            ForEach(Array(viewModel.suggestions.enumerated()), id: \.offset) { index, suggestion in
+                SearchSuggestionRow(
+                    suggestion: suggestion,
+                    isTop: index == 0,
+                    onSelect: { Task { await select(suggestion) } },
+                    onRoute: { Task { await route(suggestion) } }
+                )
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+            }
         }
     }
 
@@ -278,6 +299,9 @@ private struct ResultPhotoStrip: View {
 
 private struct SearchSuggestionRow: View {
     let suggestion: MKLocalSearchCompletion
+    /// The best match gets a tinted card and a labelled Go button, so one tap starts the trip
+    /// without reading the whole list.
+    var isTop = false
     let onSelect: () -> Void
     let onRoute: () -> Void
 
@@ -310,18 +334,24 @@ private struct SearchSuggestionRow: View {
             .buttonStyle(.plain)
 
             Button(action: onRoute) {
-                Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
-                    .scaledFont(size: 17, weight: .semibold, relativeTo: .body)
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Circle())
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
+                        .scaledFont(size: 16, weight: .semibold, relativeTo: .body)
+                    if isTop { Text("Go").font(.subheadline.weight(.semibold)) }
+                }
+                .foregroundStyle(isTop ? Color.white : Color.accentColor)
+                .frame(minWidth: 40)
+                .frame(height: 40)
+                .padding(.horizontal, isTop ? 12 : 0)
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: Circle())
+            .glassEffect(isTop ? .regular.tint(.accentColor).interactive() : .regular.interactive(), in: Capsule())
             .accessibilityLabel("Directions to \(suggestion.title)")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .glassEffect(isTop ? .regular.tint(Color.accentColor.opacity(0.18)).interactive() : .regular.interactive(),
+                     in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }

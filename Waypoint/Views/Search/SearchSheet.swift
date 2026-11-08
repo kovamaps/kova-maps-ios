@@ -52,8 +52,10 @@ struct HomeDetent: CustomPresentationDetent {
 
 /// The directions card's 46%, floored at the ~428pt its content needs (see `directionsRest`).
 struct DirectionsRestDetent: CustomPresentationDetent {
+    /// The route deck at rest is header, modes, trip row, hero and the alternates chips: about
+    /// 470pt. Floored there so the chips are never cut off, capped so the map keeps a third.
     static func height(forWindow height: CGFloat) -> CGFloat {
-        min(max(height * 0.46, 428), height * 0.8)
+        min(max(height * 0.46, 470), height * 0.72)
     }
 
     static func height(in context: Context) -> CGFloat? { height(forWindow: context.maxDetentValue) }
@@ -67,6 +69,8 @@ struct SearchSheet: View {
     @Binding var detent: PresentationDetent
     @Binding var collapsedHeight: CGFloat
     @Binding var directionsHeight: CGFloat
+    /// iPhone Duo's open display docks the sheet as a panel; the directions deck uses the room.
+    var isWideLayout = false
     /// Swaps the directions card for the stop-picker in place — see `AddStopSheet` for why this
     /// isn't a nested sheet, and MapScreen for why the state lives up there.
     @Binding var isAddingStop: Bool
@@ -133,6 +137,7 @@ struct SearchSheet: View {
                     viewModel: directionsViewModel,
                     detent: $detent,
                     contentHeight: $directionsHeight,
+                    isWideLayout: isWideLayout,
                     onClose: { directionsViewModel.stop() },
                     onStartNavigation: { route in onStartNavigation(route) },
                     onAddStop: {

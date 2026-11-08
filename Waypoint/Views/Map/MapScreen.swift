@@ -610,6 +610,7 @@ struct MapScreen: View {
                 detent: $searchDetent,
                 collapsedHeight: $collapsedHeight,
                 directionsHeight: $directionsCardHeight,
+                isWideLayout: isWideLayout,
                 isAddingStop: $isAddingDirectionsStop,
                 onStartNavigation: { route in
                     viewModel.navigationUsesRoadCamera = directionsViewModel.mode.usesRoadCamera
