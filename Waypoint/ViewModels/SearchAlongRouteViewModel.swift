@@ -13,7 +13,7 @@ import Observation
 @MainActor
 final class SearchAlongRouteViewModel {
     enum Category: String, CaseIterable, Identifiable {
-        case gas, food, coffee, evCharging, parking
+        case gas, parking, evCharging, food, coffee
 
         var id: String { rawValue }
 

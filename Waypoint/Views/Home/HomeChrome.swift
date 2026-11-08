@@ -21,6 +21,8 @@ struct SearchCategory: Hashable {
         .init(title: "Groceries", emoji: "🛒", symbol: "cart.fill", types: ["supermarket"]),
         .init(title: "Coffee", emoji: "☕", symbol: "cup.and.saucer.fill", types: ["coffee_shop"]),
         .init(title: "Gas Stations", emoji: "⛽", symbol: "fuelpump.fill", types: ["gas_station"]),
+        .init(title: "Parking", emoji: "🅿️", symbol: "parkingsign", types: ["parking"]),
+        .init(title: "EV Charging", emoji: "⚡", symbol: "bolt.car.fill", types: ["electric_vehicle_charging_station"]),
         .init(title: "Fast Food", emoji: "🥪", symbol: "takeoutbag.and.cup.and.straw.fill", types: ["fast_food_restaurant"]),
         .init(title: "Shopping", emoji: "🛍️", symbol: "bag.fill", types: ["shopping_mall", "department_store"]),
         .init(title: "Movies", emoji: "🍿", symbol: "popcorn.fill", types: ["movie_theater"]),

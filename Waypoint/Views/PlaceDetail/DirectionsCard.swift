@@ -34,6 +34,11 @@ struct DirectionsCard: View {
     let onShowConnectionLab: () -> Void
 
     @Namespace private var modeNamespace
+    @State private var offlineService = OfflineMapsService.shared
+    @State private var offlineRouteID: RouteOption.ID?
+    @State private var offlineRegionID: String?
+    @State private var offlineNotice: String?
+    @State private var showsOfflineNotice = false
     @State private var showsTiming = false
     @State private var showsEndpoints = false
     @State private var transitPreference: MapboxTransitTradeoffs.Preference = .fastest
@@ -76,6 +81,9 @@ struct DirectionsCard: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showsTiming)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showsEndpoints)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isCollapsed)
+        .alert("Offline Maps", isPresented: $showsOfflineNotice) {
+            Button("OK", role: .cancel) { }
+        } message: { Text(offlineNotice ?? "") }
         .onChange(of: dynamicTypeSize, initial: true) { _, size in
             if size.isAccessibilitySize { detent = .large }
         }
@@ -173,6 +181,25 @@ struct DirectionsCard: View {
             }
             Section {
                 if let route = viewModel.selectedRoute {
+                    if let bounds = OfflineMapBounds.enclosing(route.coordinates)?.padded() {
+                        Button(offlineService.isDownloading ? "Downloading…" :
+                               (offlineRouteID == route.id && offlineService.regions.contains(where: { $0.id == offlineRegionID && $0.completedDate != nil }) ? "Downloaded" : "Download route for offline"),
+                               systemImage: "arrow.down.circle") {
+                            Task {
+                                let id = await offlineService.download(name: viewModel.destinationTitle, bounds: bounds)
+                                if let id {
+                                    offlineRouteID = route.id
+                                    offlineRegionID = id
+                                    offlineNotice = "Downloaded. " + OfflineMapsService.estimate(for: bounds)
+                                } else { offlineNotice = offlineService.errorMessage }
+                                showsOfflineNotice = true
+                            }
+                        }
+                        .disabled(offlineService.isDownloading)
+                        if bounds.widthKilometers > 150 || bounds.heightKilometers > 150 {
+                            Text("Long route: only the central 150 km area is saved.")
+                        }
+                    }
                     Button("Show steps", systemImage: "list.bullet") { onShowSteps(route) }
                 }
                 ShareLink(item: shareSummary) {
