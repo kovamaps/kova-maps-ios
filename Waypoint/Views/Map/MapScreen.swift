@@ -70,6 +70,11 @@ struct MapScreen: View {
     @State private var screenHeight: CGFloat = 956
     /// Measured height of the presented search/place/directions sheet; 0 when none is up.
     @State private var searchSheetHeight: CGFloat = 0
+    /// iPhone Duo's closed screen reserves a status rail down the right edge; its width, and
+    /// whether this window has ever shown it (see `usesInlineCard`).
+    @State private var railWidth: CGFloat = 0
+    @State private var hasStatusRail = false
+    @State private var inlineDragOffset: CGFloat = 0
     @State private var screenWidth: CGFloat = 440
     /// Explore on launch, the way Apple opens. Traffic colouring now belongs to Driving alone —
     /// see `MapMode`.
@@ -603,109 +608,18 @@ struct MapScreen: View {
                 }
             }
         }
-        .sheet(isPresented: .constant(isSearchSheetPresented)) {
-            SearchSheet(
-                viewModel: searchViewModel,
-                directionsViewModel: directionsViewModel,
-                currentLocation: viewModel.currentLocation,
-                detent: $searchDetent,
-                collapsedHeight: $collapsedHeight,
-                directionsHeight: $directionsCardHeight,
-                isWideLayout: isWideLayout,
-                isAddingStop: $isAddingDirectionsStop,
-                onStartNavigation: { route in
-                    viewModel.navigationUsesRoadCamera = directionsViewModel.mode.usesRoadCamera
-                    viewModel.navigationIsWalking = directionsViewModel.mode == .walking
-                    let name = searchViewModel.selectedResult?.title ?? directionsViewModel.destinationTitle
-                    // The route's own endpoint is the most reliable destination coordinate —
-                    // it's guaranteed to exist for any route that was actually computed, unlike
-                    // the search selection, which directionsViewModel.stop() clears right below.
-                    let destinationCoordinate = route.coordinates.last
-                        ?? searchViewModel.selectedResult?.coordinate
-                        ?? viewModel.currentLocation?.coordinate
-                        ?? CLLocationCoordinate2D()
-                    navigationViewModel.isWalking = directionsViewModel.mode == .walking
-                    voiceGuidance.resetToPreference()
-                    navigationViewModel.start(
-                        route: route,
-                        destinationName: name,
-                        destinationCoordinate: destinationCoordinate,
-                        intermediateStops: directionsViewModel.stops.map(\.coordinate)
-                    )
-                    ActiveTripStore.shared.save(
-                        route: route,
-                        destinationName: name,
-                        destinationCoordinate: destinationCoordinate,
-                        stops: directionsViewModel.stops.map(\.coordinate),
-                        force: true,
-                        travelMode: directionsViewModel.mode.rawValue
-                    )
-                    // Pull the posted limits for the road ahead now, while the phone still has
-                    // signal and the driver hasn't moved — that's what keeps the sign up through
-                    // a tunnel later.
-                    if directionsViewModel.mode == .automobile { speedLimitService.prefetch(
-                        along: route.coordinates,
-                        metresRemaining: route.distanceMeters
-                    ) }
-                    // Kick off the first lookup here rather than waiting on a location update —
-                    // starting from a standstill can otherwise leave the sign blank until the
-                    // first 80m of movement.
-                    if let location = viewModel.currentLocation {
-                        if directionsViewModel.mode == .automobile { Task { await speedLimitService.refreshIfNeeded(at: location) } }
-                    }
-                    let arrival = Date().addingTimeInterval(route.travelTime)
-                    let minutes = max(1, Int((route.travelTime / 60).rounded()))
-                    liveActivity.start(
-                        destinationName: name,
-                        instruction: navigationViewModel.currentStep?.instruction ?? "Head to \(name)",
-                        remainingMinutes: minutes,
-                        remainingDistanceText: navigationViewModel.formattedRemainingDistance,
-                        arrivalDate: arrival
-                    )
-                    NavigationWidgetDataStore.publish(.init(destinationName: name, arrivalDate: arrival, remainingMinutes: minutes))
-                    lastLiveActivityUpdate = Date()
-                    directionsViewModel.stop()
-                    // Contextual, not upfront: this is the moment background tracking actually
-                    // becomes useful, which is exactly when Apple expects an Always-location ask.
-                    viewModel.beginBackgroundTracking(driving: directionsViewModel.mode == .automobile)
-                    Task { await navigationNotifications.requestAuthorization() }
-                    // Starting navigation always takes the camera back, even if the user had
-                    // panned away while choosing a route.
-                    isCameraUserControlled = false
-                    lastCameraAnimation = .distantPast
-                    // Zoom straight into the user's pin the moment GO is tapped, instead of
-                    // waiting for the next GPS fix to snap the camera into follow-mode.
-                    isNavigationNorthUp = Preferences.navigationNorthUp()
-                    trackingMode = .follow
-                    if let location = viewModel.currentLocation {
-                        // Same course-up camera the trip will hold from here, so tapping GO
-                        // settles straight into it instead of swinging round on the first fix.
-                        let heading = navigationViewModel.matchedCourse
-                            ?? (location.course >= 0 ? location.course : nil)
-                            ?? viewModel.currentHeading
-                            ?? 0
-                        // Flown rather than cut. Apple's GO drops the camera out of the flat
-                        // overview and tilts it into the road in one continuous move, and that
-                        // descent is what tells you the map has changed job — from something you
-                        // were reading to something you're driving. Aimed at the exact camera the
-                        // trip then holds, so the first fix has nothing left to correct.
-                        let entry = viewModel.followCamera(
-                            at: location, heading: heading, speed: location.speed,
-                            distanceToManeuver: navigationViewModel.distanceToNextManeuver
-                        )
-                        flyCamera(
-                            to: entry.centerCoordinate,
-                            distance: entry.distance,
-                            pitch: entry.pitch,
-                            heading: entry.heading
-                        )
-                    }
-                },
-                onShowSteps: { route in stepsRoute = route },
-                onShowConnectionLab: { showsConnectionLab = true },
-                isSearching: $isSearching,
-                focusOnAppear: focusSearchOnAppear
-            )
+        // On iPhone Duo's closed screen the card is drawn here, in the window, instead of as a
+        // system sheet: iOS keeps the vertical status rail over any partial sheet whatever the
+        // app asks for, but honours the horizontal bar for in-window content (the search page
+        // already gets it). Same content, same detents, same bindings.
+        .overlay(alignment: .bottom) {
+            if isSearchSheetPresented, usesInlineCard {
+                inlineCard
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .sheet(isPresented: .constant(isSearchSheetPresented && !usesInlineCard)) {
+            searchSheetContent
             // The sheet's real height, not the detent's nominal one: the detents floor at
             // ~430pt, and on a short window the sheet is taller than the fraction suggests.
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { searchSheetHeight = $0 }
@@ -734,32 +648,6 @@ struct MapScreen: View {
             // presentation, which iOS handles correctly.
             // Chained here for the same reason as the steps sheet below: the search sheet is
             // already presented, so a sibling `.sheet` on MapScreen's root would never show.
-            .sheet(isPresented: $isShowingMapModes) {
-                MapModesCard(mode: $mapMode, look: $mapLook, onClose: { isShowingMapModes = false })
-                .presentationDetents([.height(300)])
-                .presentationDragIndicator(.hidden)
-                .presentationBackground(.regularMaterial)
-                .presentationCornerRadius(28)
-            }
-            .sheet(isPresented: $showsConnectionLab) {
-                MapboxConnectionLabView(routes: directionsViewModel.routeOptions)
-            }
-            .sheet(item: $stepsRoute) { route in
-                // Transit has no `RouteStep` list by nature, so the generic steps sheet could
-                // only ever say "turn-by-turn isn't available". The itinerary is the directions
-                // for this mode.
-                if route.transitSteps.isEmpty {
-                    RouteStepsSheet(destination: directionsViewModel.destinationTitle, route: route)
-                } else {
-                    TransitItinerarySheet(
-                        route: route,
-                        destinationName: directionsViewModel.destinationTitle,
-                        isLeavingNow: (directionsViewModel.departureDate.map { $0 <= Date() } ?? true)
-                            && directionsViewModel.arrivalDate == nil,
-                        onClose: { stepsRoute = nil }
-                    )
-                }
-            }
         }
         .sheet(item: $homeSheet) { sheet in
             switch sheet {
@@ -865,6 +753,11 @@ struct MapScreen: View {
                 // inset moves with it; a value read once on appear would keep the tab bar's.
                 .onChange(of: proxy.safeAreaInsets.bottom) { _, bottom in bottomSafeArea = bottom }
                 .onChange(of: proxy.size.height) { _, height in screenHeight = height }
+                .onChange(of: proxy.safeAreaInsets.trailing, initial: true) { _, trailing in
+                    railWidth = trailing
+                    if trailing > 20, !isWideLayout { hasStatusRail = true }
+                }
+                .onChange(of: isWideLayout) { _, wide in if wide { hasStatusRail = false } }
             }
         }
     }
@@ -1319,6 +1212,218 @@ struct MapScreen: View {
             && (-74.35...(-73.6)).contains(center.longitude)
         let zoomedIn = (currentCamera?.distance ?? 0) < 45_000
         return inRegion && zoomedIn
+    }
+
+
+    // MARK: - Card hosting
+
+    /// The sheet's content with the sheets it presents chained onto it. Chained here rather
+    /// than on MapScreen's root because, when this is inside a system sheet, a sibling sheet
+    /// would never show (see the note on `inlineCard` for the in-window case).
+    private var searchSheetContent: some View {
+        SearchSheet(
+                viewModel: searchViewModel,
+                directionsViewModel: directionsViewModel,
+                currentLocation: viewModel.currentLocation,
+                detent: $searchDetent,
+                collapsedHeight: $collapsedHeight,
+                directionsHeight: $directionsCardHeight,
+                isWideLayout: isWideLayout,
+                isAddingStop: $isAddingDirectionsStop,
+                onStartNavigation: { route in
+                    viewModel.navigationUsesRoadCamera = directionsViewModel.mode.usesRoadCamera
+                    viewModel.navigationIsWalking = directionsViewModel.mode == .walking
+                    let name = searchViewModel.selectedResult?.title ?? directionsViewModel.destinationTitle
+                    // The route's own endpoint is the most reliable destination coordinate —
+                    // it's guaranteed to exist for any route that was actually computed, unlike
+                    // the search selection, which directionsViewModel.stop() clears right below.
+                    let destinationCoordinate = route.coordinates.last
+                        ?? searchViewModel.selectedResult?.coordinate
+                        ?? viewModel.currentLocation?.coordinate
+                        ?? CLLocationCoordinate2D()
+                    navigationViewModel.isWalking = directionsViewModel.mode == .walking
+                    voiceGuidance.resetToPreference()
+                    navigationViewModel.start(
+                        route: route,
+                        destinationName: name,
+                        destinationCoordinate: destinationCoordinate,
+                        intermediateStops: directionsViewModel.stops.map(\.coordinate)
+                    )
+                    ActiveTripStore.shared.save(
+                        route: route,
+                        destinationName: name,
+                        destinationCoordinate: destinationCoordinate,
+                        stops: directionsViewModel.stops.map(\.coordinate),
+                        force: true,
+                        travelMode: directionsViewModel.mode.rawValue
+                    )
+                    // Pull the posted limits for the road ahead now, while the phone still has
+                    // signal and the driver hasn't moved — that's what keeps the sign up through
+                    // a tunnel later.
+                    if directionsViewModel.mode == .automobile { speedLimitService.prefetch(
+                        along: route.coordinates,
+                        metresRemaining: route.distanceMeters
+                    ) }
+                    // Kick off the first lookup here rather than waiting on a location update —
+                    // starting from a standstill can otherwise leave the sign blank until the
+                    // first 80m of movement.
+                    if let location = viewModel.currentLocation {
+                        if directionsViewModel.mode == .automobile { Task { await speedLimitService.refreshIfNeeded(at: location) } }
+                    }
+                    let arrival = Date().addingTimeInterval(route.travelTime)
+                    let minutes = max(1, Int((route.travelTime / 60).rounded()))
+                    liveActivity.start(
+                        destinationName: name,
+                        instruction: navigationViewModel.currentStep?.instruction ?? "Head to \(name)",
+                        remainingMinutes: minutes,
+                        remainingDistanceText: navigationViewModel.formattedRemainingDistance,
+                        arrivalDate: arrival
+                    )
+                    NavigationWidgetDataStore.publish(.init(destinationName: name, arrivalDate: arrival, remainingMinutes: minutes))
+                    lastLiveActivityUpdate = Date()
+                    directionsViewModel.stop()
+                    // Contextual, not upfront: this is the moment background tracking actually
+                    // becomes useful, which is exactly when Apple expects an Always-location ask.
+                    viewModel.beginBackgroundTracking(driving: directionsViewModel.mode == .automobile)
+                    Task { await navigationNotifications.requestAuthorization() }
+                    // Starting navigation always takes the camera back, even if the user had
+                    // panned away while choosing a route.
+                    isCameraUserControlled = false
+                    lastCameraAnimation = .distantPast
+                    // Zoom straight into the user's pin the moment GO is tapped, instead of
+                    // waiting for the next GPS fix to snap the camera into follow-mode.
+                    isNavigationNorthUp = Preferences.navigationNorthUp()
+                    trackingMode = .follow
+                    if let location = viewModel.currentLocation {
+                        // Same course-up camera the trip will hold from here, so tapping GO
+                        // settles straight into it instead of swinging round on the first fix.
+                        let heading = navigationViewModel.matchedCourse
+                            ?? (location.course >= 0 ? location.course : nil)
+                            ?? viewModel.currentHeading
+                            ?? 0
+                        // Flown rather than cut. Apple's GO drops the camera out of the flat
+                        // overview and tilts it into the road in one continuous move, and that
+                        // descent is what tells you the map has changed job — from something you
+                        // were reading to something you're driving. Aimed at the exact camera the
+                        // trip then holds, so the first fix has nothing left to correct.
+                        let entry = viewModel.followCamera(
+                            at: location, heading: heading, speed: location.speed,
+                            distanceToManeuver: navigationViewModel.distanceToNextManeuver
+                        )
+                        flyCamera(
+                            to: entry.centerCoordinate,
+                            distance: entry.distance,
+                            pitch: entry.pitch,
+                            heading: entry.heading
+                        )
+                    }
+                },
+                onShowSteps: { route in stepsRoute = route },
+                onShowConnectionLab: { showsConnectionLab = true },
+                isSearching: $isSearching,
+                focusOnAppear: focusSearchOnAppear
+            )
+        .sheet(isPresented: $isShowingMapModes) {
+            MapModesCard(mode: $mapMode, look: $mapLook, onClose: { isShowingMapModes = false })
+            .presentationDetents([.height(300)])
+            .presentationDragIndicator(.hidden)
+            .presentationBackground(.regularMaterial)
+            .presentationCornerRadius(28)
+        }
+        .sheet(isPresented: $showsConnectionLab) {
+            MapboxConnectionLabView(routes: directionsViewModel.routeOptions)
+        }
+        .sheet(item: $stepsRoute) { route in
+            // Transit has no `RouteStep` list by nature, so the generic steps sheet could
+            // only ever say "turn-by-turn isn't available". The itinerary is the directions
+            // for this mode.
+            if route.transitSteps.isEmpty {
+                RouteStepsSheet(destination: directionsViewModel.destinationTitle, route: route)
+            } else {
+                TransitItinerarySheet(
+                    route: route,
+                    destinationName: directionsViewModel.destinationTitle,
+                    isLeavingNow: (directionsViewModel.departureDate.map { $0 <= Date() } ?? true)
+                        && directionsViewModel.arrivalDate == nil,
+                    onClose: { stepsRoute = nil }
+                )
+            }
+        }
+    }
+
+    /// Closed iPhone Duo: the status rail has been seen on this window size. Sticky, because the
+    /// rail disappears the moment the horizontal bar is granted and the decision must not flip
+    /// back and forth with it.
+    private var usesInlineCard: Bool { hasStatusRail && !isWideLayout }
+
+    private func inlineHeight(for detent: PresentationDetent) -> CGFloat {
+        // `screenHeight` is the safe-area height; the card runs to the bottom edge and up to
+        // the status bar, so the window's full height minus the bar is the ceiling.
+        if detent == .large { return screenHeight + bottomSafeArea - 6 }
+        if detent == .directionsCollapsed { return 78 + bottomSafeArea }
+        if detent == .directionsRest { return DirectionsRestDetent.height(forWindow: screenHeight) + bottomSafeArea }
+        if detent == .height(collapsedHeight) { return collapsedHeight + bottomSafeArea }
+        return HomeDetent.height(forWindow: screenHeight) + bottomSafeArea
+    }
+
+    private var inlineDetents: [PresentationDetent] {
+        directionsViewModel.isActive
+            ? [.directionsCollapsed, .directionsRest, .large]
+            : [.height(collapsedHeight), .home, .large]
+    }
+
+    private var inlineCard: some View {
+        let resting = inlineHeight(for: searchDetent)
+        let height = max(78, min(screenHeight + bottomSafeArea - 6, resting - inlineDragOffset))
+        return VStack(spacing: 0) {
+            // The grabber strip is the drag handle; the content underneath scrolls on its own.
+            Capsule()
+                .fill(Color.secondary.opacity(0.5))
+                .frame(width: 36, height: 5)
+                .padding(.top, 8)
+                .padding(.bottom, 4)
+                .frame(maxWidth: .infinity)
+                .frame(height: 30)
+                // Taller than it looks: the strip is the only drag handle, so the finger gets
+                // the top 44pt of the card rather than a 5pt pill.
+                .padding(.bottom, -14)
+                .zIndex(1)
+                .contentShape(Rectangle().inset(by: -8))
+                .accessibilityLabel("Sheet Grabber")
+                .accessibilityAddTraits(.isButton)
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 4)
+                        .onChanged { inlineDragOffset = $0.translation.height }
+                        .onEnded { value in
+                            // A decisive pull moves one stop in that direction; a flick counts
+                            // as decisive. Anything shorter settles back where it was.
+                            let travel = -value.translation.height
+                            let flick = abs(value.predictedEndTranslation.height - value.translation.height) > 120
+                            let stops = inlineDetents.sorted { inlineHeight(for: $0) < inlineHeight(for: $1) }
+                            let index = stops.firstIndex(of: searchDetent) ?? 1
+                            var target = searchDetent
+                            if travel > 50 || (flick && travel > 0) { target = stops[min(index + 1, stops.count - 1)] }
+                            if travel < -50 || (flick && travel < 0) { target = stops[max(index - 1, 0)] }
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.35)) {
+                                inlineDragOffset = 0
+                                searchDetent = target
+                            }
+                        }
+                )
+            searchSheetContent
+                .padding(.bottom, bottomSafeArea)
+                // The material would otherwise render secondary text with vibrancy, which
+                // made "Observation Deck" and "Leave now" all but disappear.
+                .environment(\.backgroundMaterial, nil)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height, alignment: .top)
+        .clipShape(UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
+        .background(.regularMaterial, in: UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
+        .shadow(color: .black.opacity(0.25), radius: 14, y: -2)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { searchSheetHeight = $0 }
+        .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
+        .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: searchDetent)
     }
 
     private var sheetDetents: Set<PresentationDetent> {
@@ -2162,7 +2267,9 @@ struct MapScreen: View {
     /// back to the rail once the card is pulled to full height, and when nothing is up.
     private var wantsHorizontalStatusBar: Bool {
         if isShowingSearchScreen { return true }
-        return isSearchSheetPresented && searchDetent != .large && !isWideLayout
+        // At every card height: letting the rail return at full height shifted the whole
+        // card sideways under it.
+        return isSearchSheetPresented && !isWideLayout
     }
 
     /// How much map is showing above the sheet. On iPhone Duo's closed screen a resting place

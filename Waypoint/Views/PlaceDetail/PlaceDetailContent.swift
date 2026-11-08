@@ -236,21 +236,23 @@ struct PlaceDetailContent: View {
                     openLightbox(place.photos ?? [], at: 0)
                 } label: {
                     photoImage(photo, contentMode: .fill)
-                        .frame(width: proxy.size.width, height: 210 + stretch)
+                        .frame(width: proxy.size.width, height: 250 + stretch)
                         .clipped()
                         .overlay(alignment: .bottom) {
+                            // Fades into the card's glass rather than a flat colour, so the
+                            // photo's lower edge doesn't read as a cut.
                             LinearGradient(
-                                colors: [.clear, Color(uiColor: .systemBackground)],
+                                colors: [.clear, .black.opacity(0.55)],
                                 startPoint: .center,
                                 endPoint: .bottom
                             )
-                            .frame(height: 90)
+                            .frame(height: 110)
                         }
                 }
                 .buttonStyle(.plain)
                 .offset(y: -stretch)
             }
-            .frame(height: 210)
+            .frame(height: 250)
         } else {
             Color.clear.frame(height: 56)
         }
