@@ -53,7 +53,7 @@ final class MapboxTransitTradeoffsTests: XCTestCase {
         XCTAssertEqual(MapboxTransitTradeoffs.ranked(routes, by: .lessWalking).first?.id, shortWalk.id)
         XCTAssertEqual(MapboxTransitTradeoffs.ranked(routes, by: .fewerTransfers).first?.id, direct.id)
         XCTAssertEqual(MapboxTransitTradeoffs.summary(direct, among: routes),
-                       "Direct ride · ~5 min walking · +10 min vs fastest")
+                       "Direct ride · ~5 min walking")
         XCTAssertTrue(MapboxTransitTradeoffs.summary(shortWalk, among: routes).hasPrefix("1 transfer ·"))
     }
 
@@ -66,6 +66,29 @@ final class MapboxTransitTradeoffsTests: XCTestCase {
                            [first.id, second.id, slow.id])
         }
         XCTAssertTrue(MapboxTransitTradeoffs.ranked([], by: .fastest).isEmpty)
+    }
+
+    func testFastestUsesDestinationArrivalIncludingExitWalk() {
+        func scheduled(_ arrival: String, duration: Double, exitWalk: Double) -> RouteOption {
+            let step = TransitStep(lineName: "A", lineShortName: "A", vehicle: "SUBWAY",
+                departureStop: "Start", arrivalStop: "End", numStops: 3,
+                headsign: nil, color: nil, arrivalISO: arrival)
+            var option = RouteOption(coordinates: [], travelTime: duration, distanceMeters: 1000,
+                                     summary: "Test", transitSteps: [step])
+            option.transitSegments = [TransitSegment(coordinates: [], range: 0..<1,
+                isWalk: false, lineLabel: "A", providerColor: nil, isSubway: true, rideIndex: 0, seconds: 600)]
+            option.transitSegments.append(TransitSegment(coordinates: [], range: 0..<1,
+                isWalk: true, lineLabel: nil, providerColor: nil, isSubway: false, seconds: exitWalk))
+            return option
+        }
+        let early = scheduled("2026-11-09T08:26:00Z", duration: 780, exitWalk: 60)
+        let later = scheduled("2026-11-09T08:34:00Z", duration: 720, exitWalk: 60)
+        let longExit = scheduled("2026-11-09T08:25:00Z", duration: 600, exitWalk: 900)
+        let routes = [later, longExit, early]
+        XCTAssertEqual(MapboxTransitTradeoffs.ranked(routes, by: .fastest).map(\.id), [early.id, later.id, longExit.id])
+        XCTAssertEqual(MapboxTransitTradeoffs.arrivalTag(early, among: routes), "Fastest")
+        XCTAssertEqual(MapboxTransitTradeoffs.arrivalTag(later, among: routes), "+8 min vs fastest")
+        XCTAssertNil(MapboxTransitTradeoffs.arrivalTag(route(), among: routes))
     }
 
     func testCompleteRouteWithoutWalkingHasZeroWalking() {

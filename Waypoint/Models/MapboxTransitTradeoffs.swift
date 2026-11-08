@@ -28,7 +28,7 @@ enum MapboxTransitTradeoffs {
     static func ranked(_ routes: [RouteOption], by preference: Preference) -> [RouteOption] {
         func score(_ route: RouteOption) -> Double {
             switch preference {
-            case .fastest: return route.travelTime.isFinite && route.travelTime > 0 ? route.travelTime : .infinity
+            case .fastest: return MapboxJourneyTimeline.arrivalDate(for: route)?.timeIntervalSince1970 ?? .infinity
             case .lessWalking: return walkingMinutes(route).map(Double.init) ?? .infinity
             case .fewerTransfers: return transfers(route).map(Double.init) ?? .infinity
             }
@@ -42,17 +42,21 @@ enum MapboxTransitTradeoffs {
         }.map(\.element)
     }
 
+    static func arrivalTag(_ route: RouteOption, among routes: [RouteOption]) -> String? {
+        guard let arrival = MapboxJourneyTimeline.arrivalDate(for: route),
+              let earliest = (routes + [route]).compactMap({ MapboxJourneyTimeline.arrivalDate(for: $0) }).min() else { return nil }
+        let extra = ceil(arrival.timeIntervalSince(earliest) / 60)
+        guard extra < Double(Int.max) else { return nil }
+        return extra > 0 ? "+\(Int(extra)) min vs fastest" : "Fastest"
+    }
+
     static func summary(_ route: RouteOption, among routes: [RouteOption]) -> String {
         var parts: [String] = []
         if let count = transfers(route) {
             parts.append(count == 0 ? "Direct ride" : "\(count) transfer\(count == 1 ? "" : "s")")
         }
         parts.append(walkingMinutes(route).map { "~\($0) min walking" } ?? "Walking time unavailable")
-        let times = routes.map(\.travelTime).filter { $0.isFinite && $0 > 0 }
-        if let fastest = times.min(), route.travelTime.isFinite, route.travelTime > fastest {
-            let extra = ceil((route.travelTime - fastest) / 60)
-            if extra < Double(Int.max) { parts.append("+\(Int(extra)) min vs fastest") }
-        }
+        if let tag = arrivalTag(route, among: routes) { parts.append(tag) }
         return parts.joined(separator: " · ")
     }
 }
