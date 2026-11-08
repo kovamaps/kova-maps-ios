@@ -110,6 +110,7 @@ struct MapScreen: View {
     @State private var speedLimitService = SpeedLimitService()
     @State private var laneGuidance = LaneGuidanceService()
     @State private var trafficReports = TrafficReportsService()
+    @State private var roadwork = RoadworkService()
     /// Speed and red-light cameras from OpenStreetMap around the drive, plus the driver's own
     /// speed-trap reports; the alert is what's worth saying right now.
     @State private var speedCameras = SpeedCameraService()
@@ -554,6 +555,8 @@ struct MapScreen: View {
                 Task {
                     await trafficReports.refreshIfNeeded(near: location.coordinate)
                     navigationViewModel.warnAbout(trafficReports.reports)
+                    await roadwork.refreshIfNeeded(near: location.coordinate)
+                    navigationViewModel.warnAbout(roadwork.events)
                 }
                 // Marking this fetched *before* awaiting meant a single failure — no network yet
                 // on launch, WeatherKit not warmed up — permanently suppressed the widget for the
@@ -584,7 +587,7 @@ struct MapScreen: View {
             // The view model can tell us we've drifted off the path, or that a stop was added
             // mid-trip via search-along-route — either way it doesn't fetch routes itself,
             // that's recomputeActiveRoute()'s job.
-            directionsViewModel.reportedIncidentCoordinates = { trafficReports.blockedCoordinates }
+            directionsViewModel.reportedIncidentCoordinates = { trafficReports.blockedCoordinates + roadwork.blockedCoordinates }
             navigationViewModel.onOffRoute = { recomputeActiveRoute() }
             navigationViewModel.onStopAdded = { recomputeActiveRoute() }
             await viewModel.start()
@@ -1024,6 +1027,21 @@ struct MapScreen: View {
                         .overlay { Circle().stroke(.white, lineWidth: 1.5) }
                         .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
                         .accessibilityLabel(camera.type.title)
+                }
+                .allowOverlap(false)
+            }
+        }
+        if navigationViewModel.isActive || directionsViewModel.isActive {
+            ForEvery(roadwork.events) { event in
+                MapViewAnnotation(coordinate: event.coordinate) {
+                    Image(systemName: event.kind.symbol)
+                        .scaledFont(size: 14, weight: .bold, relativeTo: .footnote)
+                        .foregroundStyle(.white)
+                        .padding(6)
+                        .background(event.kind.tint, in: Circle())
+                        .overlay { Circle().stroke(.white, lineWidth: 1.5) }
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                        .accessibilityLabel(event.title + ", " + event.source)
                 }
                 .allowOverlap(false)
             }
@@ -1562,7 +1580,7 @@ struct MapScreen: View {
                     avoidFerries: directionsViewModel.avoidFerries,
                     departureDate: nil,
                     arrivalDate: nil,
-                    avoiding: trafficReports.blockedCoordinates
+                    avoiding: trafficReports.blockedCoordinates + roadwork.blockedCoordinates
                 )
             } else {
                 options = try? await AppleRoutesService().computeRoutes(
@@ -1657,7 +1675,7 @@ struct MapScreen: View {
                 avoidFerries: directionsViewModel.avoidFerries,
                 departureDate: nil,
                 arrivalDate: nil,
-                avoiding: trafficReports.blockedCoordinates
+                avoiding: trafficReports.blockedCoordinates + roadwork.blockedCoordinates
             )
             guard navigationViewModel.isActive, !isRerouting,
                   let best = options?.min(by: { $0.travelTime < $1.travelTime }) else { return }

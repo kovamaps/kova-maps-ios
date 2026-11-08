@@ -17,6 +17,8 @@ extension Logger {
     static let mapStyle = Logger(subsystem: subsystem, category: "map-style")
     /// In-app feedback sends and the offline queue.
     static let feedback = Logger(subsystem: subsystem, category: "feedback")
+    /// Public WZDx feed discovery, fetches and normalization.
+    static let roadwork = Logger(subsystem: subsystem, category: "roadwork")
     /// Speed camera data (OpenStreetMap) and the alerts while navigating.
     static let speedCameras = Logger(subsystem: subsystem, category: "speed-cameras")
 }

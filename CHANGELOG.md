@@ -6,6 +6,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Added (Mapbox)
 
+- Live road work and closures from state DOT feeds (WZDx, the Work Zone Data Exchange standard): pins while planning or driving a route, a spoken "Road closed ahead" on the run-in, and closures kept out of routes. Feeds live in an `incident_feeds` table (Minnesota, New Jersey, Washington and Arizona to start) so a new state is a row.
+- Offline maps: "Download route for offline" in the directions menu saves the map around the route (Standard style, up to 150 km a side) to Mapbox's tile store, and Settings → Offline Maps lists, sizes and deletes what's saved.
+- Parking and EV Charging join the home and search categories, and along-route search while driving.
 - Speed and red-light camera alerts while driving: a warning bar under the turn banner with the distance and the camera's limit, spoken once on the approach (and again only if you're over the limit inside the zone), camera pins on the map during the drive, a Speed Camera Alerts switch in Settings, and "Report Speed Trap" in the trip menu. Mapped cameras come from OpenStreetMap; reported traps are shared with everyone through the incident layer and expire on their own.
 - Every airport Mapbox maps inside now gets a floor picker, a directory and a "Browse" button on its own (the building names carry the airport code), with no hand-kept list: Atlanta, LAX, O'Hare, Dallas, Miami, Tampa, Heathrow and the rest.
 - Venues live in a `venues` table in Supabase (bundled list as the fallback): the app refreshes it once per launch, so a new station or mall is a row in the dashboard, not an app update.

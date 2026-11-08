@@ -63,7 +63,7 @@ final class NavigationViewModel {
 
     /// Incidents already spoken for this trip, so a jam doesn't get announced on every fix for
     /// the two minutes it takes to reach it.
-    private var warnedIncidents: Set<UUID> = []
+    private var warnedIncidents: Set<String> = []
 
     private var announcedUpcomingForStep: Int?
     private var announcedImmediateForStep = -1
@@ -308,15 +308,25 @@ final class NavigationViewModel {
     /// do something about it. Reports live in `TrafficReportsService`; this just decides which of
     /// them are worth saying out loud and when.
     func warnAbout(_ incidents: [ReportedIncident]) {
-        guard isActive, !mapPoints.isEmpty else { return }
-        for incident in incidents where !warnedIncidents.contains(incident.id) {
-            guard let along = distanceAlongRouteRemaining(at: incident.coordinate) else { continue }
-            let metresAhead = remainingDistance - along
-            // Behind the car, or too far off to have been passed yet.
-            guard metresAhead > 0, metresAhead < 800 else { continue }
-            warnedIncidents.insert(incident.id)
-            onAlert?(incident.kind.spokenWarning)
+        for incident in incidents {
+            warnOnce(id: incident.id.uuidString, coordinate: incident.coordinate, message: incident.kind.spokenWarning)
         }
+    }
+
+    /// Agency closures share the route proximity gate, but keep their source-qualified warning IDs.
+    func warnAbout(_ events: [RoadworkEvent]) {
+        for event in events where event.kind == .closure && event.isActive() {
+            warnOnce(id: event.id, coordinate: event.coordinate, message: event.kind.spokenWarning)
+        }
+    }
+
+    private func warnOnce(id: String, coordinate: CLLocationCoordinate2D, message: String) {
+        guard isActive, !mapPoints.isEmpty, !warnedIncidents.contains(id),
+              let along = distanceAlongRouteRemaining(at: coordinate) else { return }
+        let metresAhead = remainingDistance - along
+        guard metresAhead > 0, metresAhead < 800 else { return }
+        warnedIncidents.insert(id)
+        onAlert?(message)
     }
 
     /// Metres of route left from the point on the line nearest a coordinate, or nil when that

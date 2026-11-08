@@ -248,3 +248,26 @@ on conflict (short_name) do update set
 alter table public.traffic_reports drop constraint if exists traffic_reports_kind_check;
 alter table public.traffic_reports add constraint traffic_reports_kind_check
     check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic', 'Speed Trap'));
+
+-- Public WZDx coverage grows through rows without shipping a new app binary.
+create table if not exists public.incident_feeds (
+    state text not null,
+    name text not null,
+    url text primary key,
+    format text not null check (format in ('wzdx')),
+    enabled boolean not null default true,
+    terms_url text,
+    updated_at timestamptz not null default now()
+);
+alter table public.incident_feeds enable row level security;
+drop policy if exists "Anyone reads incident feeds" on public.incident_feeds;
+create policy "Anyone reads incident feeds" on public.incident_feeds
+    for select to anon, authenticated using (true);
+
+insert into public.incident_feeds (state, name, url, format, enabled, terms_url) values
+    ('MN', 'Minnesota DOT', 'https://mn.carsprogram.org/carsapi_v1/api/wzdx', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0/'),
+    ('NJ', 'New Jersey NJIT', 'https://smartworkzones.njit.edu/nj/wzdx', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0/'),
+    ('WA', 'Washington DOT', 'https://wzdx.wsdot.wa.gov/api/v4/WorkZoneFeed', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0/'),
+    ('AZ', 'Arizona Maricopa County', 'https://wzdxapi.aztech.org/construction', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0')
+on conflict (url) do update set state = excluded.state, name = excluded.name,
+    format = excluded.format, enabled = excluded.enabled, terms_url = excluded.terms_url, updated_at = now();
