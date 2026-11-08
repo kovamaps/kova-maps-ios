@@ -19,6 +19,7 @@ struct WaypointSearchScreen: View {
 
     var isWideLayout = false
 
+    @ScaledMetric(relativeTo: .subheadline) private var contextChipHeight: CGFloat = 50
     @FocusState private var isFieldFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -28,6 +29,7 @@ struct WaypointSearchScreen: View {
             content
         }
         .measuresHorizontalSafeArea()
+        .overlay(alignment: .topLeading) { searchAreaChip }
         .background {
             // The map stays faintly visible behind the page — the glass needs something to
             // refract, and it keeps you anchored to where you're searching.
@@ -52,6 +54,48 @@ struct WaypointSearchScreen: View {
     }
 
     // MARK: - Header
+
+    /// Measure the unchanged page, not the chip: placing content into the top safe area
+    /// must not change the geometry from which the occlusion is measured. Regions are in
+    /// this proxy's coordinates, so the status pill above the page has a negative y origin.
+    private var searchAreaChip: some View {
+        GeometryReader { proxy in
+            if #available(iOS 27.1, *), !isWideLayout,
+               let cluster = proxy.reservedRegions(kind: .occlusion)
+                .map(\.frame)
+                .filter({ $0.minY < 0 && $0.maxY <= 8 && $0.minX > proxy.size.width / 2 })
+                .min(by: { $0.minX < $1.minX }) {
+                let width = min(240, cluster.minX - 16 - 12)
+                // At larger text sizes or with a central camera island, leave the system's
+                // space alone. The normal search controls below remain fully accessible.
+                if width >= 200 && cluster.height >= contextChipHeight {
+                    HStack(spacing: 10) {
+                        Image(systemName: "map")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("SEARCH AREA")
+                                .font(.caption2.weight(.semibold))
+                                .tracking(1)
+                                .foregroundStyle(.secondary)
+                            Text("Around this map")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(width: width, height: contextChipHeight)
+                    .glassEffect(.regular, in: Capsule())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Search area: around this map")
+                    .accessibilityIdentifier("searchAreaChip")
+                    .position(x: 16 + width / 2, y: cluster.midY)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
 
     private var header: some View {
         VStack(spacing: 12) {
