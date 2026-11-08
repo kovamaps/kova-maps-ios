@@ -2305,7 +2305,7 @@ struct MapScreen: View {
     /// Horizontal while a card rests over the map so the rail doesn't cover the map buttons;
     /// back to the rail once the card is pulled to full height, and when nothing is up.
     private var wantsHorizontalStatusBar: Bool {
-        if isShowingSearchScreen { return true }
+        if isShowingSearchScreen || navigationViewModel.isActive { return true }
         // At every card height: letting the rail return at full height shifted the whole
         // card sideways under it.
         return isSearchSheetPresented && !isWideLayout

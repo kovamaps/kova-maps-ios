@@ -88,6 +88,17 @@ final class SupabaseBackend: SyncBackend, Sendable {
         try await client.auth.signOut()
     }
 
+    /// Deletes the signed-in user and everything keyed to them. The work happens in a Postgres
+    /// function running as the table owner (see `delete_my_account` in `supabase/schema.sql`):
+    /// the anon key can't delete an auth user itself, and routing it through the database keeps
+    /// the service role key off the phone. The `on delete cascade` / `set null` references on
+    /// the tables take the rows with the user.
+    func deleteAccount() async throws {
+        guard let client else { throw SyncError.notConfigured }
+        try await client.rpc("delete_my_account").execute()
+        try? await client.auth.signOut()
+    }
+
     // MARK: - Traffic reports
 
     /// Files a report against the signed-in account. Reports are per-user rows rather than an

@@ -12,6 +12,9 @@ struct ProfileSheet: View {
     var recents: RecentSearchesStore? = nil
 
     private let diagnostics = CrashReportingService.shared
+    @State private var isConfirmingDelete = false
+    @State private var isDeletingAccount = false
+    @State private var deleteError: String?
 
     private var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
@@ -24,6 +27,7 @@ struct ProfileSheet: View {
                 SettingsSection(favorites: favorites, recents: recents)
                 feedbackSection
                 diagnosticsSection
+                legalSection
                 DataSourcesSection()
 
                 Section {
@@ -44,6 +48,17 @@ struct ProfileSheet: View {
         }
         .presentationDetents([.medium, .large])
     }
+
+    /// App Review wants the policy reachable in the app, not only on the store page.
+    private var legalSection: some View {
+        Section("Legal") {
+            Link(destination: Self.privacyPolicyURL) { Label("Privacy Policy", systemImage: "hand.raised") }
+            Link(destination: Self.termsURL) { Label("Terms of Use", systemImage: "doc.text") }
+        }
+    }
+
+    static let privacyPolicyURL = URL(string: "https://xdaniel1.github.io/waypoint-ios/privacy")!
+    static let termsURL = URL(string: "https://xdaniel1.github.io/waypoint-ios/terms")!
 
     @ViewBuilder
     private var accountSection: some View {
@@ -67,6 +82,29 @@ struct ProfileSheet: View {
                 syncStatusRow
 
                 Button("Sign Out", role: .destructive) { coordinator.signOut() }
+                Button(role: .destructive) { isConfirmingDelete = true } label: {
+                    HStack {
+                        Text("Delete Account")
+                        if isDeletingAccount { Spacer(); ProgressView() }
+                    }
+                }
+                .disabled(isDeletingAccount)
+                .confirmationDialog("Delete your account?", isPresented: $isConfirmingDelete, titleVisibility: .visible) {
+                    Button("Delete Account", role: .destructive) {
+                        isDeletingAccount = true
+                        Task {
+                            do { try await coordinator.deleteAccount() } catch { deleteError = error.localizedDescription }
+                            isDeletingAccount = false
+                        }
+                    }
+                } message: {
+                    Text("This removes your account and the Favorites and Recents backed up to it. Saved places stay on this phone and in your iCloud.")
+                }
+                .alert("Couldn't delete account", isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text(deleteError ?? "")
+                }
             } footer: {
                 if !coordinator.isBackendConfigured {
                     Text("Signed in on this device only — Waypoint has no server configured yet, so this account isn't syncing Favorites or Recents anywhere. They still sync between your own Apple devices via iCloud.")

@@ -134,6 +134,28 @@ final class SyncCoordinator {
         Task { try? await backend.signOut() }
     }
 
+    /// App Review requires that an account created in the app can be deleted in the app. Server
+    /// first, so a failure leaves the account signed in with the error shown; then the local
+    /// identity, the sync base, and the provider session go.
+    func deleteAccount() async throws {
+        pushTask?.cancel()
+        if backend.isConfigured {
+            status = .syncing
+            do {
+                try await backend.deleteAccount()
+            } catch {
+                status = .error(error.localizedDescription)
+                throw error
+            }
+        }
+        if let account = accountStore.account {
+            baseDefaults.removeObject(forKey: baseKey(for: account))
+        }
+        accountStore.signOut()
+        GoogleAccountSignIn.signOut()
+        status = .idle
+    }
+
     private func schedulePush() {
         guard isSignedIn, backend.isConfigured else { return }
         pushTask?.cancel()

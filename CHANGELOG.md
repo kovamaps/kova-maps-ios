@@ -6,6 +6,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Added (Mapbox)
 
+- Delete Account in the Profile sheet removes the account and everything backed up to it (a Postgres function in `supabase/schema.sql` does the server side), and a Legal section links the Privacy Policy and Terms of Use, both of which App Review requires in the app.
 - Settings gains the essentials from Apple Maps and Google Maps: Preferred Travel (which mode the directions card opens with), Show Traffic, Show Speed Limit, Keep Map North Up, Keep Screen Awake while navigating, and Clear Recent Searches.
 - Driving mode draws live traffic the way Apple Maps does: orange for slow, red for stop-and-go, dark red for jammed, over a dark casing so it reads on any road; free-flowing roads stay the map's colour.
 - iPhone Duo: on the closed screen the place card, directions card and search page ask iOS for the ordinary horizontal status bar instead of the vertical rail, so the card's close and favourite buttons sit in the corners and nothing hides behind the clock.

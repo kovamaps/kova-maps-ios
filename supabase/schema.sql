@@ -154,3 +154,30 @@ create policy "Anyone can upload feedback screenshots"
 
 -- Clean up old screenshots on a schedule if you like; rows keep the path, so delete both:
 --   delete from public.feedback where created_at < now() - interval '1 year';
+
+
+-- ---------------------------------------------------------------------------
+-- Account deletion: "Delete Account" in the Profile sheet (App Review guideline 5.1.1(v)).
+--
+-- Runs as the function owner so it may delete from auth.users, which the anon/authenticated
+-- roles cannot touch directly. It only ever deletes the caller: auth.uid() is the session's
+-- user and nothing else is accepted. The foreign keys above remove the user's sync snapshot
+-- and traffic reports (cascade) and detach their feedback (set null).
+-- ---------------------------------------------------------------------------
+
+create or replace function public.delete_my_account()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+    if auth.uid() is null then
+        raise exception 'not signed in';
+    end if;
+    delete from auth.users where id = auth.uid();
+end;
+$$;
+
+revoke all on function public.delete_my_account() from public;
+grant execute on function public.delete_my_account() to authenticated;
