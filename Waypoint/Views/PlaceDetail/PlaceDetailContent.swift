@@ -14,6 +14,7 @@ struct PlaceDetailContent: View {
     let onClose: () -> Void
 
     @State private var viewModel = PlaceDetailViewModel()
+    @State private var scrollWidth: CGFloat = 0
     @State private var lightbox: LightboxSelection?
     @State private var lookAroundScene: MKLookAroundScene?
     @State private var isShowingLookAround = false
@@ -125,8 +126,12 @@ struct PlaceDetailContent: View {
                 }
                 .padding(.bottom, 40)
                 // Pin content to the scroll view's own width so no section can widen the card.
-                .containerRelativeFrame(.horizontal)
+                // Measured live rather than `containerRelativeFrame`: that kept the width the
+                // scroll view had when iPhone Duo's status rail was still up, and after a
+                // fold the card's content sat 40pt narrower than the card.
+                .frame(width: scrollWidth > 0 ? scrollWidth : nil)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { scrollWidth = $0 }
             .scrollIndicators(.hidden)
             .scrollClipDisabled(false)
             .coordinateSpace(name: "placeDetailScroll")
@@ -236,23 +241,23 @@ struct PlaceDetailContent: View {
                     openLightbox(place.photos ?? [], at: 0)
                 } label: {
                     photoImage(photo, contentMode: .fill)
-                        .frame(width: proxy.size.width, height: 250 + stretch)
+                        .frame(width: proxy.size.width, height: 230 + stretch)
                         .clipped()
                         .overlay(alignment: .bottom) {
-                            // Fades into the card's glass rather than a flat colour, so the
-                            // photo's lower edge doesn't read as a cut.
+                            // A light fade so the title reads over the photo's lower edge;
+                            // the heavy black one made the whole card look dark.
                             LinearGradient(
-                                colors: [.clear, .black.opacity(0.55)],
+                                colors: [.clear, .black.opacity(0.28)],
                                 startPoint: .center,
                                 endPoint: .bottom
                             )
-                            .frame(height: 110)
+                            .frame(height: 90)
                         }
                 }
                 .buttonStyle(.plain)
                 .offset(y: -stretch)
             }
-            .frame(height: 250)
+            .frame(height: 230)
         } else {
             Color.clear.frame(height: 56)
         }

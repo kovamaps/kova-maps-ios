@@ -1471,8 +1471,10 @@ struct MapScreen: View {
         .frame(maxWidth: .infinity)
         .frame(height: height, alignment: .top)
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
-        .background(.regularMaterial, in: UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
-        .shadow(color: .black.opacity(0.25), radius: 14, y: -2)
+        // Liquid Glass, like the system sheet this stands in for: a flat material read as a
+        // dark slab against the map at night.
+        .glassEffect(.regular, in: UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 14, y: -2)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { searchSheetHeight = $0 }
         .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: searchDetent)
     }
