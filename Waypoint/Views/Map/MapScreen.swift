@@ -804,6 +804,8 @@ struct MapScreen: View {
 
     /// Width of the search page, and of the home pill and chips, on a wide window.
     private static let widePanelWidth: CGFloat = 400
+    /// The horizontal status pill on iPhone Duo's closed screen, which the safe area doesn't report.
+    private static let duoStatusClusterHeight: CGFloat = 70
     /// The search page on iPhone Duo's open display: a little over half the window, so two
     /// photo cards sit side by side at a real size and the map still shows where they are. A
     /// 400pt panel boxed the grid in and wasted the rest of the screen.
@@ -1387,7 +1389,10 @@ struct MapScreen: View {
     /// detents were sized against the safe-area height, so that's what they get here too.
     private func inlineHeight(for detent: PresentationDetent, window: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> CGFloat {
         let safe = window - topInset - bottomInset
-        if detent == .large { return window - topInset - 6 }
+        // Full height stops under the status cluster, which iPhone Duo reports as no top
+        // inset at all: the card's share, favourite and close buttons live in that top row,
+        // and on the phone they were pushed up under the clock and out of reach.
+        if detent == .large { return window - max(topInset, Self.duoStatusClusterHeight) - 6 }
         if detent == .directionsCollapsed { return 78 + bottomInset }
         if detent == .directionsRest { return DirectionsRestDetent.height(forWindow: safe) + bottomInset }
         if detent == .height(collapsedHeight) { return collapsedHeight + bottomInset }
@@ -1424,7 +1429,7 @@ struct MapScreen: View {
     private func inlineCard(window: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> some View {
         let heightOf: (PresentationDetent) -> CGFloat = { inlineHeight(for: $0, window: window, topInset: topInset, bottomInset: bottomInset) }
         let resting = heightOf(searchDetent)
-        let height = max(78, min(window - topInset - 6, resting - inlineDragOffset))
+        let height = max(78, min(window - max(topInset, Self.duoStatusClusterHeight) - 6, resting - inlineDragOffset))
         let isFull = searchDetent == .large
         return VStack(spacing: 0) {
             Capsule()
