@@ -33,8 +33,21 @@ VENUES = {
     "LGA B west pier": (40.7760, -73.8800), "LGA C piers": (40.7700, -73.8600),
 }
 
+# Whole terminal complexes, covered cell by cell: Orlando's four airsides, main terminal and
+# Terminal C spread over too many cells to name one point each.
+AREAS = {"MCO": (28.410, -81.326, 28.442, -81.294)}
+
 def cell(lat, lon):
     return math.floor(lat / CELL), math.floor(lon / CELL)
+
+for name, (south, west, north, east) in AREAS.items():
+    lat = south
+    while lat < north:
+        lon = west
+        while lon < east:
+            VENUES[f"{name} {lat:.3f},{lon:.3f}"] = (lat, lon)
+            lon += CELL
+        lat += CELL
 
 def query(row, col):
     s, w = row * CELL - MARGIN, col * CELL - MARGIN

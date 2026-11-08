@@ -1445,20 +1445,7 @@ struct MapScreen: View {
         let resting = heightOf(searchDetent)
         let height = max(78, min(window - max(topInset, Self.duoStatusClusterHeight) - 6, resting - inlineDragOffset))
         let isFull = searchDetent == .large
-        return VStack(spacing: 0) {
-            Capsule()
-                .fill(Color.secondary.opacity(0.5))
-                .frame(width: 36, height: 5)
-                .padding(.top, 8)
-                .padding(.bottom, 4)
-                .frame(maxWidth: .infinity)
-                .frame(height: 30)
-                .padding(.bottom, -14)
-                .zIndex(1)
-                .contentShape(Rectangle().inset(by: -8))
-                .accessibilityLabel("Sheet Grabber")
-                .accessibilityAddTraits(.isButton)
-                .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf))
+        return ZStack(alignment: .top) {
             searchSheetContent
                 .padding(.bottom, bottomInset)
                 .environment(\.backgroundMaterial, nil)
@@ -1467,6 +1454,18 @@ struct MapScreen: View {
                 // scrolls and the grabber is the handle.
                 .scrollDisabled(!isFull)
                 .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf), including: isFull ? .subviews : .all)
+            // The grabber floats over the content, as on a system sheet, so the photo runs
+            // right up to the card's top edge instead of stopping under a strip.
+            Capsule()
+                .fill(.white.opacity(0.7))
+                .frame(width: 36, height: 5)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .accessibilityLabel("Sheet Grabber")
+                .accessibilityAddTraits(.isButton)
+                .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf))
         }
         .frame(maxWidth: .infinity)
         .frame(height: height, alignment: .top)

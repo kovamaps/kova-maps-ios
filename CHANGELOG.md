@@ -6,6 +6,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Added (Mapbox)
 
+- Orlando International Airport (MCO) joins the airports the app maps inside: Mapbox's floor plans for the main terminal, all four airsides and Terminal C, a floor picker, and "Browse MCO" listing the gates, shops and eateries from OpenStreetMap, prefetched into the app so the terminal loads instantly on airport Wi-Fi.
 - Delete Account in the Profile sheet removes the account and everything backed up to it (a Postgres function in `supabase/schema.sql` does the server side), and a Legal section links the Privacy Policy and Terms of Use, both of which App Review requires in the app.
 - Settings gains the essentials from Apple Maps and Google Maps: Preferred Travel (which mode the directions card opens with), Show Traffic, Show Speed Limit, Keep Map North Up, Keep Screen Awake while navigating, and Clear Recent Searches.
 - Driving mode draws live traffic the way Apple Maps does: orange for slow, red for stop-and-go, dark red for jammed, over a dark casing so it reads on any road; free-flowing roads stay the map's colour.
@@ -28,6 +29,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Send Feedback in the Profile sheet: report a bug, an idea, wrong map or transit data, or anything else, with an optional reply email when signed out, an optional screenshot, and diagnostics (app/iOS version, device model, renderer, map mode; approximate location only if opted in). Reports go to a write-only Supabase `feedback` table and private `feedback-screenshots` bucket, are queued on disk and retried on launch or reconnect when sending fails, and are limited to one every 30 seconds. Shaking the phone opens the form with a screenshot of the current screen.
 
 ### Fixed (Mapbox)
+- On the closed Duo the card's grabber floats over the photo instead of holding a strip above it, and at full height the favourite and close buttons step left of the clock pill instead of hiding under it.
 - The place card on iPhone Duo's closed screen is Liquid Glass again instead of a dark slab, the photo's fade is light, and after a fold the content no longer sits 40pt narrower than the card (it was pinned to the width the scroll view had while the status rail was up).
 - Two freezes on iPhone Duo that ended with iOS killing the app (watchdog, "failed to terminate gracefully"): a control that steps around the status cluster could measure itself a little wider every layout pass; its inset is now capped at the rail's width so layout always settles. Folding the phone with a card up also put the vertical rail back and shifted the card under it: the card now re-decides after the width settles and asks for the horizontal bar again.
 - The Discover and You tabs lost their horizontal status bar when the map itself wanted the rail: the app-wide switch overrode every page's own answer; it now defers to the page unless a card is up.

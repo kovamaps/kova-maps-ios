@@ -115,7 +115,9 @@ private struct ClearsReservedRegions: ViewModifier {
         return min(inset, Self.maximumInset)
     }
 
-    private static let maximumInset: CGFloat = 96
+    /// Wide enough to step left of the horizontal bar's clock pill at full height (about
+    /// 180pt on the closed Duo), and still a hard stop for the growth loop above.
+    private static let maximumInset: CGFloat = 240
 }
 
 /// iOS 27.1 lets an app ask for the ordinary horizontal status bar instead of iPhone Duo's

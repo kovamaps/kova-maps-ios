@@ -15,7 +15,7 @@ struct KnownVenue: Equatable {
 
     static func == (a: KnownVenue, b: KnownVenue) -> Bool { a.name == b.name }
 
-    var isAirport: Bool { ["JFK", "LGA", "EWR"].contains(shortName) }
+    var isAirport: Bool { ["JFK", "LGA", "EWR", "MCO"].contains(shortName) }
 
     /// The venue under `coordinate`, preferring the smallest one when they nest or overlap
     /// (the Oculus sits beside Brookfield Place).
@@ -33,6 +33,10 @@ struct KnownVenue: Equatable {
                    center: CLLocationCoordinate2D(latitude: 40.7740, longitude: -73.8720), radius: 1_300),
         KnownVenue(name: "Newark Liberty International Airport", shortName: "EWR",
                    center: CLLocationCoordinate2D(latitude: 40.6900, longitude: -74.1790), radius: 1_300),
+        // Outside New York, but mapped inside by Mapbox and OpenStreetMap alike (every airside,
+        // the gates and the eateries), so it gets the same treatment as the three home airports.
+        KnownVenue(name: "Orlando International Airport", shortName: "MCO",
+                   center: CLLocationCoordinate2D(latitude: 28.4265, longitude: -81.3085), radius: 2_000),
         KnownVenue(name: "Grand Central Terminal", shortName: "Grand Central",
                    center: CLLocationCoordinate2D(latitude: 40.7527, longitude: -73.9772), radius: 230),
         KnownVenue(name: "Penn Station", shortName: "Penn Station",
