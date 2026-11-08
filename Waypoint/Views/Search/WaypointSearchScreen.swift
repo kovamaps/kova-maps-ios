@@ -295,7 +295,7 @@ private struct SearchSuggestionRow: View {
                         Text(suggestion.title)
                             .font(.body.weight(.medium))
                             .foregroundStyle(.primary)
-                            .lineLimit(1)
+                            .lineLimit(2)
                         if !suggestion.subtitle.isEmpty {
                             Text(suggestion.subtitle)
                                 .font(.subheadline)

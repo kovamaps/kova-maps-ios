@@ -20,8 +20,12 @@ final class SearchViewModel {
     var activeGuide: ActiveGuide?
     var guideFocusID: String?
 
+    /// Apple's completer hands back the same place more than once for a landmark (the building,
+    /// its business listing, its observation deck), so the list showed "Empire State Building"
+    /// three times. One row per title and address.
     var suggestions: [MKLocalSearchCompletion] {
-        completerService.suggestions
+        var seen = Set<String>()
+        return completerService.suggestions.filter { seen.insert($0.title + "|" + $0.subtitle).inserted }
     }
 
     let recentsStore = RecentSearchesStore()

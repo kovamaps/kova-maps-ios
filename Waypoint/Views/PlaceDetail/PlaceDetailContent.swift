@@ -266,11 +266,11 @@ struct PlaceDetailContent: View {
                         .foregroundStyle(favoritesStore.isFavorite(result) ? Color.yellow : Color.accentColor)
                     Text(favoritesStore.isFavorite(result) ? "Saved" : "Save")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(.primary)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
-                .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
+                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
             .buttonStyle(.plain)
 
@@ -313,14 +313,17 @@ struct PlaceDetailContent: View {
 
     private func secondaryAction(symbol: String, title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
+            // Teal text on 15% teal over dark glass was unreadable on the Duo; the icon keeps
+            // the tint, the label reads in the primary colour on real material.
             VStack(spacing: 3) {
                 Image(systemName: symbol).scaledFont(size: 17, weight: .semibold, relativeTo: .body)
+                    .foregroundStyle(Color.accentColor)
                 Text(title).font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
             }
-            .foregroundStyle(Color.accentColor)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
-            .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
     }

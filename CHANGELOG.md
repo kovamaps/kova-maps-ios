@@ -22,6 +22,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Fixed (Mapbox)
 
+- iPhone Duo closed screen: the weather widget and the 3D/Look Around column no longer pile up at the top-left when a place or directions card leaves little map; both step aside under 300pt of visible map. Category chips fade out at the clock column instead of being cut mid-word. Search suggestions no longer repeat the same place three times. The place card's Save, Call and Website buttons use readable material instead of teal-on-teal.
 - Opening a place card on iPhone Duo's closed screen froze the app: the card's edge-to-edge photo rows measured their own safe-area insets, padded by them, and re-measured forever. The card now measures once at its root.
 - Persist Mapbox Map Matching speed limits for repeat trips using the exact ordered road trace, without storing access tokens; reuse fresh matches for 30 days and retain a 90-day fallback when refresh requests fail. Failed or empty lookups never become cached coverage.
 

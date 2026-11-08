@@ -68,6 +68,8 @@ struct MapScreen: View {
     /// screen anyway, so this multiplies that fraction directly instead of trusting the
     /// measured value.
     @State private var screenHeight: CGFloat = 956
+    /// Measured height of the presented search/place/directions sheet; 0 when none is up.
+    @State private var searchSheetHeight: CGFloat = 0
     @State private var screenWidth: CGFloat = 440
     /// Explore on launch, the way Apple opens. Traffic colouring now belongs to Driving alone —
     /// see `MapMode`.
@@ -701,6 +703,9 @@ struct MapScreen: View {
                 isSearching: $isSearching,
                 focusOnAppear: focusSearchOnAppear
             )
+            // The sheet's real height, not the detent's nominal one: the detents floor at
+            // ~430pt, and on a short window the sheet is taller than the fraction suggests.
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { searchSheetHeight = $0 }
             .presentationDetents(sheetDetents, selection: $searchDetent)
             .presentationDragIndicator(.visible)
             // Unfolded, the card docks down the leading edge beside the map instead of
@@ -1791,7 +1796,7 @@ struct MapScreen: View {
             Spacer()
 
             HStack(alignment: .bottom) {
-                if isCloseEnoughForStreetControls || indoor.isShowing {
+                if showsStreetControls {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
                             if indoor.levels.count > 1 {
@@ -1811,7 +1816,7 @@ struct MapScreen: View {
                     .padding(.bottom, Self.creditsClearance)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                if indoor.isShowing, let venue = indoor.venueName {
+                if indoor.isShowing, visibleMapHeight >= 300, let venue = indoor.venueName {
                     IndoorBrowseButton(venueName: venue) {
                         Haptics.tap()
                         isShowingVenueDirectory = true
@@ -1867,7 +1872,7 @@ struct MapScreen: View {
             }
             Spacer()
             HStack(alignment: .bottom) {
-                if isCloseEnoughForStreetControls || indoor.isShowing || airportIndoor.isShowing {
+                if showsStreetControls {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
                             // Apple stacks the floor above 3D and Look Around inside a venue.
@@ -1896,7 +1901,7 @@ struct MapScreen: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                if let venue = indoor.browseTitle, !navigationViewModel.isActive {
+                if let venue = indoor.browseTitle, !navigationViewModel.isActive, visibleMapHeight >= 300 {
                     IndoorBrowseButton(venueName: venue) {
                         Haptics.tap()
                         isShowingVenueDirectory = true
@@ -2123,6 +2128,20 @@ struct MapScreen: View {
     private var isCloseEnoughForStreetControls: Bool {
         guard let distance = currentCamera?.distance else { return false }
         return distance < 4000
+    }
+
+    /// The 3D / Look Around / floor column, and only while there's map enough to stand it in.
+    private var showsStreetControls: Bool {
+        visibleMapHeight >= 300 && (isCloseEnoughForStreetControls || indoor.isShowing || airportIndoor.isShowing)
+    }
+
+    /// How much map is showing above the sheet. On iPhone Duo's closed screen a resting place
+    /// card leaves about 200pt, and controls that assume a tall map (the weather widget at the
+    /// top, the 3D and Look Around column rising from the sheet) ended up on top of each other.
+    private var visibleMapHeight: CGFloat {
+        guard isSearchSheetPresented, !isSheetDockedLeading else { return screenHeight }
+        let covered = searchSheetHeight > 0 ? searchSheetHeight : mapControlsBottomPadding
+        return screenHeight - covered
     }
 
     @ViewBuilder
@@ -2447,7 +2466,8 @@ struct MapScreen: View {
 
     @ViewBuilder
     private var weatherWidgetOverlay: some View {
-        if let temperature = weatherService.temperature, let symbolName = weatherService.symbolName {
+        if let temperature = weatherService.temperature, let symbolName = weatherService.symbolName,
+           visibleMapHeight >= 300 {
             VStack {
                 HStack {
                     WeatherWidgetView(temperature: temperature, symbolName: symbolName, airQualityIndex: weatherService.airQualityIndex)

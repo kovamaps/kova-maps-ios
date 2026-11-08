@@ -128,7 +128,14 @@ struct HomeCategoryChips: View {
         // Clip sideways to the safe area (a no-op on a regular iPhone, whose sides have none) so
         // the chips stop short of iPhone Duo's status-bar column instead of scrolling under the
         // clock; vertically the glass keeps its room to shadow.
-        .mask(Rectangle().padding(.vertical, -16))
+        .mask {
+            HStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 28)
+            }
+            .padding(.vertical, -16)
+        }
     }
 }
 
