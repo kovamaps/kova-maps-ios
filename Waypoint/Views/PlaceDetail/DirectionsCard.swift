@@ -5,12 +5,8 @@ struct DirectionsCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var viewModel: DirectionsViewModel
-    /// Read (not written) so the card knows whether it's been pulled to full height: at rest it
-    /// pages through routes one at a time, expanded it lists them all, like Apple Maps.
     @Binding var detent: PresentationDetent
-    /// Reports the card's actual content height so the sheet's middle detent can hug it exactly
-    /// — Apple's own directions card ends right where its content does, with no dead space
-    /// below the page dots the way a fixed `.medium` fraction would leave.
+    // Kept for the existing sheet interface; detents stay fixed to avoid layout feedback.
     @Binding var contentHeight: CGFloat
     let onClose: () -> Void
     let onStartNavigation: (RouteOption) -> Void
@@ -23,66 +19,149 @@ struct DirectionsCard: View {
     let onShowSteps: (RouteOption) -> Void
     let onShowConnectionLab: () -> Void
 
+    var isWideLayout = false
+
     @Namespace private var modeNamespace
     @State private var showsTiming = false
+    @State private var showsStops = false
     @State private var transitPreference: MapboxTransitTradeoffs.Preference = .fastest
     @State private var arriveBy = false
     @State private var chosenTime = Date().addingTimeInterval(3600)
 
-    private var isExpanded: Bool { detent == .large }
-    private var isCollapsed: Bool { detent == .directionsCollapsed }
+    private var isExpanded: Bool { detent == .large || isWideLayout }
+    private var isCollapsed: Bool { detent == .directionsCollapsed && !isWideLayout }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Header stays pinned so the close button is reachable at every detent height.
+        VStack(spacing: 8) {
             header
-                .padding(.horizontal)
-                // Collapsed hugs its own content the way Apple's peek does. The 44pt clearance is
-                // sized for the taller detents, where content sits below the header — leaving it
-                // in place when there's nothing underneath is what left the dead band under
-                // "Options".
-                .padding(.top, isCollapsed ? 20 : (viewModel.mode == .transit ? 12 : 44))
-                .padding(.bottom, isCollapsed ? 8 : 4)
-
-            // A ScrollView always fills its container regardless of how tall its content
-            // actually is — that's what left dead space below the route card at rest. Only
-            // scroll once genuinely expanded (a long alternates/transit list can overflow);
-            // at rest the content sizes itself and the sheet detent is measured to match it.
-            // Collapsed shows the header and nothing else. The full card used to stay mounted at
-            // this height, so ~400pt of content overflowed a short sheet and SwiftUI clipped the
-            // top off — which is how the mode picker ended up jammed under the grabber with the
-            // title, Options and close button pushed off screen entirely.
             if !isCollapsed {
-                if isExpanded || dynamicTypeSize.isAccessibilitySize || viewModel.mode == .transit {
-                    ScrollView {
-                        contentStack
-                    }
-                    .scrollIndicators(.hidden)
-                    .scrollBounceBehavior(.basedOnSize)
+                modePicker
+                if isExpanded || dynamicTypeSize.isAccessibilitySize {
+                    ScrollView { contentStack }
+                        .scrollIndicators(.hidden)
+                        .scrollBounceBehavior(.basedOnSize)
                 } else {
-                    contentStack
+                    compactRoutes
+                }
+                if let route = viewModel.selectedRoute, !viewModel.isCalculating {
+                    primaryAction(route)
                 }
             }
         }
-        .fixedSize(horizontal: false, vertical: isCollapsed || (!isExpanded && !dynamicTypeSize.isAccessibilitySize && viewModel.mode != .transit))
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.mode)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.selectedRouteID)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.isCalculating)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isExpanded)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showsTiming)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isCollapsed)
+        .padding(.horizontal, 16)
+        .padding(.top, 16)
+        .padding(.bottom, 8)
         .onChange(of: dynamicTypeSize, initial: true) { _, size in
             if size.isAccessibilitySize { detent = .large }
         }
     }
 
+    private func primaryAction(_ route: RouteOption) -> some View {
+        HStack(spacing: 10) {
+            Button { onShowSteps(route) } label: {
+                Image(systemName: "list.bullet")
+                    .frame(width: 48, height: 48)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 16))
+            .accessibilityLabel("Route details")
+            Button { onStartNavigation(route) } label: {
+                HStack {
+                    Image(systemName: viewModel.mode == .transit ? "tram.fill" : "location.fill")
+                    Text(viewModel.mode == .transit ? "Start journey" : "Start route")
+                    Spacer(minLength: 4)
+                    Image(systemName: "arrow.up.right")
+                }
+                .font(.headline)
+                .padding(.horizontal, 18)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .foregroundStyle(.white)
+                .background(Color.teal.gradient, in: RoundedRectangle(cornerRadius: 16))
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("goButton")
+        }
+    }
+
+    @ViewBuilder private var compactRoutes: some View {
+        if viewModel.isCalculating {
+            ProgressView("Finding your way…").frame(maxWidth: .infinity, minHeight: 100)
+        } else if let error = viewModel.errorMessage {
+            errorView(error)
+        } else if !displayedRoutes.isEmpty {
+            VStack(spacing: 8) {
+                HStack {
+                    Button { detent = .large } label: {
+                        Label("\(displayedRoutes.count) route\(displayedRoutes.count == 1 ? "" : "s")", systemImage: "chevron.up")
+                    }
+                    .font(.caption.weight(.semibold))
+                    Spacer()
+                    if viewModel.mode == .transit { transitPreferencePicker }
+                    else { optionsMenu }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(displayedRoutes) { option in
+                            routeChoice(option)
+                                .containerRelativeFrame(.horizontal, count: displayedRoutes.count == 1 ? 1 : 2, spacing: 8)
+                        }
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("routePager")
+            }
+        }
+    }
+
+    private func routeChoice(_ option: RouteOption) -> some View {
+        let selected = option.id == viewModel.selectedRoute?.id
+        return Button {
+            Haptics.select()
+            viewModel.select(option)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                    Text(option.shortDuration).font(.title3.bold()).monospacedDigit()
+                    Spacer(minLength: 2)
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected ? Color.teal : Color.secondary)
+                }
+                Text(viewModel.mode == .transit ? MapboxJourneyTimeline.arrival(for: option) : "\(arrivalTime(option)) · \(option.formattedDistance)")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                if viewModel.mode == .transit {
+                    HStack(spacing: 4) {
+                        ForEach(Array(option.transitSteps.prefix(3).enumerated()), id: \.offset) { _, step in
+                            LineBadge(step: step)
+                        }
+                        if let fare = option.fare { Text(fare).font(.caption2) }
+                    }
+                } else {
+                    Text(option.hasTraffic ? "Traffic on route" : (option.requiresWalking ? "Includes walking" : (option.passesReportedIncident ? "Reported incident" : (isFastest(option) ? "Fastest route" : option.summary))))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(option.hasTraffic || option.passesReportedIncident ? Color.orange : Color.secondary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.teal.opacity(0.10) : Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(selected ? Color.teal : Color.primary.opacity(0.08), lineWidth: selected ? 1.5 : 1))
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private var contentStack: some View {
         VStack(spacing: 12) {
-            modePicker
-            if viewModel.mode != .transit || isExpanded || viewModel.routeOptions.isEmpty {
+            DisclosureGroup(isExpanded: $showsStops) {
                 endpointsCard
+                optimizeStopsRow
+            } label: {
+                Label(viewModel.stops.isEmpty ? "Trip stops" : "Trip stops · \(viewModel.stops.count) added", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                    .font(.subheadline.weight(.medium))
             }
-            optimizeStopsRow
+            .tint(.secondary)
             if showsTiming {
                 // Grouped and given a transition on purpose: three bare controls appearing
                 // instantly in the middle of the card shoved everything below them down a step,
@@ -126,39 +205,33 @@ struct DirectionsCard: View {
                 }
             }
         }
-        .padding(.horizontal)
-        .padding(.bottom, 0)
+        .padding(.bottom, 4)
     }
 
     // MARK: Header
 
-    /// Share on the left, title + Options in the middle, close on the right — the same header
-    /// Apple Maps keeps pinned whether the directions card is collapsed or expanded.
+    /// Destination stays visible while routes and details scroll below it.
     private var header: some View {
-        HStack(spacing: 12) {
-            ShareLink(item: shareSummary) {
-                headerCircleIcon("square.and.arrow.up")
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(viewModel.destinationTitle).font(.headline).lineLimit(1)
+                Button { showsStops = true; detent = .large } label: {
+                    HStack(spacing: 4) {
+                        Text("From My Location")
+                        if !viewModel.stops.isEmpty { Text("· \(viewModel.stops.count) stops") }
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Edit trip stops")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Share directions")
-
             Spacer(minLength: 0)
-
-            VStack(spacing: 3) {
-                Text("Directions")
-                    .font(.headline)
-                optionsMenu
-            }
-            .fixedSize()
-
-            Spacer(minLength: 0)
-
-            Button(action: onClose) {
-                headerCircleIcon("xmark")
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Close directions")
-            .accessibilityIdentifier("closeDirectionsButton")
+            if isExpanded || viewModel.mode == .transit { optionsMenu }
+            Button(action: onClose) { headerCircleIcon("xmark") }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close directions")
+                .accessibilityIdentifier("closeDirectionsButton")
         }
     }
 
@@ -196,7 +269,7 @@ struct DirectionsCard: View {
                 }
             }
         } label: {
-            Text(viewModel.hasAvoidPreferences ? viewModel.avoidSummary : "Options")
+            Label(viewModel.hasAvoidPreferences ? viewModel.avoidSummary : (viewModel.departureDate != nil || viewModel.arrivalDate != nil ? "Scheduled" : "Options"), systemImage: "slider.horizontal.3")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.blue)
                 .padding(.horizontal, 10)
@@ -435,120 +508,24 @@ struct DirectionsCard: View {
 
     /// At rest the card shows one route at a time; swiping sideways moves through the
     /// alternates and re-highlights the matching line on the map, like Apple Maps.
-    private var pagedRoutes: some View {
-        TabView(selection: pagedSelection) {
-            ForEach(displayedRoutes) { option in
-                routeCard(option, isSelected: false)
-                    .padding(.bottom, 14)
-                    .tag(option.id)
-            }
-        }
-        .tabViewStyle(.page(indexDisplayMode: viewModel.routeOptions.count > 1 ? .always : .never))
-        .indexViewStyle(.page(backgroundDisplayMode: .interactive))
-        // Fixed on purpose: letting this fill the sheet stretched the TabView, which clipped the
-        // route card and laid the page dots over it.
-        //
-        // The route card sits centred in this frame and the dots pin to its bottom, so making it
-        // taller is what moves both down the card — measured against Apple, whose route card
-        // ends ~70px lower and whose dots sit ~30px nearer the card's bottom edge than ours did.
-        .frame(height: 140)
-        .accessibilityIdentifier("routePager")
-    }
+    private var pagedRoutes: some View { compactRoutes }
 
-    /// Swiping the pager is the same act as picking that route, so it drives the map selection.
-    private var pagedSelection: Binding<RouteOption.ID> {
-        Binding(
-            get: { viewModel.selectedRoute?.id ?? viewModel.routeOptions.first?.id ?? UUID() },
-            set: { newValue in
-                guard let option = viewModel.routeOptions.first(where: { $0.id == newValue }) else { return }
-                if viewModel.selectedRoute?.id != newValue {
-                    Haptics.select()
-                }
-                viewModel.select(option)
-            }
-        )
-    }
-
-    /// Pulled to full height, every alternate is listed at once with the selected one outlined.
     private var routeList: some View {
-        VStack(spacing: 12) {
-            ForEach(viewModel.routeOptions) { option in
-                Button {
-                    viewModel.select(option)
-                } label: {
-                    routeCard(option, isSelected: option.id == viewModel.selectedRoute?.id)
-                }
-                .buttonStyle(.plain)
+        VStack(spacing: 8) {
+            HStack {
+                Text("Choose your route").font(.headline)
+                Spacer()
+                ShareLink(item: shareSummary) { Image(systemName: "square.and.arrow.up") }
+                    .accessibilityLabel("Share directions")
             }
+            ForEach(displayedRoutes) { option in routeChoice(option) }
         }
         .accessibilityIdentifier("routeList")
     }
 
-    /// Big duration, ETA · distance, route label, and the GO button — matching Apple Maps (IMG_2274).
-    private func routeCard(_ option: RouteOption, isSelected: Bool) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(option.shortDuration)
-                        .scaledFont(size: 26, weight: .bold, relativeTo: .title)
-                        .foregroundStyle(option.hasTraffic ? .orange : .primary)
-                    if option.hasTraffic {
-                        Image(systemName: "car.side.and.exclamationmark")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    }
-                }
-                Text("\(option.formattedETA) ETA · \(option.formattedDistance)")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.secondary)
-
-                if viewModel.mode == .cycling, option.requiresWalking {
-                    // Google's own step travel modes said so. Nothing here is inferred from the
-                    // shape of the route — if it doesn't say walk, this row doesn't appear.
-                    HStack(spacing: 5) {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .font(.caption2)
-                        Text("May require walking")
-                            .font(.subheadline.weight(.regular))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(.orange)
-                } else if option.passesReportedIncident {
-                    // Only ever set when every alternate goes through the reported problem, so
-                    // this is "there's no way round it", not "we picked the bad one".
-                    HStack(spacing: 5) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.caption2)
-                        Text("Passes a reported incident")
-                            .font(.subheadline.weight(.regular))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(.orange)
-                } else if isFastest(option) {
-                    Text("Fastest")
-                        .font(.subheadline.weight(.regular))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else if !option.summary.isEmpty {
-                    Text(option.summary)
-                        .font(.subheadline.weight(.regular))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer()
-            GoButton {
-                viewModel.select(option)
-                onStartNavigation(option)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18)
-                .stroke(isSelected ? Color.blue : .clear, lineWidth: 2)
-        )
+    private func arrivalTime(_ option: RouteOption) -> String {
+        let arrival = viewModel.arrivalDate ?? (viewModel.departureDate ?? Date()).addingTimeInterval(option.travelTime)
+        return Formatters.bareClockTime.string(from: arrival)
     }
 
     private func isFastest(_ option: RouteOption) -> Bool {
@@ -589,13 +566,6 @@ struct DirectionsCard: View {
                         .compactMap { $0 }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary)
                     JourneyShapeStrip(option: option, compact: false, onTransfer: onShowConnectionLab)
-                    Button { onStartNavigation(option) } label: {
-                        Label("Start journey", systemImage: "arrow.up.right")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity).padding(.vertical, 6)
-                    }
-                    .buttonStyle(.borderedProminent).tint(.teal)
-                    .accessibilityIdentifier("goButton")
                     if isExpanded {
                         Button("Journey details", systemImage: "list.bullet") { onShowSteps(option) }
                             .tint(.teal)
@@ -618,10 +588,14 @@ struct DirectionsCard: View {
                     }
                 }
                 .padding(12)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
             }
             if isExpanded {
-                Text("Alternatives").font(.headline)
+                HStack {
+                    Text("Alternatives").font(.headline)
+                    Spacer()
+                    Button("Connection Lab", action: onShowConnectionLab).font(.caption)
+                }
                 ForEach(displayedRoutes) { option in
                     Button {
                         Haptics.select()
@@ -638,6 +612,8 @@ struct DirectionsCard: View {
                                 Text(option.departureText ?? "Departure ?")
                             }.font(.caption)
                             JourneyShapeStrip(option: option, compact: true, onTransfer: {})
+                            Text(MapboxTransitTradeoffs.summary(option, among: viewModel.routeOptions))
+                                .font(.caption2).foregroundStyle(.secondary)
                             HStack {
                                 Text("\(option.shortDuration) · \(MapboxJourneyTimeline.arrival(for: option))")
                                 Spacer(minLength: 0)
@@ -795,22 +771,6 @@ struct LineBadge: View {
 
 // MARK: - Shared
 
-private struct GoButton: View {
-    let action: () -> Void
-    var body: some View {
-        Button(action: action) {
-            Text("GO")
-                .scaledFont(size: 20, weight: .bold, design: .rounded, relativeTo: .title2)
-                .foregroundStyle(.white)
-                .frame(width: 62, height: 62)
-                .background(Color(red: 0.2, green: 0.82, blue: 0.35), in: RoundedRectangle(cornerRadius: 18))
-                .shadow(color: Color.green.opacity(0.3), radius: 6, y: 3)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("goButton")
-    }
-}
-
 private struct ModeButton: View {
     let mode: DirectionsViewModel.Mode
     let isSelected: Bool
@@ -819,10 +779,12 @@ private struct ModeButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: mode.symbolName)
-                .scaledFont(size: 17, weight: .semibold, relativeTo: .body)
+            VStack(spacing: 3) {
+                Image(systemName: mode.symbolName).font(.system(size: 16, weight: .semibold))
+                Text(mode.label).font(.caption2.weight(.semibold))
+            }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                .frame(minHeight: 44)
                 // Selected reads as the foreground colour against a raised white segment, the
                 // way UISegmentedControl does it; unselected sits back in secondary.
                 .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.55))

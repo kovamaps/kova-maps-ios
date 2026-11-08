@@ -11,28 +11,7 @@ extension PresentationDetent {
     /// Recents — the same partial height Apple Maps starts at before you pull it up.
     static let home = PresentationDetent.custom(HomeDetent.self)
 
-    /// Where the directions card rests. A fixed fraction rather than a measured content height:
-    /// a detent whose value moves makes the whole detent set unstable and breaks the drag.
-    ///
-    /// Sized to the content, not guessed: header ~80 + mode picker ~46 + endpoints ~138 +
-    /// route pager 140 + spacing ~24 ≈ 428pt, against ~440pt at 0.46 on a Pro Max.
-    ///
-    /// The pager needs ~30pt more than the route card itself, because a TabView reserves that
-    /// much of its frame for the page indicator. Sizing it to the card alone clips the card's
-    /// top corners.
-    ///
-    /// This is close to the floor. The rows and route card can't shrink much further without
-    /// looking cramped, so moving the card lower again means finding the height somewhere else
-    /// rather than trimming these again.
-    ///
-    /// The previous pass had this at 0.50 with ~500pt of content, which overflowed and clipped
-    /// the "Directions" header off the top of the card — the content is top aligned, so an
-    /// overflow eats the header first.
-    ///
-    /// A shorter sheet is what moves the whole stack *down* the screen — the content is top
-    /// aligned, so lowering the card's top edge carries the mode picker, endpoints and route
-    /// card down with it. Shrink the content first if you shrink this further; going tighter
-    /// without that clips the route card and drops the page dots onto it.
+    /// Compact route summaries and a pinned action leave room for the map on Duo.
     static let directionsRest = PresentationDetent.custom(DirectionsRestDetent.self)
     /// Apple's collapsed directions peek: title, Options, share and close, and nothing else.
     /// Tall enough for exactly that header and no more.
@@ -50,10 +29,10 @@ struct HomeDetent: CustomPresentationDetent {
     static func height(in context: Context) -> CGFloat? { height(forWindow: context.maxDetentValue) }
 }
 
-/// The directions card's 46%, floored at the ~428pt its content needs (see `directionsRest`).
+/// Fixed compact height: leaves about half the closed Duo display to the map.
 struct DirectionsRestDetent: CustomPresentationDetent {
     static func height(forWindow height: CGFloat) -> CGFloat {
-        min(max(height * 0.46, 428), height * 0.8)
+        min(330, height * 0.55)
     }
 
     static func height(in context: Context) -> CGFloat? { height(forWindow: context.maxDetentValue) }
@@ -100,6 +79,8 @@ struct SearchSheet: View {
         }
     }
 
+    var isWideLayout = false
+
     @State private var activeSheet: ActiveSheet?
 
     @State private var isAddingFavorite = false
@@ -141,7 +122,8 @@ struct SearchSheet: View {
                         isAddingStop = true
                     },
                     onShowSteps: onShowSteps,
-                    onShowConnectionLab: onShowConnectionLab
+                    onShowConnectionLab: onShowConnectionLab,
+                    isWideLayout: isWideLayout
                 )
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             } else if let selected = viewModel.selectedResult, !isSearching {
@@ -277,7 +259,11 @@ struct SearchSheet: View {
             // on the theory that its list needed room, but that made picking transit slam the
             // card to full screen instead of resting like driving does — the list scrolls
             // inside the card, so it doesn't need the whole screen.
-            if active { detent = .directionsRest }
+            if active { detent = isWideLayout ? .large : .directionsRest }
+        }
+        .onChange(of: isWideLayout, initial: true) { _, wide in
+            guard directionsViewModel.isActive else { return }
+            detent = wide ? .large : .directionsRest
         }
         .onChange(of: directionsViewModel.mode) { _, _ in
             guard directionsViewModel.isActive else { return }
