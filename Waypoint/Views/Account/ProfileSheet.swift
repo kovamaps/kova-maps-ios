@@ -9,6 +9,7 @@ struct ProfileSheet: View {
     @Environment(\.dismiss) private var dismiss
     var coordinator: SyncCoordinator
     var favorites: FavoritesStore
+    var recents: RecentSearchesStore? = nil
 
     private let diagnostics = CrashReportingService.shared
 
@@ -20,7 +21,7 @@ struct ProfileSheet: View {
         NavigationStack {
             List {
                 accountSection
-                SettingsSection(favorites: favorites)
+                SettingsSection(favorites: favorites, recents: recents)
                 feedbackSection
                 diagnosticsSection
                 DataSourcesSection()

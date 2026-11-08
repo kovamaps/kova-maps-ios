@@ -40,7 +40,7 @@ final class DirectionsViewModel {
         var usesRoadCamera: Bool { self == .automobile || self == .cycling }
     }
 
-    var mode: Mode = .automobile {
+    var mode: Mode = Mode(rawValue: UserDefaults.standard.string(forKey: Preferences.preferredTravelModeKey) ?? "") ?? .automobile {
         didSet { scheduleCalculation() }
     }
 
@@ -158,6 +158,12 @@ final class DirectionsViewModel {
     private let bicycleService = BicycleRoutesService()
 
     func start(destination: MKMapItem, from origin: CLLocation?) {
+        // Every new trip opens in the preferred mode; switching modes on one trip doesn't
+        // change the preference, the way Apple Maps keeps the two apart.
+        if let preferred = Mode(rawValue: UserDefaults.standard.string(forKey: Preferences.preferredTravelModeKey) ?? ""),
+           preferred != mode, self.destination == nil {
+            mode = preferred
+        }
         self.destination = destination
         self.origin = origin
         scheduleCalculation()

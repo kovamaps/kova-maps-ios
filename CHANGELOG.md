@@ -6,6 +6,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Added (Mapbox)
 
+- Settings gains the essentials from Apple Maps and Google Maps: Preferred Travel (which mode the directions card opens with), Show Traffic, Show Speed Limit, Keep Map North Up, Keep Screen Awake while navigating, and Clear Recent Searches.
+- Driving mode draws live traffic the way Apple Maps does: orange for slow, red for stop-and-go, dark red for jammed, over a dark casing so it reads on any road; free-flowing roads stay the map's colour.
+- iPhone Duo: on the closed screen the place card, directions card and search page ask iOS for the ordinary horizontal status bar instead of the vertical rail, so the card's close and favourite buttons sit in the corners and nothing hides behind the clock.
 - Search page rebuilt (GPT-6 Astra's design): a "Find your next stop" start with a Recent searches card and Near you photos, a Search results header, helpful empty states, and on iPhone Duo's open display a two-column photo grid in a panel that takes 60% of the screen instead of a 400pt box. On the closed screen the results run to the right edge instead of stopping short at the clock column.
 - Directions card redesigned as a route deck: a one-line \"To <place>\" header with one options button (leave time, avoidances, steps, share), a trip row that opens the stops editor, the chosen route as a hero with duration, arrival, distance, fact chips and a full-width Go, and the other routes as a chip row at rest or a full list when pulled up or on iPhone Duo's open display.
 - Search page: the best match gets a tinted card with a labelled Go button, and a typed query that has no matches yet says so instead of showing a blank list.

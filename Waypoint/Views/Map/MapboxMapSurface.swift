@@ -124,6 +124,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var glide = false
     var followsPuck = false
     var courseUp = false
+    /// Live congestion on the roads in Driving mode (and on a drive). Off from Settings.
+    var showsTraffic = true
     var topCoverage: CGFloat = 0
     /// Extra room the top-right credits and scale bar step down by, so the home screen's glass
     /// search pill, chips and layers button never cover the required Mapbox attribution.
@@ -166,31 +168,6 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     TapInteraction(.layer("waypoint-indoor-dots"), action: selectIndoorPlace)
                     TapInteraction(.layer("waypoint-indoor-connectors"), action: selectIndoorPlace)
                     TapInteraction(.layer("waypoint-indoor-gates"), action: selectIndoorPlace)
-                    if mode == .driving {
-                        VectorSource(id: "waypoint-traffic")
-                            .url("mapbox://mapbox.mapbox-traffic-v1")
-                        LineLayer(id: "waypoint-traffic-lines", source: "waypoint-traffic")
-                            .sourceLayer("traffic")
-                            .slot(.middle)
-                            // Grows with zoom so traffic reads as the point of the mode at city
-                            // scale and still sits inside the road when you're close in.
-                            .lineWidth(Exp(.interpolate) {
-                                Exp(.linear)
-                                Exp(.zoom)
-                                10; 1.5
-                                14; 3.5
-                                17; 7
-                            })
-                            .lineCap(.round)
-                            .lineOpacity(0.85)
-                            .lineColor(Exp(.match) {
-                                Exp(.get) { "congestion" }
-                                "moderate"; UIColor.systemOrange
-                                "heavy"; UIColor.systemRed
-                                "severe"; UIColor.systemPurple
-                                UIColor.clear
-                            })
-                    }
                 }
                 .mapStyle(mode == .satellite
                           ? .standardSatellite(lightPreset: lightPreset)
@@ -225,7 +202,13 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     DispatchQueue.main.async { onImageryUnavailable() }
                 }
                 .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
+                .onStyleLoaded { _ in
+                    // A style reload (mode or light change) drops every layer added by hand,
+                    // so traffic is re-added whenever the style comes back.
+                    if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic) }
+                }
                 .onMapLoaded { _ in
+                    if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic) }
                     // Hold more decoded tiles in memory than the default screen-sized budget, so
                     // zooming back out or swinging the map around after a fold/unfold redraws
                     // from memory instead of re-parsing tiles and flashing blank squares.
@@ -258,6 +241,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                           distance: MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
                                                                               height: geometry.size.height),
                                           heading: camera.bearing, pitch: camera.pitch)))
+                }
+                .onChange(of: showsTraffic) { _, enabled in
+                    if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && enabled) }
                 }
                 .onChange(of: puck) { _, value in
                     if !reduceMotion { glideDriver.setFix(value) } else { puckFeed.push(value) }
@@ -782,3 +768,73 @@ final class MapboxGlideDriver: NSObject {
     }
 }
 
+
+
+// MARK: - Traffic
+
+/// Live congestion drawn over the roads, the way Apple Maps does it: orange for slow, red for
+/// stop-and-go, dark red for jammed, over a dark casing so it reads on any road colour.
+/// Free-flowing roads are left alone, which is what makes the bad ones stand out.
+///
+/// Added to the style by hand rather than as declarative map content: declared as content the
+/// source was torn down and re-requested on every view update (the tile requests kept coming
+/// back cancelled) and nothing ever drew.
+enum MapboxTrafficLayers {
+    static let sourceID = "waypoint-traffic"
+    static let casingID = "waypoint-traffic-casing"
+    static let lineID = "waypoint-traffic-lines"
+
+    /// One layer per level with a plain colour. A single layer colouring by a `match`
+    /// expression drew every congested stretch in the fallback colour on the simulator, so the
+    /// levels are kept apart where nothing can go wrong.
+    static let levels: [(name: String, color: UIColor)] = [
+        ("moderate", UIColor(red: 1.0, green: 0.62, blue: 0.0, alpha: 1)),
+        ("heavy", UIColor(red: 0.93, green: 0.16, blue: 0.16, alpha: 1)),
+        ("severe", UIColor(red: 0.55, green: 0.05, blue: 0.08, alpha: 1)),
+    ]
+
+    static func sync(on map: MapboxMap, enabled: Bool) {
+        do {
+            let layerIDs = levels.map { "\(lineID)-\($0.name)" } + [casingID, lineID]
+            guard enabled else {
+                for id in layerIDs where map.layerExists(withId: id) { try map.removeLayer(withId: id) }
+                if map.sourceExists(withId: sourceID) { try map.removeSource(withId: sourceID) }
+                return
+            }
+            if !map.sourceExists(withId: sourceID) {
+                var source = VectorSource(id: sourceID)
+                source.url = "mapbox://mapbox.mapbox-traffic-v1"
+                try map.addSource(source)
+            }
+            for level in levels {
+                let id = "\(lineID)-\(level.name)"
+                guard !map.layerExists(withId: id) else { continue }
+                var line = LineLayer(id: id, source: sourceID)
+                line.sourceLayer = "traffic"
+                line.slot = .middle
+                line.filter = Exp(.eq) { Exp(.get) { "congestion" }; level.name }
+                line.lineCap = .constant(.round)
+                line.lineJoin = .constant(.round)
+                line.lineOpacity = .constant(0.95)
+                line.lineWidth = .expression(Exp(.interpolate) {
+                    Exp(.linear); Exp(.zoom)
+                    9; 1.5
+                    13; 3
+                    16; 6
+                    19; 11
+                })
+                // The dark edge Apple draws around its traffic so it reads on any road colour.
+                line.lineBorderWidth = .constant(1.5)
+                line.lineBorderColor = .constant(StyleColor(UIColor(white: 0.05, alpha: 0.8)))
+                line.lineColor = .constant(StyleColor(level.color))
+                // Standard's 3D lighting shades every layer; at dusk and night that turned
+                // the orange and red to near-black. Full emissive strength keeps the colours
+                // as drawn, which is how Standard's own road labels stay readable at night.
+                line.lineEmissiveStrength = .constant(1)
+                try map.addLayer(line)
+            }
+        } catch {
+            Logger.mapStyle.error("Traffic layers failed: \(error.localizedDescription)")
+        }
+    }
+}

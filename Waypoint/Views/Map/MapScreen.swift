@@ -674,7 +674,7 @@ struct MapScreen: View {
                     lastCameraAnimation = .distantPast
                     // Zoom straight into the user's pin the moment GO is tapped, instead of
                     // waiting for the next GPS fix to snap the camera into follow-mode.
-                    isNavigationNorthUp = false
+                    isNavigationNorthUp = Preferences.navigationNorthUp()
                     trackingMode = .follow
                     if let location = viewModel.currentLocation {
                         // Same course-up camera the trip will hold from here, so tapping GO
@@ -710,6 +710,7 @@ struct MapScreen: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { searchSheetHeight = $0 }
             .presentationDetents(sheetDetents, selection: $searchDetent)
             .presentationDragIndicator(.visible)
+            .horizontalStatusBarOnDuo(true)
             // Unfolded, the card docks down the leading edge beside the map instead of
             // floating over the middle of it.
             .waypointSheetPlacement(isWide: isWideLayout)
@@ -762,7 +763,7 @@ struct MapScreen: View {
         .sheet(item: $homeSheet) { sheet in
             switch sheet {
             case .profile:
-                ProfileSheet(coordinator: searchViewModel.syncCoordinator, favorites: searchViewModel.favoritesStore)
+                ProfileSheet(coordinator: searchViewModel.syncCoordinator, favorites: searchViewModel.favoritesStore, recents: searchViewModel.recentsStore)
             case .mapModes:
                 MapModesCard(mode: $mapMode, look: $mapLook, onClose: { homeSheet = nil })
                     .presentationDetents([.height(300)])
@@ -825,6 +826,10 @@ struct MapScreen: View {
             guard detent == .directionsCollapsed, !navigationViewModel.isActive,
                   let selected = directionsViewModel.selectedRoute else { return }
             viewModel.fitCamera(toRoute: selected.boundingMapRect)
+        }
+        .onChange(of: navigationViewModel.isActive, initial: true) { _, active in
+            // Both Apple and Google keep the screen on for a trip; Settings can turn it off.
+            UIApplication.shared.isIdleTimerDisabled = active && Preferences.keepsScreenAwake()
         }
         .onChange(of: directionsViewModel.isActive) { oldValue, active in
             if active {
@@ -924,6 +929,7 @@ struct MapScreen: View {
             glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion,
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
+            showsTraffic: Preferences.showsTraffic(),
             topCoverage: navBannerHeight + topSafeArea + 8,
             ornamentBottomInset: isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
@@ -948,6 +954,10 @@ struct MapScreen: View {
         // snapshots time out, so a launch argument hides it from the automation.
         .accessibilityHidden(ProcessInfo.processInfo.arguments.contains("-WaypointAuditHidesMap"))
         .ignoresSafeArea()
+        // The vertical status rail goes back to a horizontal bar whenever a card or the search
+        // page is up: that's when the right edge is wanted for buttons and content. The window's
+        // root is where SwiftUI reads this from; the sheet carries its own copy below.
+        .horizontalStatusBarOnDuo(isSearchSheetPresented || isShowingSearchScreen)
         .sheet(isPresented: $isShowingVenueDirectory) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.pois) { poi in
                 if !poi.floors.contains(indoor.selectedLevel ?? .nan), let level = poi.floors.first { indoor.selectedLevel = level }
@@ -2255,7 +2265,7 @@ struct MapScreen: View {
                                 .padding(.top, 6)
                         }
 
-                        if directionsViewModel.mode == .automobile, let limit = speedLimitService.display {
+                        if directionsViewModel.mode == .automobile, Preferences.showsSpeedLimit(), let limit = speedLimitService.display {
                             HStack {
                                 SpeedLimitSign(speedLimit: limit.value, unitLabel: limit.unit)
                                     .padding(.leading, 16)

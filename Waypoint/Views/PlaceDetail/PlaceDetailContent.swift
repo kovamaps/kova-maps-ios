@@ -163,8 +163,10 @@ struct PlaceDetailContent: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("closeDetailButton")
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 12)
+        // Right in the corners, the way Apple's close button sits: the card already measures the
+        // status rail, and with the bar back to horizontal there's nothing in the corner to avoid.
+        .padding(.horizontal, 8)
+        .padding(.top, 8)
     }
 
     private var isFavorite: Bool {

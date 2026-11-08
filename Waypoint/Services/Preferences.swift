@@ -43,6 +43,26 @@ enum Preferences {
     static let avoidTollsKey = "waypoint.avoidTolls"
     static let avoidHighwaysKey = "waypoint.avoidHighways"
     static let voiceMutedKey = "waypoint.voiceMuted"
+    /// The mode the directions card opens in. Apple Maps calls this "Preferred Type of Travel".
+    static let preferredTravelModeKey = "waypoint.preferredTravelMode"
+    /// The speed-limit sign while driving; Apple Maps and Google Maps both let you hide it.
+    static let showsSpeedLimitKey = "waypoint.showsSpeedLimit"
+    /// Start a drive north-up instead of heading-up, the Google Maps "Keep map north up" option.
+    static let navigationNorthUpKey = "waypoint.navigationNorthUp"
+    /// Keep the screen on while navigating, which both apps do and both let you turn off.
+    static let keepsScreenAwakeKey = "waypoint.keepsScreenAwake"
+    /// Live congestion colours on the roads in Driving mode and during a drive.
+    static let showsTrafficKey = "waypoint.showsTraffic"
+
+    /// Toggles that default to on read `true` when nothing was ever stored.
+    static func bool(_ key: String, default fallback: Bool, _ defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) == nil ? fallback : defaults.bool(forKey: key)
+    }
+
+    static func showsSpeedLimit(_ defaults: UserDefaults = .standard) -> Bool { bool(showsSpeedLimitKey, default: true, defaults) }
+    static func navigationNorthUp(_ defaults: UserDefaults = .standard) -> Bool { bool(navigationNorthUpKey, default: false, defaults) }
+    static func keepsScreenAwake(_ defaults: UserDefaults = .standard) -> Bool { bool(keepsScreenAwakeKey, default: true, defaults) }
+    static func showsTraffic(_ defaults: UserDefaults = .standard) -> Bool { bool(showsTrafficKey, default: true, defaults) }
 
     static func distanceUnit(_ defaults: UserDefaults = .standard) -> DistanceUnit {
         DistanceUnit(rawValue: defaults.string(forKey: distanceUnitKey) ?? "") ?? .automatic

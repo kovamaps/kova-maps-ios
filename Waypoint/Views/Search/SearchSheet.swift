@@ -244,6 +244,8 @@ struct SearchSheet: View {
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        // The sheet is its own presentation, so it asks for the horizontal status bar itself.
+        .horizontalStatusBarOnDuo(true)
         .task {
             guard isSearching else { return }
             viewModel.loadDiscover()
@@ -302,7 +304,7 @@ struct SearchSheet: View {
         .sheet(item: $activeSheet) { sheet in
             switch sheet {
             case .profile:
-                ProfileSheet(coordinator: viewModel.syncCoordinator, favorites: viewModel.favoritesStore)
+                ProfileSheet(coordinator: viewModel.syncCoordinator, favorites: viewModel.favoritesStore, recents: viewModel.recentsStore)
             case .savedList(let list):
                 SavedListSheet(
                     list: list,

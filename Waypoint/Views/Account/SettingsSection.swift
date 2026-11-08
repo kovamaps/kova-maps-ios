@@ -12,12 +12,31 @@ struct SettingsSection: View {
     @AppStorage(Preferences.avoidHighwaysKey) private var avoidHighways = false
     @AppStorage(Preferences.voiceMutedKey) private var voiceMuted = false
     @AppStorage(ParkedCarStore.rememberParkingKey) private var rememberParking = true
+    @AppStorage(Preferences.preferredTravelModeKey) private var preferredTravelMode = DirectionsViewModel.Mode.automobile.rawValue
+    @AppStorage(Preferences.showsSpeedLimitKey) private var showsSpeedLimit = true
+    @AppStorage(Preferences.navigationNorthUpKey) private var navigationNorthUp = false
+    @AppStorage(Preferences.keepsScreenAwakeKey) private var keepsScreenAwake = true
+    @AppStorage(Preferences.showsTrafficKey) private var showsTraffic = true
+    @State private var isConfirmingClearRecents = false
+    var recents: RecentSearchesStore? = nil
     private let parkedCar = ParkedCarStore.shared
 
     var body: some View {
         Section("Home & Work") {
             shortcutRow(.home)
             shortcutRow(.work)
+        }
+
+        Section {
+            Picker("Preferred Travel", selection: $preferredTravelMode) {
+                ForEach(DirectionsViewModel.Mode.allCases, id: \.rawValue) { mode in
+                    Label(mode.label, systemImage: mode.symbolName).tag(mode.rawValue)
+                }
+            }
+        } header: {
+            Text("Directions")
+        } footer: {
+            Text("Which way to travel the directions card opens with.")
         }
 
         Section {
@@ -31,6 +50,7 @@ struct SettingsSection: View {
             Picker("Map Light", selection: $mapLook) {
                 ForEach(MapLook.allCases) { Label($0.title, systemImage: $0.symbol).tag($0.rawValue) }
             }
+            Toggle("Show Traffic", isOn: $showsTraffic)
         } header: {
             Text("Map")
         } footer: {
@@ -41,6 +61,9 @@ struct SettingsSection: View {
             Toggle("Avoid Tolls", isOn: $avoidTolls)
             Toggle("Avoid Highways", isOn: $avoidHighways)
             Toggle("Spoken Directions", isOn: Binding(get: { !voiceMuted }, set: { voiceMuted = !$0 }))
+            Toggle("Show Speed Limit", isOn: $showsSpeedLimit)
+            Toggle("Keep Map North Up", isOn: $navigationNorthUp)
+            Toggle("Keep Screen Awake", isOn: $keepsScreenAwake)
             Toggle("Remember Where I Park", isOn: $rememberParking)
             if let car = parkedCar.parkedCar {
                 Button(role: .destructive) { parkedCar.forget() } label: {
@@ -51,6 +74,23 @@ struct SettingsSection: View {
             Text("Driving")
         } footer: {
             Text("Starting choices for new routes; you can still change them on each route's Options menu. When a drive ends, Waypoint pins where you parked so you can walk back to it.")
+        }
+
+        historySection
+    }
+
+    @ViewBuilder
+    private var historySection: some View {
+        if let recents {
+            Section("History") {
+                Button("Clear Recent Searches", role: .destructive) { isConfirmingClearRecents = true }
+                    .disabled(recents.recents.isEmpty)
+                    .confirmationDialog("Clear recent searches?", isPresented: $isConfirmingClearRecents, titleVisibility: .visible) {
+                        Button("Clear \(recents.recents.count) Recent\(recents.recents.count == 1 ? "" : "s")", role: .destructive) {
+                            recents.clear()
+                        }
+                    }
+            }
         }
     }
 

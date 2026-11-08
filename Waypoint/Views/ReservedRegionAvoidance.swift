@@ -1,6 +1,19 @@
 import SwiftUI
 
 extension View {
+    /// On iPhone Duo's closed screen iOS stacks the clock and status icons in a vertical rail
+    /// down the right edge, which eats the corner every card wants for its buttons. Apps can
+    /// ask for the ordinary horizontal bar instead (TikTok does, for its full-screen feed); the
+    /// sheet and the search page do the same, so their corners are theirs again.
+    @ViewBuilder
+    func horizontalStatusBarOnDuo(_ enabled: Bool) -> some View {
+        if #available(iOS 27.1, *) {
+            toolbarVerticalBehavior(enabled ? .disabled : .automatic)
+        } else {
+            self
+        }
+    }
+
     /// Lets a photo run edge to edge across a card whose content is inset for iPhone Duo's
     /// status-bar column. The safe area reserves that whole right edge though the status bar
     /// only sits in the top corner, so a card that honours it everywhere framed its photos with
