@@ -21,6 +21,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 - Send Feedback in the Profile sheet: report a bug, an idea, wrong map or transit data, or anything else, with an optional reply email when signed out, an optional screenshot, and diagnostics (app/iOS version, device model, renderer, map mode; approximate location only if opted in). Reports go to a write-only Supabase `feedback` table and private `feedback-screenshots` bucket, are queued on disk and retried on launch or reconnect when sending fails, and are limited to one every 30 seconds. Shaking the phone opens the form with a screenshot of the current screen.
 
 ### Fixed (Mapbox)
+- Fit transit journeys on narrow, short screens with merged walks, minute labels, line-coloured alternatives, and earliest-arrival comparisons.
 
 - iPhone Duo closed screen: the weather widget and the 3D/Look Around column no longer pile up at the top-left when a place or directions card leaves little map; both step aside under 300pt of visible map. Category chips fade out at the clock column instead of being cut mid-word. Search suggestions no longer repeat the same place three times. The place card's Save, Call and Website buttons use readable material instead of teal-on-teal.
 - Opening a place card on iPhone Duo's closed screen froze the app: the card's edge-to-edge photo rows measured their own safe-area insets, padded by them, and re-measured forever. The card now measures once at its root.

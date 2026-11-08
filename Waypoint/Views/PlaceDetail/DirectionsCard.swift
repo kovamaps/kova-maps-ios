@@ -41,7 +41,7 @@ struct DirectionsCard: View {
                 // sized for the taller detents, where content sits below the header — leaving it
                 // in place when there's nothing underneath is what left the dead band under
                 // "Options".
-                .padding(.top, isCollapsed ? 20 : 44)
+                .padding(.top, isCollapsed ? 20 : (viewModel.mode == .transit ? 12 : 44))
                 .padding(.bottom, isCollapsed ? 8 : 4)
 
             // A ScrollView always fills its container regardless of how tall its content
@@ -79,7 +79,9 @@ struct DirectionsCard: View {
     private var contentStack: some View {
         VStack(spacing: 12) {
             modePicker
-            endpointsCard
+            if viewModel.mode != .transit || isExpanded || viewModel.routeOptions.isEmpty {
+                endpointsCard
+            }
             optimizeStopsRow
             if showsTiming {
                 // Grouped and given a transition on purpose: three bare controls appearing
@@ -116,7 +118,6 @@ struct DirectionsCard: View {
                 errorView(errorMessage)
             } else if !viewModel.routeOptions.isEmpty {
                 if viewModel.mode == .transit {
-                    transitPreferencePicker
                     transitList
                 } else if isExpanded {
                     routeList
@@ -561,100 +562,100 @@ struct DirectionsCard: View {
     }
 
     private var transitPreferencePicker: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if viewModel.routeOptions.count > 1 {
-                HStack {
-                    Text("Prioritize")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Picker("Transit priority", selection: $transitPreference) {
-                        ForEach(MapboxTransitTradeoffs.Preference.allCases) { preference in
-                            Text(preference.rawValue).tag(preference)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .accessibilityIdentifier("transitPriorityPicker")
-                    .onChange(of: transitPreference) { _, _ in
-                        if let best = displayedRoutes.first { viewModel.select(best) }
-                    }
-                }
+        Picker("Prioritize", selection: $transitPreference) {
+            ForEach(MapboxTransitTradeoffs.Preference.allCases) { preference in
+                Text(preference.rawValue).tag(preference)
             }
-
         }
-
+        .pickerStyle(.menu)
+        .accessibilityIdentifier("transitPriorityPicker")
+        .onChange(of: transitPreference) { _, _ in
+            if let best = displayedRoutes.first { viewModel.select(best) }
+        }
     }
 
     // MARK: Transit — journey timeline
 
     private var transitList: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             if let option = viewModel.selectedRoute {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("YOUR JOURNEY")
-                        .font(.caption.weight(.bold)).tracking(2).foregroundStyle(.teal)
-                    Text(option.shortDuration)
-                        .font(.largeTitle.bold())
-                    Text([option.departureText, MapboxJourneyTimeline.arrival(for: option), option.fare]
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(option.shortDuration).font(.title2.bold())
+                        Spacer(minLength: 4)
+                        transitPreferencePicker
+                    }
+                    Text([option.departureText, MapboxJourneyTimeline.arrival(for: option)]
                         .compactMap { $0 }.joined(separator: " · "))
-                        .font(.subheadline).foregroundStyle(.secondary)
-                    Text(MapboxTransitTradeoffs.summary(option, among: viewModel.routeOptions))
-                        .font(.subheadline)
-                        .accessibilityIdentifier("transitTradeoffSummary")
-                    JourneyShapeStrip(option: option, compact: false) {
-                        onShowConnectionLab()
-                    }
-                    ForEach(MapboxConnectionLab.connections(for: option)) { connection in
-                        Button {
-                            onShowConnectionLab()
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Label("\(connection.arrivingLine) → \(connection.departingLine)",
-                                      systemImage: "arrow.triangle.branch")
-                                    .font(.headline)
-                                Text(connection.departureStop).font(.subheadline)
-                                Text(cushionLabel(connection)).font(.subheadline)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12)
-                            .background(.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Opens Connection Lab to test a delay")
-                    }
-                    Text("Scheduled times · short segments have a minimum visible width. Unknown durations are marked ?.")
                         .font(.caption).foregroundStyle(.secondary)
-                    Button("Journey details", systemImage: "list.bullet") { onShowSteps(option) }
-                        .tint(.teal)
+                    JourneyShapeStrip(option: option, compact: false, onTransfer: onShowConnectionLab)
                     Button { onStartNavigation(option) } label: {
                         Label("Start journey", systemImage: "arrow.up.right")
                             .font(.headline)
-                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
                     .buttonStyle(.borderedProminent).tint(.teal)
                     .accessibilityIdentifier("goButton")
+                    if isExpanded {
+                        Button("Journey details", systemImage: "list.bullet") { onShowSteps(option) }
+                            .tint(.teal)
+                        if let fare = option.fare { Text(fare).font(.caption) }
+                        ForEach(MapboxConnectionLab.connections(for: option)) { connection in
+                            Button { onShowConnectionLab() } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Label("\(connection.arrivingLine) → \(connection.departingLine)",
+                                          systemImage: "arrow.triangle.branch")
+                                    Text(connection.departureStop)
+                                    Text(cushionLabel(connection))
+                                }.font(.subheadline)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Opens Connection Lab to test a delay")
+                        }
+                    } else {
+                        Button("Journey details & alternatives", systemImage: "chevron.up") { detent = .large }
+                            .font(.caption).tint(.teal)
+                    }
                 }
-                .padding(16)
+                .padding(12)
                 .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
             }
-            ForEach(displayedRoutes.filter { $0.id != viewModel.selectedRoute?.id }) { option in
-                Button {
-                    Haptics.select()
-                    viewModel.select(option)
-                } label: {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("\(option.shortDuration) · \(MapboxJourneyTimeline.arrival(for: option))")
-                            .font(.headline)
-                        JourneyShapeStrip(option: option, compact: true, onTransfer: {})
-                        Text(MapboxTransitTradeoffs.summary(option, among: viewModel.routeOptions))
-                            .font(.caption).foregroundStyle(.secondary)
+            if isExpanded {
+                Text("Alternatives").font(.headline)
+                ForEach(displayedRoutes) { option in
+                    Button {
+                        Haptics.select()
+                        viewModel.select(option)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 5) {
+                                ForEach(Array(option.transitSteps.enumerated()), id: \.offset) { _, step in
+                                    LineBadge(step: step)
+                                }
+                                Text(MapboxTransitTradeoffs.walkingMinutes(option).map { "\($0) min walk" } ?? "? walk")
+                                    .accessibilityLabel(MapboxTransitTradeoffs.walkingMinutes(option).map { "\($0) minutes walking" } ?? "Walking duration unavailable")
+                                Spacer(minLength: 0)
+                                Text(option.departureText ?? "Departure ?")
+                            }.font(.caption)
+                            JourneyShapeStrip(option: option, compact: true, onTransfer: {})
+                            HStack {
+                                Text("\(option.shortDuration) · \(MapboxJourneyTimeline.arrival(for: option))")
+                                Spacer(minLength: 0)
+                                if let tag = MapboxTransitTradeoffs.arrivalTag(option, among: viewModel.routeOptions) {
+                                    Text(tag)
+                                }
+                            }.font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14))
+                        .overlay(RoundedRectangle(cornerRadius: 14)
+                            .stroke(option.id == viewModel.selectedRoute?.id ? Color.teal : .clear, lineWidth: 2))
                     }
-                    .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14))
+                    .buttonStyle(.plain)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(option.id == viewModel.selectedRoute?.id ? .isSelected : [])
+                    .accessibilityHint("Select this journey")
                 }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: .combine)
-                .accessibilityHint("Select this journey via " + option.transitSteps.map(\.displayLine).joined(separator: ", "))
             }
         }
     }
@@ -682,56 +683,63 @@ private struct JourneyShapeStrip: View {
     let option: RouteOption
     let compact: Bool
     let onTransfer: () -> Void
-    @ScaledMetric(relativeTo: .caption) private var cellWidth = 52.0
-    @ScaledMetric(relativeTo: .caption) private var stripHeight = 72.0
+    @ScaledMetric(relativeTo: .caption) private var stripHeight = 58.0
 
     var body: some View {
         let segments = MapboxJourneyTimeline.segments(for: option)
         GeometryReader { geometry in
-            let minimum = compact ? 18.0 : cellWidth
+            let gap = min(4.0, geometry.size.width / Double(max(1, segments.count * 2)))
             let widths = MapboxJourneyTimeline.widths(segments.map(\.seconds),
-                available: max(0, geometry.size.width - Double(max(0, segments.count - 1)) * 4),
-                minimum: minimum)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
-                        if case .transfer = segment.kind, !compact {
-                            Button(action: onTransfer) { cell(segment, width: widths[index]) }
-                                .buttonStyle(.plain)
-                                .accessibilityHint("Opens Connection Lab")
-                        } else {
-                            cell(segment, width: widths[index])
-                        }
+                available: max(0, geometry.size.width - Double(max(0, segments.count - 1)) * gap),
+                minimum: compact ? 24 : 48)
+            HStack(spacing: gap) {
+                ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
+                    if case .transfer = segment.kind, !compact {
+                        Button(action: onTransfer) { cell(segment, width: widths[index], crowded: segments.count > 5) }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Opens Connection Lab")
+                    } else {
+                        cell(segment, width: widths[index], crowded: segments.count > 5)
                     }
                 }
             }
         }
-        .frame(height: compact ? 18 : stripHeight)
-        .accessibilityHidden(compact)
+        .frame(height: compact ? 22 : stripHeight)
     }
 
-    private func cell(_ segment: MapboxJourneyTimeline.Segment, width: Double) -> some View {
-        VStack(spacing: 5) {
-            if !compact {
-                switch segment.kind {
-                case .ride(let index): LineBadge(step: option.transitSteps[index])
-                case .walk: Image(systemName: "figure.walk")
-                case .transfer: Image(systemName: "hourglass")
-                case .arrive: Image(systemName: "flag.checkered")
-                }
-            }
-            RoundedRectangle(cornerRadius: compact ? 3 : 4)
+    private func cell(_ segment: MapboxJourneyTimeline.Segment, width: Double, crowded: Bool) -> some View {
+        VStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 5)
                 .fill(color(segment))
-                .frame(height: compact ? 12 : 8)
+                .frame(height: 22)
+                .overlay {
+                    Group {
+                        switch segment.kind {
+                        case .ride(let index): Text(option.transitSteps[index].displayLine).bold()
+                        case .walk: Image(systemName: "figure.walk")
+                        case .transfer: Image(systemName: "hourglass")
+                        case .arrive: Image(systemName: "flag.checkered")
+                        }
+                    }
+                    .font(.caption2).foregroundStyle(.white)
+                    .lineLimit(1).minimumScaleFactor(0.3)
+                    .frame(maxWidth: max(0, width - 2))
+                }
             if !compact {
-                Text(label(segment)).font(.caption2.weight(.semibold))
-                    .lineLimit(1)
+                Text(crowded && !isRide(segment) ? (label(segment) == "?" ? "?" : "…") : label(segment))
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.4)
             }
         }
-        .frame(width: width, height: compact ? 18 : stripHeight)
+        .frame(width: width, height: compact ? 22 : stripHeight)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel(segment))
+    }
+
+    private func isRide(_ segment: MapboxJourneyTimeline.Segment) -> Bool {
+        if case .ride = segment.kind { return true }
+        return false
     }
 
     private func color(_ segment: MapboxJourneyTimeline.Segment) -> Color {
@@ -745,8 +753,7 @@ private struct JourneyShapeStrip: View {
 
     private func label(_ segment: MapboxJourneyTimeline.Segment) -> String {
         if case .arrive = segment.kind { return "Arrive" }
-        guard let seconds = segment.seconds, seconds.isFinite, seconds >= 0 else { return "?" }
-        return MapboxConnectionLab.duration(seconds)
+        return MapboxJourneyTimeline.durationLabel(segment.seconds)
     }
 
     private func accessibilityLabel(_ segment: MapboxJourneyTimeline.Segment) -> String {
