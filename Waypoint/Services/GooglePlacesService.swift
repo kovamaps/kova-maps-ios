@@ -126,7 +126,10 @@ struct GooglePlacesService {
         guard isConfigured else { throw GooglePlacesError.missingAPIKey }
         if let cached = await DetailsCache.place(forID: placeID) { return cached }
 
-        var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places/\(placeID)")!)
+        guard let url = URL(string: "https://places.googleapis.com/v1/places/\(placeID)") else {
+            throw URLError(.badURL)
+        }
+        var request = URLRequest(url: url)
         request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
         GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
         request.setValue(Self.detailFields, forHTTPHeaderField: "X-Goog-FieldMask")
