@@ -614,8 +614,19 @@ struct MapScreen: View {
         // already gets it). Same content, same detents, same bindings.
         .overlay(alignment: .bottom) {
             if isSearchSheetPresented, usesInlineCard {
-                inlineCard
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                // Measured here, on the window itself, rather than from `screenHeight`: that
+                // value shrinks as the tab bar hides, which is the moment the card appears.
+                GeometryReader { window in
+                    // Safe-area aware on purpose: the insets are the status bar and the home
+                    // indicator. The tab bar's inset can linger for a frame as it hides, so
+                    // the bottom is capped at the indicator's size.
+                    let top = window.safeAreaInsets.top
+                    let bottom = min(window.safeAreaInsets.bottom, 40)
+                    inlineCard(window: window.size.height + top + bottom, topInset: top, bottomInset: bottom)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                        .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
+                }
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .sheet(isPresented: .constant(isSearchSheetPresented && !usesInlineCard)) {
@@ -733,8 +744,24 @@ struct MapScreen: View {
         .onChange(of: navigationViewModel.isActive) { oldValue, active in
             if !active && oldValue == true {
                 voiceGuidance.stop()
-                if let currentCamera, currentCamera.pitch > 1 {
-                    viewModel.resetTo2D(from: currentCamera)
+                // The trip is over: Apple Maps goes back to the plain map, not the place
+                // you just arrived at, and the tilted driving camera comes back flat and
+                // centred on you.
+                searchViewModel.clearSelection()
+                viewModel.navigationUsesRoadCamera = false
+                viewModel.navigationIsWalking = false
+                trackingMode = .follow
+                animateCamera(duration: 0.6) {
+                    viewModel.recenterOnUser(camera: currentCamera.map { camera in
+                        MapCamera(centerCoordinate: camera.centerCoordinate, distance: max(camera.distance, 1200), heading: 0, pitch: 0)
+                    })
+                }
+                // The last navigation fix can land after this and re-tilt the camera; flatten
+                // again once it has settled.
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(900))
+                    guard !navigationViewModel.isActive, let camera = currentCamera, camera.pitch > 1 else { return }
+                    animateCamera(duration: 0.4) { viewModel.resetTo2D(from: camera) }
                 }
             }
         }
@@ -1356,14 +1383,15 @@ struct MapScreen: View {
     /// back and forth with it.
     private var usesInlineCard: Bool { hasStatusRail && !isWideLayout }
 
-    private func inlineHeight(for detent: PresentationDetent) -> CGFloat {
-        // `screenHeight` is the safe-area height; the card runs to the bottom edge and up to
-        // the status bar, so the window's full height minus the bar is the ceiling.
-        if detent == .large { return screenHeight + bottomSafeArea - 6 }
-        if detent == .directionsCollapsed { return 78 + bottomSafeArea }
-        if detent == .directionsRest { return DirectionsRestDetent.height(forWindow: screenHeight) + bottomSafeArea }
-        if detent == .height(collapsedHeight) { return collapsedHeight + bottomSafeArea }
-        return HomeDetent.height(forWindow: screenHeight) + bottomSafeArea
+    /// Card height for a stop, from the window's full height and its insets. The sheet's
+    /// detents were sized against the safe-area height, so that's what they get here too.
+    private func inlineHeight(for detent: PresentationDetent, window: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> CGFloat {
+        let safe = window - topInset - bottomInset
+        if detent == .large { return window - topInset - 6 }
+        if detent == .directionsCollapsed { return 78 + bottomInset }
+        if detent == .directionsRest { return DirectionsRestDetent.height(forWindow: safe) + bottomInset }
+        if detent == .height(collapsedHeight) { return collapsedHeight + bottomInset }
+        return HomeDetent.height(forWindow: safe) + bottomInset
     }
 
     private var inlineDetents: [PresentationDetent] {
@@ -1372,11 +1400,33 @@ struct MapScreen: View {
             : [.height(collapsedHeight), .home, .large]
     }
 
-    private var inlineCard: some View {
-        let resting = inlineHeight(for: searchDetent)
-        let height = max(78, min(screenHeight + bottomSafeArea - 6, resting - inlineDragOffset))
+    /// A pull on the grabber, or anywhere on the card below full height, moves one stop.
+    private func inlineDrag(resting: CGFloat, heightOf: @escaping (PresentationDetent) -> CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 6)
+            .onChanged { inlineDragOffset = $0.translation.height }
+            .onEnded { value in
+                // A decisive pull moves one stop in that direction; a flick counts as
+                // decisive. Anything shorter settles back where it was.
+                let travel = -value.translation.height
+                let flick = abs(value.predictedEndTranslation.height - value.translation.height) > 120
+                let stops = inlineDetents.sorted { heightOf($0) < heightOf($1) }
+                let index = stops.firstIndex(of: searchDetent) ?? 1
+                var target = searchDetent
+                if travel > 50 || (flick && travel > 0) { target = stops[min(index + 1, stops.count - 1)] }
+                if travel < -50 || (flick && travel < 0) { target = stops[max(index - 1, 0)] }
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.35)) {
+                    inlineDragOffset = 0
+                    searchDetent = target
+                }
+            }
+    }
+
+    private func inlineCard(window: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> some View {
+        let heightOf: (PresentationDetent) -> CGFloat = { inlineHeight(for: $0, window: window, topInset: topInset, bottomInset: bottomInset) }
+        let resting = heightOf(searchDetent)
+        let height = max(78, min(window - topInset - 6, resting - inlineDragOffset))
+        let isFull = searchDetent == .large
         return VStack(spacing: 0) {
-            // The grabber strip is the drag handle; the content underneath scrolls on its own.
             Capsule()
                 .fill(Color.secondary.opacity(0.5))
                 .frame(width: 36, height: 5)
@@ -1384,37 +1434,20 @@ struct MapScreen: View {
                 .padding(.bottom, 4)
                 .frame(maxWidth: .infinity)
                 .frame(height: 30)
-                // Taller than it looks: the strip is the only drag handle, so the finger gets
-                // the top 44pt of the card rather than a 5pt pill.
                 .padding(.bottom, -14)
                 .zIndex(1)
                 .contentShape(Rectangle().inset(by: -8))
                 .accessibilityLabel("Sheet Grabber")
                 .accessibilityAddTraits(.isButton)
-                .highPriorityGesture(
-                    DragGesture(minimumDistance: 4)
-                        .onChanged { inlineDragOffset = $0.translation.height }
-                        .onEnded { value in
-                            // A decisive pull moves one stop in that direction; a flick counts
-                            // as decisive. Anything shorter settles back where it was.
-                            let travel = -value.translation.height
-                            let flick = abs(value.predictedEndTranslation.height - value.translation.height) > 120
-                            let stops = inlineDetents.sorted { inlineHeight(for: $0) < inlineHeight(for: $1) }
-                            let index = stops.firstIndex(of: searchDetent) ?? 1
-                            var target = searchDetent
-                            if travel > 50 || (flick && travel > 0) { target = stops[min(index + 1, stops.count - 1)] }
-                            if travel < -50 || (flick && travel < 0) { target = stops[max(index - 1, 0)] }
-                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.35)) {
-                                inlineDragOffset = 0
-                                searchDetent = target
-                            }
-                        }
-                )
+                .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf))
             searchSheetContent
-                .padding(.bottom, bottomSafeArea)
-                // The material would otherwise render secondary text with vibrancy, which
-                // made "Observation Deck" and "Leave now" all but disappear.
+                .padding(.bottom, bottomInset)
                 .environment(\.backgroundMaterial, nil)
+                // Apple's card: below full height a pull anywhere raises the card and the
+                // content doesn't scroll under the buttons; at full height the content
+                // scrolls and the grabber is the handle.
+                .scrollDisabled(!isFull)
+                .highPriorityGesture(inlineDrag(resting: resting, heightOf: heightOf), including: isFull ? .subviews : .all)
         }
         .frame(maxWidth: .infinity)
         .frame(height: height, alignment: .top)
@@ -1422,7 +1455,6 @@ struct MapScreen: View {
         .background(.regularMaterial, in: UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
         .shadow(color: .black.opacity(0.25), radius: 14, y: -2)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { searchSheetHeight = $0 }
-        .ignoresSafeArea(.container, edges: [.bottom, .horizontal])
         .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: searchDetent)
     }
 
