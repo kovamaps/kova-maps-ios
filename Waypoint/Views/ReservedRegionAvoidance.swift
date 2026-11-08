@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 
 extension View {
@@ -128,16 +129,22 @@ enum DuoStatusBar {
         isHorizontal = horizontal
         for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
             for window in scene.windows {
-                var controller = window.rootViewController
-                while let current = controller {
-                    // SwiftUI's hosting and sheet controllers override the getter, so the base
-                    // replacement alone was ignored once a card was up. Replace it on each
-                    // concrete class the window is showing as well.
-                    replaceGetter(on: type(of: current))
-                    current.setNeedsUpdateOfVerticalBarConfiguration()
-                    controller = current.presentedViewController
-                }
+                if let root = window.rootViewController { visit(root, horizontal: horizontal) }
             }
+        }
+    }
+
+    /// UIKit defers each controller's answer to its `childForPreferredVerticalBarBehavior`
+    /// (a tab bar's selected tab, a navigation stack's top), and a sheet is presented from
+    /// somewhere down that chain, so every controller in the tree gets the replacement and
+    /// the update.
+    @available(iOS 27.1, *)
+    private static func visit(_ controller: UIViewController, horizontal: Bool) {
+        replaceGetter(on: type(of: controller))
+        controller.setNeedsUpdateOfVerticalBarConfiguration()
+        for child in controller.children { visit(child, horizontal: horizontal) }
+        if let presented = controller.presentedViewController, presented.presentingViewController === controller {
+            visit(presented, horizontal: horizontal)
         }
     }
 
