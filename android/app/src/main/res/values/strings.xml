@@ -8,4 +8,5 @@
     <string name="shortcut_go_home_long">Open your saved places</string>
     <string name="nav_channel_name">Navigation</string>
     <string name="nav_channel_description">Turn-by-turn guidance while a trip is running</string>
+    <string name="widget_description">Your saved places, one tap from directions</string>
 </resources>

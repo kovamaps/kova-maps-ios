@@ -102,6 +102,8 @@ dependencies {
     implementation(libs.androidx.browser)
     // Play services pull in Fragment 1.0, which breaks registerForActivityResult.
     implementation(libs.androidx.fragment)
+    implementation(libs.androidx.glance)
+    implementation(libs.androidx.glance.material3)
 
     implementation(libs.maps.compose)
     implementation(libs.play.services.maps)

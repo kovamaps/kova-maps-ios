@@ -159,6 +159,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     val searchCenter: LatLng? get() = userLatLng ?: mapCenter
 
     init {
+        // Keep the home-screen widget in step with favorites.
+        viewModelScope.launch { store.favorites.collect { runCatching { com.kovamaps.android.widget.FavoritesWidget.refresh(getApplication()) } } }
         viewModelScope.launch { settingsRepo.settings.collect { com.kovamaps.android.data.store.SettingsRepository.units = it.units; _trafficLayer.value = it.showTraffic } }
         sync.start()
         assistant.userLocation = { userLatLng }
@@ -352,6 +354,16 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 .getOrNull()?.takeIf { it.coordinate != null && Geo.distance(it.coordinate!!, coordinate) < 250 }
             val full = matched?.let { runCatching { places.details(it.id) }.getOrNull() }
             _sheet.value = Sheet.PlaceDetail(full ?: bare, loading = false)
+        }
+    }
+
+    /** From the widget: a saved place by name and pin, optionally straight into directions. */
+    fun openCoordinateFromLink(name: String, at: LatLng, directions: Boolean) {
+        val place = Place.bare(name, null, at)
+        if (!directions) { openCoordinate(name, "", at); return }
+        viewModelScope.launch {
+            if (userLatLng == null) kotlinx.coroutines.withTimeoutOrNull(8_000) { _location.first { it != null } }
+            directions(place)
         }
     }
 

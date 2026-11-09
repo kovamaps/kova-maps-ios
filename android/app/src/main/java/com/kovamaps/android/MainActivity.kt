@@ -87,7 +87,14 @@ class MainActivity : ComponentActivity() {
 
     private fun handleUri(uri: Uri) {
         when (uri.scheme) {
-            "kova" -> viewModel.requestedPanel.value = uri.host
+            "kova" -> when (uri.host) {
+                "directions", "place" -> {
+                    val lat = uri.getQueryParameter("lat")?.toDoubleOrNull()
+                    val lng = uri.getQueryParameter("lng")?.toDoubleOrNull()
+                    if (lat != null && lng != null) viewModel.openCoordinateFromLink(uri.getQueryParameter("name") ?: "Saved place", LatLng(lat, lng), directions = uri.host == "directions")
+                }
+                else -> viewModel.requestedPanel.value = uri.host
+            }
             "geo" -> {
                 val parsed = parseGeo(uri)
                 viewModel.handleExternal(parsed.first, parsed.second, navigate = false)
