@@ -46,6 +46,23 @@ final class RemoteConfigTests: XCTestCase {
         XCTAssertFalse(config.requiresUpdate(currentVersion: "0.1"))
     }
 
+    func testLatestVersionNudge() throws {
+        let config = try XCTUnwrap(RemoteConfig.parse(Data("""
+        [{"key":"min_version","value":{"ios":"1.0","android":"2.0","web":"0.1"}},
+         {"key":"latest_version","value":{"ios":"1.2.0","android":"9.9","message":"New!","store_urls":{"ios":"https://apps.apple.com/app/id42","android":"https://play.google.com/x"}}}]
+        """.utf8)))
+        XCTAssertEqual(config.latestVersion.ios, "1.2.0")
+        XCTAssertEqual(config.storeURL.absoluteString, "https://apps.apple.com/app/id42")
+        XCTAssertTrue(config.updateAvailable(currentVersion: "1.1"))
+        XCTAssertFalse(config.updateAvailable(currentVersion: "1.2"))
+        XCTAssertFalse(config.requiresUpdate(currentVersion: "1.1"), "Android's minimum must not affect iOS")
+        var blocked = config
+        blocked.minimumVersion.ios = "1.1"
+        XCTAssertTrue(blocked.requiresUpdate(currentVersion: "1.0"))
+        XCTAssertFalse(blocked.updateAvailable(currentVersion: "1.0"), "the gate replaces the nudge")
+        XCTAssertEqual(RemoteConfig().storeURL.host, "apps.apple.com", "falls back to the known listing")
+    }
+
     func testMaintenancePausesEveryFeature() {
         var config = RemoteConfig()
         XCTAssertTrue(config.allows(.sync))

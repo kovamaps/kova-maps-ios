@@ -224,6 +224,14 @@ final class SupabaseBackend: SyncBackend, Sendable {
         }
     }
 
+    /// Tells Tower which version this install runs (`report_client`, see the contract doc).
+    func reportClient(installID: UUID, version: String, build: String?, osVersion: String) async throws {
+        guard let client else { return }
+        try await client.rpc("report_client", params: ClientReport(
+            installID: installID.uuidString.lowercased(), platform: "ios", appVersion: version, build: build, osVersion: osVersion
+        )).execute()
+    }
+
     // MARK: - SyncBackend
 
     func pull(for account: Account) async throws -> SyncSnapshot {
@@ -251,6 +259,18 @@ final class SupabaseBackend: SyncBackend, Sendable {
             .from("sync_snapshots")
             .upsert(row, onConflict: "user_id")
             .execute()
+    }
+}
+
+private struct ClientReport: Encodable, Sendable {
+    let installID: String
+    let platform: String
+    let appVersion: String
+    let build: String?
+    let osVersion: String
+
+    enum CodingKeys: String, CodingKey {
+        case installID = "install_id", platform, appVersion = "app_version", build, osVersion = "os_version"
     }
 }
 

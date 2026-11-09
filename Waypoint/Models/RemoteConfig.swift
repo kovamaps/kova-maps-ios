@@ -18,6 +18,13 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         var message = ""
     }
 
+    /// The newest release. Below it the app shows a dismissible nudge; it never blocks.
+    struct LatestVersion: Codable, Equatable, Sendable {
+        var ios: String?
+        var message = ""
+        var storeURL: URL?
+    }
+
     struct Features: Codable, Equatable, Sendable {
         var indoorMaps = true
         var trafficReports = true
@@ -92,6 +99,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
 
     var maintenance = Maintenance()
     var minimumVersion = MinimumVersion()
+    var latestVersion = LatestVersion()
     var features = Features()
     var announcement = Announcement()
 
@@ -118,6 +126,12 @@ struct RemoteConfig: Codable, Equatable, Sendable {
                     config.minimumVersion.ios = (v["ios"] as? String).flatMap { $0.isEmpty ? nil : $0 }
                     config.minimumVersion.message = v["message"] as? String ?? ""
                 }
+            case "latest_version":
+                if let v = value as? [String: Any] {
+                    config.latestVersion.ios = (v["ios"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    config.latestVersion.message = v["message"] as? String ?? ""
+                    config.latestVersion.storeURL = ((v["store_urls"] as? [String: Any])?["ios"] as? String).flatMap(webURL)
+                }
             case "features":
                 if let f = try? decoder.decode(Features.self, from: json) { config.features = f }
             case "announcement":
@@ -132,10 +146,23 @@ struct RemoteConfig: Codable, Equatable, Sendable {
     /// True when `current` is older than the configured minimum. An unparseable minimum never
     /// blocks: locking every user out over a typo in Tower would be far worse than not blocking.
     func requiresUpdate(currentVersion: String) -> Bool {
-        guard let minimum = minimumVersion.ios, let min = Self.versionParts(minimum),
-              let cur = Self.versionParts(currentVersion) else { return false }
-        for i in 0..<max(min.count, cur.count) {
-            let a = i < cur.count ? cur[i] : 0, b = i < min.count ? min[i] : 0
+        guard let minimum = minimumVersion.ios else { return false }
+        return Self.isVersion(currentVersion, below: minimum)
+    }
+
+    /// True when a newer release exists but this build is still allowed to run.
+    func updateAvailable(currentVersion: String) -> Bool {
+        guard let latest = latestVersion.ios, !requiresUpdate(currentVersion: currentVersion) else { return false }
+        return Self.isVersion(currentVersion, below: latest)
+    }
+
+    /// Where the update buttons go: the configured App Store link, or the known listing.
+    var storeURL: URL { latestVersion.storeURL ?? URL(string: "https://apps.apple.com/app/id6827830148")! }
+
+    static func isVersion(_ current: String, below target: String) -> Bool {
+        guard let t = versionParts(target), let c = versionParts(current) else { return false }
+        for i in 0..<max(t.count, c.count) {
+            let a = i < c.count ? c[i] : 0, b = i < t.count ? t[i] : 0
             if a != b { return a < b }
         }
         return false

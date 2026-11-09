@@ -36,6 +36,10 @@ final class RemoteConfigService {
     private static let configKey = "remoteConfig.v1"
     private static let seenMessagesKey = "remoteConfig.seenMessages"
     private static let dismissedAnnouncementKey = "remoteConfig.dismissedAnnouncement"
+    private static let dismissedUpdateKey = "remoteConfig.dismissedUpdate"
+    private static let installIDKey = "remoteConfig.installID"
+    private var reportedThisLaunch = false
+    private(set) var dismissedUpdate: String?
 
     init(backend: SupabaseBackend = .shared, defaults: UserDefaults = .standard) {
         self.backend = backend
@@ -46,12 +50,31 @@ final class RemoteConfigService {
             config = .normal
         }
         dismissedAnnouncement = defaults.string(forKey: Self.dismissedAnnouncementKey)
+        dismissedUpdate = defaults.string(forKey: Self.dismissedUpdateKey)
         RemoteFlags.set(config)
     }
 
     var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
     var requiresUpdate: Bool { config.requiresUpdate(currentVersion: appVersion) }
     var isInMaintenance: Bool { config.maintenance.enabled }
+
+    /// The "update available" nudge, until dismissed for this particular latest version.
+    var showsUpdateNudge: Bool {
+        config.updateAvailable(currentVersion: appVersion) && config.latestVersion.ios != dismissedUpdate
+    }
+
+    func dismissUpdateNudge() {
+        dismissedUpdate = config.latestVersion.ios
+        defaults.set(dismissedUpdate, forKey: Self.dismissedUpdateKey)
+    }
+
+    /// A random id for this install, kept across launches, so Tower can count installs per version.
+    var installID: UUID {
+        if let s = defaults.string(forKey: Self.installIDKey), let id = UUID(uuidString: s) { return id }
+        let id = UUID()
+        defaults.set(id.uuidString, forKey: Self.installIDKey)
+        return id
+    }
 
     var liveAnnouncement: RemoteConfig.Announcement? {
         let a = config.announcement
@@ -74,6 +97,13 @@ final class RemoteConfigService {
             }
         } catch {
             Logger.remoteConfig.notice("Remote config fetch failed, keeping cached: \(error.localizedDescription, privacy: .public)")
+        }
+        if !reportedThisLaunch {
+            reportedThisLaunch = true
+            let id = installID, version = appVersion
+            let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+            let os = "iOS \(ProcessInfo.processInfo.operatingSystemVersion.majorVersion).\(ProcessInfo.processInfo.operatingSystemVersion.minorVersion)"
+            Task { try? await backend.reportClient(installID: id, version: version, build: build, osVersion: os) }
         }
         do {
             let messages = RemoteMessage.parse(try await backend.appMessagesData())

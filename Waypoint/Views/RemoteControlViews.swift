@@ -8,6 +8,14 @@ struct RemoteControlsModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .overlay(alignment: .bottom) {
+                if remote.showsUpdateNudge, !remote.isInMaintenance {
+                    UpdateNudge(message: remote.config.latestVersion.message, update: { UIApplication.shared.open(remote.config.storeURL) }, dismiss: { remote.dismissUpdateNudge() })
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 96)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
             .overlay(alignment: .top) {
                 if let announcement = remote.liveAnnouncement, !remote.requiresUpdate, !remote.isInMaintenance {
                     AnnouncementBanner(announcement: announcement) { remote.dismissAnnouncement() }
@@ -26,7 +34,7 @@ struct RemoteControlsModifier: ViewModifier {
                             : remote.config.minimumVersion.message,
                         actionTitle: "Open the App Store"
                     ) {
-                        if let url = URL(string: "https://apps.apple.com/app/id6827830148") { UIApplication.shared.open(url) }
+                        UIApplication.shared.open(remote.config.storeURL)
                     }
                 } else if remote.isInMaintenance {
                     GateView(
@@ -105,6 +113,26 @@ struct AnnouncementBanner: View {
         .padding(12)
         .glassEffect(.regular, in: .rect(cornerRadius: 18))
         .accessibilityElement(children: .contain)
+    }
+}
+
+struct UpdateNudge: View {
+    let message: String
+    let update: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.down.app.fill").font(.title3).foregroundStyle(.tint)
+            Text(message.isEmpty ? "A new version of Kova Maps is available." : message)
+                .font(.footnote.weight(.medium))
+            Spacer(minLength: 0)
+            Button("Update", action: update).font(.footnote.weight(.semibold)).buttonStyle(.borderedProminent).controlSize(.small)
+            Button(action: dismiss) { Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(.secondary).padding(4) }
+                .accessibilityLabel("Dismiss update notice")
+        }
+        .padding(12)
+        .glassEffect(.regular, in: .rect(cornerRadius: 18))
     }
 }
 
