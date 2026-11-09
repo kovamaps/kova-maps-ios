@@ -1,0 +1,602 @@
+package com.kovamaps.android.ui.map
+
+import android.app.Application
+import android.location.Location
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.kovamaps.android.KovaApp
+import com.kovamaps.android.data.gemini.KovaAssistant
+import com.kovamaps.android.data.geo.Geo
+import com.kovamaps.android.data.location.toLatLng
+import com.kovamaps.android.data.model.FavoritePlace
+import com.kovamaps.android.data.model.LatLng
+import com.kovamaps.android.data.model.Place
+import com.kovamaps.android.data.model.RecentSearch
+import com.kovamaps.android.data.model.Route
+import com.kovamaps.android.data.model.TravelMode
+import com.kovamaps.android.data.navigation.NavigationEngine
+import com.kovamaps.android.data.navigation.NavigationService
+import com.kovamaps.android.data.navigation.VoiceGuidance
+import com.kovamaps.android.data.places.PlacesService
+import com.kovamaps.android.data.reports.IncidentKind
+import com.kovamaps.android.data.reports.ReportedIncident
+import com.kovamaps.android.data.weather.WeatherService
+import com.kovamaps.android.ui.common.Format
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+/** Which bottom sheet is showing. One state machine so the map and the sheet never disagree. */
+sealed interface Sheet {
+    data object Search : Sheet
+    data class PlaceDetail(val place: Place, val loading: Boolean = false) : Sheet
+    data class Directions(
+        val destination: Place,
+        val mode: TravelMode,
+        val routes: List<Route>,
+        val selectedId: String?,
+        val loading: Boolean,
+        val error: String? = null,
+        val stops: List<Place> = emptyList(),
+    ) : Sheet {
+        val selected: Route? get() = routes.firstOrNull { it.id == selectedId } ?: routes.firstOrNull()
+    }
+    data object Navigating : Sheet
+}
+
+data class NavigationState(
+    val destination: Place,
+    val mode: TravelMode,
+    val route: Route,
+    val progress: NavigationEngine.Progress?,
+    val rerouting: Boolean = false,
+    val arrived: Boolean = false,
+    val muted: Boolean = false,
+    val stopsRemaining: Int = 0,
+)
+
+sealed interface CameraRequest {
+    data class Center(val target: LatLng, val zoom: Float = 15.5f, val animate: Boolean = true) : CameraRequest
+    data class Fit(val points: List<LatLng>, val paddingPx: Int = 120) : CameraRequest
+    data class Follow(val target: LatLng, val bearing: Float, val zoom: Float, val tilt: Float) : CameraRequest
+    data object Reset : CameraRequest
+}
+
+enum class MapStyle { STANDARD, SATELLITE, TERRAIN }
+
+class MapViewModel(application: Application) : AndroidViewModel(application) {
+    private val graph = (application as KovaApp).graph
+    val config = graph.config
+    val store = graph.store
+    val sync = graph.sync
+    val assistant: KovaAssistant = graph.assistant
+    private val places = graph.places
+    private val routes = graph.routes
+    private val locationRepo = graph.location
+
+    private val _sheet = MutableStateFlow<Sheet>(Sheet.Search)
+    val sheet: StateFlow<Sheet> = _sheet.asStateFlow()
+
+    private val _location = MutableStateFlow<Location?>(null)
+    val location: StateFlow<Location?> = _location.asStateFlow()
+    val hasLocationPermission = MutableStateFlow(locationRepo.hasPermission)
+
+    private val _camera = MutableSharedFlow<CameraRequest>(extraBufferCapacity = 8)
+    val camera: SharedFlow<CameraRequest> = _camera
+
+    private val _query = MutableStateFlow("")
+    val query: StateFlow<String> = _query.asStateFlow()
+    private val _suggestions = MutableStateFlow<List<PlacesService.Suggestion>>(emptyList())
+    val suggestions: StateFlow<List<PlacesService.Suggestion>> = _suggestions.asStateFlow()
+    private val _results = MutableStateFlow<List<Place>>(emptyList())
+    val results: StateFlow<List<Place>> = _results.asStateFlow()
+    private val _searching = MutableStateFlow(false)
+    val searching: StateFlow<Boolean> = _searching.asStateFlow()
+    private val _searchError = MutableStateFlow<String?>(null)
+    val searchError: StateFlow<String?> = _searchError.asStateFlow()
+    private val _activeCategory = MutableStateFlow<PlacesService.Category?>(null)
+    val activeCategory: StateFlow<PlacesService.Category?> = _activeCategory.asStateFlow()
+
+    private val _discover = MutableStateFlow<List<Pair<String, List<Place>>>>(emptyList())
+    val discover: StateFlow<List<Pair<String, List<Place>>>> = _discover.asStateFlow()
+
+    private val _weather = MutableStateFlow<WeatherService.Current?>(null)
+    val weather: StateFlow<WeatherService.Current?> = _weather.asStateFlow()
+
+    private val _navigation = MutableStateFlow<NavigationState?>(null)
+    val navigation: StateFlow<NavigationState?> = _navigation.asStateFlow()
+
+    private val _incidents = MutableStateFlow<List<ReportedIncident>>(emptyList())
+    val incidents: StateFlow<List<ReportedIncident>> = _incidents.asStateFlow()
+
+    private val _mapStyle = MutableStateFlow(MapStyle.STANDARD)
+    val mapStyle: StateFlow<MapStyle> = _mapStyle.asStateFlow()
+    private val _trafficLayer = MutableStateFlow(false)
+    val trafficLayer: StateFlow<Boolean> = _trafficLayer.asStateFlow()
+
+    private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val toast: SharedFlow<String> = _toast
+
+    /** Set by the activity when launched for the assistant or favorites. */
+    val requestedPanel = MutableStateFlow<String?>(null)
+
+    private var locationJob: Job? = null
+    private var searchJob: Job? = null
+    private var directionsJob: Job? = null
+    private var sessionToken: String? = null
+    private var voice: VoiceGuidance? = null
+    private var spoken = HashSet<String>()
+    private var engine: NavigationEngine? = null
+    private var discoverCenter: LatLng? = null
+    private var hasCenteredOnUser = false
+
+    val userLatLng: LatLng? get() = _location.value?.toLatLng()
+
+    init {
+        sync.start()
+        assistant.userLocation = { userLatLng }
+        viewModelScope.launch { assistant.actions.collect(::handleAssistantAction) }
+        observeQuery()
+        if (locationRepo.hasPermission) startLocation()
+    }
+
+    // MARK: - Location
+
+    fun onPermissionResult(granted: Boolean) {
+        hasLocationPermission.value = granted
+        if (granted) startLocation()
+    }
+
+    private fun startLocation(navigation: Boolean = false) {
+        locationJob?.cancel()
+        locationJob = viewModelScope.launch {
+            locationRepo.lastKnown()?.let { onLocation(it) }
+            locationRepo.updates(navigation).collect { onLocation(it) }
+        }
+    }
+
+    private fun onLocation(location: Location) {
+        _location.value = location
+        val here = location.toLatLng()
+        if (!hasCenteredOnUser) {
+            hasCenteredOnUser = true
+            _camera.tryEmit(CameraRequest.Center(here, 15f, animate = false))
+            refreshDiscover(here)
+            refreshIncidents(here)
+            viewModelScope.launch { _weather.value = runCatching { graph.weather.current(here) }.getOrNull() }
+        }
+        _navigation.value?.let { tick(it, location) }
+    }
+
+    fun recenter() {
+        val here = userLatLng
+        if (here == null) {
+            _toast.tryEmit(if (hasLocationPermission.value) "Finding your location…" else "Turn on location to see where you are")
+            return
+        }
+        val nav = _navigation.value
+        if (nav != null) {
+            followCamera(nav, _location.value)
+        } else {
+            _camera.tryEmit(CameraRequest.Center(here, 16f))
+        }
+    }
+
+    fun cycleMapStyle() {
+        _mapStyle.update { MapStyle.entries[(it.ordinal + 1) % MapStyle.entries.size] }
+    }
+
+    fun toggleTraffic() = _trafficLayer.update { !it }
+
+    // MARK: - Search
+
+    @OptIn(FlowPreview::class)
+    private fun observeQuery() {
+        viewModelScope.launch {
+            _query.debounce(220).distinctUntilChanged().collect { text ->
+                if (text.length < 2) { _suggestions.value = emptyList(); return@collect }
+                if (sessionToken == null) sessionToken = UUID.randomUUID().toString()
+                runCatching { places.autocomplete(text, userLatLng, sessionToken) }
+                    .onSuccess { _suggestions.value = it }
+                    .onFailure { _suggestions.value = emptyList() }
+            }
+        }
+    }
+
+    fun setQuery(text: String) {
+        _query.value = text
+        if (text.isBlank()) {
+            _suggestions.value = emptyList()
+            if (_activeCategory.value == null) { _results.value = emptyList(); _searchError.value = null }
+        }
+    }
+
+    fun submitSearch(text: String = _query.value) {
+        val q = text.trim()
+        if (q.isEmpty()) return
+        _query.value = q
+        _suggestions.value = emptyList()
+        _activeCategory.value = null
+        runSearch { places.searchText(q, userLatLng) }
+    }
+
+    fun searchCategory(category: PlacesService.Category) {
+        val here = userLatLng
+        _activeCategory.value = category
+        _query.value = ""
+        _suggestions.value = emptyList()
+        runSearch {
+            if (here != null) places.searchNearby(category.types, here, radiusMeters = 3_000.0, maxResults = 15, primaryTypesOnly = true)
+            else places.searchText(category.title, null)
+        }
+    }
+
+    private fun runSearch(block: suspend () -> List<Place>) {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            _searching.value = true
+            _searchError.value = null
+            try {
+                val found = block()
+                _results.value = found
+                if (found.isEmpty()) _searchError.value = "No places found"
+                else found.mapNotNull { it.coordinate }.takeIf { it.size > 1 }?.let { _camera.tryEmit(CameraRequest.Fit(it)) }
+                    ?: found.firstOrNull()?.coordinate?.let { _camera.tryEmit(CameraRequest.Center(it)) }
+            } catch (e: Exception) {
+                _searchError.value = friendly(e)
+            } finally {
+                _searching.value = false
+            }
+        }
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        _query.value = ""
+        _suggestions.value = emptyList()
+        _results.value = emptyList()
+        _activeCategory.value = null
+        _searchError.value = null
+        _searching.value = false
+    }
+
+    fun clearRecents() = store.clearRecents()
+
+    private fun refreshDiscover(center: LatLng) {
+        if (!places.isConfigured) return
+        val previous = discoverCenter
+        if (previous != null && Geo.distance(previous, center) < 1_500) return
+        discoverCenter = center
+        viewModelScope.launch {
+            val shelves = listOf(
+                "Top rated nearby" to listOf("restaurant"),
+                "Coffee & cafés" to listOf("cafe", "coffee_shop"),
+                "Things to do" to listOf("tourist_attraction", "museum", "park"),
+            )
+            val built = shelves.mapNotNull { (title, types) ->
+                runCatching { places.searchNearby(types, center, radiusMeters = 2_500.0, maxResults = 10, primaryTypesOnly = true) }
+                    .getOrNull()?.filter { (it.rating ?: 0.0) >= 4.0 && !it.photos.isNullOrEmpty() }
+                    ?.sortedByDescending { (it.rating ?: 0.0) * Math.log10((it.userRatingCount ?: 1).toDouble() + 1) }
+                    ?.takeIf { it.size >= 3 }?.let { title to it }
+            }
+            _discover.value = built
+        }
+    }
+
+    // MARK: - Places
+
+    fun open(suggestion: PlacesService.Suggestion) {
+        sessionToken = null
+        _suggestions.value = emptyList()
+        _query.value = suggestion.primaryText
+        openPlaceId(suggestion.placeId, Place(suggestion.placeId, Place.LocalizedText(suggestion.primaryText), formattedAddress = suggestion.secondaryText))
+    }
+
+    fun open(place: Place) {
+        if (place.id.startsWith("local:") || place.photos != null && place.reviews != null) {
+            showPlace(place)
+        } else {
+            openPlaceId(place.id, place)
+        }
+    }
+
+    fun openPlaceId(placeId: String, placeholder: Place? = null) {
+        placeholder?.let { _sheet.value = Sheet.PlaceDetail(it, loading = true); it.coordinate?.let { c -> _camera.tryEmit(CameraRequest.Center(c, 16f)) } }
+        viewModelScope.launch {
+            try {
+                showPlace(places.details(placeId))
+            } catch (e: Exception) {
+                if (placeholder != null) _sheet.value = Sheet.PlaceDetail(placeholder, loading = false)
+                _toast.tryEmit(friendly(e))
+            }
+        }
+    }
+
+    fun open(favorite: FavoritePlace) = openCoordinate(favorite.title, favorite.subtitle, favorite.coordinate)
+    fun open(recent: RecentSearch) = openCoordinate(recent.title, recent.subtitle, recent.coordinate)
+
+    /** A saved place carries only a name and a pin; Google is asked to match it to a real record. */
+    private fun openCoordinate(title: String, subtitle: String, coordinate: LatLng) {
+        val bare = Place.bare(title, subtitle, coordinate)
+        _sheet.value = Sheet.PlaceDetail(bare, loading = true)
+        _camera.tryEmit(CameraRequest.Center(coordinate, 16f))
+        viewModelScope.launch {
+            val matched = runCatching { places.searchText(title, coordinate, radiusMeters = 250.0, maxResults = 1).firstOrNull() }
+                .getOrNull()?.takeIf { it.coordinate != null && Geo.distance(it.coordinate!!, coordinate) < 250 }
+            val full = matched?.let { runCatching { places.details(it.id) }.getOrNull() }
+            _sheet.value = Sheet.PlaceDetail(full ?: bare, loading = false)
+        }
+    }
+
+    fun dropPin(at: LatLng) {
+        if (_navigation.value != null) return
+        val pin = Place.bare("Dropped pin", String.format(java.util.Locale.US, "%.5f, %.5f", at.latitude, at.longitude), at)
+        showPlace(pin, remember = false)
+    }
+
+    private fun showPlace(place: Place, remember: Boolean = true) {
+        _sheet.value = Sheet.PlaceDetail(place, loading = false)
+        place.coordinate?.let { _camera.tryEmit(CameraRequest.Center(it, 16f)) }
+        if (remember && !place.id.startsWith("local:")) {
+            store.addRecent(place.name, place.formattedAddress ?: place.shortFormattedAddress ?: "", place.coordinate ?: return)
+        }
+    }
+
+    fun closePlace() {
+        _sheet.value = Sheet.Search
+        if (_results.value.isNotEmpty()) _results.value.mapNotNull { it.coordinate }.takeIf { it.size > 1 }?.let { _camera.tryEmit(CameraRequest.Fit(it)) }
+    }
+
+    fun toggleFavorite(place: Place): Boolean {
+        val coordinate = place.coordinate ?: return false
+        val saved = store.toggleFavorite(place.name, place.formattedAddress ?: place.shortFormattedAddress ?: "", coordinate)
+        _toast.tryEmit(if (saved) "Saved to Favorites" else "Removed from Favorites")
+        return saved
+    }
+
+    fun isFavorite(place: Place): Boolean = store.isFavorite(place.name, place.formattedAddress ?: place.shortFormattedAddress ?: "")
+
+    // MARK: - Directions
+
+    fun directions(to: Place, mode: TravelMode = TravelMode.DRIVE, stops: List<Place> = emptyList()) {
+        val destination = to.coordinate ?: run { _toast.tryEmit("That place has no location"); return }
+        val origin = userLatLng
+        if (origin == null) {
+            _toast.tryEmit(if (hasLocationPermission.value) "Waiting for your location…" else "Turn on location to get directions")
+            return
+        }
+        directionsJob?.cancel()
+        val current = _sheet.value as? Sheet.Directions
+        _sheet.value = Sheet.Directions(to, mode, if (current?.destination?.id == to.id && current.mode == mode) current.routes else emptyList(), null, loading = true, stops = stops)
+        directionsJob = viewModelScope.launch {
+            try {
+                val found = routes.compute(origin, destination, mode, intermediates = stops.mapNotNull { it.coordinate })
+                _sheet.value = Sheet.Directions(to, mode, found, found.firstOrNull()?.id, loading = false,
+                    error = if (found.isEmpty()) "No ${mode.label.lowercase()} route found" else null, stops = stops)
+                found.firstOrNull()?.let { _camera.tryEmit(CameraRequest.Fit(it.coordinates + origin, 160)) }
+            } catch (e: Exception) {
+                _sheet.value = Sheet.Directions(to, mode, emptyList(), null, loading = false, error = friendly(e), stops = stops)
+            }
+        }
+    }
+
+    fun setMode(mode: TravelMode) {
+        val d = _sheet.value as? Sheet.Directions ?: return
+        directions(d.destination, mode, d.stops)
+    }
+
+    fun selectRoute(id: String) {
+        _sheet.update { s -> if (s is Sheet.Directions) s.copy(selectedId = id) else s }
+        (_sheet.value as? Sheet.Directions)?.selected?.let { route ->
+            userLatLng?.let { here -> _camera.tryEmit(CameraRequest.Fit(route.coordinates + here, 160)) }
+        }
+    }
+
+    fun addStop(place: Place) {
+        val d = _sheet.value as? Sheet.Directions ?: return
+        directions(d.destination, d.mode, d.stops + place)
+    }
+
+    fun removeStop(place: Place) {
+        val d = _sheet.value as? Sheet.Directions ?: return
+        directions(d.destination, d.mode, d.stops - place)
+    }
+
+    fun closeDirections() {
+        directionsJob?.cancel()
+        val d = _sheet.value as? Sheet.Directions
+        _sheet.value = d?.let { Sheet.PlaceDetail(it.destination) } ?: Sheet.Search
+    }
+
+    // MARK: - Navigation
+
+    fun startNavigation(route: Route? = null) {
+        val d = _sheet.value as? Sheet.Directions
+        val chosen = route ?: d?.selected ?: return
+        val destination = d?.destination ?: return
+        begin(destination, d.mode, chosen, d.stops.size)
+    }
+
+    fun startNavigation(destination: Place, mode: TravelMode, route: Route) = begin(destination, mode, route, 0)
+
+    private fun begin(destination: Place, mode: TravelMode, route: Route, stops: Int) {
+        if (mode == TravelMode.TRANSIT) {
+            _toast.tryEmit("Transit trips show the itinerary; turn-by-turn is for drive, walk and bike")
+            return
+        }
+        engine = NavigationEngine(route)
+        spoken = HashSet()
+        voice = voice ?: VoiceGuidance(getApplication())
+        _navigation.value = NavigationState(destination, mode, route, progress = null, stopsRemaining = stops)
+        _sheet.value = Sheet.Navigating
+        startLocation(navigation = true)
+        NavigationService.update(getApplication(), "Navigating to ${destination.name}", route.steps.firstOrNull()?.instruction ?: "Starting route")
+        voice?.speak("Starting route to ${destination.name}. ${route.steps.firstOrNull()?.instruction ?: ""}")
+        _location.value?.let { followCamera(_navigation.value!!, it) }
+        refreshIncidents(route.coordinates[route.coordinates.size / 2], radius = 0.4)
+    }
+
+    private fun tick(state: NavigationState, location: Location) {
+        val engine = engine ?: return
+        val progress = engine.update(location.toLatLng(), location.bearing.toDouble().takeIf { location.hasBearing() })
+        val next = state.copy(progress = progress, arrived = progress.arrived || state.arrived)
+        _navigation.value = next
+        followCamera(next, location)
+        engine.announcement(progress, spoken)?.let { voice?.speak(it) }
+        progress.reachedStopIndex?.let {
+            voice?.speak("Arrived at stop ${it + 1}. Continue to the next stop.")
+            _navigation.update { s -> s?.copy(stopsRemaining = (s.stopsRemaining - 1).coerceAtLeast(0)) }
+        }
+        NavigationService.update(
+            getApplication(),
+            progress.nextStep?.let { "${Format.shortDistance(progress.distanceToNextManeuverMeters)} · ${it.instruction}" } ?: "Arriving",
+            "${Format.duration(progress.remainingSeconds)} · ${Format.distance(progress.remainingMeters)} · arrive ${Format.eta(progress.remainingSeconds)}",
+        )
+        if (progress.arrived) {
+            voice?.speak("You have arrived at ${state.destination.name}.")
+            viewModelScope.launch { delay(4_000); if (_navigation.value?.arrived == true) endNavigation() }
+        } else if (progress.offRoute && !state.rerouting) {
+            reroute(next, location)
+        }
+    }
+
+    private fun reroute(state: NavigationState, location: Location) {
+        _navigation.value = state.copy(rerouting = true)
+        voice?.speak("Rerouting")
+        viewModelScope.launch {
+            val destination = state.destination.coordinate ?: return@launch
+            val found = runCatching { routes.compute(location.toLatLng(), destination, state.mode, alternatives = false) }.getOrDefault(emptyList())
+            val fresh = found.firstOrNull()
+            val current = _navigation.value ?: return@launch
+            if (fresh != null) {
+                engine = NavigationEngine(fresh)
+                spoken = HashSet()
+                _navigation.value = current.copy(route = fresh, rerouting = false, progress = null)
+            } else {
+                _navigation.value = current.copy(rerouting = false)
+                delay(10_000) // don't hammer the API while GPS is unreliable
+            }
+        }
+    }
+
+    private fun followCamera(state: NavigationState, location: Location?) {
+        location ?: return
+        val progress = state.progress
+        val speed = location.speed.takeIf { location.hasSpeed() } ?: 0f
+        // Zoom out as speed rises, the way the iPhone app does: 18 at a crawl, ~15.5 on a highway.
+        val zoom = (18f - (speed / 30f) * 2.5f).coerceIn(15.5f, 18f)
+        val target = progress?.snapped ?: location.toLatLng()
+        _camera.tryEmit(CameraRequest.Follow(target, (progress?.bearing ?: location.bearing.toDouble()).toFloat(), zoom, tilt = 50f))
+    }
+
+    fun toggleMute() {
+        val v = voice ?: return
+        v.muted = !v.muted
+        _navigation.update { it?.copy(muted = v.muted) }
+    }
+
+    fun endNavigation() {
+        val state = _navigation.value
+        _navigation.value = null
+        engine = null
+        NavigationService.stop(getApplication())
+        startLocation(navigation = false)
+        _sheet.value = state?.let { Sheet.PlaceDetail(it.destination) } ?: Sheet.Search
+        _camera.tryEmit(CameraRequest.Reset)
+        userLatLng?.let { _camera.tryEmit(CameraRequest.Center(it, 15.5f)) }
+    }
+
+    // MARK: - Traffic reports
+
+    fun refreshIncidents(center: LatLng, radius: Double = 0.15) {
+        if (!graph.reports.isAvailable) return
+        viewModelScope.launch {
+            runCatching { graph.reports.recent(center, radius) }.onSuccess { _incidents.value = it }
+        }
+    }
+
+    fun report(kind: IncidentKind) {
+        val here = userLatLng ?: run { _toast.tryEmit("Waiting for your location…"); return }
+        if (sync.account.value == null) { _toast.tryEmit("Sign in to report traffic"); return }
+        viewModelScope.launch {
+            runCatching { graph.reports.report(kind, here) }
+                .onSuccess { _toast.tryEmit("Reported ${kind.rawValue.lowercase()}. Thanks!"); refreshIncidents(here) }
+                .onFailure { _toast.tryEmit(friendly(it)) }
+        }
+    }
+
+    fun removeIncident(incident: ReportedIncident) {
+        viewModelScope.launch {
+            runCatching { if (incident.isMine) graph.reports.delete(incident.id) else graph.reports.flag(incident.id) }
+                .onSuccess { _incidents.update { list -> list.filterNot { it.id == incident.id } }; _toast.tryEmit(if (incident.isMine) "Report removed" else "Thanks, flagged") }
+                .onFailure { _toast.tryEmit(friendly(it)) }
+        }
+    }
+
+    // MARK: - Assistant and intents
+
+    private fun handleAssistantAction(action: KovaAssistant.Action) {
+        when (action) {
+            is KovaAssistant.Action.ShowPlaces -> {
+                _activeCategory.value = null
+                _results.value = action.places
+                _searchError.value = null
+                action.places.mapNotNull { it.coordinate }.takeIf { it.isNotEmpty() }?.let { _camera.tryEmit(CameraRequest.Fit(it)) }
+            }
+            is KovaAssistant.Action.ShowPlace -> showPlace(action.place)
+            is KovaAssistant.Action.ShowRoute -> {
+                _sheet.value = Sheet.Directions(action.destination, action.mode, action.routes, action.routes.firstOrNull()?.id, loading = false)
+                action.routes.firstOrNull()?.let { r -> _camera.tryEmit(CameraRequest.Fit(r.coordinates + listOfNotNull(userLatLng), 160)) }
+            }
+            is KovaAssistant.Action.StartNavigation -> begin(action.destination, action.mode, action.route, 0)
+        }
+    }
+
+    /** `geo:` and `google.navigation:` URIs from Gemini, Assistant, other apps and shared text. */
+    fun handleExternal(query: String?, coordinate: LatLng?, navigate: Boolean) {
+        viewModelScope.launch {
+            if (!store.loaded.value) store.loaded.first { it }
+            val place: Place? = when {
+                !query.isNullOrBlank() -> runCatching { places.searchText(query, coordinate ?: userLatLng, maxResults = 1).firstOrNull() }.getOrNull()
+                    ?: coordinate?.let { Place.bare(query, null, it) }
+                coordinate != null -> Place.bare("Dropped pin", String.format(java.util.Locale.US, "%.5f, %.5f", coordinate.latitude, coordinate.longitude), coordinate)
+                else -> null
+            }
+            if (place == null) { _toast.tryEmit("Couldn't find “${query.orEmpty()}”"); return@launch }
+            val full = if (place.id.startsWith("local:")) place else runCatching { places.details(place.id) }.getOrDefault(place)
+            if (navigate) {
+                if (userLatLng == null) { _location.first { it != null } }
+                directions(full, TravelMode.DRIVE)
+                val d = _sheet.first { (it as? Sheet.Directions)?.loading == false } as? Sheet.Directions
+                d?.selected?.let { begin(full, TravelMode.DRIVE, it, 0) }
+            } else {
+                showPlace(full)
+            }
+        }
+    }
+
+    private fun friendly(e: Throwable): String = when {
+        e is com.kovamaps.android.data.places.PlacesNotConfigured || e is com.kovamaps.android.data.routes.RoutesNotConfigured -> "Add MAPS_API_KEY to android/local.properties to enable Google data"
+        e is com.kovamaps.android.data.net.HttpException && e.code == 403 -> "Google rejected the API key (403). Check the key's app and API restrictions."
+        e is com.kovamaps.android.data.net.HttpException -> "Request failed (${e.code})"
+        e is java.io.IOException -> "You're offline"
+        else -> e.message ?: "Something went wrong"
+    }
+
+    override fun onCleared() {
+        voice?.shutdown()
+        NavigationService.stop(getApplication())
+        super.onCleared()
+    }
+}

@@ -1,0 +1,177 @@
+package com.kovamaps.android.data.sync
+
+import com.kovamaps.android.data.AppConfig
+import com.kovamaps.android.data.model.FavoritePlace
+import com.kovamaps.android.data.model.RecentSearch
+import io.github.jan.supabase.SupabaseClient
+import io.github.jan.supabase.auth.Auth
+import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.auth.providers.Google
+import io.github.jan.supabase.auth.status.SessionStatus
+import io.github.jan.supabase.auth.user.UserInfo
+import io.github.jan.supabase.createSupabaseClient
+import io.github.jan.supabase.functions.Functions
+import io.github.jan.supabase.functions.functions
+import io.github.jan.supabase.postgrest.Postgrest
+import io.github.jan.supabase.postgrest.from
+import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.query.Columns
+import io.github.jan.supabase.postgrest.query.Order
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+class SyncNotConfigured : Exception("Accounts are off: SUPABASE_URL / SUPABASE_ANON_KEY are not set.")
+
+data class Account(val id: String, val email: String?, val displayName: String?, val provider: String?)
+
+/**
+ * The one file that knows a concrete backend exists: Supabase Auth for sign-in and the
+ * `sync_snapshots` and `traffic_reports` tables from `supabase/schema.sql`.
+ *
+ * Sign-in is the browser PKCE flow: Supabase opens Google in a Custom Tab and comes back to
+ * `com.kovamaps.android://login-callback`, so no Android OAuth client has to exist in Google
+ * Cloud for it to work. That URL must be in the project's Auth redirect allow-list.
+ */
+class SupabaseBackend(config: AppConfig) {
+    val client: SupabaseClient? = projectUrl(config.supabaseUrl)?.takeIf { config.supabaseAnonKey.isNotBlank() }?.let { url ->
+        createSupabaseClient(url, config.supabaseAnonKey) {
+            defaultSerializer = io.github.jan.supabase.serializer.KotlinXSerializer(Json {
+                ignoreUnknownKeys = true
+                explicitNulls = false
+                encodeDefaults = true
+            })
+            install(Auth) {
+                scheme = "com.kovamaps.android"
+                host = "login-callback"
+            }
+            install(Postgrest)
+            install(Functions)
+        }
+    }
+
+    val isConfigured: Boolean get() = client != null
+
+    val sessionStatus: Flow<SessionStatus> get() = client?.auth?.sessionStatus ?: emptyFlow()
+
+    fun currentAccount(): Account? = client?.auth?.currentUserOrNull()?.toAccount()
+
+    private fun UserInfo.toAccount(): Account {
+        val meta = userMetadata
+        return Account(
+            id = id,
+            email = email,
+            displayName = meta?.get("full_name")?.toString()?.trim('"') ?: meta?.get("name")?.toString()?.trim('"'),
+            provider = appMetadata?.get("provider")?.toString()?.trim('"'),
+        )
+    }
+
+    suspend fun signInWithGoogle() {
+        val client = client ?: throw SyncNotConfigured()
+        client.auth.signInWith(Google)
+    }
+
+    suspend fun signOut() {
+        client?.auth?.signOut()
+    }
+
+    /** The `delete-account` Edge Function, with the plain database function as a fallback. */
+    suspend fun deleteAccount() {
+        val client = client ?: throw SyncNotConfigured()
+        try {
+            client.functions.invoke("delete-account", body = buildJsonObject { put("appleAuthorizationCode", null as String?) })
+        } catch (e: Exception) {
+            client.postgrest.rpc("delete_my_account")
+        }
+        runCatching { client.auth.signOut() }
+    }
+
+    // MARK: - Sync
+
+    suspend fun pull(accountId: String): SyncSnapshot {
+        val client = client ?: throw SyncNotConfigured()
+        val rows = client.from("sync_snapshots")
+            .select(Columns.list("favorites", "recents", "updated_at")) { filter { eq("user_id", accountId) }; limit(1) }
+            .decodeList<SyncRow>()
+        val row = rows.firstOrNull() ?: return SyncSnapshot.empty
+        return SyncSnapshot(row.favorites, row.recents, row.updatedAt)
+    }
+
+    suspend fun push(snapshot: SyncSnapshot, accountId: String) {
+        val client = client ?: throw SyncNotConfigured()
+        client.from("sync_snapshots").upsert(
+            SyncRow(userId = accountId, favorites = snapshot.favorites, recents = snapshot.recents, updatedAt = snapshot.updatedAt),
+        ) { onConflict = "user_id" }
+    }
+
+    // MARK: - Traffic reports
+
+    @Serializable
+    data class TrafficReportRow(
+        val id: String? = null,
+        @SerialName("user_id") val userId: String,
+        val kind: String,
+        val latitude: Double,
+        val longitude: Double,
+        @SerialName("created_at") val createdAt: String,
+    )
+
+    suspend fun trafficReports(minLat: Double, maxLat: Double, minLng: Double, maxLng: Double, sinceIso: String): List<TrafficReportRow> {
+        val client = client ?: throw SyncNotConfigured()
+        return client.from("traffic_reports").select {
+            filter {
+                gte("latitude", minLat); lte("latitude", maxLat)
+                gte("longitude", minLng); lte("longitude", maxLng)
+                gte("created_at", sinceIso)
+            }
+            order("created_at", Order.DESCENDING)
+            limit(200)
+        }.decodeList()
+    }
+
+    suspend fun postTrafficReport(kind: String, latitude: Double, longitude: Double, createdAtIso: String) {
+        val client = client ?: throw SyncNotConfigured()
+        val userId = client.auth.currentUserOrNull()?.id ?: throw IllegalStateException("Sign in to report")
+        client.from("traffic_reports").insert(TrafficReportRow(userId = userId, kind = kind, latitude = latitude, longitude = longitude, createdAt = createdAtIso))
+    }
+
+    suspend fun deleteTrafficReport(id: String) {
+        val client = client ?: throw SyncNotConfigured()
+        client.from("traffic_reports").delete { filter { eq("id", id) } }
+    }
+
+    suspend fun flagTrafficReport(id: String) {
+        val client = client ?: throw SyncNotConfigured()
+        val userId = client.auth.currentUserOrNull()?.id ?: return
+        client.from("traffic_report_flags").upsert(buildJsonObject { put("report_id", id); put("flagged_by", userId) }) { ignoreDuplicates = true }
+    }
+
+    @Serializable
+    private data class SyncRow(
+        @SerialName("user_id") val userId: String,
+        val favorites: List<FavoritePlace> = emptyList(),
+        val recents: List<RecentSearch> = emptyList(),
+        @SerialName("updated_at") val updatedAt: String,
+    )
+
+    @Suppress("unused")
+    private fun JsonObject.noop() = Unit
+
+    companion object {
+        /** Accepts a bare host, a full URL, or the mangled forms a config file can produce. */
+        fun projectUrl(raw: String): String? {
+            var host = raw.trim()
+            for (prefix in listOf("https://", "http://", "https:", "http:")) {
+                if (host.startsWith(prefix)) { host = host.removePrefix(prefix); break }
+            }
+            host = host.trim('/')
+            if (host.isEmpty() || !host.contains('.') || host.contains(' ') || host.contains('$')) return null
+            return "https://$host"
+        }
+    }
+}

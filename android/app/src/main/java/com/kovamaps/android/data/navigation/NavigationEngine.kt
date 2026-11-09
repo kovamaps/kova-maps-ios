@@ -1,0 +1,132 @@
+package com.kovamaps.android.data.navigation
+
+import com.kovamaps.android.data.geo.Geo
+import com.kovamaps.android.data.model.LatLng
+import com.kovamaps.android.data.model.Route
+import com.kovamaps.android.data.model.RouteStep
+import com.kovamaps.android.ui.common.Format
+
+/**
+ * Pure progress logic for turn-by-turn: where on the route the user is, which manoeuvre is
+ * next, how far it is, whether they've left the route. No Android types, so it's unit-testable.
+ */
+class NavigationEngine(val route: Route) {
+    private val cumulative = Geo.cumulativeDistances(route.coordinates)
+    private val totalMeters = cumulative.last()
+
+    data class Progress(
+        val snapped: LatLng,
+        val segmentIndex: Int,
+        val distanceAlongMeters: Double,
+        val remainingMeters: Double,
+        val remainingSeconds: Long,
+        val currentStep: RouteStep?,
+        val nextStep: RouteStep?,
+        val distanceToNextManeuverMeters: Double,
+        val offRoute: Boolean,
+        val arrived: Boolean,
+        val bearing: Double,
+        /** Index of the stop just reached, when a multi-stop trip arrives at an intermediate one. */
+        val reachedStopIndex: Int? = null,
+    )
+
+    private var lastSegment = 0
+    private var offRouteCount = 0
+    private var reachedStops = HashSet<Int>()
+
+    fun update(location: LatLng, rawBearing: Double?): Progress {
+        // Search a window ahead of where we last were, then widen if nothing is close.
+        val near = Geo.project(route.coordinates, location, fromIndex = (lastSegment - 3).coerceAtLeast(0), window = 60)
+        val projection = if (near == null || near.distanceMeters > OFF_ROUTE_METERS) {
+            Geo.project(route.coordinates, location) ?: near
+        } else near
+        projection ?: return Progress(location, 0, 0.0, totalMeters, route.durationSeconds, route.steps.firstOrNull(), route.steps.getOrNull(1), 0.0, false, false, rawBearing ?: 0.0)
+
+        val onRoute = projection.distanceMeters <= OFF_ROUTE_METERS
+        offRouteCount = if (onRoute) 0 else offRouteCount + 1
+        // Only move forward along the route when the fix is credible; a wild GPS point behind
+        // us shouldn't rewind the instructions.
+        if (onRoute) lastSegment = maxOf(lastSegment.takeIf { projection.segmentIndex < it - 3 } ?: projection.segmentIndex, projection.segmentIndex)
+
+        val segmentStart = cumulative[projection.segmentIndex]
+        val segmentLength = cumulative[projection.segmentIndex + 1] - segmentStart
+        val along = segmentStart + segmentLength * projection.fraction
+        val remaining = (totalMeters - along).coerceAtLeast(0.0)
+        val remainingSeconds = if (totalMeters > 0) Math.round(route.durationSeconds * (remaining / totalMeters)) else 0L
+
+        val stepIndex = currentStepIndex(projection.segmentIndex, projection.fraction)
+        val current = route.steps.getOrNull(stepIndex)
+        val next = route.steps.getOrNull(stepIndex + 1)
+        val nextStart = next?.let { cumulative.getOrNull(it.startIndex) } ?: totalMeters
+        val toManeuver = (nextStart - along).coerceAtLeast(0.0)
+
+        val arrived = remaining < ARRIVAL_METERS
+        var reachedStop: Int? = null
+        route.stopIndices.forEachIndexed { i, idx ->
+            if (i !in reachedStops && projection.segmentIndex >= idx - 1 && Geo.distance(location, route.coordinates[idx]) < STOP_METERS) {
+                reachedStops += i
+                reachedStop = i
+            }
+        }
+
+        val bearing = when {
+            rawBearing != null && rawBearing > 0 -> rawBearing
+            projection.segmentIndex + 1 < route.coordinates.size ->
+                Geo.bearing(route.coordinates[projection.segmentIndex], route.coordinates[projection.segmentIndex + 1])
+            else -> 0.0
+        }
+
+        return Progress(
+            snapped = if (onRoute) projection.point else location,
+            segmentIndex = projection.segmentIndex,
+            distanceAlongMeters = along,
+            remainingMeters = remaining,
+            remainingSeconds = remainingSeconds,
+            currentStep = current,
+            nextStep = next,
+            distanceToNextManeuverMeters = toManeuver,
+            offRoute = offRouteCount >= OFF_ROUTE_FIXES,
+            arrived = arrived,
+            bearing = bearing,
+            reachedStopIndex = reachedStop,
+        )
+    }
+
+    private fun currentStepIndex(segment: Int, fraction: Double): Int {
+        var index = 0
+        for (i in route.steps.indices) {
+            val start = route.steps[i].startIndex
+            if (start <= segment) index = i else break
+        }
+        // Standing exactly on a step boundary counts as having started the new step.
+        if (fraction >= 0.999 && index + 1 < route.steps.size && route.steps[index + 1].startIndex == segment + 1) index++
+        return index
+    }
+
+    /** What to say about the upcoming manoeuvre at this distance, or nothing yet. */
+    fun announcement(progress: Progress, spoken: MutableSet<String>): String? {
+        val next = progress.nextStep ?: return if (progress.arrived && spoken.add("arrive")) "You have arrived." else null
+        val d = progress.distanceToNextManeuverMeters
+        val key = "${next.startIndex}"
+        val threshold = when {
+            d <= 40 -> "now"
+            d <= 250 -> "soon"
+            d <= 800 -> "far"
+            else -> return null
+        }
+        if (!spoken.add("$key/$threshold")) return null
+        val instruction = next.instruction.replaceFirstChar { it.lowercase() }
+        return when (threshold) {
+            "now" -> next.instruction
+            "soon" -> "In ${Format.shortDistance(d)}, $instruction"
+            else -> "In ${Format.shortDistance(d)}, $instruction"
+        }
+    }
+
+    companion object {
+        const val OFF_ROUTE_METERS = 45.0
+        const val OFF_ROUTE_FIXES = 4
+        const val ARRIVAL_METERS = 25.0
+        const val STOP_METERS = 40.0
+    }
+}

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="ask_kova"
+        android:enabled="true"
+        android:icon="@drawable/ic_sparkle"
+        android:shortcutShortLabel="@string/shortcut_ask_kova"
+        android:shortcutLongLabel="@string/shortcut_ask_kova_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.kovamaps.android"
+            android:targetClass="com.kovamaps.android.MainActivity"
+            android:data="kova://assistant" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="favorites"
+        android:enabled="true"
+        android:icon="@drawable/ic_heart"
+        android:shortcutShortLabel="@string/shortcut_go_home"
+        android:shortcutLongLabel="@string/shortcut_go_home_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.kovamaps.android"
+            android:targetClass="com.kovamaps.android.MainActivity"
+            android:data="kova://favorites" />
+    </shortcut>
+</shortcuts>

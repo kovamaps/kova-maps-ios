@@ -1,0 +1,280 @@
+package com.kovamaps.android.data.gemini
+
+import com.kovamaps.android.data.gemini.GeminiClient.Companion.num
+import com.kovamaps.android.data.gemini.GeminiClient.Companion.str
+import com.kovamaps.android.data.model.LatLng
+import com.kovamaps.android.data.model.Place
+import com.kovamaps.android.data.model.Route
+import com.kovamaps.android.data.model.TravelMode
+import com.kovamaps.android.data.places.PlacesService
+import com.kovamaps.android.data.routes.RoutesService
+import com.kovamaps.android.data.store.LocalStore
+import com.kovamaps.android.ui.common.Format
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
+/**
+ * "Ask Kova": Gemini wired to the app's own search, places, routing and favorites, so the model
+ * answers with real data and can drive the map. Tool calls run here; the UI reacts to [actions].
+ */
+class KovaAssistant(
+    private val gemini: GeminiClient,
+    private val places: PlacesService,
+    private val routes: RoutesService,
+    private val store: LocalStore,
+) {
+    val isAvailable: Boolean get() = gemini.isConfigured && places.isConfigured
+
+    data class Message(val id: Long, val fromUser: Boolean, val text: String, val places: List<Place> = emptyList(), val pending: Boolean = false)
+
+    sealed interface Action {
+        data class ShowPlaces(val places: List<Place>) : Action
+        data class ShowPlace(val place: Place) : Action
+        data class ShowRoute(val destination: Place, val mode: TravelMode, val routes: List<Route>) : Action
+        data class StartNavigation(val destination: Place, val mode: TravelMode, val route: Route) : Action
+    }
+
+    /** Where the user is, supplied by the map so the assistant can say "near you" truthfully. */
+    var userLocation: () -> LatLng? = { null }
+
+    private val _messages = MutableStateFlow<List<Message>>(emptyList())
+    val messages: StateFlow<List<Message>> = _messages
+
+    private val _actions = MutableSharedFlow<Action>(extraBufferCapacity = 4)
+    val actions: SharedFlow<Action> = _actions
+
+    private val _busy = MutableStateFlow(false)
+    val busy: StateFlow<Boolean> = _busy
+
+    private val history = ArrayList<GeminiClient.Content>()
+    private val knownPlaces = LinkedHashMap<String, Place>()
+    private var nextId = 1L
+
+    fun reset() {
+        history.clear()
+        knownPlaces.clear()
+        _messages.value = emptyList()
+    }
+
+    suspend fun send(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || _busy.value) return
+        _busy.value = true
+        _messages.value += Message(nextId++, fromUser = true, text = trimmed)
+        val placeholderId = nextId++
+        _messages.value += Message(placeholderId, fromUser = false, text = "", pending = true)
+        history += GeminiClient.Content("user", listOf(GeminiClient.Part.Text(trimmed)))
+        try {
+            var surfaced: List<Place> = emptyList()
+            var reply = gemini.generate(systemInstruction(), history, tools)
+            var rounds = 0
+            while (reply.functionCalls.isNotEmpty() && rounds < MAX_TOOL_ROUNDS) {
+                rounds++
+                history += GeminiClient.Content("model", reply.parts)
+                val responses = reply.functionCalls.map { call ->
+                    val (result, shown) = execute(call.name, call.args)
+                    if (shown.isNotEmpty()) surfaced = shown
+                    GeminiClient.Part.FunctionResponse(call.name, result)
+                }
+                history += GeminiClient.Content("user", responses)
+                reply = gemini.generate(systemInstruction(), history, tools)
+            }
+            val answer = reply.text.ifBlank { if (surfaced.isNotEmpty()) "Here's what I found." else "I couldn't come up with an answer for that." }
+            history += GeminiClient.Content("model", listOf(GeminiClient.Part.Text(answer)))
+            replace(placeholderId, Message(placeholderId, fromUser = false, text = answer, places = surfaced))
+        } catch (e: Exception) {
+            history.removeLastOrNull()
+            replace(placeholderId, Message(placeholderId, fromUser = false, text = "Sorry, that didn't work: ${e.message ?: "unknown error"}"))
+        } finally {
+            _busy.value = false
+        }
+    }
+
+    private fun replace(id: Long, message: Message) {
+        _messages.value = _messages.value.map { if (it.id == id) message else it }
+    }
+
+    private fun systemInstruction(): String {
+        val here = userLocation()
+        val now = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("EEEE h:mm a"))
+        return """
+            You are Kova, the assistant inside Kova Maps, a maps and navigation app on Android.
+            Be brief and concrete: two or three sentences, no markdown headings, no bullet walls.
+            Always use the tools for facts about places, distances and travel times; never invent
+            ratings, hours or addresses. When the user asks for a kind of place, call search_places
+            once and then describe the best two or three results by name. When they ask how to get
+            somewhere or how long it takes, call get_directions. When they say "take me" / "navigate"
+            / "let's go", call start_navigation. When they ask to save or favorite a place, call
+            save_favorite. Distances are returned in the user's units; repeat them as given.
+            It is $now. ${if (here != null) "The user is at latitude ${here.latitude}, longitude ${here.longitude}; treat 'near me' as that point." else "The user's location is unknown; ask for a place or neighborhood if a search needs one."}
+        """.trimIndent()
+    }
+
+    private suspend fun execute(name: String, args: JsonObject): Pair<JsonObject, List<Place>> {
+        return try {
+            when (name) {
+                "search_places" -> {
+                    val query = args.str("query").orEmpty()
+                    val near = userLocation()
+                    val results = places.searchText(query, near, radiusMeters = 15_000.0, maxResults = 6)
+                    results.forEach { knownPlaces[it.id] = it }
+                    if (results.isNotEmpty()) _actions.tryEmit(Action.ShowPlaces(results))
+                    buildJsonObject {
+                        put("results", JsonArray(results.map { placeJson(it, near) }))
+                    } to results
+                }
+                "get_place_details" -> {
+                    val id = args.str("place_id") ?: return error("place_id is required")
+                    val place = places.details(id)
+                    knownPlaces[place.id] = place
+                    _actions.tryEmit(Action.ShowPlace(place))
+                    buildJsonObject {
+                        put("place", placeJson(place, userLocation()))
+                        place.currentOpeningHours?.weekdayDescriptions?.let { put("hours", JsonArray(it.map { d -> kotlinx.serialization.json.JsonPrimitive(d) })) }
+                        place.editorialSummary?.text?.let { put("summary", it) }
+                        put("reviews", JsonArray(place.reviews.orEmpty().take(3).map { r ->
+                            buildJsonObject { put("rating", r.rating); put("text", r.text?.text?.take(300)) }
+                        }))
+                    } to listOf(place)
+                }
+                "get_directions", "start_navigation" -> {
+                    val origin = userLocation() ?: return error("The user's location is unavailable. Ask them to enable location.")
+                    val destination = resolvePlace(args) ?: return error("Could not find that destination.")
+                    val coordinate = destination.coordinate ?: return error("That place has no coordinates.")
+                    val mode = TravelMode.entries.firstOrNull { it.name.equals(args.str("mode"), ignoreCase = true) } ?: TravelMode.DRIVE
+                    val found = routes.compute(origin, coordinate, mode)
+                    if (found.isEmpty()) return error("No ${mode.label.lowercase()} route was found.")
+                    val best = found.first()
+                    if (name == "start_navigation") _actions.tryEmit(Action.StartNavigation(destination, mode, best))
+                    else _actions.tryEmit(Action.ShowRoute(destination, mode, found))
+                    buildJsonObject {
+                        put("destination", destination.name)
+                        put("mode", mode.label)
+                        put("duration", Format.duration(best.durationSeconds))
+                        put("distance", Format.distance(best.distanceMeters.toDouble()))
+                        put("arrival", Format.eta(best.durationSeconds))
+                        put("summary", best.description)
+                        put("traffic_delay_minutes", ((best.durationSeconds - best.staticDurationSeconds) / 60).coerceAtLeast(0))
+                        best.fare?.let { put("fare", it) }
+                        put("alternatives", found.size - 1)
+                        put(if (name == "start_navigation") "navigation_started" else "shown_on_map", true)
+                    } to listOf(destination)
+                }
+                "save_favorite" -> {
+                    val place = resolvePlace(args) ?: return error("Could not find that place.")
+                    val coordinate = place.coordinate ?: return error("That place has no coordinates.")
+                    val subtitle = place.formattedAddress ?: place.shortFormattedAddress ?: ""
+                    val saved = if (store.isFavorite(place.name, subtitle)) true else store.toggleFavorite(place.name, subtitle, coordinate)
+                    buildJsonObject { put("saved", saved); put("place", place.name) } to emptyList()
+                }
+                "list_favorites" -> buildJsonObject {
+                    put("favorites", JsonArray(store.favorites.value.map { f ->
+                        buildJsonObject { put("title", f.displayTitle); put("address", f.subtitle); put("latitude", f.latitude); put("longitude", f.longitude) }
+                    }))
+                } to emptyList()
+                "list_recents" -> buildJsonObject {
+                    put("recents", JsonArray(store.recents.value.map { r ->
+                        buildJsonObject { put("title", r.title); put("address", r.subtitle); put("when", r.date) }
+                    }))
+                } to emptyList()
+                else -> error("Unknown tool $name")
+            }
+        } catch (e: Exception) {
+            error(e.message ?: "The request failed.")
+        }
+    }
+
+    /** A place by id from this conversation, or by name through a fresh search. */
+    private suspend fun resolvePlace(args: JsonObject): Place? {
+        args.str("place_id")?.let { id -> knownPlaces[id]?.let { return it }; runCatching { places.details(id) }.getOrNull()?.let { knownPlaces[it.id] = it; return it } }
+        val lat = args.num("latitude"); val lng = args.num("longitude")
+        val name = args.str("name") ?: args.str("query")
+        if (lat != null && lng != null) return Place.bare(name ?: "Dropped pin", null, LatLng(lat, lng))
+        if (!name.isNullOrBlank()) {
+            store.favorites.value.firstOrNull { it.displayTitle.equals(name, ignoreCase = true) }?.let { f ->
+                return Place.bare(f.displayTitle, f.subtitle, f.coordinate)
+            }
+            val hit = places.searchText(name, userLocation(), radiusMeters = 30_000.0, maxResults = 1).firstOrNull() ?: return null
+            knownPlaces[hit.id] = hit
+            return hit
+        }
+        return null
+    }
+
+    private fun placeJson(place: Place, from: LatLng?): JsonObject = buildJsonObject {
+        put("place_id", place.id)
+        put("name", place.name)
+        put("category", place.category)
+        put("address", place.shortFormattedAddress ?: place.formattedAddress)
+        put("rating", place.rating)
+        put("rating_count", place.userRatingCount)
+        put("price", place.priceIndicator)
+        place.currentOpeningHours?.openNow?.let { put("open_now", it) }
+        val c = place.coordinate
+        if (c != null) {
+            put("latitude", c.latitude); put("longitude", c.longitude)
+            if (from != null) put("distance", Format.distance(com.kovamaps.android.data.geo.Geo.distance(from, c)))
+        }
+    }
+
+    private fun error(message: String): Pair<JsonObject, List<Place>> = buildJsonObject { put("error", message) } to emptyList()
+
+    private val tools: List<GeminiClient.Tool> = listOf(
+        GeminiClient.Tool(
+            "search_places",
+            "Search for places (restaurants, coffee, gas, parks, a named business, an address) near the user.",
+            GeminiClient.schema("query" to GeminiClient.string("What to search for, e.g. 'ramen', 'Trader Joe's', 'EV charging'"), required = listOf("query")),
+        ),
+        GeminiClient.Tool(
+            "get_place_details",
+            "Full details for one place from an earlier search: hours, phone, website, reviews, summary. Also shows its card on the map.",
+            GeminiClient.schema("place_id" to GeminiClient.string("The place_id from search_places"), required = listOf("place_id")),
+        ),
+        GeminiClient.Tool(
+            "get_directions",
+            "Route from the user's location to a destination and show it on the map. Returns travel time, distance and arrival time.",
+            GeminiClient.schema(
+                "place_id" to GeminiClient.string("place_id from an earlier search, if known"),
+                "name" to GeminiClient.string("Destination name or address, used when no place_id is known"),
+                "latitude" to GeminiClient.number("Destination latitude, if known"),
+                "longitude" to GeminiClient.number("Destination longitude, if known"),
+                "mode" to GeminiClient.string("Travel mode", listOf("DRIVE", "WALK", "TRANSIT", "BICYCLE")),
+            ),
+        ),
+        GeminiClient.Tool(
+            "start_navigation",
+            "Start turn-by-turn navigation to a destination right away. Use only when the user clearly wants to go now.",
+            GeminiClient.schema(
+                "place_id" to GeminiClient.string("place_id from an earlier search, if known"),
+                "name" to GeminiClient.string("Destination name or address, used when no place_id is known"),
+                "mode" to GeminiClient.string("Travel mode", listOf("DRIVE", "WALK", "BICYCLE")),
+            ),
+        ),
+        GeminiClient.Tool(
+            "save_favorite",
+            "Save a place to the user's favorites.",
+            GeminiClient.schema(
+                "place_id" to GeminiClient.string("place_id from an earlier search, if known"),
+                "name" to GeminiClient.string("Place name, used when no place_id is known"),
+            ),
+        ),
+        GeminiClient.Tool("list_favorites", "The user's saved places.", GeminiClient.schema()),
+        GeminiClient.Tool("list_recents", "Places the user searched for recently.", GeminiClient.schema()),
+    )
+
+    @Suppress("unused")
+    private fun JsonArray.noop() = buildJsonArray { }
+
+    companion object {
+        private const val MAX_TOOL_ROUNDS = 4
+    }
+}

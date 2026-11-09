@@ -1,0 +1,131 @@
+package com.kovamaps.android
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.lifecycle.lifecycleScope
+import com.kovamaps.android.data.model.LatLng
+import com.kovamaps.android.ui.map.MapScreen
+import com.kovamaps.android.ui.map.MapViewModel
+import com.kovamaps.android.ui.theme.KovaTheme
+import io.github.jan.supabase.auth.handleDeeplinks
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+    private val viewModel: MapViewModel by viewModels()
+
+    private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        viewModel.onPermissionResult(grants.values.any { it })
+    }
+
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+        val graph = (application as KovaApp).graph
+        graph.backend.client?.handleDeeplinks(intent)
+        handleIntent(intent)
+        setContent {
+            KovaTheme {
+                MapScreen(
+                    viewModel = viewModel,
+                    requestLocation = {
+                        locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    },
+                )
+            }
+        }
+        if (!graph.location.hasPermission) {
+            locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        (application as KovaApp).graph.backend.client?.handleDeeplinks(intent)
+        handleIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleScope.launch { viewModel.sync.onForeground() }
+    }
+
+    /**
+     * `geo:lat,lng?q=...`, `google.navigation:q=...`, shared text and the app's own shortcuts.
+     * This is how "navigate to the Met with Kova" from Gemini or Assistant lands in the app.
+     */
+    private fun handleIntent(intent: Intent?) {
+        intent ?: return
+        val data = intent.data
+        when {
+            intent.action == Intent.ACTION_SEND && intent.type == "text/plain" -> {
+                intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }?.let { text ->
+                    val parsed = Uri.parse(text.trim())
+                    if (parsed.scheme == "geo" || parsed.scheme == "google.navigation") handleUri(parsed)
+                    else viewModel.handleExternal(text.lineSequence().firstOrNull()?.take(200), null, navigate = false)
+                }
+            }
+            data != null -> handleUri(data)
+        }
+        // Consumed: a rotation must not replay the deep link.
+        intent.data = null
+        intent.action = Intent.ACTION_MAIN
+    }
+
+    private fun handleUri(uri: Uri) {
+        when (uri.scheme) {
+            "kova" -> viewModel.requestedPanel.value = uri.host
+            "geo" -> {
+                val parsed = parseGeo(uri)
+                viewModel.handleExternal(parsed.first, parsed.second, navigate = false)
+            }
+            "google.navigation" -> {
+                val raw = uri.schemeSpecificPart.removePrefix("//")
+                val params = raw.split('&').mapNotNull { it.split('=', limit = 2).takeIf { p -> p.size == 2 }?.let { p -> p[0] to Uri.decode(p[1]) } }.toMap()
+                val q = params["q"]
+                val coordinate = q?.let { parseLatLng(it) }
+                viewModel.handleExternal(if (coordinate == null) q else null, coordinate, navigate = true)
+            }
+        }
+    }
+
+    companion object {
+        /** `geo:40.7,-74?q=pizza` / `geo:0,0?q=40.7,-74(Label)` / `geo:0,0?q=Empire+State` */
+        fun parseGeo(uri: Uri): Pair<String?, LatLng?> {
+            val ssp = uri.schemeSpecificPart.removePrefix("//")
+            val (coordsPart, queryPart) = ssp.split('?', limit = 2).let { it[0] to it.getOrNull(1) }
+            val q = queryPart?.split('&')?.firstOrNull { it.startsWith("q=") }?.removePrefix("q=")?.let { Uri.decode(it) }
+            var coordinate = parseLatLng(coordsPart.substringBefore(';'))
+            if (coordinate != null && coordinate.latitude == 0.0 && coordinate.longitude == 0.0) coordinate = null
+            var query = q
+            if (q != null) {
+                val label = Regex("""\((.*)\)""").find(q)?.groupValues?.get(1)
+                val qCoordinate = parseLatLng(q.substringBefore('('))
+                if (qCoordinate != null) { coordinate = qCoordinate; query = label }
+            }
+            return query?.takeIf { it.isNotBlank() } to coordinate
+        }
+
+        fun parseLatLng(text: String): LatLng? {
+            val parts = text.trim().split(',')
+            if (parts.size < 2) return null
+            val lat = parts[0].trim().toDoubleOrNull() ?: return null
+            val lng = parts[1].trim().substringBefore('(').trim().toDoubleOrNull() ?: return null
+            if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
+            return LatLng(lat, lng)
+        }
+    }
+}

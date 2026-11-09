@@ -1,0 +1,15 @@
+# Copy to android/local.properties (git-ignored) and fill in. Every key is optional; a blank
+# value switches that feature off rather than breaking the build.
+sdk.dir=/Users/you/Library/Android/sdk
+
+# Google Cloud key restricted to this Android app (package com.kovamaps.android + your signing
+# SHA-1), with Maps SDK for Android, Places API (New), Routes API and Weather API enabled.
+MAPS_API_KEY=
+
+# Gemini API key (Google AI Studio, or a Cloud key restricted to the Generative Language API).
+# Powers the "Ask Kova" assistant. Without it the assistant button is hidden.
+GEMINI_API_KEY=
+
+# Same Supabase project as the iOS and web apps. Bare host or full URL both work.
+SUPABASE_URL=
+SUPABASE_ANON_KEY=

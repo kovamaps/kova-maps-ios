@@ -1,0 +1,64 @@
+package com.kovamaps.android.data.sync
+
+import com.kovamaps.android.data.model.FavoritePlace
+import com.kovamaps.android.data.model.RecentSearch
+import kotlinx.serialization.Serializable
+
+/**
+ * The user data worth carrying between devices, and the three-way merge from
+ * `SyncBackend.swift` so an Android phone and an iPhone editing the same account converge
+ * instead of overwriting each other.
+ */
+@Serializable
+data class SyncSnapshot(
+    val favorites: List<FavoritePlace>,
+    val recents: List<RecentSearch>,
+    val updatedAt: String,
+) {
+    fun hasSameContent(other: SyncSnapshot) = favorites == other.favorites && recents == other.recents
+
+    companion object {
+        val empty = SyncSnapshot(emptyList(), emptyList(), "1970-01-01T00:00:00.000Z")
+        private const val MAX_RECENTS = 10
+
+        /**
+         * Merge this device's data with the server's, against `base`, the snapshot this device
+         * last agreed on with the server. The base is what tells an item *added* on one side
+         * apart from an item *deleted* on the other. Conflicts resolve toward keeping data.
+         */
+        fun merged(local: SyncSnapshot, remote: SyncSnapshot, base: SyncSnapshot, now: String): SyncSnapshot {
+            val favorites = mergeItems(local.favorites, remote.favorites, base.favorites) { it.id }
+                .distinctBy { "${it.title}\u0001${it.subtitle}" }
+            val recents = mergeItems(local.recents, remote.recents, base.recents) { it.id }
+                .sortedByDescending { it.date }
+                .distinctBy { "${it.title}\u0001${it.subtitle}" }
+                .take(MAX_RECENTS)
+            return SyncSnapshot(favorites, recents, now)
+        }
+
+        private fun <T> mergeItems(local: List<T>, remote: List<T>, base: List<T>, id: (T) -> String): List<T> {
+            val baseById = base.associateBy(id)
+            val remoteById = remote.associateBy(id)
+            val localIds = local.map(id).toSet()
+            val merged = ArrayList<T>()
+            for (item in local) {
+                val key = id(item)
+                val theirs = remoteById[key]
+                val original = baseById[key]
+                when {
+                    theirs != null -> merged += if (item == original) theirs else item
+                    original != null && original == item -> Unit // deleted elsewhere
+                    else -> merged += item // added here, or edited after a remote delete
+                }
+            }
+            for (item in remote) {
+                val key = id(item)
+                if (key in localIds) continue
+                val original = baseById[key]
+                if (original != null && original == item) continue // deleted here
+                merged += item
+            }
+            return merged
+        }
+    }
+}
