@@ -195,6 +195,43 @@ final class SupabaseBackend: SyncBackend, Sendable {
         }
     }
 
+    // MARK: - Kova Tower controls
+
+    /// Tower's switches: the raw `[{key, value}]` rows from the public `app_config` table.
+    /// Parsing lives in `RemoteConfig.parse` so a bad value is dropped there, not here.
+    func appConfigData() async throws -> Data {
+        guard let client else { throw SyncError.notConfigured }
+        return try await client.from("app_config").select("key,value").execute().data
+    }
+
+    /// Messages for everyone plus this user's own. Row-level security already hides anything
+    /// withdrawn, scheduled for later, expired or addressed to someone else.
+    func appMessagesData() async throws -> Data {
+        guard let client else { throw SyncError.notConfigured }
+        return try await client.from("app_messages").select("id,title,body,level,url,created_at").limit(20).execute().data
+    }
+
+    /// Tells Tower this user saw a message. Signed out there's nobody to attribute it to, so the
+    /// local "seen" list is all there is.
+    func markMessageRead(_ id: UUID) async throws {
+        guard let client, let userID = try? await client.auth.session.user.id else { return }
+        do {
+            try await client.from("app_message_reads")
+                .insert(["message_id": id.uuidString.lowercased(), "user_id": userID.uuidString.lowercased()], returning: .minimal)
+                .execute()
+        } catch let error as PostgrestError where error.code == "23505" {
+            return
+        }
+    }
+
+    /// Tells Tower which version this install runs (`report_client`, see the contract doc).
+    func reportClient(installID: UUID, version: String, build: String?, osVersion: String) async throws {
+        guard let client else { return }
+        try await client.rpc("report_client", params: ClientReport(
+            installID: installID.uuidString.lowercased(), platform: "ios", appVersion: version, build: build, osVersion: osVersion
+        )).execute()
+    }
+
     // MARK: - SyncBackend
 
     func pull(for account: Account) async throws -> SyncSnapshot {
@@ -222,6 +259,18 @@ final class SupabaseBackend: SyncBackend, Sendable {
             .from("sync_snapshots")
             .upsert(row, onConflict: "user_id")
             .execute()
+    }
+}
+
+private struct ClientReport: Encodable, Sendable {
+    let installID: String
+    let platform: String
+    let appVersion: String
+    let build: String?
+    let osVersion: String
+
+    enum CodingKeys: String, CodingKey {
+        case installID = "install_id", platform, appVersion = "app_version", build, osVersion = "os_version"
     }
 }
 

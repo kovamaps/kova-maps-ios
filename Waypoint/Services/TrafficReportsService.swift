@@ -59,7 +59,12 @@ final class TrafficReportsService {
         let incident = ReportedIncident(kind: kind, coordinate: coordinate)
         reports.insert(incident, at: 0)
 
-        guard backend.isConfigured else { return }
+        // Paused from Kova Tower (feature switch or maintenance): the pin still steers this
+        // driver, it just isn't shared.
+        guard backend.isConfigured, RemoteFlags.allows(.trafficReports) else {
+            isSharing = false
+            return
+        }
         do {
             try await backend.postTrafficReport(
                 kind: kind.rawValue,
@@ -81,7 +86,7 @@ final class TrafficReportsService {
     /// normally only after moving far enough for the answer to change.
     func refreshIfNeeded(near coordinate: CLLocationCoordinate2D) async {
         pruneStale()
-        guard backend.isConfigured else { return }
+        guard backend.isConfigured, RemoteFlags.allows(.trafficReports) else { return }
 
         let now = Date()
         let elapsed = now.timeIntervalSince(lastFetch)

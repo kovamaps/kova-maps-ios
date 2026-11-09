@@ -18,6 +18,11 @@ final class RoadworkService {
 
     /// Movement re-filters cached statewide data; it does not bypass the per-feed download throttle.
     func refreshIfNeeded(near coordinate: CLLocationCoordinate2D) async {
+        // Switched off from Kova Tower: drop what's showing rather than keep stale closures.
+        guard RemoteFlags.allows(.incidentFeeds) else {
+            events = []
+            return
+        }
         if let inFlight {
             await inFlight.value
             return
