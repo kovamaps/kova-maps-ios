@@ -58,6 +58,16 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.onAppVisible(true)
+    }
+
+    override fun onStop() {
+        viewModel.onAppVisible(false)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         lifecycleScope.launch { viewModel.sync.onForeground() }

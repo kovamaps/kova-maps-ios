@@ -132,6 +132,7 @@ dependencies {
     implementation(libs.okhttp.logging)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.coil.compose)
+    implementation(libs.androidx.profileinstaller)
 
     implementation(libs.supabase.postgrest)
     implementation(libs.supabase.auth)

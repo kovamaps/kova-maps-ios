@@ -22,25 +22,27 @@ import kotlinx.coroutines.SupervisorJob
  * ceremony than code; everything long-lived is built once here and handed down.
  */
 class AppGraph(context: Context) {
+    // Services are built on first use so app start only pays for what the first screen needs.
+    private val context = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val http = Http(context)
+    val http by lazy { Http(context) }
     val config = AppConfig(
         mapsApiKey = BuildConfig.MAPS_API_KEY,
         geminiApiKey = BuildConfig.GEMINI_API_KEY,
         supabaseUrl = BuildConfig.SUPABASE_URL,
         supabaseAnonKey = BuildConfig.SUPABASE_ANON_KEY,
     )
-    val places = PlacesService(http, config.mapsApiKey, java.io.File(context.cacheDir, "places"))
-    val routes = RoutesService(http, config.mapsApiKey)
-    val weather = WeatherService(http)
-    val location = LocationRepository(context)
-    val store = LocalStore(context, appScope)
-    val settings = com.kovamaps.android.data.store.SettingsRepository(context, appScope)
-    val backend = SupabaseBackend(config)
-    val sync = SyncCoordinator(store, backend, appScope)
-    val reports = TrafficReportsRepository(backend)
-    val gemini = GeminiClient(http, config.geminiApiKey)
-    val assistant = KovaAssistant(gemini, places, routes, store)
+    val places by lazy { PlacesService(http, config.mapsApiKey, java.io.File(context.cacheDir, "places")) }
+    val routes by lazy { RoutesService(http, config.mapsApiKey) }
+    val weather by lazy { WeatherService(http) }
+    val location by lazy { LocationRepository(context) }
+    val store by lazy { LocalStore(context, appScope) }
+    val settings by lazy { com.kovamaps.android.data.store.SettingsRepository(context, appScope) }
+    val backend by lazy { SupabaseBackend(config) }
+    val sync by lazy { SyncCoordinator(store, backend, appScope) }
+    val reports by lazy { TrafficReportsRepository(backend) }
+    val gemini by lazy { GeminiClient(http, config.geminiApiKey) }
+    val assistant by lazy { KovaAssistant(gemini, places, routes, store) }
 }
 
 data class AppConfig(

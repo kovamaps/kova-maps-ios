@@ -60,7 +60,13 @@ class SyncCoordinator(
         }
     }
 
+    private var lastForegroundSync = 0L
+
+    /** Resume fires for every dialog and share sheet that closes; one sync a minute is plenty. */
     fun onForeground() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastForegroundSync != 0L && now - lastForegroundSync < 60_000) return
+        lastForegroundSync = now
         scope.launch { sync() }
     }
 

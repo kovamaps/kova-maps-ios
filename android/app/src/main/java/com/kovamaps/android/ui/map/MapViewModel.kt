@@ -1,3 +1,4 @@
+@file:OptIn(kotlinx.coroutines.FlowPreview::class)
 package com.kovamaps.android.ui.map
 
 import android.app.Application
@@ -35,6 +36,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.debounce
 import java.util.UUID
 
 /** Which bottom sheet is showing. One state machine so the map and the sheet never disagree. */
@@ -160,7 +164,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         // Keep the home-screen widget in step with favorites.
-        viewModelScope.launch { store.favorites.collect { runCatching { com.kovamaps.android.widget.FavoritesWidget.refresh(getApplication()) } } }
+        viewModelScope.launch { store.favorites.drop(1).debounce(1_000).collect { runCatching { com.kovamaps.android.widget.FavoritesWidget.refresh(getApplication()) } } }
         viewModelScope.launch { settingsRepo.settings.collect { com.kovamaps.android.data.store.SettingsRepository.units = it.units; _trafficLayer.value = it.showTraffic } }
         sync.start()
         assistant.userLocation = { userLatLng }
@@ -177,7 +181,25 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         if (granted) startLocation()
     }
 
+    private var appVisible = true
+
+    /**
+     * Browsing only needs the blue dot while the map is on screen. In the background the stream
+     * stops unless a trip is running, which keeps its 1 Hz fixes for guidance.
+     */
+    fun onAppVisible(visible: Boolean) {
+        appVisible = visible
+        if (!locationRepo.hasPermission) return
+        if (visible) {
+            if (locationJob?.isActive != true) startLocation(navigation = _navigation.value != null)
+        } else if (_navigation.value == null) {
+            locationJob?.cancel()
+            locationJob = null
+        }
+    }
+
     private fun startLocation(navigation: Boolean = false) {
+        if (!navigation && !appVisible) return
         locationJob?.cancel()
         locationJob = viewModelScope.launch {
             locationRepo.lastKnown()?.let { onLocation(it) }
@@ -223,8 +245,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     @OptIn(FlowPreview::class)
     private fun observeQuery() {
         viewModelScope.launch {
-            _query.debounce(220).distinctUntilChanged().collect { text ->
-                if (text.length < 2) { _suggestions.value = emptyList(); return@collect }
+            _query.debounce(220).distinctUntilChanged().collectLatest { text ->
+                if (text.length < 2) { _suggestions.value = emptyList(); return@collectLatest }
                 if (sessionToken == null) sessionToken = UUID.randomUUID().toString()
                 runCatching { places.autocomplete(text, searchCenter, sessionToken) }
                     .onSuccess { _suggestions.value = it }

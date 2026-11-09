@@ -56,7 +56,7 @@ import java.time.ZonedDateTime
 class KovaCarAppService : CarAppService() {
     override fun createHostValidator(): HostValidator =
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
-        else HostValidator.Builder(this).addAllowedHosts(androidx.car.app.R.array.hosts_allowlist_sample).build()
+        else HostValidator.Builder(this).addAllowedHosts(com.kovamaps.android.R.array.car_hosts_allowlist).build()
 
     override fun onCreateSession(): Session = KovaCarSession()
 }

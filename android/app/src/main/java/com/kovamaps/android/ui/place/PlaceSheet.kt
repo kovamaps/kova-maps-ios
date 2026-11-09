@@ -63,7 +63,7 @@ fun PlaceSheet(
     place: Place,
     loading: Boolean,
     isFavorite: Boolean,
-    photoUrl: (Place.Photo) -> String?,
+    photoUrl: (Place.Photo, Int) -> String?,
     onClose: () -> Unit,
     onDirections: (TravelMode?) -> Unit,
     onToggleFavorite: () -> Boolean,
@@ -111,7 +111,7 @@ fun PlaceSheet(
             item {
                 LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(photos.take(10), key = { it.name }) { photo ->
-                        val url = photoUrl(photo)
+                        val url = photoUrl(photo, 660)
                         Box(Modifier.size(220.dp, 160.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                             if (url != null) AsyncImage(url, null, contentScale = ContentScale.Crop, modifier = Modifier.size(220.dp, 160.dp))
                         }

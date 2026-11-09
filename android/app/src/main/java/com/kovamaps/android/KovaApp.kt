@@ -22,6 +22,9 @@ class KovaApp : Application(), ImageLoaderFactory {
         ImageLoader.Builder(this)
             .okHttpClient { graph.http.client }
             .crossfade(true)
+            // Place photos never change for a given photo name; ignoring the redirect's no-cache headers
+            // stops every scroll back from re-downloading (and re-billing) the same image.
+            .respectCacheHeaders(false)
             .build()
 
     private fun createNotificationChannels() {

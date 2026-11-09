@@ -50,6 +50,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import androidx.compose.runtime.getValue
 import com.kovamaps.android.data.model.FavoritePlace
 import com.kovamaps.android.data.model.Place
 import com.kovamaps.android.data.places.PlacesService
@@ -62,7 +65,7 @@ import com.kovamaps.android.ui.map.MapViewModel
 @Composable
 fun SearchSheet(
     viewModel: MapViewModel,
-    photoUrl: (Place.Photo) -> String?,
+    photoUrl: (Place.Photo, Int) -> String?,
     onVoiceSearch: () -> Unit,
     onAccount: () -> Unit,
     onAskKova: () -> Unit,
@@ -79,7 +82,11 @@ fun SearchSheet(
     val discover by viewModel.discover.collectAsStateWithLifecycle()
     val weather by viewModel.weather.collectAsStateWithLifecycle()
     val account by viewModel.sync.account.collectAsStateWithLifecycle()
-    val here = viewModel.location.collectAsStateWithLifecycle().value
+    // Distances only need ~100 m precision; a coarse location stops every GPS fix redrawing the sheet.
+    val here by androidx.compose.runtime.remember(viewModel) {
+        viewModel.location.map { l -> l?.let { android.location.Location("").apply { latitude = Math.round(it.latitude * 1000) / 1000.0; longitude = Math.round(it.longitude * 1000) / 1000.0 } } }
+            .distinctUntilChanged { a, b -> a?.latitude == b?.latitude && a?.longitude == b?.longitude }
+    }.collectAsStateWithLifecycle(null)
 
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -154,7 +161,7 @@ private fun ResultList(
     results: List<Place>,
     error: String?,
     category: PlacesService.Category?,
-    photoUrl: (Place.Photo) -> String?,
+    photoUrl: (Place.Photo, Int) -> String?,
     here: com.kovamaps.android.data.model.LatLng?,
     onPick: (Place) -> Unit,
 ) {
@@ -168,9 +175,9 @@ private fun ResultList(
 }
 
 @Composable
-fun PlaceRow(place: Place, photoUrl: (Place.Photo) -> String?, here: com.kovamaps.android.data.model.LatLng?, onClick: () -> Unit) {
+fun PlaceRow(place: Place, photoUrl: (Place.Photo, Int) -> String?, here: com.kovamaps.android.data.model.LatLng?, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        val photo = place.photos?.firstOrNull()?.let(photoUrl)
+        val photo = place.photos?.firstOrNull()?.let { photoUrl(it, 200) }
         Box(Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
             if (photo != null) AsyncImage(photo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(64.dp))
             else Icon(Icons.Default.Place, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -195,7 +202,7 @@ private fun HomeContent(
     recents: List<com.kovamaps.android.data.model.RecentSearch>,
     discover: List<Pair<String, List<Place>>>,
     weather: com.kovamaps.android.data.weather.WeatherService.Current?,
-    photoUrl: (Place.Photo) -> String?,
+    photoUrl: (Place.Photo, Int) -> String?,
     onAskKova: () -> Unit,
     onEditFavorite: (FavoritePlace) -> Unit,
 ) {
@@ -260,7 +267,7 @@ private fun HomeContent(
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(places, key = { it.id }) { p ->
                         Column(Modifier.width(150.dp).clickable { viewModel.open(p) }) {
-                            val photo = p.photos?.firstOrNull()?.let(photoUrl)
+                            val photo = p.photos?.firstOrNull()?.let { photoUrl(it, 480) }
                             Box(Modifier.size(150.dp, 110.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                                 if (photo != null) AsyncImage(photo, null, contentScale = ContentScale.Crop, modifier = Modifier.size(150.dp, 110.dp))
                             }

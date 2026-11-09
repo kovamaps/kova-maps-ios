@@ -156,12 +156,16 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
 
     LaunchedEffect(Unit) { viewModel.toast.collect { snackbar.showSnackbar(it) } }
 
-    LaunchedEffect(cameraPositionState.isMoving) {
-        if (!cameraPositionState.isMoving) {
-            val t = cameraPositionState.position.target
-            viewModel.mapCenter = LatLng(t.latitude, t.longitude)
+    // Read the camera inside a snapshotFlow so panning doesn't recompose the whole screen.
+    LaunchedEffect(cameraPositionState) {
+        androidx.compose.runtime.snapshotFlow { cameraPositionState.isMoving }.collect { moving ->
+            if (!moving) {
+                val t = cameraPositionState.position.target
+                viewModel.mapCenter = LatLng(t.latitude, t.longitude)
+            }
         }
     }
+    val darkStyle = remember { MapStyleOptions(DARK_MAP_STYLE) }
 
     // Camera requests from the view model; the padding keeps targets above the sheet.
     LaunchedEffect(Unit) {
@@ -202,7 +206,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
         }
     }
 
-    val photoUrl: (Place.Photo) -> String? = remember(viewModel) { { p -> (viewModel.getApplication<com.kovamaps.android.KovaApp>()).graph.places.photoUrl(p.name) } }
+    val photoUrl: (Place.Photo, Int) -> String? = remember(viewModel) { { p, w -> (viewModel.getApplication<com.kovamaps.android.KovaApp>()).graph.places.photoUrl(p.name, w) } }
 
     BottomSheetScaffold(
         scaffoldState = scaffoldState,
@@ -269,7 +273,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                     isTrafficEnabled = traffic || navigation?.mode == TravelMode.DRIVE,
                     isBuildingEnabled = true,
                     isIndoorEnabled = true,
-                    mapStyleOptions = if (dark && mapStyle == MapStyle.STANDARD) MapStyleOptions(DARK_MAP_STYLE) else null,
+                    mapStyleOptions = if (dark && mapStyle == MapStyle.STANDARD) darkStyle else null,
                 ),
                 uiSettings = MapUiSettings(
                     zoomControlsEnabled = false,
@@ -317,17 +321,18 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                     results.forEach { place ->
                         val c = place.coordinate ?: return@forEach
                         if (place.id == selectedPlace?.id) return@forEach
-                        MarkerComposable(keys = arrayOf(place.id), state = rememberMarkerStateAt(c.g()), title = place.name, onClick = { viewModel.open(place); true }) {
+                        androidx.compose.runtime.key(place.id) { MarkerComposable(keys = arrayOf(place.id), state = rememberMarkerStateAt(c.g()), title = place.name, onClick = { viewModel.open(place); true }) {
                             PinDot(Color(0xFFE5484D), place.name.take(1))
-                        }
+                        } }
                     }
+                    val resultCoords = results.mapNotNullTo(HashSet()) { it.coordinate }
                     favorites.forEach { f ->
-                        if (results.any { it.coordinate == f.coordinate }) return@forEach
-                        MarkerComposable(keys = arrayOf(f.id, f.emoji ?: ""), state = rememberMarkerStateAt(f.coordinate.g()), title = f.displayTitle, onClick = { viewModel.open(f); true }, zIndex = 1f) {
+                        if (f.coordinate in resultCoords) return@forEach
+                        androidx.compose.runtime.key(f.id) { MarkerComposable(keys = arrayOf(f.id, f.emoji ?: ""), state = rememberMarkerStateAt(f.coordinate.g()), title = f.displayTitle, onClick = { viewModel.open(f); true }, zIndex = 1f) {
                             Box(Modifier.size(28.dp).background(Color.White, CircleShape), contentAlignment = Alignment.Center) {
                                 if (f.emoji != null) Text(f.emoji) else Icon(Icons.Default.Favorite, null, tint = Color(0xFFFF375F), modifier = Modifier.size(16.dp))
                             }
-                        }
+                        } }
                     }
                 }
                 selectedPlace?.coordinate?.let { c ->
@@ -335,7 +340,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                 }
 
                 // Traffic incidents from the shared reports table
-                incidents.forEach { incident ->
+                incidents.forEach { incident -> androidx.compose.runtime.key(incident.id) {
                     MarkerComposable(
                         keys = arrayOf(incident.id),
                         state = rememberMarkerStateAt(incident.coordinate.g()),
@@ -345,7 +350,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                     ) {
                         Box(Modifier.size(30.dp).background(Color.White, CircleShape), contentAlignment = Alignment.Center) { Text(incident.kind.emoji) }
                     }
-                }
+                } }
             }
 
             // Floating controls
@@ -498,7 +503,7 @@ private fun PinDot(color: Color, label: String, large: Boolean = false) {
 }
 
 @Composable
-private fun AddStopSheet(viewModel: MapViewModel, photoUrl: (Place.Photo) -> String?, onPick: (Place) -> Unit) {
+private fun AddStopSheet(viewModel: MapViewModel, photoUrl: (Place.Photo, Int) -> String?, onPick: (Place) -> Unit) {
     var text by remember { mutableStateOf("") }
     var found by remember { mutableStateOf<List<Place>>(emptyList()) }
     val scope = rememberCoroutineScope()

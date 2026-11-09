@@ -1,0 +1,6 @@
+# Precompile Kova's own code at install so the first launch doesn't run it interpreted.
+# Compose, Material and Coil ship their own profiles, merged in by AGP.
+HSPLcom/kovamaps/android/**->**(**)**
+Lcom/kovamaps/android/**;
+HSPLcom/google/maps/android/compose/**->**(**)**
+Lcom/google/maps/android/compose/**;

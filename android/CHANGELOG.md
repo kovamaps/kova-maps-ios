@@ -6,6 +6,18 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- Location updates stop when the app is in the background unless a trip is running.
+- Photo thumbnails download at the size they are shown (200 px in lists, 480 px in Discover, 660 px on place cards) and are cached instead of re-downloaded.
+- Panning the map no longer redraws the whole screen; the dark map style is built once; markers keep stable identities.
+- The search sheet redraws for location only after moving about 100 m.
+- Services are created on first use, and a baseline profile precompiles the app's code at install.
+- Sync on returning to the app runs at most once a minute.
+
+### Fixed
+- A slow autocomplete reply could replace newer suggestions.
+- Android Auto release builds use the app's own list of allowed car hosts instead of a private sample resource from the car library.
+
 ## [1.0.0] (build 1) — November 9, 2026
 
 First Android release.
