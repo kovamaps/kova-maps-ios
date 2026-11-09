@@ -157,7 +157,7 @@ final class SyncCoordinator {
     }
 
     private func schedulePush() {
-        guard isSignedIn, backend.isConfigured else { return }
+        guard isSignedIn, backend.isConfigured, RemoteFlags.allows(.sync) else { return }
         pushTask?.cancel()
         pushTask = Task { [weak self] in
             guard let self else { return }
@@ -170,7 +170,7 @@ final class SyncCoordinator {
     /// One pull → merge → apply → push pass. Passes never overlap: a request that arrives while one
     /// is running is folded into a single follow-up pass, so two pushes can't race each other.
     private func sync() async {
-        guard let account = accountStore.account, backend.isConfigured else { return }
+        guard let account = accountStore.account, backend.isConfigured, RemoteFlags.allows(.sync) else { return }
         guard !isSyncing else {
             needsAnotherPass = true
             return

@@ -50,6 +50,8 @@ actor IndoorMapService {
 
     /// Loads a cell once. A failed request isn't cached, so the next camera move retries it.
     func load(_ cell: Cell) async -> Bool {
+        // Switched off from Kova Tower: nothing new is fetched. Plans already on screen stay.
+        guard RemoteFlags.allows(.indoorMaps) else { return cache[cell] != nil }
         if cache[cell] != nil { return true }
         if let stored = Self.stored(cell) {
             cache[cell] = stored

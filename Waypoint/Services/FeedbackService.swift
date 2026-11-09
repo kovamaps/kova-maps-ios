@@ -129,6 +129,9 @@ final class FeedbackService {
     }
 
     func submit(_ report: FeedbackReport) async -> Outcome {
+        guard RemoteFlags.allows(.feedback) else {
+            return .failed("Feedback is paused right now. Please try again later.")
+        }
         let wait = cooldownRemaining
         if wait > 0 { return .rateLimited(secondsLeft: wait) }
         lastSend = now()
@@ -152,7 +155,7 @@ final class FeedbackService {
 
     /// Retries anything queued. Called on launch and when the network comes back.
     func flushQueue() async {
-        guard !flushing, !NetworkMonitor.isOffline else { return }
+        guard !flushing, !NetworkMonitor.isOffline, RemoteFlags.allows(.feedback) else { return }
         flushing = true
         defer { flushing = false }
         await queue.flush(using: sender)

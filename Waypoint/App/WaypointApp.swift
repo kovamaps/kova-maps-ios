@@ -23,6 +23,8 @@ struct WaypointApp: App {
     var body: some Scene {
         WindowGroup {
             HomeTabView()
+                // Kova Tower's maintenance and update gates, announcement banner and messages.
+                .remoteControls()
                 // Google's sign-in sheet redirects back into the app through this URL scheme
                 // (see GOOGLE_IOS_URL_SCHEME in Secrets.xcconfig) rather than a completion handler.
                 .onOpenURL { url in

@@ -1,0 +1,112 @@
+import Foundation
+import Observation
+import OSLog
+import Synchronization
+
+/// The current remote config, readable from any isolation domain. Services on other actors
+/// (the indoor map actor, background work) ask here instead of hopping to the main actor.
+enum RemoteFlags {
+    private static let current = Mutex(RemoteConfig.normal)
+
+    static var config: RemoteConfig { current.withLock { $0 } }
+    static func allows(_ feature: RemoteConfig.Feature) -> Bool { current.withLock { $0.allows(feature) } }
+    static func set(_ config: RemoteConfig) { current.withLock { $0 = config } }
+}
+
+/// Fetches Tower's switches and messages at launch and whenever the app comes back to the
+/// foreground, keeps the last good copy on disk, and publishes it for the gate views.
+///
+/// Failure is always "keep what we had": offline, Supabase down, or a bad response leaves the
+/// cached config (or the all-on default) in place.
+@Observable
+@MainActor
+final class RemoteConfigService {
+    static let shared = RemoteConfigService()
+
+    private(set) var config: RemoteConfig
+    /// Messages not yet shown on this device, oldest first.
+    private(set) var pendingMessages: [RemoteMessage] = []
+    private(set) var dismissedAnnouncement: String?
+
+    private let backend: SupabaseBackend
+    private let defaults: UserDefaults
+    private var lastFetch = Date.distantPast
+    private var fetching = false
+
+    private static let configKey = "remoteConfig.v1"
+    private static let seenMessagesKey = "remoteConfig.seenMessages"
+    private static let dismissedAnnouncementKey = "remoteConfig.dismissedAnnouncement"
+
+    init(backend: SupabaseBackend = .shared, defaults: UserDefaults = .standard) {
+        self.backend = backend
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.configKey), let cached = try? JSONDecoder().decode(RemoteConfig.self, from: data) {
+            config = cached
+        } else {
+            config = .normal
+        }
+        dismissedAnnouncement = defaults.string(forKey: Self.dismissedAnnouncementKey)
+        RemoteFlags.set(config)
+    }
+
+    var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
+    var requiresUpdate: Bool { config.requiresUpdate(currentVersion: appVersion) }
+    var isInMaintenance: Bool { config.maintenance.enabled }
+
+    var liveAnnouncement: RemoteConfig.Announcement? {
+        let a = config.announcement
+        guard a.isLive(at: Date()), a.dismissalKey != dismissedAnnouncement else { return nil }
+        return a
+    }
+
+    /// Refreshes unless it did so very recently; `force` skips that throttle (the "Try again"
+    /// button on the maintenance screen).
+    func refresh(force: Bool = false) async {
+        guard backend.isConfigured, !fetching else { return }
+        guard force || Date().timeIntervalSince(lastFetch) > 30 else { return }
+        fetching = true
+        defer { fetching = false }
+        lastFetch = Date()
+        do {
+            let data = try await backend.appConfigData()
+            if let parsed = RemoteConfig.parse(data) {
+                apply(parsed)
+            }
+        } catch {
+            Logger.remoteConfig.notice("Remote config fetch failed, keeping cached: \(error.localizedDescription, privacy: .public)")
+        }
+        do {
+            let messages = RemoteMessage.parse(try await backend.appMessagesData())
+            let seen = Set(defaults.stringArray(forKey: Self.seenMessagesKey) ?? [])
+            pendingMessages = messages.filter { !seen.contains($0.id.uuidString) }
+        } catch {
+            Logger.remoteConfig.notice("Messages fetch failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    func apply(_ newConfig: RemoteConfig) {
+        config = newConfig
+        RemoteFlags.set(newConfig)
+        if let data = try? JSONEncoder().encode(newConfig) { defaults.set(data, forKey: Self.configKey) }
+    }
+
+    func dismissAnnouncement() {
+        let key = config.announcement.dismissalKey
+        dismissedAnnouncement = key
+        defaults.set(key, forKey: Self.dismissedAnnouncementKey)
+    }
+
+    /// Marks a message shown here and, when signed in, on the server so Tower counts the read.
+    func markRead(_ message: RemoteMessage) {
+        pendingMessages.removeAll { $0.id == message.id }
+        var seen = defaults.stringArray(forKey: Self.seenMessagesKey) ?? []
+        seen.append(message.id.uuidString)
+        defaults.set(Array(seen.suffix(500)), forKey: Self.seenMessagesKey)
+        Task { try? await backend.markMessageRead(message.id) }
+    }
+}
+
+extension Logger {
+    /// Kova Tower's remote switches and messages.
+    static let remoteConfig = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.danielguzman.waypoint", category: "remote-config")
+}
