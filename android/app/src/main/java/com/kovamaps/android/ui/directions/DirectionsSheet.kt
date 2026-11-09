@@ -88,6 +88,11 @@ fun DirectionsSheet(
                     Text("To ${state.destination.name}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("From your location" + if (state.stops.isNotEmpty()) " · ${state.stops.size} stop${if (state.stops.size > 1) "s" else ""}" else "", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                if (state.mode != TravelMode.TRANSIT && state.selected != null) {
+                    Button(onClick = onGo, shape = CircleShape, colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = KovaGreen)) {
+                        Icon(Icons.Default.Navigation, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("GO", fontWeight = FontWeight.Bold)
+                    }
+                }
                 IconButton(onClick = onClose) {
                     Box(Modifier.size(30.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape), contentAlignment = Alignment.Center) {
                         Icon(Icons.Default.Close, "Close", modifier = Modifier.size(18.dp))
@@ -144,11 +149,6 @@ fun DirectionsSheet(
                 state.selected?.let { route ->
                     item {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (state.mode != TravelMode.TRANSIT) {
-                                Button(onClick = onGo, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = KovaGreen)) {
-                                    Icon(Icons.Default.Navigation, null); Spacer(Modifier.width(6.dp)); Text("GO", fontWeight = FontWeight.Bold)
-                                }
-                            }
                             TextButton(onClick = { showSteps = !showSteps }) { Text(if (showSteps) "Hide steps" else "Steps") }
                         }
                     }

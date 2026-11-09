@@ -1,0 +1,38 @@
+# Kova Maps for Android
+
+Kotlin + Jetpack Compose edition of Kova Maps. It shares the account and the `sync_snapshots` row with the iPhone app and app.kovamaps.com, so favorites and recents follow you across all three.
+
+## What works
+
+- Google Maps with light/dark styling, satellite, terrain, traffic layer, 3D buildings, indoor maps, tappable POIs
+- Search with autocomplete, category shortcuts, voice search, Discover shelves, weather chip
+- Place cards: photos, rating, hours status, reviews, call, website, share, save
+- Directions for drive, walk, transit and bike with alternates, traffic-coloured route line, multi-stop trips
+- Turn-by-turn: course-up tilted camera that zooms out with speed, spoken prompts that duck music, off-route detection and reroute, foreground notification with the next turn
+- Favorites (emoji, colour, label) and recents, synced with a three-way merge identical to iOS
+- Traffic reports shared with iOS drivers
+- **Ask Kova**: a Gemini assistant with function calling over the app's own search, place details, directions, navigation, favorites and recents. It shows results on the map and can start navigation.
+- Works with Gemini and Android intents: `geo:` and `google.navigation:` links, shared text, and launcher shortcuts open the right screen
+
+## Build
+
+```sh
+brew install openjdk@17
+sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+cp android/local.properties.example android/local.properties   # fill in keys
+cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
+```
+
+`local.properties` is git-ignored. Every key is optional; a missing key switches that feature off.
+
+| Key | Used for |
+|---|---|
+| `MAPS_API_KEY` | Maps SDK for Android, Places (New), Routes. Restrict it to package `com.kovamaps.android` plus your signing SHA-1. |
+| `GEMINI_API_KEY` | Ask Kova. Restrict to the Generative Language API. |
+| `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Accounts and sync. |
+
+## Needs your hands
+
+- Add `com.kovamaps.android://login-callback` to Supabase Auth redirect URLs so Google sign-in returns to the app.
+- A release signing key: add its SHA-1 to the Maps key's Android restriction before shipping to Play.
+- The Gemini key's project must have billing or prepaid credits.

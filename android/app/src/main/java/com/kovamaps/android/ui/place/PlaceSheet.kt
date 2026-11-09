@@ -87,10 +87,10 @@ fun PlaceSheet(
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
             Spacer(Modifier.height(12.dp))
             Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = { onDirections(TravelMode.DRIVE) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
-                    Icon(Icons.Default.Directions, null); Spacer(Modifier.width(6.dp)); Text("Directions")
+                Button(onClick = { onDirections(TravelMode.DRIVE) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)) {
+                    Icon(Icons.Default.Directions, null, modifier = Modifier.size(20.dp)); Spacer(Modifier.width(6.dp)); Text("Directions", maxLines = 1, softWrap = false)
                 }
-                FilledTonalButton(onClick = { favorite = onToggleFavorite() }, shape = RoundedCornerShape(14.dp)) {
+                FilledTonalButton(onClick = { favorite = onToggleFavorite() }, shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
                     Icon(if (favorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder, if (favorite) "Remove favorite" else "Save")
                 }
                 place.internationalPhoneNumber?.let { phone ->
