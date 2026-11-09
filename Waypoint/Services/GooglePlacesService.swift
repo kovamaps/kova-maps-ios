@@ -20,13 +20,40 @@ enum GooglePlacesError: Error {
 struct GooglePlacesService {
     /// Requested in one shot because Google bills the Details call by field tier, not per field:
     /// splitting these across two calls would cost more, not less.
+    /// Everything the card shows on open. `reviews` and `editorialSummary` are deliberately
+    /// absent: either one moves the whole Details call into Google's top-priced tier, and most
+    /// opens never scroll down to the reviews. They come in a second call, see `reviews(for:)`.
     private static let detailFields = [
         "id", "displayName", "primaryTypeDisplayName", "formattedAddress",
         "internationalPhoneNumber", "websiteUri", "rating", "userRatingCount",
-        "businessStatus", "currentOpeningHours", "photos", "reviews", "editorialSummary",
+        "businessStatus", "currentOpeningHours", "photos",
         "location", "priceLevel", "priceRange", "googleMapsUri", "paymentOptions", "goodForChildren",
         "restroom", "outdoorSeating", "servesVegetarianFood", "takeout", "delivery", "dineIn",
     ].joined(separator: ",")
+
+    private static let reviewFields = "id,reviews,editorialSummary"
+
+    /// The expensive half of a place: reviews and Google's blurb, fetched once the card is
+    /// scrolled to them, then folded into the cached place so re-opening it costs nothing.
+    func reviews(for place: DetailedPlace) async throws -> DetailedPlace {
+        guard isConfigured, place.isFromGoogle else { return place }
+        if place.reviews != nil || place.editorialSummary != nil { return place }
+        guard let url = URL(string: "https://places.googleapis.com/v1/places/\(place.id)") else { return place }
+        var request = URLRequest(url: url)
+        request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
+        GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
+        request.setValue(Self.reviewFields, forHTTPHeaderField: "X-Goog-FieldMask")
+        let (data, response) = try await session.data(for: request)
+        try Self.validate(response)
+        struct Extra: Decodable { let reviews: [DetailedPlace.Review]?; let editorialSummary: DetailedPlace.LocalizedText? }
+        let extra = try JSONDecoder().decode(Extra.self, from: data)
+        var merged = place
+        // An empty array, not nil, so a place with no reviews isn't asked again next time.
+        merged.reviews = extra.reviews ?? []
+        merged.editorialSummary = extra.editorialSummary
+        await DetailsCache.store(merged, forKey: nil)
+        return merged
+    }
 
     private let apiKey: String
     private let session: URLSession

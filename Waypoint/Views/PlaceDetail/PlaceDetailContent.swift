@@ -89,6 +89,14 @@ struct PlaceDetailContent: View {
 
                         lookAroundSection()
 
+                        // Reviews and the blurb are fetched only once this point scrolls into
+                        // reach (within a screen of the top), which is what keeps most opens out
+                        // of Google's priciest tier.
+                        Color.clear.frame(height: 1)
+                            .onGeometryChange(for: Bool.self) { $0.frame(in: .named("placeDetailScroll")).minY < 900 } action: { near in
+                                if near { viewModel.loadReviews() }
+                            }
+
                         aboutSection(place)
                         ratingsSection(place)
                         goodToKnowSection(place)

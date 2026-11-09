@@ -36,6 +36,10 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 - Send Feedback in the Profile sheet: report a bug, an idea, wrong map or transit data, or anything else, with an optional reply email when signed out, an optional screenshot, and diagnostics (app/iOS version, device model, renderer, map mode; approximate location only if opted in). Reports go to a write-only Supabase `feedback` table and private `feedback-screenshots` bucket, are queued on disk and retried on launch or reconnect when sending fails, and are limited to one every 30 seconds. Shaking the phone opens the form with a screenshot of the current screen.
 
+### Changed (Mapbox)
+
+- Place cards fetch Google's reviews and blurb in a second request only when scrolled to them, instead of with every open. Nothing visible changes on open; most opens now stay out of Google's priciest pricing tier.
+- docs/CARPLAY_REQUEST.md: what to send Apple for the CarPlay navigation entitlement, and what to flip once it is granted.
 ### Fixed (Mapbox)
 - On the closed Duo the card's grabber floats over the photo instead of holding a strip above it, and at full height the favourite and close buttons step left of the clock pill instead of hiding under it.
 - The place card on iPhone Duo's closed screen is Liquid Glass again instead of a dark slab, the photo's fade is light, and after a fold the content no longer sits 40pt narrower than the card (it was pinned to the width the scroll view had while the status rail was up).

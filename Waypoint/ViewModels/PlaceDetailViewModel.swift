@@ -20,6 +20,8 @@ final class PlaceDetailViewModel {
         isLoading = true
         errorMessage = nil
         place = nil
+        reviewsTask?.cancel()
+        reviewsTask = nil
         defer { isLoading = false }
 
         if googleService.isConfigured {
@@ -38,6 +40,20 @@ final class PlaceDetailViewModel {
             place = try await appleService.findPlace(name: result.title, coordinate: result.coordinate)
         } catch {
             errorMessage = "Couldn't load place details."
+        }
+    }
+
+    private var reviewsTask: Task<Void, Never>?
+
+    /// Called when the card is scrolled near the reviews. One request per place, ever: the
+    /// merged result goes back into the details cache.
+    func loadReviews() {
+        guard let place, place.isFromGoogle, place.reviews == nil, reviewsTask == nil else { return }
+        reviewsTask = Task { [googleService] in
+            if let merged = try? await googleService.reviews(for: place), self.place?.id == merged.id {
+                self.place = merged
+            }
+            reviewsTask = nil
         }
     }
 
