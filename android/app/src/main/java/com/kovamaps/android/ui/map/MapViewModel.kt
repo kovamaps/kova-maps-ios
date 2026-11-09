@@ -143,6 +143,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     val userLatLng: LatLng? get() = _location.value?.toLatLng()
 
+    /** Where the map is looking; updated by the screen when the camera settles. */
+    @Volatile var mapCenter: LatLng? = null
+
+    /** The anchor for "nearby": the user when known, otherwise the area on screen. */
+    val searchCenter: LatLng? get() = userLatLng ?: mapCenter
+
     init {
         sync.start()
         assistant.userLocation = { userLatLng }
@@ -207,7 +213,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             _query.debounce(220).distinctUntilChanged().collect { text ->
                 if (text.length < 2) { _suggestions.value = emptyList(); return@collect }
                 if (sessionToken == null) sessionToken = UUID.randomUUID().toString()
-                runCatching { places.autocomplete(text, userLatLng, sessionToken) }
+                runCatching { places.autocomplete(text, searchCenter, sessionToken) }
                     .onSuccess { _suggestions.value = it }
                     .onFailure { _suggestions.value = emptyList() }
             }
@@ -228,11 +234,11 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         _query.value = q
         _suggestions.value = emptyList()
         _activeCategory.value = null
-        runSearch { places.searchText(q, userLatLng) }
+        runSearch { places.searchText(q, searchCenter) }
     }
 
     fun searchCategory(category: PlacesService.Category) {
-        val here = userLatLng
+        val here = searchCenter
         _activeCategory.value = category
         _query.value = ""
         _suggestions.value = emptyList()

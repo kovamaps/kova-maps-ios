@@ -154,6 +154,13 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
 
     LaunchedEffect(Unit) { viewModel.toast.collect { snackbar.showSnackbar(it) } }
 
+    LaunchedEffect(cameraPositionState.isMoving) {
+        if (!cameraPositionState.isMoving) {
+            val t = cameraPositionState.position.target
+            viewModel.mapCenter = LatLng(t.latitude, t.longitude)
+        }
+    }
+
     // Camera requests from the view model; the padding keeps targets above the sheet.
     LaunchedEffect(Unit) {
         viewModel.camera.collect { request ->
