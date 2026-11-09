@@ -270,7 +270,8 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                     tiltGesturesEnabled = true,
                 ),
                 contentPadding = PaddingValues(top = if (navigating) 140.dp else 72.dp, bottom = bottomPadding),
-                onMapClick = { viewModel.dropPin(LatLng(it.latitude, it.longitude)) },
+                onMapLongClick = { viewModel.dropPin(LatLng(it.latitude, it.longitude)) },
+                onMapClick = { if (sheet is Sheet.PlaceDetail) viewModel.closePlace() },
                 onPOIClick = { poi ->
                     viewModel.openPlaceId(poi.placeId, Place(poi.placeId, Place.LocalizedText(poi.name), location = LatLng(poi.latLng.latitude, poi.latLng.longitude)))
                 },
@@ -285,7 +286,8 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                         directions.selected?.let { RouteLines(it, selected = true, traveledTo = null) }
                         directions.stops.forEach { stop ->
                             stop.coordinate?.let { c ->
-                                MarkerComposable(keys = arrayOf(stop.id), state = rememberMarkerStateAt(c.g()), title = stop.name) { PinDot(KovaBlue, "•") }
+                                com.google.maps.android.compose.Marker(state = rememberMarkerStateAt(c.g()), title = stop.name,
+                                    icon = com.google.android.gms.maps.model.BitmapDescriptorFactory.defaultMarker(com.google.android.gms.maps.model.BitmapDescriptorFactory.HUE_AZURE))
                             }
                         }
                     }

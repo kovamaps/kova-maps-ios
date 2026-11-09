@@ -343,6 +343,23 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         if (_navigation.value != null) return
         val pin = Place.bare("Dropped pin", String.format(java.util.Locale.US, "%.5f, %.5f", at.latitude, at.longitude), at)
         showPlace(pin, remember = false)
+        // Fill in the street address once the on-device geocoder answers.
+        viewModelScope.launch {
+            val address = reverseGeocode(at) ?: return@launch
+            val current = _sheet.value as? Sheet.PlaceDetail ?: return@launch
+            if (current.place.id == pin.id) _sheet.value = current.copy(place = pin.copy(formattedAddress = address))
+        }
+    }
+
+    private suspend fun reverseGeocode(at: LatLng): String? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        if (!android.location.Geocoder.isPresent()) return@withContext null
+        runCatching {
+            @Suppress("DEPRECATION")
+            android.location.Geocoder(getApplication(), java.util.Locale.getDefault())
+                .getFromLocation(at.latitude, at.longitude, 1)?.firstOrNull()?.let { a ->
+                    (0..a.maxAddressLineIndex).joinToString(", ") { a.getAddressLine(it) }.ifBlank { null }
+                }
+        }.getOrNull()
     }
 
     private fun showPlace(place: Place, remember: Boolean = true) {
