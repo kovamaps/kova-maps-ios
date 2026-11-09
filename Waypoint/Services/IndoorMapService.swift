@@ -68,7 +68,7 @@ actor IndoorMapService {
     /// Plans built ahead of time for the venues in the directory (a nightly job in the
     /// waypoint-site repo runs the same query and publishes the cells), served from GitHub
     /// Pages' CDN: fast, keyless, and not at the mercy of the public Overpass servers.
-    static let publishedPlansBaseURL = URL(string: "https://xdaniel1.github.io/waypoint-site/indoor/")!
+    static let publishedPlansBaseURL = URL(string: "https://kovamaps.com/indoor/")!
 
     private func fetch(_ cell: Cell) async -> [IndoorFeature]? {
         if let published = await fetchPublished(cell) { return published }

@@ -57,8 +57,8 @@ struct ProfileSheet: View {
         }
     }
 
-    static let privacyPolicyURL = URL(string: "https://xdaniel1.github.io/waypoint-site/privacy")!
-    static let termsURL = URL(string: "https://xdaniel1.github.io/waypoint-site/terms")!
+    static let privacyPolicyURL = URL(string: "https://kovamaps.com/privacy")!
+    static let termsURL = URL(string: "https://kovamaps.com/terms")!
 
     @ViewBuilder
     private var accountSection: some View {
