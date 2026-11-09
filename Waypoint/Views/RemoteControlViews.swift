@@ -50,7 +50,7 @@ struct RemoteControlsModifier: ViewModifier {
                 }
             }
             .sheet(item: Binding(
-                get: { remote.requiresUpdate || remote.isInMaintenance ? nil : remote.pendingMessages.first },
+                get: { remote.requiresUpdate || remote.isInMaintenance || remote.isNavigating ? nil : remote.pendingMessages.first },
                 set: { _ in }
             )) { message in
                 MessageCard(message: message) { remote.markRead(message) }

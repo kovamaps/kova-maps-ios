@@ -752,6 +752,8 @@ struct MapScreen: View {
         .onChange(of: navigationViewModel.isActive, initial: true) { _, active in
             // Both Apple and Google keep the screen on for a trip; Settings can turn it off.
             UIApplication.shared.isIdleTimerDisabled = active && Preferences.keepsScreenAwake()
+            // Tower's gates, banners and messages wait until the trip is over.
+            RemoteConfigService.shared.isNavigating = active
         }
         .onChange(of: directionsViewModel.isActive) { oldValue, active in
             if active {

@@ -109,4 +109,19 @@ final class RemoteConfigTests: XCTestCase {
         let data = try JSONEncoder().encode(config)
         XCTAssertEqual(try JSONDecoder().decode(RemoteConfig.self, from: data), config)
     }
+
+    func testGatesNeedTowersWordFromThisLaunchAndNeverCoverATrip() {
+        var config = RemoteConfig()
+        config.maintenance.enabled = true
+        typealias Service = RemoteConfigService
+        XCTAssertEqual(Service.gate(config: config, appVersion: "1.0.0", confirmed: true, navigating: false), .maintenance)
+        // Only the copy on disk says so (no signal since): the app opens normally.
+        XCTAssertNil(Service.gate(config: config, appVersion: "1.0.0", confirmed: false, navigating: false))
+        XCTAssertNil(Service.gate(config: config, appVersion: "1.0.0", confirmed: true, navigating: true))
+        config.minimumVersion.ios = "1.2.0"
+        XCTAssertEqual(Service.gate(config: config, appVersion: "1.0.0", confirmed: true, navigating: false), .update)
+        XCTAssertNil(Service.gate(config: config, appVersion: "1.0.0", confirmed: false, navigating: false))
+        config.maintenance.enabled = false
+        XCTAssertNil(Service.gate(config: config, appVersion: "1.2.0", confirmed: true, navigating: false))
+    }
 }

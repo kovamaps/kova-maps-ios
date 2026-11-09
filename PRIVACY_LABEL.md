@@ -18,6 +18,7 @@ if a feature or SDK changes. `Waypoint/Resources/PrivacyInfo.xcprivacy` is kept 
 | Crash Data | **No**: MetricKit reports stay on-device (`CrashReportingService`) | n/a | n/a | n/a | Nothing is uploaded |
 | Customer Support | Yes, only when the user sends feedback | Yes if signed in, otherwise No | No | App Functionality | "Send Feedback" form / shake-to-report: report type, message, optional reply email (Supabase `feedback` table) |
 | Other Diagnostic Data | Yes, only with a feedback report and its "Include diagnostics" toggle on (default on) | Yes if signed in, otherwise No | No | App Functionality | App version/build, iOS version, hardware model, renderer, map mode, locale |
+| Device ID | Yes: a random ID made on first launch, sent once per launch with the app version, build and iOS version (`report_client`) so Kova Tower can count installs per version. Not the advertising ID, and reset by reinstalling | No, as long as `report_client` does not store the signed-in user's ID (check the kova-admin SQL) | No | Analytics | `RemoteConfigService.installID` |
 | Coarse Location | Yes, only if the user turns on "Include approximate location" in a feedback report (default off) | Yes if signed in, otherwise No | No | App Functionality | Location rounded to 2 decimals (~1 km) |
 | Photos or Videos | Yes, only a screenshot the user attaches to feedback | Yes if signed in, otherwise No | No | App Functionality | Private `feedback-screenshots` Storage bucket |
 

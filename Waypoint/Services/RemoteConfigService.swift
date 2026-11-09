@@ -55,12 +55,33 @@ final class RemoteConfigService {
     }
 
     var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
-    var requiresUpdate: Bool { config.requiresUpdate(currentVersion: appVersion) }
-    var isInMaintenance: Bool { config.maintenance.enabled }
+    var requiresUpdate: Bool { gate == .update }
+    var isInMaintenance: Bool { gate == .maintenance }
+
+    /// A trip in progress. Nothing from Tower goes over turn-by-turn directions: the screen a
+    /// driver is steering by is not ours to cover, whatever the switch says.
+    var isNavigating = false
+    /// True once Tower has answered during this launch. The copy on disk can be days old.
+    private(set) var confirmedThisLaunch = false
+
+    enum Gate: Equatable { case update, maintenance }
+
+    private var gate: Gate? {
+        Self.gate(config: config, appVersion: appVersion, confirmed: confirmedThisLaunch, navigating: isNavigating)
+    }
+
+    /// The full-screen gate to show, if any. A gate needs Tower's word from this launch: a phone
+    /// that last heard "maintenance" and has had no signal since (an airport, a tunnel, a drive
+    /// on offline maps) would otherwise stay locked out long after the maintenance ended.
+    nonisolated static func gate(config: RemoteConfig, appVersion: String, confirmed: Bool, navigating: Bool) -> Gate? {
+        guard confirmed, !navigating else { return nil }
+        if config.requiresUpdate(currentVersion: appVersion) { return .update }
+        return config.maintenance.enabled ? .maintenance : nil
+    }
 
     /// The "update available" nudge, until dismissed for this particular latest version.
     var showsUpdateNudge: Bool {
-        config.updateAvailable(currentVersion: appVersion) && config.latestVersion.ios != dismissedUpdate
+!isNavigating && config.updateAvailable(currentVersion: appVersion) && config.latestVersion.ios != dismissedUpdate
     }
 
     func dismissUpdateNudge() {
@@ -78,7 +99,7 @@ final class RemoteConfigService {
 
     var liveAnnouncement: RemoteConfig.Announcement? {
         let a = config.announcement
-        guard a.isLive(at: Date()), a.dismissalKey != dismissedAnnouncement else { return nil }
+        guard !isNavigating, a.isLive(at: Date()), a.dismissalKey != dismissedAnnouncement else { return nil }
         return a
     }
 
@@ -94,6 +115,7 @@ final class RemoteConfigService {
             let data = try await backend.appConfigData()
             if let parsed = RemoteConfig.parse(data) {
                 apply(parsed)
+                confirmedThisLaunch = true
             }
         } catch {
             Logger.remoteConfig.notice("Remote config fetch failed, keeping cached: \(error.localizedDescription, privacy: .public)")
