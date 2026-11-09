@@ -6,6 +6,8 @@ Driving, walking and bike routes, search and the map itself run on Apple's frame
 
 > **This is the MapKit edition — parked.** It stays close to Apple Maps and only gets fixes. Waypoint's main, actively designed edition is rendered with Mapbox and lives on [`experiment/mapbox-2`](https://github.com/xDaniel1/waypoint-ios) (the repository's front page).
 
+> **Web edition.** Kova Maps also runs in the browser at [app.kovamaps.com](https://app.kovamaps.com), built in its own repo, [`kova-web`](https://github.com/xDaniel1/kova-web). It signs in to the same Supabase project and reads the same `sync_snapshots` row, so favorites and recents stay in step with the phone.
+
 *(screenshots coming soon)*
 
 ## What it does
