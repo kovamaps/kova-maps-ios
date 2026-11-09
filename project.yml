@@ -40,7 +40,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.danielguzman.waypoint.mapbox
         # Home-screen name. Testers never have the MapKit app, so plain "Waypoint"; override with
         # APP_DISPLAY_NAME="Waypoint MB" on a device that also has the MapKit build.
-        APP_DISPLAY_NAME: Waypoint
+        APP_DISPLAY_NAME: Kova Maps
         CODE_SIGN_ENTITLEMENTS: Waypoint/Waypoint.entitlements
         # CarPlay's entitlement (com.apple.developer.carplay-maps) is one Apple grants by
         # application, not something a paid account just has. Until that request is approved,
