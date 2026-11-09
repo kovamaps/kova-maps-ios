@@ -10,7 +10,7 @@ import MapKit
 /// the UI uses, rather than duplicating logic.
 struct GetDirectionsIntent: AppIntent {
     static let title: LocalizedStringResource = "Get Directions"
-    static let description = IntentDescription("Start directions to a place in Waypoint.")
+    static let description = IntentDescription("Start directions to a place in Kova Maps.")
     /// Routing needs the map, so this always brings the app forward.
     static let openAppWhenRun: Bool = true
 
@@ -28,7 +28,7 @@ struct GetDirectionsIntent: AppIntent {
 /// reason when no Home is saved, rather than opening the app to a map that then does nothing.
 struct GoHomeIntent: AppIntent {
     static let title: LocalizedStringResource = "Take Me Home"
-    static let description = IntentDescription("Start directions to your saved Home in Waypoint.")
+    static let description = IntentDescription("Start directions to your saved Home in Kova Maps.")
     static let openAppWhenRun: Bool = true
 
     @MainActor
@@ -40,7 +40,7 @@ struct GoHomeIntent: AppIntent {
 
 struct GoToWorkIntent: AppIntent {
     static let title: LocalizedStringResource = "Go to Work"
-    static let description = IntentDescription("Start directions to your saved Work in Waypoint.")
+    static let description = IntentDescription("Start directions to your saved Work in Kova Maps.")
     static let openAppWhenRun: Bool = true
 
     @MainActor
@@ -52,12 +52,12 @@ struct GoToWorkIntent: AppIntent {
 
 struct FindMyCarIntent: AppIntent {
     static let title: LocalizedStringResource = "Find My Car"
-    static let description = IntentDescription("Show where Waypoint last saw you park.")
+    static let description = IntentDescription("Show where Kova Maps last saw you park.")
     static let openAppWhenRun: Bool = true
 
     struct NotParked: Error, CustomLocalizedStringResourceConvertible {
         var localizedStringResource: LocalizedStringResource {
-            "Waypoint hasn't seen you park yet. It remembers your spot when a drive ends."
+            "Kova Maps hasn't seen you park yet. It remembers your spot when a drive ends."
         }
     }
 
@@ -73,7 +73,7 @@ enum ShortcutIntent {
     struct NotSet: Error, CustomLocalizedStringResourceConvertible {
         let role: FavoritePlace.Role
         var localizedStringResource: LocalizedStringResource {
-            "Set \(role.title) first: in Waypoint, open your profile and choose a saved place."
+            "Set \(role.title) first: in Kova Maps, open your profile and choose a saved place."
         }
     }
 
@@ -86,7 +86,7 @@ enum ShortcutIntent {
 
 struct SearchNearbyIntent: AppIntent {
     static let title: LocalizedStringResource = "Search Nearby"
-    static let description = IntentDescription("Search for places near you in Waypoint.")
+    static let description = IntentDescription("Search for places near you in Kova Maps.")
     static let openAppWhenRun: Bool = true
 
     @Parameter(title: "Search", requestValueDialog: "What are you looking for?")

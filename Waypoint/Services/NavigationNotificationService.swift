@@ -23,7 +23,7 @@ final class NavigationNotificationService {
     func postNextTurn(_ text: String) {
         guard isAuthorized, UIApplication.shared.applicationState != .active else { return }
         let content = UNMutableNotificationContent()
-        content.title = "Waypoint"
+        content.title = "Kova Maps"
         content.body = text
         // No sound: the in-app voice guidance already spoke this via AVSpeechSynthesizer:
         // a system notification sound on top would double up.

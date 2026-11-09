@@ -31,7 +31,7 @@ struct ProfileSheet: View {
                 DataSourcesSection()
 
                 Section {
-                    Text("Waypoint v\(appVersion)")
+                    Text("Kova Maps v\(appVersion)")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         .frame(maxWidth: .infinity)
@@ -107,7 +107,7 @@ struct ProfileSheet: View {
                 }
             } footer: {
                 if !coordinator.isBackendConfigured {
-                    Text("Signed in on this device only — Waypoint has no server configured yet, so this account isn't syncing Favorites or Recents anywhere. They still sync between your own Apple devices via iCloud.")
+                    Text("Signed in on this device only — Kova Maps has no server configured yet, so this account isn't syncing Favorites or Recents anywhere. They still sync between your own Apple devices via iCloud.")
                 }
             }
         } else {

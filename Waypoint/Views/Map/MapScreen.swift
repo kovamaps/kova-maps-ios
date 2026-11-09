@@ -2633,7 +2633,7 @@ struct MapScreen: View {
                     resumableTrip = nil
                 }
             } message: { trip in
-                Text("Waypoint was navigating to \(trip.destinationName) when it closed.")
+                Text("Kova Maps was navigating to \(trip.destinationName) when it closed.")
             }
             .confirmationDialog("Report an Incident", isPresented: $isReportingIncident, titleVisibility: .visible) {
                 ForEach(ReportedIncident.Kind.allCases, id: \.self) { kind in
@@ -2647,8 +2647,8 @@ struct MapScreen: View {
                 }
             } message: {
                 Text(trafficReports.isSharing
-                     ? "Shared with other Waypoint drivers nearby, and used to steer your route around it. It doesn't reach Apple or Google's traffic data."
-                     : "Marks the spot and steers your route around it. Sign in to share reports with other Waypoint drivers — it never reaches Apple or Google's traffic data.")
+                     ? "Shared with other Kova Maps drivers nearby, and used to steer your route around it. It doesn't reach Apple or Google's traffic data."
+                     : "Marks the spot and steers your route around it. Sign in to share reports with other Kova Maps drivers — it never reaches Apple or Google's traffic data.")
             }
         }
         // Apple Maps forces a dark nav theme at night regardless of the device's own light/dark
@@ -3114,7 +3114,7 @@ private struct LocationPermissionDeniedView: View {
                     .foregroundStyle(.secondary)
                 Text("Location Access Needed")
                     .font(.headline)
-                Text("Waypoint uses your location to center the map and show places near you.")
+                Text("Kova Maps uses your location to center the map and show places near you.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
