@@ -19,15 +19,15 @@ class GeminiNotConfigured : Exception("Gemini is not configured (GEMINI_API_KEY)
  * than an SDK: the request is small, the response is two JSON shapes, and it keeps the key in
  * one place the Android package headers already cover.
  */
-class GeminiClient(private val http: Http, private val apiKey: String, val model: String = DEFAULT_MODEL) {
+class GeminiClient(private val http: Http, private val apiKey: String, val models: List<String> = DEFAULT_MODELS) {
     val isConfigured: Boolean get() = apiKey.isNotBlank()
 
     /** One declared tool the model may call. [parameters] is a JSON-schema object. */
     data class Tool(val name: String, val description: String, val parameters: JsonObject)
 
     sealed interface Part {
-        data class Text(val text: String) : Part
-        data class FunctionCall(val name: String, val args: JsonObject) : Part
+        data class Text(val text: String, val thoughtSignature: String? = null) : Part
+        data class FunctionCall(val name: String, val args: JsonObject, val thoughtSignature: String? = null) : Part
         data class FunctionResponse(val name: String, val response: JsonObject) : Part
     }
 
@@ -63,22 +63,48 @@ class GeminiClient(private val http: Http, private val apiKey: String, val model
                 put("maxOutputTokens", 1024)
             })
         }
-        val text = http.postJson(
-            "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent",
-            body.toString(),
-            mapOf("x-goog-api-key" to apiKey),
-        )
-        return parseReply(http.json.parseToJsonElement(text).jsonObject)
+        // The free tier sheds load by hanging, answering 503/429, or returning an empty 404.
+        // Each of those is transient, so walk the model list with a short backoff before failing.
+        var last: Exception? = null
+        for ((index, model) in models.withIndex()) {
+            repeat(2) { attempt ->
+                try {
+                    val text = http.postJson(
+                        "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent",
+                        body.toString(),
+                        mapOf("x-goog-api-key" to apiKey),
+                    )
+                    return parseReply(http.json.parseToJsonElement(text).jsonObject)
+                } catch (e: com.kovamaps.android.data.net.HttpException) {
+                    last = e
+                    val transient = e.code == 429 || e.code >= 500 || (e.code == 404 && e.body.isBlank())
+                    if (!transient) throw IllegalStateException(errorMessage(e))
+                } catch (e: java.io.IOException) {
+                    last = e
+                }
+                kotlinx.coroutines.delay(400L * (attempt + 1) * (index + 1))
+            }
+        }
+        throw IllegalStateException("Gemini is busy right now. Try again in a moment.", last)
     }
+
+    private fun errorMessage(e: com.kovamaps.android.data.net.HttpException): String =
+        runCatching { http.json.parseToJsonElement(e.body).jsonObject["error"]!!.jsonObject["message"]!!.jsonPrimitive.content }
+            .getOrDefault("Gemini request failed (${e.code})")
 
     private fun encode(content: Content): JsonObject = buildJsonObject {
         put("role", content.role)
         put("parts", buildJsonArray {
             content.parts.forEach { part ->
                 add(when (part) {
-                    is Part.Text -> buildJsonObject { put("text", part.text) }
+                    is Part.Text -> buildJsonObject {
+                        put("text", part.text)
+                        part.thoughtSignature?.let { put("thoughtSignature", it) }
+                    }
                     is Part.FunctionCall -> buildJsonObject {
                         put("functionCall", buildJsonObject { put("name", part.name); put("args", part.args) })
+                        // Gemini 3+ requires the signature it attached to a call to come back with it.
+                        part.thoughtSignature?.let { put("thoughtSignature", it) }
                     }
                     is Part.FunctionResponse -> buildJsonObject {
                         put("functionResponse", buildJsonObject { put("name", part.name); put("response", part.response) })
@@ -89,7 +115,7 @@ class GeminiClient(private val http: Http, private val apiKey: String, val model
     }
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-2.5-flash"
+        val DEFAULT_MODELS = listOf("gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-flash-lite")
 
         fun parseReply(root: JsonObject): Reply {
             root["error"]?.jsonObject?.let { error ->
@@ -105,9 +131,11 @@ class GeminiClient(private val http: Http, private val apiKey: String, val model
                         Part.FunctionCall(
                             name = call["name"]?.jsonPrimitive?.content ?: return@mapNotNull null,
                             args = call["args"]?.jsonObject ?: JsonObject(emptyMap()),
+                            thoughtSignature = obj["thoughtSignature"]?.jsonPrimitive?.content,
                         )
                     }
-                    obj.containsKey("text") -> Part.Text(obj["text"]!!.jsonPrimitive.content)
+                    obj["thought"]?.jsonPrimitive?.content == "true" -> null
+                    obj.containsKey("text") -> Part.Text(obj["text"]!!.jsonPrimitive.content, obj["thoughtSignature"]?.jsonPrimitive?.content)
                     else -> null
                 }
             }

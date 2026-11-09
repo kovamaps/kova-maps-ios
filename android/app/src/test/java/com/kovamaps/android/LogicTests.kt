@@ -96,10 +96,11 @@ class LogicTests {
     }
 
     @Test fun geminiReplyParsing() {
-        val root = Json.parseToJsonElement("""{"candidates":[{"content":{"parts":[{"text":"hi"},{"functionCall":{"name":"search_places","args":{"query":"ramen"}}}]},"finishReason":"STOP"}]}""").jsonObject
+        val root = Json.parseToJsonElement("""{"candidates":[{"content":{"parts":[{"text":"hi"},{"functionCall":{"name":"search_places","args":{"query":"ramen"}},"thoughtSignature":"sig123"}]},"finishReason":"STOP"}]}""").jsonObject
         val reply = GeminiClient.parseReply(root)
         assertEquals("hi", reply.text)
         assertEquals("search_places", reply.functionCalls.single().name)
+        assertEquals("sig123", reply.functionCalls.single().thoughtSignature)
     }
 
     @Test fun geoIntentParsing() {

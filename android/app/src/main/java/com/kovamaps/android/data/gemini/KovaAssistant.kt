@@ -125,7 +125,7 @@ class KovaAssistant(
                 "search_places" -> {
                     val query = args.str("query").orEmpty()
                     val near = userLocation()
-                    val results = places.searchText(query, near, radiusMeters = 15_000.0, maxResults = 6)
+                    val results = places.searchText(query, near, radiusMeters = 4_000.0, maxResults = 6)
                     results.forEach { knownPlaces[it.id] = it }
                     if (results.isNotEmpty()) _actions.tryEmit(Action.ShowPlaces(results))
                     buildJsonObject {

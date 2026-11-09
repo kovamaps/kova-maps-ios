@@ -31,8 +31,8 @@ cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
 | `GEMINI_API_KEY` | Ask Kova. Restrict to the Generative Language API. |
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY` | Accounts and sync. |
 
-## Needs your hands
+## Setup notes
 
-- Add `com.kovamaps.android://login-callback` to Supabase Auth redirect URLs so Google sign-in returns to the app.
-- A release signing key: add its SHA-1 to the Maps key's Android restriction before shipping to Play.
-- The Gemini key's project must have billing or prepaid credits.
+- Supabase Auth allows `com.kovamaps.android://login-callback` as a redirect, so Google sign-in returns to the app.
+- Release builds sign with `~/.kova/keystore.properties` (outside the repo, override with `KOVA_KEYSTORE_PROPERTIES`). Both the debug and release SHA-1s are on the Maps key. Back up `~/.kova/`: losing it means you can't update the Play listing.
+- Ask Kova uses a free-tier Gemini key from the "Kova Gemini" Cloud project. The client tries Gemini 3.8 Flash, then 3.5 Flash, then 3.1 Flash Lite, retrying when the free tier is busy. Gemini 3 requires thought signatures to be echoed on tool calls, which `GeminiClient` does.
