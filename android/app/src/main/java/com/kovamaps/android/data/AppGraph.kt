@@ -35,6 +35,7 @@ class AppGraph(context: Context) {
     val weather = WeatherService(http)
     val location = LocationRepository(context)
     val store = LocalStore(context, appScope)
+    val settings = com.kovamaps.android.data.store.SettingsRepository(context, appScope)
     val backend = SupabaseBackend(config)
     val sync = SyncCoordinator(store, backend, appScope)
     val reports = TrafficReportsRepository(backend)

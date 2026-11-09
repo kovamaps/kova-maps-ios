@@ -84,6 +84,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     private val places = graph.places
     private val routes = graph.routes
     private val locationRepo = graph.location
+    val settingsRepo = graph.settings
 
     private val _sheet = MutableStateFlow<Sheet>(Sheet.Search)
     val sheet: StateFlow<Sheet> = _sheet.asStateFlow()
@@ -150,6 +151,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     val searchCenter: LatLng? get() = userLatLng ?: mapCenter
 
     init {
+        viewModelScope.launch { settingsRepo.settings.collect { com.kovamaps.android.data.store.SettingsRepository.units = it.units; _trafficLayer.value = it.showTraffic } }
         sync.start()
         assistant.userLocation = { userLatLng }
         viewModelScope.launch { assistant.actions.collect(::handleAssistantAction) }
@@ -392,7 +394,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     // MARK: - Directions
 
-    fun directions(to: Place, mode: TravelMode = TravelMode.DRIVE, stops: List<Place> = emptyList()) {
+    fun directions(to: Place, mode: TravelMode = defaultMode(), stops: List<Place> = emptyList()) {
         val destination = to.coordinate ?: run { _toast.tryEmit("That place has no location"); return }
         val origin = userLatLng
         if (origin == null) {
@@ -404,7 +406,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         _sheet.value = Sheet.Directions(to, mode, if (current?.destination?.id == to.id && current.mode == mode) current.routes else emptyList(), null, loading = true, stops = stops)
         directionsJob = viewModelScope.launch {
             try {
-                val found = routes.compute(origin, destination, mode, intermediates = stops.mapNotNull { it.coordinate })
+                val found = routes.compute(origin, destination, mode, intermediates = stops.mapNotNull { it.coordinate }, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries)
                 _sheet.value = Sheet.Directions(to, mode, found, found.firstOrNull()?.id, loading = false,
                     error = if (found.isEmpty()) "No ${mode.label.lowercase()} route found" else null, stops = stops)
                 found.firstOrNull()?.let { _camera.tryEmit(CameraRequest.Fit(it.coordinates + origin, 160)) }
@@ -413,6 +415,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    private fun defaultMode(): TravelMode = TravelMode.entries.firstOrNull { it.name == settingsRepo.current.defaultMode } ?: TravelMode.DRIVE
 
     fun setMode(mode: TravelMode) {
         val d = _sheet.value as? Sheet.Directions ?: return
@@ -461,7 +465,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         engine = NavigationEngine(route)
         spoken = HashSet()
         voice = voice ?: VoiceGuidance(getApplication())
-        _navigation.value = NavigationState(destination, mode, route, progress = null, stopsRemaining = stops)
+        voice?.muted = !settingsRepo.current.voiceGuidance
+        _navigation.value = NavigationState(destination, mode, route, progress = null, stopsRemaining = stops, muted = !settingsRepo.current.voiceGuidance)
         _sheet.value = Sheet.Navigating
         startLocation(navigation = true)
         NavigationService.update(getApplication(), "Navigating to ${destination.name}", route.steps.firstOrNull()?.instruction ?: "Starting route")
@@ -499,7 +504,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         voice?.speak("Rerouting")
         viewModelScope.launch {
             val destination = state.destination.coordinate ?: return@launch
-            val found = runCatching { routes.compute(location.toLatLng(), destination, state.mode, alternatives = false) }.getOrDefault(emptyList())
+            val found = runCatching { routes.compute(location.toLatLng(), destination, state.mode, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrDefault(emptyList())
             val fresh = found.firstOrNull()
             val current = _navigation.value ?: return@launch
             if (fresh != null) {

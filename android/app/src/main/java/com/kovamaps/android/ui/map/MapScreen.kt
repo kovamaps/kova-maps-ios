@@ -234,7 +234,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                         isFavorite = viewModel.isFavorite(s.place),
                         photoUrl = photoUrl,
                         onClose = viewModel::closePlace,
-                        onDirections = { mode -> viewModel.directions(s.place, mode) },
+                        onDirections = { mode -> if (mode == null) viewModel.directions(s.place) else viewModel.directions(s.place, mode) },
                         onToggleFavorite = { viewModel.toggleFavorite(s.place) },
                     )
                     is Sheet.Directions -> DirectionsSheet(
@@ -385,7 +385,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     }
     if (showAccount) {
         ModalBottomSheet(onDismissRequest = { showAccount = false }) {
-            AccountSheet(viewModel.sync, favorites.size, onDone = { showAccount = false })
+            AccountSheet(viewModel.sync, favorites.size, onDone = { showAccount = false }, settings = viewModel.settingsRepo)
         }
     }
     if (showReport) {

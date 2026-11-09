@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -35,14 +36,15 @@ import com.kovamaps.android.data.sync.SyncCoordinator
 import kotlinx.coroutines.launch
 
 @Composable
-fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit) {
+fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit, settings: com.kovamaps.android.data.store.SettingsRepository) {
+    val prefs by settings.settings.collectAsStateWithLifecycle()
     val account by sync.account.collectAsStateWithLifecycle()
     val status by sync.status.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp)) {
+    Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
         Text("Account", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(6.dp))
         val current = account
@@ -78,9 +80,35 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit)
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = { confirmDelete = true }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete account") }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(16.dp))
         HorizontalDivider()
-        Row(Modifier.padding(top = 6.dp)) {
+        Spacer(Modifier.height(12.dp))
+        Text("Settings", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        Text("Distance units", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+            com.kovamaps.android.data.store.Units.entries.forEach { u ->
+                com.kovamaps.android.ui.common.Chip(
+                    when (u) { com.kovamaps.android.data.store.Units.AUTO -> "Automatic"; com.kovamaps.android.data.store.Units.IMPERIAL -> "Miles"; com.kovamaps.android.data.store.Units.METRIC -> "Kilometers" },
+                    selected = prefs.units == u,
+                ) { settings.update { it.copy(units = u) } }
+            }
+        }
+        Text("Preferred travel mode", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+            com.kovamaps.android.data.model.TravelMode.entries.forEach { m ->
+                com.kovamaps.android.ui.common.Chip(m.label, selected = prefs.defaultMode == m.name) { settings.update { it.copy(defaultMode = m.name) } }
+            }
+        }
+        SettingSwitch("Voice guidance", "Speak turns during navigation", prefs.voiceGuidance) { v -> settings.update { it.copy(voiceGuidance = v) } }
+        SettingSwitch("Avoid tolls", null, prefs.avoidTolls) { v -> settings.update { it.copy(avoidTolls = v) } }
+        SettingSwitch("Avoid highways", null, prefs.avoidHighways) { v -> settings.update { it.copy(avoidHighways = v) } }
+        SettingSwitch("Avoid ferries", null, prefs.avoidFerries) { v -> settings.update { it.copy(avoidFerries = v) } }
+        SettingSwitch("Show traffic on the map", null, prefs.showTraffic) { v -> settings.update { it.copy(showTraffic = v) } }
+        Spacer(Modifier.height(8.dp))
+        HorizontalDivider()
+        Text("Kova Maps ${com.kovamaps.android.BuildConfig.VERSION_NAME} (${com.kovamaps.android.BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
+        Row(Modifier.padding(top = 2.dp)) {
             TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://kovamaps.com/privacy"))) }) { Text("Privacy") }
             TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://kovamaps.com/terms"))) }) { Text("Terms") }
             TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://kovamaps.com/support"))) }) { Text("Support") }
@@ -101,5 +129,16 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit)
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun SettingSwitch(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+        androidx.compose.material3.Switch(checked = checked, onCheckedChange = onChange)
     }
 }

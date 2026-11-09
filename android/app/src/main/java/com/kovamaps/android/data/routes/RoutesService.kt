@@ -41,6 +41,9 @@ class RoutesService(private val http: Http, private val apiKey: String) {
         departureTime: Instant? = null,
         arrivalTime: Instant? = null,
         alternatives: Boolean = true,
+        avoidTolls: Boolean = false,
+        avoidHighways: Boolean = false,
+        avoidFerries: Boolean = false,
     ): List<Route> {
         if (!isConfigured) throw RoutesNotConfigured()
         val body = buildJsonObject {
@@ -54,7 +57,12 @@ class RoutesService(private val http: Http, private val apiKey: String) {
             put("travelMode", mode.apiValue)
             put("computeAlternativeRoutes", alternatives && intermediates.isEmpty())
             put("languageCode", Locale.getDefault().toLanguageTag())
-            put("units", if (usesMetric()) "METRIC" else "IMPERIAL")
+            put("units", if (com.kovamaps.android.ui.common.Format.usesMetric()) "METRIC" else "IMPERIAL")
+            if ((mode == TravelMode.DRIVE) && (avoidTolls || avoidHighways || avoidFerries)) {
+                putJsonObject("routeModifiers") {
+                    put("avoidTolls", avoidTolls); put("avoidHighways", avoidHighways); put("avoidFerries", avoidFerries)
+                }
+            }
             when (mode) {
                 TravelMode.DRIVE -> {
                     put("routingPreference", "TRAFFIC_AWARE_OPTIMAL")

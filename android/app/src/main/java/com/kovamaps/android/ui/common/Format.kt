@@ -7,7 +7,11 @@ import java.util.Locale
 
 /** Distance, duration and clock formatting shared by the sheets, the HUD and the assistant. */
 object Format {
-    fun usesMetric(locale: Locale = Locale.getDefault()): Boolean = locale.country !in setOf("US", "LR", "MM")
+    fun usesMetric(locale: Locale = Locale.getDefault()): Boolean = when (com.kovamaps.android.data.store.SettingsRepository.units) {
+        com.kovamaps.android.data.store.Units.METRIC -> true
+        com.kovamaps.android.data.store.Units.IMPERIAL -> false
+        com.kovamaps.android.data.store.Units.AUTO -> locale.country !in setOf("US", "LR", "MM")
+    }
 
     /** Feet or metres up close, then miles or kilometres to one decimal, Apple's own rounding. */
     fun distance(meters: Double, metric: Boolean = usesMetric()): String {

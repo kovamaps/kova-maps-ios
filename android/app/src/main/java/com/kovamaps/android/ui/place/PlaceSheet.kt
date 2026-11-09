@@ -65,7 +65,7 @@ fun PlaceSheet(
     isFavorite: Boolean,
     photoUrl: (Place.Photo) -> String?,
     onClose: () -> Unit,
-    onDirections: (TravelMode) -> Unit,
+    onDirections: (TravelMode?) -> Unit,
     onToggleFavorite: () -> Boolean,
 ) {
     val context = LocalContext.current
@@ -87,7 +87,7 @@ fun PlaceSheet(
             if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
             Spacer(Modifier.height(12.dp))
             Row(Modifier.padding(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(onClick = { onDirections(TravelMode.DRIVE) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)) {
+                Button(onClick = { onDirections(null) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)) {
                     Icon(Icons.Default.Directions, null, modifier = Modifier.size(20.dp)); Spacer(Modifier.width(6.dp)); Text("Directions", maxLines = 1, softWrap = false)
                 }
                 FilledTonalButton(onClick = { favorite = onToggleFavorite() }, shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)) {
