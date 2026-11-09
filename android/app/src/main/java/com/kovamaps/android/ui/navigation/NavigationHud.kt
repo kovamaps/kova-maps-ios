@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Report
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
@@ -43,7 +44,7 @@ import com.kovamaps.android.ui.theme.KovaRed
 
 /** The driving screen: next turn up top, ETA strip at the bottom, map in between. */
 @Composable
-fun NavigationHud(state: NavigationState, onEnd: () -> Unit, onMute: () -> Unit, onReport: () -> Unit) {
+fun NavigationHud(state: NavigationState, onEnd: () -> Unit, onMute: () -> Unit, onReport: () -> Unit, onSearchAlong: () -> Unit = {}) {
     val progress = state.progress
     Box(Modifier.fillMaxSize()) {
         Surface(
@@ -82,10 +83,14 @@ fun NavigationHud(state: NavigationState, onEnd: () -> Unit, onMute: () -> Unit,
         }
 
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledIconButton(onClick = onMute, colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Icon(if (state.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, if (state.muted) "Unmute" else "Mute", tint = MaterialTheme.colorScheme.onSurface)
                 }
+                FilledIconButton(onClick = onSearchAlong, colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    Icon(androidx.compose.material.icons.Icons.Default.Search, "Search along route", tint = MaterialTheme.colorScheme.onSurface)
+                }
+                Spacer(Modifier.weight(1f))
                 FilledIconButton(onClick = onReport, colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Icon(Icons.Default.Report, "Report incident", tint = KovaRed)
                 }

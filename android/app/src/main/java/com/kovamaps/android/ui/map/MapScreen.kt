@@ -113,6 +113,8 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     val mapStyle by viewModel.mapStyle.collectAsStateWithLifecycle()
     val traffic by viewModel.trafficLayer.collectAsStateWithLifecycle()
     val requestedPanel by viewModel.requestedPanel.collectAsStateWithLifecycle()
+    val alongRoute by viewModel.alongRoute.collectAsStateWithLifecycle()
+    var showAlong by remember { mutableStateOf(false) }
     val dark = isSystemInDarkTheme()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -245,6 +247,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                         onGo = { viewModel.startNavigation() },
                         onAddStop = { showAddStop = true },
                         onRemoveStop = viewModel::removeStop,
+                        onTiming = viewModel::setTiming,
                     )
                     Sheet.Navigating -> Spacer(Modifier.height(1.dp))
                 }
@@ -287,7 +290,15 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                 val directions = sheet as? Sheet.Directions
                 val nav = navigation
                 when {
-                    nav != null -> RouteLines(nav.route, selected = true, traveledTo = nav.progress?.segmentIndex)
+                    nav != null -> {
+                        RouteLines(nav.route, selected = true, traveledTo = nav.progress?.segmentIndex)
+                        nav.route.stopIndices.forEach { idx ->
+                            nav.route.coordinates.getOrNull(idx)?.let { c ->
+                                com.google.maps.android.compose.Marker(state = rememberMarkerStateAt(c.g()), title = "Stop", zIndex = 4f,
+                                    icon = com.google.android.gms.maps.model.BitmapDescriptorFactory.defaultMarker(com.google.android.gms.maps.model.BitmapDescriptorFactory.HUE_AZURE))
+                            }
+                        }
+                    }
                     directions != null -> {
                         directions.routes.filter { it.id != directions.selected?.id }.forEach { RouteLines(it, selected = false, traveledTo = null, onClick = { viewModel.selectRoute(it.id) }) }
                         directions.selected?.let { RouteLines(it, selected = true, traveledTo = null) }
@@ -367,7 +378,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                 }
             } else {
                 navigation?.let { nav ->
-                    NavigationHud(nav, onEnd = viewModel::endNavigation, onMute = viewModel::toggleMute, onReport = { showReport = true })
+                    NavigationHud(nav, onEnd = viewModel::endNavigation, onMute = viewModel::toggleMute, onReport = { showReport = true }, onSearchAlong = { showAlong = true })
                     Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp)) {
                         FilledIconButton(onClick = viewModel::recenter, colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.surface)) {
                             Icon(Icons.Default.MyLocation, "Recenter", tint = MaterialTheme.colorScheme.primary)
@@ -386,6 +397,21 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     if (showAccount) {
         ModalBottomSheet(onDismissRequest = { showAccount = false }) {
             AccountSheet(viewModel.sync, favorites.size, onDone = { showAccount = false }, settings = viewModel.settingsRepo)
+        }
+    }
+    if (showAlong) {
+        ModalBottomSheet(onDismissRequest = { showAlong = false; viewModel.clearAlongRoute() }) {
+            Column(Modifier.navigationBarsPadding().fillMaxHeight(0.7f)) {
+                Text("Search along route", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 20.dp))
+                androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val options = listOf("⛽ Gas" to listOf("gas_station"), "☕ Coffee" to listOf("cafe", "coffee_shop"), "🍔 Food" to listOf("restaurant", "fast_food_restaurant"),
+                        "🔌 EV" to listOf("electric_vehicle_charging_station"), "🅿️ Parking" to listOf("parking"), "🚻 Rest stop" to listOf("rest_stop", "gas_station"))
+                    items(options.size) { i -> com.kovamaps.android.ui.common.Chip(options[i].first) { viewModel.searchAlongRoute(options[i].second) } }
+                }
+                androidx.compose.foundation.lazy.LazyColumn {
+                    items(alongRoute.size) { i -> PlaceRow(alongRoute[i], photoUrl, viewModel.userLatLng) { viewModel.addStopDuringNavigation(alongRoute[i]); showAlong = false } }
+                }
+            }
         }
     }
     if (showReport) {

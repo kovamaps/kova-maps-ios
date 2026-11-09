@@ -38,6 +38,13 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 /** Which bottom sheet is showing. One state machine so the map and the sheet never disagree. */
+/** When a trip should happen. Leave-at works for drive and transit, arrive-by for transit only (Routes API). */
+sealed interface Timing {
+    data object Now : Timing
+    data class LeaveAt(val at: java.time.Instant) : Timing
+    data class ArriveBy(val at: java.time.Instant) : Timing
+}
+
 sealed interface Sheet {
     data object Search : Sheet
     data class PlaceDetail(val place: Place, val loading: Boolean = false) : Sheet
@@ -49,6 +56,7 @@ sealed interface Sheet {
         val loading: Boolean,
         val error: String? = null,
         val stops: List<Place> = emptyList(),
+        val timing: Timing = Timing.Now,
     ) : Sheet {
         val selected: Route? get() = routes.firstOrNull { it.id == selectedId } ?: routes.firstOrNull()
     }
@@ -394,7 +402,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     // MARK: - Directions
 
-    fun directions(to: Place, mode: TravelMode = defaultMode(), stops: List<Place> = emptyList()) {
+    fun directions(to: Place, mode: TravelMode = defaultMode(), stops: List<Place> = emptyList(), timing: Timing = (_sheet.value as? Sheet.Directions)?.timing ?: Timing.Now) {
         val destination = to.coordinate ?: run { _toast.tryEmit("That place has no location"); return }
         val origin = userLatLng
         if (origin == null) {
@@ -403,15 +411,18 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
         directionsJob?.cancel()
         val current = _sheet.value as? Sheet.Directions
-        _sheet.value = Sheet.Directions(to, mode, if (current?.destination?.id == to.id && current.mode == mode) current.routes else emptyList(), null, loading = true, stops = stops)
+        _sheet.value = Sheet.Directions(to, mode, if (current?.destination?.id == to.id && current.mode == mode) current.routes else emptyList(), null, loading = true, stops = stops, timing = timing)
         directionsJob = viewModelScope.launch {
             try {
-                val found = routes.compute(origin, destination, mode, intermediates = stops.mapNotNull { it.coordinate }, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries)
+                val found = routes.compute(origin, destination, mode, intermediates = stops.mapNotNull { it.coordinate },
+                    departureTime = (timing as? Timing.LeaveAt)?.at,
+                    arrivalTime = (timing as? Timing.ArriveBy)?.at?.takeIf { mode == TravelMode.TRANSIT },
+                    avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries)
                 _sheet.value = Sheet.Directions(to, mode, found, found.firstOrNull()?.id, loading = false,
-                    error = if (found.isEmpty()) "No ${mode.label.lowercase()} route found" else null, stops = stops)
+                    error = if (found.isEmpty()) "No ${mode.label.lowercase()} route found" else null, stops = stops, timing = timing)
                 found.firstOrNull()?.let { _camera.tryEmit(CameraRequest.Fit(it.coordinates + origin, 160)) }
             } catch (e: Exception) {
-                _sheet.value = Sheet.Directions(to, mode, emptyList(), null, loading = false, error = friendly(e), stops = stops)
+                _sheet.value = Sheet.Directions(to, mode, emptyList(), null, loading = false, error = friendly(e), stops = stops, timing = timing)
             }
         }
     }
@@ -421,6 +432,11 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     fun setMode(mode: TravelMode) {
         val d = _sheet.value as? Sheet.Directions ?: return
         directions(d.destination, mode, d.stops)
+    }
+
+    fun setTiming(timing: Timing) {
+        val d = _sheet.value as? Sheet.Directions ?: return
+        directions(d.destination, d.mode, d.stops, timing)
     }
 
     fun selectRoute(id: String) {
@@ -527,6 +543,47 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val target = progress?.snapped ?: location.toLatLng()
         _camera.tryEmit(CameraRequest.Follow(target, (progress?.bearing ?: location.bearing.toDouble()).toFloat(), zoom, tilt = 50f))
     }
+
+    private val _alongRoute = MutableStateFlow<List<Place>>(emptyList())
+    val alongRoute: StateFlow<List<Place>> = _alongRoute.asStateFlow()
+
+    /** Gas, coffee, food… near the road still ahead, ranked by how little detour they add. */
+    fun searchAlongRoute(types: List<String>) {
+        val nav = _navigation.value ?: return
+        val ahead = nav.route.coordinates.drop(nav.progress?.segmentIndex ?: 0)
+        if (ahead.size < 2) return
+        viewModelScope.launch {
+            val probes = listOf(0.15, 0.4, 0.7).map { ahead[(ahead.size * it).toInt().coerceIn(0, ahead.size - 1)] }
+            val found = probes.flatMap { p -> runCatching { places.searchNearby(types, p, 1_500.0, 6, true) }.getOrDefault(emptyList()) }
+                .distinctBy { it.id }
+                .mapNotNull { pl -> pl.coordinate?.let { c -> pl to (Geo.project(ahead, c)?.distanceMeters ?: Double.MAX_VALUE) } }
+                .filter { it.second < 1_200 }
+                .sortedBy { it.second }
+                .map { it.first }
+                .take(8)
+            _alongRoute.value = found
+            if (found.isEmpty()) _toast.tryEmit("Nothing found along your route")
+        }
+    }
+
+    /** Detour through [stop] and carry on to the same destination. */
+    fun addStopDuringNavigation(stop: Place) {
+        val nav = _navigation.value ?: return
+        val here = userLatLng ?: return
+        val stopC = stop.coordinate ?: return
+        val dest = nav.destination.coordinate ?: return
+        _alongRoute.value = emptyList()
+        viewModelScope.launch {
+            val fresh = runCatching { routes.compute(here, dest, nav.mode, intermediates = listOf(stopC), alternatives = false) }.getOrDefault(emptyList()).firstOrNull()
+            if (fresh == null) { _toast.tryEmit("Couldn't add that stop"); return@launch }
+            engine = NavigationEngine(fresh)
+            spoken = HashSet()
+            _navigation.value = nav.copy(route = fresh, progress = null, stopsRemaining = nav.stopsRemaining + 1)
+            voice?.speak("Adding ${stop.name} as a stop.")
+        }
+    }
+
+    fun clearAlongRoute() { _alongRoute.value = emptyList() }
 
     fun toggleMute() {
         val v = voice ?: return

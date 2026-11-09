@@ -121,6 +121,9 @@ data class Place(
                 ?: return (if (open) "Open" else "Closed") to open
             // Google numbers days 0 = Sunday; java.time numbers Monday = 1 … Sunday = 7.
             val today = now.dayOfWeek.value % 7
+            // Google writes "always open" as a single period with no close, or as 23:59 closes.
+            if (open && (periods.any { it.open != null && it.close == null } ||
+                    periods.all { it.close?.hour == 23 && it.close.minute == 59 })) return "Open 24 hours" to true
             if (open) {
                 val yesterday = (today + 6) % 7
                 val close = periods.filter { it.open?.day == today || it.open?.day == yesterday }

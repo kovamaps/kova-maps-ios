@@ -79,6 +79,7 @@ fun DirectionsSheet(
     onGo: () -> Unit,
     onAddStop: () -> Unit,
     onRemoveStop: (Place) -> Unit,
+    onTiming: (com.kovamaps.android.ui.map.Timing) -> Unit = {},
 ) {
     var showSteps by remember(state.selectedId) { mutableStateOf(false) }
     LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 32.dp)) {
@@ -128,6 +129,9 @@ fun DirectionsSheet(
                 }
             }
         }
+        if (state.mode == TravelMode.DRIVE || state.mode == TravelMode.TRANSIT) {
+            item { TimingRow(state.timing, allowArrive = state.mode == TravelMode.TRANSIT, onTiming) }
+        }
         item {
             if (state.mode != TravelMode.TRANSIT) {
                 TextButton(onClick = onAddStop, modifier = Modifier.padding(horizontal = 8.dp)) {
@@ -144,7 +148,7 @@ fun DirectionsSheet(
             }
             else -> {
                 items(state.routes, key = { it.id }) { route ->
-                    RouteCard(route, selected = route.id == state.selected?.id, onClick = { onSelect(route.id) })
+                    RouteCard(route, selected = route.id == state.selected?.id, timing = state.timing, onClick = { onSelect(route.id) })
                 }
                 state.selected?.let { route ->
                     item {
@@ -162,7 +166,7 @@ fun DirectionsSheet(
 }
 
 @Composable
-private fun RouteCard(route: Route, selected: Boolean, onClick: () -> Unit) {
+private fun RouteCard(route: Route, selected: Boolean, timing: com.kovamaps.android.ui.map.Timing, onClick: () -> Unit) {
     val stroke = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)
@@ -176,7 +180,14 @@ private fun RouteCard(route: Route, selected: Boolean, onClick: () -> Unit) {
             Spacer(Modifier.width(10.dp))
             Text(Format.distance(route.distanceMeters.toDouble()), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.weight(1f))
-            Text("Arrive ${Format.eta(route.durationSeconds)}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val fmtT = java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT)
+            val zone = java.time.ZoneId.systemDefault()
+            val etaText = when (timing) {
+                is com.kovamaps.android.ui.map.Timing.LeaveAt -> "Arrive " + timing.at.plusSeconds(route.durationSeconds).atZone(zone).format(fmtT)
+                is com.kovamaps.android.ui.map.Timing.ArriveBy -> "Leave " + timing.at.minusSeconds(route.durationSeconds).atZone(zone).format(fmtT)
+                else -> "Arrive ${Format.eta(route.durationSeconds)}"
+            }
+            Text(etaText, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (route.mode == TravelMode.TRANSIT && route.transitSteps.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
@@ -252,5 +263,26 @@ fun maneuverIcon(step: RouteStep): ImageVector {
         m.contains("ROUNDABOUT") -> Icons.Filled.RoundaboutLeft
         m == "DEPART" -> Icons.Filled.Navigation
         else -> Icons.Filled.Straight
+    }
+}
+
+@Composable
+private fun TimingRow(timing: com.kovamaps.android.ui.map.Timing, allowArrive: Boolean, onTiming: (com.kovamaps.android.ui.map.Timing) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    fun pick(arrive: Boolean) {
+        val now = java.time.LocalDateTime.now()
+        android.app.TimePickerDialog(context, { _, h, m ->
+            var t = now.withHour(h).withMinute(m).withSecond(0)
+            if (t.isBefore(now.minusMinutes(1))) t = t.plusDays(1)
+            val instant = t.atZone(java.time.ZoneId.systemDefault()).toInstant()
+            onTiming(if (arrive) com.kovamaps.android.ui.map.Timing.ArriveBy(instant) else com.kovamaps.android.ui.map.Timing.LeaveAt(instant))
+        }, now.hour, now.minute, android.text.format.DateFormat.is24HourFormat(context)).show()
+    }
+    val fmt = java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT)
+    fun label(i: java.time.Instant) = i.atZone(java.time.ZoneId.systemDefault()).format(fmt)
+    androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+        item { com.kovamaps.android.ui.common.Chip("Leave now", selected = timing is com.kovamaps.android.ui.map.Timing.Now) { onTiming(com.kovamaps.android.ui.map.Timing.Now) } }
+        item { com.kovamaps.android.ui.common.Chip((timing as? com.kovamaps.android.ui.map.Timing.LeaveAt)?.let { "Leave ${label(it.at)}" } ?: "Leave at…", selected = timing is com.kovamaps.android.ui.map.Timing.LeaveAt) { pick(false) } }
+        if (allowArrive) item { com.kovamaps.android.ui.common.Chip((timing as? com.kovamaps.android.ui.map.Timing.ArriveBy)?.let { "Arrive ${label(it.at)}" } ?: "Arrive by…", selected = timing is com.kovamaps.android.ui.map.Timing.ArriveBy) { pick(true) } }
     }
 }
