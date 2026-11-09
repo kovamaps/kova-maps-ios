@@ -167,6 +167,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { assistant.actions.collect(::handleAssistantAction) }
         observeQuery()
         if (locationRepo.hasPermission) startLocation()
+        resumeSavedTrip()
     }
 
     // MARK: - Location
@@ -349,10 +350,11 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val bare = Place.bare(title, subtitle, coordinate)
         _sheet.value = Sheet.PlaceDetail(bare, loading = true)
         _camera.tryEmit(CameraRequest.Center(coordinate, 16f))
+        places.cachedMatch(title, coordinate)?.let { _sheet.value = Sheet.PlaceDetail(it, loading = true) }
         viewModelScope.launch {
             val matched = runCatching { places.searchText(title, coordinate, radiusMeters = 250.0, maxResults = 1).firstOrNull() }
                 .getOrNull()?.takeIf { it.coordinate != null && Geo.distance(it.coordinate!!, coordinate) < 250 }
-            val full = matched?.let { runCatching { places.details(it.id) }.getOrNull() }
+            val full = matched?.let { runCatching { places.details(it.id) }.getOrNull() } ?: places.cachedMatch(title, coordinate)
             _sheet.value = Sheet.PlaceDetail(full ?: bare, loading = false)
         }
     }
@@ -485,6 +487,34 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startNavigation(destination: Place, mode: TravelMode, route: Route) = begin(destination, mode, route, 0)
 
+    // MARK: - Active trip persistence (a trip survives the app being killed, as on iOS)
+
+    private val tripPrefs: android.content.SharedPreferences get() = getApplication<Application>().getSharedPreferences("active_trip", android.content.Context.MODE_PRIVATE)
+
+    private fun saveTrip(destination: Place, mode: TravelMode) {
+        val c = destination.coordinate ?: return
+        tripPrefs.edit().putString("name", destination.name).putString("address", destination.formattedAddress)
+            .putFloat("lat", c.latitude.toFloat()).putFloat("lng", c.longitude.toFloat())
+            .putString("mode", mode.name).putLong("at", System.currentTimeMillis()).apply()
+    }
+
+    private fun clearTrip() = tripPrefs.edit().clear().apply()
+
+    private fun resumeSavedTrip() {
+        val at = tripPrefs.getLong("at", 0L)
+        if (at == 0L) return
+        if (System.currentTimeMillis() - at > 3 * 3_600_000L) { clearTrip(); return }
+        val dest = Place.bare(tripPrefs.getString("name", null) ?: return, tripPrefs.getString("address", null),
+            LatLng(tripPrefs.getFloat("lat", 0f).toDouble(), tripPrefs.getFloat("lng", 0f).toDouble()))
+        val mode = TravelMode.entries.firstOrNull { it.name == tripPrefs.getString("mode", null) } ?: TravelMode.DRIVE
+        viewModelScope.launch {
+            val here = kotlinx.coroutines.withTimeoutOrNull(15_000) { _location.first { it != null } }?.toLatLng() ?: return@launch
+            val route = runCatching { routes.compute(here, dest.coordinate!!, mode, alternatives = false) }.getOrNull()?.firstOrNull() ?: return@launch
+            _toast.tryEmit("Resuming your trip to ${dest.name}")
+            begin(dest, mode, route, 0)
+        }
+    }
+
     private fun begin(destination: Place, mode: TravelMode, route: Route, stops: Int) {
         if (mode == TravelMode.TRANSIT) {
             _toast.tryEmit("Transit trips show the itinerary; turn-by-turn is for drive, walk and bike")
@@ -492,6 +522,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
         engine = NavigationEngine(route)
         spoken = HashSet()
+        saveTrip(destination, mode)
         voice = voice ?: VoiceGuidance(getApplication())
         voice?.muted = !settingsRepo.current.voiceGuidance
         _navigation.value = NavigationState(destination, mode, route, progress = null, stopsRemaining = stops, muted = !settingsRepo.current.voiceGuidance)
@@ -607,6 +638,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val state = _navigation.value
         _navigation.value = null
         engine = null
+        clearTrip()
         NavigationService.stop(getApplication())
         startLocation(navigation = false)
         _sheet.value = state?.let { Sheet.PlaceDetail(it.destination) } ?: Sheet.Search

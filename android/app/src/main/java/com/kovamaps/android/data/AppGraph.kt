@@ -30,7 +30,7 @@ class AppGraph(context: Context) {
         supabaseUrl = BuildConfig.SUPABASE_URL,
         supabaseAnonKey = BuildConfig.SUPABASE_ANON_KEY,
     )
-    val places = PlacesService(http, config.mapsApiKey)
+    val places = PlacesService(http, config.mapsApiKey, java.io.File(context.cacheDir, "places"))
     val routes = RoutesService(http, config.mapsApiKey)
     val weather = WeatherService(http)
     val location = LocationRepository(context)

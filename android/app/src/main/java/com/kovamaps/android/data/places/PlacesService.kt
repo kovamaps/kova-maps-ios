@@ -18,7 +18,7 @@ class PlacesNotConfigured : Exception("Google Places is not configured (MAPS_API
  * typing, Text Search for a query, Nearby Search for the discovery shelves, Details for the
  * place card. Field masks are kept tight because Google bills by field tier.
  */
-class PlacesService(private val http: Http, private val apiKey: String) {
+class PlacesService(private val http: Http, private val apiKey: String, private val cacheDir: java.io.File? = null) {
     val isConfigured: Boolean get() = apiKey.isNotBlank()
 
     private val detailsCache = ConcurrentHashMap<String, Pair<Long, Place>>()
@@ -132,13 +132,41 @@ class PlacesService(private val http: Http, private val apiKey: String) {
     suspend fun details(placeId: String): Place {
         if (!isConfigured) throw PlacesNotConfigured()
         cached(detailsCache, placeId, SIX_HOURS)?.let { return it }
-        val text = http.get(
-            "https://places.googleapis.com/v1/places/$placeId",
-            headers(DETAIL_FIELDS),
-        )
+        val disk = cacheDir?.let { java.io.File(it, "place-" + placeId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json") }
+        // A fresh disk copy saves a billed call; a stale one is still better than nothing offline.
+        disk?.takeIf { it.exists() && System.currentTimeMillis() - it.lastModified() < SIX_HOURS }?.let { f ->
+            runCatching { http.json.decodeFromString<Place>(f.readText()) }.getOrNull()?.let { detailsCache[placeId] = System.currentTimeMillis() to it; index(it); return it }
+        }
+        val text = try {
+            http.get("https://places.googleapis.com/v1/places/$placeId", headers(DETAIL_FIELDS))
+        } catch (e: java.io.IOException) {
+            disk?.takeIf { it.exists() }?.let { f -> runCatching { return http.json.decodeFromString<Place>(f.readText()) } }
+            throw e
+        }
         val place = http.json.decodeFromString<Place>(text)
         detailsCache[placeId] = System.currentTimeMillis() to place
+        disk?.let { runCatching { it.parentFile?.mkdirs(); it.writeText(text) } }
+        index(place)
         return place
+    }
+
+    /** A previously opened place matching a saved name and pin, read from disk. Works offline. */
+    fun cachedMatch(name: String, near: LatLng): Place? {
+        val dir = cacheDir ?: return null
+        val id = runCatching { java.io.File(dir, matchKey(name, near)).readText() }.getOrNull() ?: return null
+        val f = java.io.File(dir, "place-" + id.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json")
+        return runCatching { http.json.decodeFromString<Place>(f.readText()) }.getOrNull()
+    }
+
+    private fun index(place: Place) {
+        val c = place.coordinate ?: return
+        val dir = cacheDir ?: return
+        runCatching { dir.mkdirs(); java.io.File(dir, matchKey(place.name, c)).writeText(place.id) }
+    }
+
+    private fun matchKey(name: String, c: LatLng): String {
+        val n = name.lowercase().filter { it.isLetterOrDigit() }.take(60)
+        return "match-$n-${Math.round(c.latitude * 500)}-${Math.round(c.longitude * 500)}.txt"
     }
 
     /** Photo address; the Android key headers are added by the shared OkHttp client at fetch time. */
