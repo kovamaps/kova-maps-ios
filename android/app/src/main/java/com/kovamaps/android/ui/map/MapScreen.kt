@@ -311,9 +311,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                     }
                 }
                 selectedPlace?.coordinate?.let { c ->
-                    MarkerComposable(keys = arrayOf(selectedPlace.id, "selected"), state = rememberMarkerStateAt(c.g()), title = selectedPlace.name, zIndex = 3f) {
-                        PinDot(KovaBlue, "📍", large = true)
-                    }
+                    com.google.maps.android.compose.Marker(state = rememberMarkerStateAt(c.g()), title = selectedPlace.name, zIndex = 3f)
                 }
 
                 // Traffic incidents from the shared reports table
@@ -418,26 +416,40 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
 @Composable
 private fun RouteLines(route: Route, selected: Boolean, traveledTo: Int?, onClick: (() -> Unit)? = null) {
     val points = route.coordinates.map { it.g() }
-    val base = if (selected) KovaBlue else RouteAlternate
-    val width = if (selected) 22f else 14f
-    Polyline(points = points, color = if (selected) Color.White else Color.Transparent, width = width + 6f, zIndex = if (selected) 1f else 0f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
-    if (route.mode == TravelMode.WALK) {
-        Polyline(points = points, color = base, width = width, pattern = listOf(com.google.android.gms.maps.model.Dot(), com.google.android.gms.maps.model.Gap(18f)), zIndex = if (selected) 2f else 0.5f, clickable = onClick != null, onClick = { onClick?.invoke() })
+    val click: (com.google.android.gms.maps.model.Polyline) -> Unit = { onClick?.invoke() }
+    if (!selected) {
+        // Alternates stay quiet: thin, translucent, tappable.
+        Polyline(points = points, color = RouteAlternate.copy(alpha = 0.55f), width = 12f, zIndex = 0.5f, jointType = JointType.ROUND,
+            startCap = RoundCap(), endCap = RoundCap(), clickable = onClick != null, onClick = click)
         return
     }
-    Polyline(points = points, color = base, width = width, zIndex = if (selected) 2f else 0.5f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap(), clickable = onClick != null, onClick = { onClick?.invoke() })
-    if (selected) {
-        route.congestion.forEach { span ->
-            val slice = points.subList(span.startIndex.coerceIn(0, points.size - 1), (span.endIndex + 1).coerceIn(1, points.size))
-            if (slice.size >= 2) Polyline(points = slice, color = if (span.level == Congestion.JAM) TrafficJam else TrafficSlow, width = width, zIndex = 3f, jointType = JointType.ROUND)
+    val width = 20f
+    val dotted = listOf(com.google.android.gms.maps.model.Dot(), com.google.android.gms.maps.model.Gap(14f))
+    // White casing under the whole route so it reads on any map style.
+    Polyline(points = points, color = Color.White, width = width + 8f, zIndex = 1f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
+    when (route.mode) {
+        TravelMode.WALK -> Polyline(points = points, color = KovaBlue, width = width, pattern = dotted, zIndex = 2f)
+        TravelMode.TRANSIT -> route.steps.forEach { step ->
+            val pts = step.coordinates.map { it.g() }
+            if (pts.size < 2) return@forEach
+            val transit = step.transit
+            if (transit == null) {
+                Polyline(points = pts, color = KovaBlue, width = width * 0.8f, pattern = dotted, zIndex = 2f)
+            } else {
+                val color = transit.color?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() } ?: KovaBlue
+                Polyline(points = pts, color = color, width = width, zIndex = 3f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
+            }
         }
-        route.transitSteps.forEach { step ->
-            val color = step.transit?.color?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() } ?: return@forEach
-            if (step.coordinates.size >= 2) Polyline(points = step.coordinates.map { it.g() }, color = color, width = width, zIndex = 3f, jointType = JointType.ROUND)
+        else -> {
+            Polyline(points = points, color = KovaBlue, width = width, zIndex = 2f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
+            route.congestion.forEach { span ->
+                val slice = points.subList(span.startIndex.coerceIn(0, points.size - 1), (span.endIndex + 1).coerceIn(1, points.size))
+                if (slice.size >= 2) Polyline(points = slice, color = if (span.level == Congestion.JAM) TrafficJam else TrafficSlow, width = width, zIndex = 3f, jointType = JointType.ROUND)
+            }
         }
-        if (traveledTo != null && traveledTo > 0) {
-            Polyline(points = points.subList(0, (traveledTo + 1).coerceAtMost(points.size)), color = Color(0xFF9AA3AF), width = width, zIndex = 4f, jointType = JointType.ROUND)
-        }
+    }
+    if (traveledTo != null && traveledTo > 0) {
+        Polyline(points = points.subList(0, (traveledTo + 1).coerceAtMost(points.size)), color = Color(0xFF9AA3AF), width = width, zIndex = 4f, jointType = JointType.ROUND)
     }
 }
 

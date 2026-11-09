@@ -75,7 +75,9 @@ class RoutesService(private val http: Http, private val apiKey: String) {
             mapOf("X-Goog-Api-Key" to apiKey, "X-Goog-FieldMask" to FIELD_MASK),
         )
         val response = http.json.decodeFromString<ComputeRoutesResponse>(text)
-        return response.routes.orEmpty().mapNotNull { it.toRoute(mode) }
+        val built = response.routes.orEmpty().mapNotNull { it.toRoute(mode) }
+        // Google lists transit by its own preference; riders want the soonest arrival first.
+        return if (mode == TravelMode.TRANSIT) built.sortedBy { it.durationSeconds } else built
     }
 
     private fun kotlinx.serialization.json.JsonObjectBuilder.putLatLng(p: LatLng) {
