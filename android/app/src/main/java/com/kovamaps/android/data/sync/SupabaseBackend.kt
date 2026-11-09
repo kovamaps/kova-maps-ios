@@ -39,7 +39,8 @@ data class Account(val id: String, val email: String?, val displayName: String?,
  * Cloud for it to work. That URL must be in the project's Auth redirect allow-list.
  */
 class SupabaseBackend(config: AppConfig) {
-    val client: SupabaseClient? = projectUrl(config.supabaseUrl)?.takeIf { config.supabaseAnonKey.isNotBlank() }?.let { url ->
+    // If the SDK can't start (no session storage, a bad config), accounts switch off instead of the app crashing.
+    val client: SupabaseClient? = projectUrl(config.supabaseUrl)?.takeIf { config.supabaseAnonKey.isNotBlank() }?.let { url -> runCatching {
         createSupabaseClient(url, config.supabaseAnonKey) {
             defaultSerializer = io.github.jan.supabase.serializer.KotlinXSerializer(Json {
                 ignoreUnknownKeys = true
@@ -53,7 +54,7 @@ class SupabaseBackend(config: AppConfig) {
             install(Postgrest)
             install(Functions)
         }
-    }
+    }.onFailure { android.util.Log.w("Kova", "Supabase disabled: ${it.message}") }.getOrNull() }
 
     val isConfigured: Boolean get() = client != null
 
