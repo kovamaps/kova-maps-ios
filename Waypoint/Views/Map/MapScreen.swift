@@ -148,6 +148,9 @@ struct MapScreen: View {
     @State private var isCameraUserControlled = false
     @State private var indoor = IndoorViewModel()
     @State private var airportIndoor = MapboxIndoorViewModel()
+    @State private var venueArrival = VenueArrival()
+    @State private var airportFloorFollower = DeviceFloorFollower()
+    @State private var venueFloorFollower = DeviceFloorFollower()
     @State private var isShowingVenueDirectory = false
     @Environment(\.colorScheme) private var colorScheme
     /// Set when the driver taps the compass mid-trip to stop the map spinning. Apple navigates
@@ -734,7 +737,10 @@ struct MapScreen: View {
             if !searching, searchViewModel.selectedResult == nil { routesToNextSelection = false }
         }
         .onChange(of: viewModel.currentLocation) { _, newValue in
-            if let newValue { directionsViewModel.updateOrigin(newValue) }
+            if let newValue {
+                directionsViewModel.updateOrigin(newValue)
+                openVenueIfArrived(newValue)
+            }
         }
         .onChange(of: searchDetent) { _, detent in
             // Pulling the card down is how you ask to see the route, so give the whole thing back
@@ -900,6 +906,9 @@ struct MapScreen: View {
                 indoor.airportHint = airportIndoor.structure.flatMap {
                     KnownVenue.airport(fromStructureName: $0.name, center: $0.center)
                 }
+                // The terminal may only become known once its tiles load, after the fix that
+                // put us in it.
+                if let location = viewModel.currentLocation { openVenueIfArrived(location) }
             }
         ) {
             mapOverlays
@@ -1203,6 +1212,31 @@ struct MapScreen: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(item.name ?? "Place")
+        }
+    }
+
+    /// Apple Maps shows the inside of a venue the moment you're in it: the map drops to you at
+    /// floor-plan zoom and the floor button follows the floor you're on.
+    private func openVenueIfArrived(_ location: CLLocation) {
+        let venue = VenueArrival.venue(at: location.coordinate, listed: VenueDirectory.shared.venues,
+                                       found: indoor.airportHint)
+        let cameraIsFree = scenePhase == .active && !isCameraUserControlled && !navigationViewModel.isActive
+            && !directionsViewModel.isActive && searchViewModel.selectedResult == nil
+        if venueArrival.venueToPresent(at: location, venue: venue, cameraIsFree: cameraIsFree) != nil {
+            trackingMode = .follow
+            flyCamera(to: location.coordinate, distance: VenueArrival.cameraDistance)
+        }
+        // Only while the map is on you: panned over to another terminal, its floor is yours to pick.
+        guard venue != nil, trackingMode != .off else { return }
+        let deviceFloor = location.floor?.level
+        if let value = airportFloorFollower.floorToSelect(
+            deviceFloor: deviceFloor, available: airportIndoor.levels.map(\.value)) {
+            airportIndoor.selectedLevel = value
+        }
+        // OpenStreetMap numbers the ground floor 0, as Core Location does.
+        if indoor.drawsOwnFloorPlan, let value = venueFloorFollower.floorToSelect(
+            deviceFloor: deviceFloor, available: indoor.levels.map(\.value), groundIsZero: true) {
+            indoor.selectedLevel = value
         }
     }
 
@@ -2030,8 +2064,14 @@ struct MapScreen: View {
                 if showsStreetControls {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
-                            if indoor.levels.count > 1 {
+                            // Same choice as the narrow layout: Mapbox's airport floors first,
+                            // then our own plan. The unfolded Duo used to offer neither at airports.
+                            if airportIndoor.levels.count > 1 {
+                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.selectedLevel)
+                                    .transition(.scale.combined(with: .opacity))
+                            } else if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
                                 IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
+                                    .transition(.scale.combined(with: .opacity))
                             }
                             ClearMapButton {
                                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
@@ -2047,13 +2087,14 @@ struct MapScreen: View {
                     .padding(.bottom, Self.creditsClearance)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                if indoor.isShowing, visibleMapHeight >= 300, let venue = indoor.venueName {
+                if let venue = indoor.browseTitle, visibleMapHeight >= 300 {
                     IndoorBrowseButton(venueName: venue) {
                         Haptics.tap()
                         isShowingVenueDirectory = true
                     }
                     .padding(.leading, 8)
                     .padding(.bottom, Self.creditsClearance)
+                    .transition(.scale.combined(with: .opacity))
                 }
                 Spacer()
                 GlassEffectContainer(spacing: 12) {

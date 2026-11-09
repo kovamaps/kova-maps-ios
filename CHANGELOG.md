@@ -6,6 +6,8 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 
 ### Added (Mapbox)
 
+- Walking into an airport, station or mall the app maps inside now opens the floor plan by itself, the way Apple Maps does: the map drops to you at a zoom where gates and shops read, once per visit and never against a map you've moved, and the floor button follows the floor your phone reports.
+- The unfolded iPhone Duo now gets the floor button and "Browse" at airports; only the folded screen offered them.
 - Live road work and closures from state DOT feeds (WZDx, the Work Zone Data Exchange standard): pins while planning or driving a route, a spoken "Road closed ahead" on the run-in, and closures kept out of routes. Feeds live in an `incident_feeds` table (Minnesota, New Jersey, Washington and Arizona to start) so a new state is a row.
 - Offline maps: "Download route for offline" in the directions menu saves the map around the route (Standard style, up to 150 km a side) to Mapbox's tile store, and Settings → Offline Maps lists, sizes and deletes what's saved.
 - Parking and EV Charging join the home and search categories, and along-route search while driving.
