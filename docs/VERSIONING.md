@@ -1,0 +1,45 @@
+# Versioning and releases
+
+Every Kova product carries a version. No exceptions.
+
+## The scheme
+
+- **One shared version** across iOS, Android, the web app, kovamaps.com and Tower, in semantic
+  form `MAJOR.MINOR.PATCH`. It is `1.0.0` now. Fixes bump the last number, new features the
+  middle one. Platforms move to a new version together where that is sensible.
+- **One build number per platform** that only ever goes up, with every upload or deploy,
+  whether or not the version changed. A build number is never reused.
+
+| Product | Version | Build | Shown to the user |
+|---|---|---|---|
+| iOS | `MARKETING_VERSION` in `project.yml` (CFBundleShortVersionString) | `CURRENT_PROJECT_VERSION` in `project.yml` (CFBundleVersion) | Profile, About: Version and Build |
+| Android | `versionName` | `versionCode` | Settings, About |
+| Web app, kovamaps.com | `1.0.0` | build or commit | Footer or settings |
+| Tower | `1.0.0` | build | Footer |
+
+## Tags
+
+`ios-v1.0.0-b5`, `android-v1.0.0-b1`, `web-v1.0.0`, `tower-v1.0.0`. A plain `v1.0.0` marks the
+public release once every platform is on it.
+
+## iOS release steps
+
+1. Bump `CURRENT_PROJECT_VERSION` in `project.yml` (and `MARKETING_VERSION` for a new version).
+   Never edit the Xcode project by hand; `xcodegen generate` reads `project.yml`. The widget
+   takes both numbers from the same settings, so they cannot drift apart.
+2. In `CHANGELOG.md`, turn `## [Unreleased]` into `## [1.0.0] build N - YYYY-MM-DD` and start a
+   fresh `## [Unreleased]` above it.
+3. Run the full test suite. It includes a check that the app carries a `x.y.z` version and a
+   whole-number build.
+4. Archive, export and upload.
+5. Only after Apple accepts the upload: tag that exact commit `ios-v<version>-b<N>` and push
+   the tag. A rejected or failed upload gets no tag, and its build number is still spent.
+
+## History
+
+| Build | Version | Uploaded | Notes |
+|---|---|---|---|
+| 3 | 1.0.0 | 2026-11-08 | First external beta, passed Beta App Review |
+| 4 | 1.0.0 | 2026-11-08 | Internal only, "Kova Maps" wording everywhere |
+
+Builds 3 and 4 predate this scheme and have no tags.

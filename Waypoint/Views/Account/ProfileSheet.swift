@@ -16,10 +16,6 @@ struct ProfileSheet: View {
     @State private var isDeletingAccount = false
     @State private var deleteError: String?
 
-    private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-    }
-
     var body: some View {
         NavigationStack {
             List {
@@ -30,13 +26,7 @@ struct ProfileSheet: View {
                 legalSection
                 DataSourcesSection()
 
-                Section {
-                    Text("Kova Maps v\(appVersion)")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity)
-                        .listRowSeparator(.hidden)
-                }
+                aboutSection
             }
             .navigationTitle("Profile")
             .navigationBarTitleDisplayMode(.inline)
@@ -47,6 +37,17 @@ struct ProfileSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    /// The numbers a tester reads back when something goes wrong: the version every Kova app
+    /// shares, and this upload's build.
+    private var aboutSection: some View {
+        Section("About") {
+            LabeledContent("Version", value: AppVersion.current.version)
+                .accessibilityIdentifier("aboutVersion")
+            LabeledContent("Build", value: AppVersion.current.build)
+                .accessibilityIdentifier("aboutBuild")
+        }
     }
 
     /// App Review wants the policy reachable in the app, not only on the store page.

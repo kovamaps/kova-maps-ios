@@ -2,10 +2,13 @@
 
 Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
+
 ## [Unreleased]
 
 ### Added (Mapbox)
 
+- Profile → About shows the version and the build number, so a tester can say exactly which upload they're on.
 - Walking into an airport, station or mall the app maps inside now opens the floor plan by itself, the way Apple Maps does: the map drops to you at a zoom where gates and shops read, once per visit and never against a map you've moved, and the floor button follows the floor your phone reports.
 - The unfolded iPhone Duo now gets the floor button and "Browse" at airports; only the folded screen offered them.
 - Live road work and closures from state DOT feeds (WZDx, the Work Zone Data Exchange standard): pins while planning or driving a route, a spoken "Road closed ahead" on the run-in, and closures kept out of routes. Feeds live in an `incident_feeds` table (Minnesota, New Jersey, Washington and Arizona to start) so a new state is a row.
