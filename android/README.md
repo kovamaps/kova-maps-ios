@@ -33,9 +33,9 @@ cd android && ./gradlew :app:assembleDebug :app:testDebugUnitTest
 
 ## Versions and releases
 
-- `versionName` is the shared Kova version (`1.0.0`), the same number iOS and web use.
-- `versionCode` = MAJOR×1,000,000 + MINOR×10,000 + PATCH×100 + build. `1.0.0` build 1 is `1000001`; it only goes up.
-- Both live in `android/version.properties`. Don't edit them by hand: run `android/scripts/release.sh` (next build) or `android/scripts/release.sh 1.0.1` (new version). It needs a `## [version] (build N)` section in `android/CHANGELOG.md`, runs the tests, builds the signed AAB and APK into `android/release/`, commits and tags `android-v<version>-b<build>`.
+- `versionName` is the shared Kova version (`1.0.0`), the same number iOS, web and Tower use.
+- `versionCode` is the Android build number. It starts at 1, goes up by one with every release build and never resets, even when the version changes. Settings → About shows both.
+- Both live in `android/version.properties`. Don't edit them by hand: run `android/scripts/release.sh` (next build) or `android/scripts/release.sh 1.0.1` (next build under a new version). It needs a `## [version] (build N)` section in `android/CHANGELOG.md`, runs the tests, builds the signed AAB and APK into `android/release/`, commits and tags `android-v<version>-b<build>`.
 
 ## Setup notes
 

@@ -107,7 +107,9 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
         SettingSwitch("Show traffic on the map", null, prefs.showTraffic) { v -> settings.update { it.copy(showTraffic = v) } }
         Spacer(Modifier.height(8.dp))
         HorizontalDivider()
-        Text("Kova Maps ${com.kovamaps.android.BuildConfig.VERSION_NAME} (build ${com.kovamaps.android.BuildConfig.BUILD_NUMBER})", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
+        Text("About", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 16.dp, bottom = 4.dp))
+        AboutRow("Version", com.kovamaps.android.BuildConfig.VERSION_NAME)
+        AboutRow("Build", com.kovamaps.android.BuildConfig.VERSION_CODE.toString())
         Row(Modifier.padding(top = 2.dp)) {
             TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://kovamaps.com/privacy"))) }) { Text("Privacy") }
             TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://kovamaps.com/terms"))) }) { Text("Terms") }
@@ -129,6 +131,14 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
             },
             dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun AboutRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Text(value, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

@@ -1,7 +1,8 @@
 # Android changelog
 
-Kova Maps for Android. Versions follow the shared Kova version used by iOS and web; each release
-build of a version gets its own build number and a tag `android-v<version>-b<build>`.
+Kova Maps for Android. Versions follow the shared Kova version used by iOS, web and Tower. Every
+release build gets the next build number (the Android versionCode, which never resets) and a tag
+`android-v<version>-b<build>`.
 Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]

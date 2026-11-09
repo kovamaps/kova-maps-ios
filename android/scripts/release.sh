@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Cut an Android release build.
 #
-#   scripts/release.sh            next build of the current version (1.0.0 b1 -> b2)
-#   scripts/release.sh 1.0.1      new version, build 1
+#   scripts/release.sh            next build of the current version (1.0.0 b1 -> 1.0.0 b2)
+#   scripts/release.sh 1.0.1      next build under a new version (1.0.0 b2 -> 1.0.1 b3)
+#
+# The build number is the Android versionCode. It goes up by one every time and never resets.
 #
 # Bumps version.properties, requires a CHANGELOG.md section for the release, runs the unit tests,
 # builds the signed AAB and APK, commits, and tags android-v<version>-b<build>. Push yourself:
@@ -12,12 +14,9 @@ cd "$(dirname "$0")/.."
 
 current_name=$(grep '^versionName=' version.properties | cut -d= -f2)
 current_build=$(grep '^build=' version.properties | cut -d= -f2)
-if [[ $# -ge 1 ]]; then
-  name="$1"; build=1
-  [[ "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Version must be MAJOR.MINOR.PATCH"; exit 1; }
-else
-  name="$current_name"; build=$((current_build + 1))
-fi
+name="${1:-$current_name}"
+[[ "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Version must be MAJOR.MINOR.PATCH"; exit 1; }
+build=$((current_build + 1))
 tag="android-v${name}-b${build}"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && { echo "Tag $tag already exists"; exit 1; }
 grep -q "^## \[${name}\] (build ${build})" CHANGELOG.md || {

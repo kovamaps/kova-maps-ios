@@ -15,17 +15,12 @@ val localProperties = Properties().apply {
 }
 
 // Release versioning lives in android/version.properties and is bumped only by scripts/release.sh.
-// versionName = the shared Kova semantic version (MAJOR.MINOR.PATCH), the same on iOS, Android and web.
-// versionCode = MAJOR*1_000_000 + MINOR*10_000 + PATCH*100 + BUILD, so 1.0.0 build 1 is 1000001,
-// 1.0.0 build 2 is 1000002 and 1.0.1 build 1 is 1000101: it only ever goes up, as Play requires.
+// versionName = the shared Kova semantic version (MAJOR.MINOR.PATCH), the same on iOS, Android, web and Tower.
+// versionCode = the Android build number: starts at 1, goes up by one with every release build and
+// never resets, including when versionName changes.
 val versionProps = Properties().apply { rootProject.file("version.properties").inputStream().use { load(it) } }
 val kovaVersionName: String = versionProps.getProperty("versionName")
-val kovaBuild: Int = versionProps.getProperty("build").toInt()
-val kovaVersionCode: Int = run {
-    val (major, minor, patch) = kovaVersionName.split(".").map { it.toInt() }
-    require(kovaBuild in 1..99 && minor < 100 && patch < 100) { "version.properties out of range" }
-    major * 1_000_000 + minor * 10_000 + patch * 100 + kovaBuild
-}
+val kovaVersionCode: Int = versionProps.getProperty("build").toInt().also { require(it >= 1) { "build must be 1 or more" } }
 
 fun secret(name: String): String =
     (localProperties.getProperty(name) ?: System.getenv(name) ?: "").trim()
@@ -40,7 +35,6 @@ android {
         targetSdk = 35
         versionCode = kovaVersionCode
         versionName = kovaVersionName
-        buildConfigField("int", "BUILD_NUMBER", "$kovaBuild")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
