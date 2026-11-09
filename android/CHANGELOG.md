@@ -16,6 +16,7 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - A slow autocomplete reply could replace newer suggestions.
+- Opening hours: places with split hours showed the lunch closing time all evening, places closing after midnight showed "Open till 11:59 PM", and closed places could show the wrong next opening. A next opening on another day now names the day ("Opens 5:30 PM Tue").
 - Android Auto release builds use the app's own list of allowed car hosts instead of a private sample resource from the car library.
 
 ## [1.0.0] (build 1) — November 9, 2026

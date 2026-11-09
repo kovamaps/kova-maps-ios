@@ -111,33 +111,72 @@ data class Place(
         @Serializable
         data class Period(val open: Point? = null, val close: Point? = null) {
             @Serializable
-            data class Point(val day: Int? = null, val hour: Int? = null, val minute: Int? = null)
+            data class Point(val day: Int? = null, val hour: Int? = null, val minute: Int? = null, val truncated: Boolean? = null)
         }
 
-        /** "Open till 12 AM" / "Opens 5:30 PM", the same at-a-glance line as iOS. */
+        /**
+         * "Open till 12 AM" / "Opens 5:30 PM", the same at-a-glance line as iOS.
+         *
+         * Periods are placed on a week of minutes (Sunday 00:00 = 0) so the one containing [now] is
+         * found whatever order Google lists them in, including split lunch/dinner hours and closes
+         * after midnight. Google's list starts today, so the far end of it is cut off ("truncated")
+         * at 23:59; those cut ends are never shown as a closing time.
+         */
         fun statusLine(now: ZonedDateTime = ZonedDateTime.now()): Pair<String, Boolean>? {
             val open = openNow ?: return null
             val periods = periods?.takeIf { it.isNotEmpty() }
                 ?: return (if (open) "Open" else "Closed") to open
             // Google numbers days 0 = Sunday; java.time numbers Monday = 1 … Sunday = 7.
             val today = now.dayOfWeek.value % 7
-            // Google writes "always open" as a single period with no close, or as 23:59 closes.
-            if (open && (periods.any { it.open != null && it.close == null } ||
-                    periods.all { it.close?.hour == 23 && it.close.minute == 59 })) return "Open 24 hours" to true
+            val nowWeek = today * DAY + now.hour * 60 + now.minute
+            fun Period.Point.weekMinute() = (day ?: 0) * DAY + (hour ?: 0) * 60 + (minute ?: 0)
+
             if (open) {
-                val yesterday = (today + 6) % 7
-                val close = periods.filter { it.open?.day == today || it.open?.day == yesterday }
-                    .firstNotNullOfOrNull { it.close }
-                val text = formatClock(close?.hour, close?.minute) ?: return "Open" to true
-                return "Open till $text" to true
+                // Google writes "always open" as a single period with no close.
+                if (periods.any { it.open != null && it.close == null }) return "Open 24 hours" to true
+                // Spans as (start, end, close point), with end > start even across the week boundary.
+                val spans = periods.mapNotNull { p ->
+                    val o = p.open ?: return@mapNotNull null
+                    val c = p.close ?: return@mapNotNull null
+                    val start = o.weekMinute()
+                    var end = c.weekMinute()
+                    if (end <= start) end += WEEK
+                    Triple(start, end, c)
+                }
+                var current = spans.firstOrNull { (s, e, _) -> nowWeek in s until e || nowWeek + WEEK in s until e }
+                    ?: return "Open" to true
+                // Follow periods that run straight on (a 23:59 close meeting a 00:00 open).
+                var covered = 0
+                while (covered < WEEK) {
+                    val (s, e, c) = current
+                    covered += e - s
+                    val closesAtDayEnd = c.hour == 23 && c.minute == 59
+                    val next = spans.firstOrNull { it !== current && (it.first == e % WEEK || (closesAtDayEnd && it.first == (e + 1) % WEEK)) }
+                    if (next == null) {
+                        if (c.truncated == true || closesAtDayEnd) return "Open" to true
+                        val text = formatClock(c.hour, c.minute) ?: return "Open" to true
+                        return "Open till $text" to true
+                    }
+                    current = next
+                }
+                return "Open 24 hours" to true
             }
-            val nowMinutes = now.hour * 60 + now.minute
-            val laterToday = periods.mapNotNull { it.open }
-                .filter { it.day == today && ((it.hour ?: 0) * 60 + (it.minute ?: 0)) > nowMinutes }
-                .minByOrNull { (it.hour ?: 0) * 60 + (it.minute ?: 0) }
-            val next = laterToday ?: periods.firstNotNullOfOrNull { it.open }
-            val text = formatClock(next?.hour, next?.minute) ?: return "Closed" to false
-            return "Opens $text" to false
+
+            val next = periods.mapNotNull { it.open }
+                .minByOrNull { (it.weekMinute() - nowWeek - 1).mod(WEEK) }
+            if (next == null) return "Closed" to false
+            val text = formatClock(next.hour, next.minute) ?: return "Closed" to false
+            // Name the day when it isn't later today, so "Opens 11 AM" can't be read as this morning.
+            val nextDay = next.day ?: today
+            if (nextDay == today && next.weekMinute() > nowWeek) return "Opens $text" to false
+            val dayName = java.time.DayOfWeek.of(if (nextDay == 0) 7 else nextDay)
+                .getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault())
+            return "Opens $text $dayName" to false
+        }
+
+        private companion object {
+            const val DAY = 24 * 60
+            const val WEEK = 7 * DAY
         }
 
         private fun formatClock(hour: Int?, minute: Int?): String? {
