@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Cut an Android release build.
+#
+#   scripts/release.sh            next build of the current version (1.0.0 b1 -> b2)
+#   scripts/release.sh 1.0.1      new version, build 1
+#
+# Bumps version.properties, requires a CHANGELOG.md section for the release, runs the unit tests,
+# builds the signed AAB and APK, commits, and tags android-v<version>-b<build>. Push yourself:
+#   git push && git push origin android-v<version>-b<build>
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+current_name=$(grep '^versionName=' version.properties | cut -d= -f2)
+current_build=$(grep '^build=' version.properties | cut -d= -f2)
+if [[ $# -ge 1 ]]; then
+  name="$1"; build=1
+  [[ "$name" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Version must be MAJOR.MINOR.PATCH"; exit 1; }
+else
+  name="$current_name"; build=$((current_build + 1))
+fi
+tag="android-v${name}-b${build}"
+git rev-parse -q --verify "refs/tags/$tag" >/dev/null && { echo "Tag $tag already exists"; exit 1; }
+grep -q "^## \[${name}\] (build ${build})" CHANGELOG.md || {
+  echo "Add a '## [${name}] (build ${build})' section to android/CHANGELOG.md first."; exit 1; }
+[[ -f "${KOVA_KEYSTORE_PROPERTIES:-$HOME/.kova/keystore.properties}" ]] || { echo "Release keystore not found"; exit 1; }
+
+sed -i '' "s/^versionName=.*/versionName=${name}/; s/^build=.*/build=${build}/" version.properties
+./gradlew --console=plain -q :app:testDebugUnitTest :app:bundleRelease :app:assembleRelease
+
+mkdir -p release
+cp app/build/outputs/bundle/release/app-release.aab "release/kova-${name}-b${build}.aab"
+cp app/build/outputs/apk/release/app-release.apk "release/kova-${name}-b${build}.apk"
+
+git add version.properties CHANGELOG.md
+git commit -m "Android ${name} (build ${build})"
+git tag -a "$tag" -m "Kova Maps for Android ${name} (build ${build})"
+echo "Built release/kova-${name}-b${build}.aab and tagged $tag"

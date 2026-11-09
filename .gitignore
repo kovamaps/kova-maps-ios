@@ -53,6 +53,7 @@ test_scale.swift
 .vscode/
 .idea/
 Secrets.xcconfig
+
 ## Android edition (android/)
 android/local.properties
 android/.gradle/
@@ -61,3 +62,4 @@ android/.idea/
 android/*.iml
 android/app/*.iml
 android/app/release/
+android/release/

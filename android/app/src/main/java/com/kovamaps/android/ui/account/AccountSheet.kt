@@ -107,7 +107,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
         SettingSwitch("Show traffic on the map", null, prefs.showTraffic) { v -> settings.update { it.copy(showTraffic = v) } }
         Spacer(Modifier.height(8.dp))
         HorizontalDivider()
-        Text("Kova Maps ${com.kovamaps.android.BuildConfig.VERSION_NAME} (${com.kovamaps.android.BuildConfig.VERSION_CODE})", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
+        Text("Kova Maps ${com.kovamaps.android.BuildConfig.VERSION_NAME} (build ${com.kovamaps.android.BuildConfig.BUILD_NUMBER})", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
         Row(Modifier.padding(top = 2.dp)) {
             TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://kovamaps.com/privacy"))) }) { Text("Privacy") }
             TextButton(onClick = { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://kovamaps.com/terms"))) }) { Text("Terms") }
