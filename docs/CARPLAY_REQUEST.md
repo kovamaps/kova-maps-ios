@@ -40,6 +40,11 @@ holder's address. Nothing in the app changes until that email arrives.
 Do these in order. Until step 3, device builds must not carry the entitlement, or they fail to
 sign.
 
+Steps 3 and 4 are already done on the branch `ios/carplay-entitlement` (one commit on top of
+`ios/kova-ios-1.0`, simulator build checked). On approval day, do steps 1 and 2 in the browser,
+then `git merge ios/carplay-entitlement` (or cherry-pick its one commit onto the current
+release branch) and carry on from step 5. Do not merge it before then.
+
 1. **Enable the capability on the App ID.** developer.apple.com, Certificates, Identifiers and
    Profiles, Identifiers, `com.danielguzman.waypoint.mapbox`. Tick **CarPlay Navigation** (it
    only appears after approval; look under "Additional Capabilities" too). Save. The widget
