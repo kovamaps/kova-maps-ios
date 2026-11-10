@@ -28,3 +28,69 @@ After approval: in the developer portal enable "CarPlay Navigation" on the App I
 App Store provisioning profile, move the `com.apple.developer.carplay-maps` key from
 `WaypointCarPlay.entitlements` into `Waypoint.entitlements`, and delete the
 `CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]` override in `project.yml`.
+
+## Status
+
+Request submitted 2026-11-09 through developer.apple.com/contact/carplay by the account holder
+(Daniel Lantigua, team Q9AGJR7SC5, category Navigation). Apple replies by email to the account
+holder's address. Nothing in the app changes until that email arrives.
+
+## The day Apple approves: checklist
+
+Do these in order. Until step 3, device builds must not carry the entitlement, or they fail to
+sign.
+
+1. **Enable the capability on the App ID.** developer.apple.com, Certificates, Identifiers and
+   Profiles, Identifiers, `com.danielguzman.waypoint.mapbox`. Tick **CarPlay Navigation** (it
+   only appears after approval; look under "Additional Capabilities" too). Save. The widget
+   App ID does not need it.
+2. **Regenerate the App Store profile.** Profiles, "Kova Maps App Store": Edit, Save (this
+   re-issues it with the new entitlement), Download. Install it by double-clicking or copying
+   into `~/Library/MobileDevice/Provisioning Profiles/`. Check it carries the key:
+   `security cms -D -i <profile> | grep -A1 carplay-maps` must print `<true/>`.
+   The widget profile "Kova Maps Widgets App Store" is unchanged. If a development profile is
+   used for device runs, Xcode's automatic signing re-issues it on the next build.
+3. **Move the entitlement key.** Add to `Waypoint/Waypoint.entitlements`:
+   ```xml
+   <key>com.apple.developer.carplay-maps</key>
+   <true/>
+   ```
+4. **Remove the simulator-only override** in `project.yml`: delete the line
+   `CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]: Waypoint/WaypointCarPlay.entitlements` and
+   the comment above it, then delete `Waypoint/WaypointCarPlay.entitlements` (it is then a
+   copy of the main file). Run `xcodegen generate`.
+5. **Check nothing else needs adding.** Already in place: the CarPlay scene in `Info.plist`
+   (`CPTemplateApplicationSceneSessionRoleApplication`, delegate `CarPlaySceneDelegate`), and
+   the `location` and `audio` background modes for guidance with the phone locked.
+6. **Bump the build number** in `project.yml` to the next unused one (6, or higher if 6 has
+   been uploaded), add the changelog heading, run the full test suite.
+7. **Archive, export, upload** as in docs/VERSIONING.md. The export options plist is unchanged;
+   the profile name is the same. A signing error naming `carplay-maps` here means step 2's
+   profile is not the one installed.
+8. **Test in a real car or a CarPlay head unit** before sending the build to external testers:
+   start a trip on the phone and see it on the car screen; start one from the car and see it
+   on the phone; end from each side; reroute by leaving the route; drive after dark for the
+   night map; lock the phone and confirm guidance and voice continue.
+9. **Tag** `ios-v<version>-b<N>` after Apple accepts the upload, and add "CarPlay" to the
+   App Store description and the "What to Test" notes.
+
+## How CarPlay is built (for whoever picks this up)
+
+- `Waypoint/CarPlay/CarPlaySceneDelegate.swift`: the entry point iOS creates when a car connects.
+- `Waypoint/CarPlay/CarPlayController.swift`: buttons, lists, trip preview, guidance card.
+- `Waypoint/CarPlay/CarPlayMapViewController.swift`: the Mapbox map under the templates.
+- The phone and the car share one trip, `NavigationViewModel.shared`. A drive started on the
+  phone is adopted by the car; one started in the car sets the phone up to guide; ending on
+  either ends both; a reroute redraws the car's route. Walking and transit trips stay on the
+  phone. The decision is `CarPlayTripSync.action`, covered by tests.
+- Both screens listen to location. The shared trip takes each fix once.
+- The car map points along the matched route first, then a moving GPS course (1.5 m/s or
+  faster), and the phone's compass only as a last resort.
+- The map uses Mapbox's navigation day style, and the night style when the car's interface
+  is dark.
+- Voice comes from the phone screen's guidance when it is running; the car controller speaks
+  itself when it is not.
+
+Not yet verified: any of the above on a CarPlay screen. Xcode 27.2 on the build Mac has no
+Simulator.app, so the simulator's CarPlay window (I/O, External Displays, CarPlay) could not be
+opened; the logic is covered by unit tests only.
