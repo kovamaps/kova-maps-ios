@@ -37,6 +37,19 @@ extension PresentationDetent {
     /// Apple's collapsed directions peek: title, Options, share and close, and nothing else.
     /// Tall enough for exactly that header and no more.
     static let directionsCollapsed = PresentationDetent.height(78)
+    /// The collapsed search bar / place peek. One fixed identity whatever the bar measures: as
+    /// `.height(measured)` every re-measure made a *different* detent, so the sheet's detent set
+    /// and its selection changed underneath it — and closing a place card (which swaps the
+    /// card for the search bar, which re-measures) could leave the sheet re-laying itself out
+    /// in a loop: a frozen app and a hot phone.
+    static let collapsedBar = PresentationDetent.custom(CollapsedBarDetent.self)
+}
+
+struct CollapsedBarDetent: CustomPresentationDetent {
+    /// The bar's last measured height, whole points. Read when the sheet lays out.
+    nonisolated(unsafe) static var measured: CGFloat = 90
+
+    static func height(in context: Context) -> CGFloat? { min(measured, context.maxDetentValue) }
 }
 
 /// 47% of the window, but never shorter than the place card's photo, title and action row. On
@@ -158,7 +171,7 @@ struct SearchSheet: View {
                     currentLocation: currentLocation,
                     directionsViewModel: directionsViewModel,
                     favoritesStore: viewModel.favoritesStore,
-                    isCollapsed: detent == .height(collapsedHeight)
+                    isCollapsed: detent == .collapsedBar
                 ) {
                     viewModel.clearSelection()
                 }
@@ -203,7 +216,12 @@ struct SearchSheet: View {
                     // Hug the bar: just the row plus its own padding, no trailing dead space.
                     // Measured against Apple's collapsed bar, which sits ~12pt shorter than ours
                     // did — the extra slack here was most of that difference.
-                    collapsedHeight = newValue + 2
+                    // Whole points, and only on a real change: a sub-point wobble while the
+                    // sheet animates must not re-render the map screen every frame.
+                    let measured = (newValue + 2).rounded()
+                    guard abs(measured - collapsedHeight) >= 1 else { return }
+                    CollapsedBarDetent.measured = measured
+                    collapsedHeight = measured
                 }
 
                 if isSearching {

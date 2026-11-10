@@ -157,6 +157,10 @@ struct MapScreen: View {
     /// course-up by default and keeps north-up only until you ask to be recentred, so this resets
     /// on the next tap of the location button rather than persisting across the trip.
     @State private var isNavigationNorthUp = false
+    /// Bumped by every map gesture, so only the last one's timer brings the route camera back.
+    @State private var routeTrackingResumeToken = 0
+    /// The turn banner is unrolled into the list of every turn left.
+    @State private var isStepListExpanded = false
     /// So the first fix of a session can put the button into its following state, the way Apple
     /// Maps opens already tracking you.
     @State private var hasAppliedInitialTracking = false
@@ -439,7 +443,15 @@ struct MapScreen: View {
             viewModel.onLocationUpdate = { location in
                 if navigationViewModel.isActive {
                     navigationViewModel.update(with: location)
-                    if directionsViewModel.mode == .automobile { Task { await speedLimitService.refreshIfNeeded(at: location) } }
+                    if directionsViewModel.mode == .automobile {
+                        // Looked up where the car is on the route, not at the raw fix: the limits
+                        // are stored along the road's centreline, and a fix two lanes over on a
+                        // wide road fell outside the match distance and blanked the sign.
+                        let onRoad = navigationViewModel.matchedCoordinate.map {
+                            CLLocation(latitude: $0.latitude, longitude: $0.longitude)
+                        } ?? location
+                        Task { await speedLimitService.refreshIfNeeded(at: onRoad) }
+                    }
                     if directionsViewModel.mode == .automobile, Preferences.speedCameraAlerts() {
                         speedCameras.refresh(around: location.coordinate)
                         updateCameraAlert(for: location)
@@ -513,7 +525,7 @@ struct MapScreen: View {
                     // The course comes from the route first: a fix's own course jitters at low
                     // speed and goes to nonsense at a standstill, whereas the direction the road
                     // runs where you're standing on it is stable and is the way you're pointing.
-                    let heading = navigationViewModel.matchedCourse
+                    let heading = navigationViewModel.travelCourse
                         ?? (location.course >= 0 ? location.course : nil)
                         ?? viewModel.currentHeading
                         ?? 0
@@ -617,7 +629,7 @@ struct MapScreen: View {
                             latitude: puckCoordinate(for: location).latitude,
                             longitude: puckCoordinate(for: location).longitude
                         ),
-                        heading: navigationViewModel.matchedCourse ?? newHeading,
+                        heading: navigationViewModel.travelCourse ?? newHeading,
                         speed: location.speed,
                         northUp: isNavigationNorthUp,
                         distanceToManeuver: navigationViewModel.distanceToNextManeuver
@@ -652,7 +664,7 @@ struct MapScreen: View {
             searchSheetContent
             // The sheet's real height, not the detent's nominal one: the detents floor at
             // ~430pt, and on a short window the sheet is taller than the fraction suggests.
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { searchSheetHeight = $0 }
+            .onGeometryChange(for: CGFloat.self) { ($0.size.height / 4).rounded() * 4 } action: { searchSheetHeight = $0 }
             .presentationDetents(sheetDetents, selection: $searchDetent)
             .presentationDragIndicator(.visible)
             .horizontalStatusBarOnDuo(true)
@@ -779,6 +791,7 @@ struct MapScreen: View {
                 trackingMode = .follow
             }
             if !active && oldValue == true {
+                isStepListExpanded = false
                 // Every way a trip ends lands here, including the End button on the car screen,
                 // so the clean-up can't depend on which button was pressed.
                 speedLimitService.reset()
@@ -826,6 +839,9 @@ struct MapScreen: View {
                 // The tab bar comes and goes with the sheet and with navigation, and the bottom
                 // inset moves with it; a value read once on appear would keep the tab bar's.
                 .onChange(of: proxy.safeAreaInsets.bottom) { _, bottom in bottomSafeArea = bottom }
+                // The top inset moves too: asking for iPhone Duo's horizontal status bar swaps a
+                // side rail for a top strip after this view has appeared.
+                .onChange(of: proxy.safeAreaInsets.top) { _, top in topSafeArea = top }
                 .onChange(of: proxy.size.height) { _, height in screenHeight = height }
                 .onChange(of: proxy.safeAreaInsets.trailing, initial: true) { _, trailing in
                     railWidth = trailing
@@ -908,7 +924,7 @@ struct MapScreen: View {
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
             showsTraffic: Preferences.showsTraffic(),
-            topCoverage: navBannerHeight + topSafeArea + 8,
+            topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 8,
             ornamentBottomInset: isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
                 : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8),
@@ -917,6 +933,7 @@ struct MapScreen: View {
             onGesture: {
                 trackingMode = .off
                 isCameraUserControlled = true
+                scheduleRouteTrackingResume()
                 // Invalidate a flight's delayed reconciliation when a gesture interrupts it.
                 cameraFlightToken += 1
                 cameraFlightEndsAt = .distantPast
@@ -1451,7 +1468,7 @@ struct MapScreen: View {
                     if let location = viewModel.currentLocation {
                         // Same course-up camera the trip will hold from here, so tapping GO
                         // settles straight into it instead of swinging round on the first fix.
-                        let heading = navigationViewModel.matchedCourse
+                        let heading = navigationViewModel.travelCourse
                             ?? (location.course >= 0 ? location.course : nil)
                             ?? viewModel.currentHeading
                             ?? 0
@@ -1510,6 +1527,17 @@ struct MapScreen: View {
     /// back and forth with it.
     private var usesInlineCard: Bool { hasStatusRail && !isWideLayout }
 
+    /// Closed iPhone Duo, mid-trip. The horizontal status pill takes the top-right corner and
+    /// the safe area keeps the whole strip beside it empty, so the turn banner started a
+    /// status-bar's height down the screen with dead map to the left of the clock. Here the
+    /// banner moves up into that corner as a narrower card and gives the road the height back.
+    private var usesCornerBanner: Bool {
+        usesInlineCard && navigationViewModel.isActive && topSafeArea > Self.cornerBannerTopMargin + 20
+    }
+
+    /// Gap between the top of the window and the corner banner.
+    private static let cornerBannerTopMargin: CGFloat = 10
+
     /// Card height for a stop, from the window's full height and its insets. The sheet's
     /// detents were sized against the safe-area height, so that's what they get here too.
     private func inlineHeight(for detent: PresentationDetent, window: CGFloat, topInset: CGFloat, bottomInset: CGFloat) -> CGFloat {
@@ -1520,14 +1548,14 @@ struct MapScreen: View {
         if detent == .large { return window - max(topInset, Self.duoStatusClusterHeight) - 6 }
         if detent == .directionsCollapsed { return 78 + bottomInset }
         if detent == .directionsRest { return DirectionsRestDetent.height(forWindow: safe) + bottomInset }
-        if detent == .height(collapsedHeight) { return collapsedHeight + bottomInset }
+        if detent == .collapsedBar { return collapsedHeight + bottomInset }
         return HomeDetent.height(forWindow: safe) + bottomInset
     }
 
     private var inlineDetents: [PresentationDetent] {
         directionsViewModel.isActive
             ? [.directionsCollapsed, .directionsRest, .large]
-            : [.height(collapsedHeight), .home, .large]
+            : [.collapsedBar, .home, .large]
     }
 
     /// A pull on the grabber, or anywhere on the card below full height, moves one stop.
@@ -1585,7 +1613,7 @@ struct MapScreen: View {
         // dark slab against the map at night.
         .glassEffect(.regular, in: UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous))
         .shadow(color: .black.opacity(0.18), radius: 14, y: -2)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { searchSheetHeight = $0 }
+        .onGeometryChange(for: CGFloat.self) { ($0.size.height / 4).rounded() * 4 } action: { searchSheetHeight = $0 }
         .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: searchDetent)
     }
 
@@ -1598,7 +1626,7 @@ struct MapScreen: View {
             // height the content didn't fit. A stable set drags smoothly.
             return [.directionsCollapsed, .directionsRest, .large]
         }
-        return [.height(collapsedHeight), .home, .large]
+        return [.collapsedBar, .home, .large]
     }
 
     /// Recomputes the active navigation route from wherever the driver currently is to the
@@ -1895,6 +1923,49 @@ struct MapScreen: View {
         }
     }
 
+    /// How long the map stays where a driver dragged it before going back to the car.
+    static let routeTrackingResumeDelay: Duration = .seconds(10)
+
+    /// Mid-trip, a pan is a glance, not a decision: Apple Maps drifts back to the car on its own
+    /// a few seconds after the last touch. Without this one stray brush of the screen left the
+    /// map parked wherever it was — sideways and north-up — for the rest of the drive.
+    private func scheduleRouteTrackingResume() {
+        routeTrackingResumeToken += 1
+        guard navigationViewModel.isActive else { return }
+        let token = routeTrackingResumeToken
+        Task { @MainActor in
+            try? await Task.sleep(for: Self.routeTrackingResumeDelay)
+            guard token == routeTrackingResumeToken, navigationViewModel.isActive, isCameraUserControlled else { return }
+            resumeRouteTracking()
+        }
+    }
+
+    /// Back to the route camera, keeping whichever of heading-up and north-up was in use.
+    private func resumeRouteTracking() {
+        cameraFlightToken += 1
+        cameraFlightEndsAt = .distantPast
+        lastCameraAnimation = .distantPast
+        lastHeadingAnimation = .distantPast
+        isCameraUserControlled = false
+        trackingMode = .follow
+        guard let location = viewModel.currentLocation else { return }
+        let heading = navigationViewModel.travelCourse
+            ?? (location.course >= 0 ? location.course : nil)
+            ?? viewModel.currentHeading
+            ?? 0
+        let followFrom = CLLocation(
+            latitude: puckCoordinate(for: location).latitude,
+            longitude: puckCoordinate(for: location).longitude
+        )
+        animateCamera(duration: 0.5) {
+            viewModel.followUser(
+                at: followFrom, heading: heading, speed: location.speed,
+                northUp: isNavigationNorthUp,
+                distanceToManeuver: navigationViewModel.distanceToNextManeuver
+            )
+        }
+    }
+
     private func handleLocationButtonTap() {
         // During navigation this is Apple's tracking control: after a pan, return to the route
         // camera; while following, switch between north-up and heading-up.
@@ -1905,31 +1976,13 @@ struct MapScreen: View {
 
         if navigationViewModel.isActive {
             Haptics.select()
-            let wasPannedAway = isCameraUserControlled
-            isCameraUserControlled = false
-            if wasPannedAway {
+            if isCameraUserControlled {
                 isNavigationNorthUp = false
             } else {
                 isNavigationNorthUp.toggle()
             }
-            trackingMode = .follow
-            if let location = viewModel.currentLocation {
-                let heading = navigationViewModel.matchedCourse
-                    ?? (location.course >= 0 ? location.course : nil)
-                    ?? viewModel.currentHeading
-                    ?? 0
-                let followFrom = CLLocation(
-                    latitude: puckCoordinate(for: location).latitude,
-                    longitude: puckCoordinate(for: location).longitude
-                )
-                animateCamera(duration: 0.5) {
-                    viewModel.followUser(
-                        at: followFrom, heading: heading, speed: location.speed,
-                        northUp: isNavigationNorthUp,
-                        distanceToManeuver: navigationViewModel.distanceToNextManeuver
-                    )
-                }
-            }
+            routeTrackingResumeToken += 1
+            resumeRouteTracking()
             return
         }
 
@@ -1987,7 +2040,7 @@ struct MapScreen: View {
             height = screenHeight * 0.92
         } else if directionsViewModel.isActive {
             height = searchDetent == .directionsCollapsed ? 78 : DirectionsRestDetent.height(forWindow: screenHeight)
-        } else if searchDetent == .height(collapsedHeight) {
+        } else if searchDetent == .collapsedBar {
             height = collapsedHeight
         } else {
             height = HomeDetent.height(forWindow: screenHeight)
@@ -2012,7 +2065,7 @@ struct MapScreen: View {
             if searchDetent == .directionsCollapsed { return 78 + 12 }
             return DirectionsRestDetent.height(forWindow: screenHeight) + 12
         }
-        if searchDetent == .height(collapsedHeight) { return collapsedHeight + 12 }
+        if searchDetent == .collapsedBar { return collapsedHeight + 12 }
         return HomeDetent.height(forWindow: screenHeight) + 12
     }
 
@@ -2369,7 +2422,7 @@ struct MapScreen: View {
         guard let location = viewModel.currentLocation else { return nil }
         let navigating = navigationViewModel.isActive
         let bearing: Double? = navigating
-            ? (navigationViewModel.matchedCourse ?? (location.course >= 0 ? location.course : nil) ?? viewModel.currentHeading)
+            ? (navigationViewModel.travelCourse ?? (location.course >= 0 ? location.course : nil) ?? viewModel.currentHeading)
             : viewModel.currentHeading
         return MapboxPuckState(
             coordinate: puckCoordinate(for: location),
@@ -2562,13 +2615,24 @@ struct MapScreen: View {
                             nextInstruction: navigationViewModel.nextStep?.instruction.nilIfEmpty,
                             distanceToNextStepText: navigationViewModel.formattedDistanceToNextStep,
                             currentManeuverIcon: navigationViewModel.currentStep?.maneuverIcon ?? "arrow.up",
-                            nextManeuverIcon: navigationViewModel.nextStep?.maneuverIcon ?? "arrow.up"
+                            nextManeuverIcon: navigationViewModel.nextStep?.maneuverIcon ?? "arrow.up",
+                            upcomingSteps: navigationViewModel.upcomingSteps,
+                            isExpanded: $isStepListExpanded,
+                            isCompact: usesCornerBanner,
+                            maxListHeight: max(140, screenHeight * 0.42)
                         )
+                        // Closed iPhone Duo: the card steps left of the status pill instead of
+                        // running under it (see `usesCornerBanner`).
+                        .clearsReservedRegions(usesCornerBanner)
                         // Across a wide window the turn sits on the leading side, phone-width,
                         // rather than a 900pt strip you'd read with your head.
                         .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { navBannerHeight = $0 }
+                        // The open step list is a glance, not the banner's new size: the road
+                        // camera keeps the framing it had with the list shut.
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                            if !isStepListExpanded { navBannerHeight = $0 }
+                        }
 
                         if let cameraAlert, directionsViewModel.mode == .automobile {
                             SpeedCameraAlertBar(alert: cameraAlert, usesMiles: Preferences.usesMiles())
@@ -2606,6 +2670,8 @@ struct MapScreen: View {
 
                         Spacer()
                     }
+                    // Lifted out of the safe area into the corner beside the status pill.
+                    .padding(.top, usesCornerBanner ? Self.cornerBannerTopMargin - topSafeArea : 0)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: speedLimitService.display?.value)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.signature)
 
@@ -2765,6 +2831,8 @@ struct MapScreen: View {
                     if let route = navigationViewModel.route {
                         isCameraUserControlled = true
                         trackingMode = .off
+                        // The overview was asked for; it stays until the driver recentres.
+                        routeTrackingResumeToken += 1
                         cameraFlightToken += 1
                         cameraFlightEndsAt = .distantPast
                         animateCamera(duration: 0.6) {

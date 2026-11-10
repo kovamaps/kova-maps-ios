@@ -28,6 +28,12 @@ extension View {
     func clearsReservedRegions() -> some View {
         modifier(ClearsReservedRegions())
     }
+
+    /// The same, switched on and off without changing the view's identity.
+    @ViewBuilder
+    func clearsReservedRegions(_ enabled: Bool) -> some View {
+        modifier(ClearsReservedRegions(isEnabled: enabled))
+    }
 }
 
 /// The card's own safe-area insets, measured once at its root and handed down, so a bled section
@@ -82,6 +88,7 @@ private struct BleedsThroughHorizontalSafeArea: ViewModifier {
 }
 
 private struct ClearsReservedRegions: ViewModifier {
+    var isEnabled = true
     @State private var trailingInset: CGFloat = 0
 
     func body(content: Content) -> some View {
@@ -89,7 +96,7 @@ private struct ClearsReservedRegions: ViewModifier {
             .background {
                 GeometryReader { proxy in
                     Color.clear
-                        .onChange(of: Self.inset(in: proxy, applied: trailingInset), initial: true) { _, inset in
+                        .onChange(of: isEnabled ? Self.inset(in: proxy, applied: trailingInset) : 0, initial: true) { _, inset in
                             if abs(inset - trailingInset) > 0.5 { trailingInset = inset }
                         }
                 }

@@ -280,7 +280,16 @@ final class SpeedLimitService {
         prefetchTask = Task { [weak self] in
             guard let self else { return }
             async let tiled = loadSegments(around: samples)
-            async let matched = mapboxSegments(along: samples)
+            // Mapbox answers in about a second. The OpenStreetMap tiles come from a shared,
+            // rate-limited server that can take a minute per batch on a phone that has never
+            // driven this road (and so has nothing cached). Waiting for both before showing
+            // either left the sign blank for the first miles on one phone while another, with
+            // the tiles already on disk, showed it at once — so the fast answer goes up first.
+            let matched = await mapboxSegments(along: samples)
+            if !Task.isCancelled, !matched.isEmpty {
+                table = matched
+                tableValidUntilMetresRemaining = max(0, metresRemaining - prefetchWindowMetres)
+            }
             let segments = await tiled + matched
             guard !Task.isCancelled, !segments.isEmpty else {
                 prefetchTask = nil

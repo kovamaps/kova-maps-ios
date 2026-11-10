@@ -143,6 +143,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var onIndoorData: (([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void)? = nil
     @MapboxMaps.MapContentBuilder var content: () -> Content
 
+    /// How many place labels the driving map shows, on Standard's 1–5 scale (3 is its default).
+    static var drivingPlaceDensity: Double { 2 }
+
     private func selectIndoorPlace(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
         guard let item = MapboxIndoorSelection.mapItem(for: feature.originalFeature) else { return false }
         onSelectPlace(item)
@@ -172,15 +175,26 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 .mapStyle(mode == .satellite
                           ? .standardSatellite(lightPreset: lightPreset)
                           : mode == .driving
-                          // Driving is about the roads: shop and transit labels off, highways
-                          // picked out in gold, buildings flat so traffic isn't hidden behind them.
+                          // Driving is about the roads — transit labels off, highways picked
+                          // out in gold — but not a bare one. Buildings, trees and landmarks stay
+                          // up, as they do on Apple's driving map: with them flattened a suburb
+                          // (no landmarks, no dense blocks) was grey footprints on a grey field.
+                          // Places thin out rather than vanish, so a gas station or the shop
+                          // you're turning in at is still there to steer by.
                           ? .standard(theme: .default,
                                       lightPreset: lightPreset,
-                                      showPointOfInterestLabels: false,
+                                      showPointOfInterestLabels: !flattenBuildings,
                                       showTransitLabels: false,
-                                      show3dObjects: false,
+                                      show3dObjects: !flattenBuildings,
                                       colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
-                                      colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)))
+                                      colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)),
+                                      densityPointOfInterestLabels: Self.drivingPlaceDensity,
+                                      // Night roads a step brighter than Standard's 0.4, so
+                                      // the street grid reads at a glance after dark.
+                                      roadsBrightness: 0.6,
+                                      show3dBuildings: true,
+                                      show3dLandmarks: true,
+                                      show3dTrees: true)
                           // Transit takes the faded theme (Apple's muted transit base) and keeps
                           // whatever light you picked — it no longer snaps to day.
                           : .standard(theme: mode == .transit ? .faded : .default,
@@ -722,7 +736,12 @@ final class MapboxGlideDriver: NSObject {
                 bearing = Self.turn(from: bearing, to: b, fraction: settle)
             }
         }
-        if let b = predictedBearing {
+        if courseUp, followsCamera, target != nil, fix.isNavigating {
+            // Heading-up: the map turns, the arrow doesn't. Drawn at exactly the camera's
+            // bearing it points straight up the screen; on its own, faster ease it led the map
+            // through every bend and sat crooked whenever the two disagreed.
+            puckBearing = bearing
+        } else if let b = predictedBearing {
             puckBearing = Self.turn(from: puckBearing, to: b, fraction: 1 - exp(-dt / 0.25))
         }
 

@@ -20,7 +20,19 @@ final class VoiceGuidanceService {
     }
 
     private let synthesizer = AVSpeechSynthesizer()
+    @ObservationIgnored private let speechDelegate = SpeechDelegate()
+    /// Every audio-session call goes through this one queue: `setActive` can block (so it stays
+    /// off the main thread), and a serial queue keeps "activate for the next prompt" strictly
+    /// after "deactivate for the last one" when prompts come back to back.
+    @ObservationIgnored private let sessionQueue = DispatchQueue(label: "app.kova.voice-session", qos: .userInitiated)
     var alertsOnly = false
+
+    init() {
+        speechDelegate.onUtteranceEnded = { [weak self] in
+            Task { @MainActor in self?.releaseSessionIfIdle() }
+        }
+        synthesizer.delegate = speechDelegate
+    }
 
     func stop() {
         synthesizer.stopSpeaking(at: .immediate)
@@ -28,14 +40,15 @@ final class VoiceGuidanceService {
 
     func speak(_ text: String, isAlert: Bool = false) {
         guard !isMuted, !alertsOnly || isAlert else { return }
-        // Apple's own API warns setActive can block for a while if called on the main thread —
-        // it was doing exactly that here, causing a UI hitch right as navigation starts (the
-        // same moment other nav UI is trying to animate in).
-        Task.detached(priority: .userInitiated) {
-            try? AVAudioSession.sharedInstance().setCategory(
-                .playback, mode: .voicePrompt, options: [.duckOthers, .mixWithOthers]
+        sessionQueue.async {
+            let session = AVAudioSession.sharedInstance()
+            // Duck music while the prompt plays, and pause spoken audio (podcasts, audiobooks)
+            // rather than talk over it — the same thing Apple Maps does.
+            try? session.setCategory(
+                .playback, mode: .voicePrompt,
+                options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers]
             )
-            try? AVAudioSession.sharedInstance().setActive(true)
+            try? session.setActive(true)
         }
 
         let utterance = AVSpeechUtterance(string: text)
@@ -45,5 +58,29 @@ final class VoiceGuidanceService {
         utterance.voice = AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         synthesizer.speak(utterance)
+    }
+
+    /// Ducking lasts for as long as this app's session is active, not for as long as it is
+    /// making sound — so once the last queued prompt ends, the session has to be handed back or
+    /// the driver's music stays quiet for the rest of the trip.
+    private func releaseSessionIfIdle() {
+        guard !synthesizer.isSpeaking else { return }
+        sessionQueue.async {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+}
+
+/// AVSpeechSynthesizerDelegate needs an NSObject; kept apart so the service stays a plain
+/// `@Observable` class.
+private final class SpeechDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+    var onUtteranceEnded: (@Sendable () -> Void)?
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        onUtteranceEnded?()
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        onUtteranceEnded?()
     }
 }

@@ -120,6 +120,12 @@ final class NavigationViewModel {
         return route.steps[currentStepIndex]
     }
     /// The maneuver after the one being approached — Apple's "Then …" line.
+    /// Every maneuver after the one being driven, for the banner's step list.
+    var upcomingSteps: [RouteStep] {
+        guard let route, currentStepIndex + 1 < route.steps.count else { return [] }
+        return Array(route.steps[(currentStepIndex + 1)...])
+    }
+
     var nextStep: RouteStep? {
         guard let route, route.steps.indices.contains(currentStepIndex + 1) else { return nil }
         return route.steps[currentStepIndex + 1]
@@ -144,6 +150,19 @@ final class NavigationViewModel {
     /// Which way the route runs where you are. While stopped, this keeps the map and puck aligned
     /// with the planned road; once moving, it also avoids the phone's noisy device orientation.
     private(set) var matchedCourse: CLLocationDirection?
+
+    /// The direction of travel to draw: the route's own course while matched, the fix's course
+    /// while actually moving, and otherwise whatever it last was. Held rather than dropped at a
+    /// standstill or off the line — the fallback there used to be the compass, which in a car
+    /// reports how the phone sits in its mount and left the arrow crooked at every red light.
+    private(set) var travelCourse: CLLocationDirection?
+
+    static func travelCourse(matched: CLLocationDirection?, fixCourse: CLLocationDirection,
+                             speed: CLLocationSpeed, previous: CLLocationDirection?) -> CLLocationDirection? {
+        if let matched, matched.isFinite { return matched }
+        if fixCourse.isFinite, fixCourse >= 0, speed.isFinite, speed > 1.5 { return fixCourse }
+        return previous
+    }
 
     /// Metres to the upcoming maneuver, measured *along the route* rather than as the crow
     /// flies — the two differ by most of a block on anything but a straight road, and it's the
@@ -246,6 +265,7 @@ final class NavigationViewModel {
         distanceToNextManeuver = nil
         matchedCoordinate = nil
         matchedCourse = nil
+        travelCourse = nil
         lastDrawPoint = nil
         cacheGeometry(of: route)
         rebuildDrawableSegments()
@@ -277,6 +297,7 @@ final class NavigationViewModel {
         lastDrawPoint = nil
         matchedCoordinate = nil
         matchedCourse = nil
+        travelCourse = nil
         distanceToNextManeuver = nil
         drawableSegments = []
     }
@@ -377,7 +398,10 @@ final class NavigationViewModel {
             if dt > 0.2, dt < 5 { speed = location.distance(from: previous) / dt }
         }
         self.currentLocation = location
-        guard let route, let match = matchToRoute(location.coordinate) else { return }
+        guard let route, let match = matchToRoute(location.coordinate) else {
+            travelCourse = Self.travelCourse(matched: nil, fixCourse: location.course, speed: speed, previous: travelCourse)
+            return
+        }
 
         let movedToNewPoint = match.index != progressIndex
         progressIndex = match.index
@@ -396,6 +420,7 @@ final class NavigationViewModel {
             matchedCoordinate = nil
             matchedCourse = nil
         }
+        travelCourse = Self.travelCourse(matched: matchedCourse, fixCourse: location.course, speed: speed, previous: travelCourse)
 
         // Redraw when progress reached a new polyline point, or when the exact cut point has
         // moved far enough to see. Rebuilding copies the route's coordinates, so it isn't
