@@ -9,6 +9,22 @@ import SwiftUI
 @Observable
 @MainActor
 final class NavigationViewModel {
+    /// The one trip in progress, shared by the phone screen and the car screen. Each used to
+    /// make its own, so a trip started on one was invisible to the other and ending it on one
+    /// left the other still guiding. Tests make their own instances.
+    static let shared = NavigationViewModel()
+
+    /// Which screen started the trip, so the other one knows to set itself up for it.
+    enum Origin: Equatable { case phone, carPlay }
+    private(set) var origin: Origin = .phone
+
+    /// True for a trip the car screen can show: driving, not walking or transit.
+    var isDrivingTrip: Bool { (route.map { $0.transitSteps.isEmpty } ?? false) && !isWalking }
+
+    /// The fix last fed in. The phone and the car each listen to location, and the same fix
+    /// arriving from both must only move the trip along once.
+    @ObservationIgnored private var lastFix: (timestamp: Date, latitude: Double, longitude: Double)?
+
     private(set) var route: RouteOption?
     private(set) var destinationName: String = ""
     private(set) var destinationCoordinate: CLLocationCoordinate2D = CLLocationCoordinate2D()
@@ -207,8 +223,11 @@ final class NavigationViewModel {
         route: RouteOption,
         destinationName: String,
         destinationCoordinate: CLLocationCoordinate2D,
-        intermediateStops: [CLLocationCoordinate2D] = []
+        intermediateStops: [CLLocationCoordinate2D] = [],
+        origin: Origin = .phone
     ) {
+        self.origin = origin
+        lastFix = nil
         self.route = route
         self.destinationName = destinationName
         self.destinationCoordinate = destinationCoordinate
@@ -346,6 +365,9 @@ final class NavigationViewModel {
     /// maneuver when you actually reach it, shortens the ETA, speaks what's coming, and flags a
     /// drift wide enough to need a new route.
     func update(with location: CLLocation) {
+        let fix = (location.timestamp, location.coordinate.latitude, location.coordinate.longitude)
+        if let lastFix, lastFix == fix { return }
+        lastFix = fix
         // Some fixes arrive with no speed at all (-1): the simulator's replayed locations, and
         // brief gaps on a phone. Without one the course-up map silently falls back to north-up,
         // so work the speed out from how far this fix moved since the last.

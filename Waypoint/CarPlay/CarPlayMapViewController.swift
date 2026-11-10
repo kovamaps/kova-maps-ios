@@ -71,20 +71,32 @@ final class CarPlayMapViewController: UIViewController {
         mapView.camera.ease(to: camera, duration: 0.5)
     }
 
-    func follow(_ location: CLLocation, heading: CLLocationDirection?) {
+    func follow(_ location: CLLocation, matchedCourse: CLLocationDirection?, heading: CLLocationDirection?) {
         let zoom = MapboxCameraBridge.zoom(distance: 500, latitude: location.coordinate.latitude,
                                            height: max(view.bounds.height, 1))
+        let bearing = Self.followBearing(matchedCourse: matchedCourse, course: location.course,
+                                         speed: location.speed, heading: heading)
         mapView.camera.ease(to: CameraOptions(center: location.coordinate, padding: safeInsets,
-                                              zoom: zoom, bearing: Self.followBearing(course: location.course, heading: heading), pitch: 50),
+                                              zoom: zoom, bearing: bearing, pitch: 50),
                             duration: 0.4, curve: .linear)
     }
 
-    /// Vehicle course wins over a phone that may be lying sideways in a cup holder.
-    /// A nil bearing leaves Mapbox's current orientation alone when neither sensor is valid.
-    static func followBearing(course: CLLocationDirection, heading: CLLocationDirection?) -> CLLocationDirection? {
-        if course.isFinite, (0..<360).contains(course) { return course }
-        if let heading, heading.isFinite, (0..<360).contains(heading) { return heading }
-        return nil
+    /// Below this a GPS course is noise: stopped at a light it swings to any direction.
+    static let minimumCourseSpeed: CLLocationSpeed = 1.5
+
+    /// Which way is up on the car screen. The road the trip is on comes first, since it is right
+    /// even when stopped or under a bridge; then the way the car is actually moving; and the
+    /// phone's compass only when there's nothing better, because a phone in a cup holder points
+    /// wherever it was dropped. Nil leaves the map's current orientation alone.
+    static func followBearing(matchedCourse: CLLocationDirection?, course: CLLocationDirection,
+                              speed: CLLocationSpeed, heading: CLLocationDirection?) -> CLLocationDirection? {
+        func valid(_ value: CLLocationDirection?) -> CLLocationDirection? {
+            guard let value, value.isFinite, (0..<360).contains(value) else { return nil }
+            return value
+        }
+        if let matched = valid(matchedCourse) { return matched }
+        if speed.isFinite, speed >= minimumCourseSpeed, let moving = valid(course) { return moving }
+        return valid(heading)
     }
 
     func center(on location: CLLocation) {

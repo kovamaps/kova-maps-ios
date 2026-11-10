@@ -10,6 +10,22 @@ import UIKit
 /// second front-end onto it, so guidance in the car can't drift out of step with guidance on the
 /// phone. What lives here is only the translation — our `RouteStep`s into `CPManeuver`s, our
 /// `RouteOption` into a `CPTrip`.
+/// What the car screen should do about the shared trip, decided from plain values so it can
+/// be tested without a car.
+enum CarPlayTripSync {
+    enum Action: Equatable { case none, adopt, redraw, finish }
+
+    static func action(tripActive: Bool, isDrivingTrip: Bool, hasSession: Bool,
+                       shownRouteID: UUID?, routeID: UUID?) -> Action {
+        if hasSession {
+            // A walking or transit trip replacing the drive ends the car's guidance too.
+            guard tripActive, isDrivingTrip else { return .finish }
+            return shownRouteID == routeID ? .none : .redraw
+        }
+        return tripActive && isDrivingTrip ? .adopt : .none
+    }
+}
+
 @MainActor
 final class CarPlayController: NSObject {
     private let interfaceController: CPInterfaceController
@@ -18,7 +34,9 @@ final class CarPlayController: NSObject {
 
     private let locationManager = LocationManager()
     private let routesService = AppleRoutesService()
-    private let navigation = NavigationViewModel()
+    private let navigation: NavigationViewModel
+    /// Speaks the turns when the phone's own screen isn't running to do it.
+    private let voice = VoiceGuidanceService()
     private let favorites = FavoritesStore()
     private let recents = RecentSearchesStore()
 
@@ -29,18 +47,31 @@ final class CarPlayController: NSObject {
     /// Which of the route's steps is currently on the guidance card, so the maneuver is only
     /// rebuilt when it actually changes rather than on every GPS fix.
     private var shownStepIndex: Int?
+    /// The route the car screen is drawing, to notice a reroute or a trip changed on the phone.
+    private var shownRouteID: RouteOption.ID?
     private var searchCompletion: (([CPListItem]) -> Void)?
     private var searchResults: [MKMapItem] = []
 
-    init(interfaceController: CPInterfaceController, mapViewController: CarPlayMapViewController) {
+    init(interfaceController: CPInterfaceController, mapViewController: CarPlayMapViewController,
+         navigation: NavigationViewModel = .shared) {
         self.interfaceController = interfaceController
         self.mapViewController = mapViewController
+        self.navigation = navigation
         super.init()
 
         mapTemplate.mapDelegate = self
         configureButtons()
         observeFavorites()
         interfaceController.setRootTemplate(mapTemplate, animated: false, completion: nil)
+        // The phone's screen wires up the voice when it's running; plugged into a car with the
+        // phone screen never opened, nothing would speak the turns.
+        if navigation.onAnnouncement == nil {
+            navigation.onAnnouncement = { [voice] text in voice.speak(text) }
+            navigation.onAlert = { [voice] text in voice.speak(text, isAlert: true) }
+        }
+        observeTrip()
+        // A trip already under way on the phone when the car connects.
+        syncWithTrip()
 
         locationManager.requestPermission()
         Task { await startTrackingLocation() }
@@ -91,14 +122,83 @@ final class CarPlayController: NSObject {
         }
     }
 
+    /// Watches the shared trip, so one started, rerouted or ended on the phone shows here too.
+    private func observeTrip() {
+        withObservationTracking {
+            _ = navigation.route?.id
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.syncWithTrip()
+                self?.observeTrip()
+            }
+        }
+    }
+
+    private func syncWithTrip() {
+        let action = CarPlayTripSync.action(
+            tripActive: navigation.isActive, isDrivingTrip: navigation.isDrivingTrip,
+            hasSession: navigationSession != nil, shownRouteID: shownRouteID, routeID: navigation.route?.id)
+        switch action {
+        case .none:
+            break
+        case .adopt:
+            adoptTrip()
+        case .redraw:
+            shownRouteID = navigation.route?.id
+            shownStepIndex = nil
+            mapViewController.draw(route: navigation.remainingCoordinates)
+            refreshGuidance()
+        case .finish:
+            // Ended on the phone (or it arrived there): close the car's session to match. The
+            // phone already recorded where the car was parked.
+            navigationSession?.finishTrip()
+            clearTrip()
+        }
+    }
+
+    /// Shows a trip the phone started: the same route, on the car's guidance card.
+    private func adoptTrip() {
+        guard let route = navigation.route else { return }
+        let origin = locationManager.currentLocation?.coordinate ?? route.coordinates.first ?? navigation.destinationCoordinate
+        let destination = MKMapItem(placemark: MKPlacemark(coordinate: navigation.destinationCoordinate))
+        destination.name = navigation.destinationName
+        let trip = makeTrip(for: route, from: origin, to: destination)
+        mapTemplate.hideTripPreviews()
+        interfaceController.popToRootTemplate(animated: false, completion: nil)
+        pendingRoute = nil
+        pendingDestination = nil
+        activeTrip = trip
+        navigationSession = mapTemplate.startNavigationSession(for: trip)
+        shownStepIndex = nil
+        shownRouteID = route.id
+        mapViewController.draw(route: navigation.remainingCoordinates)
+        if let location = locationManager.currentLocation { follow(location) }
+        refreshGuidance()
+    }
+
+    private func makeTrip(for route: RouteOption, from origin: CLLocationCoordinate2D, to destination: MKMapItem) -> CPTrip {
+        let choice = CPRouteChoice(
+            summaryVariants: [route.summary.isEmpty ? "Fastest route" : route.summary],
+            additionalInformationVariants: ["\(route.formattedDuration) · \(route.formattedDistance)"],
+            selectionSummaryVariants: [route.formattedDuration]
+        )
+        return CPTrip(origin: MKMapItem(placemark: MKPlacemark(coordinate: origin)), destination: destination,
+                      routeChoices: [choice])
+    }
+
+    private func follow(_ location: CLLocation) {
+        mapViewController.follow(location, matchedCourse: navigation.matchedCourse,
+                                 heading: locationManager.currentHeading)
+    }
+
     func updateSafeArea(_ insets: UIEdgeInsets) {
         mapViewController.applySafeArea(insets)
     }
 
     private func recenter() {
         guard let location = locationManager.currentLocation else { return }
-        if navigation.isActive {
-            mapViewController.follow(location, heading: locationManager.currentHeading)
+        if navigationSession != nil {
+            follow(location)
         } else {
             mapViewController.center(on: location)
         }
@@ -113,13 +213,14 @@ final class CarPlayController: NSObject {
     }
 
     private func handle(_ location: CLLocation) {
-        guard navigation.isActive else {
+        guard navigationSession != nil, navigation.isActive else {
             // Before a trip starts, the first fix is what puts the car on the map at all.
             if navigationSession == nil, activeTrip == nil { mapViewController.center(on: location) }
             return
         }
+        // The phone's screen may feed the same fix; the shared trip takes each fix once.
         navigation.update(with: location)
-        mapViewController.follow(location, heading: locationManager.currentHeading)
+        follow(location)
         mapViewController.draw(route: navigation.remainingCoordinates)
         refreshGuidance()
     }
@@ -201,13 +302,7 @@ final class CarPlayController: NSObject {
         pendingRoute = route
         pendingDestination = destination
 
-        let originItem = MKMapItem(placemark: MKPlacemark(coordinate: origin))
-        let choice = CPRouteChoice(
-            summaryVariants: [route.summary.isEmpty ? "Fastest route" : route.summary],
-            additionalInformationVariants: ["\(route.formattedDuration) · \(route.formattedDistance)"],
-            selectionSummaryVariants: [route.formattedDuration]
-        )
-        let trip = CPTrip(origin: originItem, destination: destination, routeChoices: [choice])
+        let trip = makeTrip(for: route, from: origin, to: destination)
         activeTrip = trip
 
         mapViewController.draw(route: route.coordinates)
@@ -237,17 +332,20 @@ final class CarPlayController: NSObject {
         guard let route = pendingRoute, let destination = pendingDestination else { return }
         mapTemplate.hideTripPreviews()
 
+        // The session is set before the shared trip starts, so the trip watcher sees a car that
+        // already has it and doesn't adopt it a second time.
+        navigationSession = mapTemplate.startNavigationSession(for: trip)
+        shownRouteID = route.id
+        navigation.isWalking = false
         navigation.start(
             route: route,
             destinationName: destination.name ?? "Destination",
-            destinationCoordinate: destination.placemark.coordinate
+            destinationCoordinate: destination.placemark.coordinate,
+            origin: .carPlay
         )
-        navigationSession = mapTemplate.startNavigationSession(for: trip)
         shownStepIndex = nil
         mapViewController.draw(route: route.coordinates)
-        if let location = locationManager.currentLocation {
-            mapViewController.follow(location, heading: locationManager.currentHeading)
-        }
+        if let location = locationManager.currentLocation { follow(location) }
         refreshGuidance()
     }
 
@@ -305,14 +403,21 @@ final class CarPlayController: NSObject {
         return maneuver
     }
 
+    /// Ends the trip from the car: the shared trip stops, so the phone's screen ends with it.
     private func endNavigation() {
         ParkedCarStore.shared.tripEnded(mode: .automobile, at: locationManager.currentLocation)
+        clearTrip()
+        navigation.end()
+    }
+
+    /// Puts the car screen back to the plain map. Leaves the shared trip alone.
+    private func clearTrip() {
         navigationSession = nil
         activeTrip = nil
         pendingRoute = nil
         pendingDestination = nil
         shownStepIndex = nil
-        navigation.end()
+        shownRouteID = nil
         mapViewController.clearRoute()
         if let location = locationManager.currentLocation { mapViewController.center(on: location) }
     }

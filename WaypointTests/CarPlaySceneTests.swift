@@ -1,4 +1,5 @@
 import CarPlay
+import CoreLocation
 import XCTest
 @testable import Waypoint
 
@@ -8,17 +9,73 @@ import XCTest
 /// warning, which is the single easiest way to break CarPlay without noticing.
 final class CarPlaySceneTests: XCTestCase {
     @MainActor
-    func testFollowBearingPrefersVehicleCourse() {
-        XCTAssertEqual(CarPlayMapViewController.followBearing(course: 120, heading: 30), 120)
-        XCTAssertEqual(CarPlayMapViewController.followBearing(course: 0, heading: 30), 0)
+    func testFollowBearingPrefersTheRouteThenAMovingCourseThenTheCompass() {
+        typealias Map = CarPlayMapViewController
+        // On the route: the road's direction wins over everything.
+        XCTAssertEqual(Map.followBearing(matchedCourse: 200, course: 120, speed: 12, heading: 30), 200)
+        // Off the route but moving: the way the car is going.
+        XCTAssertEqual(Map.followBearing(matchedCourse: nil, course: 120, speed: 12, heading: 30), 120)
+        XCTAssertEqual(Map.followBearing(matchedCourse: nil, course: 0, speed: 12, heading: 30), 0)
+        // Stopped: a GPS course is noise, so the compass is the fallback.
+        XCTAssertEqual(Map.followBearing(matchedCourse: nil, course: 120, speed: 0.3, heading: 30), 30)
+        XCTAssertEqual(Map.followBearing(matchedCourse: nil, course: 120, speed: -1, heading: 30), 30)
+        // Stopped on the route: the road still wins, so the map doesn't swing at a red light.
+        XCTAssertEqual(Map.followBearing(matchedCourse: 200, course: 120, speed: 0, heading: 30), 200)
     }
 
     @MainActor
     func testFollowBearingFallsBackWithoutSnappingNorth() {
-        XCTAssertEqual(CarPlayMapViewController.followBearing(course: -1, heading: 270), 270)
-        XCTAssertNil(CarPlayMapViewController.followBearing(course: -1, heading: nil))
-        XCTAssertNil(CarPlayMapViewController.followBearing(course: .nan, heading: .infinity))
-        XCTAssertNil(CarPlayMapViewController.followBearing(course: 360, heading: -1))
+        typealias Map = CarPlayMapViewController
+        XCTAssertEqual(Map.followBearing(matchedCourse: nil, course: -1, speed: 10, heading: 270), 270)
+        XCTAssertNil(Map.followBearing(matchedCourse: nil, course: -1, speed: 10, heading: nil))
+        XCTAssertNil(Map.followBearing(matchedCourse: .nan, course: .nan, speed: 10, heading: .infinity))
+        XCTAssertNil(Map.followBearing(matchedCourse: 400, course: 360, speed: 10, heading: -1))
+    }
+
+    func testCarScreenUsesANightMapInDarkAppearance() {
+        XCTAssertTrue(CarPlayMapStyle.uri(for: .dark).rawValue.contains("navigation-night"))
+        XCTAssertTrue(CarPlayMapStyle.uri(for: .light).rawValue.contains("navigation-day"))
+        XCTAssertTrue(CarPlayMapStyle.uri(for: .unspecified).rawValue.contains("navigation-day"))
+    }
+
+    func testCarScreenFollowsTheSharedTrip() {
+        typealias Sync = CarPlayTripSync
+        let a = UUID(), b = UUID()
+        // A drive started on the phone appears in the car.
+        XCTAssertEqual(Sync.action(tripActive: true, isDrivingTrip: true, hasSession: false, shownRouteID: nil, routeID: a), .adopt)
+        // Walking and transit trips stay on the phone.
+        XCTAssertEqual(Sync.action(tripActive: true, isDrivingTrip: false, hasSession: false, shownRouteID: nil, routeID: a), .none)
+        XCTAssertEqual(Sync.action(tripActive: false, isDrivingTrip: false, hasSession: false, shownRouteID: nil, routeID: nil), .none)
+        // Already showing it: nothing to do. Rerouted: redraw. Ended on the phone: finish.
+        XCTAssertEqual(Sync.action(tripActive: true, isDrivingTrip: true, hasSession: true, shownRouteID: a, routeID: a), .none)
+        XCTAssertEqual(Sync.action(tripActive: true, isDrivingTrip: true, hasSession: true, shownRouteID: a, routeID: b), .redraw)
+        XCTAssertEqual(Sync.action(tripActive: false, isDrivingTrip: false, hasSession: true, shownRouteID: a, routeID: nil), .finish)
+        XCTAssertEqual(Sync.action(tripActive: true, isDrivingTrip: false, hasSession: true, shownRouteID: a, routeID: b), .finish)
+    }
+
+    @MainActor
+    func testThePhoneAndTheCarShareOneTrip() {
+        XCTAssertTrue(NavigationViewModel.shared === NavigationViewModel.shared)
+        let trip = NavigationViewModel()
+        let route = RouteOption(
+            coordinates: [CLLocationCoordinate2D(latitude: 40.0, longitude: -74.0),
+                          CLLocationCoordinate2D(latitude: 40.01, longitude: -74.0)],
+            travelTime: 120, distanceMeters: 1_100, summary: "Test Rd", transitSteps: [])
+        trip.start(route: route, destinationName: "There", destinationCoordinate: route.coordinates[1], origin: .carPlay)
+        XCTAssertEqual(trip.origin, .carPlay)
+        XCTAssertTrue(trip.isDrivingTrip)
+        // The same fix from the phone's and the car's location feeds moves the trip once.
+        let fix = CLLocation(coordinate: CLLocationCoordinate2D(latitude: 40.005, longitude: -74.0), altitude: 0,
+                             horizontalAccuracy: 5, verticalAccuracy: 5, course: 0, speed: 10, timestamp: Date())
+        trip.update(with: fix)
+        let remaining = trip.remainingDistance
+        trip.update(with: fix)
+        XCTAssertEqual(trip.remainingDistance, remaining)
+        XCTAssertLessThan(remaining, 1_100)
+        trip.isWalking = true
+        XCTAssertFalse(trip.isDrivingTrip)
+        trip.end()
+        XCTAssertFalse(trip.isActive)
     }
 
     private func sceneManifest() throws -> [String: Any] {

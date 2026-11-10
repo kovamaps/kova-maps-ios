@@ -52,7 +52,7 @@ struct MapScreen: View {
         self.searchViewModel = searchViewModel
     }
     @State private var directionsViewModel = DirectionsViewModel()
-    @State private var navigationViewModel = NavigationViewModel()
+    @State private var navigationViewModel = NavigationViewModel.shared
     @State private var weatherService = WeatherService()
     @State private var lastWeatherAttempt: Date = .distantPast
     @State private var searchDetent: PresentationDetent = .home
@@ -766,7 +766,28 @@ struct MapScreen: View {
             }
         }
         .onChange(of: navigationViewModel.isActive) { oldValue, active in
+            if active, !oldValue, navigationViewModel.origin == .carPlay {
+                // Started on the car screen: none of the GO button's setup ran here, so do the
+                // parts the phone needs to guide alongside it.
+                viewModel.navigationUsesRoadCamera = true
+                viewModel.navigationIsWalking = false
+                voiceGuidance.resetToPreference()
+                viewModel.beginBackgroundTracking(driving: true)
+                isCameraUserControlled = false
+                lastCameraAnimation = .distantPast
+                isNavigationNorthUp = Preferences.navigationNorthUp()
+                trackingMode = .follow
+            }
             if !active && oldValue == true {
+                // Every way a trip ends lands here, including the End button on the car screen,
+                // so the clean-up can't depend on which button was pressed.
+                speedLimitService.reset()
+                laneGuidance.reset()
+                ActiveTripStore.shared.clear()
+                liveActivity.end()
+                NavigationWidgetDataStore.clear()
+                viewModel.endBackgroundTracking()
+                navigationNotifications.clear()
                 voiceGuidance.stop()
                 // The trip is over: Apple Maps goes back to the plain map, not the place
                 // you just arrived at, and the tilted driving camera comes back flat and
