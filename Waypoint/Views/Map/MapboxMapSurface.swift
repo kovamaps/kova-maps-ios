@@ -193,15 +193,22 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                       // the street grid reads at a glance after dark.
                                       roadsBrightness: 0.6,
                                       show3dBuildings: true,
+                                      show3dFacades: true,
                                       show3dLandmarks: true,
-                                      show3dTrees: true)
+                                      show3dTrees: true,
+                                      showLandmarkIcons: true)
                           // Transit takes the faded theme (Apple's muted transit base) and keeps
                           // whatever light you picked — it no longer snaps to day.
                           : .standard(theme: mode == .transit ? .faded : .default,
                                       lightPreset: lightPreset,
                                       showPointOfInterestLabels: mode != .transit && !flattenBuildings,
                                       showTransitLabels: mode != .transit,
-                                      show3dObjects: mode != .transit && !flattenBuildings))
+                                      show3dObjects: mode != .transit && !flattenBuildings,
+                                      // Windows and doors on the buildings and the drawn
+                                      // landmark icons, where Mapbox has them: the difference
+                                      // between blank blocks and a street you recognise.
+                                      show3dFacades: true,
+                                      showLandmarkIcons: true))
                 // Ask for the display's full rate; the system picks what it can give. Everything
                 // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
                 // and a 120Hz ProMotion one cover the same ground per second. Low Power Mode and

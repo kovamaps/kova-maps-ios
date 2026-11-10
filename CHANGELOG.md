@@ -50,6 +50,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ### Changed (Mapbox)
 
+- Explore and Driving draw building facades (windows and doors) and landmark icons wherever Mapbox has them.
 - The driving map keeps its buildings, trees and landmarks in 3D and a thinned set of place labels, with night roads a step brighter. With all of that switched off, anywhere without a dense downtown (Orlando's suburbs) was flat grey footprints on a grey field.
 - Traffic on the route line is blue where it is moving, yellow where it is slow and red where it is heavy, the same three colours as the traffic on the streets around it.
 - iPhone Duo closed screen: while driving, the turn banner moves up into the corner beside the status pill as a narrower card, instead of starting a status bar's height down the screen with dead map beside the clock.
