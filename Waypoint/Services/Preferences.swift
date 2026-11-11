@@ -53,6 +53,7 @@ enum Preferences {
     static let keepsScreenAwakeKey = "waypoint.keepsScreenAwake"
     /// Live congestion colours on the roads in Driving mode and during a drive.
     static let showsTrafficKey = "waypoint.showsTraffic"
+    static let prefers3DMapKey = "waypoint.prefers3DMap"
     static let speedCameraAlertsKey = "waypoint.speedCameraAlerts"
 
     /// Toggles that default to on read `true` when nothing was ever stored.
@@ -67,6 +68,9 @@ enum Preferences {
     /// so someone who prefers the way they're going at the top only has to say so once.
     static func browsingHeadingUp(_ defaults: UserDefaults = .standard) -> Bool { bool("browsingHeadingUp", default: false, defaults) }
     static func setBrowsingHeadingUp(_ value: Bool, _ defaults: UserDefaults = .standard) { defaults.set(value, forKey: "browsingHeadingUp") }
+    /// Whether the map you browse opens tilted, and goes back to tilted after a trip. Flat to
+    /// begin with, as Apple Maps opens; the 2D/3D button still flips it for the moment.
+    static func prefers3DMap(_ defaults: UserDefaults = .standard) -> Bool { bool(prefers3DMapKey, default: false, defaults) }
     static func keepsScreenAwake(_ defaults: UserDefaults = .standard) -> Bool { bool(keepsScreenAwakeKey, default: true, defaults) }
     static func showsTraffic(_ defaults: UserDefaults = .standard) -> Bool { bool(showsTrafficKey, default: true, defaults) }
     static func speedCameraAlerts(_ defaults: UserDefaults = .standard) -> Bool { bool(speedCameraAlertsKey, default: true, defaults) }

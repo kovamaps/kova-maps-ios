@@ -68,8 +68,19 @@ final class MapViewModel {
         locationManager.setProfile(.navigating)
     }
 
+    /// The tilt of a 3D map, and the tilt the browsing map rests at: 3D for someone who asked
+    /// for it in Settings, flat otherwise.
+    nonisolated static let tiltedPitch: CGFloat = 55
+    nonisolated static func restingPitch(prefers3D: Bool = Preferences.prefers3DMap()) -> CGFloat { prefers3D ? tiltedPitch : 0 }
+
     func centerCamera(on coordinate: CLLocationCoordinate2D) {
         lastCommandedHeading = 0
+        if Preferences.prefers3DMap() {
+            // About the same ground as the flat view below, seen tilted.
+            cameraPosition = .camera(MapCamera(centerCoordinate: coordinate, distance: 1_200, heading: 0,
+                                               pitch: Self.tiltedPitch))
+            return
+        }
         cameraPosition = .region(
             MKCoordinateRegion(
                 center: coordinate,
@@ -151,7 +162,7 @@ final class MapViewModel {
     func toggle3D(from camera: MapCamera?) {
         guard let camera else { return }
         lastCommandedHeading = camera.heading
-        let newPitch: CGFloat = camera.pitch > 1 ? 0 : 55
+        let newPitch: CGFloat = camera.pitch > 1 ? 0 : Self.tiltedPitch
         cameraPosition = .camera(
             MapCamera(
                 centerCoordinate: camera.centerCoordinate,
@@ -162,16 +173,27 @@ final class MapViewModel {
         )
     }
 
-    /// Resets pitch to flat 2D when exiting directions or navigation.
+    /// A tilt small enough to be a flat map that wasn't quite finished: more than none, under 8 degrees.
+    nonisolated static func snapsFlat(pitch: CGFloat) -> Bool { pitch > 0.5 && pitch < 8 }
+
+    func resetPitch(from camera: MapCamera, to pitch: CGFloat) {
+        lastCommandedHeading = camera.heading
+        cameraPosition = .camera(MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                                           heading: camera.heading, pitch: pitch))
+    }
+
+    /// Puts the tilt back to the one the map rests at (flat, or 3D if that is the setting) when
+    /// leaving directions or navigation, or when the setting itself changes.
     func resetTo2D(from camera: MapCamera?) {
-        guard let camera, camera.pitch > 1 else { return }
+        let resting = Self.restingPitch()
+        guard let camera, abs(camera.pitch - resting) > 1 else { return }
         lastCommandedHeading = camera.heading
         cameraPosition = .camera(
             MapCamera(
                 centerCoordinate: camera.centerCoordinate,
                 distance: camera.distance,
                 heading: camera.heading,
-                pitch: 0
+                pitch: resting
             )
         )
     }
@@ -212,7 +234,7 @@ final class MapViewModel {
                 centerCoordinate: centred(on: location.coordinate, heading: heading),
                 distance: usefulRange.contains(distance) ? distance : 1_200,
                 heading: heading,
-                pitch: camera?.pitch ?? 0
+                pitch: camera?.pitch ?? Self.restingPitch()
             )
         )
     }
@@ -231,7 +253,7 @@ final class MapViewModel {
                 centerCoordinate: centred(on: location.coordinate, heading: resolved),
                 distance: camera?.distance ?? 1000,
                 heading: resolved,
-                pitch: camera?.pitch ?? 0
+                pitch: camera?.pitch ?? Self.restingPitch()
             )
         )
     }
@@ -245,7 +267,7 @@ final class MapViewModel {
                 centerCoordinate: centred(on: location.coordinate, heading: heading),
                 distance: camera?.distance ?? 1000,
                 heading: heading,
-                pitch: camera?.pitch ?? 0
+                pitch: camera?.pitch ?? Self.restingPitch()
             )
         )
     }
@@ -264,7 +286,7 @@ final class MapViewModel {
                 centerCoordinate: centred(on: location.coordinate, heading: heading),
                 distance: camera?.distance ?? 1000,
                 heading: heading,
-                pitch: camera?.pitch ?? 0
+                pitch: camera?.pitch ?? Self.restingPitch()
             )
         )
     }
@@ -422,6 +444,13 @@ final class MapViewModel {
         // A 0.05° span is about 5km across — the neighbourhood two neighbourhoods over. Apple
         // opens at street level, close enough to read the road you're standing on.
         let span = 0.012
+        if Preferences.prefers3DMap() {
+            // Settings → Map View → 3D: open tilted, over about the same ground.
+            cameraPosition = .camera(MapCamera(centerCoordinate: location.coordinate, distance: 1_300, heading: 0,
+                                               pitch: Self.tiltedPitch))
+            onFirstFix?()
+            return
+        }
         // Same centring as everywhere else, but taken straight off the span: this runs on the
         // first fix, before any camera has settled and told us metres-per-point.
         cameraPosition = .region(

@@ -47,7 +47,7 @@ struct EditFavoriteSheet: View {
                 } header: {
                     Text("Shortcut")
                 } footer: {
-                    Text("Home and Work get a button in CarPlay and work with Siri: \"Take me home with Waypoint.\"")
+                    Text("Home and Work get a button in CarPlay and work with Siri: \"Take me home with Kova Maps.\"")
                 }
 
                 Section("Pin") {

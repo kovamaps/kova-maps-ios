@@ -6,6 +6,17 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Added (Mapbox)
+
+- Profile → Map → Map View: choose 2D or 3D. It is how the map opens and what it goes back to after a trip; 2D is the default. The 2D/3D button and a two-finger drag still change the tilt at any moment.
+
+### Fixed (Mapbox)
+
+- The 2D/3D button now holds while the map is following you. A location update could cut the tilt short and leave the map stuck part-way, with the button reading "2D" over a map that looked flat, or flatten it again a second after the tap.
+- A map tilted back down by hand and left a few degrees short of flat now settles fully flat, so the button and the map agree.
+- Look Around showed two close buttons, ours half on top of Apple's. Only Apple's is left, and it closes the view.
+- Settings and Favorites text said "Waypoint" in two places; they now say Kova Maps.
+
 ### Performance (Mapbox)
 
 - Cooler on a drive. Profiling showed the app's own code is a percent or two of the work and the rest is the map drawing frames, so the budget is now set there: following a trip the map runs at 60 Hz rather than 120, a phone that is warming up gets 60 everywhere and a hot one 30 while following, and window textures and landmark icons step aside in Low Power Mode or once the phone is warm. 120 Hz stays for browsing with a finger on a cool phone.

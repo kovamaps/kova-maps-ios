@@ -12,6 +12,21 @@ struct PreferencesTests {
         return defaults
     }
 
+    @Test func mapOpensFlatUnless3DIsChosen() {
+        let defaults = makeDefaults()
+        #expect(!Preferences.prefers3DMap(defaults))
+        #expect(MapViewModel.restingPitch(prefers3D: false) == 0)
+        defaults.set(true, forKey: Preferences.prefers3DMapKey)
+        #expect(Preferences.prefers3DMap(defaults))
+        #expect(MapViewModel.restingPitch(prefers3D: true) == MapViewModel.tiltedPitch)
+    }
+
+    @Test func nearlyFlatSnapsFlatButARealTiltStays() {
+        #expect(MapViewModel.snapsFlat(pitch: 4))
+        #expect(!MapViewModel.snapsFlat(pitch: 0))
+        #expect(!MapViewModel.snapsFlat(pitch: 30))
+    }
+
     @Test func automaticFollowsTheRegion() {
         let defaults = makeDefaults()
         #expect(Preferences.usesMiles(defaults, locale: Locale(identifier: "en_US")))

@@ -157,6 +157,9 @@ struct MapScreen: View {
     /// course-up by default and keeps north-up only until you ask to be recentred, so this resets
     /// on the next tap of the location button rather than persisting across the trip.
     @State private var isNavigationNorthUp = false
+    @AppStorage(Preferences.prefers3DMapKey) private var prefers3DMap = false
+    @State private var commandedPitch: CGFloat?
+    @State private var commandedPitchUntil = Date.distantPast
     /// Bumped by every map gesture, so only the last one's timer brings the route camera back.
     @State private var routeTrackingResumeToken = 0
     /// The turn banner is unrolled into the list of every turn left.
@@ -791,9 +794,7 @@ struct MapScreen: View {
                 searchDetent = .directionsRest
             } else if oldValue == true {
                 searchDetent = .home
-                if let currentCamera, currentCamera.pitch > 1 {
-                    viewModel.resetTo2D(from: currentCamera)
-                }
+                viewModel.resetTo2D(from: currentCamera)
             }
         }
         .onChange(of: navigationViewModel.isActive) { oldValue, active in
@@ -837,7 +838,7 @@ struct MapScreen: View {
                 // again once it has settled.
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(900))
-                    guard !navigationViewModel.isActive, let camera = currentCamera, camera.pitch > 1 else { return }
+                    guard !navigationViewModel.isActive, let camera = currentCamera else { return }
                     animateCamera(duration: 0.4) { viewModel.resetTo2D(from: camera) }
                 }
             }
@@ -848,6 +849,7 @@ struct MapScreen: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
         // Folding or unfolding puts the vertical rail back whatever was asked before; ask again.
         .onChange(of: screenWidth) { _, _ in DuoStatusBar.reassert() }
+        .onChange(of: prefers3DMap) { _, _ in applyPreferredTilt() }
         .background {
             GeometryReader { proxy in
                 Color.clear.onAppear {
@@ -977,6 +979,7 @@ struct MapScreen: View {
                 }
             },
             onGesture: {
+                commandedPitchUntil = .distantPast
                 trackingMode = .off
                 isCameraUserControlled = true
                 scheduleRouteTrackingResume()
@@ -1338,9 +1341,26 @@ struct MapScreen: View {
         metresPerPoint = max(visibleMetres / max(screenHeight, 1), 0.0001)
         viewModel.metresPerPoint = metresPerPoint
         viewModel.viewportHeightPoints = screenHeight
+        var camera = context.camera
+        // A tilt that was just asked for (the 2D/3D button, the Settings choice) wins over
+        // whatever the map reports while it is still getting there. Following the dot, a
+        // location update cuts the tilt short, the half-tilted map reports itself as settled,
+        // and the next update then held it there: neither 2D nor 3D.
+        if let commandedPitch, Date() < commandedPitchUntil {
+            camera = MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                               heading: camera.heading, pitch: commandedPitch)
+        }
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
-            currentCamera = context.camera
-            liveMapHeading = context.camera.heading
+            currentCamera = camera
+            liveMapHeading = camera.heading
+        }
+        // Tilted back down by hand and left a few degrees short of flat: finish the job, as
+        // Apple Maps does. The map looked flat but still counted as 3D, so the button read
+        // "2D" over a map that already was.
+        if MapViewModel.snapsFlat(pitch: camera.pitch), isCameraUserControlled, !navigationViewModel.isActive {
+            animateCamera(duration: 0.25) { viewModel.resetPitch(from: camera, to: 0) }
+            currentCamera = MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                                      heading: camera.heading, pitch: 0)
         }
         // Warm the search page's shelves once the map knows where we are, instead of
         // waiting for the user to tap the field and then watch it load. Bounded on
@@ -2219,9 +2239,7 @@ struct MapScreen: View {
                                     .transition(.scale.combined(with: .opacity))
                             }
                             ClearMapButton {
-                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
-                                    viewModel.toggle3D(from: currentCamera)
-                                }
+                                toggle3D()
                             } label: {
                                 Text(is3D ? "2D" : "3D")
                                     .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
@@ -2301,9 +2319,7 @@ struct MapScreen: View {
                                     .transition(.scale.combined(with: .opacity))
                             }
                             ClearMapButton {
-                                withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
-                                    viewModel.toggle3D(from: currentCamera)
-                                }
+                                toggle3D()
                             } label: {
                                 Text(is3D ? "2D" : "3D")
                                     .scaledFont(size: 16, weight: .semibold, relativeTo: .callout)
@@ -2560,6 +2576,34 @@ struct MapScreen: View {
 
     private var is3D: Bool {
         (currentCamera?.pitch ?? 0) > 1
+    }
+
+    /// The 2D/3D button. The new tilt is written down here as well as sent to the map: the
+    /// screen otherwise only learns the map's tilt when the map comes to rest, and while it is
+    /// following a moving dot it never rests, so the next location update carried the old tilt
+    /// and flattened the map again a second after the tap.
+    private func toggle3D() {
+        guard let camera = currentCamera else { return }
+        Haptics.select()
+        let pitch: CGFloat = camera.pitch > 1 ? 0 : MapViewModel.tiltedPitch
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.4)) {
+            viewModel.toggle3D(from: camera)
+        }
+        commandedPitch = pitch
+        commandedPitchUntil = Date().addingTimeInterval(2.5)
+        currentCamera = MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                                  heading: camera.heading, pitch: pitch)
+    }
+
+    /// Settings → Prefer 3D Map changed: show it now rather than at the next launch.
+    private func applyPreferredTilt() {
+        guard !navigationViewModel.isActive, let camera = currentCamera else { return }
+        let pitch = MapViewModel.restingPitch()
+        animateCamera(duration: 0.4) { viewModel.resetTo2D(from: camera) }
+        commandedPitch = pitch
+        commandedPitchUntil = Date().addingTimeInterval(2.5)
+        currentCamera = MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                                  heading: camera.heading, pitch: pitch)
     }
 
     /// Apple Maps only shows 3D/Look Around once you're zoomed to roughly street/neighborhood level.
@@ -3161,16 +3205,10 @@ private struct LookAroundScenePresenter: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            LookAroundPreview(initialScene: scene)
-                .ignoresSafeArea()
-            Button(action: onDismiss) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title)
-                    .foregroundStyle(.white, .black.opacity(0.4))
-                    .padding()
-            }
-        }
+        // Apple's viewer brings its own close button, which dismisses this cover. A second one
+        // of ours used to sit half on top of it.
+        LookAroundPreview(initialScene: scene)
+            .ignoresSafeArea()
     }
 }
 

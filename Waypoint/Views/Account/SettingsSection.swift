@@ -19,6 +19,7 @@ struct SettingsSection: View {
     @AppStorage(Preferences.navigationNorthUpKey) private var navigationNorthUp = false
     @AppStorage(Preferences.keepsScreenAwakeKey) private var keepsScreenAwake = true
     @AppStorage(Preferences.showsTrafficKey) private var showsTraffic = true
+    @AppStorage(Preferences.prefers3DMapKey) private var prefers3DMap = false
     @State private var isConfirmingClearRecents = false
     var recents: RecentSearchesStore? = nil
     private let parkedCar = ParkedCarStore.shared
@@ -52,12 +53,16 @@ struct SettingsSection: View {
             Picker("Map Light", selection: $mapLook) {
                 ForEach(MapLook.allCases) { Label($0.title, systemImage: $0.symbol).tag($0.rawValue) }
             }
+            Picker("Map View", selection: $prefers3DMap) {
+                Text("2D").tag(false)
+                Text("3D").tag(true)
+            }
             Toggle("Show Traffic", isOn: $showsTraffic)
             NavigationLink("Offline Maps") { OfflineMapsSection(currentBounds: currentBounds) }
         } header: {
             Text("Map")
         } footer: {
-            Text("Automatic follows your phone's region: miles and mph in the US, kilometres and km/h elsewhere.")
+            Text("Map View is how the map opens and what it returns to after a trip; the 2D/3D button and a two-finger drag still change it any time. Automatic follows your phone's region: miles and mph in the US, kilometres and km/h elsewhere.")
         }
 
         Section {
@@ -80,7 +85,7 @@ struct SettingsSection: View {
         } header: {
             Text("Driving")
         } footer: {
-            Text("How every trip starts: voice on or off, tolls and highways. The speaker button and the Options menu on a trip change it for that trip only. When a drive ends, Waypoint pins where you parked so you can walk back to it.")
+            Text("How every trip starts: voice on or off, tolls and highways. The speaker button and the Options menu on a trip change it for that trip only. When a drive ends, Kova Maps pins where you parked so you can walk back to it.")
         }
 
         historySection
