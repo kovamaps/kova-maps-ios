@@ -106,6 +106,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @State private var appliedInitialCamera = false
     @State private var puckFeed = MapboxPuckFeed()
     @State private var glideDriver = MapboxGlideDriver()
+    @State private var cameraReports = MapboxCameraReports()
     let position: MapCameraPosition
     let flight: MapCameraFlight?
     let mode: MapMode
@@ -137,11 +138,30 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// "satellite" map is really a blank base with labels. Lets the screen say so.
     var onImageryUnavailable: () -> Void = {}
     let onCameraChange: (MapboxCameraContext) -> Void
+    /// The map's bearing while it follows the user. `onCameraChange` only fires when the map
+    /// settles, which it never does on a drive, so the compass went stale for the whole trip.
+    var onBearingChange: (Double) -> Void = { _ in }
     let onGesture: () -> Void
     let onSelectPlace: (MKMapItem) -> Void
     /// Floors and buildings of the airport floor plans on screen, read each time the map settles.
     var onIndoorData: (([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void)? = nil
     @MapboxMaps.MapContentBuilder var content: () -> Content
+
+    private func reportCamera(_ map: MapboxMap, size: CGSize) {
+        let camera = map.cameraState
+        let bounds = map.coordinateBounds(for: CGRect(origin: .zero, size: size))
+        let longitudeDelta = (bounds.northeast.longitude - bounds.southwest.longitude + 360)
+            .truncatingRemainder(dividingBy: 360)
+        onCameraChange(MapboxCameraContext(
+            region: MKCoordinateRegion(
+                center: camera.center,
+                span: MKCoordinateSpan(latitudeDelta: abs(bounds.northeast.latitude - bounds.southwest.latitude),
+                                       longitudeDelta: longitudeDelta)),
+            camera: MapCamera(centerCoordinate: camera.center,
+                              distance: MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
+                                                                  height: size.height),
+                              heading: camera.bearing, pitch: camera.pitch)))
+    }
 
     /// How many place labels the driving map shows, on Standard's 1–5 scale (3 is its default).
     static var drivingPlaceDensity: Double { 2 }
@@ -248,20 +268,18 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 }
                 .onMapIdle { _ in
                     guard let map = proxy.map else { return }
-                    let camera = map.cameraState
-                    if let onIndoorData { Self.readIndoor(from: map, zoom: camera.zoom, report: onIndoorData) }
-                    let bounds = map.coordinateBounds(for: CGRect(origin: .zero, size: geometry.size))
-                    let longitudeDelta = (bounds.northeast.longitude - bounds.southwest.longitude + 360)
-                        .truncatingRemainder(dividingBy: 360)
-                    onCameraChange(MapboxCameraContext(
-                        region: MKCoordinateRegion(
-                            center: camera.center,
-                            span: MKCoordinateSpan(latitudeDelta: abs(bounds.northeast.latitude - bounds.southwest.latitude),
-                                                   longitudeDelta: longitudeDelta)),
-                        camera: MapCamera(centerCoordinate: camera.center,
-                                          distance: MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
-                                                                              height: geometry.size.height),
-                                          heading: camera.bearing, pitch: camera.pitch)))
+                    if let onIndoorData { Self.readIndoor(from: map, zoom: map.cameraState.zoom, report: onIndoorData) }
+                    reportCamera(map, size: geometry.size)
+                }
+                // The map only goes idle when nothing on it is moving, and the dot gliding along
+                // a drive counts as moving. So for the whole of a drive the screen was never told
+                // which way the map had turned: the compass stayed up (or hidden) for however the
+                // map was facing when you set off. Only the bearing is reported live; zoom and
+                // centre still wait for idle, because the follow camera reuses "the current
+                // zoom" and a value caught halfway through an ease would stick.
+                .onCameraChanged { event in
+                    let bearing = event.cameraState.bearing
+                    if cameraReports.shouldReport(bearing: bearing) { onBearingChange(bearing) }
                 }
                 .onChange(of: showsTraffic) { _, enabled in
                     if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && enabled) }
@@ -461,6 +479,7 @@ struct MapboxRouteLine: MapboxMaps.MapContent {
 final class MapboxPuckFeed {
     private static let layerID = "waypoint-puck"
     private static let symbolID = "waypoint-puck-symbol"
+    private static let uprightID = "waypoint-puck-upright"
     private static let sourceID = "waypoint-puck-source"
     private var map: MapboxMap?
     private var lastKind: MapboxPuckState.Kind?
@@ -482,6 +501,7 @@ final class MapboxPuckFeed {
         guard let state else {
             if map.layerExists(withId: Self.layerID) { Self.attempt { try map.removeLayer(withId: Self.layerID) } }
             if map.layerExists(withId: Self.symbolID) { Self.attempt { try map.removeLayer(withId: Self.symbolID) } }
+            if map.layerExists(withId: Self.uprightID) { Self.attempt { try map.removeLayer(withId: Self.uprightID) } }
             if map.sourceExists(withId: Self.sourceID) { Self.attempt { try map.removeSource(withId: Self.sourceID) } }
             lastKind = nil
             lastSpread = nil
@@ -490,6 +510,7 @@ final class MapboxPuckFeed {
             return
         }
         let layersPresent = map.layerExists(withId: Self.layerID) && map.layerExists(withId: Self.symbolID)
+            && map.layerExists(withId: Self.uprightID)
         if layersPresent, let lastPushed, state.rendersSame(as: lastPushed) { return }
         lastPushed = state
         let kind = state.kind
@@ -504,15 +525,25 @@ final class MapboxPuckFeed {
         // Heading-up: the camera is turning to this same bearing, so the arrow belongs straight
         // up the screen. Rotating it on the map to match the camera left it visibly crooked on
         // a real drive whenever the two were a few degrees apart; aligned to the screen it is
-        // upright by construction and needs no write per frame.
-        let upright = state.isLockedUpright
+        // exactly upright. Only while the camera really is near that bearing, though: before it
+        // has swung round (or while it is held still) the arrow keeps pointing the true way.
+        var upright = false
+        if state.isLockedUpright, let bearing = state.bearing {
+            var off = (map.cameraState.bearing - bearing).truncatingRemainder(dividingBy: 360)
+            if off > 180 { off -= 360 }
+            if off < -180 { off += 360 }
+            // Wider to leave than to enter, so it can't flicker at the edge.
+            upright = abs(off) <= (lastUpright == true ? 30 : 20)
+        }
+        // Two arrows share the spot, one turned on the map and one fixed to the screen, and
+        // only their opacity changes. Flipping one layer's alignment at runtime is a layout
+        // change, and now and then it left the arrow not drawn at all.
         if upright != lastUpright {
             lastUpright = upright
-            Self.attempt { try map.setLayerProperties(for: Self.symbolID, properties: [
-                "icon-rotation-alignment": upright ? "viewport" : "map",
-                "icon-rotate": upright ? 0 : (state.bearing ?? 0),
-            ]) }
-        } else if !upright {
+            Self.attempt { try map.setLayerProperties(for: Self.symbolID, properties: ["icon-opacity": upright ? 0 : 1]) }
+            Self.attempt { try map.setLayerProperties(for: Self.uprightID, properties: ["icon-opacity": upright ? 1 : 0]) }
+        }
+        if !upright {
             Self.attempt { try map.setLayerProperties(for: Self.symbolID, properties: ["icon-rotate": state.bearing ?? 0]) }
         }
         Self.attempt { try map.setLayerProperties(for: Self.layerID, properties: [
@@ -545,6 +576,7 @@ final class MapboxPuckFeed {
         layer.slot = .top
         Self.attempt { try map.addLayer(layer) }
         if map.layerExists(withId: Self.symbolID) { Self.attempt { try map.removeLayer(withId: Self.symbolID) } }
+        if map.layerExists(withId: Self.uprightID) { Self.attempt { try map.removeLayer(withId: Self.uprightID) } }
         if !map.sourceExists(withId: Self.sourceID) {
             var source = GeoJSONSource(id: Self.sourceID)
             source.data = .feature(Feature(geometry: .point(Point(state.coordinate))))
@@ -559,6 +591,16 @@ final class MapboxPuckFeed {
         symbol.iconIgnorePlacement = .constant(true)
         symbol.slot = .top
         Self.attempt { try map.addLayer(symbol) }
+        var upright = SymbolLayer(id: Self.uprightID, source: Self.sourceID)
+        upright.iconImage = symbol.iconImage
+        upright.iconPitchAlignment = .constant(.viewport)
+        upright.iconRotationAlignment = .constant(.viewport)
+        upright.iconOcclusionOpacity = .constant(1)
+        upright.iconAllowOverlap = .constant(true)
+        upright.iconIgnorePlacement = .constant(true)
+        upright.iconOpacity = .constant(0)
+        upright.slot = .top
+        Self.attempt { try map.addLayer(upright) }
     }
 }
 
@@ -878,5 +920,20 @@ enum MapboxTrafficLayers {
         } catch {
             Logger.mapStyle.error("Traffic layers failed: \(error.localizedDescription)")
         }
+    }
+}
+
+/// Decides when a turning camera is worth telling the screen about: every couple of degrees,
+/// and once more when it comes to rest on north.
+@MainActor
+final class MapboxCameraReports {
+    private var reportedBearing = Double.nan
+
+    func shouldReport(bearing: Double) -> Bool {
+        let north = abs(bearing.remainder(dividingBy: 360)) < 0.5
+        let wasNorth = abs(reportedBearing.remainder(dividingBy: 360)) < 0.5
+        guard !(abs(bearing - reportedBearing) < 2) || (north && !wasNorth) else { return false }
+        reportedBearing = bearing
+        return true
     }
 }

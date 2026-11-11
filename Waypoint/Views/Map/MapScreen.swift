@@ -172,6 +172,9 @@ struct MapScreen: View {
     /// earlier hasn't been applied yet. The result was launching zoomed out to North America with
     /// the tracking arrow lit.
     @State private var pendingInitialCentering = false
+    @State private var liveMapHeading: Double?
+    /// Heading-up was the last browsing mode chosen, and this launch hasn't turned to it yet.
+    @State private var restoresHeadingUp = false
     /// The flight currently in the air, and the counter that fires it. See `MapCameraFlight`.
     @State private var cameraFlight: MapCameraFlight?
     @State private var cameraFlightToken = 0
@@ -439,6 +442,7 @@ struct MapScreen: View {
                 guard trackingMode == .off, !isCameraUserControlled else { return }
                 trackingMode = .follow
                 pendingInitialCentering = true
+                restoresHeadingUp = Preferences.browsingHeadingUp()
             }
             viewModel.onLocationUpdate = { location in
                 if navigationViewModel.isActive {
@@ -563,6 +567,21 @@ struct MapScreen: View {
                             viewModel.recenterKeepingZoom(on: location, camera: currentCamera)
                         }
                     }
+                    // Heading-up was chosen on a past launch: turn to it once there's a fix.
+                    if restoresHeadingUp {
+                        restoresHeadingUp = false
+                        trackingMode = .followHeading
+                        animateCamera(duration: 0.5) {
+                            viewModel.orientToHeading(at: location, heading: browsingHeading(for: location), camera: currentCamera)
+                        }
+                    }
+                } else if trackingMode == .followHeading, !isCameraUserControlled {
+                    // Heading-up follows the dot too. This used to move only when the compass
+                    // changed, so on a straight road with the phone in a mount the compass went
+                    // quiet and the dot drove off the middle of the screen.
+                    animateCamera(duration: 0.6, linear: true) {
+                        viewModel.orientToHeading(at: location, heading: browsingHeading(for: location), camera: currentCamera)
+                    }
                 }
                 // Other drivers' reports, kept current whether or not a trip is running — the pins
                 // are worth seeing while you're still deciding where to go. The spoken heads-up
@@ -635,7 +654,7 @@ struct MapScreen: View {
                         distanceToManeuver: navigationViewModel.distanceToNextManeuver
                     )
                 } else {
-                    viewModel.orientToHeading(at: location, heading: newHeading, camera: currentCamera)
+                    viewModel.orientToHeading(at: location, heading: browsingHeading(for: location), camera: currentCamera)
                 }
             }
         }
@@ -845,7 +864,7 @@ struct MapScreen: View {
                 .onChange(of: proxy.size.height) { _, height in screenHeight = height }
                 .onChange(of: proxy.safeAreaInsets.trailing, initial: true) { _, trailing in
                     railWidth = trailing
-                    if trailing > 20, !isWideLayout { hasStatusRail = true }
+                    if trailing > 20, !isWideLayout, !Self.debugRegularPhone { hasStatusRail = true }
                     // The rail coming back while a card is up means a fold reset it: ask
                     // again. Once granted the inset drops to nothing, so this can't loop.
                     if trailing > 20, DuoStatusBar.isHorizontal { DuoStatusBar.reassert() }
@@ -854,7 +873,7 @@ struct MapScreen: View {
                 // change alone missed it and the card came back as a system sheet (which
                 // keeps the rail and shifts under it). Decide again once the width is known.
                 .onChange(of: isWideLayout) { _, wide in
-                    if wide { hasStatusRail = false } else if railWidth > 20 { hasStatusRail = true }
+                    if wide { hasStatusRail = false } else if railWidth > 20, !Self.debugRegularPhone { hasStatusRail = true }
                 }
             }
         }
@@ -947,6 +966,16 @@ struct MapScreen: View {
                 : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8),
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
+            onBearingChange: { bearing in
+                guard bearing != liveMapHeading else { return }
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { liveMapHeading = bearing }
+                // Rotations are commanded "the short way round from where the map is", so a
+                // stale heading here sent the next turn the long way.
+                if let camera = currentCamera {
+                    currentCamera = MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                                              heading: bearing, pitch: camera.pitch)
+                }
+            },
             onGesture: {
                 trackingMode = .off
                 isCameraUserControlled = true
@@ -1298,7 +1327,9 @@ struct MapScreen: View {
     }
 
     private func updateMapCamera(_ context: MapboxCameraContext) {
-        searchViewModel.updateSearchRegion(context.region)
+        searchViewModel.updateSearchRegion(
+            context.region,
+            movedByHand: isCameraUserControlled && Date() >= cameraFlightEndsAt)
         mapCenter = context.region.center
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
         // 111_320m is a degree of latitude; longitude varies with latitude but the halo
@@ -1309,6 +1340,7 @@ struct MapScreen: View {
         viewModel.viewportHeightPoints = screenHeight
         withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) {
             currentCamera = context.camera
+            liveMapHeading = context.camera.heading
         }
         // Warm the search page's shelves once the map knows where we are, instead of
         // waiting for the user to tap the field and then watch it load. Bounded on
@@ -1543,6 +1575,16 @@ struct MapScreen: View {
     /// rail disappears the moment the horizontal bar is granted and the decision must not flip
     /// back and forth with it.
     private var usesInlineCard: Bool { hasStatusRail && !isWideLayout }
+
+    /// `-WaypointDebugRegularPhone YES` lays the screen out as an ordinary iPhone would (system
+    /// sheets, full-width turn banner) on an iPhone Duo simulator, the only kind this runtime has.
+    private static let debugRegularPhone: Bool = {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "WaypointDebugRegularPhone")
+        #else
+        false
+        #endif
+    }()
 
     /// Closed iPhone Duo, mid-trip. The horizontal status pill takes the top-right corner and
     /// the safe area keeps the whole strip beside it empty, so the turn banner started a
@@ -1983,9 +2025,17 @@ struct MapScreen: View {
         }
     }
 
+    /// Which way is "up" in heading-up browsing. Moving at more than a walk it is the way you
+    /// are travelling, as in Apple Maps: a phone in a car mount or a cup holder isn't pointing
+    /// the way the car is going, and the compass is at its worst inside a car. Standing or
+    /// walking it is the compass.
+    private func browsingHeading(for location: CLLocation) -> CLLocationDirection {
+        if location.speed >= 3, location.course >= 0 { return location.course }
+        return viewModel.currentHeading ?? currentCamera?.heading ?? 0
+    }
+
     private func handleLocationButtonTap() {
-        // During navigation this is Apple's tracking control: after a pan, return to the route
-        // camera; while following, switch between north-up and heading-up.
+        // During navigation this returns to the route camera, heading-up.
         cameraFlightToken += 1
         cameraFlightEndsAt = .distantPast
         lastCameraAnimation = .distantPast
@@ -1993,11 +2043,11 @@ struct MapScreen: View {
 
         if navigationViewModel.isActive {
             Haptics.select()
-            if isCameraUserControlled {
-                isNavigationNorthUp = false
-            } else {
-                isNavigationNorthUp.toggle()
-            }
+            // Always back to the road running up the screen. This used to flip to north-up when
+            // tapped while already following, so one stray tap left the route running sideways
+            // across the screen with no obvious way back. North-up is still there on the
+            // compass and in Settings, for anyone who wants it on purpose.
+            isNavigationNorthUp = false
             routeTrackingResumeToken += 1
             resumeRouteTracking()
             return
@@ -2014,12 +2064,13 @@ struct MapScreen: View {
         case .follow:
             Haptics.select()
             trackingMode = .followHeading
+            Preferences.setBrowsingHeadingUp(true)
             // Apple's second tap spins the map so the way you're facing points up, and changes
             // nothing else. Going through `followUser` here used to also force a 400m tilted
             // navigation camera, so browsing the map and asking to face north-of-you threw you
             // into a 3D street view you never asked for.
             if let location = viewModel.currentLocation {
-                let heading = viewModel.currentHeading ?? 0
+                let heading = browsingHeading(for: location)
                 animateCamera(duration: 0.5) {
                     viewModel.orientToHeading(at: location, heading: heading, camera: currentCamera)
                 }
@@ -2027,6 +2078,7 @@ struct MapScreen: View {
         case .followHeading:
             Haptics.select()
             trackingMode = .follow
+            Preferences.setBrowsingHeadingUp(false)
             if let location = viewModel.currentLocation {
                 animateCamera(duration: 0.5) {
                     viewModel.straightenToNorth(at: location, camera: currentCamera)
@@ -2193,8 +2245,8 @@ struct MapScreen: View {
                 GlassEffectContainer(spacing: 12) {
                     VStack(spacing: 12) {
                         if isMapRotated {
-                            CompassRoseButton(heading: currentCamera?.heading ?? 0) {
-                                if trackingMode == .followHeading { trackingMode = .follow }
+                            CompassRoseButton(heading: mapHeading) {
+                                if trackingMode == .followHeading { trackingMode = .follow; Preferences.setBrowsingHeadingUp(false) }
                                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.4)) {
                                     viewModel.resetHeading(from: currentCamera)
                                 }
@@ -2286,11 +2338,11 @@ struct MapScreen: View {
                     : AnyLayout(VStackLayout(spacing: 8))
                 compassLayout {
                     if isMapRotated {
-                        CompassRoseButton(heading: currentCamera?.heading ?? 0) {
+                        CompassRoseButton(heading: mapHeading) {
                             // Straightening the map is also how you leave compass mode. Without
                             // this the map snapped straight back to your heading on the next
                             // magnetometer reading, so the compass button looked broken.
-                            if trackingMode == .followHeading { trackingMode = .follow }
+                            if trackingMode == .followHeading { trackingMode = .follow; Preferences.setBrowsingHeadingUp(false) }
                             // Mid-trip the same tap means "stop spinning the map" — and it has to
                             // stick, or the next fix's course-up camera would spin it straight
                             // back. Recentring is what undoes it.
@@ -2446,7 +2498,7 @@ struct MapScreen: View {
         let navigating = navigationViewModel.isActive
         let bearing: Double? = navigating
             ? (navigationViewModel.travelCourse ?? (location.course >= 0 ? location.course : nil) ?? viewModel.currentHeading)
-            : viewModel.currentHeading
+            : (trackingMode == .followHeading ? browsingHeading(for: location) : viewModel.currentHeading)
         return MapboxPuckState(
             coordinate: puckCoordinate(for: location),
             bearing: bearing,
@@ -2471,8 +2523,18 @@ struct MapScreen: View {
         return min(accuracy / metresPerPoint, 260)
     }
 
+    /// Which way the map is facing right now, -180...180. `currentCamera` only updates when the
+    /// map comes to rest, which it never does while it follows a drive, so on its own the
+    /// compass kept showing (or hiding) for whatever the map was doing before you set off.
+    private var mapHeading: Double {
+        var heading = (liveMapHeading ?? currentCamera?.heading ?? 0).truncatingRemainder(dividingBy: 360)
+        if heading > 180 { heading -= 360 }
+        if heading < -180 { heading += 360 }
+        return heading
+    }
+
     private var isMapRotated: Bool {
-        abs(currentCamera?.heading ?? 0) > 1.5
+        abs(mapHeading) > 1.5
     }
 
     private var searchHereOverlay: some View {
@@ -2726,7 +2788,9 @@ struct MapScreen: View {
                             destinationName: navigationViewModel.destinationName,
                             isMuted: voiceGuidance.isMuted,
                             isDriving: directionsViewModel.mode == .automobile,
-                            maxExpandedHeight: max(160, screenHeight - navigationBannerBottom - 176),
+                            // Everything under the turn banner, less the card's own summary row and
+                            // padding (about 100pt) and a gap below the banner.
+                            maxExpandedHeight: max(160, screenHeight - navigationBannerBottom - 112),
                             alertsOnly: voiceGuidance.alertsOnly,
                             onToggleAlertsOnly: {
                                 voiceGuidance.stop()

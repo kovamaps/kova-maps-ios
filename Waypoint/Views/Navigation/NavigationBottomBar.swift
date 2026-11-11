@@ -28,6 +28,10 @@ struct NavigationBottomBar: View {
     var onHeightChange: (CGFloat) -> Void = { _ in }
 
     @State private var isExpanded = false
+    @State private var expandedContentHeight: CGFloat = 300
+
+    /// The full-size list is about 500pt tall; under that the rows tighten up.
+    private var usesCompactRows: Bool { maxExpandedHeight < 500 }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -38,15 +42,18 @@ struct NavigationBottomBar: View {
 
             if isExpanded {
                 // Full-size rows where there's room; tighter rows on a short screen (closed
-                // iPhone Duo) so the whole list and End Route show at once; scrolling only as
-                // the last resort, at very large text sizes.
-                ViewThatFits(in: .vertical) {
-                    expandedContent(compact: false)
-                    expandedContent(compact: true)
-                    ScrollView { expandedContent(compact: true) }
-                        .scrollIndicators(.hidden)
+                // iPhone Duo) so the whole list and End Route show at once. The height is set
+                // outright from the measured list rather than left to the layout to negotiate:
+                // negotiated, the card came out shorter than its contents and End Route hung
+                // out past the bottom of the glass. Scrolling is the last resort, at very
+                // large text sizes.
+                ScrollView {
+                    expandedContent(compact: usesCompactRows)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { expandedContentHeight = $0 }
                 }
-                    .frame(maxHeight: maxExpandedHeight)
+                    .scrollIndicators(.hidden)
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: min(expandedContentHeight, maxExpandedHeight))
                     .padding(.horizontal, 14)
                     .padding(.bottom, 16)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))

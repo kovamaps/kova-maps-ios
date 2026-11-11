@@ -62,6 +62,11 @@ enum Preferences {
 
     static func showsSpeedLimit(_ defaults: UserDefaults = .standard) -> Bool { bool(showsSpeedLimitKey, default: true, defaults) }
     static func navigationNorthUp(_ defaults: UserDefaults = .standard) -> Bool { bool(navigationNorthUpKey, default: false, defaults) }
+    /// Whether browsing was last left heading-up (the location button's second tap). North-up
+    /// to begin with, as Apple Maps and Google Maps both open; unlike them the choice is kept,
+    /// so someone who prefers the way they're going at the top only has to say so once.
+    static func browsingHeadingUp(_ defaults: UserDefaults = .standard) -> Bool { bool("browsingHeadingUp", default: false, defaults) }
+    static func setBrowsingHeadingUp(_ value: Bool, _ defaults: UserDefaults = .standard) { defaults.set(value, forKey: "browsingHeadingUp") }
     static func keepsScreenAwake(_ defaults: UserDefaults = .standard) -> Bool { bool(keepsScreenAwakeKey, default: true, defaults) }
     static func showsTraffic(_ defaults: UserDefaults = .standard) -> Bool { bool(showsTrafficKey, default: true, defaults) }
     static func speedCameraAlerts(_ defaults: UserDefaults = .standard) -> Bool { bool(speedCameraAlertsKey, default: true, defaults) }

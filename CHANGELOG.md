@@ -6,6 +6,18 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Changed (Mapbox)
+
+- On a trip the location button always returns to the road running straight up the screen. It used to flip the map to north-up when tapped while already following, which left the route running sideways with no obvious way back. North-up stays available from the compass and Settings.
+- Browsing with heading-up on (the location button's second tap) now follows the direction you are travelling once you are moving faster than a walk, instead of the compass, and keeps the dot in the middle on a straight road. The choice is remembered for the next launch; a fresh install still opens north-up, as Apple Maps and Google Maps do.
+
+### Fixed (Mapbox)
+
+- The compass and the buttons beside it no longer go stale on a drive. The screen only learned which way the map was facing when the map came to rest, which never happens while the dot is moving, so the compass could stay up on a north-up map and (on the closed iPhone Duo) push the button column to the middle of the screen until the app was restarted.
+- The trip arrow and the browsing cone are drawn straight up the screen whenever the map is heading-up, and keep pointing the true way when it is not. The arrow could also fail to draw at all on some launches; it is now two pre-built layers cross-faded rather than one layer re-aligned at runtime.
+- Pulled-up trip card: End Route sits inside the card's glass again instead of hanging past its bottom edge, and the list uses all the room under the turn banner.
+- "Search Here" no longer appears just because the app itself moved the map to a place you picked.
+
 ### Fixed (Mapbox)
 
 - Closed iPhone Duo, trip card pulled up: the list uses tighter rows so everything down to End Route shows at once, with no scrolling and nothing hanging off the bottom of the screen; the three floating trip buttons and the speed-limit sign step out of the way instead of sliding under the status pill and the card.

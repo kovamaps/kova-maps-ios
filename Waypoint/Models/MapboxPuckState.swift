@@ -42,7 +42,7 @@ struct MapboxPuckState: Equatable {
     func rendersSame(as other: Self) -> Bool {
         coordinate.latitude == other.coordinate.latitude && coordinate.longitude == other.coordinate.longitude
             && kind == other.kind && coneSpread == other.coneSpread && isLockedUpright == other.isLockedUpright
-            && (isLockedUpright || bearing == other.bearing)
+            && bearing == other.bearing
             && Self.shownAccuracy(accuracyMetres) == Self.shownAccuracy(other.accuracyMetres)
     }
 

@@ -171,7 +171,9 @@ final class SearchViewModel {
         syncCoordinator = SyncCoordinator(favoritesStore: favoritesStore, recentsStore: recentsStore)
     }
 
-    func updateSearchRegion(_ region: MKCoordinateRegion) {
+    /// `movedByHand` is false while the app itself is moving the map (flying to a place,
+    /// following a drive); only a person dragging the map away earns a "Search Here".
+    func updateSearchRegion(_ region: MKCoordinateRegion, movedByHand: Bool = true) {
         completerService.updateRegion(region)
         let newCenter = region.center
         if let last = lastSearchCenter {
@@ -182,7 +184,7 @@ final class SearchViewModel {
             // field. That text sat in the field for browsing too (`queryText = title` above),
             // so this used to pop up on any 400m pan whether or not you'd actually searched
             // anything, which is not what Apple's own "Search Here" does.
-            if distance > 400 && (selectedResult != nil || activeCategory != nil) {
+            if movedByHand, distance > 400 && (selectedResult != nil || activeCategory != nil) {
                 showSearchHereButton = true
             }
         }
