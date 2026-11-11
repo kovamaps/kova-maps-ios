@@ -11,6 +11,16 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 - Cooler on a drive. Profiling showed the app's own code is a percent or two of the work and the rest is the map drawing frames, so the budget is now set there: following a trip the map runs at 60 Hz rather than 120, a phone that is warming up gets 60 everywhere and a hot one 30 while following, and window textures and landmark icons step aside in Low Power Mode or once the phone is warm. 120 Hz stays for browsing with a finger on a cool phone.
 - Stopped mid-trip (a red light, a car park) the map now rests. Each one-second location update used to re-send an unchanged camera for half a second, redrawing the whole 3D scene, and GPS wander of a metre or two kept the dot and map creeping.
 
+- Same motion on 60 Hz and 120 Hz iPhones. The moving dot and camera are now worked out for the moment each frame reaches the screen rather than the moment the code happened to run, which evens out a faint shimmer in the glide (most visible at 60 frames a second on a 120 Hz screen). The map also goes to rest after a quarter second of stillness on either kind of screen; it was counted in frames before, so a 60 Hz phone kept drawing twice as long.
+
+### Fixed (Mapbox)
+
+- A "modifying state during view update" fault logged at launch is gone. The map reported its facing direction from inside the update that turned it; the report now arrives just after.
+
+### Added (developer)
+
+- `-WaypointDebugDeviceSize 402x874` (debug builds only) lays the whole app out in a window the size of an ordinary iPhone, with its status-bar and home-indicator spacing, on the iPhone Duo simulator. Used to check the home and trip screens at iPhone 17 and iPhone 13 mini sizes.
+
 ### Changed (Mapbox)
 
 - On a trip the location button always returns to the road running straight up the screen. It used to flip the map to north-up when tapped while already following, which left the route running sideways with no obvious way back. North-up stays available from the compass and Settings.

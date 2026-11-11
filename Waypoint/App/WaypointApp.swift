@@ -25,6 +25,9 @@ struct WaypointApp: App {
             HomeTabView()
                 // Kova Tower's maintenance and update gates, announcement banner and messages.
                 .remoteControls()
+                #if DEBUG
+                .background { if DebugDeviceSize.size != nil { DebugDeviceSizeInstaller() } }
+                #endif
                 // Google's sign-in sheet redirects back into the app through this URL scheme
                 // (see GOOGLE_IOS_URL_SCHEME in Secrets.xcconfig) rather than a completion handler.
                 .onOpenURL { url in

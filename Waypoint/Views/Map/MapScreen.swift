@@ -1580,7 +1580,7 @@ struct MapScreen: View {
     /// sheets, full-width turn banner) on an iPhone Duo simulator, the only kind this runtime has.
     private static let debugRegularPhone: Bool = {
         #if DEBUG
-        UserDefaults.standard.bool(forKey: "WaypointDebugRegularPhone")
+        UserDefaults.standard.bool(forKey: "WaypointDebugRegularPhone") || DebugDeviceSize.size != nil
         #else
         false
         #endif

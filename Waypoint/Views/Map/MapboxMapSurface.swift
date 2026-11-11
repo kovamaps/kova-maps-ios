@@ -287,7 +287,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 // zoom" and a value caught halfway through an ease would stick.
                 .onCameraChanged { event in
                     let bearing = event.cameraState.bearing
-                    if cameraReports.shouldReport(bearing: bearing) { onBearingChange(bearing) }
+                    // Handed over on the next turn of the run loop. The map reports a camera
+                    // change from inside the very update that moved it, and writing view state
+                    // there is the "modifying state during view update" fault SwiftUI logs.
+                    if cameraReports.shouldReport(bearing: bearing) {
+                        DispatchQueue.main.async { onBearingChange(bearing) }
+                    }
                 }
                 // Re-read the power and heat state when either changes, so the rate and the
                 // detail level above follow it without waiting for some other redraw.
@@ -675,10 +680,12 @@ final class MapboxGlideDriver: NSObject {
     var followsCamera = true { didSet { applied = nil; link?.preferredFrameRateRange = frameRateRange; wake() } }
     var courseUp = false { didSet { wake() } }
     private var link: CADisplayLink?
-    /// Frames in a row where nothing visible moved. Past `idleFramesBeforePause` the link pauses,
-    /// so a parked phone isn't redrawing the map 120 times a second; any new input wakes it.
-    private var stillFrames = 0
-    nonisolated static let idleFramesBeforePause = 30
+    /// How long nothing visible has moved. Past `idleSecondsBeforePause` the link pauses, so a
+    /// parked phone isn't redrawing the map; any new input wakes it. Counted in time, not
+    /// frames: thirty frames is a quarter second on a 120 Hz screen and half a second on a
+    /// 60 Hz one, and the two kinds of phone should rest after the same wait.
+    private var stillSeconds = 0.0
+    nonisolated static let idleSecondsBeforePause = 0.25
     private var observers: [NSObjectProtocol] = []
     private var map: MapboxMap?
     private var feed: MapboxPuckFeed?
@@ -743,7 +750,7 @@ final class MapboxGlideDriver: NSObject {
 
     /// Resumes a paused link; called whenever a fix, camera target or mode arrives.
     private func wake() {
-        stillFrames = 0
+        stillSeconds = 0
         guard let link, link.isPaused else { return }
         lastTick = CACurrentMediaTime()
         link.isPaused = false
@@ -766,7 +773,7 @@ final class MapboxGlideDriver: NSObject {
     }
 
     func stop() {
-        stillFrames = 0
+        stillSeconds = 0
         link?.invalidate()
         link = nil
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
@@ -812,11 +819,15 @@ final class MapboxGlideDriver: NSObject {
     @objc private func tick(_ link: CADisplayLink) {
         // Nothing to draw yet: idle until a fix wakes the link.
         guard let map, let fix, primed else { idle(link); return }
-        let now = link.timestamp
+        // Everything is worked out for the moment this frame reaches the screen, not the moment
+        // this callback happened to run. Callbacks land a few milliseconds early or late, more
+        // so at 60 Hz on a 120 Hz screen, and sampling the position at that uneven time showed
+        // as a faint shimmer in an otherwise steady glide.
+        let now = link.targetTimestamp
         let dt = min(max(now - lastTick, 0.001), 0.1)
         lastTick = now
 
-        let presentationTime = Date()
+        let presentationTime = Date().addingTimeInterval(min(max(now - CACurrentMediaTime(), 0), 0.05))
         guard let predicted = predictor.coordinate(at: presentationTime) else { idle(link); return }
         let predictedBearing = predictor.bearing(at: presentationTime)
         var predictedLat = predicted.latitude
@@ -896,13 +907,13 @@ final class MapboxGlideDriver: NSObject {
         if recenterOrigin == nil, Self.isStill(moved: moved, turned: turned) {
             idle(link)
         } else {
-            stillFrames = 0
+            stillSeconds = 0
         }
     }
 
     private func idle(_ link: CADisplayLink) {
-        stillFrames += 1
-        if stillFrames >= Self.idleFramesBeforePause { link.isPaused = true }
+        stillSeconds += min(max(link.targetTimestamp - link.timestamp, 1.0 / 120), 0.1)
+        if stillSeconds >= Self.idleSecondsBeforePause { link.isPaused = true }
     }
 
     private static func turn(from: Double, to: Double, fraction: Double) -> Double {

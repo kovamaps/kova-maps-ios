@@ -15,7 +15,8 @@ struct MapboxGlideIdleTests {
         #expect(!MapboxGlideDriver.isStill(moved: 0, turned: 0.5))
     }
 
-    @Test func pausesAfterAQuarterSecondAtMost() {
-        #expect(MapboxGlideDriver.idleFramesBeforePause <= 30)
+    @Test func pausesAfterAQuarterSecondOnAnyScreen() {
+        // A wait in seconds, so 60 Hz and 120 Hz phones rest after the same pause.
+        #expect(MapboxGlideDriver.idleSecondsBeforePause <= 0.25)
     }
 }
