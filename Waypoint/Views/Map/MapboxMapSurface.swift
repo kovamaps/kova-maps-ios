@@ -107,6 +107,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @State private var puckFeed = MapboxPuckFeed()
     @State private var glideDriver = MapboxGlideDriver()
     @State private var cameraReports = MapboxCameraReports()
+    /// Bumped when Low Power Mode or the thermal state changes, to redraw with the new budget.
+    @State private var powerStateTick = 0
     let position: MapCameraPosition
     let flight: MapCameraFlight?
     let mode: MapMode
@@ -172,6 +174,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         return true
     }
 
+    private var fineDetail: Bool {
+        _ = powerStateTick
+        return MapboxFrameRate.showsFineDetail(lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                                               thermalState: ProcessInfo.processInfo.thermalState)
+    }
+
     var body: some View {
         GeometryReader { geometry in
             MapReader { proxy in
@@ -213,10 +221,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                       // the street grid reads at a glance after dark.
                                       roadsBrightness: 0.6,
                                       show3dBuildings: true,
-                                      show3dFacades: true,
+                                      show3dFacades: fineDetail,
                                       show3dLandmarks: true,
                                       show3dTrees: true,
-                                      showLandmarkIcons: true)
+                                      showLandmarkIcons: fineDetail)
                           // Transit takes the faded theme (Apple's muted transit base) and keeps
                           // whatever light you picked — it no longer snaps to day.
                           : .standard(theme: mode == .transit ? .faded : .default,
@@ -227,13 +235,13 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                       // Windows and doors on the buildings and the drawn
                                       // landmark icons, where Mapbox has them: the difference
                                       // between blank blocks and a street you recognise.
-                                      show3dFacades: true,
-                                      showLandmarkIcons: true))
+                                      show3dFacades: fineDetail,
+                                      showLandmarkIcons: fineDetail))
                 // Ask for the display's full rate; the system picks what it can give. Everything
                 // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
                 // and a 120Hz ProMotion one cover the same ground per second. Low Power Mode and
                 // a hot phone ask for 60 instead — see `MapboxFrameRate`.
-                .frameRate(range: 30...120, preferred: MapboxFrameRate.current)
+                .frameRate(range: 30...120, preferred: MapboxFrameRate.current(following: glide))
                 .ornamentOptions(ornaments)
                 .onMapLoadingError { error in
                     // Only imagery matters here; a stray vector tile miss elsewhere isn't news.
@@ -281,6 +289,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     let bearing = event.cameraState.bearing
                     if cameraReports.shouldReport(bearing: bearing) { onBearingChange(bearing) }
                 }
+                // Re-read the power and heat state when either changes, so the rate and the
+                // detail level above follow it without waiting for some other redraw.
+                .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
+                    .merge(with: NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange))
+                    .receive(on: DispatchQueue.main)) { _ in powerStateTick += 1 }
                 .onChange(of: showsTraffic) { _, enabled in
                     if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && enabled) }
                 }
@@ -618,25 +631,36 @@ enum MapboxImageryError {
     }
 }
 
-/// How fast the map and the glide driver ask the display to run.
+/// How fast the map and the glide driver ask the display to run, and how much 3D detail the
+/// map carries.
 ///
-/// 120 Hz on a ProMotion phone roughly doubles the per-frame style writes and camera updates, so
-/// it is only worth it while the phone has the power and thermal room: Low Power Mode and a
-/// serious or critical thermal state ask for 60 instead. Everything animated is driven by
-/// elapsed time, so the slower rate covers the same ground per second.
+/// Profiled on a drive, the app's own code is a percent or two of the main thread; the rest is
+/// the map engine drawing frames. So what the phone spends, and how warm it gets, comes down to
+/// how many frames are asked for and how much is in each one.
+///
+/// 120 Hz is for a finger on the glass, where it can be felt. Following a drive the map moves
+/// a few points a frame for an hour at a stretch, and 60 looks the same for half the work. A
+/// phone that is warming up gets 60 everywhere, and a hot one 30 while following. Everything
+/// animated is driven by elapsed time, so a slower rate covers the same ground per second.
 enum MapboxFrameRate {
-    static func preferred(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState) -> Float {
-        if lowPowerMode { return 60 }
+    static func preferred(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState, following: Bool = false) -> Float {
         switch thermalState {
-        case .serious, .critical: return 60
-        case .nominal, .fair: return 120
+        case .serious, .critical: return following ? 30 : 60
+        case .fair: return 60
+        case .nominal: return lowPowerMode || following ? 60 : 120
         @unknown default: return 60
         }
     }
 
-    static var current: Float {
+    static func current(following: Bool) -> Float {
         preferred(lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
-                  thermalState: ProcessInfo.processInfo.thermalState)
+                  thermalState: ProcessInfo.processInfo.thermalState, following: following)
+    }
+
+    /// Window and door textures on buildings and the drawn landmark icons are the dearest
+    /// things on the map and the first to go when the phone needs the room.
+    static func showsFineDetail(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState) -> Bool {
+        !lowPowerMode && thermalState == .nominal
     }
 }
 
@@ -648,7 +672,7 @@ enum MapboxFrameRate {
 /// the way Apple Maps' dot rides along with the car rather than hopping between fixes.
 @MainActor
 final class MapboxGlideDriver: NSObject {
-    var followsCamera = true { didSet { wake() } }
+    var followsCamera = true { didSet { applied = nil; link?.preferredFrameRateRange = frameRateRange; wake() } }
     var courseUp = false { didSet { wake() } }
     private var link: CADisplayLink?
     /// Frames in a row where nothing visible moved. Past `idleFramesBeforePause` the link pauses,
@@ -671,6 +695,12 @@ final class MapboxGlideDriver: NSObject {
     private var recenterOrigin: CLLocationCoordinate2D?
     private var recenterTime = 0.0
     private var puckBearing = 0.0
+    private struct AppliedCamera: Equatable {
+        var lat, lon, zoom, bearing, pitch: Double
+        var padding: UIEdgeInsets
+    }
+    /// The camera last handed to the map, so an unchanged one isn't sent again.
+    private var applied: AppliedCamera?
     private var lastTick = 0.0
     private var primed = false
 
@@ -688,14 +718,15 @@ final class MapboxGlideDriver: NSObject {
         if let fix { setFix(fix) }
         lastTick = CACurrentMediaTime()
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.preferredFrameRateRange = Self.frameRateRange
+        link.preferredFrameRateRange = frameRateRange
         link.add(to: .main, forMode: .common)
         self.link = link
         observeThrottling()
     }
 
-    private static var frameRateRange: CAFrameRateRange {
-        CAFrameRateRange(minimum: 60, maximum: 120, preferred: MapboxFrameRate.current)
+    private var frameRateRange: CAFrameRateRange {
+        let preferred = MapboxFrameRate.current(following: followsCamera)
+        return CAFrameRateRange(minimum: min(30, preferred), maximum: 120, preferred: preferred)
     }
 
     /// Drops the glide to 60 Hz when Low Power Mode comes on or the phone heats up mid-drive,
@@ -705,7 +736,7 @@ final class MapboxGlideDriver: NSObject {
         let names: [Notification.Name] = [.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification]
         observers = names.map { name in
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.link?.preferredFrameRateRange = Self.frameRateRange }
+                MainActor.assumeIsolated { if let self { self.link?.preferredFrameRateRange = self.frameRateRange } }
             }
         }
     }
@@ -716,6 +747,17 @@ final class MapboxGlideDriver: NSObject {
         guard let link, link.isPaused else { return }
         lastTick = CACurrentMediaTime()
         link.isPaused = false
+    }
+
+    /// True when the dot should stay put: not moving, and the new fix is within GPS wander.
+    nonisolated static func holdsStill(speed: Double, metresOff: Double) -> Bool {
+        speed >= 0 && speed < 0.5 && metresOff < 3
+    }
+
+    nonisolated static func metres(fromLat a: Double, lon b: Double, toLat c: Double, lon d: Double) -> Double {
+        let dLat = (c - a) * 111_320
+        let dLon = (d - b) * 111_320 * cos(a * .pi / 180)
+        return (dLat * dLat + dLon * dLon).squareRoot()
     }
 
     /// True when a frame's change is too small to see: well under a millimetre and a tenth of a degree.
@@ -761,6 +803,7 @@ final class MapboxGlideDriver: NSObject {
 
     func setTarget(_ options: CameraOptions, fix state: MapboxPuckState?) {
         wake()
+        applied = nil
         target = options
         guard let center = options.center, let anchor = state?.coordinate ?? fix?.coordinate else { return }
         offset = (center.latitude - anchor.latitude, center.longitude - anchor.longitude)
@@ -776,8 +819,16 @@ final class MapboxGlideDriver: NSObject {
         let presentationTime = Date()
         guard let predicted = predictor.coordinate(at: presentationTime) else { idle(link); return }
         let predictedBearing = predictor.bearing(at: presentationTime)
-        let predictedLat = predicted.latitude
-        let predictedLon = predicted.longitude
+        var predictedLat = predicted.latitude
+        var predictedLon = predicted.longitude
+        // Stopped (a red light, a car park): GPS still wanders a metre or two a second, and
+        // chasing it kept the whole 3D map redrawing for a dot that isn't going anywhere.
+        // Hold still until the fix has really moved.
+        if Self.holdsStill(speed: fix.speed,
+                           metresOff: Self.metres(fromLat: shownLat, lon: shownLon, toLat: predictedLat, lon: predictedLon)) {
+            predictedLat = shownLat
+            predictedLon = shownLon
+        }
         let follow = 1 - exp(-dt / 0.18)
         let before = (lat: shownLat, lon: shownLon, zoom: zoom, pitch: pitch, bearing: bearing,
                       puck: puckBearing, padding: padding)
@@ -819,7 +870,17 @@ final class MapboxGlideDriver: NSObject {
             if t >= 1 { recenterOrigin = nil }
         }
         if followsCamera {
-            map.setCamera(to: CameraOptions(center: center, padding: padding, zoom: zoom, bearing: bearing, pitch: pitch))
+            // Only when it differs from the last one sent. A fix wakes this loop for half a
+            // second even when nothing moved, and re-sending the same camera made the map
+            // redraw an unchanged scene on every one of those frames.
+            let camera = AppliedCamera(lat: center.latitude, lon: center.longitude, zoom: zoom, bearing: bearing,
+                                       pitch: pitch, padding: padding)
+            if camera != applied {
+                applied = camera
+                map.setCamera(to: CameraOptions(center: center, padding: padding, zoom: zoom, bearing: bearing, pitch: pitch))
+            }
+        } else {
+            applied = nil
         }
 
         var shown = fix

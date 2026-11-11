@@ -3,15 +3,35 @@ import XCTest
 @testable import Waypoint
 
 final class MapboxRenderingPolicyTests: XCTestCase {
-    func testFullRateWhenCoolAndNotInLowPowerMode() {
+    func testFullRateOnlyForBrowsingOnACoolPhone() {
         XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: false, thermalState: .nominal), 120)
-        XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: false, thermalState: .fair), 120)
-    }
-
-    func testSixtyHertzInLowPowerModeOrWhenHot() {
+        XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: false, thermalState: .fair), 60)
         XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: true, thermalState: .nominal), 60)
         XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: false, thermalState: .serious), 60)
         XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: false, thermalState: .critical), 60)
+    }
+
+    func testFollowingADriveRunsAtSixtyAndThirtyWhenHot() {
+        XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: false, thermalState: .nominal, following: true), 60)
+        XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: false, thermalState: .fair, following: true), 60)
+        XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: false, thermalState: .serious, following: true), 30)
+        XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: true, thermalState: .critical, following: true), 30)
+    }
+
+    func testFineDetailOnlyOnACoolPhoneOutOfLowPowerMode() {
+        XCTAssertTrue(MapboxFrameRate.showsFineDetail(lowPowerMode: false, thermalState: .nominal))
+        XCTAssertFalse(MapboxFrameRate.showsFineDetail(lowPowerMode: true, thermalState: .nominal))
+        XCTAssertFalse(MapboxFrameRate.showsFineDetail(lowPowerMode: false, thermalState: .fair))
+    }
+
+    func testDotHoldsStillOnlyWhenStoppedAndWithinGPSWander() {
+        XCTAssertTrue(MapboxGlideDriver.holdsStill(speed: 0, metresOff: 1.5))
+        XCTAssertTrue(MapboxGlideDriver.holdsStill(speed: 0.3, metresOff: 2.9))
+        XCTAssertFalse(MapboxGlideDriver.holdsStill(speed: 0, metresOff: 5))
+        XCTAssertFalse(MapboxGlideDriver.holdsStill(speed: 4, metresOff: 1))
+        // Unknown speed (-1) is not "stopped".
+        XCTAssertFalse(MapboxGlideDriver.holdsStill(speed: -1, metresOff: 1))
+        XCTAssertEqual(MapboxGlideDriver.metres(fromLat: 28.5, lon: -81.4, toLat: 28.5001, lon: -81.4), 11.13, accuracy: 0.05)
     }
 
     func testSatelliteSourceOrRasterErrorsCountAsLostImagery() {

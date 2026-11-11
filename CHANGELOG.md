@@ -6,6 +6,11 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Performance (Mapbox)
+
+- Cooler on a drive. Profiling showed the app's own code is a percent or two of the work and the rest is the map drawing frames, so the budget is now set there: following a trip the map runs at 60 Hz rather than 120, a phone that is warming up gets 60 everywhere and a hot one 30 while following, and window textures and landmark icons step aside in Low Power Mode or once the phone is warm. 120 Hz stays for browsing with a finger on a cool phone.
+- Stopped mid-trip (a red light, a car park) the map now rests. Each one-second location update used to re-send an unchanged camera for half a second, redrawing the whole 3D scene, and GPS wander of a metre or two kept the dot and map creeping.
+
 ### Changed (Mapbox)
 
 - On a trip the location button always returns to the road running straight up the screen. It used to flip the map to north-up when tapped while already following, which left the route running sideways with no obvious way back. North-up stays available from the compass and Settings.
