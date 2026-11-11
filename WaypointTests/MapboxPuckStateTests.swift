@@ -23,6 +23,18 @@ final class MapboxPuckStateTests: XCTestCase {
         XCTAssertTrue(a.rendersSame(as: b))
     }
 
+    /// Heading-up: the arrow is pinned straight up the screen, so a new bearing changes nothing
+    /// drawn; entering or leaving that mode does.
+    func testLockedUprightIgnoresBearingButNotTheModeChange() {
+        var a = state(bearing: 90, navigating: true), b = state(bearing: 140, navigating: true)
+        XCTAssertFalse(a.rendersSame(as: b))
+        a.isLockedUpright = true
+        XCTAssertFalse(a.rendersSame(as: b))
+        b.isLockedUpright = true
+        XCTAssertTrue(a.rendersSame(as: b))
+        XCTAssertNotEqual(a, b)
+    }
+
     func testConeSpreadChangeIsARenderChange() {
         XCTAssertEqual(state(headingAccuracy: 5).coneSpread, 18)
         XCTAssertEqual(state(headingAccuracy: 200).coneSpread, 70)

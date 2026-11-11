@@ -99,6 +99,20 @@ private struct ClearsReservedRegions: ViewModifier {
                         .onChange(of: isEnabled ? Self.inset(in: proxy, applied: trailingInset) : 0, initial: true) { _, inset in
                             if abs(inset - trailingInset) > 0.5 { trailingInset = inset }
                         }
+                        // The status pill comes and goes on its own clock (a card rising, a
+                        // fold, the bar switching between rail and pill) without this view's
+                        // frame changing, so nothing above re-measures. A measurement taken in
+                        // the moment the pill was away then stuck: buttons parked in the middle
+                        // of the map, or a banner run under the clock, until the app was killed.
+                        // Looking again once a second while it matters lets it correct itself.
+                        .task(id: isEnabled) {
+                            guard isEnabled else { return }
+                            while !Task.isCancelled {
+                                try? await Task.sleep(for: .seconds(1))
+                                let inset = Self.inset(in: proxy, applied: trailingInset)
+                                if abs(inset - trailingInset) > 0.5 { trailingInset = inset }
+                            }
+                        }
                 }
             }
             .padding(.trailing, trailingInset)

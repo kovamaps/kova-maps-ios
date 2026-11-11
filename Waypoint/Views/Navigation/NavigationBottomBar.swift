@@ -12,6 +12,10 @@ struct NavigationBottomBar: View {
     var destinationPhone: String?
     var isMuted: Bool = false
     var isDriving = true
+    /// Room for the pulled-up list. On a short screen (closed iPhone Duo) the whole list was
+    /// taller than the space under the turn banner and End Route hung off the bottom of the
+    /// screen; past this height the list scrolls instead.
+    var maxExpandedHeight: CGFloat = .infinity
     var alertsOnly = false
     var onToggleAlertsOnly: () -> Void = {}
     let onEndRoute: () -> Void
@@ -33,7 +37,16 @@ struct NavigationBottomBar: View {
                 .padding(.bottom, isExpanded ? 12 : 10)
 
             if isExpanded {
-                expandedContent
+                // Full-size rows where there's room; tighter rows on a short screen (closed
+                // iPhone Duo) so the whole list and End Route show at once; scrolling only as
+                // the last resort, at very large text sizes.
+                ViewThatFits(in: .vertical) {
+                    expandedContent(compact: false)
+                    expandedContent(compact: true)
+                    ScrollView { expandedContent(compact: true) }
+                        .scrollIndicators(.hidden)
+                }
+                    .frame(maxHeight: maxExpandedHeight)
                     .padding(.horizontal, 14)
                     .padding(.bottom, 16)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
@@ -116,33 +129,34 @@ struct NavigationBottomBar: View {
         }
     }
 
-    private var expandedContent: some View {
-        VStack(spacing: 12) {
-            destinationRow
+    private func expandedContent(compact: Bool) -> some View {
+        VStack(spacing: compact ? 8 : 12) {
+            destinationRow(compact: compact)
 
             VStack(spacing: 0) {
                 if isDriving {
-                actionRow(icon: "plus", tint: .blue, title: "Add Stop", action: onAddStop)
+                actionRow(compact: compact, icon: "plus", tint: .blue, title: "Add Stop", action: onAddStop)
                 Divider().padding(.leading, 56)
                 }
-                shareETARow
+                shareETARow(compact: compact)
                 Divider().padding(.leading, 56)
                 if isDriving {
-                actionRow(icon: "exclamationmark.bubble.fill", tint: .red, title: "Report an Incident", action: onReportIncident)
+                actionRow(compact: compact, icon: "exclamationmark.bubble.fill", tint: .red, title: "Report an Incident", action: onReportIncident)
                 Divider().padding(.leading, 56)
-                actionRow(icon: "light.beacon.max.fill", tint: .pink, title: "Report Speed Trap", action: onReportSpeedTrap)
+                actionRow(compact: compact, icon: "light.beacon.max.fill", tint: .pink, title: "Report Speed Trap", action: onReportSpeedTrap)
                 Divider().padding(.leading, 56)
                 }
-                actionRow(icon: "list.bullet", tint: .blue, title: "Details", action: onShowDetails)
+                actionRow(compact: compact, icon: "list.bullet", tint: .blue, title: "Details", action: onShowDetails)
                 Divider().padding(.leading, 56)
                 actionRow(
+                    compact: compact,
                     icon: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                     tint: .secondary,
                     title: isMuted ? "Sound Off" : "Sound On",
                     action: onToggleMute
                 )
                 if isDriving {
-                    actionRow(icon: "exclamationmark.bubble", tint: .secondary,
+                    actionRow(compact: compact, icon: "exclamationmark.bubble", tint: .secondary,
                               title: alertsOnly ? "Alerts Only: On" : "Alerts Only: Off",
                               action: onToggleAlertsOnly)
                 }
@@ -151,10 +165,10 @@ struct NavigationBottomBar: View {
 
             Button(action: onEndRoute) {
                 Text("End Route")
-                    .font(.title3.weight(.semibold))
+                    .font(compact ? .headline : .title3.weight(.semibold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 15)
+                    .padding(.vertical, compact ? 10 : 15)
                     .background(.red, in: RoundedRectangle(cornerRadius: 16))
             }
             .buttonStyle(.plain)
@@ -162,13 +176,13 @@ struct NavigationBottomBar: View {
         }
     }
 
-    private var destinationRow: some View {
+    private func destinationRow(compact: Bool) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "mappin.circle.fill")
-                .scaledFont(size: 32, relativeTo: .title)
+                .scaledFont(size: compact ? 24 : 32, relativeTo: .title)
                 .foregroundStyle(.white, .pink)
             Text(destinationName)
-                .font(.title3)
+                .font(compact ? .body : .title3)
                 .lineLimit(1)
             Spacer()
             if let phone = destinationPhone, let url = URL(string: "tel:\(phone.filter { !$0.isWhitespace })") {
@@ -185,7 +199,7 @@ struct NavigationBottomBar: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.vertical, compact ? 6 : 10)
         .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
     }
 
@@ -193,7 +207,7 @@ struct NavigationBottomBar: View {
     /// tracking Apple Maps' own Share ETA does, which needs a backend service and deep Messages
     /// integration we don't have. This shares where you're headed and when you'll get there,
     /// once, same as sharing any other piece of text.
-    private var shareETARow: some View {
+    private func shareETARow(compact: Bool) -> some View {
         ShareLink(item: shareText) {
             HStack(spacing: 14) {
                 Image(systemName: "person.crop.circle.badge.plus")
@@ -201,12 +215,12 @@ struct NavigationBottomBar: View {
                     .foregroundStyle(.green)
                     .frame(width: 30)
                 Text("Share Current ETA")
-                    .font(.title3)
+                    .font(compact ? .body : .title3)
                     .foregroundStyle(.primary)
                 Spacer()
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 13)
+            .padding(.vertical, compact ? 7 : 13)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -216,7 +230,7 @@ struct NavigationBottomBar: View {
         "On my way to \(destinationName). ETA \(arrival) (\(minutes) min)."
     }
 
-    private func actionRow(icon: String, tint: Color, title: String, action: @escaping () -> Void) -> some View {
+    private func actionRow(compact: Bool, icon: String, tint: Color, title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 14) {
                 Image(systemName: icon)
@@ -224,12 +238,12 @@ struct NavigationBottomBar: View {
                     .foregroundStyle(tint)
                     .frame(width: 30)
                 Text(title)
-                    .font(.title3)
+                    .font(compact ? .body : .title3)
                     .foregroundStyle(.primary)
                 Spacer()
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 13)
+            .padding(.vertical, compact ? 7 : 13)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

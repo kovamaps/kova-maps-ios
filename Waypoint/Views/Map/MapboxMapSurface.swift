@@ -465,6 +465,7 @@ final class MapboxPuckFeed {
     private var map: MapboxMap?
     private var lastKind: MapboxPuckState.Kind?
     private var lastSpread: Double?
+    private var lastUpright: Bool?
     private var lastPushed: MapboxPuckState?
 
     /// Runs a style edit, logging a failure rather than dropping it silently.
@@ -484,6 +485,7 @@ final class MapboxPuckFeed {
             if map.sourceExists(withId: Self.sourceID) { Self.attempt { try map.removeSource(withId: Self.sourceID) } }
             lastKind = nil
             lastSpread = nil
+            lastUpright = nil
             lastPushed = nil
             return
         }
@@ -499,7 +501,20 @@ final class MapboxPuckFeed {
         // Runs every display frame while gliding. `updateLayer` reads the layer's whole property
         // dictionary back out of the style and decodes it before writing, so the changed
         // properties are written directly instead, with no read.
-        Self.attempt { try map.setLayerProperties(for: Self.symbolID, properties: ["icon-rotate": state.bearing ?? 0]) }
+        // Heading-up: the camera is turning to this same bearing, so the arrow belongs straight
+        // up the screen. Rotating it on the map to match the camera left it visibly crooked on
+        // a real drive whenever the two were a few degrees apart; aligned to the screen it is
+        // upright by construction and needs no write per frame.
+        let upright = state.isLockedUpright
+        if upright != lastUpright {
+            lastUpright = upright
+            Self.attempt { try map.setLayerProperties(for: Self.symbolID, properties: [
+                "icon-rotation-alignment": upright ? "viewport" : "map",
+                "icon-rotate": upright ? 0 : (state.bearing ?? 0),
+            ]) }
+        } else if !upright {
+            Self.attempt { try map.setLayerProperties(for: Self.symbolID, properties: ["icon-rotate": state.bearing ?? 0]) }
+        }
         Self.attempt { try map.setLayerProperties(for: Self.layerID, properties: [
             "location": [state.coordinate.latitude, state.coordinate.longitude, 0],
             "bearing": state.bearing ?? 0,
@@ -511,6 +526,7 @@ final class MapboxPuckFeed {
         lastKind = kind
         let spread = state.coneSpread
         lastSpread = spread
+        lastUpright = nil
         if map.layerExists(withId: Self.layerID) { Self.attempt { try map.removeLayer(withId: Self.layerID) } }
         let images: [(String, UIImage?)] = [
             ("waypoint-puck-dot", MapboxPuckImages.dot),

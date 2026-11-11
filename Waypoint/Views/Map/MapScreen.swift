@@ -867,6 +867,23 @@ struct MapScreen: View {
         return (isTransit ? transitCardHeight : navBarHeight) + 14
     }
 
+    /// Bottom edge of the turn banner in the trip overlay's own (safe-area) space.
+    private var navigationBannerBottom: CGFloat {
+        max(0, navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin - topSafeArea : 0))
+    }
+
+    /// Whether the floating trip buttons (three stacked on the right) have room between the
+    /// turn banner and the trip card. With the card pulled up on a short screen they don't.
+    private var navigationControlsFit: Bool {
+        screenHeight - bottomControlClearance - 150 >= navigationBannerBottom + 6
+    }
+
+    /// The speed-limit sign hangs under the banner; with the card pulled up it was half
+    /// hidden behind the card's top edge.
+    private var speedLimitSignFits: Bool {
+        navigationBannerBottom + 96 <= screenHeight - bottomControlClearance
+    }
+
     /// Wide enough for the search page to sit beside the map rather than over it.
     private var isWideLayout: Bool { screenWidth >= 600 }
 
@@ -2261,7 +2278,13 @@ struct MapScreen: View {
 
                 Spacer()
 
-                VStack(spacing: 8) {
+                // Closed iPhone Duo with a card up: stacked, the compass reached a few points
+                // under the status pill, and the whole column then stepped left of the pill
+                // into the middle of the map. Beside the location button it stays clear.
+                let compassLayout = usesInlineCard && isSearchSheetPresented
+                    ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 8))
+                    : AnyLayout(VStackLayout(spacing: 8))
+                compassLayout {
                     if isMapRotated {
                         CompassRoseButton(heading: currentCamera?.heading ?? 0) {
                             // Straightening the map is also how you leave compass mode. Without
@@ -2428,6 +2451,8 @@ struct MapScreen: View {
             coordinate: puckCoordinate(for: location),
             bearing: bearing,
             isNavigating: navigating,
+            isLockedUpright: !isCameraUserControlled
+                && (navigating ? !isNavigationNorthUp : trackingMode == .followHeading),
             headingAccuracy: viewModel.currentHeadingAccuracy ?? 30,
             accuracyMetres: viewModel.horizontalAccuracy,
             timestamp: location.timestamp, speed: location.speed,
@@ -2573,6 +2598,12 @@ struct MapScreen: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.bottom, bottomControlClearance)
+                    // Pulled up, the trip card pushed these under the turn banner and the
+                    // status pill; they come back when it is lowered.
+                    .opacity(navigationControlsFit ? 1 : 0)
+                    .allowsHitTesting(navigationControlsFit)
+                    .accessibilityHidden(!navigationControlsFit)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: navigationControlsFit)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: navBarHeight)
                 }
 
@@ -2658,7 +2689,7 @@ struct MapScreen: View {
                                 .padding(.top, 6)
                         }
 
-                        if directionsViewModel.mode == .automobile, Preferences.showsSpeedLimit(), let limit = speedLimitService.display {
+                        if directionsViewModel.mode == .automobile, Preferences.showsSpeedLimit(), speedLimitSignFits, let limit = speedLimitService.display {
                             HStack {
                                 SpeedLimitSign(speedLimit: limit.value, unitLabel: limit.unit)
                                     .padding(.leading, 16)
@@ -2695,6 +2726,7 @@ struct MapScreen: View {
                             destinationName: navigationViewModel.destinationName,
                             isMuted: voiceGuidance.isMuted,
                             isDriving: directionsViewModel.mode == .automobile,
+                            maxExpandedHeight: max(160, screenHeight - navigationBannerBottom - 176),
                             alertsOnly: voiceGuidance.alertsOnly,
                             onToggleAlertsOnly: {
                                 voiceGuidance.stop()

@@ -10,6 +10,10 @@ struct MapboxPuckState: Equatable {
     /// Direction of travel while navigating, or the compass heading while browsing. Nil hides the cone.
     var bearing: Double?
     var isNavigating: Bool
+    /// True while the map is being turned to this bearing (heading-up on a trip, compass mode
+    /// while browsing). The artwork is then drawn pointing straight up the screen instead of
+    /// being rotated to match the camera, so the two can never disagree.
+    var isLockedUpright = false
     var headingAccuracy: Double
     var accuracyMetres: Double
     var timestamp: Date = .distantPast
@@ -19,6 +23,7 @@ struct MapboxPuckState: Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.coordinate.latitude == rhs.coordinate.latitude && lhs.coordinate.longitude == rhs.coordinate.longitude
             && lhs.bearing == rhs.bearing && lhs.isNavigating == rhs.isNavigating
+            && lhs.isLockedUpright == rhs.isLockedUpright
             && lhs.headingAccuracy == rhs.headingAccuracy && lhs.accuracyMetres == rhs.accuracyMetres
             && lhs.timestamp == rhs.timestamp && lhs.speed == rhs.speed
             && lhs.predictionPath.elementsEqual(rhs.predictionPath, by: { $0.latitude == $1.latitude && $0.longitude == $1.longitude })
@@ -36,7 +41,8 @@ struct MapboxPuckState: Equatable {
     /// feed the glide driver, so a fix that changes just those needn't touch the map's layers.
     func rendersSame(as other: Self) -> Bool {
         coordinate.latitude == other.coordinate.latitude && coordinate.longitude == other.coordinate.longitude
-            && bearing == other.bearing && kind == other.kind && coneSpread == other.coneSpread
+            && kind == other.kind && coneSpread == other.coneSpread && isLockedUpright == other.isLockedUpright
+            && (isLockedUpright || bearing == other.bearing)
             && Self.shownAccuracy(accuracyMetres) == Self.shownAccuracy(other.accuracyMetres)
     }
 

@@ -6,6 +6,13 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Fixed (Mapbox)
+
+- Closed iPhone Duo, trip card pulled up: the list uses tighter rows so everything down to End Route shows at once, with no scrolling and nothing hanging off the bottom of the screen; the three floating trip buttons and the speed-limit sign step out of the way instead of sliding under the status pill and the card.
+- Heading-up arrow is pinned straight up the screen instead of being turned on the map to match the camera, which left it a few degrees crooked on a real drive. Same for the cone in compass mode.
+- Closed iPhone Duo with a place card up: the compass sits beside the location button, so the button column no longer jumps to the middle of the map.
+- Buttons and the turn banner re-check where the status pill is once a second, so a measurement taken while the pill was away corrects itself instead of sticking until the app is restarted.
+
 ## [1.0.0] build 5 - 2026-11-09
 
 ### Added (Mapbox)
