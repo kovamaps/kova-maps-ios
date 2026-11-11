@@ -8,6 +8,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ### Added (Mapbox)
 
+- Neighbourhood-street speed limits for Orlando and Orange County, Seminole County, the City of Tampa and Miami-Dade, from each government's own street file: 227,000 roads added to our database beside the state's record, which still wins where both cover a road. The app now asks the database through one function (`speed_limits_in_box`) that returns a whole city square at once. See docs/SPEED_LIMITS.md.
 - The Transit map now works in Florida: SunRail, Brightline, Tri-Rail, Miami's Metrorail and Metromover, Tampa's streetcar and Jacksonville's Skyway drawn as lines, with their stations, and bus stops with route numbers at street zoom for 23 agencies statewide (37,341 stops). The data lives in our database (`transit_stops`, `transit_lines`), filled from each agency's public timetable by `Scripts/import_gtfs.py`, so adding a city is an import, not an app update. See docs/TRANSIT.md.
 
 ### Added (Florida)

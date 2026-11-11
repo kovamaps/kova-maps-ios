@@ -297,6 +297,39 @@ create table if not exists public.speed_limit_segments (
 
 create index if not exists speed_limit_segments_box on public.speed_limit_segments (south, north, west, east);
 
+-- County and city street records are a routing estimate of the posted limit, not a survey of
+-- signs, so they are marked not authoritative: the app shows them where nothing better exists,
+-- and a state record or a limit someone tagged from the sign wins over them.
+alter table public.speed_limit_segments add column if not exists authoritative boolean not null default true;
+
+-- With neighbourhood streets in, a city square holds thousands of rows. This index answers
+-- "which boxes overlap this one" directly; the four-column one above cannot.
+create index if not exists speed_limit_segments_overlap on public.speed_limit_segments
+    using gist (box(point(west, south), point(east, north)));
+
+-- Every stored road whose box overlaps the given one, as one JSON array of
+-- {"mph", "path", "authoritative"}, authoritative rows first. One value rather than rows, so
+-- the API's 1,000-row page limit does not cut a city square short. Capped at 8,000.
+create or replace function public.speed_limits_in_box(
+    p_south double precision, p_west double precision, p_north double precision, p_east double precision,
+    p_max integer default 6000)
+returns jsonb
+language sql stable
+set search_path = public
+as $$
+    select coalesce(jsonb_agg(jsonb_build_object('mph', t.mph, 'path', t.path, 'authoritative', t.authoritative)), '[]'::jsonb)
+    from (
+        select s.mph, s.path, s.authoritative
+        from public.speed_limit_segments s
+        where box(point(s.west, s.south), point(s.east, s.north)) && box(point(p_west, p_south), point(p_east, p_north))
+        order by s.authoritative desc, s.id
+        limit least(greatest(p_max, 1), 8000)
+    ) t
+$$;
+
+grant execute on function public.speed_limits_in_box(double precision, double precision, double precision, double precision, integer)
+    to anon, authenticated;
+
 alter table public.speed_limit_segments enable row level security;
 
 -- Posted limits are public record; anyone with the app may read them. Only imports write.

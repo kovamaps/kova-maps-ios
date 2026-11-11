@@ -156,7 +156,9 @@ final class SpeedLimitService {
     static let overpassElementCap = 4_000
     static let nycFeatureCap = 5_000
 
-    static let kovaRowCap = 1_000
+    /// The most roads asked for in one go; a batch of four tiles over dense Miami holds about
+    /// 3,600. The function itself stops at 8,000.
+    static let kovaRowCap = 6_000
 
     static func tileTouchesFlorida(_ key: String) -> Bool {
         guard let box = bounds(forTile: key) else { return false }
@@ -738,26 +740,25 @@ final class SpeedLimitService {
 
     /// The request for every stored road whose box overlaps the given one. Nil when the app was
     /// built without a backend, which just means this source has nothing to say.
+    ///
+    /// Goes through the `speed_limits_in_box` function rather than reading the table: with
+    /// neighbourhood streets loaded a city square holds thousands of roads, and the function
+    /// answers in one value, state records first, where a table read stops at 1,000 rows.
     static func kovaRequest(south: Double, west: Double, north: Double, east: Double, limit: Int) -> URLRequest? {
         guard let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
               let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
               !anonKey.isEmpty, anonKey != "YOUR_SUPABASE_ANON_KEY",
               let base = SupabaseBackend.projectURL(from: rawURL),
-              var components = URLComponents(
-                string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                    + "/rest/v1/speed_limit_segments") else { return nil }
-        // Two boxes overlap when each starts before the other ends.
-        components.queryItems = [
-            URLQueryItem(name: "select", value: "mph,path"),
-            URLQueryItem(name: "south", value: "lte.\(north)"),
-            URLQueryItem(name: "north", value: "gte.\(south)"),
-            URLQueryItem(name: "west", value: "lte.\(east)"),
-            URLQueryItem(name: "east", value: "gte.\(west)"),
-            URLQueryItem(name: "limit", value: "\(limit)")
-        ]
-        guard let url = components.url else { return nil }
+              let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            + "/rest/v1/rpc/speed_limits_in_box"),
+              let body = try? JSONSerialization.data(withJSONObject: [
+                "p_south": south, "p_west": west, "p_north": north, "p_east": east, "p_max": limit,
+              ]) else { return nil }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 15
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(anonKey, forHTTPHeaderField: "apikey")
         request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
         return request
@@ -767,6 +768,9 @@ final class SpeedLimitService {
         let mph: Int
         /// [[longitude, latitude], ...]
         let path: [[Double]]
+        /// False for county and city street records, which estimate the posted limit. Missing
+        /// means a state record.
+        let authoritative: Bool?
     }
 
     /// Turns the table's rows into roads. Separate from the network call so it can be tested
@@ -779,7 +783,7 @@ final class SpeedLimitService {
             return RoadSegment(
                 coordinates: line.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) },
                 kph: Int((Double(row.mph) * 1.60934).rounded()),
-                isAuthoritative: true
+                isAuthoritative: row.authoritative ?? true
             )
         }
         return (segments, rows.count)
@@ -816,15 +820,16 @@ final class SpeedLimitService {
         let pad = 0.0006
         guard let request = Self.kovaRequest(
             south: coordinate.latitude - pad, west: coordinate.longitude - pad,
-            north: coordinate.latitude + pad, east: coordinate.longitude + pad, limit: 50) else { return .noData }
+            north: coordinate.latitude + pad, east: coordinate.longitude + pad, limit: 200) else { return .noData }
         do {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
                   !Task.isCancelled, let parsed = Self.parseKovaRows(data) else { return .failed }
-            let nearest = parsed.segments
-                .map { (distance: Self.distance(from: coordinate, to: $0.coordinates), kph: $0.kph) }
+            let near = parsed.segments
+                .map { (distance: Self.distance(from: coordinate, to: $0.coordinates), kph: $0.kph, sure: $0.isAuthoritative) }
                 .filter { $0.distance <= 40 }
-                .min { $0.distance < $1.distance }
+            // The state's record for a road beats a county's estimate of the street beside it.
+            let nearest = near.filter(\.sure).min { $0.distance < $1.distance } ?? near.min { $0.distance < $1.distance }
             return nearest.map { .found($0.kph) } ?? .noData
         } catch {
             return .failed

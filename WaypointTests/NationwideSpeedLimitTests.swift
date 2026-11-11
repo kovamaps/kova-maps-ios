@@ -46,6 +46,19 @@ final class NationwideSpeedLimitTests: XCTestCase {
         XCTAssertNil(SpeedLimitService.parseKovaRows(Data(#"{"message":"nope"}"#.utf8)))
     }
 
+    /// County and city street records estimate the posted limit; they rank with OpenStreetMap,
+    /// below the state's own record.
+    func testCountyStreetRowsAreNotAuthoritative() throws {
+        let reply = Data(#"""
+        [{"mph":40,"path":[[-81.3790,28.5530],[-81.3790,28.5560]],"authoritative":true},
+         {"mph":25,"path":[[-81.3800,28.5421],[-81.3800,28.5431]],"authoritative":false}]
+        """#.utf8)
+        let parsed = try XCTUnwrap(SpeedLimitService.parseKovaRows(reply))
+        XCTAssertEqual(parsed.segments.map(\.isAuthoritative), [true, false])
+        XCTAssertEqual(parsed.segments.map(\.tier), [2, 0])
+        XCTAssertEqual(parsed.segments[1].kph, 40)     // 25 mph
+    }
+
     func testMapboxURLBuiltOnlyWithTokenAndEnoughPoints() {
         let points = [coordinate(34.05, -118.24), coordinate(34.06, -118.25)]
         let url = SpeedLimitService.mapboxMatchingURL(for: points, token: "pk.test")

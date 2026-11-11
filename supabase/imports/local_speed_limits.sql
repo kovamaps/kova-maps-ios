@@ -1,0 +1,67 @@
+-- County and city street speed limits -> public.speed_limit_segments (authoritative = false).
+--
+-- Each source is a public ArcGIS street-centreline layer with a speed field. Run in the
+-- Supabase SQL editor: the function below, then ONE call at a time from the list at the
+-- bottom (the editor times out on long runs, so big layers go in slices of 15 pages of 2,000).
+-- Safe to re-run: rows are matched on (source, source_id). Re-run every few months.
+--
+-- Loaded 2026-11-11: Orlando / Orange County, Seminole County, City of Tampa, Miami-Dade.
+-- Not found yet: Osceola (Kissimmee), an official Jacksonville layer. Hillsborough County's
+-- layer only has an estimated speed, so it is left out.
+
+create extension if not exists http with schema extensions;
+
+create or replace function pg_temp.import_arcgis_speeds(
+    p_source text, p_county text, p_url text, p_oid text, p_speed text, p_name text,
+    p_first_page int, p_pages int)
+returns int language plpgsql as $f$
+declare
+  off int := p_first_page * 2000;
+  body jsonb;
+  n int;
+  total int := 0;
+  i int := 0;
+  q text;
+begin
+  perform extensions.http_set_curlopt('CURLOPT_TIMEOUT', '90');
+  q := p_url || '/query?where=' || p_speed || '%3E%3D5+AND+' || p_speed || '%3C%3D90&outFields='
+       || p_oid || ',' || p_speed || ',' || p_name
+       || '&outSR=4326&geometryPrecision=5&maxAllowableOffset=0.00003&orderByFields=' || p_oid
+       || '&resultRecordCount=2000&f=json&resultOffset=';
+  while i < p_pages loop
+    select content::jsonb into body from extensions.http_get(q || off);
+    n := jsonb_array_length(coalesce(body->'features', '[]'::jsonb));
+    exit when n = 0;
+    insert into public.speed_limit_segments
+        (region, source, source_id, mph, road, county, path, south, west, north, east, authoritative)
+    select 'FL', p_source, (f->'attributes'->>p_oid) || '-' || (p.ord - 1),
+           round((f->'attributes'->>p_speed)::numeric)::smallint,
+           nullif(btrim(f->'attributes'->>p_name), ''), p_county,
+           p.path, b.south, b.west, b.north, b.east, false
+    from jsonb_array_elements(body->'features') f
+    cross join lateral jsonb_array_elements(f->'geometry'->'paths') with ordinality p(path, ord)
+    cross join lateral (
+      select min((pt->>1)::float8) south, min((pt->>0)::float8) west,
+             max((pt->>1)::float8) north, max((pt->>0)::float8) east
+      from jsonb_array_elements(p.path) pt) b
+    where round((f->'attributes'->>p_speed)::numeric) between 5 and 90 and jsonb_array_length(p.path) > 1
+    on conflict (source, source_id) do update set
+      mph = excluded.mph, road = excluded.road, county = excluded.county, path = excluded.path,
+      south = excluded.south, west = excluded.west, north = excluded.north, east = excluded.east,
+      authoritative = false, updated_at = now();
+    total := total + n;
+    off := off + n;
+    i := i + 1;
+  end loop;
+  return total;
+end $f$;
+
+-- One at a time. Arguments: source, county, layer URL, id field, speed field, name field,
+-- first page, pages. A call that returns fewer than pages x 2,000 reached the end.
+-- select pg_temp.import_arcgis_speeds('orlando-streets', 'ORANGE', 'https://services5.arcgis.com/mMuoPCaIYD4wEgDl/arcgis/rest/services/Streets/FeatureServer/0', 'Object_ID', 'SPEED', 'StreetName', 0, 15);   -- then 15, 30
+-- select pg_temp.import_arcgis_speeds('seminole-streets', 'SEMINOLE', 'https://services.arcgis.com/XK7Y8pE5CiojuXeU/arcgis/rest/services/Street_Maintain_WFL1/FeatureServer/4', 'FID', 'SpeedLimit', 'Street', 0, 15);
+-- select pg_temp.import_arcgis_speeds('tampa-centerline', 'HILLSBOROUGH', 'https://arcgis.tampagov.net/arcgis/rest/services/OpenData/StreetsandAddresses/MapServer/2', 'OBJECTID', 'SpeedLimit', 'FULLNAME', 0, 15);
+-- select pg_temp.import_arcgis_speeds('miamidade-streets', 'MIAMI-DADE', 'https://services.arcgis.com/8Pc9XBTAsYuxx9Ny/arcgis/rest/services/StreetNetwork_gdb/FeatureServer/0', 'OBJECTID', 'SPEEDLIMIT', 'SNAME', 0, 15);   -- then 15, 30, 45
+
+-- When finished: the fetch extension is only needed for imports.
+-- drop extension if exists http;
