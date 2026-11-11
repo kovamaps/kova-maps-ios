@@ -215,7 +215,8 @@ final class SpeedLimitService {
 
     /// Converted for display in the device's own units.
     var display: (value: Int, unit: String)? {
-        guard let speedLimitKph else { return nil }
+        // Switched off from Kova Tower: no sign, and (below) nothing fetched.
+        guard RemoteFlags.allows(.speedLimits), let speedLimitKph else { return nil }
         if usesMiles {
             return (Int((Double(speedLimitKph) * 0.621371).rounded()), "mph")
         }
@@ -242,6 +243,7 @@ final class SpeedLimitService {
     /// it: at most one request every 10s, and only after moving 80m — about one city block, so a
     /// turn onto a new street resolves quickly without firing on every GPS tick.
     func refreshIfNeeded(at location: CLLocation) async {
+        guard RemoteFlags.allows(.speedLimits) else { return }
         // The prefetched table answers instantly and works with no signal, so it goes first and
         // short-circuits everything below — including the throttle, since there's nothing to be
         // gentle with.
@@ -276,6 +278,7 @@ final class SpeedLimitService {
     /// `metresRemaining` is what navigation already tracks, so "have I run out of prefetched road"
     /// is a comparison rather than another geometry walk.
     func prefetch(along coordinates: [CLLocationCoordinate2D], metresRemaining: Double) {
+        guard RemoteFlags.allows(.speedLimits) else { return }
         // Still well inside the stretch already pulled.
         if let until = tableValidUntilMetresRemaining, metresRemaining > until + 2_000 { return }
         guard prefetchTask == nil || prefetchTask?.isCancelled == true else { return }

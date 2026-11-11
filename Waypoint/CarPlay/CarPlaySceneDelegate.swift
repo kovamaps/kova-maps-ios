@@ -15,6 +15,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didConnect interfaceController: CPInterfaceController,
         to window: CPWindow
     ) {
+        // Switched off from Kova Tower: a plain notice instead of the map, and none of the
+        // car screen's location or routing work starts.
+        guard RemoteFlags.allows(.carPlay) else {
+            window.rootViewController = CarPlayUnavailableViewController()
+            interfaceController.setRootTemplate(CPMapTemplate(), animated: false, completion: nil)
+            return
+        }
         let mapViewController = CarPlayMapViewController()
         window.rootViewController = mapViewController
         self.mapViewController = mapViewController
@@ -40,5 +47,28 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didChangeSafeAreaInsets insets: UIEdgeInsets
     ) {
         controller?.updateSafeArea(insets)
+    }
+}
+
+/// What the car screen shows while CarPlay is switched off from Kova Tower.
+final class CarPlayUnavailableViewController: UIViewController {
+    static let message = "Kova is unavailable in the car right now"
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        let label = UILabel()
+        label.text = Self.message
+        label.textColor = .white
+        label.font = .preferredFont(forTextStyle: .title2)
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            label.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            label.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+        ])
     }
 }

@@ -967,7 +967,7 @@ struct MapScreen: View {
             glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion,
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
-            showsTraffic: Preferences.showsTraffic(),
+            showsTraffic: Preferences.showsTraffic() && RemoteFlags.allows(.trafficColoring),
             topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 8,
             ornamentBottomInset: isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
@@ -1485,7 +1485,9 @@ struct MapScreen: View {
             hasSelectedPlace: searchViewModel.selectedResult != nil,
             isBrowsingCategory: searchViewModel.activeCategory != nil
         )
-        .drawsSystemwideTransit
+        // Tower's transit switch hides the whole layer, New York's bundled one included, and
+        // (through `transit.cameraChanged`) stops the stop and line requests.
+        .drawsSystemwideTransit && RemoteFlags.allows(.transit)
     }
 
     /// Apple's subway lines thicken as you zoom in rather than holding one width across every
@@ -2506,7 +2508,8 @@ struct MapScreen: View {
         after progressIndex: Int? = nil,
         from carPoint: CLLocationCoordinate2D? = nil
     ) -> some MapboxMaps.MapContent {
-        ForEvery(route.congestionSpans) { span in
+        // Switched off from Kova Tower: the route is drawn in its plain colour.
+        ForEvery(RemoteFlags.allows(.trafficColoring) ? route.congestionSpans : []) { span in
             let ahead = RoundedPathCache.rounded(span.coordinates(after: progressIndex, startingAt: carPoint))
             if let color = span.level.overlayColor, ahead.count > 1 {
                 MapboxRouteLine(coordinates: ahead)

@@ -137,9 +137,9 @@ final class SearchViewModel {
             do {
                 let places = try await categorySearch(includedTypes, coordinate)
                 if Task.isCancelled { return }
-                categoryResults = places
+                categoryResults = places.filtered(primarilyOf: includedTypes)
                 if places.isEmpty {
-                    categoryErrorMessage = "No \(title.lowercased()) found nearby."
+                    categoryErrorMessage = "No \(title.lowercased()) found within 30 miles."
                 }
             } catch {
                 if Task.isCancelled { return }
@@ -164,8 +164,15 @@ final class SearchViewModel {
     // their own (default-valued) initializers have already run.
     init(categorySearch: (@MainActor ([String], CLLocationCoordinate2D) async throws -> [DetailedPlace])? = nil) {
         self.categorySearch = categorySearch ?? { types, coordinate in
-            try await GooglePlacesService().searchNearby(
+            let service = GooglePlacesService()
+            let places = try await service.searchNearby(
                 includedTypes: types, coordinate: coordinate, radius: 5000, maxResults: 20
+            )
+            // Outside a city 5 km can be empty fields. Widen once, to Google's 50 km maximum,
+            // so a rural search still finds the nearest town instead of a dead end.
+            guard places.isEmpty, !Task.isCancelled else { return places }
+            return try await service.searchNearby(
+                includedTypes: types, coordinate: coordinate, radius: 50_000, maxResults: 20
             )
         }
         syncCoordinator = SyncCoordinator(favoritesStore: favoritesStore, recentsStore: recentsStore)

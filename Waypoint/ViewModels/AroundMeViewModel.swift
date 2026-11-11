@@ -62,11 +62,17 @@ final class AroundMeViewModel {
             isLoading = true
             defer { isLoading = false }
             do {
-                let places = try await service.searchNearby(
+                var places = try await service.searchNearby(
                     includedTypes: category.includedTypes, coordinate: coordinate, radius: 8000, maxResults: 10
                 )
+                // Rural areas: widen once to Google's 50 km maximum rather than showing nothing.
+                if places.isEmpty, !Task.isCancelled {
+                    places = try await service.searchNearby(
+                        includedTypes: category.includedTypes, coordinate: coordinate, radius: 50_000, maxResults: 10
+                    )
+                }
                 if Task.isCancelled { return }
-                results = places
+                results = places.filtered(primarilyOf: category.includedTypes)
             } catch {
                 if Task.isCancelled { return }
                 errorMessage = "Couldn't load nearby \(category.title.lowercased())."

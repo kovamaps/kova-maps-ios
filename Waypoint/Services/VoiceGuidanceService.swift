@@ -39,6 +39,8 @@ final class VoiceGuidanceService {
     }
 
     func speak(_ text: String, isAlert: Bool = false) {
+        // Switched off from Kova Tower: nothing is spoken; the banner and the map carry on.
+        guard RemoteFlags.allows(.voiceGuidance) else { return }
         guard !isMuted, !alertsOnly || isAlert else { return }
         sessionQueue.async {
             let session = AVAudioSession.sharedInstance()

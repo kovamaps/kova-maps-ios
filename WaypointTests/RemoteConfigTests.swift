@@ -70,9 +70,101 @@ final class RemoteConfigTests: XCTestCase {
         XCTAssertFalse(config.allows(.feedback))
         XCTAssertTrue(config.allows(.trafficReports))
         config.maintenance.enabled = true
-        for feature in [RemoteConfig.Feature.indoorMaps, .trafficReports, .feedback, .incidentFeeds, .sync] {
+        for feature in [RemoteConfig.Feature.indoorMaps, .trafficReports, .feedback, .incidentFeeds, .sync, .transit] {
             XCTAssertFalse(config.allows(feature))
         }
+        // Maintenance never silences the voice, hides the limit or blanks the car mid-drive.
+        for feature in [RemoteConfig.Feature.speedLimits, .trafficColoring, .voiceGuidance, .carPlay] {
+            XCTAssertTrue(config.allows(feature))
+        }
+    }
+
+    private func config(_ json: String) throws -> RemoteConfig {
+        try XCTUnwrap(RemoteConfig.parse(Data(json.utf8)))
+    }
+
+    /// Each of Tower's switches: absent means on, true means on, false means off.
+    func testEverySwitchDefaultsOnAndTurnsOffOnlyOnFalse() throws {
+        let keys: [(RemoteConfig.Feature, String)] = [
+            (.indoorMaps, "indoor_maps"), (.trafficReports, "traffic_reports"), (.feedback, "feedback"),
+            (.incidentFeeds, "incident_feeds"), (.sync, "sync"), (.speedLimits, "speed_limits"),
+            (.trafficColoring, "traffic_coloring"), (.transit, "transit"),
+            (.voiceGuidance, "voice_guidance"), (.carPlay, "carplay"),
+        ]
+        XCTAssertEqual(Set(keys.map(\.1)).count, RemoteConfig.Feature.allCases.count)
+        let absent = try config(#"[{"key":"features","value":{}}]"#)
+        let noRow = try config("[]")
+        for (feature, key) in keys {
+            XCTAssertTrue(absent.allows(feature), "\(key) absent")
+            XCTAssertTrue(noRow.allows(feature), "\(key) with no features row")
+            XCTAssertTrue(try config(#"[{"key":"features","value":{"\#(key)":true}}]"#).allows(feature), "\(key) true")
+            let off = try config(#"[{"key":"features","value":{"\#(key)":false}}]"#)
+            XCTAssertFalse(off.allows(feature), "\(key) false")
+            // A wrongly typed value is not an explicit false.
+            XCTAssertTrue(try config(#"[{"key":"features","value":{"\#(key)":"no"}}]"#).allows(feature), "\(key) garbage")
+            // Switching one off leaves the others on.
+            for (other, _) in keys where other != feature { XCTAssertTrue(off.allows(other)) }
+            XCTAssertEqual(RemoteConfig.Features.key(for: feature), key)
+        }
+    }
+
+    func testIOSOverrideCanOnlyTakeAway() throws {
+        let overridden = try config(#"""
+        [{"key":"features","value":{"transit":true,"sync":false}},
+         {"key":"platform_overrides","value":{
+            "ios":{"features":{"transit":false,"sync":true,"carplay":"nope"},"maintenance":{"enabled":false,"message":""}},
+            "android":{"features":{"voice_guidance":false},"maintenance":{"enabled":true,"message":"Android only"}}}}]
+        """#)
+        XCTAssertFalse(overridden.allows(.transit))        // off for iOS only
+        XCTAssertFalse(overridden.allows(.sync))           // an override can't switch a global off back on
+        XCTAssertTrue(overridden.allows(.carPlay))         // malformed entry ignored
+        XCTAssertTrue(overridden.allows(.voiceGuidance))   // another platform's switch
+        XCTAssertFalse(overridden.maintenance.enabled)     // another platform's maintenance
+
+        // No entry, or a malformed one: the global values stand.
+        for value in [#"{}"#, #"{"ios":"broken"}"#, #"{"ios":{"features":[1,2]}}"#, #""text""#] {
+            let c = try config(#"[{"key":"platform_overrides","value":\#(value)}]"#)
+            for feature in RemoteConfig.Feature.allCases { XCTAssertTrue(c.allows(feature), value) }
+            XCTAssertFalse(c.maintenance.enabled)
+        }
+    }
+
+    func testIOSMaintenanceAndAnnouncementOverrides() throws {
+        let own = try config(#"""
+        [{"key":"maintenance","value":{"enabled":false,"message":"Global"}},
+         {"key":"announcement","value":{"enabled":true,"title":"Everyone","body":""}},
+         {"key":"platform_overrides","value":{"ios":{
+            "maintenance":{"enabled":true,"message":"iPhone fix in progress"},
+            "announcement":{"enabled":true,"title":"iPhone only","body":""}}}}]
+        """#)
+        XCTAssertTrue(own.maintenance.enabled)
+        XCTAssertEqual(own.maintenance.message, "iPhone fix in progress")
+        XCTAssertEqual(own.announcement.title, "iPhone only")
+        XCTAssertFalse(own.allows(.sync))                  // maintenance pauses server features
+        XCTAssertEqual(RemoteConfigService.gate(config: own, appVersion: "1.0.0", confirmed: true, navigating: false), .maintenance)
+
+        // Global maintenance still applies when the platform's is off, and a platform
+        // announcement that isn't live gives way to the global one.
+        let global = try config(#"""
+        [{"key":"maintenance","value":{"enabled":true,"message":"Global"}},
+         {"key":"announcement","value":{"enabled":true,"title":"Everyone","body":""}},
+         {"key":"platform_overrides","value":{"ios":{"maintenance":{"enabled":false,"message":""},"announcement":{"enabled":false}}}}]
+        """#)
+        XCTAssertTrue(global.maintenance.enabled)
+        XCTAssertEqual(global.maintenance.message, "Global")
+        XCTAssertEqual(global.announcement.title, "Everyone")
+
+        // What build 5 saved on disk has no override; it must still load.
+        let cached = try JSONDecoder().decode(RemoteConfig.self, from: Data(
+            #"{"maintenance":{"enabled":false,"message":""},"minimumVersion":{"message":""},"latestVersion":{"message":""},"features":{"sync":false},"announcement":{"enabled":false,"title":"","body":"","level":"info"}}"#.utf8))
+        XCTAssertFalse(cached.allows(.sync))
+        XCTAssertTrue(cached.allows(.carPlay))
+        // And the new shape survives the cache.
+        XCTAssertEqual(try JSONDecoder().decode(RemoteConfig.self, from: JSONEncoder().encode(own)), own)
+    }
+
+    func testCarScreenNoticeWording() {
+        XCTAssertEqual(CarPlayUnavailableViewController.message, "Kova is unavailable in the car right now")
     }
 
     func testAnnouncementWindow() {

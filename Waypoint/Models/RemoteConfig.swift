@@ -31,10 +31,49 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         var feedback = true
         var incidentFeeds = true
         var sync = true
+        // Added in Tower's Nov 11 2026 controls. A key Tower doesn't send means on.
+        var speedLimits = true
+        var trafficColoring = true
+        var transit = true
+        var voiceGuidance = true
+        var carPlay = true
 
         enum CodingKeys: String, CodingKey {
             case indoorMaps = "indoor_maps", trafficReports = "traffic_reports", feedback
             case incidentFeeds = "incident_feeds", sync
+            case speedLimits = "speed_limits", trafficColoring = "traffic_coloring", transit
+            case voiceGuidance = "voice_guidance", carPlay = "carplay"
+        }
+
+        /// The stored key for each switch, as Tower names it (also what a platform override uses).
+        static func key(for feature: RemoteConfig.Feature) -> String {
+            switch feature {
+            case .indoorMaps: CodingKeys.indoorMaps.rawValue
+            case .trafficReports: CodingKeys.trafficReports.rawValue
+            case .feedback: CodingKeys.feedback.rawValue
+            case .incidentFeeds: CodingKeys.incidentFeeds.rawValue
+            case .sync: CodingKeys.sync.rawValue
+            case .speedLimits: CodingKeys.speedLimits.rawValue
+            case .trafficColoring: CodingKeys.trafficColoring.rawValue
+            case .transit: CodingKeys.transit.rawValue
+            case .voiceGuidance: CodingKeys.voiceGuidance.rawValue
+            case .carPlay: CodingKeys.carPlay.rawValue
+            }
+        }
+
+        func isOn(_ feature: RemoteConfig.Feature) -> Bool {
+            switch feature {
+            case .indoorMaps: indoorMaps
+            case .trafficReports: trafficReports
+            case .feedback: feedback
+            case .incidentFeeds: incidentFeeds
+            case .sync: sync
+            case .speedLimits: speedLimits
+            case .trafficColoring: trafficColoring
+            case .transit: transit
+            case .voiceGuidance: voiceGuidance
+            case .carPlay: carPlay
+            }
         }
 
         init() {}
@@ -46,6 +85,11 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             feedback = (try? c.decodeIfPresent(Bool.self, forKey: .feedback)) ?? true
             incidentFeeds = (try? c.decodeIfPresent(Bool.self, forKey: .incidentFeeds)) ?? true
             sync = (try? c.decodeIfPresent(Bool.self, forKey: .sync)) ?? true
+            speedLimits = (try? c.decodeIfPresent(Bool.self, forKey: .speedLimits)) ?? true
+            trafficColoring = (try? c.decodeIfPresent(Bool.self, forKey: .trafficColoring)) ?? true
+            transit = (try? c.decodeIfPresent(Bool.self, forKey: .transit)) ?? true
+            voiceGuidance = (try? c.decodeIfPresent(Bool.self, forKey: .voiceGuidance)) ?? true
+            carPlay = (try? c.decodeIfPresent(Bool.self, forKey: .carPlay)) ?? true
         }
     }
 
@@ -97,11 +141,49 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         }
     }
 
-    var maintenance = Maintenance()
+    /// Tower's switches for this platform alone (`platform_overrides.ios`). They can only take
+    /// more away: a feature runs when neither the global switch nor this one says false, and
+    /// the app is in maintenance when either says so.
+    struct PlatformOverride: Codable, Equatable, Sendable {
+        /// Only the switches stored as false; a missing key follows the global switch.
+        var disabledFeatures: Set<String> = []
+        var maintenance = Maintenance()
+        var announcement = Announcement()
+    }
+
+    /// The global maintenance switch as Tower sent it. Use `maintenance` to act on.
+    var globalMaintenance = Maintenance()
+    var globalAnnouncement = Announcement()
+    /// Nil when Tower sends no entry for iOS, or a malformed one.
+    var platformOverride: PlatformOverride?
+
+    /// Maintenance as it applies to this app: the platform's own when that is on (with its
+    /// message, or the global one if it has none), otherwise the global one.
+    var maintenance: Maintenance {
+        get {
+            guard let own = platformOverride?.maintenance, own.enabled else { return globalMaintenance }
+            return Maintenance(enabled: true, message: own.message.isEmpty ? globalMaintenance.message : own.message)
+        }
+        set { globalMaintenance = newValue }
+    }
+
+    /// The platform's announcement when it is live, otherwise the global one.
+    var announcement: Announcement {
+        get {
+            if let own = platformOverride?.announcement, own.isLive(at: Date()) { return own }
+            return globalAnnouncement
+        }
+        set { globalAnnouncement = newValue }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case globalMaintenance = "maintenance", globalAnnouncement = "announcement"
+        case minimumVersion, latestVersion, features, platformOverride
+    }
+
     var minimumVersion = MinimumVersion()
     var latestVersion = LatestVersion()
     var features = Features()
-    var announcement = Announcement()
 
     static let normal = RemoteConfig()
 
@@ -134,6 +216,23 @@ struct RemoteConfig: Codable, Equatable, Sendable {
                 }
             case "features":
                 if let f = try? decoder.decode(Features.self, from: json) { config.features = f }
+            case "platform_overrides":
+                // Only our own platform's entry; anything malformed in it is ignored piece by piece.
+                guard let own = (value as? [String: Any])?["ios"] as? [String: Any] else { continue }
+                var override = PlatformOverride()
+                if let switches = own["features"] as? [String: Any] {
+                    override.disabledFeatures = Set(switches.compactMap { ($0.value as? Bool) == false ? $0.key : nil })
+                }
+                if let m = own["maintenance"] as? [String: Any] {
+                    override.maintenance.enabled = m["enabled"] as? Bool ?? false
+                    override.maintenance.message = m["message"] as? String ?? ""
+                }
+                if let a = own["announcement"], JSONSerialization.isValidJSONObject(a),
+                   let data = try? JSONSerialization.data(withJSONObject: a),
+                   let announcement = try? decoder.decode(Announcement.self, from: data) {
+                    override.announcement = announcement
+                }
+                config.platformOverride = override
             case "announcement":
                 if let a = try? decoder.decode(Announcement.self, from: json) { config.announcement = a }
             default:
@@ -168,19 +267,28 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         return false
     }
 
-    /// Whether a network feature may run. Maintenance mode pauses all of them.
+    /// Whether a feature may run: neither Tower's global switch nor its iOS one says false.
+    ///
+    /// Maintenance pauses the features that talk to our servers. It does not silence the
+    /// voice, hide the speed limit or blank the car screen: those follow only their own
+    /// switch, so a maintenance flag can never take guidance away from someone mid-drive.
     func allows(_ feature: Feature) -> Bool {
-        if maintenance.enabled { return false }
-        switch feature {
-        case .indoorMaps: return features.indoorMaps
-        case .trafficReports: return features.trafficReports
-        case .feedback: return features.feedback
-        case .incidentFeeds: return features.incidentFeeds
-        case .sync: return features.sync
-        }
+        if maintenance.enabled, feature.pausesInMaintenance { return false }
+        guard features.isOn(feature) else { return false }
+        return !(platformOverride?.disabledFeatures.contains(Features.key(for: feature)) ?? false)
     }
 
-    enum Feature: Sendable { case indoorMaps, trafficReports, feedback, incidentFeeds, sync }
+    enum Feature: CaseIterable, Sendable {
+        case indoorMaps, trafficReports, feedback, incidentFeeds, sync
+        case speedLimits, trafficColoring, transit, voiceGuidance, carPlay
+
+        var pausesInMaintenance: Bool {
+            switch self {
+            case .indoorMaps, .trafficReports, .feedback, .incidentFeeds, .sync, .transit: true
+            case .speedLimits, .trafficColoring, .voiceGuidance, .carPlay: false
+            }
+        }
+    }
 
     static func versionParts(_ s: String) -> [Int]? {
         let parts = s.trimmingCharacters(in: .whitespaces).split(separator: ".").map { Int($0) }

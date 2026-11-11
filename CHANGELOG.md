@@ -6,6 +6,19 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 6 - 2026-11-11
+
+### Added (Kova Tower)
+
+- The app now honours Tower's five newer switches: `speed_limits` (no sign, nothing fetched), `traffic_coloring` (routes and roads in their plain colours), `transit` (the transit layer hidden and no stop or line requests), `voice_guidance` (nothing spoken; the banner carries on) and `carplay` (the car screen shows "Kova is unavailable in the car right now"). A switch Tower doesn't send counts as on.
+- Tower's iOS-only overrides (`platform_overrides.ios`) are read: a feature runs when neither the global switch nor the iOS one says false, the app is in maintenance when either says so, and an iOS announcement that is live replaces the global one. Maintenance pauses the features that talk to our servers but never silences the voice, hides the speed limit or blanks the car screen.
+
+### Fixed (search)
+
+- Keep hotels, malls and cinemas out of the Restaurants chip and Around Me food results: nearby searches now ask Google for each place's primary type and drop places whose main business isn't the category (cuisine subtypes like French or steak house stay). If that would leave nothing, the unfiltered list is shown.
+
+- Category and Around Me searches widen from 5–8 km to 50 km when nothing is found, so rural areas find the nearest town; the empty message now says "within 30 miles".
+
 ### Added (Mapbox)
 
 - 32 Florida venues join the venue list: six more airports (Fort Lauderdale, Jacksonville, Palm Beach, Fort Myers, Sanford, Sarasota), the big malls and outlets in Orlando, Kissimmee, Tampa, Miami, Fort Lauderdale, Palm Beach and Jacksonville, and the Brightline, Amtrak and bus stations. Each gets the map opening on arrival and a Browse directory of what's inside. They are rows in the `venues` table, so every installed build picks them up.
@@ -217,7 +230,13 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 - `ci_post_clone.sh` writes the optional MTA, Supabase and Google Sign-In settings from Xcode Cloud environment variables.
 - Remove a release-build `print` from Sign in with Apple failure handling.
 - Point simulator permission commands, Secrets example and Supabase notes at the new bundle ID.
+- Record the registered App Group, existing App IDs and the new App Store Connect record (Waypoint: Maps & Navigation) in `TESTFLIGHT.md`, and reduce the portal checklist to what remains.
+- Document the Google OAuth client for the Mapbox bundle ID, the Supabase Google/Apple provider updates, and the Google consent-screen Testing-mode limit.
 - Add `PRIVACY_LABEL.md` (App Privacy answers draft) and rewrite `TESTFLIGHT.md` with the ordered portal checklist, key requirements, NYC-only limits, and paste-ready beta description and "What to test".
+- Document the published privacy policy URL, the saved TestFlight Test Information and the Mapbox billing/token setup in `TESTFLIGHT.md`. Record the published App Store Connect App Privacy answers.
+- Record Mapbox usage notifications and the US-only App Store availability in `TESTFLIGHT.md`.
+- Rename the app to **Kova Maps**, the first app under the Kova brand: home-screen name (`APP_DISPLAY_NAME`), permission prompts, in-app messages, the navigation notification title, `PRIVACY_LABEL.md`, README and `TESTFLIGHT.md`. The bundle ID, App Group, project and repo names are unchanged.
+- Record the Kova umbrella privacy policy (`xDaniel1/kova-privacy`) replacing the Waypoint-only page.
 
 ### Navigation presentation — October 13, 2026
 

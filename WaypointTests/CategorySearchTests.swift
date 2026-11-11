@@ -39,7 +39,7 @@ struct CategorySearchTests {
 
         requests.pending.removeValue(forKey: "park")?.resume(returning: [])
         try await waitUntil { !model.isLoadingCategory }
-        #expect(model.categoryErrorMessage == "No parks found nearby.")
+        #expect(model.categoryErrorMessage == "No parks found within 30 miles.")
     }
 
     @Test func clearingBeforeTaskStartsDoesNotRestoreLoading() async throws {
