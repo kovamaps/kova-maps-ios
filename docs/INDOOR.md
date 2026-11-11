@@ -176,6 +176,15 @@ and the web has none; treat floor following as optional there.
   and flies to it at 220 m.
 - 3D buildings are flattened while either plan is showing.
 
+## 7a. Florida (added 2026-11-11)
+
+The `venues` table gained 32 Florida rows: airports FLL, JAX, PBI, RSW, SFB, SRQ (centred on
+the terminals, not the airfield), malls and outlets, and rail and bus stations. MCO, MIA and
+TPA were already listed and are the only Florida airports with Mapbox floor plans. The new
+airports and all malls have no floor plan: they get the arrival zoom, the Browse button and a
+directory with no floors. Malls can never draw our own plan today, because only terminal and
+station buildings count as a venue footprint (section 5).
+
 ## 8. Known gaps
 
 - "Floor not mapped": directory rows show this when a place has no floor. It is common at
