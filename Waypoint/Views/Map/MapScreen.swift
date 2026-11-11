@@ -147,6 +147,7 @@ struct MapScreen: View {
     /// camera — they stay wherever they dragged to until they tap re-center.
     @State private var isCameraUserControlled = false
     @State private var indoor = IndoorViewModel()
+    @State private var transit = TransitDirectory()
     @State private var airportIndoor = MapboxIndoorViewModel()
     @State private var venueArrival = VenueArrival()
     @State private var airportFloorFollower = DeviceFloorFollower()
@@ -761,6 +762,11 @@ struct MapScreen: View {
         .onChange(of: mapLook) { _, look in
             UserDefaults.standard.set(look.rawValue, forKey: MapLook.storageKey)
         }
+        // Switching the Transit map on (or closing a card) with the map standing still.
+        .onChange(of: drawsSystemwideTransit) { _, enabled in
+            guard let center = mapCenter, let distance = currentCamera?.distance else { return }
+            transit.cameraChanged(center: center, distance: distance, enabled: enabled)
+        }
         .onChange(of: mapMode) { _, mode in
             UserDefaults.standard.set(mode.rawValue, forKey: "waypoint.mapMode")
             isImageryUnavailable = false
@@ -1061,6 +1067,23 @@ struct MapScreen: View {
                 SubwayStationLabel(station: station)
             }
         }
+        // Everywhere but New York: lines, stations and stops from our own database.
+        ForEvery(visibleRegionalLines) { line in
+            MapboxRouteLine(coordinates: line.coordinates)
+                .stroke(Color(hex: line.color) ?? Self.regionalLineColor(mode: line.mode),
+                        style: StrokeStyle(lineWidth: subwayLineWidth, lineCap: .round, lineJoin: .round))
+        }
+        ForEvery(visibleRegionalStations) { stop in
+            MapViewAnnotation(coordinate: stop.coordinate) {
+                RegionalStationLabel(stop: stop, showsName: (currentCamera?.distance ?? 0) < 30_000)
+            }
+        }
+        ForEvery(visibleRegionalBusStops) { stop in
+            MapViewAnnotation(coordinate: stop.coordinate) {
+                BusStopLabel(stop: MTASubwayData.BusStop(id: stop.id, name: stop.name, coordinate: stop.coordinate, routes: stop.routes),
+                             showsName: (currentCamera?.distance ?? 0) < 850)
+            }
+        }
         // Only earns a place on the map once you're zoomed to street level — see
         // `visibleBusStops`.
         ForEvery(visibleBusStops) { stop in
@@ -1335,6 +1358,8 @@ struct MapScreen: View {
             movedByHand: isCameraUserControlled && Date() >= cameraFlightEndsAt)
         mapCenter = context.region.center
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
+        transit.cameraChanged(center: context.region.center, distance: context.camera.distance,
+                              enabled: drawsSystemwideTransit)
         // 111_320m is a degree of latitude; longitude varies with latitude but the halo
         // is a circle either way, so the vertical scale is the one that matters.
         let visibleMetres = context.region.span.latitudeDelta * 111_320
@@ -1400,6 +1425,35 @@ struct MapScreen: View {
         let radius = max(450, distance * 0.7)
         let limit = distance < 850 ? 20 : 14
         return nearest(MTASubwayData.busStopIndex.items(within: radius, of: center), to: center, limit: limit) { $0.coordinate }
+    }
+
+    private var visibleRegionalLines: [TransitLine] {
+        guard drawsSystemwideTransit, (currentCamera?.distance ?? .greatestFiniteMagnitude) <= TransitNetwork.lineMaxCameraDistance
+        else { return [] }
+        return transit.lines
+    }
+
+    private var visibleRegionalStations: [TransitStop] {
+        guard drawsSystemwideTransit, let center = mapCenter, let distance = currentCamera?.distance,
+              distance <= TransitNetwork.stationMaxCameraDistance else { return [] }
+        return TransitNetwork.nearest(transit.stations, to: center, within: max(1_500, distance * 0.8), limit: 24)
+    }
+
+    private var visibleRegionalBusStops: [TransitStop] {
+        guard drawsSystemwideTransit, let center = mapCenter, let distance = currentCamera?.distance,
+              distance < TransitNetwork.busStopMaxCameraDistance else { return [] }
+        return TransitNetwork.nearest(transit.busStops, to: center, within: max(450, distance * 0.7),
+                                      limit: distance < 850 ? 20 : 14)
+    }
+
+    /// For lines whose agency publishes no colour.
+    private static func regionalLineColor(mode: String) -> Color {
+        switch mode {
+        case "ferry": .cyan
+        case "tram": .orange
+        case "metro": .purple
+        default: .indigo
+        }
     }
 
     /// The grid returns everything in radius unsorted; this keeps only the closest few so a
@@ -3276,6 +3330,33 @@ private struct BusStopLabel: View {
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(stop.name) bus stop, \(stop.routes.joined(separator: ", "))")
+    }
+}
+
+/// A station outside New York: the kind of service, the name, and the routes that call there.
+private struct RegionalStationLabel: View {
+    let stop: TransitStop
+    let showsName: Bool
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: stop.symbol)
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 18, height: 18)
+                .background(Color.indigo, in: RoundedRectangle(cornerRadius: 5))
+                .overlay(RoundedRectangle(cornerRadius: 5).stroke(.white.opacity(0.8), lineWidth: 0.8))
+            if showsName {
+                Text(stop.name)
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .shadow(color: .black, radius: 1.5)
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(stop.name) station, \(stop.agencyName), \(stop.routes.joined(separator: ", "))")
     }
 }
 

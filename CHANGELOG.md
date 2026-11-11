@@ -6,6 +6,10 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Added (Mapbox)
+
+- The Transit map now works in Florida: SunRail, Brightline, Tri-Rail, Miami's Metrorail and Metromover, Tampa's streetcar and Jacksonville's Skyway drawn as lines, with their stations, and bus stops with route numbers at street zoom for 23 agencies statewide (37,341 stops). The data lives in our database (`transit_stops`, `transit_lines`), filled from each agency's public timetable by `Scripts/import_gtfs.py`, so adding a city is an import, not an app update. See docs/TRANSIT.md.
+
 ### Added (Florida)
 
 - Speed limits across Florida from the state's own record. Florida DOT's roadway inventory (15,803 stretches of state road in all 67 counties) is now held in our database, and the speed limit sign reads it anywhere in Florida, on a trip or just driving, ahead of OpenStreetMap. County and neighbourhood streets still come from OpenStreetMap where it has them.

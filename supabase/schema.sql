@@ -306,3 +306,59 @@ create policy "Anyone reads speed limits"
     for select
     to anon, authenticated
     using (true);
+
+-- Transit stops and rail lines outside New York (which ships inside the app from the MTA's
+-- own data). Built from each agency's public GTFS schedule feed by Scripts/import_gtfs.py and
+-- loaded by supabase/imports/transit.sql. The app reads the stops in the box it is looking at
+-- when the Transit map is on. `routes` is the short names of the routes calling at a stop,
+-- shortest first, at most twelve. `mode` is rail, metro, tram, ferry or bus; a stop takes the
+-- heaviest mode that serves it. `path` is [[longitude, latitude], ...] in WGS84.
+create table if not exists public.transit_stops (
+    id bigint generated always as identity primary key,
+    agency text not null,
+    region text not null,
+    agency_name text not null,
+    stop_id text not null,
+    name text not null,
+    latitude double precision not null,
+    longitude double precision not null,
+    mode text not null check (mode in ('rail', 'metro', 'tram', 'ferry', 'bus')),
+    routes jsonb not null default '[]'::jsonb,
+    updated_at timestamptz not null default now(),
+    unique (agency, stop_id)
+);
+
+create index if not exists transit_stops_box on public.transit_stops (latitude, longitude);
+create index if not exists transit_stops_rail on public.transit_stops (latitude, longitude) where mode <> 'bus';
+
+-- Rail only (trains, metros, streetcars, people movers, ferries): bus routes are not drawn.
+-- A route can have up to three rows, its busiest shape first (`line_id` ends :0, :1, :2).
+create table if not exists public.transit_lines (
+    id bigint generated always as identity primary key,
+    agency text not null,
+    region text not null,
+    agency_name text not null,
+    line_id text not null,
+    name text not null,
+    long_name text,
+    color text check (color is null or color ~ '^[0-9A-F]{6}$'),
+    mode text not null check (mode in ('rail', 'metro', 'tram', 'ferry')),
+    path jsonb not null,
+    south double precision not null,
+    west double precision not null,
+    north double precision not null,
+    east double precision not null,
+    updated_at timestamptz not null default now(),
+    unique (agency, line_id)
+);
+
+create index if not exists transit_lines_box on public.transit_lines (south, north, west, east);
+
+alter table public.transit_stops enable row level security;
+alter table public.transit_lines enable row level security;
+
+-- Published timetables are public; anyone with the app may read them. Only imports write.
+drop policy if exists "Anyone reads transit stops" on public.transit_stops;
+create policy "Anyone reads transit stops" on public.transit_stops for select to anon, authenticated using (true);
+drop policy if exists "Anyone reads transit lines" on public.transit_lines;
+create policy "Anyone reads transit lines" on public.transit_lines for select to anon, authenticated using (true);
