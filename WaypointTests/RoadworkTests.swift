@@ -35,7 +35,7 @@ final class RoadworkTests: XCTestCase {
     }
 
     @MainActor func testStateSelection() {
-        let locations = [("MN", 44.98, -93.26), ("NJ", 40.73, -74.17), ("WA", 47.61, -122.33), ("AZ", 33.45, -112.07)]
+        let locations = [("MN", 44.98, -93.26), ("NJ", 40.73, -74.17), ("WA", 47.61, -122.33), ("AZ", 33.45, -112.07), ("FL", 28.54, -81.38)]
         for (state, lat, lon) in locations {
             let selected = RoadworkFeedDirectory.bundled.filter { $0.covers(CLLocationCoordinate2D(latitude: lat, longitude: lon)) }
             XCTAssertEqual(selected.map(\.state), [state])

@@ -268,6 +268,41 @@ insert into public.incident_feeds (state, name, url, format, enabled, terms_url)
     ('MN', 'Minnesota DOT', 'https://mn.carsprogram.org/carsapi_v1/api/wzdx', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0/'),
     ('NJ', 'New Jersey NJIT', 'https://smartworkzones.njit.edu/nj/wzdx', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0/'),
     ('WA', 'Washington DOT', 'https://wzdx.wsdot.wa.gov/api/v4/WorkZoneFeed', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0/'),
-    ('AZ', 'Arizona Maricopa County', 'https://wzdxapi.aztech.org/construction', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0')
+    ('AZ', 'Arizona Maricopa County', 'https://wzdxapi.aztech.org/construction', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0'),
+    ('FL', 'Florida DOT', 'https://api.depot.fdot.gov/wzdx-latest', 'wzdx', true, 'https://www.fdot.gov/agencyresources/webpoliciesandnotices.shtm')
 on conflict (url) do update set state = excluded.state, name = excluded.name,
     format = excluded.format, enabled = excluded.enabled, terms_url = excluded.terms_url, updated_at = now();
+
+-- ---------------------------------------------------------------------------------------------
+-- Posted speed limits we hold ourselves, one row per stretch of road. The app asks for the rows
+-- whose box overlaps the ground it is about to drive and files them beside what OpenStreetMap
+-- says. `path` is [[longitude, latitude], ...] in WGS84. Filled by the imports in
+-- supabase/imports/ (Florida DOT's roadway inventory so far: state roads in all 67 counties).
+create table if not exists public.speed_limit_segments (
+    id bigint generated always as identity primary key,
+    region text not null,
+    source text not null,
+    source_id text not null,
+    mph smallint not null check (mph between 5 and 90),
+    road text,
+    county text,
+    path jsonb not null,
+    south double precision not null,
+    west double precision not null,
+    north double precision not null,
+    east double precision not null,
+    updated_at timestamptz not null default now(),
+    unique (source, source_id)
+);
+
+create index if not exists speed_limit_segments_box on public.speed_limit_segments (south, north, west, east);
+
+alter table public.speed_limit_segments enable row level security;
+
+-- Posted limits are public record; anyone with the app may read them. Only imports write.
+drop policy if exists "Anyone reads speed limits" on public.speed_limit_segments;
+create policy "Anyone reads speed limits"
+    on public.speed_limit_segments
+    for select
+    to anon, authenticated
+    using (true);

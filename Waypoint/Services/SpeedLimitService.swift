@@ -130,6 +130,8 @@ final class SpeedLimitService {
     private enum Source: String {
         case openStreetMap = "osm"
         case nycDOT = "nyc"
+        /// Limits held in our own database: Florida DOT's roadway inventory so far.
+        case kova = "kova"
 
         func key(forTile tile: String) -> String { "\(rawValue):\(tile)" }
     }
@@ -153,6 +155,13 @@ final class SpeedLimitService {
     private static let tileBatchSize = 4
     static let overpassElementCap = 4_000
     static let nycFeatureCap = 5_000
+
+    static let kovaRowCap = 1_000
+
+    static func tileTouchesFlorida(_ key: String) -> Bool {
+        guard let box = bounds(forTile: key) else { return false }
+        return box.corners.contains(where: ServiceRegion.isWithinFlorida)
+    }
 
     static func tileTouchesNYC(_ key: String) -> Bool {
         guard let box = bounds(forTile: key) else { return false }
@@ -330,7 +339,8 @@ final class SpeedLimitService {
 
         for tile in order {
             // OSM covers everywhere; DOT only answers for NYC, so only NYC tiles wait on it.
-            let sources: [Source] = Self.tileTouchesNYC(tile) ? [.openStreetMap, .nycDOT] : [.openStreetMap]
+            var sources: [Source] = Self.tileTouchesNYC(tile) ? [.openStreetMap, .nycDOT] : [.openStreetMap]
+            if Self.tileTouchesFlorida(tile) { sources.append(.kova) }
             for source in sources {
                 // Fresh only. A limit doesn't rot the way an ETA does, but signs do get re-posted,
                 // and an entry past its TTL that we *could* refresh shouldn't be the one on the
@@ -374,6 +384,7 @@ final class SpeedLimitService {
         switch source {
         case .openStreetMap: answer = await openStreetMapSegments(coveringTiles: tiles)
         case .nycDOT: answer = await nycSegments(coveringTiles: tiles)
+        case .kova: answer = await kovaSegments(coveringTiles: tiles)
         }
         Signposts.speedLimit.endInterval(
             "speed limit batch", state,
@@ -723,6 +734,103 @@ final class SpeedLimitService {
         }
     }
 
+    // MARK: Our own database
+
+    /// The request for every stored road whose box overlaps the given one. Nil when the app was
+    /// built without a backend, which just means this source has nothing to say.
+    static func kovaRequest(south: Double, west: Double, north: Double, east: Double, limit: Int) -> URLRequest? {
+        guard let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
+              let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
+              !anonKey.isEmpty, anonKey != "YOUR_SUPABASE_ANON_KEY",
+              let base = SupabaseBackend.projectURL(from: rawURL),
+              var components = URLComponents(
+                string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    + "/rest/v1/speed_limit_segments") else { return nil }
+        // Two boxes overlap when each starts before the other ends.
+        components.queryItems = [
+            URLQueryItem(name: "select", value: "mph,path"),
+            URLQueryItem(name: "south", value: "lte.\(north)"),
+            URLQueryItem(name: "north", value: "gte.\(south)"),
+            URLQueryItem(name: "west", value: "lte.\(east)"),
+            URLQueryItem(name: "east", value: "gte.\(west)"),
+            URLQueryItem(name: "limit", value: "\(limit)")
+        ]
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.setValue(anonKey, forHTTPHeaderField: "apikey")
+        request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    private struct KovaRow: Decodable {
+        let mph: Int
+        /// [[longitude, latitude], ...]
+        let path: [[Double]]
+    }
+
+    /// Turns the table's rows into roads. Separate from the network call so it can be tested
+    /// against a saved reply. Returns nil when the reply isn't the table's shape at all.
+    nonisolated static func parseKovaRows(_ data: Data) -> (segments: [RoadSegment], rows: Int)? {
+        guard let rows = try? JSONDecoder().decode([KovaRow].self, from: data) else { return nil }
+        let segments = rows.compactMap { row -> RoadSegment? in
+            let line = row.path.filter { $0.count >= 2 }
+            guard row.mph > 0, line.count > 1 else { return nil }
+            return RoadSegment(
+                coordinates: line.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) },
+                kph: Int((Double(row.mph) * 1.60934).rounded()),
+                isAuthoritative: true
+            )
+        }
+        return (segments, rows.count)
+    }
+
+    /// The state's own posted limits for the box the route runs through, from our database.
+    private func kovaSegments(coveringTiles tiles: [String]) async -> Answer {
+        let boxes = tiles.compactMap(Self.bounds(forTile:))
+            .filter { $0.corners.contains(where: ServiceRegion.isWithinFlorida) }
+        guard let first = boxes.first else { return .nothingToAsk }
+        var south = first.south, north = first.north, west = first.west, east = first.east
+        for box in boxes {
+            south = min(south, box.south); north = max(north, box.north)
+            west = min(west, box.west); east = max(east, box.east)
+        }
+        let pad = 0.002
+        guard let request = Self.kovaRequest(south: south - pad, west: west - pad, north: north + pad,
+                                             east: east + pad, limit: Self.kovaRowCap) else { return .nothingToAsk }
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  !Task.isCancelled, let parsed = Self.parseKovaRows(data) else { return .failed }
+            // A reply sitting on the row cap is a prefix, not an answer.
+            return Answer(segments: parsed.segments, isComplete: parsed.rows < Self.kovaRowCap)
+        } catch {
+            return .failed
+        }
+    }
+
+    /// The single-point version, for driving with no route. The state draws one line down the
+    /// middle of a road, so a wide highway's line can be a few lanes from the car: 40m, where
+    /// the route table uses 25.
+    private func kovaSpeedLimit(around coordinate: CLLocationCoordinate2D) async -> Lookup {
+        let pad = 0.0006
+        guard let request = Self.kovaRequest(
+            south: coordinate.latitude - pad, west: coordinate.longitude - pad,
+            north: coordinate.latitude + pad, east: coordinate.longitude + pad, limit: 50) else { return .noData }
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  !Task.isCancelled, let parsed = Self.parseKovaRows(data) else { return .failed }
+            let nearest = parsed.segments
+                .map { (distance: Self.distance(from: coordinate, to: $0.coordinates), kph: $0.kph) }
+                .filter { $0.distance <= 40 }
+                .min { $0.distance < $1.distance }
+            return nearest.map { .found($0.kph) } ?? .noData
+        } catch {
+            return .failed
+        }
+    }
+
     // MARK: Geometry
 
     /// Metres from a point to a line, measured to the line rather than to its vertices.
@@ -828,6 +936,18 @@ final class SpeedLimitService {
                 return
             }
             results.append(city)
+        }
+
+        // Florida: the state's own record, from our database, ahead of the shared OSM server.
+        if ServiceRegion.isWithinFlorida(coordinate) {
+            let state = await kovaSpeedLimit(around: coordinate)
+            if case .found(let kph) = state {
+                speedLimitKph = kph
+                return
+            }
+            // A miss here only means the road isn't a state road; OSM still gets its say, and
+            // must be the one to clear the sign.
+            if case .failed = state { results.append(state) }
         }
 
         let osm = await openStreetMapSpeedLimit(around: coordinate)

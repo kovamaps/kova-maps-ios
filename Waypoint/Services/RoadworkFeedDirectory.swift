@@ -20,6 +20,7 @@ final class RoadworkFeedDirectory {
             case "NJ": (38.92, 41.36, -75.57, -73.89)
             case "WA": (45.54, 49.01, -124.85, -116.91)
             case "AZ": (31.33, 37.01, -114.82, -109.04)
+            case "FL": (24.40, 31.01, -87.65, -79.90)
             default: nil
             }
             guard let (south, north, west, east) = bounds else { return true }
@@ -32,7 +33,8 @@ final class RoadworkFeedDirectory {
         Feed(state: "MN", name: "Minnesota DOT", url: "https://mn.carsprogram.org/carsapi_v1/api/wzdx", format: "wzdx", enabled: true),
         Feed(state: "NJ", name: "New Jersey NJIT", url: "https://smartworkzones.njit.edu/nj/wzdx", format: "wzdx", enabled: true),
         Feed(state: "WA", name: "Washington DOT", url: "https://wzdx.wsdot.wa.gov/api/v4/WorkZoneFeed", format: "wzdx", enabled: true),
-        Feed(state: "AZ", name: "Arizona Maricopa County", url: "https://wzdxapi.aztech.org/construction", format: "wzdx", enabled: true)
+        Feed(state: "AZ", name: "Arizona Maricopa County", url: "https://wzdxapi.aztech.org/construction", format: "wzdx", enabled: true),
+        Feed(state: "FL", name: "Florida DOT", url: "https://api.depot.fdot.gov/wzdx-latest", format: "wzdx", enabled: true)
     ]
     private(set) var feeds = bundled
     private var refreshTask: Task<Void, Never>?

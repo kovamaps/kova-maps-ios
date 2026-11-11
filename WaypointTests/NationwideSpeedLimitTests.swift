@@ -4,6 +4,7 @@ import XCTest
 
 /// Speed limits have to work outside New York: the NYC DOT source must stay in the city, and the
 /// Mapbox Map Matching reply must turn into limits in the right units without misaligning.
+@MainActor
 final class NationwideSpeedLimitTests: XCTestCase {
 
     private func coordinate(_ lat: Double, _ lon: Double) -> CLLocationCoordinate2D {
@@ -19,6 +20,30 @@ final class NationwideSpeedLimitTests: XCTestCase {
             coordinate(42.3601, -71.0589)    // Boston
         ]
         for place in elsewhere { XCTAssertFalse(SpeedLimitService.isWithinNYC(place)) }
+    }
+
+    func testFloridaSourceOnlyAppliesInsideFlorida() {
+        XCTAssertTrue(SpeedLimitService.tileTouchesFlorida("2854,-8138"))   // downtown Orlando
+        XCTAssertTrue(SpeedLimitService.tileTouchesFlorida("2576,-8020"))   // Miami
+        XCTAssertFalse(SpeedLimitService.tileTouchesFlorida("4070,-7395"))  // Brooklyn
+        XCTAssertFalse(SpeedLimitService.tileTouchesFlorida("3374,-8439"))  // Atlanta
+        XCTAssertTrue(ServiceRegion.isWithinFlorida(CLLocationCoordinate2D(latitude: 30.33, longitude: -81.66)))  // Jacksonville
+        XCTAssertTrue(ServiceRegion.isWithinFlorida(CLLocationCoordinate2D(latitude: 27.95, longitude: -82.46)))  // Tampa
+    }
+
+    func testParsesStoredFloridaRows() throws {
+        let reply = Data(#"""
+        [{"mph":40,"path":[[-81.3790,28.5530],[-81.3790,28.5560]]},
+         {"mph":30,"path":[[-81.3800,28.5421]]},
+         {"mph":0,"path":[[-81.38,28.54],[-81.38,28.55]]}]
+        """#.utf8)
+        let parsed = try XCTUnwrap(SpeedLimitService.parseKovaRows(reply))
+        XCTAssertEqual(parsed.rows, 3)                 // counted before filtering, for the cap check
+        XCTAssertEqual(parsed.segments.count, 1)       // a one-point path and a zero limit are dropped
+        XCTAssertEqual(parsed.segments[0].kph, 64)     // 40 mph
+        XCTAssertEqual(parsed.segments[0].coordinates[1].latitude, 28.5560, accuracy: 1e-9)
+        XCTAssertEqual(parsed.segments[0].tier, 2)     // the road owner's record beats OSM
+        XCTAssertNil(SpeedLimitService.parseKovaRows(Data(#"{"message":"nope"}"#.utf8)))
     }
 
     func testMapboxURLBuiltOnlyWithTokenAndEnoughPoints() {

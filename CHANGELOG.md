@@ -6,6 +6,12 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Added (Florida)
+
+- Speed limits across Florida from the state's own record. Florida DOT's roadway inventory (15,803 stretches of state road in all 67 counties) is now held in our database, and the speed limit sign reads it anywhere in Florida, on a trip or just driving, ahead of OpenStreetMap. County and neighbourhood streets still come from OpenStreetMap where it has them.
+- Roadwork and lane closures in Florida, from Florida DOT's live work zone feed.
+- Database: new `speed_limit_segments` table and a re-runnable import in `supabase/imports/`.
+
 ### Added (Mapbox)
 
 - Profile → Map → Map View: choose 2D or 3D. It is how the map opens and what it goes back to after a trip; 2D is the default. The 2D/3D button and a two-finger drag still change the tilt at any moment.
