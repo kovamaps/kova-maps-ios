@@ -6,6 +6,10 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Added (data, no app update needed)
+
+- 11 more Florida venues in the venue list (68 in all): St. Pete-Clearwater and Daytona Beach airports, the Orange County Convention Center, Kissimmee and Orlando Brightline stations, Universal CityWalk, Lincoln Road, and the Altamonte, Tyrone Square, University Town Center and Miami International malls.
+
 ## [1.0.0] build 7 - 2026-11-11
 
 ### Added

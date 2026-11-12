@@ -275,7 +275,19 @@ insert into public.venues (short_name, name, latitude, longitude, radius_m, kind
     ('Boca Town Ctr', 'Town Center at Boca Raton', 26.365, -80.1333, 548, 'mall', '{osm}'),
     ('Gardens Mall', 'The Gardens Mall', 26.8482, -80.0855, 320, 'mall', '{osm}'),
     ('St Johns TC', 'St. Johns Town Center', 30.2569, -81.5255, 650, 'mall', '{osm}'),
-    ('JRTC', 'Jacksonville Regional Transportation Center', 30.329, -81.6722, 200, 'station', '{osm}')
+    ('JRTC', 'Jacksonville Regional Transportation Center', 30.329, -81.6722, 200, 'station', '{osm}'),
+    -- Second Florida pass (2026-11-11).
+    ('PIE', 'St. Pete-Clearwater International Airport', 27.905, -82.6925, 600, 'airport', '{osm}'),
+    ('DAB', 'Daytona Beach International Airport', 29.1846, -81.0583, 450, 'airport', '{osm}'),
+    ('Convention Ctr', 'Orange County Convention Center', 28.4247, -81.4693, 503, 'other', '{osm}'),
+    ('Kissimmee Stn', 'Kissimmee Station', 28.2939, -81.4039, 120, 'station', '{osm}'),
+    ('MCO Brightline', 'Orlando Brightline Station', 28.4117, -81.3078, 200, 'station', '{osm}'),
+    ('CityWalk', 'Universal CityWalk', 28.4734, -81.4666, 291, 'other', '{osm}'),
+    ('Lincoln Road', 'Lincoln Road Mall', 25.7905, -80.1365, 462, 'other', '{osm}'),
+    ('Altamonte Mall', 'Altamonte Mall', 28.6663, -81.3779, 452, 'mall', '{osm}'),
+    ('Tyrone Square', 'Tyrone Square Mall', 27.7934, -82.733, 402, 'mall', '{osm}'),
+    ('Mall at UTC', 'The Mall at University Town Center', 27.3845, -82.453, 250, 'mall', '{osm}'),
+    ('Miami Intl Mall', 'Miami International Mall', 25.7868, -80.365, 325, 'mall', '{osm}')
 on conflict (short_name) do update set
     name = excluded.name, latitude = excluded.latitude, longitude = excluded.longitude,
     radius_m = excluded.radius_m, kind = excluded.kind, sources = excluded.sources, updated_at = now();
