@@ -19,6 +19,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ### Fixed
 
+- A store mapped on several floors with commas ("0,1,2", as Saks at Brickell City Centre is) lost all of them and showed no floor. It now reads as three floors.
 - A place card's X could light up and leave the card open, most often after using Directions. The suspected cause is the same touch also landing on a pin or store name under the X and opening that place in the same instant; a map tap within 0.4 seconds of a card closing is now ignored. Not reproduced before the change, so this is a guard, not a confirmed fix.
 
 ### Changed

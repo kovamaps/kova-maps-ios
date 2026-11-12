@@ -54,7 +54,12 @@ enum IndoorMapParsing {
     static func levels(from raw: String?) -> [Double] {
         guard let raw else { return [] }
         var result = Set<Double>()
-        for part in raw.split(separator: ";") {
+        // Some mappers list floors with commas ("0,1,2" for a three-storey department store).
+        // A comma is a decimal point only in the one form floors really use: "0,5".
+        let commaParts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let isCommaList = !raw.contains(";") && commaParts.count >= 2
+            && commaParts.allSatisfy { Int($0) != nil } && !(commaParts.count == 2 && commaParts[1] == "5")
+        for part in raw.split(separator: isCommaList ? "," : ";") {
             let text = part.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
             if let value = Double(text), value.isFinite {
                 result.insert(value)
