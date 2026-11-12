@@ -45,5 +45,6 @@ public release once every platform is on it.
 | 6 | 1.0.0 | 2026-11-11 | Tag `ios-v1.0.0-b6`. Florida transit, street speed limits and venues from our database; Duo trip-card fixes; heading-up; Tower's newer switches |
 | 7 | 1.0.0 | 2026-11-11 | Tag `ios-v1.0.0-b7`. First build with CarPlay (entitlement granted 2026-11-11) |
 | 8 | 1.0.0 | 2026-11-11 | Tag `ios-v1.0.0-b8`. Places named on the map at venues and on streets; theme parks |
+| 9 | 1.0.0 | 2026-11-12 | Tag `ios-v1.0.0-b9`. Duo trip screen laid out like Apple Maps; round trip buttons; flat map for the turn |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

@@ -140,4 +140,26 @@ final class FollowCameraTests: XCTestCase {
         XCTAssertEqual(measured, 500, accuracy: 5)
         XCTAssertGreaterThan(north.latitude, brooklyn.coordinate.latitude)
     }
+
+    /// Tilted on the open road, flat and overhead for the turn itself, as Apple Maps drives.
+    func testFlattensForTheTurnAndTiltsBackAfterIt() {
+        XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: nil), MapViewModel.tiltedPitch)
+        XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: 800), MapViewModel.tiltedPitch)
+        XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: MapViewModel.tiltedBeyond), MapViewModel.tiltedPitch)
+        XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: MapViewModel.flatWithin), 0)
+        XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: 12), 0)
+        var last: CGFloat = -1
+        for metres in stride(from: 0.0, through: 300, by: 10) {
+            let pitch = MapViewModel.followPitch(distanceToManeuver: metres)
+            XCTAssertGreaterThanOrEqual(pitch, last, "the tilt only rises as the turn gets further away")
+            last = pitch
+        }
+    }
+
+    func testOnlyTheRoadCameraTilts() throws {
+        let model = MapViewModel()
+        model.navigationUsesRoadCamera = false
+        model.followUser(at: brooklyn, heading: 0, speed: 1, distanceToManeuver: 900)
+        XCTAssertEqual(try XCTUnwrap(model.cameraPosition.camera).pitch, 0)
+    }
 }

@@ -491,6 +491,8 @@ final class WaypointUITests: XCTestCase {
         let navigationBanner = app.staticTexts.matching(identifier: "navigationBanner").firstMatch
         XCTAssertTrue(navigationBanner.waitForExistence(timeout: 10), "Navigation should be active")
 
+        // Searching along the route lives in the pulled-up trip card.
+        app.buttons["navigationBottomBarToggle"].firstMatch.tap()
         let searchAlongRoute = app.buttons["searchAlongRouteButton"]
         XCTAssertTrue(searchAlongRoute.waitForExistence(timeout: 5))
         searchAlongRoute.tap()

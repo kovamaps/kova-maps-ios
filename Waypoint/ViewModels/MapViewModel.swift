@@ -336,9 +336,21 @@ final class MapViewModel {
             ),
             distance: distance,
             heading: northUp ? 0 : course,
-            pitch: navigationUsesRoadCamera ? 55 : 0
+            pitch: navigationUsesRoadCamera ? Self.followPitch(distanceToManeuver: distanceToManeuver) : 0
         )
     }
+
+    /// Apple drives in 3D and drops to a flat, overhead map for the turn itself: tilted, a
+    /// junction is a sliver at the top of the screen; from above you can see which street is
+    /// yours. Tilted while the turn is far, flat by the time it is close, and back up once the
+    /// next step begins. The distances are product tuning, not measured from Apple.
+    nonisolated static func followPitch(distanceToManeuver: CLLocationDistance?) -> CGFloat {
+        guard let remaining = distanceToManeuver, remaining.isFinite, remaining >= 0 else { return tiltedPitch }
+        let t = min(max((remaining - flatWithin) / (tiltedBeyond - flatWithin), 0), 1)
+        return tiltedPitch * (t * t * (3 - 2 * t))
+    }
+    nonisolated static let flatWithin: CLLocationDistance = 70
+    nonisolated static let tiltedBeyond: CLLocationDistance = 230
 
     func followUser(
         at location: CLLocation,

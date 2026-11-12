@@ -105,12 +105,25 @@ private struct ClearsReservedRegions: ViewModifier {
                         // the moment the pill was away then stuck: buttons parked in the middle
                         // of the map, or a banner run under the clock, until the app was killed.
                         // Looking again once a second while it matters lets it correct itself.
+                        // Stepping aside happens at once; moving back under where the pill was
+                        // waits for three readings in a row, because on a real phone a single
+                        // reading sometimes comes back empty with the pill still on screen, and
+                        // the view then flipped between its two widths every second.
                         .task(id: isEnabled) {
                             guard isEnabled else { return }
+                            var smallerReadings = 0
                             while !Task.isCancelled {
                                 try? await Task.sleep(for: .seconds(1))
                                 let inset = Self.inset(in: proxy, applied: trailingInset)
-                                if abs(inset - trailingInset) > 0.5 { trailingInset = inset }
+                                if inset > trailingInset + 0.5 {
+                                    smallerReadings = 0
+                                    trailingInset = inset
+                                } else if inset < trailingInset - 0.5 {
+                                    smallerReadings += 1
+                                    if smallerReadings >= 3 { smallerReadings = 0; trailingInset = inset }
+                                } else {
+                                    smallerReadings = 0
+                                }
                             }
                         }
                 }

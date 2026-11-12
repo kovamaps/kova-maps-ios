@@ -20,6 +20,7 @@ struct NavigationBottomBar: View {
     var onToggleAlertsOnly: () -> Void = {}
     let onEndRoute: () -> Void
     var onAddStop: () -> Void = {}
+    var onSearchAlongRoute: () -> Void = {}
     var onShowDetails: () -> Void = {}
     var onReportIncident: () -> Void = {}
     var onReportSpeedTrap: () -> Void = {}
@@ -143,6 +144,9 @@ struct NavigationBottomBar: View {
             VStack(spacing: 0) {
                 if isDriving {
                 actionRow(compact: compact, icon: "plus", tint: .blue, title: "Add Stop", action: onAddStop)
+                Divider().padding(.leading, 56)
+                actionRow(compact: compact, icon: "magnifyingglass", tint: .blue, title: "Search Along Route", action: onSearchAlongRoute)
+                    .accessibilityIdentifier("searchAlongRouteButton")
                 Divider().padding(.leading, 56)
                 }
                 shareETARow(compact: compact)

@@ -903,7 +903,25 @@ struct MapScreen: View {
     /// Whether the floating trip buttons (three stacked on the right) have room between the
     /// turn banner and the trip card. With the card pulled up on a short screen they don't.
     private var navigationControlsFit: Bool {
-        screenHeight - bottomControlClearance - 150 >= navigationBannerBottom + 6
+        // With the trip buttons in the rail's column only the location button is left here.
+        screenHeight - bottomControlClearance - (usesRailColumn ? 56 : Self.railButtonsHeight + 4) >= navigationBannerBottom + 6
+    }
+
+    /// Closed iPhone Duo, mid-trip, with the status rail down the right edge: the trip buttons
+    /// stand in the rail's column under the clock, where Apple Maps puts them.
+    private var usesRailColumn: Bool {
+        navigationViewModel.isActive && railWidth > 20 && !isWideLayout && !Self.debugRegularPhone
+    }
+
+    /// Top of the trip buttons in the trip overlay's (safe-area) space: just under the rail's
+    /// clock and signal ring, which end about 160pt down the screen.
+    private var railButtonsTop: CGFloat { max(0, Self.railContentHeight - topSafeArea) }
+    private static let railContentHeight: CGFloat = 170
+    /// Three buttons and the gaps between them.
+    private static let railButtonsHeight: CGFloat = navSideButtonSize * 3 + navSideButtonGap * 2
+
+    private var railButtonsFit: Bool {
+        railButtonsTop + Self.railButtonsHeight + 8 <= screenHeight - bottomControlClearance
     }
 
     /// The speed-limit sign hangs under the banner; with the card pulled up it was half
@@ -2716,7 +2734,12 @@ struct MapScreen: View {
     /// Horizontal while a card rests over the map so the rail doesn't cover the map buttons;
     /// back to the rail once the card is pulled to full height, and when nothing is up.
     private var wantsHorizontalStatusBar: Bool {
-        if isShowingSearchScreen || navigationViewModel.isActive { return true }
+        if isShowingSearchScreen { return true }
+        // A trip keeps the rail, as Apple Maps does: the turn banner fills the width beside
+        // it and the trip buttons stand in the rail's own column, under the clock. The
+        // horizontal pill took the corner instead, and the banner then had to measure its way
+        // around a pill that comes and goes; on a real phone it flipped between two widths.
+        if navigationViewModel.isActive { return false }
         // At every card height: letting the rail return at full height shifted the whole
         // card sideways under it.
         return isSearchSheetPresented && !isWideLayout
@@ -2796,9 +2819,10 @@ struct MapScreen: View {
 
                         Spacer()
 
-                        navigationSideButtons
+                        if !usesRailColumn { navigationSideButtons }
                     }
                     .padding(.horizontal, 16)
+                    .padding(.trailing, usesRailColumn ? railWidth : 0)
                     .padding(.bottom, bottomControlClearance)
                     // Pulled up, the trip card pushed these under the turn banner and the
                     // status pill; they come back when it is lowered.
@@ -2807,6 +2831,17 @@ struct MapScreen: View {
                     .accessibilityHidden(!navigationControlsFit)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: navigationControlsFit)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: navBarHeight)
+                }
+
+                if usesRailColumn {
+                    navigationSideButtons
+                        .frame(width: railWidth)
+                        .padding(.top, railButtonsTop)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                        .opacity(railButtonsFit ? 1 : 0)
+                        .allowsHitTesting(railButtonsFit)
+                        .accessibilityHidden(!railButtonsFit)
+                        .animation(reduceMotion ? nil : .smooth(duration: 0.2), value: railButtonsFit)
                 }
 
                 if let route = navigationViewModel.route, !route.transitSteps.isEmpty {
@@ -2905,6 +2940,7 @@ struct MapScreen: View {
                     }
                     // Lifted out of the safe area into the corner beside the status pill.
                     .padding(.top, usesCornerBanner ? Self.cornerBannerTopMargin - topSafeArea : 0)
+                    .padding(.trailing, usesRailColumn ? railWidth : 0)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: speedLimitService.display?.value)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.signature)
 
@@ -2949,6 +2985,7 @@ struct MapScreen: View {
                                 navigationNotifications.clear()
                             },
                             onAddStop: { isAddingNavStop = true },
+                            onSearchAlongRoute: { isSearchingAlongRoute = true },
                             onShowDetails: { stepsRoute = navigationViewModel.route },
                             onReportIncident: { isReportingIncident = true },
                             onReportSpeedTrap: { reportSpeedTrap() },
@@ -2960,6 +2997,9 @@ struct MapScreen: View {
                     }
                 }
             }
+            // The safe area keeps the rail's whole column empty, top to bottom. The trip card
+            // runs under it and the trip buttons stand in it; only the banner stays clear.
+            .ignoresSafeArea(.container, edges: usesRailColumn ? .horizontal : [])
             .sheet(isPresented: $showingTransitDetails) {
                 if let route = navigationViewModel.route {
                     TransitItinerarySheet(
@@ -3059,10 +3099,12 @@ struct MapScreen: View {
     }
 
 
-    /// Route-overview / mute / report stack on the right, matching Apple Maps' nav controls.
+    /// Route overview, sound and report, as three separate glass circles down the right: the
+    /// same three, in the same order, as Apple Maps' trip buttons. Searching along the route
+    /// moved into the trip card beside Add Stop.
     private var navigationSideButtons: some View {
         GlassEffectContainer(spacing: 0) {
-            VStack(spacing: 0) {
+            VStack(spacing: Self.navSideButtonGap) {
                 Button {
                     if let route = navigationViewModel.route {
                         isCameraUserControlled = true
@@ -3079,39 +3121,45 @@ struct MapScreen: View {
                     navSideIcon("point.topleft.down.to.point.bottomright.curvepath")
                 }
                 .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Circle())
                 .accessibilityLabel("Show whole route")
                 .accessibilityIdentifier("routeOverviewButton")
-
-                Divider().frame(width: 30).overlay(Color.primary.opacity(0.15))
-
-                Button {
-                    isSearchingAlongRoute = true
-                } label: {
-                    navSideIcon("magnifyingglass")
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("searchAlongRouteButton")
-
-                Divider().frame(width: 30).overlay(Color.primary.opacity(0.15))
 
                 Button {
                     voiceGuidance.isMuted.toggle()
                 } label: {
                     navSideIcon(voiceGuidance.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .accessibilityLabel(voiceGuidance.isMuted ? "Sound off" : "Sound on")
                 .accessibilityIdentifier("muteButton")
+
+                if directionsViewModel.mode == .automobile {
+                    Button {
+                        isReportingIncident = true
+                    } label: {
+                        navSideIcon("exclamationmark.bubble.fill")
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .accessibilityLabel("Report an incident")
+                    .accessibilityIdentifier("reportIncidentButton")
+                }
             }
-            .glassEffect(.regular.interactive(), in: Capsule())
         }
     }
 
+    private static let navSideButtonSize: CGFloat = 54
+    private static let navSideButtonGap: CGFloat = 12
+
     private func navSideIcon(_ systemName: String) -> some View {
         Image(systemName: systemName)
-            .scaledFont(size: 17, weight: .medium, relativeTo: .body)
+            .scaledFont(size: 20, weight: .medium, relativeTo: .body)
             .foregroundStyle(.primary)
-            .frame(width: 48, height: 48)
-            .contentShape(Rectangle())
+            .frame(width: Self.navSideButtonSize, height: Self.navSideButtonSize)
+            .contentShape(Circle())
     }
 
     @ViewBuilder

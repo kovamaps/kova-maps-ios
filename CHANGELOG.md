@@ -6,6 +6,18 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 9 - 2026-11-12
+
+### Changed
+
+- **Driving on the closed iPhone Duo is laid out like Apple Maps.** The clock and signal stay in their rail down the right edge, the turn banner fills the width beside it, and the trip buttons stand in the rail's column under the clock. The trip card runs the full width underneath.
+- The trip buttons are three separate round buttons, in Apple's order: whole route, sound, report an incident. Search Along Route moved into the pulled-up trip card, under Add Stop.
+- **The driving map goes flat for the turn.** It stays tilted in 3D on the open road, drops to an overhead 2D view over the last 230 m before a turn (fully flat by 70 m), and tilts back once the turn is made.
+
+### Fixed
+
+- The turn banner on the closed Duo flipped between a narrow and a full-width card every second, running under the clock. It was measuring its way around the status pill once a second and a reading sometimes came back empty. The banner no longer depends on that measurement, and the other screens that use it now need three readings in a row before moving back.
+
 ## [1.0.0] build 8 - 2026-11-11
 
 ### Added
