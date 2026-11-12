@@ -6,6 +6,12 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 10 - 2026-11-12
+
+### Changed
+
+- The three trip buttons on the closed iPhone Duo are centred on the status rail's clock and signal ring and are Apple's size (60pt), so the rail and the buttons read as one column. In build 9 they were smaller and sat a few points to the right of it.
+
 ## [1.0.0] build 9 - 2026-11-12
 
 ### Changed

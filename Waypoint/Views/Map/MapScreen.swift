@@ -916,7 +916,9 @@ struct MapScreen: View {
     /// Top of the trip buttons in the trip overlay's (safe-area) space: just under the rail's
     /// clock and signal ring, which end about 160pt down the screen.
     private var railButtonsTop: CGFloat { max(0, Self.railContentHeight - topSafeArea) }
-    private static let railContentHeight: CGFloat = 170
+    private static let railContentHeight: CGFloat = 172
+    /// How far the rail's centre line is from the trailing screen edge.
+    private static let railCentreInset: CGFloat = 48
     /// Three buttons and the gaps between them.
     private static let railButtonsHeight: CGFloat = navSideButtonSize * 3 + navSideButtonGap * 2
 
@@ -2835,7 +2837,9 @@ struct MapScreen: View {
 
                 if usesRailColumn {
                     navigationSideButtons
-                        .frame(width: railWidth)
+                        // Centred on the rail's own clock and signal ring, which sit 48pt in
+                        // from the screen edge: not on the wider strip the safe area reserves.
+                        .frame(width: Self.railCentreInset * 2)
                         .padding(.top, railButtonsTop)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                         .opacity(railButtonsFit ? 1 : 0)
@@ -3151,12 +3155,12 @@ struct MapScreen: View {
         }
     }
 
-    private static let navSideButtonSize: CGFloat = 54
-    private static let navSideButtonGap: CGFloat = 12
+    private static let navSideButtonSize: CGFloat = 60
+    private static let navSideButtonGap: CGFloat = 9
 
     private func navSideIcon(_ systemName: String) -> some View {
         Image(systemName: systemName)
-            .scaledFont(size: 20, weight: .medium, relativeTo: .body)
+            .scaledFont(size: 22, weight: .medium, relativeTo: .body)
             .foregroundStyle(.primary)
             .frame(width: Self.navSideButtonSize, height: Self.navSideButtonSize)
             .contentShape(Circle())
