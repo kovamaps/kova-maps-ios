@@ -6,6 +6,11 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Changed
+
+- The map now sizes itself to the phone. A 4 GB iPhone (11, 12, 13, SE) keeps half as many map tiles in memory as an 8 or 12 GB one and leaves out window textures and landmark icons; buildings, trees and landmarks stay. When iOS warns that memory is short the map hands back what it can at once instead of waiting to be closed.
+- Map tiles saved on the phone take up to 500 MB where there is room, 250 MB under 20 GB free and 100 MB under 5 GB free, so the map never crowds a nearly full phone. The privacy manifest declares the free-space check.
+
 ## [1.0.0] build 13 - 2026-11-12
 
 ### Changed

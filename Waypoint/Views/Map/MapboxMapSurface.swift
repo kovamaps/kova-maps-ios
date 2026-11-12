@@ -176,9 +176,14 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         return true
     }
 
+    private static func setTileCache(on map: MapboxMap?, megabytes: UInt64) {
+        map?.setTileCacheBudget(size: .megabytes(Int(megabytes)))
+    }
+
     private var fineDetail: Bool {
         _ = powerStateTick
-        return MapboxFrameRate.showsFineDetail(lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+        return DeviceCapacity.allowsFineDetail()
+            && MapboxFrameRate.showsFineDetail(lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
                                                thermalState: ProcessInfo.processInfo.thermalState)
     }
 
@@ -263,7 +268,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     // Hold more decoded tiles in memory than the default screen-sized budget, so
                     // zooming back out or swinging the map around after a fold/unfold redraws
                     // from memory instead of re-parsing tiles and flashing blank squares.
-                    proxy.map?.setTileCacheBudget(size: .megabytes(160))
+                    // Sized to the phone's memory: a 4 GB iPhone keeps half what a 12 GB one does.
+                    Self.setTileCache(on: proxy.map, megabytes: DeviceCapacity.tileCacheMegabytes())
                     puckFeed.install(on: proxy)
                     puckFeed.push(puck)
                     if !reduceMotion, scenePhase == .active, let map = proxy.map {
@@ -295,6 +301,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     if cameraReports.shouldReport(bearing: bearing) {
                         DispatchQueue.main.async { onBearingChange(bearing) }
                     }
+                }
+                // iOS says memory is short: hand back what the map can spare at once, rather
+                // than wait to be closed. The cache refills as the map is used.
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    Self.setTileCache(on: proxy.map, megabytes: DeviceCapacity.tileCacheMegabytesUnderPressure)
+                    proxy.map?.reduceMemoryUse()
                 }
                 // Re-read the power and heat state when either changes, so the rate and the
                 // detail level above follow it without waiting for some other redraw.

@@ -17,7 +17,9 @@ struct WaypointApp: App {
         // one borough at street zoom, so panning back to a neighbourhood from yesterday
         // re-downloaded it and drew blank tiles first. 500 MB keeps a city's worth warm across
         // launches; it lives in Caches-equivalent storage the system can reclaim.
-        TileStore.default.setOptionForKey(TileStoreOptions.diskQuota, value: 500 * 1024 * 1024)
+        // Less on a phone that is nearly full; see `DeviceCapacity`.
+        let quota = DeviceCapacity.tileStoreQuotaBytes(freeBytes: DeviceCapacity.freeStorageBytes)
+        TileStore.default.setOptionForKey(TileStoreOptions.diskQuota, value: quota)
     }
 
     var body: some Scene {
