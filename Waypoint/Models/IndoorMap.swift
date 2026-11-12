@@ -234,6 +234,8 @@ struct IndoorPOI: Identifiable, Sendable {
     var additionalLevels: [Double] = []
     /// Apple's raw category or OSM's `shop`/`amenity` value — picks the icon (shirt, cocktail…).
     var hint: String? = nil
+    /// The floor the place's own address states ("Level 2"), counted from 1. See `StatedFloor`.
+    var statedFloor: Int? = nil
 
     var floors: [Double] { Array(Set(additionalLevels + (level.map { [$0] } ?? []))).sorted() }
 

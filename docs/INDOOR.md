@@ -197,8 +197,11 @@ reshapes it to the Overpass format when the Overpass servers are down.
 
 ## 8. Known gaps
 
-- "Floor not mapped": directory rows show this when a place has no floor. It is common at
-  airports, where the directory comes from OpenStreetMap and many shops there have no `level`.
+- A directory row shows no floor when none can be worked out (it used to say "Floor not
+  mapped"). Floors come from, in order: an OpenStreetMap twin, the address's own words
+  (`StatedFloor`), the room around the place, a neighbour within 25 m, the venue's main floor.
+  Listed venues with no outline (malls) use the same chain over the mapped places inside
+  their search square (`looseFeatures`), though no plan is drawn for them.
 - The directory at airports is OpenStreetMap plus Apple search, not Mapbox's own labels, so it
   can disagree with what the floor plan shows.
 - Arrival and floor following are verified only in the simulator at MCO, launching already

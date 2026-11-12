@@ -347,9 +347,11 @@ struct IndoorDirectoryView: View {
                                         .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
                                     Text(poi.name).foregroundStyle(.primary)
                                     Spacer()
-                                    Text(poi.floors.isEmpty ? "Floor not mapped" : "Floor " + poi.floors.map { IndoorLevel(value: $0).label }.joined(separator: ", "))
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
+                                    if let floor = StatedFloor.label(for: poi.floors) {
+                                        Text(floor)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                                 .contentShape(Rectangle())
                             }

@@ -28,6 +28,8 @@ final class IndoorViewModel {
     private(set) var zoomStep = 0
     /// The floor most of the venue is on — where places Apple gives no floor for are shown.
     private var mainLevel: Double?
+    /// Mapped places with a floor inside a listed venue that has no outline of its own (a mall).
+    private var looseFeatures: [IndoorFeature] = []
     private var applePlacesCenter: CLLocation?
     private var placesTask: Task<Void, Never>?
 
@@ -278,6 +280,18 @@ final class IndoorViewModel {
             // would cancel the Apple search below before it ever finished.
             if venueID != nil || !features.isEmpty { reset() }
             if let knownVenue {
+                // A mall has no terminal or station outline to draw a plan inside, but the
+                // stores someone has mapped with a floor are still worth having: they give
+                // their own floor, and their neighbours'.
+                let boundary = Self.venueSearchArea(for: knownVenue).boundary
+                let loose = unique.filter {
+                    $0.kind != .footprint && !$0.levels.isEmpty && Self.contains(boundary, $0.centroid)
+                }
+                if loose.map(\.id) != looseFeatures.map(\.id) {
+                    looseFeatures = loose
+                    mainLevel = loose.count >= Self.minimumFeatures ? Self.defaultLevel(in: loose) : nil
+                    if applePlacesLoaded { rebuildPOIs() }
+                }
                 // No floor plan here, but Apple has the venue: its places fill the directory and
                 // are named on the map. Searched over the venue itself, not wherever the camera
                 // happens to sit, so the list doesn't change as the map is nudged.
@@ -331,6 +345,7 @@ final class IndoorViewModel {
         venueID = nil
         venueBoundary = []
         features = []
+        looseFeatures = []
         levels = []
         selectedLevel = nil
         mainLevel = nil
@@ -362,7 +377,9 @@ final class IndoorViewModel {
     /// failing both is shown on the venue's main floor — Apple's search has no floor field, and a
     /// store left off the map entirely is worse than one shown on the concourse.
     private func rebuildPOIs() {
-        let osm: [IndoorPOI] = features.compactMap { feature in
+        let mapped = features.isEmpty ? looseFeatures : features
+        let venueLevels = Set(mapped.flatMap(\.levels)).sorted()
+        let osm: [IndoorPOI] = mapped.compactMap { feature in
             guard feature.coordinates.count == 1 || feature.kind == .gate || feature.kind == .shop || feature.kind == .amenity,
                   let name = feature.name, !name.isEmpty else { return nil }
             guard feature.coordinates.count == 1 || feature.isArea else { return nil }
@@ -383,7 +400,11 @@ final class IndoorViewModel {
                         .distance(from: location) < 60
             }
             if let twin { matchedOSM.insert(twin.id) }
-            let floors = twin?.floors ?? floors(at: place.coordinate, among: osm)
+            // A mapped twin knows best; then the address's own words ("Level 2"); then the room
+            // it stands in and its neighbours.
+            let floors = twin?.floors
+                ?? place.statedFloor.map { [StatedFloor.level(forStatedFloor: $0, venueLevels: venueLevels)] }
+                ?? floors(at: place.coordinate, among: osm)
             merged.append(IndoorPOI(id: place.id, name: place.name, category: place.category,
                                     level: floors.first, coordinate: place.coordinate, additionalLevels: floors,
                                     hint: place.hint ?? twin?.hint))
@@ -396,7 +417,7 @@ final class IndoorViewModel {
     /// Floors for a place with no floor of its own: the smallest room around it, else the nearest
     /// place within a shopfront's width, else the venue's main floor.
     private func floors(at coordinate: CLLocationCoordinate2D, among osm: [IndoorPOI]) -> [Double] {
-        let room = features
+        let room = (features.isEmpty ? looseFeatures : features)
             .filter { $0.isArea && $0.kind != .footprint && $0.kind != .corridor && $0.kind != .area && !$0.levels.isEmpty }
             .filter { Self.contains($0.coordinates, coordinate) }
             .min { Self.area(of: $0.coordinates) < Self.area(of: $1.coordinates) }
