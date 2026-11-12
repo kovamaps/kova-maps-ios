@@ -6,7 +6,9 @@
 -- Safe to re-run: rows are matched on (source, source_id). Re-run every few months.
 --
 -- Loaded 2026-11-11: Orlando / Orange County, Seminole County, City of Tampa, Miami-Dade.
--- Not found yet: Osceola (Kissimmee), an official Jacksonville layer. Hillsborough County's
+-- Loaded 2026-11-12: Osceola County (Kissimmee, St. Cloud), 22,892 streets.
+-- Not used: Jacksonville. Both layers found (a consultant's copy and the city tax map) show
+-- 25 mph on nearly every street, which reads as a filled-in default, not posted limits. Hillsborough County's
 -- layer only has an estimated speed, so it is left out.
 
 create extension if not exists http with schema extensions;
@@ -61,6 +63,7 @@ end $f$;
 -- select pg_temp.import_arcgis_speeds('orlando-streets', 'ORANGE', 'https://services5.arcgis.com/mMuoPCaIYD4wEgDl/arcgis/rest/services/Streets/FeatureServer/0', 'Object_ID', 'SPEED', 'StreetName', 0, 15);   -- then 15, 30
 -- select pg_temp.import_arcgis_speeds('seminole-streets', 'SEMINOLE', 'https://services.arcgis.com/XK7Y8pE5CiojuXeU/arcgis/rest/services/Street_Maintain_WFL1/FeatureServer/4', 'FID', 'SpeedLimit', 'Street', 0, 15);
 -- select pg_temp.import_arcgis_speeds('tampa-centerline', 'HILLSBOROUGH', 'https://arcgis.tampagov.net/arcgis/rest/services/OpenData/StreetsandAddresses/MapServer/2', 'OBJECTID', 'SpeedLimit', 'FULLNAME', 0, 15);
+-- select pg_temp.import_arcgis_speeds('osceola-roads', 'OSCEOLA', 'https://services6.arcgis.com/9zKHLCgIwu2HFA5O/arcgis/rest/services/Centerlines/FeatureServer/0', 'OBJECTID', 'SPEEDLIMIT', 'STREET', 0, 12);   -- the county's own server (gis.osceola.org) fails the database's certificate check
 -- select pg_temp.import_arcgis_speeds('miamidade-streets', 'MIAMI-DADE', 'https://services.arcgis.com/8Pc9XBTAsYuxx9Ny/arcgis/rest/services/StreetNetwork_gdb/FeatureServer/0', 'OBJECTID', 'SPEEDLIMIT', 'SNAME', 0, 15);   -- then 15, 30, 45
 
 -- When finished: the fetch extension is only needed for imports.

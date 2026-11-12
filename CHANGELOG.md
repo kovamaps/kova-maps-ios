@@ -6,6 +6,10 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Added (Florida)
+
+- Street speed limits for Osceola County (Kissimmee, St. Cloud, Celebration, Poinciana): 22,892 streets from the county's own road records, in our database. Jacksonville is not loaded: both layers found show 25 mph on nearly every street, which reads as a default, not posted limits.
+
 ### Changed
 
 - The map now sizes itself to the phone. A 4 GB iPhone (11, 12, 13, SE) keeps half as many map tiles in memory as an 8 or 12 GB one and leaves out window textures and landmark icons; buildings, trees and landmarks stay. When iOS warns that memory is short the map hands back what it can at once instead of waiting to be closed.
