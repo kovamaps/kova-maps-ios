@@ -43,5 +43,6 @@ public release once every platform is on it.
 | 4 | 1.0.0 | 2026-11-08 | Internal only, "Kova Maps" wording everywhere |
 | 5 | 1.0.0 | 2026-11-10 | Tag `ios-v1.0.0-b5`. Airport arrival, Tower controls, shared CarPlay trip, field-test fixes |
 | 6 | 1.0.0 | 2026-11-11 | Tag `ios-v1.0.0-b6`. Florida transit, street speed limits and venues from our database; Duo trip-card fixes; heading-up; Tower's newer switches |
+| 7 | 1.0.0 | not uploaded yet | First build with CarPlay (entitlement granted 2026-11-11) |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

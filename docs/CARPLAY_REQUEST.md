@@ -31,6 +31,43 @@ App Store provisioning profile, move the `com.apple.developer.carplay-maps` key 
 
 ## Status
 
+**Granted 2026-11-11.** CarPlay Navigation is enabled on the App ID, the "Kova Maps App Store"
+profile was regenerated with `com.apple.developer.carplay-maps` (UUID
+`fbe2ebfe-4d0c-4825-875a-5ad599ddc19b`), the entitlement is in `Waypoint/Waypoint.entitlements`,
+and build 7 is the first to carry it. The checklist below is kept for the record.
+
+## Test script for a real car or CarPlay head unit
+
+Nothing here has been seen on a CarPlay screen yet, so the first run is the real test. Plug the
+phone in (or connect wireless CarPlay) with Kova Maps build 7 installed.
+
+1. **It appears.** Kova Maps is on the CarPlay home screen. Open it: a map centred on the car,
+   with Favorites, Recents and Search along the top.
+2. **Start on the phone.** On the phone, get driving directions somewhere a few minutes away
+   and tap Go. The car screen should switch to guidance within a second or two: next turn at
+   the top, time and distance left, the route drawn.
+3. **End from the car.** Tap End on the car screen. Guidance stops in the car and the phone
+   returns to the plain map.
+4. **Start from the car.** On the car screen tap Favorites or Recents, pick a place, tap Go.
+   The phone should show the same trip.
+5. **End from the phone.** On the phone, pull up the trip card and tap End Route. The car
+   screen returns to the plain map.
+6. **Reroute.** Start a trip and deliberately miss a turn. Both screens should draw the new
+   route and the turn at the top should change.
+7. **Direction.** While driving, the car map should point the way the road goes, and stay
+   steady at a red light.
+8. **Night.** Turn the headlights on, or wait for dark, so the car's screen goes dark. The map
+   should switch to the dark style.
+9. **Phone locked.** Lock the phone mid-trip. Guidance and spoken turns should carry on.
+10. **Phone never opened.** Force-close Kova Maps on the phone, then open it from the car
+    screen only and start a trip from Favorites. Turns should still be spoken.
+11. **Music.** Play music and listen for it dipping for each spoken turn and coming back.
+
+If anything fails, note which step, what the car screen showed, and the car or head unit model.
+
+Tower's `carplay` switch is on. Switched off, the car screen shows "Kova is unavailable in the
+car right now" the next time it connects.
+
 Request submitted 2026-11-09 through developer.apple.com/contact/carplay by the account holder
 (Daniel Lantigua, team Q9AGJR7SC5, category Navigation). Apple replies by email to the account
 holder's address. Nothing in the app changes until that email arrives.
@@ -96,6 +133,6 @@ release branch) and carry on from step 5. Do not merge it before then.
 - Voice comes from the phone screen's guidance when it is running; the car controller speaks
   itself when it is not.
 
-Not yet verified: any of the above on a CarPlay screen. Xcode 27.2 on the build Mac has no
+Still not verified as of build 7: any of the above on a CarPlay screen. Xcode 27.2 on the build Mac has no
 Simulator.app, so the simulator's CarPlay window (I/O, External Displays, CarPlay) could not be
 opened; the logic is covered by unit tests only.

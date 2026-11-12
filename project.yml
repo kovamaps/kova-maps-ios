@@ -20,7 +20,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: "6"
+    CURRENT_PROJECT_VERSION: "7"
     SWIFT_STRICT_CONCURRENCY: complete
 
 targets:
@@ -42,14 +42,6 @@ targets:
         # APP_DISPLAY_NAME="Kova Maps MB" on a device that also has the MapKit build.
         APP_DISPLAY_NAME: Kova Maps
         CODE_SIGN_ENTITLEMENTS: Waypoint/Waypoint.entitlements
-        # CarPlay's entitlement (com.apple.developer.carplay-maps) is one Apple grants by
-        # application, not something a paid account just has. Until that request is approved,
-        # a device build carrying the key fails to sign at all ("Entitlement ... not found and
-        # could not be included in profile"), which would block installing the app on a phone
-        # entirely. The simulator doesn't validate provisioning, so the CarPlay build stays
-        # testable there. When Apple approves it, delete this override and put the key in the
-        # main entitlements file.
-        CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]: Waypoint/WaypointCarPlay.entitlements
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: Q9AGJR7SC5
         GENERATE_INFOPLIST_FILE: NO

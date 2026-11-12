@@ -6,6 +6,12 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 7 - 2026-11-11
+
+### Added
+
+- **CarPlay.** Apple granted the navigation entitlement, so Kova Maps now appears on the car screen: the map, Favorites, Recents, Search, a one-tap drive Home, trip preview, turn-by-turn with the next turn and time and distance left, and a night map when the car's screen goes dark. The phone and the car share one trip: start it on either and it shows on both, end it on either and both stop, and a reroute redraws in the car. The car map points along the road you are driving. Turns are spoken even when the phone's screen was never opened. Not yet seen in a real car; see the test script in docs/CARPLAY_REQUEST.md.
+
 ## [1.0.0] build 6 - 2026-11-11
 
 ### Added (Kova Tower)
