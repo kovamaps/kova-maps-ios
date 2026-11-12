@@ -51,11 +51,35 @@ final class StreetPlacesViewModel {
     @ObservationIgnored private var shown: Cell?
     @ObservationIgnored private var retry: Task<Void, Never>?
     private let search: @Sendable (CLLocationCoordinate2D, Double) async -> [IndoorPOI]
+    private let cache: DiskCache<[SavedPlace]>?
 
-    init(search: @escaping @Sendable (CLLocationCoordinate2D, Double) async -> [IndoorPOI] = {
-        await AppleIndoorPlacesService.places(around: $0, radius: $1)
-    }) {
-        self.search = search
+    /// A place as kept on disk between launches.
+    struct SavedPlace: Codable, Sendable {
+        let id: String
+        let name: String
+        let category: String
+        let latitude: Double
+        let longitude: Double
+        let hint: String?
+
+        init(_ poi: IndoorPOI) {
+            id = poi.id; name = poi.name; category = poi.category.rawValue
+            latitude = poi.coordinate.latitude; longitude = poi.coordinate.longitude; hint = poi.hint
+        }
+
+        var poi: IndoorPOI {
+            IndoorPOI(id: id, name: name, category: IndoorPOI.Category(rawValue: category) ?? .other, level: nil,
+                      coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude), hint: hint)
+        }
+    }
+
+    static let sharedCache = DiskCache<[SavedPlace]>(name: "street-places", ttl: 14 * 24 * 3600, retention: 60 * 24 * 3600)
+
+    /// Tests pass their own `search` and get no disk cache unless they ask for one.
+    init(search: (@Sendable (CLLocationCoordinate2D, Double) async -> [IndoorPOI])? = nil,
+         cache: DiskCache<[SavedPlace]>? = nil) {
+        self.search = search ?? { await AppleIndoorPlacesService.places(around: $0, radius: $1) }
+        self.cache = cache ?? (search == nil ? Self.sharedCache : nil)
     }
 
     /// Call on every camera change. `enabled` is false in a venue, on a route, on a trip, or
@@ -116,10 +140,20 @@ final class StreetPlacesViewModel {
     }
 
     private func load(_ cell: Cell) {
-        lastRequest = Date()
         loading.insert(cell)
         Task {
-            let found = await search(cell.center, Self.searchRadius)
+            let key = "\(cell.row),\(cell.column)"
+            let found: [IndoorPOI]
+            if let saved = await cache?.value(forKey: key) {
+                // A street's shops change over months. A square already looked at costs no
+                // search, so it draws at once and leaves the allowance for new ground.
+                found = saved.map(\.poi)
+            } else {
+                lastRequest = Date()
+                found = await search(cell.center, Self.searchRadius)
+                // An empty answer may be a refused or failed search: not worth remembering.
+                if !found.isEmpty { await cache?.store(found.map(SavedPlace.init), forKey: key) }
+            }
             loading.remove(cell)
             cells[cell] = found
             order.append(cell)

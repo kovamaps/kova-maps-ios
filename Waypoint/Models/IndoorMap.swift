@@ -207,7 +207,7 @@ struct OverpassIndoorResponse: Decodable {
 
 /// A place inside a venue, as a dot or a named badge on the floor plan.
 struct IndoorPOI: Identifiable, Sendable {
-    enum Category: CaseIterable, Sendable {
+    enum Category: String, CaseIterable, Sendable {
         case food, shop, attraction, restroom, transit, gate, info, service, other
 
         var title: String {

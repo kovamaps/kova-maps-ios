@@ -1494,6 +1494,8 @@ struct MapScreen: View {
     private var drawsVenuePlaces: Bool {
         indoor.drawsVenuePlaces && !indoor.drawsOwnFloorPlan && !airportIndoor.isShowing
             && !navigationViewModel.isActive && !directionsViewModel.isActive
+            // The Transit map is for stops and lines; a mall's shops come back with Explore.
+            && mapMode != .transit
     }
 
     /// Whether the map may name storefronts itself: not in a venue (which names its own), not

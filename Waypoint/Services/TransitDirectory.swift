@@ -24,6 +24,8 @@ final class TransitDirectory {
     @ObservationIgnored private var shownBusCell: TransitNetwork.Cell?
     private let session: URLSession
 
+    private static let responseCache = DiskCache<Data>(name: "transit-squares", ttl: 7 * 24 * 3600, retention: 60 * 24 * 3600)
+
     /// Bus-stop squares kept in memory; a drive across a city would otherwise hold them all.
     private static let busCellLimit = 24
     /// A square that failed to load is left alone this long before the next try.
@@ -134,6 +136,14 @@ final class TransitDirectory {
         else { return nil }
         components.queryItems = query
         guard let url = components.url else { return nil }
+        // A square of stops or lines changes when an agency republishes its timetable, a few
+        // times a year. Asking the database for it again on every visit was a query per pan;
+        // a week on disk makes a city already looked at free, and it still draws with no signal.
+        let cacheKey = table + "?" + (components.percentEncodedQuery ?? "")
+        if let cached = await Self.responseCache.cached(forKey: cacheKey), cached.isFresh,
+           let rows = try? JSONDecoder().decode([Row].self, from: cached.value) {
+            return rows
+        }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         request.setValue(anonKey, forHTTPHeaderField: "apikey")
@@ -144,9 +154,16 @@ final class TransitDirectory {
                 Logger.navigation.error("Transit \(table, privacy: .public) got HTTP \((response as? HTTPURLResponse)?.statusCode ?? -1, privacy: .public)")
                 return nil
             }
-            return try JSONDecoder().decode([Row].self, from: data)
+            let rows = try JSONDecoder().decode([Row].self, from: data)
+            await Self.responseCache.store(data, forKey: cacheKey)
+            return rows
         } catch {
             Logger.navigation.error("Transit \(table, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            // No signal, or the database is down: last month's stops beat an empty map.
+            if let stale = await Self.responseCache.value(forKey: cacheKey, allowingStale: true),
+               let rows = try? JSONDecoder().decode([Row].self, from: stale) {
+                return rows
+            }
             return nil
         }
     }
