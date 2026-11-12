@@ -28,7 +28,7 @@ final class VenueDirectory {
               let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
               !anonKey.isEmpty, anonKey != "YOUR_SUPABASE_ANON_KEY",
               let base = SupabaseBackend.projectURL(from: rawURL),
-              let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/rest/v1/venues?select=short_name,name,latitude,longitude,radius_m,kind&enabled=eq.true") else { return }
+              let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/rest/v1/venues?select=short_name,name,latitude,longitude,radius_m,kind,sources&enabled=eq.true") else { return }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         request.setValue(anonKey, forHTTPHeaderField: "apikey")
@@ -63,12 +63,17 @@ final class VenueDirectory {
         let longitude: Double
         let radius_m: Double
         let kind: String
+        /// Where the floor plan comes from: "mapbox", "osm" or both. Missing in copies saved
+        /// by older builds.
+        let sources: [String]?
 
         var venue: KnownVenue? {
             guard (-90...90).contains(latitude), (-180...180).contains(longitude), radius_m > 0 else { return nil }
-            return KnownVenue(name: name, shortName: short_name,
-                              center: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
-                              radius: radius_m, kind: KnownVenue.Kind(rawValue: kind) ?? .other)
+            var venue = KnownVenue(name: name, shortName: short_name,
+                                   center: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
+                                   radius: radius_m, kind: KnownVenue.Kind(rawValue: kind) ?? .other)
+            venue.hasMapboxPlan = sources.map { $0.contains("mapbox") }
+            return venue
         }
     }
 

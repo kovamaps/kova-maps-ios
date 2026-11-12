@@ -58,7 +58,7 @@ final class IndoorViewModel {
     var drawsOwnFloorPlan: Bool {
         switch IndoorRendering.current {
         case .appleMapKit: isShowing && applePlacesLoaded && !appleDrawsVenue
-        case .mapboxAirports: isShowing && !(knownVenue?.isAirport ?? false)
+        case .mapboxAirports: isShowing && !(knownVenue?.usesMapboxPlan ?? false)
         }
     }
 

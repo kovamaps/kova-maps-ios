@@ -3,6 +3,7 @@
 
 Writes one file per map cell, named and bounded exactly as IndoorMapService requests them, so
 these venues load instantly and offline. Re-run to refresh: python3 scripts/fetch_indoor_venues.py
+Add --osm-api to skip the Overpass servers and read OpenStreetMap's own API (used when they are down).
 """
 import json, math, pathlib, sys, time, urllib.parse, urllib.request
 
@@ -35,7 +36,15 @@ VENUES = {
 
 # Whole terminal complexes, covered cell by cell: Orlando's four airsides, main terminal and
 # Terminal C spread over too many cells to name one point each.
-AREAS = {"MCO": (28.410, -81.326, 28.442, -81.294)}
+AREAS = {
+    "MCO": (28.410, -81.326, 28.442, -81.294),
+    # Florida airports Mapbox has no floor plans for; OpenStreetMap maps their gates, shops and
+    # rooms. Boxes are the terminals, not the airfield.
+    "FLL": (26.064, -80.153, 26.080, -80.135), "JAX": (30.487, -81.693, 30.499, -81.680),
+    "PBI": (26.684, -80.096, 26.693, -80.085), "RSW": (26.520, -81.764, 26.535, -81.747),
+    "SFB": (28.771, -81.249, 28.781, -81.239), "SRQ": (27.383, -82.559, 27.392, -82.548),
+    "PIE": (27.899, -82.699, 27.911, -82.686), "DAB": (29.180, -81.063, 29.189, -81.053),
+}
 
 def cell(lat, lon):
     return math.floor(lat / CELL), math.floor(lon / CELL)
@@ -58,7 +67,62 @@ def query(row, col):
             f"way[aeroway=terminal]({box});way[building=train_station]({box});way[building=transportation]({box});"
             f"rel[aeroway=terminal]({box});rel[building=train_station]({box});rel[building=transportation]({box}););out tags geom;")
 
+def wanted(kind, tags):
+    """The same picks as `query` above, for data that came from OpenStreetMap's own API."""
+    level = "level" in tags
+    if kind == "node":
+        return tags.get("aeroway") == "gate" or (level and ("shop" in tags or "amenity" in tags))
+    place = tags.get("aeroway") == "terminal" or tags.get("building") in ("train_station", "transportation")
+    if kind == "relation":
+        return place
+    return (place or "indoor" in tags or tags.get("aeroway") == "gate"
+            or (level and ("shop" in tags or "amenity" in tags or tags.get("highway") == "steps")))
+
+def fetch_osm_api(row, col):
+    """The cell straight from api.openstreetmap.org, reshaped into what Overpass would have sent.
+
+    The Overpass servers are run by volunteers and can all be down at once (they were for two
+    days in November 2026). OpenStreetMap's own API always answers for a box this small.
+    """
+    import xml.etree.ElementTree as ET
+    s, w = row * CELL - MARGIN, col * CELL - MARGIN
+    url = f"https://api.openstreetmap.org/api/0.6/map?bbox={w:.6f},{s:.6f},{w + CELL + 2 * MARGIN:.6f},{s + CELL + 2 * MARGIN:.6f}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Waypoint-iOS/1.0 (indoor maps prefetch)"})
+        root = ET.fromstring(urllib.request.urlopen(req, timeout=120).read())
+    except Exception as error:
+        print(f"  api.openstreetmap.org failed: {error}", file=sys.stderr)
+        return None
+    def tags(el): return {t.get("k"): t.get("v") for t in el.findall("tag")}
+    def bounds(points):
+        return {"minlat": min(p["lat"] for p in points), "minlon": min(p["lon"] for p in points),
+                "maxlat": max(p["lat"] for p in points), "maxlon": max(p["lon"] for p in points)}
+    nodes, ways, elements = {}, {}, []
+    for n in root.findall("node"):
+        nodes[n.get("id")] = {"lat": float(n.get("lat")), "lon": float(n.get("lon"))}
+        t = tags(n)
+        if t and wanted("node", t):
+            elements.append({"type": "node", "id": int(n.get("id")), **nodes[n.get("id")], "tags": t})
+    for way in root.findall("way"):
+        points = [nodes[r.get("ref")] for r in way.findall("nd") if r.get("ref") in nodes]
+        if len(points) < 2: continue
+        ways[way.get("id")] = points
+        t = tags(way)
+        if t and wanted("way", t):
+            elements.append({"type": "way", "id": int(way.get("id")), "bounds": bounds(points), "geometry": points, "tags": t})
+    for rel in root.findall("relation"):
+        t = tags(rel)
+        if not (t and wanted("relation", t)): continue
+        members = [{"type": "way", "ref": int(m.get("ref")), "role": m.get("role") or "", "geometry": ways[m.get("ref")]}
+                   for m in rel.findall("member") if m.get("type") == "way" and m.get("ref") in ways]
+        if not members: continue
+        every = [p for m in members for p in m["geometry"]]
+        elements.append({"type": "relation", "id": int(rel.get("id")), "bounds": bounds(every), "members": members, "tags": t})
+    return json.dumps({"version": 0.6, "generator": "api.openstreetmap.org", "elements": elements}, separators=(",", ":")).encode()
+
 def fetch(row, col):
+    if "--osm-api" in sys.argv:
+        return fetch_osm_api(row, col)
     body = ("data=" + urllib.parse.quote(query(row, col), safe="")).encode()
     for attempt in range(4):
         for endpoint in ENDPOINTS:
@@ -70,7 +134,7 @@ def fetch(row, col):
             except Exception as error:
                 print(f"  {endpoint.split('/')[2]} failed: {error}", file=sys.stderr)
         time.sleep(5 * (attempt + 1))
-    return None
+    return fetch_osm_api(row, col)
 
 OUT.mkdir(parents=True, exist_ok=True)
 cells = {}

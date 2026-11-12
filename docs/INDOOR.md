@@ -185,6 +185,16 @@ airports and all malls have no floor plan: they get the arrival zoom, the Browse
 directory with no floors. Malls can never draw our own plan today, because only terminal and
 station buildings count as a venue footprint (section 5).
 
+### Florida airports with our own plan (added 2026-11-12)
+
+FLL, JAX, PBI, RSW, SRQ, PIE, SFB and DAB have no Mapbox floor plans, so they draw our
+OpenStreetMap plan. The rule: an airport keeps our plan off only when its `venues.sources`
+includes `mapbox` (`KnownVenue.usesMapboxPlan`); a row that lists only `osm` draws ours. A
+venue with no `sources` at all (bundled list, airports found from Mapbox's tiles) is treated
+as Mapbox's, as before. Their cells are bundled in `Waypoint/Resources/IndoorVenues`, fetched
+with `Scripts/fetch_indoor_venues.py --osm-api`, which reads OpenStreetMap's own API and
+reshapes it to the Overpass format when the Overpass servers are down.
+
 ## 8. Known gaps
 
 - "Floor not mapped": directory rows show this when a place has no floor. It is common at

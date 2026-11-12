@@ -8,6 +8,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ### Added (Florida)
 
+- Floor plans inside eight more Florida airports: Fort Lauderdale, Jacksonville, Palm Beach, Fort Myers (RSW), Sarasota and St. Pete-Clearwater with gates, shops and rooms; Orlando Sanford and Daytona Beach with gates and terminal outlines. They come from OpenStreetMap and ship inside the app, so they work with no signal. Until now an airport only ever drew Mapbox's plan, and these airports have none, so they showed an empty directory.
 - Street speed limits for Osceola County (Kissimmee, St. Cloud, Celebration, Poinciana): 22,892 streets from the county's own road records, in our database. Jacksonville is not loaded: both layers found show 25 mph on nearly every street, which reads as a default, not posted limits.
 
 ### Changed

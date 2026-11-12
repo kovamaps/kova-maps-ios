@@ -21,8 +21,16 @@ struct KnownVenue: Equatable {
         case airport, station, mall, other
     }
 
-    /// Airports draw Mapbox's floor plans; our OpenStreetMap plan stays off them.
     var isAirport: Bool { kind == .airport }
+
+    /// Whether Mapbox has floor plans here, from the venue list's `sources`. Nil when the list
+    /// didn't say (the bundled airports, and ones found from Mapbox's own floor tiles).
+    var hasMapboxPlan: Bool?
+
+    /// Airports Mapbox maps inside draw its floor plans and keep our OpenStreetMap plan off.
+    /// The others (Fort Lauderdale, Jacksonville, Palm Beach and more) have no Mapbox plan, so
+    /// ours is the only one there is and must draw.
+    var usesMapboxPlan: Bool { isAirport && (hasMapboxPlan ?? true) }
 
     /// The venue under `coordinate`, preferring the smallest one when they nest or overlap
     /// (the Oculus sits beside Brookfield Place). Reads the live directory: bundled venues
