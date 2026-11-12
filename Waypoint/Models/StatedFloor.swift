@@ -36,9 +36,22 @@ enum StatedFloor {
 
     /// What the directory shows beside a place. Nothing at all when the floor isn't known:
     /// "Floor not mapped" on every row of a mall told the reader nothing they could use.
-    static func label(for floors: [Double]) -> String? {
+    ///
+    /// Worded as Apple Maps and the malls' own signs word it: "Level 1" is the ground floor.
+    /// `countsFromZero` says the venue's mapped places call the ground floor 0, in which case
+    /// every number is one lower than the sign on the wall and is put right here.
+    static func label(for floors: [Double], countsFromZero: Bool) -> String? {
         guard !floors.isEmpty else { return nil }
-        if floors == [0] { return "Ground floor" }
-        return "Floor " + floors.map { $0 == 0 ? "G" : IndoorLevel(value: $0).label }.joined(separator: ", ")
+        let names = floors.map { floor -> String in
+            if floor < 0 { return IndoorLevel(value: floor).label }          // "B1"
+            let shown = countsFromZero ? floor + 1 : floor
+            return shown == shown.rounded() ? "\(Int(shown))" : String(format: "%g", shown)
+        }
+        return "Level " + names.joined(separator: ", ")
+    }
+
+    /// Whether a venue's mapped floors start at 0. One place on floor 0 settles it.
+    static func countsFromZero(_ floors: [[Double]]) -> Bool {
+        floors.contains { $0.contains(0) }
     }
 }

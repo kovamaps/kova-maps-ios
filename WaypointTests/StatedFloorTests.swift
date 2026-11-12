@@ -25,10 +25,14 @@ struct StatedFloorTests {
     }
 
     @Test func unknownFloorsSayNothing() {
-        #expect(StatedFloor.label(for: []) == nil)
-        #expect(StatedFloor.label(for: [0]) == "Ground floor")
-        #expect(StatedFloor.label(for: [2]) == "Floor 2")
-        #expect(StatedFloor.label(for: [0, 1]) == "Floor G, 1")
-        #expect(StatedFloor.label(for: [-1]) == "Floor B1")
+        #expect(StatedFloor.label(for: [], countsFromZero: true) == nil)
+        // A venue mapped from 0: its floor 0 is the sign's "Level 1".
+        #expect(StatedFloor.label(for: [0], countsFromZero: true) == "Level 1")
+        #expect(StatedFloor.label(for: [0, 1], countsFromZero: true) == "Level 1, 2")
+        // A venue mapped from 1 already matches the signs.
+        #expect(StatedFloor.label(for: [2], countsFromZero: false) == "Level 2")
+        #expect(StatedFloor.label(for: [-1], countsFromZero: true) == "Level B1")
+        #expect(StatedFloor.countsFromZero([[1], [0, 1], []]))
+        #expect(!StatedFloor.countsFromZero([[1], [2], []]))
     }
 }

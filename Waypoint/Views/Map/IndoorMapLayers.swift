@@ -320,6 +320,8 @@ struct IndoorDirectoryView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
 
+    private var countsFromZero: Bool { StatedFloor.countsFromZero(pois.map(\.floors)) }
+
     private var grouped: [(IndoorPOI.Category, [IndoorPOI])] {
         let matching = pois.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
         return IndoorPOI.Category.allCases.compactMap { category in
@@ -347,7 +349,7 @@ struct IndoorDirectoryView: View {
                                         .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
                                     Text(poi.name).foregroundStyle(.primary)
                                     Spacer()
-                                    if let floor = StatedFloor.label(for: poi.floors) {
+                                    if let floor = StatedFloor.label(for: poi.floors, countsFromZero: countsFromZero) {
                                         Text(floor)
                                             .font(.subheadline)
                                             .foregroundStyle(.secondary)

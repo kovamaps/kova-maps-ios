@@ -14,7 +14,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ### Changed
 
-- Stores in a mall's directory show their floor wherever it can be worked out, and nothing where it can't. "Floor not mapped" is gone. A store's floor now comes from, in order: the same store mapped with a floor in OpenStreetMap, the floor its own address states ("Level 2", "3rd Floor", "Upper Level"), the mapped room it stands in, a mapped neighbour within a shopfront's width, and the mall's main floor. Before, a mall had none of this because only airports and stations read the mapped data.
+- Stores in a mall's directory show their floor wherever it can be worked out, and nothing where it can't. "Floor not mapped" is gone. Floors read "Level 1", "Level 2" as Apple Maps and the malls' own signs word them, with Level 1 the ground floor; a venue mapped from floor 0 is shifted up by one to match. A store's floor now comes from, in order: the same store mapped with a floor in OpenStreetMap, the floor its own address states ("Level 2", "3rd Floor", "Upper Level"), the mapped room it stands in, a mapped neighbour within a shopfront's width, and the mall's main floor. Before, a mall had none of this because only airports and stations read the mapped data.
 - Floor data for stores ships inside the app for Dolphin Mall, Dadeland Mall, Brickell City Centre, International Plaza, Altamonte Mall and Aventura Mall, alongside the New York malls already bundled. Other malls use the address and whatever OpenStreetMap has when its servers answer.
 
 ### Fixed
