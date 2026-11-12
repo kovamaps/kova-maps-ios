@@ -313,6 +313,7 @@ final class SearchViewModel {
     /// The map hands back the `MKMapItem` the marker was built from, which already carries the
     /// name and coordinate the Google details lookup keys off, so this costs nothing extra.
     func selectMapItem(_ item: MKMapItem) {
+        guard !justClosedACard else { return }
         let result = SearchResult(mapItem: item)
         selectedResult = result
         lastSearchCenter = result.coordinate
@@ -326,6 +327,7 @@ final class SearchViewModel {
     /// Opens the place card for a POI the user tapped directly on the map, exactly as if they
     /// had searched for it — Google details are then loaded from the name + coordinate.
     func selectMapFeature(_ feature: MapFeature) {
+        guard !justClosedACard else { return }
         let title = feature.title ?? "Dropped Pin"
         let result = syntheticResult(title: title, coordinate: feature.coordinate)
         selectedResult = result
@@ -333,7 +335,22 @@ final class SearchViewModel {
         queryText = title
     }
 
+    /// When the last card was closed. The same touch that closes a card can also land on a
+    /// pin or a store name lying under the card's X (after Directions the place's own pin
+    /// often sits right there), and the map would open that place again in the same instant:
+    /// the X lit up and the card stayed. A map tap this soon after a close is that touch.
+    private var selectionClearedAt = Date.distantPast
+    nonisolated static let reselectGuardSeconds: TimeInterval = 0.4
+    private var justClosedACard: Bool {
+        Self.isWithinReselectGuard(clearedAt: selectionClearedAt, now: Date())
+    }
+    nonisolated static func isWithinReselectGuard(clearedAt: Date, now: Date) -> Bool {
+        let elapsed = now.timeIntervalSince(clearedAt)
+        return elapsed >= 0 && elapsed < reselectGuardSeconds
+    }
+
     func clearSelection() {
+        selectionClearedAt = Date()
         // Panning away sets this; without clearing it here the pill stayed on screen forever
         // once you dismissed the search that raised it.
         showSearchHereButton = false

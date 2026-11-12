@@ -7,6 +7,10 @@
 --
 -- Loaded 2026-11-11: Orlando / Orange County, Seminole County, City of Tampa, Miami-Dade.
 -- Loaded 2026-11-12: Osceola County (Kissimmee, St. Cloud), 22,892 streets.
+-- Loaded 2026-11-12 (second pass): Palm Beach 62,923, Lee 80,248, Manatee 39,670, Marion 47,535,
+-- Lake 35,572. Database at 297 MB of the free plan's 500 MB after this: no more counties
+-- until the plan is upgraded. One call per county now works with `set statement_timeout = '15min'`
+-- first; a whole county fits in one call (pages = rows / 2000, rounded up).
 -- Not used: Jacksonville. Both layers found (a consultant's copy and the city tax map) show
 -- 25 mph on nearly every street, which reads as a filled-in default, not posted limits. Hillsborough County's
 -- layer only has an estimated speed, so it is left out.
@@ -23,15 +27,27 @@ declare
   n int;
   total int := 0;
   i int := 0;
+  tries int;
   q text;
 begin
   perform extensions.http_set_curlopt('CURLOPT_TIMEOUT', '90');
+  perform extensions.http_set_curlopt('CURLOPT_CONNECTTIMEOUT', '20');
   q := p_url || '/query?where=' || p_speed || '%3E%3D5+AND+' || p_speed || '%3C%3D90&outFields='
        || p_oid || ',' || p_speed || ',' || p_name
        || '&outSR=4326&geometryPrecision=5&maxAllowableOffset=0.00003&orderByFields=' || p_oid
        || '&resultRecordCount=2000&f=json&resultOffset=';
   while i < p_pages loop
-    select content::jsonb into body from extensions.http_get(q || off);
+    tries := 0;
+    loop                                  -- a county server that drops one request gets three more
+      begin
+        select content::jsonb into body from extensions.http_get(q || off);
+        exit;
+      exception when others then
+        tries := tries + 1;
+        if tries >= 4 then raise; end if;
+        perform pg_sleep(3);
+      end;
+    end loop;
     n := jsonb_array_length(coalesce(body->'features', '[]'::jsonb));
     exit when n = 0;
     insert into public.speed_limit_segments
@@ -64,6 +80,11 @@ end $f$;
 -- select pg_temp.import_arcgis_speeds('seminole-streets', 'SEMINOLE', 'https://services.arcgis.com/XK7Y8pE5CiojuXeU/arcgis/rest/services/Street_Maintain_WFL1/FeatureServer/4', 'FID', 'SpeedLimit', 'Street', 0, 15);
 -- select pg_temp.import_arcgis_speeds('tampa-centerline', 'HILLSBOROUGH', 'https://arcgis.tampagov.net/arcgis/rest/services/OpenData/StreetsandAddresses/MapServer/2', 'OBJECTID', 'SpeedLimit', 'FULLNAME', 0, 15);
 -- select pg_temp.import_arcgis_speeds('osceola-roads', 'OSCEOLA', 'https://services6.arcgis.com/9zKHLCgIwu2HFA5O/arcgis/rest/services/Centerlines/FeatureServer/0', 'OBJECTID', 'SPEEDLIMIT', 'STREET', 0, 12);   -- the county's own server (gis.osceola.org) fails the database's certificate check
+-- select pg_temp.import_arcgis_speeds('palmbeach-centerline', 'PALM BEACH', 'https://services5.arcgis.com/79IoFXBn9ZeqmVlC/arcgis/rest/services/Centerline/FeatureServer/0', 'OBJECTID', 'SPEED_LIM', 'STREET', 0, 40);
+-- select pg_temp.import_arcgis_speeds('lee-centerlines', 'LEE', 'https://services2.arcgis.com/LvWGAAhHwbCJ2GMP/arcgis/rest/services/Road_Centerlines_with_Address_Ranges/FeatureServer/0', 'OBJECTID', 'SpeedLimit', 'St_Name', 0, 45);
+-- select pg_temp.import_arcgis_speeds('manatee-centerline', 'MANATEE', 'https://services1.arcgis.com/t03WDvnSR7gSDOB2/arcgis/rest/services/CENTERLINE/FeatureServer/0', 'OBJECTID', 'SPEEDLIMIT911', 'STREET_NAME', 0, 25);
+-- select pg_temp.import_arcgis_speeds('marion-streets', 'MARION', 'https://services1.arcgis.com/oMGpBoZpy1Db2sAl/arcgis/rest/services/Streets/FeatureServer/0', 'OBJECTID', 'SPEEDLIMIT', 'NAME', 0, 28);
+-- select pg_temp.import_arcgis_speeds('lake-centerlines', 'LAKE', 'https://services.arcgis.com/zLC7H02knb9WOIHk/arcgis/rest/services/Street_Centerlines/FeatureServer/0', 'FID', 'SpeedLimit', 'FullStreet', 0, 22);
 -- select pg_temp.import_arcgis_speeds('miamidade-streets', 'MIAMI-DADE', 'https://services.arcgis.com/8Pc9XBTAsYuxx9Ny/arcgis/rest/services/StreetNetwork_gdb/FeatureServer/0', 'OBJECTID', 'SPEEDLIMIT', 'SNAME', 0, 15);   -- then 15, 30, 45
 
 -- When finished: the fetch extension is only needed for imports.

@@ -9,7 +9,12 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 ### Added (Florida)
 
 - Floor plans inside eight more Florida airports: Fort Lauderdale, Jacksonville, Palm Beach, Fort Myers (RSW), Sarasota and St. Pete-Clearwater with gates, shops and rooms; Orlando Sanford and Daytona Beach with gates and terminal outlines. They come from OpenStreetMap and ship inside the app, so they work with no signal. Until now an airport only ever drew Mapbox's plan, and these airports have none, so they showed an empty directory.
+- Street speed limits for five more counties, from each county's own road records: Palm Beach (62,923 streets), Lee (Fort Myers, Cape Coral; 80,248), Manatee (Bradenton; 39,670), Marion (Ocala; 47,535) and Lake (35,572). With these the database holds 531,576 Florida roads.
 - Street speed limits for Osceola County (Kissimmee, St. Cloud, Celebration, Poinciana): 22,892 streets from the county's own road records, in our database. Jacksonville is not loaded: both layers found show 25 mph on nearly every street, which reads as a default, not posted limits.
+
+### Fixed
+
+- A place card's X could light up and leave the card open, most often after using Directions. The suspected cause is the same touch also landing on a pin or store name under the X and opening that place in the same instant; a map tap within 0.4 seconds of a card closing is now ignored. Not reproduced before the change, so this is a guard, not a confirmed fix.
 
 ### Changed
 
