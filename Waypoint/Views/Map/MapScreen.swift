@@ -148,6 +148,7 @@ struct MapScreen: View {
     @State private var isCameraUserControlled = false
     @State private var indoor = IndoorViewModel()
     @State private var transit = TransitDirectory()
+    @State private var streetPlaces = StreetPlacesViewModel()
     @State private var airportIndoor = MapboxIndoorViewModel()
     @State private var venueArrival = VenueArrival()
     @State private var airportFloorFollower = DeviceFloorFollower()
@@ -964,6 +965,7 @@ struct MapScreen: View {
             cameraEaseDuration: navigationViewModel.isActive ? 0.9 : (trackingMode == .off ? 0.4 : 0.6),
             puck: puckState,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
+            hidesStylePlaces: drawsVenuePlaces || drawsStreetPlaces,
             glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion,
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
@@ -1040,6 +1042,24 @@ struct MapScreen: View {
         if indoor.drawsOwnFloorPlan {
             IndoorMapLayers(features: indoor.visibleFeatures, badges: indoor.visibleLabels.badges,
                             dots: indoor.visibleLabels.dots, isDark: colorScheme == .dark) { poi in
+                let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
+                item.name = poi.name
+                searchViewModel.selectMapItem(item)
+            }
+        }
+        if drawsVenuePlaces {
+            // A mall, a district, a park: no floor plan, so its places are named on the map.
+            IndoorMapLayers(features: [], badges: indoor.venuePlaceLabels.badges,
+                            dots: indoor.venuePlaceLabels.dots, isDark: colorScheme == .dark) { poi in
+                let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
+                item.name = poi.name
+                searchViewModel.selectMapItem(item)
+            }
+        }
+        if drawsStreetPlaces {
+            // Anywhere else, at storefront zoom: every place on the street, named.
+            let labels = IndoorViewModel.venueLabels(streetPlaces.places, cameraDistance: currentCamera?.distance ?? 300)
+            IndoorMapLayers(features: [], badges: labels.badges, dots: labels.dots, isDark: colorScheme == .dark) { poi in
                 let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
                 item.name = poi.name
                 searchViewModel.selectMapItem(item)
@@ -1360,6 +1380,8 @@ struct MapScreen: View {
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
         transit.cameraChanged(center: context.region.center, distance: context.camera.distance,
                               enabled: drawsSystemwideTransit)
+        streetPlaces.cameraChanged(center: context.region.center, distance: context.camera.distance,
+                                   enabled: allowsStreetPlaces)
         // 111_320m is a degree of latitude; longitude varies with latitude but the halo
         // is a circle either way, so the vertical scale is the one that matters.
         let visibleMetres = context.region.span.latitudeDelta * 111_320
@@ -1426,6 +1448,23 @@ struct MapScreen: View {
         let limit = distance < 850 ? 20 : 14
         return nearest(MTASubwayData.busStopIndex.items(within: radius, of: center), to: center, limit: limit) { $0.coordinate }
     }
+
+    /// A listed venue's places drawn on the map: only where no floor plan (ours or Mapbox's) is
+    /// already naming them, and not over a route or a trip.
+    private var drawsVenuePlaces: Bool {
+        indoor.drawsVenuePlaces && !indoor.drawsOwnFloorPlan && !airportIndoor.isShowing
+            && !navigationViewModel.isActive && !directionsViewModel.isActive
+    }
+
+    /// Whether the map may name storefronts itself: not in a venue (which names its own), not
+    /// over a route or a trip, and not on the maps that carry no place labels.
+    private var allowsStreetPlaces: Bool {
+        indoor.knownVenue == nil && !indoor.isShowing && !airportIndoor.isShowing
+            && !navigationViewModel.isActive && !directionsViewModel.isActive
+            && mapMode != .transit && mapMode != .satellite
+    }
+
+    private var drawsStreetPlaces: Bool { allowsStreetPlaces && !streetPlaces.places.isEmpty }
 
     private var visibleRegionalLines: [TransitLine] {
         guard drawsSystemwideTransit, (currentCamera?.distance ?? .greatestFiniteMagnitude) <= TransitNetwork.lineMaxCameraDistance

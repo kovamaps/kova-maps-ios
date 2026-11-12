@@ -106,6 +106,24 @@ final class IndoorViewModel {
         }
     }
 
+    /// A listed venue with no floor plan to draw (a mall, an outdoor district, a theme park, an
+    /// airport Mapbox doesn't map): its shops, restaurants and rides go straight on the map, the
+    /// way Apple Maps and Google Maps name every storefront once you're close.
+    var drawsVenuePlaces: Bool { knownVenue != nil && !isShowing && !pois.isEmpty }
+
+    /// The same thinning as a floor plan's labels, with no floor to filter by.
+    var venuePlaceLabels: (badges: [IndoorPOI], dots: [IndoorPOI]) {
+        guard drawsVenuePlaces else { return ([], []) }
+        return Self.venueLabels(pois, cameraDistance: zoomDistance)
+    }
+
+    /// Names for what people come for; plain dots for services until you're close.
+    static func venueLabels(_ pois: [IndoorPOI], cameraDistance: Double) -> (badges: [IndoorPOI], dots: [IndoorPOI]) {
+        let showsServices = cameraDistance < 320
+        let shown = pois.filter { showsServices || ![.service, .other, .restroom, .info].contains($0.category) }
+        return declutter(shown, cameraDistance: cameraDistance)
+    }
+
     /// Which places get an icon and a name, and which are just a dot, at the current zoom.
     var visibleLabels: (badges: [IndoorPOI], dots: [IndoorPOI]) {
         Self.declutter(visiblePOIs, cameraDistance: zoomDistance)
@@ -142,7 +160,7 @@ final class IndoorViewModel {
 
     private static func priority(_ poi: IndoorPOI) -> Int {
         switch poi.category {
-        case .food, .shop: poi.isProminent ? 0 : 2
+        case .food, .shop, .attraction: poi.isProminent ? 0 : 2
         case .transit: 1
         case .restroom, .info: 3
         default: 4
@@ -259,10 +277,13 @@ final class IndoorViewModel {
             // Only clear what an OpenStreetMap venue left behind; resetting on every camera move
             // would cancel the Apple search below before it ever finished.
             if venueID != nil || !features.isEmpty { reset() }
-            if knownVenue != nil {
-                // No floor plan here, but Apple has the venue: its places still fill the directory.
-                venueBoundary = Self.square(around: center, halfSide: 400)
-                loadApplePlacesIfNeeded(around: center)
+            if let knownVenue {
+                // No floor plan here, but Apple has the venue: its places fill the directory and
+                // are named on the map. Searched over the venue itself, not wherever the camera
+                // happens to sit, so the list doesn't change as the map is nudged.
+                let area = Self.venueSearchArea(for: knownVenue)
+                venueBoundary = area.boundary
+                loadApplePlacesIfNeeded(around: area.center)
             }
             return
         }
@@ -386,6 +407,12 @@ final class IndoorViewModel {
         }.min { $0.1 < $1.1 }
         if let nearest, nearest.1 < 25 { return nearest.0.floors }
         return mainLevel.map { [$0] } ?? []
+    }
+
+    /// The square searched for a listed venue's places: the venue's own circle, kept between a
+    /// small plaza and a large park so one venue can't spend every search the app is allowed.
+    static func venueSearchArea(for venue: KnownVenue) -> (center: CLLocationCoordinate2D, boundary: [CLLocationCoordinate2D]) {
+        (venue.center, square(around: venue.center, halfSide: min(max(venue.radius, 150), 800)))
     }
 
     static func square(around center: CLLocationCoordinate2D, halfSide metres: Double) -> [CLLocationCoordinate2D] {

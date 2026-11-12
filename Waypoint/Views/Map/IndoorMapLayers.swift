@@ -115,6 +115,7 @@ enum IndoorPOIStyle {
         switch category {
         case .food: Color(red: 0.96, green: 0.48, blue: 0.20)
         case .shop: Color(red: 0.95, green: 0.74, blue: 0.16)
+        case .attraction: Color(red: 0.69, green: 0.32, blue: 0.87)
         case .restroom: Color(red: 0.36, green: 0.55, blue: 0.94)
         case .transit: Color(red: 0.20, green: 0.45, blue: 0.95)
         case .gate: Color(red: 0.98, green: 0.80, blue: 0.10)
@@ -145,6 +146,12 @@ enum IndoorPOIStyle {
             if has("chocolate", "candy", "confectionery", "sweets") { return "gift.fill" }
             if has("jewel", "watch") { return "diamond.fill" }
             return "bag.fill"
+        case .attraction:
+            if has("movie", "cinema", "movietheater", "theater", "theatre", "amc") { return "film.fill" }
+            if has("museum", "aquarium", "zoo", "planetarium") { return "building.columns.fill" }
+            if has("golf", "bowling", "skating", "gokart") { return "figure.play" }
+            if has("music", "concert", "live", "stage", "show") { return "music.mic" }
+            return "star.fill"
         case .restroom: return "figure.dress.line.vertical.figure"
         case .transit: return "tram.fill"
         case .gate: return "airplane"

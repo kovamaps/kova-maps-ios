@@ -287,7 +287,30 @@ insert into public.venues (short_name, name, latitude, longitude, radius_m, kind
     ('Altamonte Mall', 'Altamonte Mall', 28.6663, -81.3779, 452, 'mall', '{osm}'),
     ('Tyrone Square', 'Tyrone Square Mall', 27.7934, -82.733, 402, 'mall', '{osm}'),
     ('Mall at UTC', 'The Mall at University Town Center', 27.3845, -82.453, 250, 'mall', '{osm}'),
-    ('Miami Intl Mall', 'Miami International Mall', 25.7868, -80.365, 325, 'mall', '{osm}')
+    ('Miami Intl Mall', 'Miami International Mall', 25.7868, -80.365, 325, 'mall', '{osm}'),
+    -- Theme parks and walking districts: no floor plan, their places are named on the map.
+    ('Universal Studios', 'Universal Studios Florida', 28.4772, -81.4692, 647, 'other', '{osm}'),
+    ('Islands of Adv', 'Universal Islands of Adventure', 28.4719, -81.4709, 513, 'other', '{osm}'),
+    ('Epic Universe', 'Universal Epic Universe', 28.4435, -81.4477, 800, 'other', '{osm}'),
+    ('Volcano Bay', 'Universal Volcano Bay', 28.4614, -81.4727, 270, 'other', '{osm}'),
+    ('Magic Kingdom', 'Magic Kingdom', 28.4188, -81.5812, 650, 'other', '{osm}'),
+    ('EPCOT', 'EPCOT', 28.3747, -81.5494, 800, 'other', '{osm}'),
+    ('Hollywood Studios', 'Disney''s Hollywood Studios', 28.3573, -81.5601, 642, 'other', '{osm}'),
+    ('Animal Kingdom', 'Disney''s Animal Kingdom', 28.3608, -81.5908, 800, 'other', '{osm}'),
+    ('SeaWorld', 'SeaWorld Orlando', 28.4108, -81.4619, 800, 'other', '{osm}'),
+    ('Kennedy Space', 'Kennedy Space Center Visitor Complex', 28.5243, -80.6819, 321, 'other', '{osm}'),
+    ('Old Town', 'Old Town Kissimmee', 28.33, -81.5159, 284, 'other', '{osm}'),
+    ('Pointe Orlando', 'Pointe Orlando', 28.4323, -81.4702, 251, 'other', '{osm}'),
+    ('Winter Park Village', 'Winter Park Village', 28.6022, -81.3631, 269, 'other', '{osm}'),
+    ('Sparkman Wharf', 'Sparkman Wharf', 27.9433, -82.4469, 150, 'other', '{osm}'),
+    ('Hyde Park Village', 'Hyde Park Village', 27.9364, -82.4758, 197, 'other', '{osm}'),
+    ('Armature Works', 'Armature Works', 27.9612, -82.464, 120, 'other', '{osm}'),
+    ('Wynwood Walls', 'Wynwood Walls', 25.8012, -80.1997, 150, 'other', '{osm}'),
+    ('CocoWalk', 'CocoWalk', 25.7286, -80.242, 120, 'other', '{osm}'),
+    ('St Armands', 'St. Armands Circle', 27.3181, -82.5769, 200, 'other', '{osm}'),
+    ('Daytona Boardwalk', 'Daytona Beach Boardwalk', 29.2272, -81.0069, 250, 'other', '{osm}'),
+    ('Busch Gardens', 'Busch Gardens Tampa Bay', 28.0372, -82.4194, 650, 'other', '{osm}'),
+    ('LEGOLAND', 'LEGOLAND Florida', 27.9886, -81.6906, 500, 'other', '{osm}')
 on conflict (short_name) do update set
     name = excluded.name, latitude = excluded.latitude, longitude = excluded.longitude,
     radius_m = excluded.radius_m, kind = excluded.kind, sources = excluded.sources, updated_at = now();

@@ -74,6 +74,11 @@ enum AppleIndoorPlacesService {
         return points.isEmpty ? [(center, 200)] : points.map { (coordinate: $0.0, radius: $0.1) }
     }
 
+    /// Apple's places around one point, for naming a street's storefronts outside any venue.
+    static func places(around point: CLLocationCoordinate2D, radius: Double) async -> [IndoorPOI] {
+        await search(at: point, radius: radius)
+    }
+
     private static func search(at point: CLLocationCoordinate2D, radius: Double) async -> [IndoorPOI] {
         let request = MKLocalPointsOfInterestRequest(center: point, radius: radius)
         // Converted here: MKMapItem isn't Sendable, the plain values are.

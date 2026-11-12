@@ -6,7 +6,15 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
-### Added (data, no app update needed)
+## [1.0.0] build 8 - 2026-11-11
+
+### Added
+
+- **Places named on the map, everywhere.** At a mall, a theme park, a walking district or an airport without a floor plan, the venue's shops, restaurants, rides and shows are drawn on the map with their names and icons, not only listed under Browse: at Universal CityWalk that is Voodoo Doughnut, NBC Sports Grill, The Cowfish, Bigfire, Antojitos and the rest. Rides and shows get their own category, "Rides & Attractions". Tap any of them for its card.
+- Outside venues, once the map is close enough to read a block, every shop and restaurant on the street is named the same way (a square at a time, from Apple's place data), in place of the base map's handful of labels.
+- 22 more Florida venues (90 in all): the Universal, Disney, SeaWorld, Busch Gardens and LEGOLAND parks, Kennedy Space Center, and walking districts in Orlando, Kissimmee, Tampa, Miami, Sarasota and Daytona Beach.
+
+### Added (data, no app update needed), 2026-11-11
 
 - Speed-limit lookups no longer time out the first time a city square is asked for: the table is now stored in place order. A cold Orlando square had failed once and then taken 3.7 seconds; squares never asked before now answer in about a second.
 - 11 more Florida venues in the venue list (68 in all): St. Pete-Clearwater and Daytona Beach airports, the Orange County Convention Center, Kissimmee and Orlando Brightline stations, Universal CityWalk, Lincoln Road, and the Altamonte, Tyrone Square, University Town Center and Miami International malls.

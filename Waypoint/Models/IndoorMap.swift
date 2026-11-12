@@ -208,12 +208,13 @@ struct OverpassIndoorResponse: Decodable {
 /// A place inside a venue, as a dot or a named badge on the floor plan.
 struct IndoorPOI: Identifiable, Sendable {
     enum Category: CaseIterable, Sendable {
-        case food, shop, restroom, transit, gate, info, service, other
+        case food, shop, attraction, restroom, transit, gate, info, service, other
 
         var title: String {
             switch self {
             case .food: "Food & Drink"
             case .shop: "Shops"
+            case .attraction: "Rides & Attractions"
             case .restroom: "Restrooms"
             case .transit: "Transit"
             case .gate: "Gates"
@@ -238,7 +239,7 @@ struct IndoorPOI: Identifiable, Sendable {
 
     /// Named food, shops and stations get an icon and a label; the rest are dots, as in Apple Maps.
     var isProminent: Bool {
-        [.food, .shop, .transit].contains(category) && !Self.genericNames.contains(name.lowercased())
+        [.food, .shop, .attraction, .transit].contains(category) && !Self.genericNames.contains(name.lowercased())
     }
 
     private static let genericNames: Set<String> = ["escalator", "stairs", "elevator", "restroom", "check-in desk"]
@@ -252,6 +253,11 @@ struct IndoorPOI: Identifiable, Sendable {
             return .food
         case "Store", "Beauty", "Pharmacy":
             return .shop
+        // What people come to a park, a pier or a district for: rides, shows, museums.
+        case "AmusementPark", "Aquarium", "Zoo", "Museum", "Theater", "MovieTheater", "MusicVenue",
+             "Planetarium", "Fairground", "GoKart", "MiniGolf", "Bowling", "Skating", "RockClimbing",
+             "Landmark", "Castle", "Fortress", "NationalMonument", "Stadium", "ConventionCenter":
+            return .attraction
         case "Restroom":
             return .restroom
         case "PublicTransport", "AirportTerminal", "Airport", "Airport Gate":

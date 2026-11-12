@@ -122,6 +122,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
     /// light preset still follows the system, as Apple's venues do in dark mode.
     var flattenBuildings = false
+    /// A venue is drawing its own named places; the style's place labels would double them up.
+    var hidesStylePlaces = false
     /// True while a trip is being followed. The camera and puck are then moved every frame along
     /// the predicted path instead of in a fresh ease per fix, which is what made the drive hitch.
     var glide = false
@@ -211,7 +213,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                           // you're turning in at is still there to steer by.
                           ? .standard(theme: .default,
                                       lightPreset: lightPreset,
-                                      showPointOfInterestLabels: !flattenBuildings,
+                                      showPointOfInterestLabels: !flattenBuildings && !hidesStylePlaces,
                                       showTransitLabels: false,
                                       show3dObjects: !flattenBuildings,
                                       colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
@@ -229,7 +231,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                           // whatever light you picked — it no longer snaps to day.
                           : .standard(theme: mode == .transit ? .faded : .default,
                                       lightPreset: lightPreset,
-                                      showPointOfInterestLabels: mode != .transit && !flattenBuildings,
+                                      showPointOfInterestLabels: mode != .transit && !flattenBuildings && !hidesStylePlaces,
                                       showTransitLabels: mode != .transit,
                                       show3dObjects: mode != .transit && !flattenBuildings,
                                       // Windows and doors on the buildings and the drawn
