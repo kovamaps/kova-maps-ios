@@ -6,6 +6,12 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 12 - 2026-11-12
+
+### Added
+
+- The launch check-in to Kova Tower now says what kind of build this is (`channel`: `beta` from TestFlight, `production` from the App Store, `dev` from Xcode or a simulator, `test` from test runs) and which Tower controls it honours (`config_keys`: the five global keys and all ten feature switches). Tower counts only beta and production installs and can show which builds a switch reaches. Nothing changes on screen.
+
 ## [1.0.0] build 11 - 2026-11-12
 
 ### Fixed
