@@ -49,5 +49,6 @@ public release once every platform is on it.
 | 10 | 1.0.0 | 2026-11-12 | Tag `ios-v1.0.0-b10`. Trip buttons centred on the Duo's status rail, Apple's size |
 | 11 | 1.0.0 | 2026-11-12 | Tag `ios-v1.0.0-b11`. Duo turn banner full width beside the rail on a real phone |
 | 12 | 1.0.0 | 2026-11-12 | Tag `ios-v1.0.0-b12`. Check-in sends `channel` and `config_keys` to Tower |
+| 13 | 1.0.0 | 2026-11-12 | Tag `ios-v1.0.0-b13`. Street places and transit kept on disk; venue stores hidden on the Transit map |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

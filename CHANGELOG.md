@@ -6,6 +6,13 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 13 - 2026-11-12
+
+### Changed
+
+- Store and restaurant names on the street are kept on the phone for 14 days, and transit stops and lines for 7. A place already looked at draws at once, costs no lookup, and still shows with no signal.
+- On the Transit map, a mall's or park's store names step aside for stops and lines, as street stores already did. They come back in Explore.
+
 ## [1.0.0] build 12 - 2026-11-12
 
 ### Added
