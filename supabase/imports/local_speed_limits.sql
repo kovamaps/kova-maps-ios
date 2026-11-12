@@ -65,3 +65,11 @@ end $f$;
 
 -- When finished: the fetch extension is only needed for imports.
 -- drop extension if exists http;
+
+-- ALWAYS after loading rows: put neighbouring roads on the same disk pages. Without this each
+-- road sits on its own page, a first lookup of a city square reads hundreds of pages, and the
+-- API's 3-second limit for app requests cuts it off (seen 2026-11-11: an Orlando square timed
+-- out cold, then took 3.7 s). After it, squares never asked before answer in about a second.
+-- set statement_timeout = '10min';
+-- cluster public.speed_limit_segments using speed_limit_segments_overlap;
+-- analyze public.speed_limit_segments;

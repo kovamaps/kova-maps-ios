@@ -47,6 +47,17 @@ about 900 roads.
 
 Imports: supabase/imports/fdot_speed_limits.sql and supabase/imports/local_speed_limits.sql.
 
+## Keeping it fast
+
+App requests are cut off by the database after 3 seconds. The table is kept physically ordered
+by place (`cluster ... using speed_limit_segments_overlap`), so a city square is a few dozen
+disk pages rather than one page per road. Measured 2026-11-11 after ordering, on squares never
+asked for before: a 4 km square of Tampa (about 2,600 roads, 259 KB) in 1.2 s, Miami Beach
+1.1 s, Kendall 1.1 s, Sanford 0.9 s; a single-point lookup 0.7 s. Before ordering, a cold
+Orlando square timed out once and then took 3.7 s. **Re-run the cluster step after every
+import** (it is at the bottom of supabase/imports/local_speed_limits.sql); new rows are not
+kept in order automatically.
+
 ## Known gaps
 
 - No county layer found yet for Osceola (Kissimmee) or an official one for Jacksonville.

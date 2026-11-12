@@ -8,6 +8,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ### Added (data, no app update needed)
 
+- Speed-limit lookups no longer time out the first time a city square is asked for: the table is now stored in place order. A cold Orlando square had failed once and then taken 3.7 seconds; squares never asked before now answer in about a second.
 - 11 more Florida venues in the venue list (68 in all): St. Pete-Clearwater and Daytona Beach airports, the Orange County Convention Center, Kissimmee and Orlando Brightline stations, Universal CityWalk, Lincoln Road, and the Altamonte, Tyrone Square, University Town Center and Miami International malls.
 
 ## [1.0.0] build 7 - 2026-11-11
