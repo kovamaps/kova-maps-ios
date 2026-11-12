@@ -6,6 +6,12 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 11 - 2026-11-12
+
+### Fixed
+
+- On a real closed iPhone Duo the turn banner in builds 9 and 10 was squeezed to a narrow stub in the top-left corner, wrapping "0.2 mi" over two lines, and everything sat a few points too far left. A real Duo reserves far more of the right edge for the status rail than the simulator does, and the trip screen was laid out against that reserve. It is now placed by the window's own width with fixed margins: the banner starts 10pt from the top and left and stops 90pt short of the right edge, beside the rail, as Apple's does.
+
 ## [1.0.0] build 10 - 2026-11-12
 
 ### Changed

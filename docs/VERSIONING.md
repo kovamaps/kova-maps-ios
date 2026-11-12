@@ -47,5 +47,6 @@ public release once every platform is on it.
 | 8 | 1.0.0 | 2026-11-11 | Tag `ios-v1.0.0-b8`. Places named on the map at venues and on streets; theme parks |
 | 9 | 1.0.0 | 2026-11-12 | Tag `ios-v1.0.0-b9`. Duo trip screen laid out like Apple Maps; round trip buttons; flat map for the turn |
 | 10 | 1.0.0 | 2026-11-12 | Tag `ios-v1.0.0-b10`. Trip buttons centred on the Duo's status rail, Apple's size |
+| 11 | 1.0.0 | 2026-11-12 | Tag `ios-v1.0.0-b11`. Duo turn banner full width beside the rail on a real phone |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

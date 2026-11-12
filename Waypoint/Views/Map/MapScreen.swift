@@ -328,6 +328,11 @@ struct MapScreen: View {
             }
             if navigationViewModel.isActive {
                 navigationOverlay
+                    #if DEBUG
+                    // `-WaypointDebugRailInset 190` reserves that much more of the trailing
+                    // edge, as a real closed Duo does and the simulator does not.
+                    .safeAreaPadding(.trailing, CGFloat(UserDefaults.standard.double(forKey: "WaypointDebugRailInset")))
+                    #endif
                     .transition(.opacity)
             }
         }
@@ -919,6 +924,21 @@ struct MapScreen: View {
     private static let railContentHeight: CGFloat = 172
     /// How far the rail's centre line is from the trailing screen edge.
     private static let railCentreInset: CGFloat = 48
+
+    /// The window's full width, safe area or not. Asked of UIKit because every SwiftUI
+    /// measurement on this screen is taken inside the safe area, which is the thing in doubt.
+    private static func windowWidth(fallback proxy: GeometryProxy) -> CGFloat {
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.session.role == .windowApplication }
+            .flatMap(\.windows)
+        if let width = (windows.first(where: \.isKeyWindow) ?? windows.first)?.bounds.width, width > 0 {
+            return width
+        }
+        return proxy.size.width + proxy.safeAreaInsets.leading + proxy.safeAreaInsets.trailing
+    }
+    /// Room left for the rail beside the turn banner (the banner adds 10pt of its own).
+    private static let railBannerTrailing: CGFloat = 80
     /// Three buttons and the gaps between them.
     private static let railButtonsHeight: CGFloat = navSideButtonSize * 3 + navSideButtonGap * 2
 
@@ -2789,6 +2809,11 @@ struct MapScreen: View {
     @ViewBuilder
     private var navigationOverlay: some View {
         ZStack {
+            // Laid out against the window itself on the closed Duo, not against the safe area:
+            // how much of the right edge the rail reserves differs between phones (a real Duo
+            // reserved far more than the simulator and squeezed the banner to a stub), so the
+            // trip screen is placed by the window's own width and fixed margins instead.
+            GeometryReader { overlayProxy in
             ZStack(alignment: .top) {
                 // Floating controls sit above the card and ride up/down with it as it expands.
                 VStack(spacing: 0) {
@@ -2824,7 +2849,6 @@ struct MapScreen: View {
                         if !usesRailColumn { navigationSideButtons }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.trailing, usesRailColumn ? railWidth : 0)
                     .padding(.bottom, bottomControlClearance)
                     // Pulled up, the trip card pushed these under the turn banner and the
                     // status pill; they come back when it is lowered.
@@ -2895,7 +2919,7 @@ struct MapScreen: View {
                         )
                         // Closed iPhone Duo: the card steps left of the status pill instead of
                         // running under it (see `usesCornerBanner`).
-                        .clearsReservedRegions(usesCornerBanner)
+                        .clearsReservedRegions(usesCornerBanner && !usesRailColumn)
                         // Across a wide window the turn sits on the leading side, phone-width,
                         // rather than a 900pt strip you'd read with your head.
                         .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
@@ -2944,7 +2968,9 @@ struct MapScreen: View {
                     }
                     // Lifted out of the safe area into the corner beside the status pill.
                     .padding(.top, usesCornerBanner ? Self.cornerBannerTopMargin - topSafeArea : 0)
-                    .padding(.trailing, usesRailColumn ? railWidth : 0)
+                    // Beside the rail, as far from the top and the rail as Apple's banner is.
+                    .padding(.trailing, usesRailColumn ? Self.railBannerTrailing : 0)
+                    .padding(.top, usesRailColumn ? max(0, Self.cornerBannerTopMargin - topSafeArea) : 0)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: speedLimitService.display?.value)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.signature)
 
@@ -3001,9 +3027,10 @@ struct MapScreen: View {
                     }
                 }
             }
-            // The safe area keeps the rail's whole column empty, top to bottom. The trip card
-            // runs under it and the trip buttons stand in it; only the banner stays clear.
-            .ignoresSafeArea(.container, edges: usesRailColumn ? .horizontal : [])
+            .frame(width: usesRailColumn ? Self.windowWidth(fallback: overlayProxy) : overlayProxy.size.width,
+                   height: overlayProxy.size.height, alignment: .top)
+            .offset(x: usesRailColumn ? -overlayProxy.frame(in: .global).minX : 0)
+            }
             .sheet(isPresented: $showingTransitDetails) {
                 if let route = navigationViewModel.route {
                     TransitItinerarySheet(
