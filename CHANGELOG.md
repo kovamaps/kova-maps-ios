@@ -6,6 +6,8 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 14 - 2026-11-12
+
 ### Added (Florida)
 
 - Floor plans inside eight more Florida airports: Fort Lauderdale, Jacksonville, Palm Beach, Fort Myers (RSW), Sarasota and St. Pete-Clearwater with gates, shops and rooms; Orlando Sanford and Daytona Beach with gates and terminal outlines. They come from OpenStreetMap and ship inside the app, so they work with no signal. Until now an airport only ever drew Mapbox's plan, and these airports have none, so they showed an empty directory.
