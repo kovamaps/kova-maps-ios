@@ -225,10 +225,12 @@ final class SupabaseBackend: SyncBackend, Sendable {
     }
 
     /// Tells Tower which version this install runs (`report_client`, see the contract doc).
-    func reportClient(installID: UUID, version: String, build: String?, osVersion: String) async throws {
+    func reportClient(installID: UUID, version: String, build: String?, osVersion: String,
+                      channel: String = ClientCheckIn.channel, configKeys: [String] = ClientCheckIn.configKeys) async throws {
         guard let client else { return }
         try await client.rpc("report_client", params: ClientReport(
-            installID: installID.uuidString.lowercased(), platform: "ios", appVersion: version, build: build, osVersion: osVersion
+            installID: installID.uuidString.lowercased(), platform: "ios", appVersion: version, build: build, osVersion: osVersion,
+            channel: channel, configKeys: configKeys
         )).execute()
     }
 
@@ -268,9 +270,12 @@ private struct ClientReport: Encodable, Sendable {
     let appVersion: String
     let build: String?
     let osVersion: String
+    let channel: String
+    let configKeys: [String]
 
     enum CodingKeys: String, CodingKey {
         case installID = "install_id", platform, appVersion = "app_version", build, osVersion = "os_version"
+        case channel, configKeys = "config_keys"
     }
 }
 

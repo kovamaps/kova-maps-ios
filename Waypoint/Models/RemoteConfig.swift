@@ -331,3 +331,53 @@ struct RemoteMessage: Codable, Equatable, Identifiable, Sendable {
         .sorted { $0.createdAt < $1.createdAt }
     }
 }
+
+/// What this build tells Tower about itself at check-in (`report_client`, contract section 3).
+enum ClientCheckIn {
+    /// Every `app_config` key and feature switch this build honours, so Tower can show which
+    /// builds a switch actually reaches before someone flips it. One entry per `Feature` case:
+    /// a switch added to the app has to be named here or the test fails.
+    static let configKeys: [String] = ["maintenance", "min_version", "latest_version", "announcement", "platform_overrides"]
+        + RemoteConfig.Feature.allCases.map { "features." + key(for: $0) }
+
+    static func key(for feature: RemoteConfig.Feature) -> String {
+        switch feature {
+        case .indoorMaps: "indoor_maps"
+        case .trafficReports: "traffic_reports"
+        case .feedback: "feedback"
+        case .incidentFeeds: "incident_feeds"
+        case .sync: "sync"
+        case .speedLimits: "speed_limits"
+        case .trafficColoring: "traffic_coloring"
+        case .transit: "transit"
+        case .voiceGuidance: "voice_guidance"
+        case .carPlay: "carplay"
+        }
+    }
+
+    /// Only `production` and `beta` count as installs in Tower. A test run is `test`, a build
+    /// from Xcode or on a simulator is `dev`, TestFlight (a sandbox receipt) is `beta`.
+    static func channel(isDebugBuild: Bool, isSimulator: Bool, isRunningTests: Bool, receiptName: String?) -> String {
+        if isRunningTests { return "test" }
+        if isDebugBuild || isSimulator { return "dev" }
+        return receiptName == "sandboxReceipt" ? "beta" : "production"
+    }
+
+    static var channel: String {
+        #if DEBUG
+        let debug = true
+        #else
+        let debug = false
+        #endif
+        #if targetEnvironment(simulator)
+        let simulator = true
+        #else
+        let simulator = false
+        #endif
+        // UI tests launch the app as its own process: a debug build on a simulator, so `dev`.
+        let testing = NSClassFromString("XCTestCase") != nil
+            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        return channel(isDebugBuild: debug, isSimulator: simulator, isRunningTests: testing,
+                       receiptName: Bundle.main.appStoreReceiptURL?.lastPathComponent)
+    }
+}

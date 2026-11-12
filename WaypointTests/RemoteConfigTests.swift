@@ -216,4 +216,30 @@ final class RemoteConfigTests: XCTestCase {
         config.maintenance.enabled = false
         XCTAssertNil(Service.gate(config: config, appVersion: "1.2.0", confirmed: true, navigating: false))
     }
+
+    // MARK: - Check-in
+
+    func testCheckInNamesEveryKeyThisBuildHonours() {
+        let keys = ClientCheckIn.configKeys
+        XCTAssertEqual(Set(keys).count, keys.count, "no key twice")
+        XCTAssertLessThanOrEqual(keys.count, 64)
+        for key in keys {
+            XCTAssertNotNil(key.range(of: "^[a-z0-9_.]+$", options: .regularExpression), "Tower drops \(key)")
+        }
+        for expected in ["maintenance", "min_version", "latest_version", "announcement", "platform_overrides",
+                         "features.speed_limits", "features.carplay", "features.transit",
+                         "features.traffic_coloring", "features.voice_guidance", "features.indoor_maps"] {
+            XCTAssertTrue(keys.contains(expected), "\(expected) is honoured but not reported")
+        }
+        XCTAssertEqual(keys.filter { $0.hasPrefix("features.") }.count, RemoteConfig.Feature.allCases.count)
+    }
+
+    func testCheckInChannel() {
+        XCTAssertEqual(ClientCheckIn.channel(isDebugBuild: false, isSimulator: false, isRunningTests: false, receiptName: "receipt"), "production")
+        XCTAssertEqual(ClientCheckIn.channel(isDebugBuild: false, isSimulator: false, isRunningTests: false, receiptName: "sandboxReceipt"), "beta")
+        XCTAssertEqual(ClientCheckIn.channel(isDebugBuild: true, isSimulator: false, isRunningTests: false, receiptName: "sandboxReceipt"), "dev")
+        XCTAssertEqual(ClientCheckIn.channel(isDebugBuild: false, isSimulator: true, isRunningTests: false, receiptName: nil), "dev")
+        XCTAssertEqual(ClientCheckIn.channel(isDebugBuild: true, isSimulator: true, isRunningTests: true, receiptName: nil), "test")
+        XCTAssertEqual(ClientCheckIn.channel, "test", "this run must not count as an install")
+    }
 }
