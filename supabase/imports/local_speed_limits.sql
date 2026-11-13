@@ -11,6 +11,14 @@
 -- Lake 35,572. Database at 297 MB of the free plan's 500 MB after this: no more counties
 -- until the plan is upgraded. One call per county now works with `set statement_timeout = '15min'`
 -- first; a whole county fits in one call (pages = rows / 2000, rounded up).
+-- Loaded 2026-11-13 (plan limit lifted by Daniel): Volusia 38,872, Flagler 39,924, St. Lucie 23,660,
+-- Citrus 21,918, Highlands 20,185, Bay 17,366, Santa Rosa 16,779, Indian River 12,934, Sumter 18,305,
+-- St. Petersburg 12,847, Walton 11,518, Sarasota 35,081. These used imports.arcgis_speeds (a kept copy of
+-- the function below in schema imports, with an optional where clause for text speed fields) through the
+-- Management API. Sarasota's server fails the database's TLS handshake, so its pages were fetched on the
+-- Mac and passed to imports.load_page instead.
+-- Skipped: Brevard (speeds like 26, 36, 48: not mph), Okaloosa (TF_MPH is a model speed), a Polk TPO
+-- layer whose FR/TO_SPD_LIM fields look like licensed commercial data, Jacksonville (as before).
 -- Not used: Jacksonville. Both layers found (a consultant's copy and the city tax map) show
 -- 25 mph on nearly every street, which reads as a filled-in default, not posted limits. Hillsborough County's
 -- layer only has an estimated speed, so it is left out.
@@ -86,6 +94,19 @@ end $f$;
 -- select pg_temp.import_arcgis_speeds('marion-streets', 'MARION', 'https://services1.arcgis.com/oMGpBoZpy1Db2sAl/arcgis/rest/services/Streets/FeatureServer/0', 'OBJECTID', 'SPEEDLIMIT', 'NAME', 0, 28);
 -- select pg_temp.import_arcgis_speeds('lake-centerlines', 'LAKE', 'https://services.arcgis.com/zLC7H02knb9WOIHk/arcgis/rest/services/Street_Centerlines/FeatureServer/0', 'FID', 'SpeedLimit', 'FullStreet', 0, 22);
 -- select pg_temp.import_arcgis_speeds('miamidade-streets', 'MIAMI-DADE', 'https://services.arcgis.com/8Pc9XBTAsYuxx9Ny/arcgis/rest/services/StreetNetwork_gdb/FeatureServer/0', 'OBJECTID', 'SPEEDLIMIT', 'SNAME', 0, 15);   -- then 15, 30, 45
+
+-- select imports.arcgis_speeds('volusia-streets', 'VOLUSIA', 'https://maps5.vcgov.org/arcgis/rest/services/Open_Data/Open_Data_4/FeatureServer/24', 'OBJECTID', 'MPH', 'NAME', 0, 25, 'MPH+IS+NOT+NULL');
+-- select imports.arcgis_speeds('flagler-streets', 'FLAGLER', 'https://services3.arcgis.com/hSKL9bYjhP4rHxSD/arcgis/rest/services/Streets/FeatureServer/0', 'OBJECTID', 'MPH', 'LABEL', 0, 25, 'MPH+IS+NOT+NULL');
+-- select imports.arcgis_speeds('stlucie-streets', 'ST. LUCIE', 'https://slcgis.stlucieco.gov/hosting/rest/services/Transportation/Streets/MapServer/0', 'OBJECTID', 'speedlimit', 'roadname', 0, 15);
+-- select imports.arcgis_speeds('citrus-centerlines', 'CITRUS', 'https://services7.arcgis.com/G6NDVglwRcrz6l7N/arcgis/rest/services/STREET_CENTERLINES/FeatureServer/0', 'OBJECTID', 'SPEED', 'St_Name', 0, 15);
+-- select imports.arcgis_speeds('highlands-centerline', 'HIGHLANDS', 'https://gis.highlandsfl.gov/server/rest/services/Layers/Road_Centerline/FeatureServer/0', 'OBJECTID', 'SEGSPEED', 'FULLNAME', 0, 15);
+-- select imports.arcgis_speeds('bay-centerlines', 'BAY', 'https://gis.baycountyfl.gov/arcgis/rest/services/BasicLayers/MapServer/2', 'OBJECTID', 'SPEEDLIMIT', 'NAME', 0, 30);   -- serves 1,000 a page
+-- select imports.arcgis_speeds('santarosa-streets', 'SANTA ROSA', 'https://services.arcgis.com/Eg4L1xEv2R3abuQd/arcgis/rest/services/StreetsOpenData/FeatureServer/0', 'FID', 'MPH', 'STREETNAME', 0, 12);
+-- select imports.arcgis_speeds('indianriver-centerline', 'INDIAN RIVER', 'https://services9.arcgis.com/M0DpVhTwTZ42jNsw/arcgis/rest/services/IRC_Street_Centerline_CM/FeatureServer/1', 'OBJECTID', 'SPEED', 'RDLABEL', 0, 10);
+-- select imports.arcgis_speeds('sumter-roads', 'SUMTER', 'https://services.arcgis.com/aksOfXJY5OJdBHI0/arcgis/rest/services/Roads_SC_USE/FeatureServer/0', 'FID', 'SpeedLimit', 'NAME', 0, 12);
+-- select imports.arcgis_speeds('stpete-streets', 'PINELLAS', 'https://services2.arcgis.com/9qPLjNtocjo438CJ/arcgis/rest/services/Streets_view/FeatureServer/0', 'OBJECTID', 'SPEEDLIMIT', 'FULLNAME', 0, 10, 'SPEEDLIMIT+IS+NOT+NULL');
+-- select imports.arcgis_speeds('walton-roads', 'WALTON', 'https://services.arcgis.com/aCxIMhLp85dmgutS/arcgis/rest/services/Walton_County_Roads_Classification/FeatureServer/2', 'OBJECTID', 'SpeedLimit', 'RoadFullName', 0, 10);
+-- Sarasota (fetch on the Mac, then imports.load_page per page): https://ags3.scgov.net/server/rest/services/Hosted/Street/FeatureServer/0  objectid / speedlimit / full_name
 
 -- When finished: the fetch extension is only needed for imports.
 -- drop extension if exists http;
