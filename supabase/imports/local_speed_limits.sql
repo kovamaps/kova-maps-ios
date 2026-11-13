@@ -13,7 +13,7 @@
 -- first; a whole county fits in one call (pages = rows / 2000, rounded up).
 -- Loaded 2026-11-13 (plan limit lifted by Daniel): Volusia 38,872, Flagler 39,924, St. Lucie 23,660,
 -- Citrus 21,918, Highlands 20,185, Bay 17,366, Santa Rosa 16,779, Indian River 12,934, Sumter 18,305,
--- St. Petersburg 12,847, Walton 11,518, Sarasota 35,081. These used imports.arcgis_speeds (a kept copy of
+-- St. Petersburg 12,847, Walton 11,518, Sarasota 35,081, Leon (Tallahassee) 19,388, Lakeland 15,610, Columbia 8,577. These used imports.arcgis_speeds (a kept copy of
 -- the function below in schema imports, with an optional where clause for text speed fields) through the
 -- Management API. Sarasota's server fails the database's TLS handshake, so its pages were fetched on the
 -- Mac and passed to imports.load_page instead.
@@ -106,6 +106,9 @@ end $f$;
 -- select imports.arcgis_speeds('sumter-roads', 'SUMTER', 'https://services.arcgis.com/aksOfXJY5OJdBHI0/arcgis/rest/services/Roads_SC_USE/FeatureServer/0', 'FID', 'SpeedLimit', 'NAME', 0, 12);
 -- select imports.arcgis_speeds('stpete-streets', 'PINELLAS', 'https://services2.arcgis.com/9qPLjNtocjo438CJ/arcgis/rest/services/Streets_view/FeatureServer/0', 'OBJECTID', 'SPEEDLIMIT', 'FULLNAME', 0, 10, 'SPEEDLIMIT+IS+NOT+NULL');
 -- select imports.arcgis_speeds('walton-roads', 'WALTON', 'https://services.arcgis.com/aCxIMhLp85dmgutS/arcgis/rest/services/Walton_County_Roads_Classification/FeatureServer/2', 'OBJECTID', 'SpeedLimit', 'RoadFullName', 0, 10);
+-- select imports.arcgis_speeds('leon-roads', 'LEON', 'https://services.arcgis.com/HdtZMT2FmI4wPzTM/arcgis/rest/services/TT_Leon_Tallahassee_FieldMap/FeatureServer/1', 'OBJECTID_1', 'SPEED', 'FULLNAME', 0, 30);   -- Leon County road file, as copied by Tetra Tech; 1,000 a page
+-- select imports.arcgis_speeds('lakeland-streets', 'POLK', 'https://services1.arcgis.com/mcbQY5xNGGGM1vBX/arcgis/rest/services/LandBase_Feature_Service/FeatureServer/8', 'OBJECTID', 'SPEED', 'NAME', 0, 10);
+-- select imports.arcgis_speeds('columbia-centerline', 'COLUMBIA', 'https://services.arcgis.com/4YineAQdtmx0tv46/arcgis/rest/services/RoadCenterline_ColumbiaFL/FeatureServer/0', 'OBJECTID', 'L_SPDLIM', 'FULLNAME', 0, 6);
 -- Sarasota (fetch on the Mac, then imports.load_page per page): https://ags3.scgov.net/server/rest/services/Hosted/Street/FeatureServer/0  objectid / speedlimit / full_name
 
 -- When finished: the fetch extension is only needed for imports.
