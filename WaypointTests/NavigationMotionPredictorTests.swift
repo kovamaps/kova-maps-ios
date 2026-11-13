@@ -11,6 +11,36 @@ final class NavigationMotionPredictorTests: XCTestCase {
                        timestamp: epoch.addingTimeInterval(seconds), speed: speed, predictionPath: path)
     }
 
+    /// Approaching a right-angle corner the map starts turning before the car reaches it, and
+    /// the heading moves steadily rather than jumping at the corner.
+    func testCameraHeadingSweepsThroughACornerInsteadOfJumping() throws {
+        // North for about 111 m, then due east.
+        let path = [CLLocationCoordinate2D(latitude: 40, longitude: -74),
+                    CLLocationCoordinate2D(latitude: 40.001, longitude: -74),
+                    CLLocationCoordinate2D(latitude: 40.001, longitude: -73.99)]
+        var predictor = NavigationMotionPredictor()
+        _ = predictor.ingest(fix(0, latitude: 40, speed: 10, path: path))
+        // Far from the corner: straight up the road.
+        XCTAssertEqual(try XCTUnwrap(predictor.cameraBearing(at: epoch.addingTimeInterval(0.2))), 0, accuracy: 0.5)
+
+        // 5 m short of the corner, looking 8 m ahead: already part-way round, while the piece
+        // of road under the car still points north.
+        let near = MapboxPuckState(coordinate: .init(latitude: 40.000955, longitude: -74), bearing: 0, isNavigating: true,
+                                   headingAccuracy: 20, accuracyMetres: 5, timestamp: epoch.addingTimeInterval(11), speed: 10,
+                                   predictionPath: [.init(latitude: 40.000955, longitude: -74)] + path.dropFirst())
+        _ = predictor.ingest(near)
+        let turning = try XCTUnwrap(predictor.cameraBearing(at: epoch.addingTimeInterval(11)))
+        XCTAssertGreaterThan(turning, 15)
+        XCTAssertLessThan(turning, 75)
+        XCTAssertEqual(try XCTUnwrap(predictor.bearing(at: epoch.addingTimeInterval(11))), 0, accuracy: 0.5)
+    }
+
+    func testCameraLookAheadGrowsWithSpeedWithinLimits() {
+        XCTAssertEqual(NavigationMotionPredictor.cameraLookAhead(speed: 2), 8)
+        XCTAssertEqual(NavigationMotionPredictor.cameraLookAhead(speed: 20), 16)
+        XCTAssertEqual(NavigationMotionPredictor.cameraLookAhead(speed: 60), 25)
+    }
+
     func testHeadingUpdatesDoNotResetPositionVelocity() throws {
         var predictor = NavigationMotionPredictor()
         _ = predictor.ingest(fix(0, latitude: 40))

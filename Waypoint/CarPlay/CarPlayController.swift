@@ -1,7 +1,23 @@
 import CarPlay
 import CoreLocation
 import MapKit
+import OSLog
 import UIKit
+
+/// Listens for the result of every change to the car screen's templates.
+///
+/// CarPlay tells the app whether a push, pop, present or dismiss worked. When the app passes no
+/// listener and the change fails (popping with nothing to pop, presenting over an alert that is
+/// already up), CarPlay raises the failure as an exception instead, and the app is closed.
+/// Every call therefore passes one of these; a failed change is logged and the drive goes on.
+enum CarPlayTemplateResult {
+    static func logged(_ what: String) -> (Bool, Error?) -> Void {
+        { success, error in
+            guard !success || error != nil else { return }
+            Logger.navigation.error("CarPlay template change failed (\(what, privacy: .public)): \(error?.localizedDescription ?? "no reason given", privacy: .public)")
+        }
+    }
+}
 
 /// Everything the car screen does, driving the same engine the phone does.
 ///
@@ -67,7 +83,7 @@ final class CarPlayController: NSObject {
         mapTemplate.mapDelegate = self
         configureButtons()
         observeFavorites()
-        interfaceController.setRootTemplate(mapTemplate, animated: false, completion: nil)
+        interfaceController.setRootTemplate(mapTemplate, animated: false, completion: CarPlayTemplateResult.logged("set map"))
         // The phone's screen wires up the voice when it's running; plugged into a car with the
         // phone screen never opened, nothing would speak the turns.
         if navigation.onAnnouncement == nil {
@@ -170,7 +186,12 @@ final class CarPlayController: NSObject {
         destination.name = navigation.destinationName
         let trip = makeTrip(for: route, from: origin, to: destination)
         mapTemplate.hideTripPreviews()
-        interfaceController.popToRootTemplate(animated: false, completion: nil)
+        // Only when something is stacked on the map. Asked to pop with nothing to pop, CarPlay
+        // reports a failure, and with no one listening for it the failure was raised as an
+        // exception: the app closed the moment a trip was started with the car connected.
+        if interfaceController.templates.count > 1 {
+            interfaceController.popToRootTemplate(animated: false, completion: CarPlayTemplateResult.logged("pop to map"))
+        }
         pendingRoute = nil
         pendingDestination = nil
         activeTrip = trip
@@ -267,13 +288,13 @@ final class CarPlayController: NSObject {
         // Says the list is empty rather than pushing a blank screen the driver has to interpret.
         template.emptyViewTitleVariants = [emptyMessage]
         template.emptyViewSubtitleVariants = ["Add one on your iPhone."]
-        interfaceController.pushTemplate(template, animated: true, completion: nil)
+        interfaceController.pushTemplate(template, animated: true, completion: CarPlayTemplateResult.logged("push list"))
     }
 
     private func presentSearch() {
         let template = CPSearchTemplate()
         template.delegate = self
-        interfaceController.pushTemplate(template, animated: true, completion: nil)
+        interfaceController.pushTemplate(template, animated: true, completion: CarPlayTemplateResult.logged("push search"))
     }
 
     // MARK: - Trip preview
@@ -327,10 +348,10 @@ final class CarPlayController: NSObject {
         let alert = CPAlertTemplate(
             titleVariants: [message],
             actions: [CPAlertAction(title: "OK", style: .default) { [weak self] _ in
-                self?.interfaceController.dismissTemplate(animated: true, completion: nil)
+                self?.interfaceController.dismissTemplate(animated: true, completion: CarPlayTemplateResult.logged("dismiss alert"))
             }]
         )
-        interfaceController.presentTemplate(alert, animated: true, completion: nil)
+        interfaceController.presentTemplate(alert, animated: true, completion: CarPlayTemplateResult.logged("present alert"))
     }
 
     // MARK: - Guidance

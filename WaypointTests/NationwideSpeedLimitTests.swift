@@ -24,6 +24,11 @@ final class NationwideSpeedLimitTests: XCTestCase {
 
     func testFloridaSourceOnlyAppliesInsideFlorida() {
         XCTAssertTrue(SpeedLimitService.tileTouchesFlorida("2854,-8138"))   // downtown Orlando
+        // New York State's highway limits are in the database too, so its tiles ask for them.
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("2854,-8138"))    // downtown Orlando
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("4265,-7375"))    // Albany
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("4070,-7395"))    // Brooklyn
+        XCTAssertFalse(SpeedLimitService.tileHasKovaLimits("3374,-8439"))   // Atlanta
         XCTAssertTrue(SpeedLimitService.tileTouchesFlorida("2576,-8020"))   // Miami
         XCTAssertFalse(SpeedLimitService.tileTouchesFlorida("4070,-7395"))  // Brooklyn
         XCTAssertFalse(SpeedLimitService.tileTouchesFlorida("3374,-8439"))  // Atlanta

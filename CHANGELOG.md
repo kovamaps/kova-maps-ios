@@ -6,6 +6,27 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 17 - 2026-11-13
+
+### Fixed
+
+- **Crash when a trip starts with the phone in CarPlay, for real this time** (builds 7 to 16). The crash log from the phone shows what build 15 only guessed at: CarPlay reports back whether each change to the car screen worked (push, pop, present, dismiss), and when the app passes no listener and the change fails, CarPlay raises the failure as an exception and the app is closed. Starting a trip popped the car screen back to the map with no listener; with nothing to pop, that failed every time. Every such call now listens for its result and logs a failure, and the pop is skipped when there is nothing to pop. The maneuver registration added in build 15 stays; it is required, it just wasn't this crash.
+- **Turn banner shrinking to half width on iPhone Duo.** The banner measures its way around the status pill, and a measurement that finished just after the measuring was switched off put its padding back for good. A cancelled measurement now does nothing, and the padding only applies while measuring is on.
+- **Route line trailing behind the dot.** The line was cut in two at the last GPS fix, once a second, while the dot glides ahead between fixes, so at speed a stub of bright line stuck out behind the dot and snapped forward each second. A drive's line is now one line trimmed exactly at the dot on every frame (`MapboxLiveRouteLine`), with traffic colours painted along it.
+- **Map turning in jerks on bends.** The map's heading followed the short straight piece of route under the car, which jumps at every joint. It now aims at a point a little way up the road (8 to 25 m, by speed), so a bend is one steady sweep that starts just before it.
+
+### Added
+
+- New York State DOT's posted speed limits for the state highway system (63,036 stretches), asked for anywhere in New York State. New York City keeps using the city's own list first.
+
+### Changed
+
+- The car screen answers to a new Tower switch, `features.carplay_b17`. Builds 7 to 14 read `carplay` and builds 15 and 16 read `carplay_safe`; both can be switched off without touching this build.
+
+### Not fixed
+
+- **Freeze after closing a place card** (reported on build 16). The phone's record shows the main thread busy laying out the screen when the app was force-quit, which fits a layout loop, but it names no code of ours and the freeze did not reproduce on the simulator across three ways of closing a card. Still open.
+
 ## [1.0.0] build 16 - 2026-11-13
 
 ### Changed

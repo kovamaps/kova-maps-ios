@@ -165,6 +165,12 @@ final class SpeedLimitService {
         return box.corners.contains(where: ServiceRegion.isWithinFlorida)
     }
 
+    /// The tile is somewhere our own database holds posted limits (Florida, New York State).
+    static func tileHasKovaLimits(_ key: String) -> Bool {
+        guard let box = bounds(forTile: key) else { return false }
+        return box.corners.contains(where: ServiceRegion.hasKovaSpeedLimits)
+    }
+
     static func tileTouchesNYC(_ key: String) -> Bool {
         guard let box = bounds(forTile: key) else { return false }
         return box.corners.contains(where: isWithinNYC)
@@ -345,7 +351,7 @@ final class SpeedLimitService {
         for tile in order {
             // OSM covers everywhere; DOT only answers for NYC, so only NYC tiles wait on it.
             var sources: [Source] = Self.tileTouchesNYC(tile) ? [.openStreetMap, .nycDOT] : [.openStreetMap]
-            if Self.tileTouchesFlorida(tile) { sources.append(.kova) }
+            if Self.tileHasKovaLimits(tile) { sources.append(.kova) }
             for source in sources {
                 // Fresh only. A limit doesn't rot the way an ETA does, but signs do get re-posted,
                 // and an entry past its TTL that we *could* refresh shouldn't be the one on the
@@ -795,7 +801,7 @@ final class SpeedLimitService {
     /// The state's own posted limits for the box the route runs through, from our database.
     private func kovaSegments(coveringTiles tiles: [String]) async -> Answer {
         let boxes = tiles.compactMap(Self.bounds(forTile:))
-            .filter { $0.corners.contains(where: ServiceRegion.isWithinFlorida) }
+            .filter { $0.corners.contains(where: ServiceRegion.hasKovaSpeedLimits) }
         guard let first = boxes.first else { return .nothingToAsk }
         var south = first.south, north = first.north, west = first.west, east = first.east
         for box in boxes {
@@ -947,7 +953,7 @@ final class SpeedLimitService {
         }
 
         // Florida: the state's own record, from our database, ahead of the shared OSM server.
-        if ServiceRegion.isWithinFlorida(coordinate) {
+        if ServiceRegion.hasKovaSpeedLimits(coordinate) {
             let state = await kovaSpeedLimit(around: coordinate)
             if case .found(let kph) = state {
                 speedLimitKph = kph

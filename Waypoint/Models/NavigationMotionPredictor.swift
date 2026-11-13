@@ -82,6 +82,48 @@ struct NavigationMotionPredictor {
         return fix.bearing
     }
 
+    /// How far up the road the map's heading is taken from, in metres.
+    static func cameraLookAhead(speed: Double) -> Double { min(max(speed * 0.8, 8), 25) }
+
+    /// The heading to turn the map to: toward a point a little way up the road, not along the
+    /// short piece of line under the car.
+    ///
+    /// A route is straight pieces joined at points, so the heading of the piece under the car
+    /// jumps at every joint. On a bend drawn as a dozen short pieces the map turned in a dozen
+    /// small jerks, and at a corner it swung all at once after the car was through. Aiming at a
+    /// point ahead turns those jumps into one steady sweep that begins just before the bend.
+    func cameraBearing(at time: Date) -> Double? {
+        guard let fix else { return nil }
+        guard speed > 1.5, fix.predictionPath.count > 1 else { return fix.bearing }
+        let travelled = speed * min(1.6, max(0, time.timeIntervalSince(fix.timestamp)))
+        guard let from = point(along: fix, metres: travelled),
+              let to = point(along: fix, metres: travelled + Self.cameraLookAhead(speed: speed))
+        else { return bearing(at: time) }
+        let lat1 = from.latitude * .pi / 180, lat2 = to.latitude * .pi / 180
+        let longitude = (to.longitude - from.longitude) * .pi / 180
+        // The path ran out under the car: nothing ahead to aim at.
+        guard abs(to.latitude - from.latitude) + abs(to.longitude - from.longitude) > 1e-7 else { return bearing(at: time) }
+        let degrees = atan2(sin(longitude) * cos(lat2), cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(longitude)) * 180 / .pi
+        return (degrees + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    private func point(along fix: MapboxPuckState, metres: Double) -> CLLocationCoordinate2D? {
+        var remaining = metres
+        var start = fix.coordinate
+        for end in fix.predictionPath.dropFirst() {
+            let length = CLLocation(latitude: start.latitude, longitude: start.longitude)
+                .distance(from: CLLocation(latitude: end.latitude, longitude: end.longitude))
+            if length > 0, remaining <= length {
+                let fraction = remaining / length
+                return CLLocationCoordinate2D(latitude: start.latitude + (end.latitude - start.latitude) * fraction,
+                                              longitude: start.longitude + (end.longitude - start.longitude) * fraction)
+            }
+            remaining -= length
+            start = end
+        }
+        return start
+    }
+
     private func validSpeed(_ value: Double) -> Double? {
         value.isFinite && value >= 0 ? min(value, 60) : nil
     }

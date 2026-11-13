@@ -114,6 +114,10 @@ private struct ClearsReservedRegions: ViewModifier {
                             var smallerReadings = 0
                             while !Task.isCancelled {
                                 try? await Task.sleep(for: .seconds(1))
+                                // A cancelled sleep returns at once. Measuring then, after the
+                                // switch-off had already cleared the padding, put it back for
+                                // good: the turn banner stayed at half its width beside the rail.
+                                guard !Task.isCancelled else { return }
                                 let inset = Self.inset(in: proxy, applied: trailingInset)
                                 if inset > trailingInset + 0.5 {
                                     smallerReadings = 0
@@ -128,7 +132,7 @@ private struct ClearsReservedRegions: ViewModifier {
                         }
                 }
             }
-            .padding(.trailing, trailingInset)
+            .padding(.trailing, isEnabled ? trailingInset : 0)
     }
 
     /// How far the content would overlap the reserved region if it had no padding. Adding the

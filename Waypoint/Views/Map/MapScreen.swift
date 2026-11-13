@@ -1004,6 +1004,7 @@ struct MapScreen: View {
             bottomCoverage: navigationViewModel.isActive ? bottomControlClearance + bottomSafeArea : screenHeight * sheetCoveredFraction,
             cameraEaseDuration: navigationViewModel.isActive ? 0.9 : (trackingMode == .off ? 0.4 : 0.6),
             puck: puckState,
+            liveRoute: liveRoute,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
             hidesStylePlaces: drawsVenuePlaces || drawsStreetPlaces,
             glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion,
@@ -1328,7 +1329,9 @@ struct MapScreen: View {
             // A transit trip in progress keeps its per-line colours — the leg you're on
             // and the ones still ahead at full strength, the ones already ridden dimmed,
             // so a glance tells you both where you are and which train you're on next.
-            ForEvery(navigationViewModel.drawableSegments) { piece in
+            // A drive's line is drawn by `MapboxLiveRouteLine`, which cuts it at the dot every
+            // frame; these once-a-fix pieces are for walks and transit.
+            ForEvery(liveRoute == nil ? navigationViewModel.drawableSegments : []) { piece in
                 if piece.isTraveled {
                     // The road behind you is a faint trace, not a second bright line
                     // competing with the one you're meant to be following.
@@ -1353,7 +1356,7 @@ struct MapScreen: View {
             }
             // Same reordering as the preview route above: on top of the casing, not
             // under it, or the road ahead's opaque casing hides it completely.
-            if let active = navigationViewModel.route {
+            if liveRoute == nil, let active = navigationViewModel.route {
                 congestionOverlay(
                     for: active,
                     width: 11,
@@ -2664,6 +2667,15 @@ struct MapScreen: View {
             timestamp: location.timestamp, speed: location.speed,
             predictionPath: navigationViewModel.matchedCoordinate == nil ? [] : Array(navigationViewModel.remainingCoordinates.prefix(64))
         )
+    }
+
+    /// The route of a drive in progress, for the line that is trimmed at the dot.
+    private var liveRoute: MapboxLiveRoute? {
+        guard navigationViewModel.isDrivingTrip, let route = navigationViewModel.route, route.coordinates.count > 1 else { return nil }
+        let spans = RemoteFlags.allows(.trafficColoring)
+            ? route.congestionSpans.map { MapboxLiveRoute.Span(start: $0.range.lowerBound, end: $0.range.upperBound - 1, level: $0.level) }
+            : []
+        return MapboxLiveRoute(routeID: route.id, coordinates: route.coordinates, spans: spans)
     }
 
     private func puckCoordinate(for location: CLLocation) -> CLLocationCoordinate2D {

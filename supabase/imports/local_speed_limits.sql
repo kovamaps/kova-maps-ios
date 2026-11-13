@@ -109,6 +109,10 @@ end $f$;
 -- select imports.arcgis_speeds('leon-roads', 'LEON', 'https://services.arcgis.com/HdtZMT2FmI4wPzTM/arcgis/rest/services/TT_Leon_Tallahassee_FieldMap/FeatureServer/1', 'OBJECTID_1', 'SPEED', 'FULLNAME', 0, 30);   -- Leon County road file, as copied by Tetra Tech; 1,000 a page
 -- select imports.arcgis_speeds('lakeland-streets', 'POLK', 'https://services1.arcgis.com/mcbQY5xNGGGM1vBX/arcgis/rest/services/LandBase_Feature_Service/FeatureServer/8', 'OBJECTID', 'SPEED', 'NAME', 0, 10);
 -- select imports.arcgis_speeds('columbia-centerline', 'COLUMBIA', 'https://services.arcgis.com/4YineAQdtmx0tv46/arcgis/rest/services/RoadCenterline_ColumbiaFL/FeatureServer/0', 'OBJECTID', 'L_SPDLIM', 'FULLNAME', 0, 6);
+-- New York State (region 'NY', authoritative): NYSDOT's posted limits for the state highway system, 63,036 rows, source 'nysdot-posted'.
+--   https://gisdev.dot.ny.gov/hostingny/rest/services/Roadways/RoadwayData/FeatureServer/15  OBJECTID / Posted_Speed_Limit_MPH / Route_Display_Value
+--   The server refuses the database's connection, so pages are fetched on the Mac and handed to imports.load_page;
+--   afterwards: update public.speed_limit_segments set region='NY', authoritative=true where source='nysdot-posted';
 -- Sarasota (fetch on the Mac, then imports.load_page per page): https://ags3.scgov.net/server/rest/services/Hosted/Street/FeatureServer/0  objectid / speedlimit / full_name
 
 -- When finished: the fetch extension is only needed for imports.

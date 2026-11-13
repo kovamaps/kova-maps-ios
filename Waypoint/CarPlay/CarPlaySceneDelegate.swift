@@ -22,7 +22,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // car screen's location or routing work starts.
         guard RemoteFlags.allows(.carPlay) else {
             window.rootViewController = CarPlayUnavailableViewController()
-            interfaceController.setRootTemplate(CPMapTemplate(), animated: false, completion: nil)
+            interfaceController.setRootTemplate(CPMapTemplate(), animated: false, completion: CarPlayTemplateResult.logged("set placeholder"))
             return
         }
         let mapViewController = CarPlayMapViewController()

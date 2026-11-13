@@ -46,7 +46,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             // Builds 7 to 14 read "carplay" and crash on a CarPlay trip; from build 15 the car
             // screen answers to its own key, so Tower can keep the old builds off the car
             // (carplay = false) while the fixed ones stay on.
-            case carPlay = "carplay_safe"
+            case carPlay = "carplay_b17"
         }
 
         /// The stored key for each switch, as Tower names it (also what a platform override uses).
@@ -355,7 +355,7 @@ enum ClientCheckIn {
         case .trafficColoring: "traffic_coloring"
         case .transit: "transit"
         case .voiceGuidance: "voice_guidance"
-        case .carPlay: "carplay_safe"
+        case .carPlay: "carplay_b17"
         }
     }
 

@@ -119,6 +119,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// as long as the gap between them: chained linear segments read as one continuous glide.
     var cameraEaseDuration: Double = 0.4
     var puck: MapboxPuckState?
+    /// The driving route of the trip in progress, cut at the dot every frame.
+    var liveRoute: MapboxLiveRoute?
     /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
     /// light preset still follows the system, as Apple's venues do in dark mode.
     var flattenBuildings = false
@@ -262,6 +264,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     // A style reload (mode or light change) drops every layer added by hand,
                     // so traffic is re-added whenever the style comes back.
                     if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic) }
+                    puckFeed.routeLine.styleReloaded()
                 }
                 .onMapLoaded { _ in
                     if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic) }
@@ -272,6 +275,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     Self.setTileCache(on: proxy.map, megabytes: DeviceCapacity.tileCacheMegabytes())
                     puckFeed.install(on: proxy)
                     puckFeed.push(puck)
+                    puckFeed.routeLine.set(liveRoute)
                     if !reduceMotion, scenePhase == .active, let map = proxy.map {
                         glideDriver.start(map: map, feed: puckFeed, fix: puck)
                         glideDriver.followsCamera = glide
@@ -316,6 +320,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 .onChange(of: showsTraffic) { _, enabled in
                     if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && enabled) }
                 }
+                .onChange(of: liveRoute) { _, value in puckFeed.routeLine.set(value) }
                 .onChange(of: puck) { _, value in
                     if !reduceMotion { glideDriver.setFix(value) } else { puckFeed.push(value) }
                 }
@@ -524,8 +529,12 @@ final class MapboxPuckFeed {
         do { try edit() } catch { Logger.mapStyle.error("Puck style edit failed (line \(line)): \(error.localizedDescription)") }
     }
 
+    /// The trip's route line, trimmed to wherever the dot is drawn.
+    let routeLine = MapboxLiveRouteLine()
+
     func install(on proxy: MapboxMaps.MapProxy) {
         map = proxy.map
+        routeLine.install(on: proxy.map)
     }
 
     func push(_ state: MapboxPuckState?) {
@@ -545,6 +554,7 @@ final class MapboxPuckFeed {
             && map.layerExists(withId: Self.uprightID)
         if layersPresent, let lastPushed, state.rendersSame(as: lastPushed) { return }
         lastPushed = state
+        routeLine.trim(to: state.coordinate)
         let kind = state.kind
         // The cone's width is baked into its image, so a change in heading accuracy needs a redraw too.
         if !layersPresent || kind != lastKind || (kind != .dot && state.coneSpread != lastSpread) {
@@ -873,7 +883,7 @@ final class MapboxGlideDriver: NSObject {
             // Hold the route camera's commanded bearing until motion prediction has enough
             // signal to provide a stable course. Without this fallback, a fresh/slow GPS fix
             // could leave the map facing north while navigation was meant to be heading-up.
-            if let b = courseUp ? (predictedBearing ?? target.bearing) : target.bearing {
+            if let b = courseUp ? (predictor.cameraBearing(at: presentationTime) ?? predictedBearing ?? target.bearing) : target.bearing {
                 bearing = Self.turn(from: bearing, to: b, fraction: settle)
             }
         }
