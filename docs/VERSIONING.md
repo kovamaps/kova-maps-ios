@@ -51,5 +51,6 @@ public release once every platform is on it.
 | 12 | 1.0.0 | 2026-11-12 | Tag `ios-v1.0.0-b12`. Check-in sends `channel` and `config_keys` to Tower |
 | 13 | 1.0.0 | 2026-11-12 | Tag `ios-v1.0.0-b13`. Street places and transit kept on disk; venue stores hidden on the Transit map |
 | 14 | 1.0.0 | 2026-11-12 | Tag `ios-v1.0.0-b14`. Floor plans for eight more Florida airports; mall stores get their floors; map sized to the phone's memory and storage; place card reopen guard |
+| 15 | 1.0.0 | 2026-11-12 | Tag `ios-v1.0.0-b15`. Fixes the CarPlay crash on starting a drive (builds 7-14); CarPlay switch is now `carplay_safe` |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

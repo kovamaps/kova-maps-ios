@@ -89,7 +89,7 @@ final class RemoteConfigTests: XCTestCase {
             (.indoorMaps, "indoor_maps"), (.trafficReports, "traffic_reports"), (.feedback, "feedback"),
             (.incidentFeeds, "incident_feeds"), (.sync, "sync"), (.speedLimits, "speed_limits"),
             (.trafficColoring, "traffic_coloring"), (.transit, "transit"),
-            (.voiceGuidance, "voice_guidance"), (.carPlay, "carplay"),
+            (.voiceGuidance, "voice_guidance"), (.carPlay, "carplay_safe"),
         ]
         XCTAssertEqual(Set(keys.map(\.1)).count, RemoteConfig.Feature.allCases.count)
         let absent = try config(#"[{"key":"features","value":{}}]"#)
@@ -112,7 +112,7 @@ final class RemoteConfigTests: XCTestCase {
         let overridden = try config(#"""
         [{"key":"features","value":{"transit":true,"sync":false}},
          {"key":"platform_overrides","value":{
-            "ios":{"features":{"transit":false,"sync":true,"carplay":"nope"},"maintenance":{"enabled":false,"message":""}},
+            "ios":{"features":{"transit":false,"sync":true,"carplay_safe":"nope"},"maintenance":{"enabled":false,"message":""}},
             "android":{"features":{"voice_guidance":false},"maintenance":{"enabled":true,"message":"Android only"}}}}]
         """#)
         XCTAssertFalse(overridden.allows(.transit))        // off for iOS only
@@ -227,7 +227,7 @@ final class RemoteConfigTests: XCTestCase {
             XCTAssertNotNil(key.range(of: "^[a-z0-9_.]+$", options: .regularExpression), "Tower drops \(key)")
         }
         for expected in ["maintenance", "min_version", "latest_version", "announcement", "platform_overrides",
-                         "features.speed_limits", "features.carplay", "features.transit",
+                         "features.speed_limits", "features.carplay_safe", "features.transit",
                          "features.traffic_coloring", "features.voice_guidance", "features.indoor_maps"] {
             XCTAssertTrue(keys.contains(expected), "\(expected) is honoured but not reported")
         }

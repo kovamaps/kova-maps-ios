@@ -15,6 +15,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didConnect interfaceController: CPInterfaceController,
         to window: CPWindow
     ) {
+        // Read the last switches Tower sent before deciding. Opened straight from the car, the
+        // phone's screen hadn't loaded them yet, so the switch below always read "on".
+        _ = RemoteConfigService.shared
         // Switched off from Kova Tower: a plain notice instead of the map, and none of the
         // car screen's location or routing work starts.
         guard RemoteFlags.allows(.carPlay) else {

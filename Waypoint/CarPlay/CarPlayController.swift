@@ -47,6 +47,11 @@ final class CarPlayController: NSObject {
     /// Which of the route's steps is currently on the guidance card, so the maneuver is only
     /// rebuilt when it actually changes rather than on every GPS fix.
     private var shownStepIndex: Int?
+    /// The guidance cards for the trip's steps, built once and registered with the session.
+    /// Since iOS 17.4 every maneuver put on the card must first be handed to the session with
+    /// `addManeuvers`; setting one it hasn't seen throws, and that crashed the app the moment a
+    /// drive started with the phone in CarPlay (build 14 and earlier).
+    private var maneuvers: [Int: CPManeuver] = [:]
     /// The route the car screen is drawing, to notice a reroute or a trip changed on the phone.
     private var shownRouteID: RouteOption.ID?
     private var searchCompletion: (([CPListItem]) -> Void)?
@@ -146,6 +151,7 @@ final class CarPlayController: NSObject {
         case .redraw:
             shownRouteID = navigation.route?.id
             shownStepIndex = nil
+            maneuvers = [:]
             mapViewController.draw(route: navigation.remainingCoordinates)
             refreshGuidance()
         case .finish:
@@ -158,7 +164,7 @@ final class CarPlayController: NSObject {
 
     /// Shows a trip the phone started: the same route, on the car's guidance card.
     private func adoptTrip() {
-        guard let route = navigation.route else { return }
+        guard RemoteFlags.allows(.carPlay), let route = navigation.route else { return }
         let origin = locationManager.currentLocation?.coordinate ?? route.coordinates.first ?? navigation.destinationCoordinate
         let destination = MKMapItem(placemark: MKPlacemark(coordinate: navigation.destinationCoordinate))
         destination.name = navigation.destinationName
@@ -169,6 +175,7 @@ final class CarPlayController: NSObject {
         pendingDestination = nil
         activeTrip = trip
         navigationSession = mapTemplate.startNavigationSession(for: trip)
+        maneuvers = [:]
         shownStepIndex = nil
         shownRouteID = route.id
         mapViewController.draw(route: navigation.remainingCoordinates)
@@ -330,11 +337,18 @@ final class CarPlayController: NSObject {
 
     private func beginNavigation(with trip: CPTrip) {
         guard let route = pendingRoute, let destination = pendingDestination else { return }
+        // Tower can switch the car screen off while it is connected; checked again per trip.
+        guard RemoteFlags.allows(.carPlay) else {
+            mapTemplate.hideTripPreviews()
+            presentAlert(CarPlayUnavailableViewController.message)
+            return
+        }
         mapTemplate.hideTripPreviews()
 
         // The session is set before the shared trip starts, so the trip watcher sees a car that
         // already has it and doesn't adopt it a second time.
         navigationSession = mapTemplate.startNavigationSession(for: trip)
+        maneuvers = [:]
         shownRouteID = route.id
         navigation.isWalking = false
         navigation.start(
@@ -362,8 +376,9 @@ final class CarPlayController: NSObject {
         // replaces the card and CarPlay re-animates it.
         if shownStepIndex != navigation.currentStepIndex {
             shownStepIndex = navigation.currentStepIndex
-            if let step = navigation.currentStep {
-                session.upcomingManeuvers = [maneuver(for: step, following: navigation.nextStep)]
+            registerManeuvers(with: session)
+            if let card = maneuvers[navigation.currentStepIndex] {
+                session.upcomingManeuvers = [card]
             }
         }
 
@@ -386,13 +401,22 @@ final class CarPlayController: NSObject {
         }
     }
 
+    /// Builds and registers every step's card for the route on screen, once per route.
+    private func registerManeuvers(with session: CPNavigationSession) {
+        guard maneuvers.isEmpty, let route = navigation.route, !route.steps.isEmpty else { return }
+        var built: [CPManeuver] = []
+        for (index, step) in route.steps.enumerated() {
+            let next = route.steps.indices.contains(index + 1) ? route.steps[index + 1] : nil
+            let card = maneuver(for: step, following: next)
+            maneuvers[index] = card
+            built.append(card)
+        }
+        session.add(built)
+    }
+
     private func maneuver(for step: RouteStep, following next: RouteStep?) -> CPManeuver {
         let maneuver = CPManeuver()
-        // Long form first, short fallbacks after: CarPlay picks whichever fits the car's screen,
-        // and a car with a narrow guidance card gets the truncated one rather than clipped text.
-        var variants = [step.instruction]
-        if let next { variants.append("\(step.instruction) — then \(next.instruction)") }
-        maneuver.instructionVariants = variants
+        maneuver.instructionVariants = Self.instructionVariants(step: step.instruction, next: next?.instruction)
         if let symbol = UIImage(systemName: step.maneuverIcon) {
             maneuver.symbolImage = symbol
         }
@@ -412,6 +436,7 @@ final class CarPlayController: NSObject {
 
     /// Puts the car screen back to the plain map. Leaves the shared trip alone.
     private func clearTrip() {
+        maneuvers = [:]
         navigationSession = nil
         activeTrip = nil
         pendingRoute = nil
@@ -485,5 +510,18 @@ extension CarPlayController: CPSearchTemplateDelegate {
             }
         }
         completionHandler()
+    }
+}
+
+extension CarPlayController {
+    /// What the guidance card says, longest first. Apple requires at least one non-empty line,
+    /// and MapKit leaves the first step's instruction empty, so a blank step says "Continue".
+    nonisolated static func instructionVariants(step: String, next: String?) -> [String] {
+        let trimmed = step.trimmingCharacters(in: .whitespacesAndNewlines)
+        let main = trimmed.isEmpty ? "Continue" : trimmed
+        if let next, !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return ["\(main) — then \(next)", main]
+        }
+        return [main]
     }
 }

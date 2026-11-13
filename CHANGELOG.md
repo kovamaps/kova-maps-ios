@@ -6,6 +6,17 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 15 - 2026-11-12
+
+### Fixed
+
+- **Crash when starting a drive with the phone in CarPlay** (builds 7 to 14). Since iOS 17.4 every turn put on the car's guidance card must first be registered with the navigation session (`addManeuvers`); the app set the card without registering it, which CarPlay rejects. Every step's card is now built and registered when the trip starts. The card also always has text: MapKit's first step has an empty instruction, and CarPlay requires at least one line, so a blank step reads "Continue". The cause comes from Apple's documented rule, not a crash log; no log was reachable.
+- Opened straight from the car, the app hadn't read Tower's switches yet, so the CarPlay switch always read "on". It is read before the car screen decides, and checked again whenever a trip starts.
+
+### Changed
+
+- The car screen now answers to Tower's `features.carplay_safe` switch instead of `features.carplay`. Builds 7 to 14 still read `carplay`, so Tower can keep them off the car while builds 15 and later stay on.
+
 ## [1.0.0] build 14 - 2026-11-12
 
 ### Added (Florida)
