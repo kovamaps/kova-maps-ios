@@ -6,6 +6,14 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 16 - 2026-11-13
+
+### Changed
+
+- The trip bar at the bottom of a drive is styled like Apple Maps: a taller glass bar with rounder corners, bigger numbers and labels in three equal columns, and the arrival time shown without AM/PM.
+- The turn banner at the top uses the same lighter glass as the trip bar.
+- Includes the CarPlay fix from build 15.
+
 ## [1.0.0] build 15 - 2026-11-12
 
 ### Fixed
