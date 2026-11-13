@@ -122,7 +122,9 @@ struct NavigationBanner: View {
         }
         // Tinted dark so the white maneuver text reads on any map light — on a Day map the
         // untinted glass went near-white and "Head east" all but vanished.
-        .glassEffect(.regular.tint(.black.opacity(0.55)), in: RoundedRectangle(cornerRadius: isCompact ? 28 : 34))
+        // Liquid Glass to match the trip bar below, with just enough dark in it that the
+        // white text still reads over a bright day map.
+        .glassEffect(.regular.tint(.black.opacity(0.28)), in: RoundedRectangle(cornerRadius: isCompact ? 28 : 34))
         .contentShape(RoundedRectangle(cornerRadius: isCompact ? 28 : 34))
         .onTapGesture {
             guard !upcomingSteps.isEmpty else { return }

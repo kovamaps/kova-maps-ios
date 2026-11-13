@@ -38,8 +38,10 @@ struct NavigationBottomBar: View {
         VStack(spacing: 0) {
             summaryRow
                 .padding(.horizontal, 18)
-                .padding(.top, 24)
-                .padding(.bottom, isExpanded ? 12 : 10)
+                // Apple's trip bar is a tall, thumb-sized slab: the numbers sit in its middle
+                // with plenty of glass above and below.
+                .padding(.top, 30)
+                .padding(.bottom, isExpanded ? 12 : 24)
 
             if isExpanded {
                 // Full-size rows where there's room; tighter rows on a short screen (closed
@@ -61,7 +63,7 @@ struct NavigationBottomBar: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 34))
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 46))
         .overlay(alignment: .top) {
             Button {
                 withAnimation(reduceMotion ? nil : .smooth(duration: 0.35)) { isExpanded.toggle() }
@@ -101,12 +103,11 @@ struct NavigationBottomBar: View {
     }
 
     private var summaryRow: some View {
-        HStack {
-            stat(value: arrival, label: "arrival")
-            Spacer()
-            stat(value: minutes, label: "min")
-            Spacer()
-            stat(value: distanceValue, label: distanceUnit)
+        // Three equal columns, centred, as Apple's trip bar has them.
+        HStack(spacing: 0) {
+            stat(value: Self.clockOnly(arrival), label: "arrival").frame(maxWidth: .infinity)
+            stat(value: minutes, label: "min").frame(maxWidth: .infinity)
+            stat(value: distanceValue, label: distanceUnit).frame(maxWidth: .infinity)
         }
         .contentShape(Rectangle())
         .onTapGesture {
@@ -126,13 +127,23 @@ struct NavigationBottomBar: View {
     private var distanceValue: String { distanceParts.value }
     private var distanceUnit: String { distanceParts.unit }
 
+    /// "12:29 PM" reads "12:29" on the bar, as Apple shows it: the arrival is minutes away,
+    /// so which half of the day it is goes without saying.
+    static func clockOnly(_ time: String) -> String {
+        time.replacingOccurrences(of: "\u{202F}", with: " ")
+            .replacingOccurrences(of: #"\s?[AaPp]\.?[Mm]\.?$"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+
     private func stat(value: String, label: String) -> some View {
         VStack(spacing: 0) {
             Text(value)
-                .scaledFont(size: 26, weight: .semibold, relativeTo: .title2)
+                .scaledFont(size: 34, weight: .semibold, relativeTo: .title2)
                 .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Text(label)
-                .font(.caption)
+                .font(.title3.weight(.medium))
                 .foregroundStyle(.secondary)
         }
     }
