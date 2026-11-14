@@ -21,7 +21,9 @@ enum MapboxWideRoadLayers {
         (["street", "street_limited"], 42),
     ]
 
-    static func sync(on map: MapboxMap, enabled: Bool, color: UIColor) {
+    /// `scale` multiplies every width: the car screen looks further ahead, so the same road is
+    /// fewer points across there and is widened more to read at a glance.
+    static func sync(on map: MapboxMap, enabled: Bool, color: UIColor, scale: Double = 1) {
         do {
             let ids = kinds.indices.map { "\(layerID)-\($0)" }
             guard enabled else {
@@ -36,6 +38,7 @@ enum MapboxWideRoadLayers {
             }
             for (index, kind) in kinds.enumerated() {
                 let id = ids[index]
+                let width = kind.width * scale
                 if map.layerExists(withId: id) {
                     try map.setLayerProperty(for: id, property: "line-color", value: StyleColor(color).rawValue)
                     continue
@@ -57,9 +60,9 @@ enum MapboxWideRoadLayers {
                 // Roads double in width with each zoom level, as the ground does.
                 line.lineWidth = .expression(Exp(.interpolate) {
                     Exp(.exponential) { 2 }; Exp(.zoom)
-                    14.5; kind.width / 11.3
-                    18; kind.width
-                    20; kind.width * 4
+                    14.5; width / 11.3
+                    18; width
+                    20; width * 4
                 })
                 // Comes in over half a zoom level instead of popping.
                 line.lineOpacity = .expression(Exp(.interpolate) {

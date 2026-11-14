@@ -19,8 +19,9 @@ enum MapboxTreeLayers {
     static let trunk = UIColor(red: 0.47, green: 0.37, blue: 0.27, alpha: 1)
 
     /// Shows `cover`, or removes the layer when there is none. Safe to call again after a
-    /// style reload, which drops every layer added by hand.
-    static func sync(on map: MapboxMap, cover: TreeCover?) {
+    /// style reload, which drops every layer added by hand. `minimumZoom` is where the trees
+    /// come in; the car screen looks further ahead than the phone and passes a lower one.
+    static func sync(on map: MapboxMap, cover: TreeCover?, minimumZoom: Double = minimumZoom) {
         do {
             guard let cover else {
                 if map.layerExists(withId: layerID) { try map.removeLayer(withId: layerID) }

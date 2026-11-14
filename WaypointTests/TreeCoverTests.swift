@@ -136,4 +136,14 @@ final class TreeCoverTests: XCTestCase {
         XCTAssertLessThan(TreeCoverService.treeLimit(.small), TreeCoverService.treeLimit(.medium))
         XCTAssertLessThan(TreeCoverService.treeLimit(.medium), TreeCoverService.treeLimit(.large))
     }
+
+    func testCarScreenDrawsFewerTreesThanThePhone() {
+        for tier in [DeviceCapacity.MemoryTier.small, .medium, .large] {
+            XCTAssertLessThan(CarPlayMapViewController.treeLimit(tier), TreeCoverService.treeLimit(tier))
+            XCTAssertGreaterThan(CarPlayMapViewController.treeLimit(tier), 1000)
+        }
+        // The car's driving view sits near zoom 14.9 on a 400 pt screen; trees must be showing there.
+        let zoom = MapboxCameraBridge.zoom(distance: CarPlayMapViewController.followDistance, latitude: 28, height: 400)
+        XCTAssertGreaterThan(zoom, CarPlayMapViewController.treesMinimumZoom + 0.4)
+    }
 }

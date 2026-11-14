@@ -65,6 +65,7 @@ final class TreeCoverService {
     private var inFlight = false
     private var failedAt = Date.distantPast
     private var revision = 0
+    private let limit: Int
 
     nonisolated static let zoom = 14
     /// Trees are planted this far out from the centre of the map.
@@ -77,8 +78,10 @@ final class TreeCoverService {
     private static let maxRememberedTiles = 16
     private static let cache = DiskCache<TreeCoverTile>(name: "tree-cover", ttl: 60 * 24 * 3600)
 
-    init(session: URLSession = .shared) {
+    /// `limit` caps the trees drawn at once; the car screen asks for fewer than the phone.
+    init(session: URLSession = .shared, limit: Int = TreeCoverService.treeLimit()) {
         self.session = session
+        self.limit = limit
     }
 
     /// Most trees drawn at once. Each is three small blocks; a 4 GB phone gets fewer.
@@ -139,7 +142,7 @@ final class TreeCoverService {
                 }
             }
             let have = block.compactMap { tile in tiles[Self.key(tile.x, tile.y)].map { (x: tile.x, y: tile.y, bits: $0) } }
-            let limit = Self.treeLimit()
+            let limit = limit
             let shapes = await Task.detached(priority: .utility) {
                 Self.shapes(for: Self.trees(in: have, around: centre, radius: Self.radiusMetres, limit: limit))
             }.value

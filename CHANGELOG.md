@@ -6,6 +6,10 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Added
+
+- **Trees and wider roads on the car screen.** The CarPlay map plants its own trees around the car (two thirds as many as the phone, since both maps are on at once) and shows them from zoom 14.2, because the car's driving view looks further ahead and sits just under zoom 15. On a drive its streets and main roads are widened as on the phone, by half as much again. Not yet seen on a car screen: this Mac has no Simulator app to open one.
+
 ## [1.0.0] build 19 - 2026-11-14
 
 ### Added
