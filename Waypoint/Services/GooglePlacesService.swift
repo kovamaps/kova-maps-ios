@@ -20,21 +20,24 @@ enum GooglePlacesError: Error {
 struct GooglePlacesService {
     /// Requested in one shot because Google bills the Details call by field tier, not per field:
     /// splitting these across two calls would cost more, not less.
-    /// Everything the card shows on open. `reviews` and `editorialSummary` are deliberately
-    /// absent: either one moves the whole Details call into Google's top-priced tier, and most
-    /// opens never scroll down to the reviews. They come in a second call, see `reviews(for:)`.
+    /// The dining and payment fields (`takeout`, `restroom`, `paymentOptions` and the like) already
+    /// put this call in Google's top-priced tier, the same one `reviews` and `editorialSummary`
+    /// are in. So those two ride along here for nothing, where they used to be a second call at
+    /// that same top price on nearly every card opened.
     private static let detailFields = [
         "id", "displayName", "primaryTypeDisplayName", "formattedAddress",
         "internationalPhoneNumber", "websiteUri", "rating", "userRatingCount",
         "businessStatus", "currentOpeningHours", "photos",
         "location", "priceLevel", "priceRange", "googleMapsUri", "paymentOptions", "goodForChildren",
         "restroom", "outdoorSeating", "servesVegetarianFood", "takeout", "delivery", "dineIn",
+        "reviews", "editorialSummary",
     ].joined(separator: ",")
 
     private static let reviewFields = "id,reviews,editorialSummary"
 
-    /// The expensive half of a place: reviews and Google's blurb, fetched once the card is
-    /// scrolled to them, then folded into the cached place so re-opening it costs nothing.
+    /// Reviews and Google's blurb for a place that came without them: one cached by an older
+    /// build, or a nearby-search result. A place from `details(placeID:)` already has them, and
+    /// this returns at once.
     func reviews(for place: DetailedPlace) async throws -> DetailedPlace {
         guard isConfigured, place.isFromGoogle else { return place }
         if place.reviews != nil || place.editorialSummary != nil { return place }
@@ -161,14 +164,22 @@ struct GooglePlacesService {
         GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
         request.setValue(Self.detailFields, forHTTPHeaderField: "X-Goog-FieldMask")
 
-        let (data, response) = try await session.data(for: request)
-        try Self.validate(response)
-        // DetailedPlace's Codable keys already mirror the Places v1 JSON exactly, so the API
-        // response decodes straight into the model the place card is built against.
-        let place = try JSONDecoder().decode(DetailedPlace.self, from: data)
-        await DetailsCache.store(place, forKey: nil)
-        return place
+        // Two views asking for the same place at the same moment share one billed request.
+        return try await Self.detailsInFlight.run(placeID) { [session, request] in
+            let (data, response) = try await session.data(for: request)
+            try Self.validate(response)
+            // DetailedPlace's Codable keys already mirror the Places v1 JSON exactly, so the API
+            // response decodes straight into the model the place card is built against.
+            var place = try JSONDecoder().decode(DetailedPlace.self, from: data)
+            // An empty array, not nil, so a place with no reviews isn't asked for them again.
+            place.reviews = place.reviews ?? []
+            await DetailsCache.store(place, forKey: nil)
+            return place
+        }
     }
+
+    private static let detailsInFlight = InFlight<DetailedPlace>()
+    private static let nearbyInFlight = InFlight<[DetailedPlace]>()
 
     /// Nearby Search (New) for the discovery shelves, ranked by Google's own popularity signal.
     /// This is the one call that makes those shelves look like Apple's — it's the only source of
@@ -227,11 +238,15 @@ struct GooglePlacesService {
             ],
         ])
 
-        let (data, response) = try await session.data(for: request)
-        try Self.validate(response)
-        let places = try JSONDecoder().decode(NearbyResponse.self, from: data).places ?? []
-        await NearbyCache.store(places, forKey: key, longLived: longLived)
-        return places
+        // A shelf asked to load twice before its first answer is back (the search sheet and the
+        // home screen both ask) shares that one billed search.
+        return try await Self.nearbyInFlight.run("\(key)|\(longLived)") { [session, request] in
+            let (data, response) = try await session.data(for: request)
+            try Self.validate(response)
+            let places = try JSONDecoder().decode(NearbyResponse.self, from: data).places ?? []
+            await NearbyCache.store(places, forKey: key, longLived: longLived)
+            return places
+        }
     }
 
     /// Deliberately unauthenticated: this returns the photo's address, not a request for it.
@@ -241,8 +256,16 @@ struct GooglePlacesService {
     func photoURL(photoName: String, maxWidthPx: Int = 800) -> URL? {
         guard isConfigured else { return nil }
         var components = URLComponents(string: "https://places.googleapis.com/v1/\(photoName)/media")
-        components?.queryItems = [URLQueryItem(name: "maxWidthPx", value: String(maxWidthPx))]
+        components?.queryItems = [URLQueryItem(name: "maxWidthPx", value: String(Self.photoWidth(for: maxWidthPx)))]
         return components?.url
+    }
+
+    /// The width actually asked of Google. Every distinct width is a separately billed photo and a
+    /// separate cache entry, and the app's views ask for nine different ones; three sizes cover
+    /// them all, so a photo seen as a thumbnail, a card and full screen is paid for at most three
+    /// times instead of once per view.
+    static func photoWidth(for wanted: Int) -> Int {
+        wanted <= 400 ? 400 : wanted <= 800 ? 800 : 1600
     }
 
     private static func validate(_ response: URLResponse) throws {
@@ -259,6 +282,20 @@ struct GooglePlacesService {
 
     private struct NearbyResponse: Decodable {
         let places: [DetailedPlace]?
+    }
+}
+
+/// Lets callers that want the same thing at the same moment share one request: the first starts
+/// it, the rest wait for its answer. Nothing is kept once it finishes; that is the caches' job.
+actor InFlight<Value: Sendable> {
+    private var running: [String: Task<Value, Error>] = [:]
+
+    func run(_ key: String, _ work: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        if let task = running[key] { return try await task.value }
+        let task = Task { try await work() }
+        running[key] = task
+        defer { running[key] = nil }
+        return try await task.value
     }
 }
 

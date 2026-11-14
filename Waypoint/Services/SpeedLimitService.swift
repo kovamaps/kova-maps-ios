@@ -312,6 +312,10 @@ final class SpeedLimitService {
             }
             let segments = await tiled + matched
             guard !Task.isCancelled, !segments.isEmpty else {
+                // Nothing known about this stretch (a rural road, or no signal). Without this the
+                // next GPS fix asked again, a billed request a second for as long as it lasted;
+                // now it waits until the car is a kilometre further on.
+                if !Task.isCancelled { tableValidUntilMetresRemaining = max(0, metresRemaining - 3_000) }
                 prefetchTask = nil
                 return
             }

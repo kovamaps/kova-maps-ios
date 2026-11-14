@@ -283,14 +283,55 @@ final class TreeCoverService {
         return request
     }
 
+    /// Where tiles are published as plain files (Cloudflare R2 behind its CDN): the same rows as
+    /// the table, one JSON file each, so reading the map's trees costs no database time or
+    /// storage. See supabase/imports/publish_tiles.py.
+    nonisolated static let fileHost = URL(string: "https://tiles.kovamaps.com")!
+
+    nonisolated static func fileURL(x: Int, y: Int, host: URL = fileHost) -> URL {
+        host.appendingPathComponent("trees/v1/\(zoom)/\(x)/\(y).json")
+    }
+
+    private enum Answer { case tile(TreeCoverTile), missing, failed }
+
+    private func file(_ tile: (x: Int, y: Int)) async -> Answer {
+        var request = URLRequest(url: Self.fileURL(x: tile.x, y: tile.y))
+        request.timeoutInterval = 8
+        guard let (data, response) = try? await session.data(for: request), let http = response as? HTTPURLResponse else { return .failed }
+        if http.statusCode == 200, let found = try? JSONDecoder().decode(TreeCoverTile.self, from: data) { return .tile(found) }
+        return http.statusCode == 404 ? .missing : .failed
+    }
+
+    /// The tiles asked for, an empty one standing for each that has no trees; nil when the
+    /// answer couldn't be had and is worth asking for again.
+    ///
+    /// Files first. A tile with no file, or a file host that can't be reached, is asked of the
+    /// table, which has every tile while the files are being filled in. Once the table is gone
+    /// its refusal reads as "no trees", which is then what a missing file means.
     private func fetch(_ wanted: [(x: Int, y: Int)]) async -> [TreeCoverTile]? {
-        guard let request = Self.request(for: wanted),
+        var found: [TreeCoverTile] = []
+        var rest: [(x: Int, y: Int)] = []
+        await withTaskGroup(of: ((x: Int, y: Int), Answer).self) { group in
+            for tile in wanted { group.addTask { (tile, await self.file(tile)) } }
+            for await (tile, answer) in group {
+                if case .tile(let got) = answer { found.append(got) } else { rest.append(tile) }
+            }
+        }
+        guard !rest.isEmpty else { return found }
+        guard let request = Self.request(for: rest),
               let (data, response) = try? await session.data(for: request),
-              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              let found = try? JSONDecoder().decode([TreeCoverTile].self, from: data) else { return nil }
+              let http = response as? HTTPURLResponse else { return nil }
+        var rows: [TreeCoverTile] = []
+        if (200..<300).contains(http.statusCode) {
+            guard let decoded = try? JSONDecoder().decode([TreeCoverTile].self, from: data) else { return nil }
+            rows = decoded
+        } else if !(400..<500).contains(http.statusCode) {
+            return nil
+        }
         // A tile with no row has no trees; say so, so it isn't asked for again this run.
-        let have = Set(found.map { Self.key($0.x, $0.y) })
-        return found + wanted.filter { !have.contains(Self.key($0.x, $0.y)) }.map { TreeCoverTile(x: $0.x, y: $0.y, mask: "") }
+        let have = Set(rows.map { Self.key($0.x, $0.y) })
+        return found + rows.filter { row in rest.contains { $0.x == row.x && $0.y == row.y } }
+            + rest.filter { !have.contains(Self.key($0.x, $0.y)) }.map { TreeCoverTile(x: $0.x, y: $0.y, mask: "") }
     }
 
     // MARK: Planting

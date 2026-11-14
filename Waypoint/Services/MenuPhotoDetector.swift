@@ -31,12 +31,7 @@ actor MenuPhotoDetector {
     }
 
     private static func image(at url: URL) async -> UIImage? {
-        if let cached = await PhotoCache.shared.image(for: url) { return cached }
-        var request = URLRequest(url: url)
-        GoogleAPIRequest.authorize(&request)
-        guard let (data, _) = try? await URLSession.shared.data(for: request),
-              let image = UIImage(data: data) else { return nil }
-        return await PhotoCache.shared.store(data, image: image, for: url)
+        await GooglePhotoLoader.image(at: url)
     }
 
     /// A storefront sign or a "Specials" chalkboard has a few lines; a menu page has many, and

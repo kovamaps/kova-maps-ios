@@ -6,6 +6,11 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Changed
+
+- **Fewer paid requests, same screens.** An audit of every billed call found the place card paying Google twice: the details call was already in the top price tier (its dining and payment fields put it there), and reviews were a second call at that tier on nearly every open. Reviews now ride along in the first call. Two views asking for the same place, nearby search or photo at the same moment share one request (`InFlight`); the gallery and the menu detector used to download the same photos side by side. Photos are asked for in three widths (400, 800, 1600) where views used nine, each of which was billed and cached separately. And a speed-limit lookup that comes back empty (a rural road) waits a kilometre before asking Mapbox again, where it used to ask on every GPS fix.
+- **Tree tiles read from files first.** The app asks `tiles.kovamaps.com` (Cloudflare R2) for a tile and falls back to the database for any it doesn't find, so the tiles can move out of the database without a new build.
+
 ## [1.0.0] build 20 - 2026-11-14
 
 ### Added

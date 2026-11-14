@@ -222,4 +222,9 @@ final class TreeCoverTests: XCTestCase {
         XCTAssertEqual(top(22), 22, accuracy: 1e-9)
         XCTAssertEqual(top(90), 40, accuracy: 1e-9)
     }
+
+    func testTileFilesAreNamedByZoomColumnAndRow() {
+        XCTAssertEqual(TreeCoverService.fileURL(x: 4477, y: 6857).absoluteString,
+                       "https://tiles.kovamaps.com/trees/v1/14/4477/6857.json")
+    }
 }
