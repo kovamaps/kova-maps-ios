@@ -6,6 +6,8 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 20 - 2026-11-14
+
 ### Added
 
 - **Single trees, where they really stand and as tall as they are.** The tree cover from build 19 is 10 m data: it shows woods, but misses the one oak in a front yard and gives every tree a made-up height. Meta and the World Resources Institute publish a canopy height map of the world at about 1 m, in which every crown is a small hill; `supabase/imports/tree_peaks.py` finds the top of each hill and keeps it as one tree, dropping any on a road, in a building's footprint or on water. Each map tile now carries its trees as a 512 × 512 bitmap (4 m cells) and their heights on a 64 × 64 grid, in two new columns of `tree_cover_tiles`. The app draws each tree at its spot and height (a 4 m palm is small, a 25 m oak is big) and falls back to the old cover where a tile has no single trees yet. In woods, where every tree could never be drawn, six are kept per 34 m square. Build 19 keeps working: it reads only the old column.
