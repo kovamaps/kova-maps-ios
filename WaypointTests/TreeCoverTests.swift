@@ -128,7 +128,7 @@ final class TreeCoverTests: XCTestCase {
         let request = try XCTUnwrap(TreeCoverService.request(for: [(4477, 6857), (4478, 6857)],
                                                              base: URL(string: "https://example.supabase.co")!, anonKey: "k"))
         XCTAssertEqual(request.url?.absoluteString,
-                       "https://example.supabase.co/rest/v1/tree_cover_tiles?select=x,y,mask&x=in.(4477,4478)&y=in.(6857)")
+                       "https://example.supabase.co/rest/v1/tree_cover_tiles?select=x,y,mask,trees,heights&x=in.(4477,4478)&y=in.(6857)")
         XCTAssertEqual(request.value(forHTTPHeaderField: "apikey"), "k")
     }
 
@@ -145,5 +145,81 @@ final class TreeCoverTests: XCTestCase {
         // The car's driving view sits near zoom 14.9 on a 400 pt screen; trees must be showing there.
         let zoom = MapboxCameraBridge.zoom(distance: CarPlayMapViewController.followDistance, latitude: 28, height: 400)
         XCTAssertGreaterThan(zoom, CarPlayMapViewController.treesMinimumZoom + 0.4)
+    }
+
+    // MARK: Single trees
+
+    private func packed(_ raw: Data) throws -> String {
+        try (raw as NSData).compressed(using: .zlib).base64EncodedString()
+    }
+
+    /// A tile with one tree at each given cell of the 512 grid, every height sample `height`.
+    private func single(_ cells: [(i: Int, j: Int)], height: UInt8) -> TreeGround {
+        var bits = Data(count: TreeCoverTile.treeCells * TreeCoverTile.treeCells / 8)
+        for cell in cells {
+            let index = cell.j * TreeCoverTile.treeCells + cell.i
+            bits[index >> 3] |= 0x80 >> UInt8(index & 7)
+        }
+        return .single(bits: bits, heights: Data(repeating: height, count: TreeCoverTile.heightCells * TreeCoverTile.heightCells))
+    }
+
+    func testSingleTreesUnpackAndWinOverCover() throws {
+        var tile = TreeCoverTile(x: 1, y: 2, mask: try mask([(0, 0)]))
+        guard case .cover = tile.ground else { return XCTFail("cover expected") }
+        tile.trees = try packed(Data(repeating: 0x80, count: 32768))
+        tile.heights = try packed(Data(repeating: 12, count: 4096))
+        guard case let .single(bits, heights) = tile.ground else { return XCTFail("single trees expected") }
+        XCTAssertEqual(bits.count, 32768)
+        XCTAssertEqual(heights.first, 12)
+        // Half of the pair is not enough.
+        tile.heights = nil
+        guard case .cover = tile.ground else { return XCTFail("cover expected") }
+        guard case .bare = TreeCoverTile(x: 0, y: 0, mask: "").ground else { return XCTFail("bare expected") }
+    }
+
+    func testOldRowsDecodeWithoutTheNewColumns() throws {
+        let rows = try JSONDecoder().decode([TreeCoverTile].self, from: Data(#"[{"x":1,"y":2,"mask":""},{"x":1,"y":3,"mask":"","trees":null,"heights":null}]"#.utf8))
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertNil(rows[0].trees)
+    }
+
+    func testEverySingleTreeStandsWhereItWasFound() {
+        let tile = TreeCoverService.tile(for: haines)
+        let centre = TreeCoverService.coordinate(tileX: Double(tile.x) + 0.5, tileY: Double(tile.y) + 0.5)
+        let cells = [(256, 256), (260, 250), (240, 270), (10, 10)]          // the last is far outside the circle
+        let trees = TreeCoverService.plant([(tile.x, tile.y, single(cells, height: 20))], around: centre, radius: 300, limit: 1000)
+        XCTAssertEqual(trees.count, 3)
+        let cell = TreeCoverService.cellMetres(latitude: haines.latitude) / 2
+        for at in cells.prefix(3) {
+            let spot = TreeCoverService.coordinate(tileX: Double(tile.x) + (Double(at.0) + 0.5) / 512,
+                                                   tileY: Double(tile.y) + (Double(at.1) + 0.5) / 512)
+            // Nudged by a quarter of its cell each way at most.
+            XCTAssertTrue(trees.contains { TreeCoverService.metres(spot, $0.coordinate) < cell * 0.4 })
+        }
+        for tree in trees {
+            XCTAssertTrue((14.0...20.0).contains(tree.height ?? 0))
+        }
+    }
+
+    func testSingleTreesAndCoverMixAcrossTiles() {
+        let tile = TreeCoverService.tile(for: haines)
+        let corner = TreeCoverService.coordinate(tileX: Double(tile.x), tileY: Double(tile.y))
+        let trees = TreeCoverService.plant([(tile.x, tile.y, single([(2, 2), (5, 9)], height: 8)),
+                                            (tile.x - 1, tile.y, .cover(full())),
+                                            (tile.x, tile.y - 1, .bare)],
+                                           around: corner, radius: 200, limit: 100_000)
+        XCTAssertEqual(trees.filter { $0.height != nil }.count, 2)
+        XCTAssertGreaterThan(trees.filter { $0.height == nil }.count, 50)
+    }
+
+    func testAMeasuredTreeIsDrawnAtItsHeight() {
+        func top(_ height: Double) -> Double {
+            let blocks = TreeCoverService.blocks(for: MapTree(coordinate: haines, variety: 0.3, height: height))
+            guard case let .number(h)? = blocks.last?.properties?["h"] else { return 0 }
+            return h
+        }
+        XCTAssertEqual(top(4), 4, accuracy: 1e-9)
+        XCTAssertEqual(top(22), 22, accuracy: 1e-9)
+        XCTAssertEqual(top(90), 40, accuracy: 1e-9)
     }
 }

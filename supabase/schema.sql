@@ -478,6 +478,12 @@ create table if not exists public.tree_cover_tiles (
     updated_at timestamptz not null default now(),
     primary key (x, y)
 );
+-- The single trees of a tile, where known (supabase/imports/tree_peaks.py, from Meta and WRI's
+-- 1 m canopy height map): `trees` is a 512 x 512 bitmap, a bit set where the top of a crown is,
+-- and `heights` is 64 x 64 bytes, the tallest tree in each 8 x 8 cells, in metres. Both
+-- raw-deflated then base64. The app draws these in place of `mask` when a tile has them.
+alter table public.tree_cover_tiles add column if not exists trees text;
+alter table public.tree_cover_tiles add column if not exists heights text;
 alter table public.tree_cover_tiles enable row level security;
 drop policy if exists "Anyone reads tree cover" on public.tree_cover_tiles;
 create policy "Anyone reads tree cover" on public.tree_cover_tiles for select using (true);

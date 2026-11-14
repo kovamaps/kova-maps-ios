@@ -3,15 +3,45 @@ import Foundation
 import MapboxMaps
 import Observation
 
-/// One zoom-14 map tile of tree cover as it comes from the database: a 256×256 bitmap, row 0 at
-/// the north edge, one bit per cell (about 8.5 m in Florida), raw-deflated and base64-encoded.
-/// An empty `mask` is a tile with no trees.
+/// One zoom-14 map tile of trees as it comes from the database.
+///
+/// `mask` is where tree cover is: a 256×256 bitmap, row 0 at the north edge, one bit per cell
+/// (about 8.5 m in Florida), raw-deflated and base64-encoded. An empty `mask` is no cover.
+///
+/// `trees` and `heights`, where the tile has them, are the single trees themselves, found in a
+/// 1 m canopy height map (see supabase/imports/tree_peaks.py): `trees` is a 512×512 bitmap with
+/// a bit set where the top of a crown is, and `heights` is 64×64 bytes, the tallest tree in each
+/// 8×8 cells, in metres. They are used in place of `mask` when present.
 struct TreeCoverTile: Codable, Equatable {
     let x: Int
     let y: Int
     let mask: String
+    var trees: String?
+    var heights: String?
 
     static let cells = 256
+    static let treeCells = 512
+    static let heightCells = 64
+
+    private static func unpack(_ text: String?, count: Int) -> Data? {
+        guard let text, !text.isEmpty, let packed = Data(base64Encoded: text),
+              let raw = try? (packed as NSData).decompressed(using: .zlib) as Data, raw.count == count else { return nil }
+        return raw
+    }
+
+    /// The single trees as 32,768 bytes of bits and 4,096 heights; nil when the tile has none.
+    var single: (bits: Data, heights: Data)? {
+        guard let bits = Self.unpack(trees, count: Self.treeCells * Self.treeCells / 8),
+              let tall = Self.unpack(heights, count: Self.heightCells * Self.heightCells) else { return nil }
+        return (bits, tall)
+    }
+
+    /// What the tile gives the map: its single trees if it has them, else its cover.
+    var ground: TreeGround {
+        if let single { return .single(bits: single.bits, heights: single.heights) }
+        if let bits { return .cover(bits) }
+        return .bare
+    }
 
     /// The bitmap as 8,192 bytes, most significant bit first; nil when the mask doesn't unpack.
     var bits: Data? {
@@ -22,14 +52,26 @@ struct TreeCoverTile: Codable, Equatable {
     }
 }
 
+/// What is known about the trees of one tile.
+enum TreeGround: Sendable {
+    case bare
+    /// Where tree cover is, 256×256 bits: trees are scattered over it.
+    case cover(Data)
+    /// Where each tree stands, 512×512 bits, and how tall, 64×64 bytes of metres.
+    case single(bits: Data, heights: Data)
+}
+
 /// One tree to stand on the map.
 struct MapTree: Equatable {
     let coordinate: CLLocationCoordinate2D
     /// 0..<1, steady for a spot on the ground: size and shade are read off it.
     let variety: Double
+    /// Measured height in metres; nil where only cover is known and a height is made up.
+    var height: Double?
 
     static func == (a: MapTree, b: MapTree) -> Bool {
-        a.coordinate.latitude == b.coordinate.latitude && a.coordinate.longitude == b.coordinate.longitude && a.variety == b.variety
+        a.coordinate.latitude == b.coordinate.latitude && a.coordinate.longitude == b.coordinate.longitude
+            && a.variety == b.variety && a.height == b.height
     }
 }
 
@@ -47,18 +89,19 @@ struct TreeCover: Equatable {
 /// few city parks is nowhere: a Florida hammock, a pine flatwood or a leafy subdivision draws
 /// as a flat green field, where Apple and Google show woods. `tree_cover_tiles` holds where
 /// tree cover is, read from satellite images (ESA WorldCover, 10 m) with every road and
-/// building cut out of it; see supabase/imports/tree_cover.py. The trees themselves are
+/// building cut out of it; see supabase/imports/tree_cover.py. Over cover the trees are
 /// planted here: one in about every third covered cell, nudged off the grid, always the same
-/// ones for the same ground. Only the ground near the centre is planted, and it is replanted
-/// as the map moves on.
+/// ones for the same ground. Where a tile also has its single trees (found in a 1 m canopy
+/// height map; supabase/imports/tree_peaks.py), each stands where it really is, at its real
+/// height. Only the ground near the centre is planted, and it is replanted as the map moves on.
 @Observable
 @MainActor
 final class TreeCoverService {
     private(set) var cover: TreeCover?
 
     private let session: URLSession
-    /// Unpacked bitmaps by tile; empty data is a tile known to have no trees.
-    private var tiles: [String: Data] = [:]
+    /// What each tile holds, unpacked; `.bare` is a tile known to have no trees.
+    private var tiles: [String: TreeGround] = [:]
     private var wanted: CLLocationCoordinate2D?
     private var plantedAt: CLLocationCoordinate2D?
     private var plantedKeys: Set<String> = []
@@ -76,7 +119,7 @@ final class TreeCoverService {
     nonisolated static let sparsity: UInt64 = 3
     nonisolated static let retryAfter: TimeInterval = 60
     private static let maxRememberedTiles = 16
-    private static let cache = DiskCache<TreeCoverTile>(name: "tree-cover", ttl: 60 * 24 * 3600)
+    private static let cache = DiskCache<TreeCoverTile>(name: "tree-cover-2", ttl: 60 * 24 * 3600)
 
     /// `limit` caps the trees drawn at once; the car screen asks for fewer than the phone.
     init(session: URLSession = .shared, limit: Int = TreeCoverService.treeLimit()) {
@@ -124,7 +167,7 @@ final class TreeCoverService {
             var missing: [(x: Int, y: Int)] = []
             for tile in block where tiles[Self.key(tile.x, tile.y)] == nil {
                 if let cached = await Self.cache.cached(forKey: Self.key(tile.x, tile.y)), cached.isFresh {
-                    tiles[Self.key(tile.x, tile.y)] = cached.value.bits ?? Data()
+                    tiles[Self.key(tile.x, tile.y)] = cached.value.ground
                 } else {
                     missing.append(tile)
                 }
@@ -132,19 +175,19 @@ final class TreeCoverService {
             if !missing.isEmpty, Date().timeIntervalSince(failedAt) >= Self.retryAfter {
                 if let fetched = await fetch(missing) {
                     for tile in fetched {
-                        tiles[Self.key(tile.x, tile.y)] = tile.bits ?? Data()
+                        tiles[Self.key(tile.x, tile.y)] = tile.ground
                         // "No trees" is only remembered for this run: the area may be loaded
                         // into the database next week, and two months of nothing would hide it.
-                        if !tile.mask.isEmpty { await Self.cache.store(tile, forKey: Self.key(tile.x, tile.y)) }
+                        if !tile.mask.isEmpty || tile.trees != nil { await Self.cache.store(tile, forKey: Self.key(tile.x, tile.y)) }
                     }
                 } else {
                     failedAt = Date()
                 }
             }
-            let have = block.compactMap { tile in tiles[Self.key(tile.x, tile.y)].map { (x: tile.x, y: tile.y, bits: $0) } }
+            let have = block.compactMap { tile in tiles[Self.key(tile.x, tile.y)].map { (x: tile.x, y: tile.y, ground: $0) } }
             let limit = limit
             let shapes = await Task.detached(priority: .utility) {
-                Self.shapes(for: Self.trees(in: have, around: centre, radius: Self.radiusMetres, limit: limit))
+                Self.shapes(for: Self.plant(have, around: centre, radius: Self.radiusMetres, limit: limit))
             }.value
             guard wanted != nil else { return }
             plantedAt = centre
@@ -232,7 +275,7 @@ final class TreeCoverService {
         let xs = Set(tiles.map(\.x)).sorted().map(String.init).joined(separator: ",")
         let ys = Set(tiles.map(\.y)).sorted().map(String.init).joined(separator: ",")
         guard let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                            + "/rest/v1/tree_cover_tiles?select=x,y,mask&x=in.(\(xs))&y=in.(\(ys))") else { return nil }
+                            + "/rest/v1/tree_cover_tiles?select=x,y,mask,trees,heights&x=in.(\(xs))&y=in.(\(ys))") else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = 20
         request.setValue(anonKey, forHTTPHeaderField: "apikey")
@@ -265,17 +308,28 @@ final class TreeCoverService {
     /// thinned evenly to `limit` when there are more.
     nonisolated static func trees(in tiles: [(x: Int, y: Int, bits: Data)], around centre: CLLocationCoordinate2D,
                                   radius: Double, limit: Int) -> [MapTree] {
-        let cells = TreeCoverTile.cells
+        plant(tiles.map { ($0.x, $0.y, TreeGround.cover($0.bits)) }, around: centre, radius: radius, limit: limit)
+    }
+
+    /// The trees within `radius` metres of `centre`, whatever each tile knows: every single tree
+    /// where they are known, one in every `sparsity` covered cells where only cover is. Thinned
+    /// evenly to `limit` when there are more.
+    nonisolated static func plant(_ tiles: [(x: Int, y: Int, ground: TreeGround)], around centre: CLLocationCoordinate2D,
+                                  radius: Double, limit: Int) -> [MapTree] {
         let position = tilePosition(for: centre)
-        let cx = position.x * Double(cells), cy = position.y * Double(cells)
-        let reach = radius / cellMetres(latitude: centre.latitude)
-        var picked: [(hash: UInt64, x: Int, y: Int)] = []
-        for tile in tiles where tile.bits.count == cells * cells / 8 {
+        // (scramble, cell x, cell y, cells across a tile, height sample or 0)
+        var picked: [(hash: UInt64, x: Int, y: Int, cells: Int, height: UInt8)] = []
+
+        /// Calls `body` with every set cell of `bits` inside the circle.
+        func scan(_ bits: Data, tile: (x: Int, y: Int), cells: Int, _ body: (Int, Int) -> Void) {
+            guard bits.count == cells * cells / 8 else { return }
+            let cx = position.x * Double(cells), cy = position.y * Double(cells)
+            let reach = radius / (cellMetres(latitude: centre.latitude) * Double(TreeCoverTile.cells) / Double(cells))
             let left = tile.x * cells, top = tile.y * cells
             let i0 = max(Int((cx - reach).rounded(.down)), left), i1 = min(Int((cx + reach).rounded(.up)), left + cells - 1)
             let j0 = max(Int((cy - reach).rounded(.down)), top), j1 = min(Int((cy + reach).rounded(.up)), top + cells - 1)
-            guard i0 <= i1, j0 <= j1 else { continue }
-            tile.bits.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            guard i0 <= i1, j0 <= j1 else { return }
+            bits.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
                 for j in j0...j1 {
                     let dy = Double(j) + 0.5 - cy
                     for i in i0...i1 {
@@ -283,9 +337,29 @@ final class TreeCoverService {
                         guard bytes[index >> 3] & (0x80 >> UInt8(index & 7)) != 0 else { continue }
                         let dx = Double(i) + 0.5 - cx
                         guard dx * dx + dy * dy <= reach * reach else { continue }
-                        let hash = scramble(i, j)
-                        if hash % sparsity == 0 { picked.append((hash, i, j)) }
+                        body(i, j)
                     }
+                }
+            }
+        }
+
+        for tile in tiles {
+            switch tile.ground {
+            case .bare:
+                continue
+            case .cover(let bits):
+                scan(bits, tile: (tile.x, tile.y), cells: TreeCoverTile.cells) { i, j in
+                    let hash = scramble(i, j)
+                    if hash % sparsity == 0 { picked.append((hash, i, j, TreeCoverTile.cells, 0)) }
+                }
+            case .single(let bits, let heights):
+                let cells = TreeCoverTile.treeCells, samples = TreeCoverTile.heightCells
+                guard heights.count == samples * samples else { continue }
+                let per = cells / samples
+                scan(bits, tile: (tile.x, tile.y), cells: cells) { i, j in
+                    let sample = heights[heights.startIndex + ((j - tile.y * cells) / per) * samples + (i - tile.x * cells) / per]
+                    // Scrambled apart from the cover grid's cells, so the two never thin in step.
+                    picked.append((scramble(i &+ 0x5151, j), i, j, cells, max(sample, 3)))
                 }
             }
         }
@@ -294,12 +368,18 @@ final class TreeCoverService {
             picked.removeLast(picked.count - limit)
         }
         return picked.map { cell in
-            // Off the grid by up to 0.4 of a cell each way, so rows of trees don't show.
-            let jx = Double((cell.hash >> 8) & 0xFF) / 255 * 0.8 - 0.4
-            let jy = Double((cell.hash >> 16) & 0xFF) / 255 * 0.8 - 0.4
-            return MapTree(coordinate: coordinate(tileX: (Double(cell.x) + 0.5 + jx) / Double(cells),
-                                                  tileY: (Double(cell.y) + 0.5 + jy) / Double(cells)),
-                           variety: Double((cell.hash >> 24) & 0xFFFF) / 65536)
+            let variety = Double((cell.hash >> 24) & 0xFFFF) / 65536
+            // Cover cells are nudged up to 0.4 of a cell each way, so rows of trees don't show.
+            // A single tree is where it was found, give or take the cell it was found in.
+            let nudge = cell.height == 0 ? 0.8 : 0.5
+            let jx = (Double((cell.hash >> 8) & 0xFF) / 255 - 0.5) * nudge
+            let jy = (Double((cell.hash >> 16) & 0xFF) / 255 - 0.5) * nudge
+            let coordinate = coordinate(tileX: (Double(cell.x) + 0.5 + jx) / Double(cell.cells),
+                                        tileY: (Double(cell.y) + 0.5 + jy) / Double(cell.cells))
+            guard cell.height > 0 else { return MapTree(coordinate: coordinate, variety: variety) }
+            // The sample is the tallest tree of its patch; the others stand a little under it.
+            let share = 0.72 + (variety * 13).truncatingRemainder(dividingBy: 1) * 0.28
+            return MapTree(coordinate: coordinate, variety: variety, height: max(3, Double(cell.height) * share))
         }
     }
 
@@ -320,8 +400,14 @@ final class TreeCoverService {
     /// which way the six sides face all come from `variety`.
     nonisolated static func blocks(for tree: MapTree) -> [Feature] {
         let v = tree.variety
-        let size = 0.75 + (v * 7).truncatingRemainder(dividingBy: 1) * 0.6          // 0.75 ... 1.35
-        let height = 9.0 * size, trunk = 2.4 * size, radius = 3.6 * size
+        let height: Double, trunk: Double, radius: Double
+        if let measured = tree.height {
+            // A real height: the crown grows with it, up to a big oak's.
+            height = min(measured, 40); trunk = height * 0.27; radius = min(max(height * 0.36, 1.5), 5.2)
+        } else {
+            let size = 0.75 + (v * 7).truncatingRemainder(dividingBy: 1) * 0.6      // 0.75 ... 1.35
+            height = 9.0 * size; trunk = 2.4 * size; radius = 3.6 * size
+        }
         let turn = v * 2 * .pi
         let kind = v < 0.4 ? Kind.crown : v < 0.75 ? Kind.crownDark : Kind.crownLight
         return [

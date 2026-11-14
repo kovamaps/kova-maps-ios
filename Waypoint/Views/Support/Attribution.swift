@@ -33,6 +33,7 @@ struct DataSourcesSection: View {
         Source(name: "© Mapbox", detail: "Map rendering and traffic layer", url: "https://www.mapbox.com/about/maps/"),
         Source(name: "© OpenStreetMap contributors", detail: "Speed limits and lane guidance (ODbL)", url: "https://www.openstreetmap.org/copyright"),
         Source(name: "© ESA WorldCover project 2021", detail: "Where trees stand on the 3D map. Contains modified Copernicus Sentinel data (CC BY 4.0)", url: "https://esa-worldcover.org"),
+        Source(name: "Meta and World Resources Institute", detail: "Single trees and their heights, from High Resolution Canopy Height Maps (CC BY 4.0)", url: "https://registry.opendata.aws/dataforgood-fb-forests/"),
         Source(name: "Overture Maps Foundation", detail: "Roads, buildings and water the trees keep clear of (ODbL, CDLA)", url: "https://overturemaps.org"),
         Source(name: "NYC Open Data", detail: "New York City speed limits", url: "https://opendata.cityofnewyork.us"),
         Source(name: "MTA", detail: "New York City subway and bus data and live arrivals", url: "https://new.mta.info/developers"),
