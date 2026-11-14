@@ -6,13 +6,29 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
-### Added
+## [1.0.0] build 18 - 2026-11-14
 
-- **Main-road speed limits for the whole country.** The federal highway inventory (FHWA HPMS) for all 50 states, DC and Puerto Rico is in the database, with the short pieces of each road joined into longer lines. These are marked as not authoritative, so a state's or city's own record wins wherever we hold one (Florida, New York). The import script is `supabase/imports/hpms_speed_limits.py`.
+### Fixed
+
+- **Car screen showed metres** ("12,083 m", "45,575 meter"). CarPlay prints whatever unit it is handed; distances now go over in miles and feet, or kilometres and metres, by the person's setting.
+- **Red turn card on the car screen.** CarPlay painted it in the app's accent colour. It is now Apple's dark card, with a bold white arrow and the road's name alone ("CR-474") instead of a sentence with the following turn tacked on.
+- **No buttons on the car screen during a drive.** They faded out with the bar. They now stay: whole route / back to the car, zoom in, zoom out. The Favorites, Recents and Search buttons step aside while a trip is running.
+- **Report an Incident covered half the screen on iPhone Duo.** The system dialog became a tall popover over the speed limit sign, the trip bar and the turn banner. It is now one small card of five tiles. The Accident tile's icon, which was blank, is drawn again.
 
 ### Changed
 
+- **The car screen draws the same map as the phone**: Mapbox Standard with 3D buildings, trees, parks and water, day and night, in place of the older navigation style that drew roads on a bare field. The car sits in the lower half of the screen with more road ahead, the view is wider, and the puck is an arrow that points the way the car is going.
 - The app asks our database for speed limits anywhere in the United States (lower 48, Alaska, Hawaii, Puerto Rico), not only inside Florida and New York State. Builds up to 17 keep asking only in those two states.
+
+### Added
+
+- **Traffic lights and stop signs along the route**, from OpenStreetMap, as small markers at their junctions: the twelve nearest within a mile of the car. Kept on the phone for a month; when OpenStreetMap's servers are full the map simply shows none and asks again a minute and a half later.
+- **Main-road speed limits for the whole country.** The federal highway inventory (FHWA HPMS) for all 50 states, DC and Puerto Rico is in the database (946,778 road lines), with the short pieces of each road joined into longer lines. These are marked as not authoritative, so a state's or city's own record wins wherever we hold one (Florida, New York). The import script is `supabase/imports/hpms_speed_limits.py`.
+
+### Not done
+
+- **Opening on the car screen by itself when a trip is started on the phone.** CarPlay gives an app no way to bring itself to the front of the car's screen; the driver has to tap Kova Maps there once, after which it picks the trip up.
+- The car screen changes are covered by unit tests but have not been seen on a car screen: the simulator here has no CarPlay display.
 
 ## [1.0.0] build 17 - 2026-11-13
 

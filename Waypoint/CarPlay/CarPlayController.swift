@@ -70,6 +70,8 @@ final class CarPlayController: NSObject {
     private var maneuvers: [Int: CPManeuver] = [:]
     /// The route the car screen is drawing, to notice a reroute or a trip changed on the phone.
     private var shownRouteID: RouteOption.ID?
+    /// The driver asked to see the whole route; the map stops following until they tap back.
+    private var isShowingOverview = false
     private var searchCompletion: (([CPListItem]) -> Void)?
     private var searchResults: [MKMapItem] = []
 
@@ -81,6 +83,10 @@ final class CarPlayController: NSObject {
         super.init()
 
         mapTemplate.mapDelegate = self
+        // Apple's dark card. Left alone, CarPlay painted the turn card in the app's accent
+        // colour, which is red.
+        mapTemplate.guidanceBackgroundColor = UIColor(white: 0.12, alpha: 1)
+        mapTemplate.tripEstimateStyle = .dark
         configureButtons()
         observeFavorites()
         interfaceController.setRootTemplate(mapTemplate, animated: false, completion: CarPlayTemplateResult.logged("set map"))
@@ -101,15 +107,31 @@ final class CarPlayController: NSObject {
     // MARK: - Map template chrome
 
     private func configureButtons() {
-        let recenter = CPMapButton { [weak self] _ in self?.recenter() }
-        recenter.image = UIImage(systemName: "location.fill")
+        // Buttons stay on screen during a drive, as Apple's do; by default they fade out with
+        // the bar and a driver had no way to zoom or see the whole route.
+        mapTemplate.hidesButtonsWithNavigationBar = false
 
         let zoomIn = CPMapButton { [weak self] _ in self?.mapViewController.zoom(by: 0.5) }
-        zoomIn.image = UIImage(systemName: "plus.magnifyingglass")
+        zoomIn.image = UIImage(systemName: "plus")
 
         let zoomOut = CPMapButton { [weak self] _ in self?.mapViewController.zoom(by: 2) }
-        zoomOut.image = UIImage(systemName: "minus.magnifyingglass")
+        zoomOut.image = UIImage(systemName: "minus")
 
+        guard navigationSession == nil else {
+            // On a trip: whole route / back to the car, then zoom. Nothing in the bar, so the
+            // turn card and the arrival panel are the only things over the map.
+            let overview = CPMapButton { [weak self] _ in self?.toggleOverview() }
+            overview.image = UIImage(systemName: isShowingOverview
+                                     ? "location.north.line.fill"
+                                     : "point.topleft.down.to.point.bottomright.curvepath")
+            mapTemplate.mapButtons = [overview, zoomIn, zoomOut]
+            mapTemplate.leadingNavigationBarButtons = []
+            mapTemplate.trailingNavigationBarButtons = []
+            return
+        }
+
+        let recenter = CPMapButton { [weak self] _ in self?.recenter() }
+        recenter.image = UIImage(systemName: "location.fill")
         mapTemplate.mapButtons = [recenter, zoomIn, zoomOut]
 
         // Favorites and recents lead, because they're the two lists a driver can use without
@@ -196,6 +218,8 @@ final class CarPlayController: NSObject {
         pendingDestination = nil
         activeTrip = trip
         navigationSession = mapTemplate.startNavigationSession(for: trip)
+        isShowingOverview = false
+        configureButtons()
         maneuvers = [:]
         shownStepIndex = nil
         shownRouteID = route.id
@@ -214,7 +238,19 @@ final class CarPlayController: NSObject {
                       routeChoices: [choice])
     }
 
+    /// Whole route on screen, until the driver taps back to the car.
+    private func toggleOverview() {
+        isShowingOverview.toggle()
+        configureButtons()
+        if isShowingOverview {
+            mapViewController.showWholeRoute()
+        } else if let location = locationManager.currentLocation {
+            follow(location)
+        }
+    }
+
     private func follow(_ location: CLLocation) {
+        guard !isShowingOverview else { return }
         mapViewController.follow(location, matchedCourse: navigation.matchedCourse,
                                  heading: locationManager.currentHeading)
     }
@@ -369,6 +405,8 @@ final class CarPlayController: NSObject {
         // The session is set before the shared trip starts, so the trip watcher sees a car that
         // already has it and doesn't adopt it a second time.
         navigationSession = mapTemplate.startNavigationSession(for: trip)
+        isShowingOverview = false
+        configureButtons()
         maneuvers = [:]
         shownRouteID = route.id
         navigation.isWalking = false
@@ -388,7 +426,7 @@ final class CarPlayController: NSObject {
         guard let session = navigationSession, let trip = activeTrip else { return }
 
         let estimates = CPTravelEstimates(
-            distanceRemaining: Measurement(value: navigation.remainingDistance, unit: UnitLength.meters),
+            distanceRemaining: CarPlayDistance.measurement(metres: navigation.remainingDistance),
             timeRemaining: navigation.remainingTime
         )
         mapTemplate.update(estimates, for: trip, with: .default)
@@ -409,7 +447,7 @@ final class CarPlayController: NSObject {
             let metres = navigation.distanceToNextManeuver ?? navigation.remainingDistance
             session.updateEstimates(
                 CPTravelEstimates(
-                    distanceRemaining: Measurement(value: metres, unit: UnitLength.meters),
+                    distanceRemaining: CarPlayDistance.measurement(metres: metres),
                     timeRemaining: navigation.remainingTime
                 ),
                 for: maneuver
@@ -438,11 +476,13 @@ final class CarPlayController: NSObject {
     private func maneuver(for step: RouteStep, following next: RouteStep?) -> CPManeuver {
         let maneuver = CPManeuver()
         maneuver.instructionVariants = Self.instructionVariants(step: step.instruction, next: next?.instruction)
-        if let symbol = UIImage(systemName: step.maneuverIcon) {
-            maneuver.symbolImage = symbol
+        // Heavy and white, to read at a glance on the dark card.
+        let weight = UIImage.SymbolConfiguration(weight: .bold)
+        if let symbol = UIImage(systemName: step.maneuverIcon, withConfiguration: weight) {
+            maneuver.symbolImage = symbol.withTintColor(.white, renderingMode: .alwaysOriginal)
         }
         maneuver.initialTravelEstimates = CPTravelEstimates(
-            distanceRemaining: Measurement(value: step.distanceMeters, unit: UnitLength.meters),
+            distanceRemaining: CarPlayDistance.measurement(metres: step.distanceMeters),
             timeRemaining: navigation.remainingTime
         )
         return maneuver
@@ -464,6 +504,8 @@ final class CarPlayController: NSObject {
         pendingDestination = nil
         shownStepIndex = nil
         shownRouteID = nil
+        isShowingOverview = false
+        configureButtons()
         mapViewController.clearRoute()
         if let location = locationManager.currentLocation { mapViewController.center(on: location) }
     }
@@ -535,14 +577,34 @@ extension CarPlayController: CPSearchTemplateDelegate {
 }
 
 extension CarPlayController {
-    /// What the guidance card says, longest first. Apple requires at least one non-empty line,
-    /// and MapKit leaves the first step's instruction empty, so a blank step says "Continue".
+    /// What the guidance card says. The arrow already says which way, so the card names the
+    /// road and nothing else ("CR-474"), as Apple's does; a step that names no road keeps its
+    /// whole sentence. Apple requires at least one non-empty line, and MapKit leaves the first
+    /// step's instruction empty, so a blank step says "Continue".
     nonisolated static func instructionVariants(step: String, next: String?) -> [String] {
         let trimmed = step.trimmingCharacters(in: .whitespacesAndNewlines)
         let main = trimmed.isEmpty ? "Continue" : trimmed
-        if let next, !next.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return ["\(main) — then \(next)", main]
+        if let range = main.range(of: " onto ", options: .backwards) {
+            let road = main[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+            if !road.isEmpty { return [road] }
         }
         return [main]
+    }
+}
+
+/// Distances for the car screen, in the unit the person uses. CarPlay prints whatever unit it
+/// is handed, so metres came out as "12,083 m" and "45,575 meter" for a driver who reads miles.
+enum CarPlayDistance {
+    nonisolated static func measurement(metres: Double, usesMiles: Bool = Preferences.usesMiles()) -> Measurement<UnitLength> {
+        let metres = metres.isFinite ? max(metres, 0) : 0
+        guard usesMiles else {
+            if metres < 1_000 { return Measurement(value: (metres / 10).rounded() * 10, unit: .meters) }
+            let km = metres / 1_000
+            return Measurement(value: km < 10 ? (km * 10).rounded() / 10 : km.rounded(), unit: .kilometers)
+        }
+        let feet = metres * 3.28084
+        if feet < 1_000 { return Measurement(value: max((feet / 50).rounded() * 50, feet < 25 ? 0 : 50), unit: .feet) }
+        let miles = metres / 1_609.344
+        return Measurement(value: miles < 10 ? (miles * 10).rounded() / 10 : miles.rounded(), unit: .miles)
     }
 }

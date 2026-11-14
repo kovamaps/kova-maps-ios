@@ -114,6 +114,7 @@ struct MapScreen: View {
     /// Speed and red-light cameras from OpenStreetMap around the drive, plus the driver's own
     /// speed-trap reports; the alert is what's worth saying right now.
     @State private var speedCameras = SpeedCameraService()
+    @State private var trafficSignals = TrafficSignalService()
     @State private var cameraAlert: SpeedCameraAlert?
     @State private var announcedCameraID: UUID?
     @State private var overLimitAnnounced: Set<UUID> = []
@@ -465,6 +466,11 @@ struct MapScreen: View {
                             CLLocation(latitude: $0.latitude, longitude: $0.longitude)
                         } ?? location
                         Task { await speedLimitService.refreshIfNeeded(at: onRoad) }
+                    }
+                    if directionsViewModel.mode == .automobile {
+                        trafficSignals.setRoute(id: navigationViewModel.route?.id,
+                                                coordinates: navigationViewModel.route?.coordinates ?? [])
+                        trafficSignals.refresh(around: location.coordinate)
                     }
                     if directionsViewModel.mode == .automobile, Preferences.speedCameraAlerts() {
                         speedCameras.refresh(around: location.coordinate)
@@ -1062,6 +1068,7 @@ struct MapScreen: View {
         // root is where SwiftUI reads this from; the sheet carries its own copy below.
         .horizontalStatusBarOnDuo(wantsHorizontalStatusBar)
         .task { await VenueDirectory.shared.refreshIfNeeded() }
+        .onChange(of: navigationViewModel.isActive) { _, active in if !active { trafficSignals.setRoute(id: nil, coordinates: []) } }
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { cameraAlert = nil; announcedCameraID = nil; overLimitAnnounced = [] } }
         .onChange(of: wantsHorizontalStatusBar, initial: true) { _, horizontal in
             DuoStatusBar.set(horizontal: horizontal)
@@ -1211,6 +1218,16 @@ struct MapScreen: View {
                         .accessibilityLabel(camera.type.title)
                 }
                 .allowOverlap(false)
+            }
+        }
+        // Traffic lights and stop signs on the route ahead, as Google's driving map shows them.
+        if navigationViewModel.isActive, directionsViewModel.mode == .automobile,
+           let here = viewModel.currentLocation?.coordinate {
+            ForEvery(TrafficSignalService.nearest(trafficSignals.onRoute, to: here)) { signal in
+                MapViewAnnotation(coordinate: signal.coordinate) {
+                    TrafficSignalMarker(kind: signal.kind)
+                }
+                .allowOverlap(true)
             }
         }
         if navigationViewModel.isActive || directionsViewModel.isActive {
@@ -3086,21 +3103,21 @@ struct MapScreen: View {
             } message: { trip in
                 Text("Kova Maps was navigating to \(trip.destinationName) when it closed.")
             }
-            .confirmationDialog("Report an Incident", isPresented: $isReportingIncident, titleVisibility: .visible) {
-                ForEach(ReportedIncident.Kind.allCases, id: \.self) { kind in
-                    Button(kind.rawValue) {
+            .overlay {
+                if isReportingIncident {
+                    IncidentReportCard(isSharing: trafficReports.isSharing) { kind in
+                        isReportingIncident = false
                         guard let coordinate = viewModel.currentLocation?.coordinate else { return }
                         Task {
                             await trafficReports.report(kind, at: coordinate)
                             recomputeActiveRoute()
                         }
+                    } onClose: {
+                        isReportingIncident = false
                     }
                 }
-            } message: {
-                Text(trafficReports.isSharing
-                     ? "Shared with other Kova Maps drivers nearby, and used to steer your route around it. It doesn't reach Apple or Google's traffic data."
-                     : "Marks the spot and steers your route around it. Sign in to share reports with other Kova Maps drivers — it never reaches Apple or Google's traffic data.")
             }
+            .animation(.easeOut(duration: 0.18), value: isReportingIncident)
         }
         // Apple Maps forces a dark nav theme at night regardless of the device's own light/dark
         // setting — glare from a bright map at 11pm is the actual reason, not aesthetics. Only

@@ -2,18 +2,32 @@ import CarPlay
 import MapboxMaps
 import UIKit
 
-/// Mapbox's driving styles: bright by day, dark by night so the dash isn't a glare after sunset.
+/// The car screen draws the same map as the phone's driving view: Mapbox Standard with 3D
+/// buildings, trees and green space, bright by day and dark by night so the dash isn't a glare
+/// after sunset. (It used Mapbox's older navigation styles, which draw roads on a bare field.)
 enum CarPlayMapStyle {
-    static func uri(for interface: UIUserInterfaceStyle) -> StyleURI {
-        let raw = interface == .dark ? "mapbox://styles/mapbox/navigation-night-v1"
-                                     : "mapbox://styles/mapbox/navigation-day-v1"
-        return StyleURI(rawValue: raw) ?? .streets
+    static func preset(for interface: UIUserInterfaceStyle) -> StandardLightPreset {
+        interface == .dark ? .night : .day
+    }
+
+    static func style(for interface: UIUserInterfaceStyle) -> MapStyle {
+        .standard(theme: .default,
+                  lightPreset: preset(for: interface),
+                  showPointOfInterestLabels: true,
+                  showTransitLabels: false,
+                  show3dObjects: true,
+                  colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
+                  colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)),
+                  roadsBrightness: 0.6,
+                  show3dBuildings: true,
+                  show3dLandmarks: true,
+                  show3dTrees: true)
     }
 }
 
 /// Mapbox renders beneath CarPlay's system templates; routes still come from the existing services.
 final class CarPlayMapViewController: UIViewController {
-    private let mapView = MapView(frame: .zero, mapInitOptions: MapInitOptions(styleURI: CarPlayMapStyle.uri(for: .light)))
+    private let mapView = MapView(frame: .zero)
     private var appliedInterfaceStyle = UIUserInterfaceStyle.light
     private var routeCoordinates: [CLLocationCoordinate2D] = []
     private var routeManager: PolylineAnnotationManager?
@@ -23,7 +37,11 @@ final class CarPlayMapViewController: UIViewController {
         super.viewDidLoad()
         mapView.frame = view.bounds
         mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        mapView.location.options.puckType = .puck2D()
+        mapView.mapboxMap.mapStyle = CarPlayMapStyle.style(for: .light)
+        // An arrow that points the way the car is going, as on Apple's car map.
+        mapView.location.options.puckType = .puck2D(.makeDefault(showBearing: true))
+        mapView.location.options.puckBearingEnabled = true
+        mapView.location.options.puckBearing = .course
         mapView.ornaments.options.compass.visibility = .hidden
         mapView.ornaments.options.scaleBar.visibility = .hidden
         routeManager = mapView.annotations.makePolylineAnnotationManager()
@@ -42,7 +60,7 @@ final class CarPlayMapViewController: UIViewController {
         let style: UIUserInterfaceStyle = traitCollection.userInterfaceStyle == .dark ? .dark : .light
         guard style != appliedInterfaceStyle else { return }
         appliedInterfaceStyle = style
-        mapView.mapboxMap.loadStyle(CarPlayMapStyle.uri(for: style))
+        mapView.mapboxMap.mapStyle = CarPlayMapStyle.style(for: style)
     }
 
     func applySafeArea(_ insets: UIEdgeInsets) {
@@ -56,7 +74,8 @@ final class CarPlayMapViewController: UIViewController {
         routeCoordinates = coordinates
         guard coordinates.count > 1 else { routeManager?.annotations = []; return }
         routeManager?.annotations = [PolylineAnnotation(lineCoordinates: coordinates)
-            .lineColor(.systemBlue).lineWidth(8)]
+            .lineColor(StyleColor(UIColor(red: 0.04, green: 0.52, blue: 1, alpha: 1))).lineWidth(10)
+            .lineBorderColor(StyleColor(UIColor(red: 0.02, green: 0.30, blue: 0.75, alpha: 1))).lineBorderWidth(1.5)]
     }
 
     func clearRoute() { draw(route: []) }
@@ -71,14 +90,29 @@ final class CarPlayMapViewController: UIViewController {
         mapView.camera.ease(to: camera, duration: 0.5)
     }
 
+    /// How far ahead the driving view looks, in metres of road from the car to the top of the
+    /// map. Wider than the phone's: a car screen is short and glanced at, and at 500 m a
+    /// country road filled it with nothing.
+    static let followDistance: CLLocationDistance = 1_100
+
+    /// Where the car sits while driving: low on the screen so most of it shows the road ahead,
+    /// as Apple's car map does. Returned as padding, which moves the map's centre down.
+    static func followPadding(safe: UIEdgeInsets, height: CGFloat) -> UIEdgeInsets {
+        var padding = safe
+        padding.top = max(safe.top, height * 0.5)
+        padding.bottom = max(safe.bottom, 12)
+        return padding
+    }
+
     func follow(_ location: CLLocation, matchedCourse: CLLocationDirection?, heading: CLLocationDirection?) {
-        let zoom = MapboxCameraBridge.zoom(distance: 500, latitude: location.coordinate.latitude,
+        let zoom = MapboxCameraBridge.zoom(distance: Self.followDistance, latitude: location.coordinate.latitude,
                                            height: max(view.bounds.height, 1))
         let bearing = Self.followBearing(matchedCourse: matchedCourse, course: location.course,
                                          speed: location.speed, heading: heading)
-        mapView.camera.ease(to: CameraOptions(center: location.coordinate, padding: safeInsets,
-                                              zoom: zoom, bearing: bearing, pitch: 50),
-                            duration: 0.4, curve: .linear)
+        mapView.camera.ease(to: CameraOptions(center: location.coordinate,
+                                              padding: Self.followPadding(safe: safeInsets, height: view.bounds.height),
+                                              zoom: zoom, bearing: bearing, pitch: 45),
+                            duration: 0.9, curve: .linear)
     }
 
     /// Below this a GPS course is noise: stopped at a light it swings to any direction.

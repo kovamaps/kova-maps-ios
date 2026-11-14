@@ -22,7 +22,7 @@ struct ReportedIncident: Identifiable {
 
         var symbol: String {
             switch self {
-            case .accident: "car.side.rear.and.exclamationmark"
+            case .accident: "car.side.rear.and.collision.and.car.side.front"
             case .hazard: "exclamationmark.triangle.fill"
             case .roadClosed: "road.lanes"
             case .slowTraffic: "clock.badge.exclamationmark.fill"

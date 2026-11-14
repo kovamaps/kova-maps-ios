@@ -8,7 +8,18 @@ struct CarPlayGuidanceTests {
     @Test func aBlankStepStillSaysSomething() {
         // MapKit's first step has no instruction; CarPlay requires at least one non-empty line.
         #expect(CarPlayController.instructionVariants(step: "", next: nil) == ["Continue"])
-        #expect(CarPlayController.instructionVariants(step: "  ", next: "Turn left") == ["Continue — then Turn left", "Continue"])
+        #expect(CarPlayController.instructionVariants(step: "  ", next: "Turn left") == ["Continue"])
+        // The arrow says which way; the card names the road, as Apple's does.
+        #expect(CarPlayController.instructionVariants(step: "Turn left onto CR-474", next: "Turn right onto US-27 S") == ["CR-474"])
+        #expect(CarPlayController.instructionVariants(step: "Take exit 12 toward Tampa", next: nil) == ["Take exit 12 toward Tampa"])
+        // Miles for a driver who reads miles: the car printed "12,083 m" and "45,575 meter".
+        #expect(CarPlayDistance.measurement(metres: 12_083, usesMiles: true) == Measurement(value: 7.5, unit: UnitLength.miles))
+        #expect(CarPlayDistance.measurement(metres: 45_575, usesMiles: true) == Measurement(value: 28, unit: UnitLength.miles))
+        #expect(CarPlayDistance.measurement(metres: 90, usesMiles: true) == Measurement(value: 300, unit: UnitLength.feet))
+        #expect(CarPlayDistance.measurement(metres: 2, usesMiles: true) == Measurement(value: 0, unit: UnitLength.feet))
+        #expect(CarPlayDistance.measurement(metres: 12_083, usesMiles: false) == Measurement(value: 12, unit: UnitLength.kilometers))
+        #expect(CarPlayDistance.measurement(metres: 444, usesMiles: false) == Measurement(value: 440, unit: UnitLength.meters))
+        #expect(CarPlayDistance.measurement(metres: .nan, usesMiles: true).value == 0)
         #expect(CarPlayController.instructionVariants(step: "Turn right", next: "") == ["Turn right"])
         #expect(CarPlayController.instructionVariants(step: "Turn right", next: nil).allSatisfy { !$0.isEmpty })
     }

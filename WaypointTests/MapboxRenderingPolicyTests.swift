@@ -56,8 +56,8 @@ final class MapboxRenderingPolicyTests: XCTestCase {
 
 final class CarPlayMapStyleTests: XCTestCase {
     func testDayAndNightPickDifferentDrivingStyles() {
-        XCTAssertEqual(CarPlayMapStyle.uri(for: .light).rawValue, "mapbox://styles/mapbox/navigation-day-v1")
-        XCTAssertEqual(CarPlayMapStyle.uri(for: .unspecified).rawValue, "mapbox://styles/mapbox/navigation-day-v1")
-        XCTAssertEqual(CarPlayMapStyle.uri(for: .dark).rawValue, "mapbox://styles/mapbox/navigation-night-v1")
+        XCTAssertEqual(CarPlayMapStyle.preset(for: .light), .day)
+        XCTAssertEqual(CarPlayMapStyle.preset(for: .unspecified), .day)
+        XCTAssertEqual(CarPlayMapStyle.preset(for: .dark), .night)
     }
 }

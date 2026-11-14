@@ -33,9 +33,12 @@ final class CarPlaySceneTests: XCTestCase {
     }
 
     func testCarScreenUsesANightMapInDarkAppearance() {
-        XCTAssertTrue(CarPlayMapStyle.uri(for: .dark).rawValue.contains("navigation-night"))
-        XCTAssertTrue(CarPlayMapStyle.uri(for: .light).rawValue.contains("navigation-day"))
-        XCTAssertTrue(CarPlayMapStyle.uri(for: .unspecified).rawValue.contains("navigation-day"))
+        XCTAssertEqual(CarPlayMapStyle.preset(for: .dark), .night)
+        XCTAssertEqual(CarPlayMapStyle.preset(for: .light), .day)
+        // The car sits in the lower half of the screen, with the road ahead above it.
+        let padding = CarPlayMapViewController.followPadding(safe: UIEdgeInsets(top: 10, left: 200, bottom: 0, right: 60), height: 400)
+        XCTAssertEqual(padding.top, 200)
+        XCTAssertEqual(padding.left, 200)
     }
 
     func testCarScreenFollowsTheSharedTrip() {
