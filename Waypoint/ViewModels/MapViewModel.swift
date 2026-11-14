@@ -336,21 +336,40 @@ final class MapViewModel {
             ),
             distance: distance,
             heading: northUp ? 0 : course,
-            pitch: navigationUsesRoadCamera ? Self.followPitch(distanceToManeuver: distanceToManeuver) : 0
+            pitch: navigationUsesRoadCamera ? Self.followPitch(distanceToManeuver: distanceToManeuver, speed: speed) : 0
         )
     }
 
-    /// Apple drives in 3D and drops to a flat, overhead map for the turn itself: tilted, a
-    /// junction is a sliver at the top of the screen; from above you can see which street is
-    /// yours. Tilted while the turn is far, flat by the time it is close, and back up once the
-    /// next step begins. The distances are product tuning, not measured from Apple.
-    nonisolated static func followPitch(distanceToManeuver: CLLocationDistance?) -> CGFloat {
+    /// Apple drives in 3D and drops to a flat, overhead map for the turn: tilted, a junction is
+    /// a sliver at the top of the screen; from above you can see which street is yours. Drivers
+    /// who have timed it put the switch about 0.3 miles before a turn on local roads, with the
+    /// map pulled back far enough to show the turn, and the tilt returning once the turn is
+    /// made; on a fast road it stays in 3D until much closer. Apple documents none of this, so
+    /// the distances below follow those reports and are tuning, not Apple's numbers.
+    nonisolated static func followPitch(distanceToManeuver: CLLocationDistance?, speed: CLLocationSpeed = 0) -> CGFloat {
         guard let remaining = distanceToManeuver, remaining.isFinite, remaining >= 0 else { return tiltedPitch }
-        let t = min(max((remaining - flatWithin) / (tiltedBeyond - flatWithin), 0), 1)
-        return tiltedPitch * (t * t * (3 - 2 * t))
+        return tiltedPitch * tilt(remaining: remaining, speed: speed)
     }
-    nonisolated static let flatWithin: CLLocationDistance = 70
-    nonisolated static let tiltedBeyond: CLLocationDistance = 230
+
+    /// 0 where the map is flat for a turn, 1 where it is fully tilted, eased between.
+    nonisolated static func tilt(remaining: CLLocationDistance, speed: CLLocationSpeed) -> Double {
+        let flat = flatWithin(forSpeed: speed), tilted = tiltedBeyond(forSpeed: speed)
+        let t = min(max((remaining - flat) / (tilted - flat), 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+
+    /// Further from the turn than this the map is fully tilted: 0.3 miles in town, shrinking to
+    /// 230 m by motorway speed, where a slip road reads better in 3D and comes up fast.
+    nonisolated static func tiltedBeyond(forSpeed speed: CLLocationSpeed) -> CLLocationDistance {
+        let town = 14.0, fast = 25.0     // about 31 and 56 mph
+        let v = min(max(speed.isFinite ? speed : 0, town), fast)
+        return 480 - (v - town) / (fast - town) * 250
+    }
+
+    /// Closer to the turn than this the map is flat.
+    nonisolated static func flatWithin(forSpeed speed: CLLocationSpeed) -> CLLocationDistance {
+        tiltedBeyond(forSpeed: speed) * 0.7
+    }
 
     func followUser(
         at location: CLLocation,
@@ -396,10 +415,12 @@ final class MapViewModel {
         let t = (clamped - slow) / (fast - slow)
         let cruising = 350 + t * 750
         guard let remaining = distanceToManeuver, remaining.isFinite, remaining >= 0 else { return cruising }
-        // Eases in toward junction detail over the last 300m; product tuning, not measured from Apple.
-        let approach = min(remaining / 300, 1)
-        let eased = approach * approach * (3 - 2 * approach)
-        return 350 + (cruising - 350) * eased
+        // Flat for a turn, the map is framed on the turn rather than on the speed: far enough
+        // back that the junction is on screen (a flat map shows about half its camera distance
+        // ahead of the car), closing in as the car does. In town that first pulls the map back,
+        // as Apple's does, and then brings it in to junction detail.
+        let framing = min(max(remaining * 2.15, 350), 1_100)
+        return framing + (cruising - framing) * tilt(remaining: remaining, speed: speed)
     }
 
     /// The point `metres` along `bearing` from a coordinate, on a sphere.

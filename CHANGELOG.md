@@ -6,7 +6,12 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 21 - 2026-11-14
+
 ### Changed
+
+- **The trip list is Apple's four big rows.** Pulled up, the trip bar showed eight small rows; it now shows Add Stop, Share ETA, Report an Incident and Voice Controls at Apple's size, over a bigger End Route. Nothing was lost: Add Stop opens the stops along the route with a search button for anywhere else, a speed trap is one of the incidents, the step list is a tap on the turn banner, and Voice Controls opens Sound Off, Alerts Only and Sound On. The turn banner and the side buttons step aside while the list is up, and on a closed iPhone Duo the status bar turns to its short horizontal pill so the card's distance isn't underneath it.
+- **Overhead for the turn, as Apple drives.** Drivers who have timed Apple Maps put its switch from 3D to a flat overhead map about 0.3 miles before a turn on local roads, pulled back far enough to show the turn, with 3D returning after it; we flattened only in the last 230 m and never pulled back. In town the map now starts to flatten 480 m out, is flat by 336 m, and is framed so the junction is on screen, closing in as the car does. At motorway speed it stays in 3D until 230 m, where a slip road reads better tilted.
 
 - **Fewer paid requests, same screens.** An audit of every billed call found the place card paying Google twice: the details call was already in the top price tier (its dining and payment fields put it there), and reviews were a second call at that tier on nearly every open. Reviews now ride along in the first call. Two views asking for the same place, nearby search or photo at the same moment share one request (`InFlight`); the gallery and the menu detector used to download the same photos side by side. Photos are asked for in three widths (400, 800, 1600) where views used nine, each of which was billed and cached separately. And a speed-limit lookup that comes back empty (a rural road) waits a kilometre before asking Mapbox again, where it used to ask on every GPS fix.
 - **Tree tiles read from files first.** The app asks `tiles.kovamaps.com` (Cloudflare R2) for a tile and falls back to the database for any it doesn't find, so the tiles can move out of the database without a new build.

@@ -21,6 +21,26 @@ final class FollowCameraTests: XCTestCase {
         }
     }
 
+    /// In town the map goes overhead 0.3 miles out and pulls back to show the turn, then closes
+    /// in on it, as Apple's does.
+    func testInTownTheMapPullsBackToShowTheTurnThenClosesIn() {
+        let town = 10.0
+        let cruise = MapViewModel.followDistance(forSpeed: town)
+        XCTAssertEqual(MapViewModel.followDistance(forSpeed: town, distanceToManeuver: 600), cruise)
+        let flat = MapViewModel.flatWithin(forSpeed: town)
+        let atFlat = MapViewModel.followDistance(forSpeed: town, distanceToManeuver: flat)
+        XCTAssertGreaterThan(atFlat, cruise)
+        // Flat, the turn is on screen: about half the camera distance is ahead of the car.
+        XCTAssertGreaterThan(atFlat * 0.5, flat)
+        var previous = 350.0
+        for metres in stride(from: 0.0, through: flat, by: 10) {
+            let distance = MapViewModel.followDistance(forSpeed: town, distanceToManeuver: metres)
+            XCTAssertGreaterThanOrEqual(distance, previous)
+            previous = distance
+        }
+        XCTAssertEqual(MapViewModel.followDistance(forSpeed: town, distanceToManeuver: 20), 350)
+    }
+
     func testInvalidManeuverDistancePreservesSpeedFraming() {
         let cruise = MapViewModel.followDistance(forSpeed: 20)
         for distance in [-1.0, .infinity, .nan] {
@@ -145,15 +165,26 @@ final class FollowCameraTests: XCTestCase {
     func testFlattensForTheTurnAndTiltsBackAfterIt() {
         XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: nil), MapViewModel.tiltedPitch)
         XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: 800), MapViewModel.tiltedPitch)
-        XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: MapViewModel.tiltedBeyond), MapViewModel.tiltedPitch)
-        XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: MapViewModel.flatWithin), 0)
-        XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: 12), 0)
-        var last: CGFloat = -1
-        for metres in stride(from: 0.0, through: 300, by: 10) {
-            let pitch = MapViewModel.followPitch(distanceToManeuver: metres)
-            XCTAssertGreaterThanOrEqual(pitch, last, "the tilt only rises as the turn gets further away")
-            last = pitch
+        for speed in [0.0, 10, 20, 30] {
+            XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: MapViewModel.tiltedBeyond(forSpeed: speed), speed: speed), MapViewModel.tiltedPitch)
+            XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: MapViewModel.flatWithin(forSpeed: speed), speed: speed), 0)
+            XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: 12, speed: speed), 0)
+            var last: CGFloat = -1
+            for metres in stride(from: 0.0, through: 600, by: 10) {
+                let pitch = MapViewModel.followPitch(distanceToManeuver: metres, speed: speed)
+                XCTAssertGreaterThanOrEqual(pitch, last, "the tilt only rises as the turn gets further away")
+                last = pitch
+            }
         }
+    }
+
+    /// About 0.3 miles in town; much closer on a fast road, where a slip road reads better tilted.
+    func testTownGoesOverheadEarlierThanTheMotorway() {
+        XCTAssertEqual(MapViewModel.tiltedBeyond(forSpeed: 8), 480)
+        XCTAssertEqual(MapViewModel.tiltedBeyond(forSpeed: 31), 230)
+        XCTAssertEqual(MapViewModel.tiltedBeyond(forSpeed: .nan), 480)
+        XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: 300, speed: 8), 0)
+        XCTAssertEqual(MapViewModel.followPitch(distanceToManeuver: 300, speed: 31), MapViewModel.tiltedPitch)
     }
 
     func testOnlyTheRoadCameraTilts() throws {

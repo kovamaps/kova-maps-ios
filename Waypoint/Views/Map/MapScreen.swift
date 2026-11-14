@@ -169,6 +169,8 @@ struct MapScreen: View {
     @State private var routeTrackingResumeToken = 0
     /// The turn banner is unrolled into the list of every turn left.
     @State private var isStepListExpanded = false
+    /// The trip bar pulled up into its list; the turn banner steps aside while it is.
+    @State private var isTripListExpanded = false
     /// So the first fix of a session can put the button into its following state, the way Apple
     /// Maps opens already tracking you.
     @State private var hasAppliedInitialTracking = false
@@ -749,6 +751,13 @@ struct MapScreen: View {
         .sheet(isPresented: $isSearchingAlongRoute) {
             SearchAlongRouteSheet(remainingCoordinates: navigationViewModel.remainingCoordinates) { coordinate in
                 navigationViewModel.addStop(coordinate)
+            } onSearchAnywhere: {
+                // One sheet at a time: the search opens once this one is down.
+                isSearchingAlongRoute = false
+                Task {
+                    try? await Task.sleep(for: .milliseconds(450))
+                    if navigationViewModel.isActive { isAddingNavStop = true }
+                }
             }
         }
         .onChange(of: searchViewModel.selectedResult) { _, newValue in
@@ -838,6 +847,7 @@ struct MapScreen: View {
             }
             if !active && oldValue == true {
                 isStepListExpanded = false
+                isTripListExpanded = false
                 // Every way a trip ends lands here, including the End button on the car screen,
                 // so the clean-up can't depend on which button was pressed.
                 speedLimitService.reset()
@@ -923,7 +933,7 @@ struct MapScreen: View {
     /// turn banner and the trip card. With the card pulled up on a short screen they don't.
     private var navigationControlsFit: Bool {
         // With the trip buttons in the rail's column only the location button is left here.
-        screenHeight - bottomControlClearance - (usesRailColumn ? 56 : Self.railButtonsHeight + 4) >= navigationBannerBottom + 6
+        !isTripListExpanded && screenHeight - bottomControlClearance - (usesRailColumn ? 56 : Self.railButtonsHeight + 4) >= navigationBannerBottom + 6
     }
 
     /// Closed iPhone Duo, mid-trip, with the status rail down the right edge: the trip buttons
@@ -957,7 +967,7 @@ struct MapScreen: View {
     private static let railButtonsHeight: CGFloat = navSideButtonSize * 3 + navSideButtonGap * 2
 
     private var railButtonsFit: Bool {
-        railButtonsTop + Self.railButtonsHeight + 8 <= screenHeight - bottomControlClearance
+        !isTripListExpanded && railButtonsTop + Self.railButtonsHeight + 8 <= screenHeight - bottomControlClearance
     }
 
     /// The speed-limit sign hangs under the banner; with the card pulled up it was half
@@ -2842,7 +2852,10 @@ struct MapScreen: View {
         // it and the trip buttons stand in the rail's own column, under the clock. The
         // horizontal pill took the corner instead, and the banner then had to measure its way
         // around a pill that comes and goes; on a real phone it flipped between two widths.
-        if navigationViewModel.isActive { return false }
+        // Except while the trip list is pulled up: the tall card reaches the rail and its
+        // distance sat underneath it. The banner is hidden then, so the short pill has the
+        // top of the screen to itself and the card stops below it.
+        if navigationViewModel.isActive { return isTripListExpanded }
         // At every card height: letting the rail return at full height shifted the whole
         // card sideways under it.
         return isSearchSheetPresented && !isWideLayout
@@ -3054,6 +3067,11 @@ struct MapScreen: View {
                     .padding(.top, usesRailColumn ? max(0, Self.cornerBannerTopMargin - topSafeArea) : 0)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: speedLimitService.display?.value)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.signature)
+                    // Out of the way while the trip list is pulled up, as Apple's banner is.
+                    .opacity(isTripListExpanded ? 0 : 1)
+                    .allowsHitTesting(!isTripListExpanded)
+                    .accessibilityHidden(isTripListExpanded)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: isTripListExpanded)
 
                     VStack {
                         Spacer()
@@ -3071,7 +3089,7 @@ struct MapScreen: View {
                         // The road being driven, under the car. Gone while the map is being
                         // looked around by hand: it names where the car is, not what is on screen.
                         if directionsViewModel.mode == .automobile, !isCameraUserControlled, fasterRoute == nil,
-                           let road = currentRoad.name {
+                           !isTripListExpanded, let road = currentRoad.name {
                             RoadNamePill(name: road)
                                 // Clear of the Mapbox wordmark and (i), which sit just above the bar.
                                 .padding(.bottom, 50)
@@ -3089,7 +3107,10 @@ struct MapScreen: View {
                             isDriving: directionsViewModel.mode == .automobile,
                             // Everything under the turn banner, less the card's own summary row and
                             // padding (about 100pt) and a gap below the banner.
-                            maxExpandedHeight: max(160, screenHeight - navigationBannerBottom - 112),
+                            // The turn banner is hidden while the list is up, so the list has
+                            // the whole safe area (which starts under the status pill), less the
+                            // card's own summary row and padding (about 120pt).
+                            maxExpandedHeight: max(160, screenHeight - 124),
                             alertsOnly: voiceGuidance.alertsOnly,
                             onToggleAlertsOnly: {
                                 voiceGuidance.stop()
@@ -3107,13 +3128,11 @@ struct MapScreen: View {
                                 viewModel.endBackgroundTracking()
                                 navigationNotifications.clear()
                             },
-                            onAddStop: { isAddingNavStop = true },
-                            onSearchAlongRoute: { isSearchingAlongRoute = true },
-                            onShowDetails: { stepsRoute = navigationViewModel.route },
+                            onAddStop: { isSearchingAlongRoute = true },
                             onReportIncident: { isReportingIncident = true },
-                            onReportSpeedTrap: { reportSpeedTrap() },
                             onToggleMute: { voiceGuidance.isMuted.toggle() },
-                            onHeightChange: { navBarHeight = $0 }
+                            onHeightChange: { if !isTripListExpanded { navBarHeight = $0 } },
+                            isExpanded: $isTripListExpanded
                         )
                         .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -3169,6 +3188,8 @@ struct MapScreen: View {
                 if isReportingIncident {
                     IncidentReportCard(isSharing: trafficReports.isSharing) { kind in
                         isReportingIncident = false
+                        // A trap is also remembered on this phone, for the way back.
+                        if kind == .speedTrap { return reportSpeedTrap() }
                         guard let coordinate = viewModel.currentLocation?.coordinate else { return }
                         Task {
                             await trafficReports.report(kind, at: coordinate)

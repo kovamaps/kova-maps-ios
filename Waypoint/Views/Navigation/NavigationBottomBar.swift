@@ -2,7 +2,10 @@ import SwiftUI
 
 /// Bottom navigation card. Collapsed it's just arrival / min / mi; dragging or tapping expands it
 /// into the destination row plus Add Stop, Share ETA, Report an Incident, Voice Controls, and
-/// End Route — matching Apple Maps' navigation sheet.
+/// End Route — matching Apple Maps' navigation sheet: four big rows a thumb can't miss. (It had
+/// eight small ones. Search Along Route is what Add Stop opens, a speed trap is one of the
+/// incidents, the step list is a tap on the turn banner, and the two sound switches are the
+/// three choices under Voice Controls.)
 struct NavigationBottomBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let arrival: String
@@ -20,19 +23,59 @@ struct NavigationBottomBar: View {
     var onToggleAlertsOnly: () -> Void = {}
     let onEndRoute: () -> Void
     var onAddStop: () -> Void = {}
-    var onSearchAlongRoute: () -> Void = {}
-    var onShowDetails: () -> Void = {}
     var onReportIncident: () -> Void = {}
-    var onReportSpeedTrap: () -> Void = {}
     var onToggleMute: () -> Void = {}
     /// Reports the card's rendered height so the floating map buttons can sit right above it.
     var onHeightChange: (CGFloat) -> Void = { _ in }
+    /// Pulled up or not. The map screen owns it: the turn banner steps aside while the list is
+    /// up, as Apple's does, so the list has the whole screen.
+    @Binding var isExpanded: Bool
 
-    @State private var isExpanded = false
     @State private var expandedContentHeight: CGFloat = 300
+    /// The list swaps to the three voice choices when Voice Controls is tapped.
+    @State private var isChoosingVoice = false
 
-    /// The full-size list is about 500pt tall; under that the rows tighten up.
-    private var usesCompactRows: Bool { maxExpandedHeight < 500 }
+    /// The full-size list is about 420pt tall; under that the rows tighten up.
+    private var usesCompactRows: Bool { maxExpandedHeight < 425 }
+
+    /// What the voice says, as Apple's three choices.
+    enum Voice: CaseIterable {
+        case off, alertsOnly, on
+
+        var title: String {
+            switch self {
+            case .off: "Sound Off"
+            case .alertsOnly: "Alerts Only"
+            case .on: "Sound On"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .off: "speaker.slash.fill"
+            case .alertsOnly: "exclamationmark.bubble.fill"
+            case .on: "speaker.wave.2.fill"
+            }
+        }
+
+        static func current(isMuted: Bool, alertsOnly: Bool) -> Voice {
+            isMuted ? .off : alertsOnly ? .alertsOnly : .on
+        }
+    }
+
+    private var voice: Voice { .current(isMuted: isMuted, alertsOnly: alertsOnly) }
+
+    /// Gets from the voice setting in force to the one picked, with the two switches the map
+    /// screen offers. Turning Alerts Only on or off also unmutes, so mute is settled last.
+    private func choose(_ wanted: Voice) {
+        guard wanted != voice else { return }
+        var muted = isMuted
+        if (wanted == .alertsOnly) != alertsOnly {
+            onToggleAlertsOnly()
+            muted = false
+        }
+        if (wanted == .off) != muted { onToggleMute() }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -149,62 +192,98 @@ struct NavigationBottomBar: View {
     }
 
     private func expandedContent(compact: Bool) -> some View {
-        VStack(spacing: compact ? 8 : 12) {
+        VStack(spacing: compact ? 8 : 14) {
             destinationRow(compact: compact)
 
             VStack(spacing: 0) {
-                if isDriving {
-                actionRow(compact: compact, icon: "plus", tint: .blue, title: "Add Stop", action: onAddStop)
-                Divider().padding(.leading, 56)
-                actionRow(compact: compact, icon: "magnifyingglass", tint: .blue, title: "Search Along Route", action: onSearchAlongRoute)
-                    .accessibilityIdentifier("searchAlongRouteButton")
-                Divider().padding(.leading, 56)
-                }
-                shareETARow(compact: compact)
-                Divider().padding(.leading, 56)
-                if isDriving {
-                actionRow(compact: compact, icon: "exclamationmark.bubble.fill", tint: .red, title: "Report an Incident", action: onReportIncident)
-                Divider().padding(.leading, 56)
-                actionRow(compact: compact, icon: "light.beacon.max.fill", tint: .pink, title: "Report Speed Trap", action: onReportSpeedTrap)
-                Divider().padding(.leading, 56)
-                }
-                actionRow(compact: compact, icon: "list.bullet", tint: .blue, title: "Details", action: onShowDetails)
-                Divider().padding(.leading, 56)
-                actionRow(
-                    compact: compact,
-                    icon: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                    tint: .secondary,
-                    title: isMuted ? "Sound Off" : "Sound On",
-                    action: onToggleMute
-                )
-                if isDriving {
-                    actionRow(compact: compact, icon: "exclamationmark.bubble", tint: .secondary,
-                              title: alertsOnly ? "Alerts Only: On" : "Alerts Only: Off",
-                              action: onToggleAlertsOnly)
+                if isChoosingVoice {
+                    voiceChoices(compact: compact)
+                } else {
+                    if isDriving {
+                        // Opens the stops along the route, with a search for anywhere else.
+                        actionRow(compact: compact, icon: "plus", tint: .blue, title: "Add Stop", action: onAddStop)
+                            .accessibilityIdentifier("searchAlongRouteButton")
+                        rowDivider(compact: compact)
+                    }
+                    shareETARow(compact: compact)
+                    rowDivider(compact: compact)
+                    if isDriving {
+                        // Speed traps are one of the incidents on its card.
+                        actionRow(compact: compact, icon: "exclamationmark.bubble.fill", tint: .red, title: "Report an Incident", action: onReportIncident)
+                        rowDivider(compact: compact)
+                    }
+                    actionRow(compact: compact, icon: voice.symbol, tint: .secondary, title: "Voice Controls") {
+                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { isChoosingVoice = true }
+                    }
+                    .accessibilityValue(voice.title)
                 }
             }
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: compact ? 18 : 26))
 
             Button(action: onEndRoute) {
                 Text("End Route")
-                    .font(compact ? .headline : .title3.weight(.semibold))
+                    .font(compact ? .headline : .title2.weight(.bold))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, compact ? 10 : 15)
-                    .background(.red, in: RoundedRectangle(cornerRadius: 16))
+                    .padding(.vertical, compact ? 11 : 19)
+                    .background(Color(red: 0.86, green: 0.13, blue: 0.13), in: RoundedRectangle(cornerRadius: compact ? 18 : 30))
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("endRouteButton")
         }
+        .onChange(of: isExpanded) { _, expanded in
+            if !expanded { isChoosingVoice = false }
+        }
+    }
+
+    private func rowDivider(compact: Bool) -> some View {
+        Divider().padding(.leading, compact ? 56 : 74).padding(.trailing, compact ? 0 : 16)
+    }
+
+    /// Sound Off, Alerts Only and Sound On, the one in force ticked. Picking one goes back to
+    /// the list.
+    @ViewBuilder
+    private func voiceChoices(compact: Bool) -> some View {
+        let choices = Voice.allCases.filter { isDriving || $0 != .alertsOnly }
+        ForEach(Array(choices.enumerated()), id: \.offset) { index, choice in
+            Button {
+                choose(choice)
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.25)) { isChoosingVoice = false }
+            } label: {
+                HStack(spacing: compact ? 14 : 18) {
+                    Image(systemName: choice.symbol)
+                        .scaledFont(size: compact ? 20 : 28, relativeTo: .title3)
+                        .foregroundStyle(choice == voice ? Color.blue : .secondary)
+                        .frame(width: compact ? 30 : 40)
+                    Text(choice.title)
+                        .font(compact ? .body : .title2.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    if choice == voice {
+                        Image(systemName: "checkmark")
+                            .font(.headline)
+                            .foregroundStyle(.blue)
+                    }
+                }
+                .padding(.horizontal, compact ? 14 : 18)
+                .padding(.vertical, compact ? 7 : 17)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(choice == voice ? .isSelected : [])
+            if index < choices.count - 1 { rowDivider(compact: compact) }
+        }
     }
 
     private func destinationRow(compact: Bool) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "mappin.circle.fill")
-                .scaledFont(size: compact ? 24 : 32, relativeTo: .title)
-                .foregroundStyle(.white, .pink)
+        HStack(spacing: compact ? 12 : 16) {
+            Image(systemName: "mappin")
+                .scaledFont(size: compact ? 15 : 22, weight: .semibold, relativeTo: .title3)
+                .foregroundStyle(.white)
+                .frame(width: compact ? 30 : 46, height: compact ? 30 : 46)
+                .background(Color.pink, in: Circle())
             Text(destinationName)
-                .font(compact ? .body : .title3)
+                .font(compact ? .body : .title2.weight(.medium))
                 .lineLimit(1)
             Spacer()
             if let phone = destinationPhone, let url = URL(string: "tel:\(phone.filter { !$0.isWhitespace })") {
@@ -212,17 +291,18 @@ struct NavigationBottomBar: View {
                     UIApplication.shared.open(url)
                 } label: {
                     Image(systemName: "phone.fill")
-                        .scaledFont(size: 17, relativeTo: .body)
+                        .scaledFont(size: compact ? 17 : 20, relativeTo: .body)
                         .foregroundStyle(.blue)
-                        .frame(width: 38, height: 38)
+                        .frame(width: compact ? 38 : 46, height: compact ? 38 : 46)
                         .background(.quaternary, in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Call")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, compact ? 6 : 10)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, compact ? 12 : 16)
+        .padding(.vertical, compact ? 6 : 14)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: compact ? 18 : 26))
     }
 
     /// Real system share sheet with a one-time ETA snapshot — not the continuous live-location
@@ -231,18 +311,18 @@ struct NavigationBottomBar: View {
     /// once, same as sharing any other piece of text.
     private func shareETARow(compact: Bool) -> some View {
         ShareLink(item: shareText) {
-            HStack(spacing: 14) {
+            HStack(spacing: compact ? 14 : 18) {
                 Image(systemName: "person.crop.circle.badge.plus")
-                    .scaledFont(size: 20, relativeTo: .title3)
+                    .scaledFont(size: compact ? 20 : 28, relativeTo: .title3)
                     .foregroundStyle(.green)
-                    .frame(width: 30)
-                Text("Share Current ETA")
-                    .font(compact ? .body : .title3)
+                    .frame(width: compact ? 30 : 40)
+                Text("Share ETA")
+                    .font(compact ? .body : .title2.weight(.medium))
                     .foregroundStyle(.primary)
                 Spacer()
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, compact ? 7 : 13)
+            .padding(.horizontal, compact ? 14 : 18)
+            .padding(.vertical, compact ? 7 : 17)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -254,18 +334,18 @@ struct NavigationBottomBar: View {
 
     private func actionRow(compact: Bool, icon: String, tint: Color, title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 14) {
+            HStack(spacing: compact ? 14 : 18) {
                 Image(systemName: icon)
-                    .scaledFont(size: 20, relativeTo: .title3)
+                    .scaledFont(size: compact ? 20 : 28, weight: .medium, relativeTo: .title3)
                     .foregroundStyle(tint)
-                    .frame(width: 30)
+                    .frame(width: compact ? 30 : 40)
                 Text(title)
-                    .font(compact ? .body : .title3)
+                    .font(compact ? .body : .title2.weight(.medium))
                     .foregroundStyle(.primary)
                 Spacer()
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, compact ? 7 : 13)
+            .padding(.horizontal, compact ? 14 : 18)
+            .padding(.vertical, compact ? 7 : 17)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

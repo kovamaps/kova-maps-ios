@@ -6,6 +6,8 @@ import SwiftUI
 struct SearchAlongRouteSheet: View {
     let remainingCoordinates: [CLLocationCoordinate2D]
     let onAddStop: (CLLocationCoordinate2D) -> Void
+    /// Search for any place as a stop, not only the kinds listed here.
+    var onSearchAnywhere: () -> Void = {}
 
     @State private var viewModel = SearchAlongRouteViewModel()
     @Environment(\.dismiss) private var dismiss
@@ -17,11 +19,15 @@ struct SearchAlongRouteSheet: View {
                 Divider()
                 resultsList
             }
-            .navigationTitle("Search Along Route")
+            .navigationTitle("Add Stop")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Search", systemImage: "magnifyingglass", action: onSearchAnywhere)
+                        .accessibilityIdentifier("addStopSearchAnywhere")
                 }
             }
         }
