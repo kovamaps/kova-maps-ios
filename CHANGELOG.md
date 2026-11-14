@@ -25,7 +25,7 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ### Not done
 
-- Trees outside Florida. The import works for any box; New York is next.
+- Trees outside Florida and New York. The import works for any box. New York State and its neighbours' border counties were loaded after this build was uploaded (116,158 tiles); the build reads them from the database, so they show without a new build.
 - Tree cover comes at 10 m, so a single yard tree between two houses is often missed, and a tree's height is not known (sizes are varied, not measured).
 - Seen on the iPhone Duo simulator only, not on a phone or a car screen.
 
