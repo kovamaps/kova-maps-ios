@@ -133,6 +133,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var courseUp = false
     /// Live congestion on the roads in Driving mode (and on a drive). Off from Settings.
     var showsTraffic = true
+    /// Our own 3D trees around the middle of the map; nil where there are none to show.
+    var trees: TreeCover?
+    /// Roads drawn wider, for a drive (see `MapboxWideRoadLayers`).
+    var widensRoads = false
     var topCoverage: CGFloat = 0
     /// Extra room the top-right credits and scale bar step down by, so the home screen's glass
     /// search pill, chips and layers button never cover the required Mapbox attribution.
@@ -263,11 +267,19 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 .onStyleLoaded { _ in
                     // A style reload (mode or light change) drops every layer added by hand,
                     // so traffic is re-added whenever the style comes back.
-                    if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic) }
+                    if let map = proxy.map {
+                        MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
+                        MapboxTreeLayers.sync(on: map, cover: trees)
+                        syncWideRoads(on: map)
+                    }
                     puckFeed.routeLine.styleReloaded()
                 }
                 .onMapLoaded { _ in
-                    if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic) }
+                    if let map = proxy.map {
+                        MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
+                        MapboxTreeLayers.sync(on: map, cover: trees)
+                        syncWideRoads(on: map)
+                    }
                     // Hold more decoded tiles in memory than the default screen-sized budget, so
                     // zooming back out or swinging the map around after a fold/unfold redraws
                     // from memory instead of re-parsing tiles and flashing blank squares.
@@ -321,6 +333,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && enabled) }
                 }
                 .onChange(of: liveRoute) { _, value in puckFeed.routeLine.set(value) }
+                .onChange(of: trees) { _, value in
+                    if let map = proxy.map { MapboxTreeLayers.sync(on: map, cover: value) }
+                }
+                .onChange(of: widensRoads) { _, _ in
+                    if let map = proxy.map { syncWideRoads(on: map) }
+                }
                 .onChange(of: puck) { _, value in
                     if !reduceMotion { glideDriver.setFix(value) } else { puckFeed.push(value) }
                 }
@@ -411,6 +429,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             options.padding = NavigationCameraLayout.padding(height: height, topCoverage: topCoverage, bottomCoverage: bottomCoverage)
         }
         return options
+    }
+
+    private func syncWideRoads(on map: MapboxMap) {
+        MapboxWideRoadLayers.sync(on: map, enabled: widensRoads && mode == .driving, color: MapboxWideRoadLook.color(for: lightPreset))
     }
 
     private var lightPreset: StandardLightPreset {

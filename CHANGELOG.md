@@ -6,6 +6,29 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 19 - 2026-11-14
+
+### Added
+
+- **Trees across all of Florida.** Mapbox stands a 3D tree up only where OpenStreetMap has a single mapped tree, which in Florida is almost nowhere, so woods, hammocks and leafy subdivisions drew as flat fields. The European Space Agency's WorldCover map (10 m, read from satellite images) marks every patch of tree cover; the whole state is now in our database as one small bitmap per map tile (`tree_cover_tiles`, about 48,000 tiles), with every road, railway, building, lake, pond and river cut out, so a tree never stands in a street, through a roof or in the water. The app plants the trees itself around the middle of the map, or around the car on a drive: one in about every third covered cell, nudged off the grid, in three greens and several sizes, always the same trees for the same ground. Up to 4,500 at once (fewer on a 4 GB phone), from zoom 15 in; not on the Transit map, satellite or indoor plans. Tower can switch them off with `features.map_trees`. Import script: `supabase/imports/tree_cover.py`.
+- **The road you are on, in a pill under the car** during a drive, as Apple's and Google's driving maps have it. Asked of Apple's geocoder at most every 4 seconds and 70 m, and right after each turn.
+- **Street names at the next turns.** The street you are about to join is called out in a white bubble beside its junction, for the next two turns, the way Google's driving map does it.
+
+### Changed
+
+- **Wider roads on a drive.** Mapbox Standard's street widths can't be configured, so during a drive streets and main roads are drawn again underneath Standard's own, wider and in the colour Standard's roads come out as under each light (measured for day, dawn, dusk and night). Motorways and trunk roads are left as they were.
+- Credits list ESA WorldCover and Overture Maps.
+
+### Removed
+
+- The unused `map_detail_tiles` table from the build 18 experiment (extra house outlines, which turned out to duplicate Mapbox's).
+
+### Not done
+
+- Trees outside Florida. The import works for any box; New York is next.
+- Tree cover comes at 10 m, so a single yard tree between two houses is often missed, and a tree's height is not known (sizes are varied, not measured).
+- Seen on the iPhone Duo simulator only, not on a phone or a car screen.
+
 ## [1.0.0] build 18 - 2026-11-14
 
 ### Fixed

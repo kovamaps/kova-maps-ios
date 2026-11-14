@@ -584,10 +584,7 @@ extension CarPlayController {
     nonisolated static func instructionVariants(step: String, next: String?) -> [String] {
         let trimmed = step.trimmingCharacters(in: .whitespacesAndNewlines)
         let main = trimmed.isEmpty ? "Continue" : trimmed
-        if let range = main.range(of: " onto ", options: .backwards) {
-            let road = main[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !road.isEmpty { return [road] }
-        }
+        if let road = RoadName.turnedOnto(main) { return [road] }
         return [main]
     }
 }

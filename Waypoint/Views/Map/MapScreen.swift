@@ -115,6 +115,8 @@ struct MapScreen: View {
     /// speed-trap reports; the alert is what's worth saying right now.
     @State private var speedCameras = SpeedCameraService()
     @State private var trafficSignals = TrafficSignalService()
+    @State private var treeCover = TreeCoverService()
+    @State private var currentRoad = CurrentRoadService()
     @State private var cameraAlert: SpeedCameraAlert?
     @State private var announcedCameraID: UUID?
     @State private var overLimitAnnounced: Set<UUID> = []
@@ -466,6 +468,12 @@ struct MapScreen: View {
                             CLLocation(latitude: $0.latitude, longitude: $0.longitude)
                         } ?? location
                         Task { await speedLimitService.refreshIfNeeded(at: onRoad) }
+                    }
+                    if directionsViewModel.mode == .automobile {
+                        currentRoad.refresh(at: navigationViewModel.matchedCoordinate ?? location.coordinate)
+                    }
+                    if showsTrees, !isCameraUserControlled {
+                        treeCover.refresh(around: navigationViewModel.matchedCoordinate ?? location.coordinate)
                     }
                     if directionsViewModel.mode == .automobile {
                         trafficSignals.setRoute(id: navigationViewModel.route?.id,
@@ -1000,6 +1008,18 @@ struct MapScreen: View {
         flyCamera(to: center, distance: min(max(diagonal * 1.7, 1800), 60_000))
     }
 
+    /// Trees stand wherever the map shows its other 3D objects: not on the flat transit map,
+    /// not over a floor plan, and not on satellite, which has the real ones.
+    private var showsTrees: Bool {
+        let mode = navigationViewModel.isActive ? (directionsViewModel.mode == .automobile ? MapMode.driving : .explore) : mapMode
+        return mode != .transit && mode != .satellite
+            && !(indoor.drawsOwnFloorPlan || airportIndoor.isShowing)
+            && RemoteFlags.allows(.mapTrees)
+    }
+
+    /// About zoom 15 on a phone: closer than this a single tree is worth drawing.
+    private static let treesMaxCameraDistance = 2400.0
+
     private var mapSurface: some View {
         MapboxMapSurface(
             position: viewModel.cameraPosition,
@@ -1017,6 +1037,8 @@ struct MapScreen: View {
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
             showsTraffic: Preferences.showsTraffic() && RemoteFlags.allows(.trafficColoring),
+            trees: showsTrees ? treeCover.cover : nil,
+            widensRoads: navigationViewModel.isActive && directionsViewModel.mode == .automobile,
             topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 8,
             ornamentBottomInset: isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
@@ -1069,6 +1091,9 @@ struct MapScreen: View {
         .horizontalStatusBarOnDuo(wantsHorizontalStatusBar)
         .task { await VenueDirectory.shared.refreshIfNeeded() }
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { trafficSignals.setRoute(id: nil, coordinates: []) } }
+        .onChange(of: navigationViewModel.isActive) { _, active in if !active { currentRoad.reset() } }
+        // A new step is usually a new road: look it up at the next fix, not 70 m later.
+        .onChange(of: navigationViewModel.currentStepIndex) { _, _ in currentRoad.roadChanged() }
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { cameraAlert = nil; announcedCameraID = nil; overLimitAnnounced = [] } }
         .onChange(of: wantsHorizontalStatusBar, initial: true) { _, horizontal in
             DuoStatusBar.set(horizontal: horizontal)
@@ -1217,6 +1242,22 @@ struct MapScreen: View {
                         .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
                         .accessibilityLabel(camera.type.title)
                 }
+                .allowOverlap(false)
+            }
+        }
+        // The streets of the next two turns, named at their junctions.
+        if navigationViewModel.isActive, directionsViewModel.mode == .automobile, let steps = navigationViewModel.route?.steps {
+            ForEvery(RoadName.bubbles(steps: steps, currentIndex: navigationViewModel.currentStepIndex)) { bubble in
+                MapViewAnnotation(coordinate: bubble.coordinate) {
+                    StreetNameBubble(name: bubble.name)
+                }
+                // Beside the junction, whichever side is free, never on top of the turn itself.
+                .variableAnchors([
+                    ViewAnnotationAnchorConfig(anchor: .bottomLeft, offsetX: -10, offsetY: 10),
+                    ViewAnnotationAnchorConfig(anchor: .bottomRight, offsetX: 10, offsetY: 10),
+                    ViewAnnotationAnchorConfig(anchor: .topLeft, offsetX: -10, offsetY: -10),
+                    ViewAnnotationAnchorConfig(anchor: .topRight, offsetX: 10, offsetY: -10),
+                ])
                 .allowOverlap(false)
             }
         }
@@ -1442,6 +1483,15 @@ struct MapScreen: View {
                               enabled: drawsSystemwideTransit)
         streetPlaces.cameraChanged(center: context.region.center, distance: context.camera.distance,
                                    enabled: allowsStreetPlaces)
+        // On a drive the map never settles, so the trees follow the car instead (see the
+        // location handler); here they follow the map being looked at.
+        if !navigationViewModel.isActive || isCameraUserControlled {
+            if showsTrees, context.camera.distance <= Self.treesMaxCameraDistance {
+                treeCover.refresh(around: context.region.center)
+            } else {
+                treeCover.clear()
+            }
+        }
         // 111_320m is a degree of latitude; longitude varies with latitude but the halo
         // is a circle either way, so the vertical scale is the one that matters.
         let visibleMetres = context.region.span.latitudeDelta * 111_320
@@ -3017,6 +3067,18 @@ struct MapScreen: View {
                             .padding(.horizontal, 12)
                             .padding(.bottom, 8)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
+                        }
+                        // The road being driven, under the car. Gone while the map is being
+                        // looked around by hand: it names where the car is, not what is on screen.
+                        if directionsViewModel.mode == .automobile, !isCameraUserControlled, fasterRoute == nil,
+                           let road = currentRoad.name {
+                            RoadNamePill(name: road)
+                                // Clear of the Mapbox wordmark and (i), which sit just above the bar.
+                                .padding(.bottom, 50)
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .transition(.opacity)
+                                .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: road)
                         }
                         NavigationBottomBar(
                             arrival: navigationViewModel.formattedArrival,

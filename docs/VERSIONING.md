@@ -55,5 +55,6 @@ public release once every platform is on it.
 | 16 | 1.0.0 | 2026-11-13 | Tag `ios-v1.0.0-b16`. Apple Maps style trip bar and glass turn banner; includes the build 15 CarPlay fix |
 | 17 | 1.0.0 | 2026-11-13 | Tag `ios-v1.0.0-b17`. CarPlay crash fixed from the phone's crash log (builds 7-16); banner width, route line cut at the dot, smoother turns; New York State speed limits; CarPlay switch is now `carplay_b17` |
 | 18 | 1.0.0 | 2026-11-14 | Tag `ios-v1.0.0-b18`. Car screen: miles, dark turn card, buttons that stay, the phone's 3D map; compact incident report card; traffic lights and stop signs on the route; speed limits asked for anywhere in the US |
+| 19 | 1.0.0 | 2026-11-14 | Tag `ios-v1.0.0-b19`. 3D trees across Florida from satellite tree cover; road-name pill under the car; street-name bubbles at the next turns; wider roads on a drive; `features.map_trees` switch |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

@@ -37,6 +37,8 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         var transit = true
         var voiceGuidance = true
         var carPlay = true
+        /// Our own 3D trees on the map (build 19). Off here if they ever cost too much to draw.
+        var mapTrees = true
 
         enum CodingKeys: String, CodingKey {
             case indoorMaps = "indoor_maps", trafficReports = "traffic_reports", feedback
@@ -47,6 +49,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             // screen answers to its own key, so Tower can keep the old builds off the car
             // (carplay = false) while the fixed ones stay on.
             case carPlay = "carplay_b17"
+            case mapTrees = "map_trees"
         }
 
         /// The stored key for each switch, as Tower names it (also what a platform override uses).
@@ -62,6 +65,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             case .transit: CodingKeys.transit.rawValue
             case .voiceGuidance: CodingKeys.voiceGuidance.rawValue
             case .carPlay: CodingKeys.carPlay.rawValue
+            case .mapTrees: CodingKeys.mapTrees.rawValue
             }
         }
 
@@ -77,6 +81,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             case .transit: transit
             case .voiceGuidance: voiceGuidance
             case .carPlay: carPlay
+            case .mapTrees: mapTrees
             }
         }
 
@@ -94,6 +99,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             transit = (try? c.decodeIfPresent(Bool.self, forKey: .transit)) ?? true
             voiceGuidance = (try? c.decodeIfPresent(Bool.self, forKey: .voiceGuidance)) ?? true
             carPlay = (try? c.decodeIfPresent(Bool.self, forKey: .carPlay)) ?? true
+            mapTrees = (try? c.decodeIfPresent(Bool.self, forKey: .mapTrees)) ?? true
         }
     }
 
@@ -284,12 +290,12 @@ struct RemoteConfig: Codable, Equatable, Sendable {
 
     enum Feature: CaseIterable, Sendable {
         case indoorMaps, trafficReports, feedback, incidentFeeds, sync
-        case speedLimits, trafficColoring, transit, voiceGuidance, carPlay
+        case speedLimits, trafficColoring, transit, voiceGuidance, carPlay, mapTrees
 
         var pausesInMaintenance: Bool {
             switch self {
             case .indoorMaps, .trafficReports, .feedback, .incidentFeeds, .sync, .transit: true
-            case .speedLimits, .trafficColoring, .voiceGuidance, .carPlay: false
+            case .speedLimits, .trafficColoring, .voiceGuidance, .carPlay, .mapTrees: false
             }
         }
     }
@@ -356,6 +362,7 @@ enum ClientCheckIn {
         case .transit: "transit"
         case .voiceGuidance: "voice_guidance"
         case .carPlay: "carplay_b17"
+        case .mapTrees: "map_trees"
         }
     }
 

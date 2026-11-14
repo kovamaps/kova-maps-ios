@@ -466,3 +466,19 @@ drop policy if exists "Anyone reads transit stops" on public.transit_stops;
 create policy "Anyone reads transit stops" on public.transit_stops for select to anon, authenticated using (true);
 drop policy if exists "Anyone reads transit lines" on public.transit_lines;
 create policy "Anyone reads transit lines" on public.transit_lines for select to anon, authenticated using (true);
+
+-- Where trees stand, for the 3D map (build 19). One row per zoom-14 tile that has any: a
+-- 256 x 256 bitmap, row 0 at the north edge, one bit per cell, most significant bit first,
+-- raw-deflated then base64. Read from ESA WorldCover (10 m) with roads, buildings and water
+-- cut out; loaded by supabase/imports/tree_cover.py. The app plants the trees itself.
+create table if not exists public.tree_cover_tiles (
+    x integer not null,
+    y integer not null,
+    mask text not null,
+    updated_at timestamptz not null default now(),
+    primary key (x, y)
+);
+alter table public.tree_cover_tiles enable row level security;
+drop policy if exists "Anyone reads tree cover" on public.tree_cover_tiles;
+create policy "Anyone reads tree cover" on public.tree_cover_tiles for select using (true);
+grant select on public.tree_cover_tiles to anon, authenticated;

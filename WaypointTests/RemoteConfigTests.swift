@@ -74,7 +74,7 @@ final class RemoteConfigTests: XCTestCase {
             XCTAssertFalse(config.allows(feature))
         }
         // Maintenance never silences the voice, hides the limit or blanks the car mid-drive.
-        for feature in [RemoteConfig.Feature.speedLimits, .trafficColoring, .voiceGuidance, .carPlay] {
+        for feature in [RemoteConfig.Feature.speedLimits, .trafficColoring, .voiceGuidance, .carPlay, .mapTrees] {
             XCTAssertTrue(config.allows(feature))
         }
     }
@@ -89,7 +89,7 @@ final class RemoteConfigTests: XCTestCase {
             (.indoorMaps, "indoor_maps"), (.trafficReports, "traffic_reports"), (.feedback, "feedback"),
             (.incidentFeeds, "incident_feeds"), (.sync, "sync"), (.speedLimits, "speed_limits"),
             (.trafficColoring, "traffic_coloring"), (.transit, "transit"),
-            (.voiceGuidance, "voice_guidance"), (.carPlay, "carplay_b17"),
+            (.voiceGuidance, "voice_guidance"), (.carPlay, "carplay_b17"), (.mapTrees, "map_trees"),
         ]
         XCTAssertEqual(Set(keys.map(\.1)).count, RemoteConfig.Feature.allCases.count)
         let absent = try config(#"[{"key":"features","value":{}}]"#)
