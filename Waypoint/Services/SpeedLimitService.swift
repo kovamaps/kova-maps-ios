@@ -165,7 +165,7 @@ final class SpeedLimitService {
         return box.corners.contains(where: ServiceRegion.isWithinFlorida)
     }
 
-    /// The tile is somewhere our own database holds posted limits (Florida, New York State).
+    /// The tile is somewhere our own database holds posted limits (anywhere in the United States).
     static func tileHasKovaLimits(_ key: String) -> Bool {
         guard let box = bounds(forTile: key) else { return false }
         return box.corners.contains(where: ServiceRegion.hasKovaSpeedLimits)

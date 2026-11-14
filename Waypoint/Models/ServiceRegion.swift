@@ -24,10 +24,21 @@ enum ServiceRegion {
         (40.47...45.02).contains(coordinate.latitude) && (-79.77...(-71.85)).contains(coordinate.longitude)
     }
 
-    /// Anywhere our own database has posted limits to offer. New areas are added here as
-    /// their data is loaded; a build only asks the database where it knows there is an answer.
+    /// The United States: the lower 48, Alaska, Hawaii and Puerto Rico, as four boxes. They take
+    /// in strips of Canada and Mexico, which answer empty.
+    nonisolated static func isWithinUnitedStates(_ coordinate: CLLocationCoordinate2D) -> Bool {
+        let lat = coordinate.latitude, lon = coordinate.longitude
+        return ((24.40...49.40).contains(lat) && (-125.00...(-66.90)).contains(lon))     // lower 48
+            || ((51.00...71.50).contains(lat) && (-180.00...(-129.90)).contains(lon))    // Alaska
+            || ((18.90...22.30).contains(lat) && (-160.30...(-154.80)).contains(lon))    // Hawaii
+            || ((17.80...18.60).contains(lat) && (-67.30...(-65.20)).contains(lon))      // Puerto Rico
+    }
+
+    /// Anywhere our own database has posted limits to offer. Florida and New York have their
+    /// states' own records; every state has the main roads from the federal highway inventory
+    /// (FHWA HPMS), so the whole country asks.
     nonisolated static func hasKovaSpeedLimits(_ coordinate: CLLocationCoordinate2D) -> Bool {
-        isWithinFlorida(coordinate) || isWithinNewYorkState(coordinate)
+        isWithinUnitedStates(coordinate)
     }
 
     /// Whether MTA data (line colours, station chains, live arrivals) applies to a ride that

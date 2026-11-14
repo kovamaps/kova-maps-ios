@@ -28,7 +28,13 @@ final class NationwideSpeedLimitTests: XCTestCase {
         XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("2854,-8138"))    // downtown Orlando
         XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("4265,-7375"))    // Albany
         XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("4070,-7395"))    // Brooklyn
-        XCTAssertFalse(SpeedLimitService.tileHasKovaLimits("3374,-8439"))   // Atlanta
+        // The federal highway inventory covers every state, so the whole country asks.
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("3374,-8439"))    // Atlanta
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("3405,-11824"))   // Los Angeles
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("6121,-14990"))   // Anchorage
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("2130,-15786"))   // Honolulu
+        XCTAssertFalse(SpeedLimitService.tileHasKovaLimits("5150,-12"))     // London
+        XCTAssertFalse(SpeedLimitService.tileHasKovaLimits("1943,-9913"))   // Mexico City
         XCTAssertTrue(SpeedLimitService.tileTouchesFlorida("2576,-8020"))   // Miami
         XCTAssertFalse(SpeedLimitService.tileTouchesFlorida("4070,-7395"))  // Brooklyn
         XCTAssertFalse(SpeedLimitService.tileTouchesFlorida("3374,-8439"))  // Atlanta

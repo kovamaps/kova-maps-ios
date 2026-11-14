@@ -6,6 +6,14 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Added
+
+- **Main-road speed limits for the whole country.** The federal highway inventory (FHWA HPMS) for all 50 states, DC and Puerto Rico is in the database, with the short pieces of each road joined into longer lines. These are marked as not authoritative, so a state's or city's own record wins wherever we hold one (Florida, New York). The import script is `supabase/imports/hpms_speed_limits.py`.
+
+### Changed
+
+- The app asks our database for speed limits anywhere in the United States (lower 48, Alaska, Hawaii, Puerto Rico), not only inside Florida and New York State. Builds up to 17 keep asking only in those two states.
+
 ## [1.0.0] build 17 - 2026-11-13
 
 ### Fixed

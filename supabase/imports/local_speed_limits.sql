@@ -115,6 +115,16 @@ end $f$;
 --   afterwards: update public.speed_limit_segments set region='NY', authoritative=true where source='nysdot-posted';
 -- Sarasota (fetch on the Mac, then imports.load_page per page): https://ags3.scgov.net/server/rest/services/Hosted/Street/FeatureServer/0  objectid / speedlimit / full_name
 
+-- Every state (region = the state's letters, source 'fhwa-hpms', not authoritative): main roads from the
+-- federal highway inventory, FHWA HPMS, one layer per state:
+--   https://geo.dot.gov/server/rest/services/Hosted/HPMS_FULL_<ST>_2025/FeatureServer/0   objectid / speed_limit / route_name
+-- Loaded with hpms_speed_limits.py in this folder, which joins the short pieces of a road into longer
+-- lines first. It posts to this function, which exists only while importing (drop it afterwards):
+--   create function public.tmp_import_region_page(p_token text, p_region text, p_source text, p_county text,
+--       p_oid text, p_speed text, p_name text, body jsonb) returns integer language plpgsql security definer ...
+--   the body is imports.load_page with p_region in place of 'FL', source_id prefixed with the region, and a
+--   first line that raises unless sha256(p_token) matches the import token's hash; execute granted to anon.
+
 -- When finished: the fetch extension is only needed for imports.
 -- drop extension if exists http;
 
