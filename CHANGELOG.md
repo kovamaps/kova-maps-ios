@@ -6,6 +6,17 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 33 - 2026-11-15
+
+Build 32 was run on Apple's CarPlay Simulator from the iPhone Duo. Three things were wrong.
+
+### Fixed
+
+- **The speed limit sign on the car's map was cut off** ("SPEE D..." over three dots). Build 32 shrank it by giving it a small frame, and the sign laid its text out inside that. It is sized at its own size first, then shrunk.
+- **Your speed did not show on the car's map.** The fixes carried no speed; it is now worked out from the distance between fixes when a fix has none.
+- **The phone's map still reopened over lower Manhattan after a car trip.** Build 32's fix set a camera position that the trip-end code then replaced with one that names no place. The map itself now opens on the phone's position whenever it is given no place to open on.
+
+
 ## [1.0.0] build 32 - 2026-11-15
 
 Build 31 was run on Apple's CarPlay Simulator from the iPhone Duo: the speed limit sign and the End button both work, the load on a car trip was 16 to 17% of a core, and build 31 was added to the public Kova Beta group.

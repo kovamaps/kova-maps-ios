@@ -62,6 +62,7 @@ final class CarPlayMapViewController: UIViewController {
     private var speedLimitHost: UIHostingController<CarSpeedBadge>?
     /// The car's speed in the shown unit, nil below walking pace or without a fix.
     private var shownSpeed: Int?
+    private var lastFix: CLLocation?
 
     /// The driving view on a car screen sits just under zoom 15, where the phone's trees would
     /// still be hidden.
@@ -257,7 +258,14 @@ final class CarPlayMapViewController: UIViewController {
 
     func follow(_ location: CLLocation, matchedCourse: CLLocationDirection?, heading: CLLocationDirection?) {
         setDriving(true)
-        let speed = Self.shownSpeed(metresPerSecond: location.speed,
+        // Some fixes carry no speed (a negative one): work it out from the last fix then.
+        var metresPerSecond = location.speed
+        if metresPerSecond < 0, let last = lastFix {
+            let seconds = location.timestamp.timeIntervalSince(last.timestamp)
+            if seconds > 0.2, seconds < 5 { metresPerSecond = location.distance(from: last) / seconds }
+        }
+        lastFix = location
+        let speed = Self.shownSpeed(metresPerSecond: metresPerSecond,
                                     miles: CarScreen.shared.speedLimit == nil ? Preferences.usesMiles() : CarScreen.shared.speedLimitUnit == "mph")
         if speed != shownSpeed { shownSpeed = speed; syncSpeedLimit() }
         plantTrees(around: location.coordinate)
@@ -315,9 +323,12 @@ struct CarSpeedBadge: View {
     var body: some View {
         HStack(spacing: 8) {
             if let limit {
+                // Sized at its own size first, then shrunk. Given the small frame directly, as
+                // build 32 did, the sign laid its text out in it and cut it to "SPEE D...".
                 SpeedLimitSign(speedLimit: limit, unitLabel: unit)
-                    .scaleEffect(0.72)
-                    .frame(width: 50, height: 64)
+                    .fixedSize()
+                    .scaleEffect(0.75, anchor: .topTrailing)
+                    .frame(width: 54, height: 66, alignment: .topTrailing)
             }
             if let speed {
                 VStack(spacing: 0) {

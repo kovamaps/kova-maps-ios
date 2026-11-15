@@ -302,6 +302,13 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     guard !appliedInitialCamera else { return }
                     appliedInitialCamera = true
                     apply(position, proxy: proxy, height: geometry.size.height, animated: false)
+                    // A position that names no place ("automatic") leaves a new map on its
+                    // built-in starting point, lower Manhattan. Seen twice on 2026-11-15 when
+                    // the car handed the map back after a trip in Florida. Open on the phone.
+                    if position.camera == nil, position.region == nil, position.rect == nil,
+                       let puck, let map = proxy.map {
+                        map.setCamera(to: CameraOptions(center: puck.coordinate, zoom: 15, bearing: 0, pitch: 0))
+                    }
                 }
                 .onMapIdle { _ in
                     guard let map = proxy.map else { return }

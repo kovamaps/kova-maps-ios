@@ -69,5 +69,6 @@ public release once every platform is on it.
 | 30 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b30`. With a car connected the phone shows the turn list and no map, as Apple Maps does; fewer buttons on the car screen |
 | 31 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b31`. End button and speed limit sign on the car screen; build 30 measured at 15 to 20% of a core on a car trip, from 50 to 70% |
 | 32 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b32`. Car map shows your speed beside the limit and a voice mute button; phone map reopens where you are after a car trip. Build 31 is the public one |
+| 33 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b33`. Fixes to build 32 found on the CarPlay Simulator: cut-off speed limit sign, missing speed, phone map reopening over Manhattan |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.
