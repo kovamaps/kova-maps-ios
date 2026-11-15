@@ -6,6 +6,14 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 22 - 2026-11-14
+
+### Fixed
+
+- **The car screen was slow, then froze.** First run in a real car (a Nissan, on a trip through Mascotte): the map lagged and after a while stopped. Build 20 had put our planted trees and widened roads on the car screen without a car to try them in, on top of a second full 3D map beside the phone's. Both are off the car screen again. No crash log was available (the phone was not reachable from the Mac), so this removes the likely cause; it is not a proven one. They return only after a run on a car screen.
+- **Roads on the night car map were pale outlines.** The widened roads were drawn in the colour the phone's night roads come out as, but the car map dims its roads, so ours showed as a light rim around a dark road. Gone with the widened roads.
+- **The route line on the night car map was navy on a dark map.** Standard's night light shaded it; it is now drawn in its own blue under any light.
+
 ## [1.0.0] build 21 - 2026-11-14
 
 ### Changed
