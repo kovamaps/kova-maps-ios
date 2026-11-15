@@ -139,6 +139,8 @@ struct SearchSheet: View {
             if directionsViewModel.isActive, isAddingStop {
                 AddStopSheet(
                     currentRegion: originRegionForAddStop,
+                    suggestions: AddStopSheet.Suggestion.list(favorites: viewModel.favoritesStore.orderedFavorites,
+                                                              recents: viewModel.recentsStore.recents),
                     onCancel: { isAddingStop = false }
                 ) { item in
                     directionsViewModel.addStop(item)

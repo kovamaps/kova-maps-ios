@@ -3173,6 +3173,8 @@ struct MapScreen: View {
                 // down — so this one is a genuine top-level sheet and renders fine.
                 AddStopSheet(
                     currentRegion: originRegionForAddStop,
+                    suggestions: AddStopSheet.Suggestion.list(favorites: searchViewModel.favoritesStore.orderedFavorites,
+                                                              recents: searchViewModel.recentsStore.recents),
                     onCancel: { isAddingNavStop = false }
                 ) { item in
                     navigationViewModel.addStop(item.placemark.coordinate)

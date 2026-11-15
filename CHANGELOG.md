@@ -6,6 +6,18 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 26 - 2026-11-15
+
+### Changed
+
+- **Add Stop on a drive finds what is actually on the way.** It searched one point a third of the way along the rest of the route, so a 40 mile trip offered eight places around a single exit and nothing near the car, with no word on how far any of them was. The road ahead is now searched at up to three points (3 km, 14 km and 35 km on), every result is measured against the route, anything more than 2.5 km off it is dropped, and the list runs nearest first with a line such as "2.4 mi ahead · 0.3 mi off route", the rating and Open or Closed (`AlongRoute`, `SearchAlongRouteViewModel`). Only the nearest point is a paid Google search, as before; the further ones use Apple's free search.
+- **Add Stop opens on a grid of eight kinds of place** (Gas, Food, Coffee, Groceries, Rest Stops, EV Charging, Parking, Hotels) rather than five chips over an empty screen. Google's opens the same way.
+- **Add Stop while planning lists Home, Work, favourites and recent searches** before anything is typed. It opened on a blank list.
+
+### Notes
+
+- Google Maps was driven for real on the Android emulator (version 11.129, from 2024, the one the emulator ships with) from Mascotte. Its web map has no 3D or driving view. The current iPhone version could not be run here.
+
 ## [1.0.0] build 25 - 2026-11-15
 
 ### Changed

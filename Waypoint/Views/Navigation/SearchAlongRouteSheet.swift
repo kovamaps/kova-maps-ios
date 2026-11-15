@@ -1,8 +1,11 @@
 import CoreLocation
 import SwiftUI
 
-/// Category chips (Gas/Food/Coffee/EV Charging/Parking) plus results, matching Apple Maps'
-/// search-along-route panel. Tapping a result adds it as a stop on the active trip.
+/// Categories, then the places of that kind on the road ahead, nearest first, each with how far
+/// ahead it is and how far off the route. Tapping Add makes it a stop on the active trip.
+///
+/// Opens on a grid of categories, as Google's does, rather than a row of chips over an empty
+/// screen asking for one to be picked.
 struct SearchAlongRouteSheet: View {
     let remainingCoordinates: [CLLocationCoordinate2D]
     let onAddStop: (CLLocationCoordinate2D) -> Void
@@ -15,9 +18,13 @@ struct SearchAlongRouteSheet: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                categoryRow
-                Divider()
-                resultsList
+                if viewModel.selectedCategory == nil {
+                    categoryGrid
+                } else {
+                    categoryRow
+                    Divider()
+                    resultsList
+                }
             }
             .navigationTitle("Add Stop")
             .navigationBarTitleDisplayMode(.inline)
@@ -30,6 +37,30 @@ struct SearchAlongRouteSheet: View {
                         .accessibilityIdentifier("addStopSearchAnywhere")
                 }
             }
+        }
+    }
+
+    private var categoryGrid: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 10)], spacing: 10) {
+                ForEach(SearchAlongRouteViewModel.Category.allCases) { category in
+                    Button {
+                        viewModel.select(category, along: remainingCoordinates)
+                    } label: {
+                        VStack(spacing: 8) {
+                            Image(systemName: category.symbol).font(.title2)
+                            Text(category.label).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 76)
+                    }
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("alongRouteCategory-\(category.rawValue)")
+                }
+            }
+            .padding()
+            Text("Places on the road ahead, nearest first.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -46,6 +77,7 @@ struct SearchAlongRouteSheet: View {
                             .padding(.vertical, 8)
                     }
                     .buttonStyle(.glass)
+                    .tint(viewModel.selectedCategory == category ? .accentColor : nil)
                     .accessibilityIdentifier("alongRouteCategory-\(category.rawValue)")
                 }
             }
@@ -63,15 +95,11 @@ struct SearchAlongRouteSheet: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if viewModel.selectedCategory == nil {
-            Text("Pick a category to see what's ahead on your route.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            List(viewModel.results) { place in
-                AlongRouteResultRow(place: place) {
-                    guard let coordinate = place.coordinate else { return }
+            List(viewModel.results) { result in
+                AlongRouteResultRow(place: result.place, position: result.position,
+                                    symbol: viewModel.selectedCategory?.symbol) {
+                    guard let coordinate = result.place.coordinate else { return }
                     onAddStop(coordinate)
                     dismiss()
                 }
@@ -83,6 +111,9 @@ struct SearchAlongRouteSheet: View {
 
 private struct AlongRouteResultRow: View {
     let place: DetailedPlace
+    let position: AlongRoute.Position
+    /// The chosen category's symbol: a fuel pump beside every gas station, not a plain pin.
+    var symbol: String? = nil
     let onAdd: () -> Void
 
     var body: some View {
@@ -90,21 +121,32 @@ private struct AlongRouteResultRow: View {
             let icon = PlaceCategoryIcon.icon(for: place.displayName?.text ?? "")
             ZStack {
                 Circle().fill(icon.color.gradient).frame(width: 40, height: 40)
-                Image(systemName: icon.symbol).font(.subheadline).foregroundStyle(.white)
+                Image(systemName: symbol ?? icon.symbol).font(.subheadline).foregroundStyle(.white)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(place.displayName?.text ?? "Unknown")
                     .font(.body)
                     .lineLimit(1)
-                if let address = place.formattedAddress {
-                    Text(address).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                }
-                if let rating = place.rating {
-                    HStack(spacing: 2) {
-                        Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow)
-                        Text(String(format: "%.1f", rating)).font(.caption).foregroundStyle(.secondary)
+                Text(AlongRoute.text(for: position))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    if let rating = place.rating {
+                        HStack(spacing: 2) {
+                            Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow)
+                            Text(String(format: "%.1f", rating))
+                        }
+                    }
+                    if let open = place.currentOpeningHours?.openNow {
+                        Text(open ? "Open" : "Closed").foregroundStyle(open ? .green : .red)
+                    }
+                    if let address = place.formattedAddress {
+                        Text(address).lineLimit(1)
                     }
                 }
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
             Spacer()
             Button("Add", action: onAdd)

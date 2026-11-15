@@ -62,5 +62,6 @@ public release once every platform is on it.
 | 23 | 1.0.0 | 2026-11-14 | Tag `ios-v1.0.0-b23`. Car screen sends the car far fewer updates; crash reports keep call stacks and can be shared; car trees and wider roads behind a Settings switch |
 | 24 | 1.0.0 | 2026-11-14 | Tag `ios-v1.0.0-b24`. Green ground where the trees are, as Apple paints it; 3D trees only in New York on a tilted map |
 | 25 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b25`. 3D trees in Miami as well as New York, and only from about zoom 17, as Apple brings them in |
+| 26 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b26`. Add Stop searches the whole road ahead, nearest first, with how far ahead and how far off route; saved and recent places when planning |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

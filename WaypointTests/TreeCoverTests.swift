@@ -288,3 +288,39 @@ extension GreenCoverTests {
         XCTAssertFalse(TreeCoverService.standsTrees(at: CLLocationCoordinate2D(latitude: 28.5775, longitude: -81.8868)), "Mascotte")
     }
 }
+
+final class AlongRouteTests: XCTestCase {
+    /// A road running due east along latitude 28.5, about 49 km long.
+    private let road = (0...50).map { CLLocationCoordinate2D(latitude: 28.5, longitude: -81.9 + Double($0) * 0.01) }
+
+    func testAPlaceIsMeasuredAheadAndToTheSide() throws {
+        let place = CLLocationCoordinate2D(latitude: 28.5045, longitude: -81.8)
+        let position = try XCTUnwrap(AlongRoute.position(of: place, on: road))
+        XCTAssertEqual(position.metresAhead, 9_780, accuracy: 60)
+        XCTAssertEqual(position.metresOff, 497, accuracy: 10)
+        XCTAssertNil(AlongRoute.position(of: place, on: [road[0]]))
+    }
+
+    func testTheRoadIsSearchedNearMiddlingAndFar() {
+        let points = AlongRoute.samplePoints(on: road)
+        XCTAssertEqual(points.count, 3)
+        XCTAssertEqual(points[0].longitude, -81.9 + 3_000 / 97_830, accuracy: 0.001)
+        XCTAssertEqual(AlongRoute.samplePoints(on: Array(road.prefix(2))).count, 1, "a short last stretch is still searched")
+        XCTAssertTrue(AlongRoute.samplePoints(on: []).isEmpty)
+    }
+
+    func testDistancesReadTheWayADriverSaysThem() {
+        let us = Locale(identifier: "en_US")
+        XCTAssertEqual(AlongRoute.text(for: .init(metresAhead: 3_862, metresOff: 40), locale: us), "2.4 mi ahead · on your route")
+        XCTAssertEqual(AlongRoute.text(for: .init(metresAhead: 244, metresOff: 480), locale: us), "800 ft ahead · 0.3 mi off route")
+        XCTAssertEqual(AlongRoute.distanceText(1_500, locale: Locale(identifier: "fr_FR")), "1.5 km")
+    }
+
+    func testFavouritesLeadTheStopSuggestionsAndARecentIsNotRepeated() {
+        let home = FavoritePlace(id: UUID(), title: "12 Main St", subtitle: "Mascotte", latitude: 28.57, longitude: -81.88)
+        let same = RecentSearch(id: UUID(), title: "12 Main St", subtitle: "Mascotte", latitude: 28.5701, longitude: -81.8801, date: .now)
+        let other = RecentSearch(id: UUID(), title: "Publix", subtitle: "Clermont", latitude: 28.55, longitude: -81.74, date: .now)
+        let list = AddStopSheet.Suggestion.list(favorites: [home], recents: [same, other])
+        XCTAssertEqual(list.map(\.title), ["12 Main St", "Publix"])
+    }
+}
