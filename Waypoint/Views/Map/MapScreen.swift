@@ -246,7 +246,11 @@ struct MapScreen: View {
 
     var body: some View {
         ZStack {
-            mapSurface
+            if carHasTheMap {
+                Color.black.ignoresSafeArea()
+            } else {
+                mapSurface
+            }
 
             if viewModel.authorizationStatus == .denied || viewModel.authorizationStatus == .restricted {
                 LocationPermissionDeniedView()
@@ -342,7 +346,7 @@ struct MapScreen: View {
                 weatherWidgetOverlay
                     .transition(.opacity)
             }
-            if navigationViewModel.isActive {
+            if navigationViewModel.isActive, !carHasTheMap {
                 navigationOverlay
                     #if DEBUG
                     // `-WaypointDebugRailInset 190` reserves that much more of the trailing
@@ -718,6 +722,12 @@ struct MapScreen: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .overlay {
+            if carHasTheMap {
+                CarTripPhoneView(navigation: navigationViewModel, onEndRoute: endRoute)
+                    .transition(.opacity)
+            }
+        }
         .sheet(isPresented: .constant(isSearchSheetPresented && !usesInlineCard)) {
             searchSheetContent
             // The sheet's real height, not the detent's nominal one: the detents floor at
@@ -1041,6 +1051,26 @@ struct MapScreen: View {
         return mode != .transit && mode != .satellite
             && !(indoor.drawsOwnFloorPlan || airportIndoor.isShowing)
             && RemoteFlags.allows(.mapTrees)
+    }
+
+    /// Ends the trip from the phone, whichever screen the button was on.
+    private func endRoute() {
+        ParkedCarStore.shared.tripEnded(mode: directionsViewModel.mode, at: viewModel.currentLocation)
+        navigationViewModel.end()
+        speedLimitService.reset()
+        laneGuidance.reset()
+        ActiveTripStore.shared.clear()
+        liveActivity.end()
+        NavigationWidgetDataStore.clear()
+        viewModel.endBackgroundTracking()
+        navigationNotifications.clear()
+    }
+
+    /// True while a drive is running with a car screen connected. The car draws the map then,
+    /// and the phone shows the turn list (`CarTripPhoneView`) with no map under it: the map view
+    /// is taken out of the screen, not hidden, so nothing is drawn for it at all.
+    private var carHasTheMap: Bool {
+        CarScreen.shared.isConnected && navigationViewModel.isActive && navigationViewModel.isDrivingTrip
     }
 
     private var mapSurface: some View {
@@ -3136,17 +3166,7 @@ struct MapScreen: View {
                                 voiceGuidance.isMuted = false
                                 voiceGuidance.alertsOnly.toggle()
                             },
-                            onEndRoute: {
-                                ParkedCarStore.shared.tripEnded(mode: directionsViewModel.mode, at: viewModel.currentLocation)
-                                navigationViewModel.end()
-                                speedLimitService.reset()
-                                laneGuidance.reset()
-                                ActiveTripStore.shared.clear()
-                                liveActivity.end()
-                                NavigationWidgetDataStore.clear()
-                                viewModel.endBackgroundTracking()
-                                navigationNotifications.clear()
-                            },
+                            onEndRoute: endRoute,
                             onAddStop: { isSearchingAlongRoute = true },
                             onReportIncident: { isReportingIncident = true },
                             onToggleMute: { voiceGuidance.isMuted.toggle() },

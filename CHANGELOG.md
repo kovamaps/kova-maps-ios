@@ -6,6 +6,14 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 30 - 2026-11-15
+
+### Changed
+
+- **With a car connected, the phone shows the turns, not a second map.** This is what Apple Maps does: a trip was started in Apple Maps on Apple's CarPlay Simulator and Maps opened on the phone, which showed a black screen with the list of turns and a red End Route button while the car drew the map. Kova drew a full map on both, which is what took 50 to 70% of a core against 17% for the car's map alone. During a drive with a car screen connected the phone now shows the remaining turns, the arrival time and End Route on black (`CarTripPhoneView`), and its map is taken off the screen so nothing is drawn for it. It comes back when the trip ends or the car disconnects.
+- **Fewer buttons on the car screen.** On a trip there is one map button (whole route and back) where there were three; the zoom pair is gone while driving. When browsing, the top bar's Favorites, Recents and Search are symbols, not words that ran the width of the screen.
+- `WaypointDebugCarConnected` pretends a car screen is connected, so the phone's side of a car trip can be checked on a simulator.
+
 ## [1.0.0] build 29 - 2026-11-15
 
 Kova was run for the first time on a real CarPlay session without a car: Apple's CarPlay Simulator (Xcode's Device Hub, Device > CarPlay Simulator) with the iPhone Duo on a USB cable, a simulated 43 mile drive from Mascotte to Orlando airport fed in with `devicectl device simulate location route`, and the phone's CPU read with Instruments. Everything below was seen there.

@@ -98,4 +98,12 @@ final class CarScreen {
     var isConnected = false {
         didSet { if isConnected != oldValue { NotificationCenter.default.post(name: Self.didChange, object: nil) } }
     }
+
+    #if DEBUG
+    /// `-WaypointDebugCarConnected YES` pretends a car screen is connected, so what the phone
+    /// does during a car trip can be checked on a simulator, which cannot run CarPlay.
+    private init() { isConnected = UserDefaults.standard.bool(forKey: "WaypointDebugCarConnected") }
+    #else
+    private init() {}
+    #endif
 }

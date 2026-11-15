@@ -118,13 +118,15 @@ final class CarPlayController: NSObject {
         zoomOut.image = UIImage(systemName: "minus")
 
         guard navigationSession == nil else {
-            // On a trip: whole route / back to the car, then zoom. Nothing in the bar, so the
-            // turn card and the arrival panel are the only things over the map.
+            // On a trip: one button, whole route and back. Nothing in the bar, so the turn card
+            // and the arrival panel are the only other things over the map. The zoom pair was
+            // here too; the driving view picks its own zoom, and three buttons down the right
+            // edge covered road a driver would rather see.
             let overview = CPMapButton { [weak self] _ in self?.toggleOverview() }
             overview.image = UIImage(systemName: isShowingOverview
                                      ? "location.north.line.fill"
                                      : "point.topleft.down.to.point.bottomright.curvepath")
-            mapTemplate.mapButtons = [overview, zoomIn, zoomOut]
+            mapTemplate.mapButtons = [overview]
             mapTemplate.leadingNavigationBarButtons = []
             mapTemplate.trailingNavigationBarButtons = []
             return
@@ -134,17 +136,18 @@ final class CarPlayController: NSObject {
         recenter.image = UIImage(systemName: "location.fill")
         mapTemplate.mapButtons = [recenter, zoomIn, zoomOut]
 
-        // Favorites and recents lead, because they're the two lists a driver can use without
-        // typing. Search is there for the cars that offer a keyboard, but it isn't the primary
-        // way in. With a Home saved, one tap on the house starts the drive home — CarPlay
-        // allows two buttons a side, so Recents moves across to make room.
-        let favoritesButton = CPBarButton(title: "Favorites") { [weak self] _ in self?.presentFavorites() }
-        let recentsButton = CPBarButton(title: "Recents") { [weak self] _ in self?.presentRecents() }
-        let searchButton = CPBarButton(title: "Search") { [weak self] _ in self?.presentSearch() }
+        // Symbols, not words: four titled buttons ran the full width of the screen across the
+        // top of the map. Favorites and recents lead, because they're the two lists a driver
+        // can use without typing; search is there for the cars that offer a keyboard. With a
+        // Home saved, one tap on the house starts the drive home. CarPlay allows two a side.
+        func bar(_ symbol: String, _ action: @escaping () -> Void) -> CPBarButton {
+            CPBarButton(image: UIImage(systemName: symbol) ?? UIImage()) { _ in action() }
+        }
+        let favoritesButton = bar("star.fill") { [weak self] in self?.presentFavorites() }
+        let recentsButton = bar("clock.fill") { [weak self] in self?.presentRecents() }
+        let searchButton = bar("magnifyingglass") { [weak self] in self?.presentSearch() }
         if let home = favorites.favorite(with: .home) {
-            let homeButton = CPBarButton(image: UIImage(systemName: "house.fill") ?? UIImage()) { [weak self] _ in
-                self?.previewTrip(to: home.coordinate, named: "Home")
-            }
+            let homeButton = bar("house.fill") { [weak self] in self?.previewTrip(to: home.coordinate, named: "Home") }
             mapTemplate.leadingNavigationBarButtons = [homeButton, favoritesButton]
             mapTemplate.trailingNavigationBarButtons = [recentsButton, searchButton]
         } else {
