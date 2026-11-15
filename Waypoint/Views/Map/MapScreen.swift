@@ -762,7 +762,10 @@ struct MapScreen: View {
             }
         }
         .sheet(isPresented: $isSearchingAlongRoute) {
-            SearchAlongRouteSheet(remainingCoordinates: navigationViewModel.remainingCoordinates) { coordinate in
+            SearchAlongRouteSheet(remainingCoordinates: navigationViewModel.remainingCoordinates,
+                                  currentLocation: viewModel.currentLocation,
+                                  directionsViewModel: directionsViewModel,
+                                  favoritesStore: searchViewModel.favoritesStore) { coordinate in
                 navigationViewModel.addStop(coordinate)
             } onSearchAnywhere: {
                 // One sheet at a time: the search opens once this one is down.

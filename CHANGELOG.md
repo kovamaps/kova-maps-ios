@@ -6,6 +6,12 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 28 - 2026-11-15
+
+### Changed
+
+- **A place opened from Add Stop gets the real place card.** Build 27 opened a small page of its own. It is now the same card a place has everywhere else in the app (photo header, All Photos, hours, ratings, Look Around, Save, Share), shown inside the Add Stop sheet, with **Add Stop** where Directions would be, since Directions would throw the running trip away (`PlaceDetailContent.stopAction`). The card is handed the record the list already holds (`knownPlace`, `PlaceDetailViewModel.adopt`) rather than looking the place up again: that lookup is a paid request, and by name alone "bp" missed and fell back to a card with no photos.
+
 ## [1.0.0] build 27 - 2026-11-15
 
 ### Added

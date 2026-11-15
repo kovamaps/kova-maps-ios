@@ -11,6 +11,11 @@ struct PlaceDetailContent: View {
     /// Pulled down to the peek height: show the name and the three buttons, not a slice of
     /// the photo. Apple's peek is the title row, and the photo strip read as "trees".
     var isCollapsed = false
+    /// Set when the card is opened from Add Stop on a trip: the main button then reads
+    /// "Add Stop" and does this, since Directions would throw the running trip away.
+    var stopAction: (() -> Void)? = nil
+    /// The place, when the caller already holds Google's record of it.
+    var knownPlace: DetailedPlace? = nil
     let onClose: () -> Void
 
     @State private var viewModel = PlaceDetailViewModel()
@@ -52,6 +57,7 @@ struct PlaceDetailContent: View {
         .padding(.top, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: result.id) {
+            if let knownPlace { viewModel.adopt(knownPlace) }
             if viewModel.place == nil { await viewModel.load(for: result) }
         }
     }
@@ -115,7 +121,7 @@ struct PlaceDetailContent: View {
                         VStack(spacing: 14) {
                             Text(result.title).font(.title2.weight(.bold))
                             Button(action: openDirections) {
-                                Label("Directions", systemImage: "car.fill")
+                                Label(stopAction == nil ? "Directions" : "Add Stop", systemImage: stopAction == nil ? "car.fill" : "plus")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.white)
                                     .frame(maxWidth: .infinity)
@@ -150,8 +156,10 @@ struct PlaceDetailContent: View {
         }
         .task(id: result.id) {
             let request = MKLookAroundSceneRequest(coordinate: result.coordinate)
+            let isKnown = knownPlace?.isFromGoogle == true
+            if let knownPlace, isKnown { viewModel.adopt(knownPlace) }
             lookAroundScene = try? await request.scene
-            await viewModel.load(for: result)
+            if !isKnown { await viewModel.load(for: result) }
         }
         .fullScreenCover(item: $lightbox) { selection in
             PhotoLightbox(
@@ -297,8 +305,8 @@ struct PlaceDetailContent: View {
         HStack(spacing: 10) {
             Button(action: openDirections) {
                 VStack(spacing: 3) {
-                    Image(systemName: "car.fill").scaledFont(size: 17, weight: .semibold, relativeTo: .body)
-                    Text("Directions").font(.caption.weight(.semibold))
+                    Image(systemName: stopAction == nil ? "car.fill" : "plus").scaledFont(size: 17, weight: .semibold, relativeTo: .body)
+                    Text(stopAction == nil ? "Directions" : "Add Stop").font(.caption.weight(.semibold))
                 }
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
@@ -763,6 +771,7 @@ struct PlaceDetailContent: View {
     }
 
     private func openDirections() {
+        if let stopAction { return stopAction() }
         directionsViewModel.start(destination: result.mapItem, from: currentLocation)
     }
 }

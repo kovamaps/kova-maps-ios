@@ -16,6 +16,17 @@ final class PlaceDetailViewModel {
     /// asks it first. Apple is the fallback when there's no API key configured or the lookup
     /// fails — the card then renders name/category/address/phone only, which is genuinely all
     /// MapKit exposes, rather than showing an error over an otherwise usable place.
+    /// Shows a place that is already in hand (a result from Add Stop's list) rather than
+    /// looking it up again: the lookup is a paid request, and by name alone "bp" can miss.
+    func adopt(_ known: DetailedPlace) {
+        guard place?.id != known.id else { return }
+        reviewsTask?.cancel()
+        reviewsTask = nil
+        errorMessage = nil
+        isLoading = false
+        place = known
+    }
+
     func load(for result: SearchResult) async {
         isLoading = true
         errorMessage = nil

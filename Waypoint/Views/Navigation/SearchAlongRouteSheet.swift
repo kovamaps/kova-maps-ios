@@ -1,4 +1,5 @@
 import CoreLocation
+import MapKit
 import SwiftUI
 
 /// Categories, then the places of that kind on the road ahead, nearest first, each with how far
@@ -8,6 +9,10 @@ import SwiftUI
 /// screen asking for one to be picked.
 struct SearchAlongRouteSheet: View {
     let remainingCoordinates: [CLLocationCoordinate2D]
+    /// What the full place card needs when a result is opened.
+    let currentLocation: CLLocation?
+    let directionsViewModel: DirectionsViewModel
+    let favoritesStore: FavoritesStore
     let onAddStop: (CLLocationCoordinate2D) -> Void
     /// Search for any place as a stop, not only the kinds listed here.
     var onSearchAnywhere: () -> Void = {}
@@ -15,6 +20,9 @@ struct SearchAlongRouteSheet: View {
     @State private var viewModel = SearchAlongRouteViewModel()
     /// The place tapped into, shown on its own page with its photos before it is added.
     @State private var opened: SearchAlongRouteViewModel.Result?
+    /// Made once per opening: a `SearchResult` has a new identity each time it is built, and
+    /// the card reloads whenever that changes.
+    @State private var openedResult: SearchResult?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -31,18 +39,22 @@ struct SearchAlongRouteSheet: View {
             .navigationTitle("Add Stop")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: Binding(get: { opened != nil }, set: { if !$0 { opened = nil } })) {
-                if let opened {
-                    AlongRouteStopDetail(
-                        place: opened.place, position: opened.position,
-                        symbol: viewModel.selectedCategory?.symbol ?? "mappin",
-                        photoURLs: (opened.place.photos ?? []).prefix(3).compactMap {
-                            viewModel.photoURL(photoName: $0.name, maxWidthPx: 800)
-                        }
-                    ) {
-                        guard let coordinate = opened.place.coordinate else { return }
-                        onAddStop(coordinate)
-                        dismiss()
-                    }
+                if let opened, let openedResult, let coordinate = opened.place.coordinate {
+                    // The same card a place gets anywhere else in the app, with Add Stop where
+                    // Directions would be.
+                    PlaceDetailContent(
+                        result: openedResult,
+                        currentLocation: currentLocation,
+                        directionsViewModel: directionsViewModel,
+                        favoritesStore: favoritesStore,
+                        stopAction: {
+                            onAddStop(coordinate)
+                            dismiss()
+                        },
+                        knownPlace: opened.place,
+                        onClose: { self.opened = nil }
+                    )
+                    .toolbar(.hidden, for: .navigationBar)
                 }
             }
             .toolbar {
@@ -55,6 +67,12 @@ struct SearchAlongRouteSheet: View {
                 }
             }
         }
+    }
+
+    private static func searchResult(for place: DetailedPlace, at coordinate: CLLocationCoordinate2D) -> SearchResult {
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
+        item.name = place.displayName?.text
+        return SearchResult(mapItem: item)
     }
 
     private var categoryGrid: some View {
@@ -117,7 +135,11 @@ struct SearchAlongRouteSheet: View {
                 AlongRouteResultRow(place: result.place, position: result.position,
                                     symbol: viewModel.selectedCategory?.symbol,
                                     photoURL: viewModel.photoURL(for: result.place),
-                                    onOpen: { opened = result }) {
+                                    onOpen: {
+                                        guard let coordinate = result.place.coordinate else { return }
+                                        openedResult = Self.searchResult(for: result.place, at: coordinate)
+                                        opened = result
+                                    }) {
                     guard let coordinate = result.place.coordinate else { return }
                     onAddStop(coordinate)
                     dismiss()
@@ -215,88 +237,5 @@ private struct AlongRouteFacts: View {
         }
         .font(.caption)
         .foregroundStyle(.secondary)
-    }
-}
-
-/// One place on the way, opened from the list: its photos, how far it is, its hours, and the
-/// button that adds it. Enough to tell this bp from the next one without leaving the trip.
-private struct AlongRouteStopDetail: View {
-    let place: DetailedPlace
-    let position: AlongRoute.Position
-    let symbol: String
-    let photoURLs: [URL]
-    let onAdd: () -> Void
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                photos
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(place.displayName?.text ?? "Unknown").font(.title2.bold())
-                    if let type = place.primaryTypeDisplayName?.text {
-                        Text(type).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    Text(AlongRoute.text(for: position)).font(.subheadline.weight(.medium))
-                    AlongRouteFacts(place: place)
-                    if let address = place.formattedAddress {
-                        Label(address, systemImage: "mappin.and.ellipse").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    if let today = todaysHours {
-                        Label(today, systemImage: "clock").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.horizontal)
-                if place.isFromGoogle { GoogleMapsAttribution().padding(.horizontal) }
-            }
-            .padding(.vertical)
-        }
-        .safeAreaInset(edge: .bottom) {
-            Button(action: onAdd) {
-                Label("Add Stop", systemImage: "plus").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 6)
-            }
-            .buttonStyle(.glassProminent)
-            .padding()
-            .accessibilityIdentifier("addOpenedAlongRouteStop")
-        }
-        .navigationTitle(place.displayName?.text ?? "Stop")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    @ViewBuilder
-    private var photos: some View {
-        if photoURLs.isEmpty {
-            let icon = PlaceCategoryIcon.icon(for: place.displayName?.text ?? "")
-            ZStack {
-                Rectangle().fill(icon.color.gradient)
-                Image(systemName: symbol).font(.system(size: 44)).foregroundStyle(.white)
-            }
-            .frame(height: 150)
-            .clipShape(.rect(cornerRadius: 18))
-            .padding(.horizontal)
-        } else {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(photoURLs, id: \.self) { url in
-                        GooglePhotoImage(url: url) { phase in
-                            if case .success(let image) = phase {
-                                image.resizable().scaledToFill()
-                            } else {
-                                Rectangle().fill(.quaternary)
-                            }
-                        }
-                        .frame(width: photoURLs.count == 1 ? 340 : 280, height: 200)
-                        .clipShape(.rect(cornerRadius: 18))
-                    }
-                }
-                .padding(.horizontal)
-            }
-        }
-    }
-
-    /// Google lists the week Monday first; today's line is the one a driver needs.
-    private var todaysHours: String? {
-        guard let lines = place.currentOpeningHours?.weekdayDescriptions, lines.count == 7 else { return nil }
-        let weekday = Calendar.current.component(.weekday, from: Date())   // 1 is Sunday
-        return lines[(weekday + 5) % 7]
     }
 }
