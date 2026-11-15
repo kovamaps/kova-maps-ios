@@ -98,6 +98,15 @@ final class LocationManager: NSObject {
         streamTask?.cancel()
     }
 
+    /// Ends the stream `startUpdating` runs, so whoever started it can be let go. Without this
+    /// the stream never ended, and held its owner for the life of the app.
+    func stop() {
+        isRestartingForConfiguration = false
+        streamTask?.cancel()
+        streamTask = nil
+        manager.stopUpdatingHeading()
+    }
+
     /// Streams location updates until permission is revoked or the task is cancelled.
     func startUpdating(onLocation: @escaping (CLLocation) -> Void) async {
         if CLLocationManager.headingAvailable() {

@@ -135,4 +135,17 @@ final class CarPlaySceneTests: XCTestCase {
         XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 20.1), 825, accuracy: 1, "45 mph")
         XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 31), 1_100, "70 mph")
     }
+
+    func testTheDotIsPutBackOnTheRoad() throws {
+        // A road running east, then north: a right-angle corner at (28.5, -81.8).
+        let path = [CLLocationCoordinate2D(latitude: 28.5, longitude: -81.801),
+                    CLLocationCoordinate2D(latitude: 28.5, longitude: -81.8),
+                    CLLocationCoordinate2D(latitude: 28.501, longitude: -81.8)]
+        // Cutting the corner, about 5 m inside it.
+        let cut = try XCTUnwrap(MapboxGlideDriver.snapped(lat: 28.50005, lon: -81.80005, to: path, within: 15))
+        let onFirst = abs(cut.lat - 28.5) < 1e-9, onSecond = abs(cut.lon - -81.8) < 1e-9
+        XCTAssertTrue(onFirst || onSecond, "on one of the two roads")
+        XCTAssertNil(MapboxGlideDriver.snapped(lat: 28.51, lon: -81.79, to: path, within: 15), "too far off to be the same road")
+        XCTAssertNil(MapboxGlideDriver.snapped(lat: 28.5, lon: -81.8, to: [path[0]], within: 15))
+    }
 }

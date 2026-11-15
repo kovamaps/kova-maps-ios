@@ -766,6 +766,13 @@ enum MapboxFrameRate {
 final class MapboxGlideDriver: NSObject {
     var followsCamera = true { didSet { applied = nil; link?.preferredFrameRateRange = frameRateRange; wake() } }
     var courseUp = false { didSet { wake() } }
+    /// Seconds for a zoom change to settle. Longer on the car's map, where the zoom follows
+    /// speed and a quick change reads as the map lurching.
+    var zoomSettleSeconds = 0.4
+    /// Holds the dot on the road it is following. The dot eases toward its predicted place
+    /// in a straight line, which lags a few metres and cuts across the inside of a bend or a
+    /// roundabout; with this on, it is put back on the path after each step.
+    var keepsToPath = false
     private var link: CADisplayLink?
     /// How long nothing visible has moved. Past `idleSecondsBeforePause` the link pauses, so a
     /// parked phone isn't redrawing the map; any new input wakes it. Counted in time, not
@@ -798,7 +805,7 @@ final class MapboxGlideDriver: NSObject {
     private var lastTick = 0.0
     private var primed = false
 
-    func start(map: MapboxMap, feed: MapboxPuckFeed, fix: MapboxPuckState?) {
+    func start(map: MapboxMap, feed: MapboxPuckFeed, fix: MapboxPuckState?, screen: UIScreen? = nil) {
         stop()
         self.map = map
         self.feed = feed
@@ -811,7 +818,11 @@ final class MapboxGlideDriver: NSObject {
         primed = false
         if let fix { setFix(fix) }
         lastTick = CACurrentMediaTime()
-        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        // On the screen the map is on. A plain display link follows the phone's screen: for the
+        // car's map that is a different clock from the one drawing the map, and one that may
+        // slow or stop with the phone locked in a pocket.
+        let link = screen?.displayLink(withTarget: self, selector: #selector(tick(_:)))
+            ?? CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.preferredFrameRateRange = frameRateRange
         link.add(to: .main, forMode: .common)
         self.link = link
@@ -899,6 +910,39 @@ final class MapboxGlideDriver: NSObject {
         }
     }
 
+    /// Takes the camera back after something else moved it (the whole-route view), easing
+    /// from where it is now instead of jumping to where it last was.
+    func resumeFollowing() {
+        guard let map else { return }
+        let camera = map.cameraState
+        zoom = camera.zoom; bearing = camera.bearing; pitch = camera.pitch
+        padding = camera.padding
+        recenterOrigin = camera.center
+        recenterTime = CACurrentMediaTime()
+        followsCamera = true
+    }
+
+    /// The point on `path` nearest `(lat, lon)`, if within `limit` metres of it.
+    nonisolated static func snapped(lat: Double, lon: Double, to path: [CLLocationCoordinate2D],
+                                    within limit: Double) -> (lat: Double, lon: Double)? {
+        guard path.count > 1 else { return nil }
+        let scale = cos(lat * .pi / 180)
+        var best: (distance: Double, lat: Double, lon: Double)?
+        for index in 0..<(path.count - 1) {
+            let a = path[index], b = path[index + 1]
+            let bx = (b.longitude - a.longitude) * scale, by = b.latitude - a.latitude
+            let px = (lon - a.longitude) * scale, py = lat - a.latitude
+            let length = bx * bx + by * by
+            let t = length > 0 ? min(1, max(0, (px * bx + py * by) / length)) : 0
+            let qLat = a.latitude + (b.latitude - a.latitude) * t
+            let qLon = a.longitude + (b.longitude - a.longitude) * t
+            let distance = metres(fromLat: lat, lon: lon, toLat: qLat, lon: qLon)
+            if best == nil || distance < best!.distance { best = (distance, qLat, qLon) }
+        }
+        guard let best, best.distance <= limit else { return nil }
+        return (best.lat, best.lon)
+    }
+
     func setTarget(_ options: CameraOptions, fix state: MapboxPuckState?) {
         wake()
         applied = nil
@@ -936,6 +980,10 @@ final class MapboxGlideDriver: NSObject {
                       puck: puckBearing, padding: padding)
         shownLat += (predictedLat - shownLat) * follow
         shownLon += (predictedLon - shownLon) * follow
+        if keepsToPath, let onPath = Self.snapped(lat: shownLat, lon: shownLon, to: fix.predictionPath, within: 15) {
+            shownLat = onPath.lat
+            shownLon = onPath.lon
+        }
 
         if let target {
             let settle = 1 - exp(-dt / 0.4)
@@ -945,7 +993,7 @@ final class MapboxGlideDriver: NSObject {
                 padding.left += (p.left - padding.left) * settle
                 padding.right += (p.right - padding.right) * settle
             }
-            if let z = target.zoom { zoom += (z - zoom) * settle }
+            if let z = target.zoom { zoom += (z - zoom) * (1 - exp(-dt / zoomSettleSeconds)) }
             if let p = target.pitch { pitch += (p - pitch) * settle }
             // Hold the route camera's commanded bearing until motion prediction has enough
             // signal to provide a stable course. Without this fallback, a fresh/slow GPS fix

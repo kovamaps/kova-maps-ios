@@ -6,6 +6,31 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 39 - 2026-11-15
+
+Build 38 was run on Apple's CarPlay Simulator from the iPhone Duo: the limit sign and the speed show together, the route is cut at the dot, the picture changed on 225 of 239 recorded frames (longest hold a sixth of a second), and the load was 15% of a core. It was then reviewed by two other models (GPT 6.1 and Claude Opus 5.5) working from the code alone. Both rated it 5 of 10 for correctness, 7 for the smoothness design and 7 for polish. What follows is what at least two of the three agreed on.
+
+### Fixed
+
+- **Disconnecting the car left its map and controller alive.** The location stream never ended and held the controller; the glide's display link held the map. After a disconnect the leftover controller restarted the glide on the next fix, on a map no longer on any screen, and every reconnect added another. The stream can now be stopped (`LocationManager.stop`), and the car's controller and map are torn down on disconnect.
+- **The dot and camera were timed by the phone's screen, not the car's.** The glide used a plain display link, which follows the phone's display: a different clock from the one drawing the car's map, and one that may stop with the phone locked. It now runs on the screen the map is on. Not yet tested with the phone locked.
+- **In the whole-route view the dot, the line and the speed froze,** and coming back from it the camera jumped. They keep following the car now; only the camera holds still, and it eases back from where it is.
+- **Adding a stop and ending the trip before the directions came back could start the trip again.** The answer is applied only to the trip it was asked for.
+- **Stopped at a light, GPS wander read as a few mph.** A real zero stays zero.
+- **The dot could vanish after a day or night switch while stopped.**
+- A limit could be written back after the trip had cleared it; the route's remaining points were copied on every fix to take 64 of them.
+
+### Changed
+
+- **The dot is held on the road through a bend.** It eased toward its predicted place in a straight line, a few metres behind, which cut across the inside of a corner or a roundabout. On the car's map it is put back on the path after each step, and the path it follows is rounded the way the drawn line is, so the two keep one shape.
+- The car's zoom changes with speed over 2.5 seconds, not 0.4, and only when it would change by a tenth.
+
+### Not done from the review
+
+- A cap on how fast the map turns, and a gentler correction when a new fix lands behind the prediction. Both are tuning that needs a route with a roundabout to judge.
+- Whether a half-size logo meets Mapbox's attribution terms was raised and is not confirmed.
+
+
 ## [1.0.0] build 38 - 2026-11-15
 
 Build 37 was run on Apple's CarPlay Simulator from the iPhone Duo with Kova closed on the phone. The speed limit still did not show, and the cause turned out to be older than the fix in 37.

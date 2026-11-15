@@ -42,6 +42,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         didDisconnectInterfaceController interfaceController: CPInterfaceController,
         from window: CPWindow
     ) {
+        // Stop the glide first: its display link holds it, and it holds the map, so letting go
+        // of the controller alone left both alive and drawing after every disconnect.
+        controller?.tearDown()
+        mapViewController?.tearDown()
         controller = nil
         mapViewController = nil
         CarScreen.shared.isConnected = false

@@ -56,6 +56,9 @@ final class CarPlayController: NSObject {
     private let favorites = FavoritesStore()
     private let recents = RecentSearchesStore()
     private let alongRoute = SearchAlongRouteViewModel()
+    private var stopRequest: Task<Void, Never>?
+    private var trackingTask: Task<Void, Never>?
+    private var limitRequest: Task<Void, Never>?
     /// The car looks the posted limit up itself. It was read from the phone's screen, which
     /// only looks limits up while it is on show: with Kova opened from the car and the phone
     /// in a pocket, the car's map had no limit at all (seen on build 36).
@@ -106,7 +109,7 @@ final class CarPlayController: NSObject {
         syncWithTrip()
 
         locationManager.requestPermission()
-        Task { await startTrackingLocation() }
+        trackingTask = Task { [weak self] in await self?.startTrackingLocation() }
     }
 
     // MARK: - Map template chrome
@@ -287,9 +290,14 @@ final class CarPlayController: NSObject {
         // Where the car is on the route, not the raw fix: limits are stored along the road's
         // centreline.
         let onRoad = navigation.matchedCoordinate.map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) } ?? location
-        Task { [weak self] in
+        // One at a time: answers arriving out of order could put a limit back after the trip
+        // had cleared it.
+        guard limitRequest == nil else { return }
+        limitRequest = Task { [weak self] in
             guard let self else { return }
+            defer { self.limitRequest = nil }
             await self.speedLimits.refreshIfNeeded(at: onRoad)
+            guard !Task.isCancelled, self.navigationSession != nil else { return }
             let limit = self.speedLimits.display
             if CarScreen.shared.speedLimit != limit?.value { CarScreen.shared.speedLimit = limit?.value }
             if let unit = limit?.unit, CarScreen.shared.speedLimitUnit != unit { CarScreen.shared.speedLimitUnit = unit }
@@ -297,7 +305,6 @@ final class CarPlayController: NSObject {
     }
 
     private func follow(_ location: CLLocation) {
-        guard !isShowingOverview else { return }
         let live = navigation.route.map {
             MapboxLiveRoute(routeID: $0.id, coordinates: $0.coordinates,
                             spans: RemoteFlags.allows(.trafficColoring)
@@ -307,7 +314,30 @@ final class CarPlayController: NSObject {
         mapViewController.follow(location, matchedCourse: navigation.matchedCourse,
                                  heading: locationManager.currentHeading,
                                  route: live, matched: navigation.matchedCoordinate,
-                                 path: Array(navigation.remainingCoordinates.prefix(64)))
+                                 path: Self.pathAhead(navigation),
+                                 followsCamera: !isShowingOverview)
+    }
+
+    /// The next 64 points of the route, without copying the rest of it first.
+    private static func pathAhead(_ navigation: NavigationViewModel) -> [CLLocationCoordinate2D] {
+        guard let coordinates = navigation.route?.coordinates, coordinates.indices.contains(navigation.progressIndex) else { return [] }
+        let start = navigation.progressIndex
+        // Rounded the way the drawn line is, so the dot and the line follow one shape through
+        // a corner or a roundabout.
+        return RoundedPathCache.rounded(Array(coordinates[start..<min(coordinates.count, start + 64)]))
+    }
+
+    /// Called when the car disconnects.
+    func tearDown() {
+        stopRequest?.cancel()
+        stopRequest = nil
+        limitRequest?.cancel()
+        limitRequest = nil
+        // The location stream never ends on its own, and it held this controller: left running,
+        // the controller outlived the car and restarted the map's glide on the next fix.
+        trackingTask?.cancel()
+        trackingTask = nil
+        locationManager.stop()
     }
 
     func updateSafeArea(_ insets: UIEdgeInsets) {
@@ -428,13 +458,21 @@ final class CarPlayController: NSObject {
         guard !phoneReroutes, let origin = locationManager.currentLocation?.coordinate else { return }
         let destination = MKMapItem(placemark: MKPlacemark(coordinate: navigation.destinationCoordinate))
         let stops = navigation.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
-        Task {
-            guard let route = try? await routesService.computeRoutes(from: origin, to: destination, stops: stops,
-                                                                    transportType: .automobile).first else {
-                presentAlert("Couldn't add that stop right now.")
+        // One at a time, and only applied to the trip it was asked for: ended or replaced
+        // while the directions were on their way, the answer would have started a trip again.
+        stopRequest?.cancel()
+        let tripID = navigation.route?.id
+        stopRequest = Task { [weak self] in
+            guard let self else { return }
+            let route = try? await self.routesService.computeRoutes(from: origin, to: destination, stops: stops,
+                                                                    transportType: .automobile).first
+            guard !Task.isCancelled, self.navigationSession != nil, self.navigation.isActive,
+                  self.navigation.route?.id == tripID else { return }
+            guard let route else {
+                self.presentAlert("Couldn't add that stop right now.")
                 return
             }
-            navigation.reroute(to: route)
+            self.navigation.reroute(to: route)
         }
     }
 
@@ -663,6 +701,10 @@ final class CarPlayController: NSObject {
         shownRouteID = nil
         speedLimits.reset()
         CarScreen.shared.speedLimit = nil
+        stopRequest?.cancel()
+        stopRequest = nil
+        limitRequest?.cancel()
+        limitRequest = nil
         isShowingOverview = false
         // The speaker button mutes one trip; the next starts from the setting again.
         CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)

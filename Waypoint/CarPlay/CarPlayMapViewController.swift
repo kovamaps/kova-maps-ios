@@ -73,6 +73,7 @@ final class CarPlayMapViewController: UIViewController {
     private var isGliding = false
     private var lastPuck: MapboxPuckState?
     private var lastSpeed: Double = -1
+    private var heldFollowDistance: CLLocationDistance = 550
     /// Green where the trees are, as on the phone and on Apple's car map. Flat pictures laid
     /// under the roads, nine at most: cheap next to anything drawn in 3D.
     private let green = GreenCoverService()
@@ -174,7 +175,6 @@ final class CarPlayMapViewController: UIViewController {
         if let host = speedLimitHost {
             host.rootView = badge
             host.view.isHidden = false
-            host.view.invalidateIntrinsicContentSize()
         } else {
             let host = UIHostingController(rootView: badge)
             // Sized by its content, and resized when the content changes. Without this the
@@ -182,6 +182,7 @@ final class CarPlayMapViewController: UIViewController {
             // 32 to 34 (so the speed never appeared), the speed alone in 35 to 37 (so the
             // sign never did).
             host.sizingOptions = [.intrinsicContentSize]
+            host.safeAreaRegions = []
             host.view.backgroundColor = .clear
             host.view.translatesAutoresizingMaskIntoConstraints = false
             host.view.isUserInteractionEnabled = false
@@ -218,7 +219,12 @@ final class CarPlayMapViewController: UIViewController {
 
     private func syncOverlays() {
         puckFeed.routeLine.styleReloaded()
-        if let lastPuck, !isGliding { puckFeed.push(lastPuck) }
+        // Gliding or not: a glide at rest has paused, and would leave the map without a dot
+        // until the next fix.
+        if let lastPuck {
+            puckFeed.push(lastPuck)
+            if isGliding { glide.setFix(lastPuck) }
+        }
         syncGreen()
         syncTrees()
         syncWideRoads()
@@ -273,7 +279,18 @@ final class CarPlayMapViewController: UIViewController {
             .lineBorderColor(StyleColor(UIColor(red: 0.02, green: 0.30, blue: 0.75, alpha: 1))).lineBorderWidth(1.5)]
     }
 
-    func clearRoute() { draw(route: []) }
+    func clearRoute() {
+        // Even with no fix to recentre on: the live line and the glide end with the trip.
+        setDriving(false)
+        draw(route: [])
+    }
+
+    /// Called when the car disconnects.
+    func tearDown() {
+        glide.stop()
+        isGliding = false
+        puckFeed.routeLine.set(nil)
+    }
 
     func showWholeRoute() {
         guard routeCoordinates.count > 1 else { return }
@@ -321,7 +338,9 @@ final class CarPlayMapViewController: UIViewController {
 
     func follow(_ location: CLLocation, matchedCourse: CLLocationDirection?, heading: CLLocationDirection?,
                 route: MapboxLiveRoute? = nil, matched: CLLocationCoordinate2D? = nil,
-                path: [CLLocationCoordinate2D] = []) {
+                path: [CLLocationCoordinate2D] = [], followsCamera: Bool = true) {
+        // Not on a map that has left the car's screen.
+        guard view.window != nil else { return }
         setDriving(true)
         // This is called on compass changes as well as on fixes, several times for one fix.
         // Only a new fix says anything about speed; between fixes the last answer stands.
@@ -332,9 +351,15 @@ final class CarPlayMapViewController: UIViewController {
             metresPerSecond = location.speed
             // Some fixes carry no speed (negative, or zero from a simulated drive): work it
             // out from the last fix then.
+            // A real zero stands: stopped at a light, GPS wanders a metre or two a second and
+            // that must not read as motion. A zero while covering ground faster than a walk is
+            // a replay with no speed in it.
             if metresPerSecond <= 0, let last = lastFix {
                 let seconds = location.timestamp.timeIntervalSince(last.timestamp)
-                if seconds > 0.2, seconds < 5 { metresPerSecond = location.distance(from: last) / seconds }
+                if seconds > 0.2, seconds < 5 {
+                    let derived = location.distance(from: last) / seconds
+                    if metresPerSecond < 0 || derived > 3 { metresPerSecond = derived } else { metresPerSecond = 0 }
+                }
             }
             lastFix = location
             lastSpeed = metresPerSecond
@@ -344,7 +369,10 @@ final class CarPlayMapViewController: UIViewController {
         if speed != shownSpeed { shownSpeed = speed; syncSpeedLimit() }
         plantTrees(around: location.coordinate)
         green.refresh(around: location.coordinate)
-        let zoom = MapboxCameraBridge.zoom(distance: Self.followDistance(metresPerSecond: max(lastSpeed, 0)),
+        // Held until it would change by a tenth, so the map is not zooming on every fix.
+        let wanted = Self.followDistance(metresPerSecond: max(lastSpeed, 0))
+        if abs(wanted - heldFollowDistance) > heldFollowDistance * 0.1 { heldFollowDistance = wanted }
+        let zoom = MapboxCameraBridge.zoom(distance: heldFollowDistance,
                                            latitude: location.coordinate.latitude,
                                            height: max(view.bounds.height, 1))
         let bearing = Self.followBearing(matchedCourse: matchedCourse, course: location.course,
@@ -360,17 +388,25 @@ final class CarPlayMapViewController: UIViewController {
                                                                width: view.bounds.width),
                                    zoom: zoom, bearing: bearing, pitch: 45)
         if !isGliding {
-            glide.start(map: mapView.mapboxMap, feed: puckFeed, fix: state)
+            glide.start(map: mapView.mapboxMap, feed: puckFeed, fix: state, screen: view.window?.screen)
             glide.courseUp = true
+            glide.keepsToPath = true
+            glide.zoomSettleSeconds = 2.5
             isGliding = true
         }
-        glide.followsCamera = true
-        // Called on compass changes too, several times a fix: only a new state is news.
+        // Setting these wakes the driver and clears what it last applied, so only on a change.
+        // With the whole route on show the dot, the line and the speed still follow the car;
+        // only the camera is left alone.
+        let resumed = followsCamera && !glide.followsCamera
+        if resumed { glide.resumeFollowing() } else if glide.followsCamera != followsCamera { glide.followsCamera = followsCamera }
         if state != lastPuck {
             lastPuck = state
             glide.setFix(state)
+            if followsCamera { glide.setTarget(camera, fix: state) }
+        } else if resumed {
+            // Back from the whole-route view on the same fix: the camera still needs its target.
+            glide.setTarget(camera, fix: state)
         }
-        glide.setTarget(camera, fix: state)
     }
 
     /// Below this a GPS course is noise: stopped at a light it swings to any direction.
