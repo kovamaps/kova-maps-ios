@@ -104,6 +104,10 @@ final class CarScreen {
     var speedLimit: Int?
     var speedLimitUnit = "mph"
 
+    /// Voice muted for this trip, from the speaker button on the car's map. The car and the
+    /// phone each have a voice; both follow this.
+    var isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
+
     #if DEBUG
     /// `-WaypointDebugCarConnected YES` pretends a car screen is connected, so what the phone
     /// does during a car trip can be checked on a simulator, which cannot run CarPlay.

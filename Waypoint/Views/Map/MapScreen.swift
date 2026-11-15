@@ -727,6 +727,17 @@ struct MapScreen: View {
             CarScreen.shared.speedLimit = limit?.value
             CarScreen.shared.speedLimitUnit = limit?.unit ?? "mph"
         }
+        .onChange(of: CarScreen.shared.isVoiceMuted) { _, muted in
+            voiceGuidance.isMuted = muted
+        }
+        .onChange(of: carHasTheMap) { _, hasIt in
+            // The phone's map is built afresh when the car gives it back, and a fresh map opens
+            // on its built-in starting point (lower Manhattan). Seen on 2026-11-15: a trip
+            // ended in Florida and the phone came back looking at New York. Give it somewhere
+            // to open: where the phone is.
+            guard !hasIt, let location = viewModel.currentLocation else { return }
+            viewModel.centerCamera(on: location.coordinate)
+        }
         .overlay {
             if carHasTheMap {
                 CarTripPhoneView(navigation: navigationViewModel, onEndRoute: endRoute)

@@ -126,7 +126,15 @@ final class CarPlayController: NSObject {
             overview.image = UIImage(systemName: isShowingOverview
                                      ? "location.north.line.fill"
                                      : "point.topleft.down.to.point.bottomright.curvepath")
-            mapTemplate.mapButtons = [overview]
+            // And the voice, as Apple's car map has it: the one control a driver reaches for
+            // mid-trip that is not about the map.
+            let mute = CPMapButton { [weak self] _ in
+                CarScreen.shared.isVoiceMuted.toggle()
+                self?.voice.isMuted = CarScreen.shared.isVoiceMuted
+                self?.configureButtons()
+            }
+            mute.image = UIImage(systemName: CarScreen.shared.isVoiceMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+            mapTemplate.mapButtons = [mute, overview]
             mapTemplate.leadingNavigationBarButtons = []
             // The one thing in the bar, which shows on a tap and hides again. Found on Apple's
             // CarPlay Simulator on 2026-11-15: a trip could be started from the car and then
@@ -564,6 +572,9 @@ final class CarPlayController: NSObject {
         shownStepIndex = nil; shownTripEstimate = nil; shownStepEstimate = nil
         shownRouteID = nil
         isShowingOverview = false
+        // The speaker button mutes one trip; the next starts from the setting again.
+        CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
+        voice.resetToPreference()
         configureButtons()
         mapViewController.clearRoute()
         if let location = locationManager.currentLocation { mapViewController.center(on: location) }

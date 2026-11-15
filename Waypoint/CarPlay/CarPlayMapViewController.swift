@@ -59,7 +59,9 @@ final class CarPlayMapViewController: UIViewController {
     private var isDriving = false
     /// The posted limit, top right of the map while driving, as Google's car map shows it.
     /// Drawn on the map's own view: CarPlay's templates have no place for one.
-    private var speedLimitHost: UIHostingController<SpeedLimitSign>?
+    private var speedLimitHost: UIHostingController<CarSpeedBadge>?
+    /// The car's speed in the shown unit, nil below walking pace or without a fix.
+    private var shownSpeed: Int?
 
     /// The driving view on a car screen sits just under zoom 15, where the phone's trees would
     /// still be hidden.
@@ -142,16 +144,18 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     private func syncSpeedLimit() {
-        guard isDriving, let limit = CarScreen.shared.speedLimit else {
+        let limit = CarScreen.shared.speedLimit
+        guard isDriving, limit != nil || shownSpeed != nil else {
             speedLimitHost?.view.isHidden = true
             return
         }
-        let sign = SpeedLimitSign(speedLimit: limit, unitLabel: CarScreen.shared.speedLimitUnit)
+        let unit = limit == nil ? (Preferences.usesMiles() ? "mph" : "km/h") : CarScreen.shared.speedLimitUnit
+        let badge = CarSpeedBadge(limit: limit, speed: shownSpeed, unit: unit)
         if let host = speedLimitHost {
-            host.rootView = sign
+            host.rootView = badge
             host.view.isHidden = false
         } else {
-            let host = UIHostingController(rootView: sign)
+            let host = UIHostingController(rootView: badge)
             host.view.backgroundColor = .clear
             host.view.translatesAutoresizingMaskIntoConstraints = false
             host.view.isUserInteractionEnabled = false
@@ -164,6 +168,13 @@ final class CarPlayMapViewController: UIViewController {
             host.didMove(toParent: self)
             speedLimitHost = host
         }
+    }
+
+    /// The speed to show for a fix: whole units, and nothing below 3 mph, where GPS speed is
+    /// noise and a parked car would read 1.
+    static func shownSpeed(metresPerSecond: Double, miles: Bool) -> Int? {
+        guard metresPerSecond.isFinite, metresPerSecond >= 1.4 else { return nil }
+        return Int((metresPerSecond * (miles ? 2.23694 : 3.6)).rounded())
     }
 
     private func syncOverlays() {
@@ -246,6 +257,9 @@ final class CarPlayMapViewController: UIViewController {
 
     func follow(_ location: CLLocation, matchedCourse: CLLocationDirection?, heading: CLLocationDirection?) {
         setDriving(true)
+        let speed = Self.shownSpeed(metresPerSecond: location.speed,
+                                    miles: CarScreen.shared.speedLimit == nil ? Preferences.usesMiles() : CarScreen.shared.speedLimitUnit == "mph")
+        if speed != shownSpeed { shownSpeed = speed; syncSpeedLimit() }
         plantTrees(around: location.coordinate)
         let zoom = MapboxCameraBridge.zoom(distance: Self.followDistance, latitude: location.coordinate.latitude,
                                            height: max(view.bounds.height, 1))
@@ -287,5 +301,37 @@ final class CarPlayMapViewController: UIViewController {
         guard factor.isFinite, factor > 0 else { return }
         mapView.camera.ease(to: CameraOptions(zoom: min(22, max(0, mapView.mapboxMap.cameraState.zoom - log2(factor)))),
                             duration: 0.3)
+    }
+}
+
+/// The posted limit and the car's own speed, top right of the car's map, as Google's car map
+/// has them. The speed turns red over the limit. Smaller than the phone's sign: it sits over
+/// road the driver wants to see.
+struct CarSpeedBadge: View {
+    let limit: Int?
+    let speed: Int?
+    let unit: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let limit {
+                SpeedLimitSign(speedLimit: limit, unitLabel: unit)
+                    .scaleEffect(0.72)
+                    .frame(width: 50, height: 64)
+            }
+            if let speed {
+                VStack(spacing: 0) {
+                    Text("\(speed)")
+                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(limit.map { speed > $0 } == true ? Color.red : Color.white)
+                    Text(unit).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
+                }
+                .frame(minWidth: 48)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 6)
+                .background(Color.black.opacity(0.72), in: .rect(cornerRadius: 12))
+            }
+        }
     }
 }

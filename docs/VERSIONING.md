@@ -68,5 +68,6 @@ public release once every platform is on it.
 | 29 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b29`. Both maps draw at 30 a second with a car connected; car trip preview fixed (shown, with time and distance, framed); car map follows the car's day and night |
 | 30 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b30`. With a car connected the phone shows the turn list and no map, as Apple Maps does; fewer buttons on the car screen |
 | 31 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b31`. End button and speed limit sign on the car screen; build 30 measured at 15 to 20% of a core on a car trip, from 50 to 70% |
+| 32 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b32`. Car map shows your speed beside the limit and a voice mute button; phone map reopens where you are after a car trip. Build 31 is the public one |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

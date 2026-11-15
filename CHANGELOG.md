@@ -6,6 +6,20 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 32 - 2026-11-15
+
+Build 31 was run on Apple's CarPlay Simulator from the iPhone Duo: the speed limit sign and the End button both work, the load on a car trip was 16 to 17% of a core, and build 31 was added to the public Kova Beta group.
+
+### Fixed
+
+- **After a car trip the phone's map came back looking at lower Manhattan.** The phone's map is rebuilt when the car hands it back, and a new map opens on its built-in starting point. It now opens where the phone is.
+
+### Added
+
+- **Your speed beside the limit on the car's map,** red when over, as Google's car map shows it. The sign is smaller than in build 31, where it covered more road than it should.
+- **A speaker button on the car's map** that mutes the voice for the trip, as Apple's car map has. The phone's voice follows it.
+
+
 ## [1.0.0] build 31 - 2026-11-15
 
 Build 30 was run on Apple's CarPlay Simulator from the iPhone Duo, in the car's night mode, over the Mascotte to Orlando airport drive.
