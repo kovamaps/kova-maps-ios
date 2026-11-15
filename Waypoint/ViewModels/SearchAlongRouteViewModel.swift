@@ -140,6 +140,10 @@ final class SearchAlongRouteViewModel {
         return Array(kept.sorted { $0.position.metresAhead < $1.position.metresAhead }.prefix(limit))
     }
 
+    func photoURL(photoName: String, maxWidthPx: Int) -> URL? {
+        service.photoURL(photoName: photoName, maxWidthPx: maxWidthPx)
+    }
+
     func photoURL(for place: DetailedPlace, maxWidthPx: Int = 400) -> URL? {
         guard let photo = place.photos?.first else { return nil }
         return service.photoURL(photoName: photo.name, maxWidthPx: maxWidthPx)

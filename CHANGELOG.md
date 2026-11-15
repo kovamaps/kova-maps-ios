@@ -6,6 +6,12 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 27 - 2026-11-15
+
+### Added
+
+- **Add Stop shows each place's photo and opens it.** Every result had the same red pin, so one bp could not be told from the next. A result now shows the place's own photo where Google has one (a bp shows its canopy and sign) and the category's symbol where it does not. Tapping the row opens the place inside the same sheet: up to three photos, how far ahead and off route it is, rating and review count, Open or Closed, today's hours, the address, and an Add Stop button. The Add button on the row still adds it in one tap. Photos are billed once each and then kept on disk.
+
 ## [1.0.0] build 26 - 2026-11-15
 
 ### Changed
