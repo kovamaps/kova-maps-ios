@@ -78,44 +78,49 @@ final class SearchAlongRouteViewModel {
     private var searchTask: Task<Void, Never>?
 
     func select(_ category: Category, along remainingCoordinates: [CLLocationCoordinate2D]) {
-        selectedCategory = category
         searchTask?.cancel()
-        searchTask = Task {
-            isLoading = true
-            errorMessage = nil
-            results = []
-            defer { isLoading = false }
+        searchTask = Task { _ = await search(category, along: remainingCoordinates) }
+    }
 
-            let points = AlongRoute.samplePoints(on: remainingCoordinates)
-            guard let nearest = points.first else {
-                errorMessage = "Not enough of the route left to search ahead."
-                return
-            }
-            var places: [DetailedPlace] = []
-            var failed = false
-            do {
-                places = try await service.searchNearby(includedTypes: category.placeTypes, coordinate: nearest,
-                                                        radius: 4000, maxResults: 8)
-            } catch {
-                failed = true
-            }
-            guard !Task.isCancelled else { return }
-            // Apple's search fills in when Google's has nothing or is unreachable, and covers
-            // the points further down the road.
-            let free = freeService
-            let further = places.isEmpty ? points : Array(points.dropFirst())
-            for point in further {
-                let more = (try? await free.searchNearby(includedTypes: category.placeTypes, coordinate: point,
-                                                         radius: 5000, maxResults: 8)) ?? []
-                guard !Task.isCancelled else { return }
-                places += more
-            }
-            results = Self.ranked(places, along: remainingCoordinates)
-            if results.isEmpty {
-                errorMessage = failed && places.isEmpty ? "Couldn't search along the route."
-                                                        : "No \(category.label.lowercased()) found ahead."
-            }
+    /// The same search, awaited: the car's lists are built once the results are in.
+    @discardableResult
+    func search(_ category: Category, along remainingCoordinates: [CLLocationCoordinate2D]) async -> [Result] {
+        selectedCategory = category
+        isLoading = true
+        errorMessage = nil
+        results = []
+        defer { isLoading = false }
+
+        let points = AlongRoute.samplePoints(on: remainingCoordinates)
+        guard let nearest = points.first else {
+            errorMessage = "Not enough of the route left to search ahead."
+            return []
         }
+        var places: [DetailedPlace] = []
+        var failed = false
+        do {
+            places = try await service.searchNearby(includedTypes: category.placeTypes, coordinate: nearest,
+                                                    radius: 4000, maxResults: 8)
+        } catch {
+            failed = true
+        }
+        guard !Task.isCancelled else { return [] }
+        // Apple's search fills in when Google's has nothing or is unreachable, and covers
+        // the points further down the road.
+        let free = freeService
+        let further = places.isEmpty ? points : Array(points.dropFirst())
+        for point in further {
+            let more = (try? await free.searchNearby(includedTypes: category.placeTypes, coordinate: point,
+                                                     radius: 5000, maxResults: 8)) ?? []
+            guard !Task.isCancelled else { return [] }
+            places += more
+        }
+        results = Self.ranked(places, along: remainingCoordinates)
+        if results.isEmpty {
+            errorMessage = failed && places.isEmpty ? "Couldn't search along the route."
+                                                    : "No \(category.label.lowercased()) found ahead."
+        }
+        return results
     }
 
     /// Places on the way, nearest first, each one once. The same station comes back from

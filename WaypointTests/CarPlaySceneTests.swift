@@ -128,4 +128,11 @@ final class CarPlaySceneTests: XCTestCase {
         XCTAssertNil(CarPlayMapViewController.shownSpeed(metresPerSecond: 0.6, miles: true), "GPS noise while parked")
         XCTAssertNil(CarPlayMapViewController.shownSpeed(metresPerSecond: -1, miles: true), "no speed in the fix")
     }
+
+    func testTheCarMapLooksCloserInTownAndFurtherAtSpeed() {
+        XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 0), 550)
+        XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 11), 550, "25 mph")
+        XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 20.1), 825, accuracy: 1, "45 mph")
+        XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 31), 1_100, "70 mph")
+    }
 }

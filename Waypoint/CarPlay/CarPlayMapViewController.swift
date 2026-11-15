@@ -63,6 +63,10 @@ final class CarPlayMapViewController: UIViewController {
     /// The car's speed in the shown unit, nil below walking pace or without a fix.
     private var shownSpeed: Int?
     private var lastFix: CLLocation?
+    private var lastSpeed: Double = -1
+    /// Green where the trees are, as on the phone and on Apple's car map. Flat pictures laid
+    /// under the roads, nine at most: cheap next to anything drawn in 3D.
+    private let green = GreenCoverService()
 
     /// The driving view on a car screen sits just under zoom 15, where the phone's trees would
     /// still be hidden.
@@ -101,6 +105,7 @@ final class CarPlayMapViewController: UIViewController {
         mapView.mapboxMap.onStyleLoaded.observe { [weak self] _ in self?.syncOverlays() }.store(in: &cancelables)
         watchTrees()
         watchSpeedLimit()
+        watchGreen()
         draw(route: routeCoordinates)
         // CarPlay flips the screen's appearance at dusk (or with the car's lights); follow it.
         applyInterfaceStyle()
@@ -178,7 +183,21 @@ final class CarPlayMapViewController: UIViewController {
         return Int((metresPerSecond * (miles ? 2.23694 : 3.6)).rounded())
     }
 
+    private func watchGreen() {
+        withObservationTracking { _ = green.cover } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.syncGreen()
+                self?.watchGreen()
+            }
+        }
+    }
+
+    private func syncGreen() {
+        MapboxGreenLayers.sync(on: mapView.mapboxMap, cover: RemoteFlags.allows(.mapTrees) ? green.cover : nil)
+    }
+
     private func syncOverlays() {
+        syncGreen()
         syncTrees()
         syncWideRoads()
     }
@@ -238,6 +257,16 @@ final class CarPlayMapViewController: UIViewController {
     /// country road filled it with nothing.
     static let followDistance: CLLocationDistance = 1_100
 
+    /// Closer in town, wider at speed, as Apple's and Google's car maps both do. In town the
+    /// next turn is a block away and the buildings are worth seeing, which Mapbox only draws
+    /// from about zoom 15; on a highway the next thing that matters is a mile off. Below
+    /// 30 mph 550 m of road ahead, at 60 mph and over the full 1,100.
+    static func followDistance(metresPerSecond speed: Double) -> CLLocationDistance {
+        let slow = 13.4, fast = 26.8
+        let t = min(1, max(0, (speed - slow) / (fast - slow)))
+        return 550 + (followDistance - 550) * t
+    }
+
     /// The guidance card and the arrival card sit down the left of the screen, this wide at most.
     static let guidanceCardsWidth: CGFloat = 345
 
@@ -258,19 +287,29 @@ final class CarPlayMapViewController: UIViewController {
 
     func follow(_ location: CLLocation, matchedCourse: CLLocationDirection?, heading: CLLocationDirection?) {
         setDriving(true)
-        // Some fixes carry no speed (negative, or zero from a simulated drive): work it out
-        // from the last fix then.
-        var metresPerSecond = location.speed
-        if metresPerSecond <= 0, let last = lastFix {
-            let seconds = location.timestamp.timeIntervalSince(last.timestamp)
-            if seconds > 0.2, seconds < 5 { metresPerSecond = location.distance(from: last) / seconds }
+        // This is called on compass changes as well as on fixes, several times for one fix.
+        // Only a new fix says anything about speed; between fixes the last answer stands.
+        // (Builds 32 to 34 took each call as a fix, got no distance or time between two
+        // copies of the same one, and showed nothing.)
+        var metresPerSecond = lastSpeed
+        if lastFix.map({ location.timestamp > $0.timestamp }) ?? true {
+            metresPerSecond = location.speed
+            // Some fixes carry no speed (negative, or zero from a simulated drive): work it
+            // out from the last fix then.
+            if metresPerSecond <= 0, let last = lastFix {
+                let seconds = location.timestamp.timeIntervalSince(last.timestamp)
+                if seconds > 0.2, seconds < 5 { metresPerSecond = location.distance(from: last) / seconds }
+            }
+            lastFix = location
+            lastSpeed = metresPerSecond
         }
-        lastFix = location
         let speed = Self.shownSpeed(metresPerSecond: metresPerSecond,
                                     miles: CarScreen.shared.speedLimit == nil ? Preferences.usesMiles() : CarScreen.shared.speedLimitUnit == "mph")
         if speed != shownSpeed { shownSpeed = speed; syncSpeedLimit() }
         plantTrees(around: location.coordinate)
-        let zoom = MapboxCameraBridge.zoom(distance: Self.followDistance, latitude: location.coordinate.latitude,
+        green.refresh(around: location.coordinate)
+        let zoom = MapboxCameraBridge.zoom(distance: Self.followDistance(metresPerSecond: max(lastSpeed, 0)),
+                                           latitude: location.coordinate.latitude,
                                            height: max(view.bounds.height, 1))
         let bearing = Self.followBearing(matchedCourse: matchedCourse, course: location.course,
                                          speed: location.speed, heading: heading)
@@ -302,6 +341,7 @@ final class CarPlayMapViewController: UIViewController {
     func center(on location: CLLocation) {
         setDriving(false)
         plantTrees(around: location.coordinate)
+        green.refresh(around: location.coordinate)
         mapView.camera.ease(to: CameraOptions(center: location.coordinate, padding: safeInsets,
                                               zoom: 15, bearing: 0, pitch: 0), duration: 0.4)
     }

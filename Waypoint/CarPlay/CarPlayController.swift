@@ -55,6 +55,7 @@ final class CarPlayController: NSObject {
     private let voice = VoiceGuidanceService()
     private let favorites = FavoritesStore()
     private let recents = RecentSearchesStore()
+    private let alongRoute = SearchAlongRouteViewModel()
 
     private var navigationSession: CPNavigationSession?
     private var activeTrip: CPTrip?
@@ -135,7 +136,9 @@ final class CarPlayController: NSObject {
             }
             mute.image = UIImage(systemName: CarScreen.shared.isVoiceMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
             mapTemplate.mapButtons = [mute, overview]
-            mapTemplate.leadingNavigationBarButtons = []
+            // Shown with End on a tap, as Apple's trip tray has Add Stop and End Route.
+            let addStop = CPBarButton(title: "Add Stop") { [weak self] _ in self?.presentStopCategories() }
+            mapTemplate.leadingNavigationBarButtons = [addStop]
             // The one thing in the bar, which shows on a tap and hides again. Found on Apple's
             // CarPlay Simulator on 2026-11-15: a trip could be started from the car and then
             // only ended from the phone. Apple and Google both end a trip from the car.
@@ -346,6 +349,59 @@ final class CarPlayController: NSObject {
             return item
         }
         push(list: items, title: "Recents", emptyMessage: "No recent searches yet")
+    }
+
+    // MARK: - Add Stop
+
+    /// Gas, food and the rest on the road ahead, picked from the car. The same search the
+    /// phone's Add Stop runs, as two lists: the kind of place, then the places.
+    private func presentStopCategories() {
+        let items = SearchAlongRouteViewModel.Category.allCases.map { category -> CPListItem in
+            let item = CPListItem(text: category.label, detailText: nil, image: UIImage(systemName: category.symbol))
+            item.handler = { [weak self] _, completion in
+                Task { @MainActor in
+                    await self?.presentStops(of: category)
+                    completion()
+                }
+            }
+            return item
+        }
+        push(list: items, title: "Add Stop", emptyMessage: "Nothing to add")
+    }
+
+    private func presentStops(of category: SearchAlongRouteViewModel.Category) async {
+        let found = await alongRoute.search(category, along: navigation.remainingCoordinates)
+        let items = found.prefix(12).map { result -> CPListItem in
+            var detail = AlongRoute.text(for: result.position)
+            if let rating = result.place.rating { detail += String(format: " · %.1f★", rating) }
+            let item = CPListItem(text: result.place.displayName?.text ?? category.label, detailText: detail,
+                                  image: UIImage(systemName: category.symbol))
+            item.handler = { [weak self] _, completion in
+                if let coordinate = result.place.coordinate { self?.addStop(at: coordinate) }
+                completion()
+            }
+            return item
+        }
+        push(list: Array(items), title: category.label, emptyMessage: "No \(category.label.lowercased()) found ahead")
+    }
+
+    /// Adds the stop to the shared trip. The phone's screen reroutes when it is running; with
+    /// the phone locked in a pocket nothing else will, so the car does it.
+    private func addStop(at coordinate: CLLocationCoordinate2D) {
+        let phoneReroutes = navigation.onStopAdded != nil
+        navigation.addStop(coordinate)
+        interfaceController.popToRootTemplate(animated: true, completion: CarPlayTemplateResult.logged("pop after stop"))
+        guard !phoneReroutes, let origin = locationManager.currentLocation?.coordinate else { return }
+        let destination = MKMapItem(placemark: MKPlacemark(coordinate: navigation.destinationCoordinate))
+        let stops = navigation.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
+        Task {
+            guard let route = try? await routesService.computeRoutes(from: origin, to: destination, stops: stops,
+                                                                    transportType: .automobile).first else {
+                presentAlert("Couldn't add that stop right now.")
+                return
+            }
+            navigation.reroute(to: route)
+        }
     }
 
     private func push(list items: [CPListItem], title: String, emptyMessage: String) {

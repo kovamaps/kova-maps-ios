@@ -6,6 +6,21 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 35 - 2026-11-15
+
+Build 34 was run on Apple's CarPlay Simulator from the iPhone Duo and made public (Kova Beta): the phone's map reopens where the phone is after a car trip, and the speed limit sign is whole. The car's speed still did not show.
+
+### Added
+
+- **Add Stop from the car.** Apple's car map has it; ours only had it on the phone, which shows no controls during a car trip. Tapping the car's map during a trip shows Add Stop beside End: the kind of place, then the places on the road ahead with how far ahead and how far off route each is. The stop joins the shared trip. The phone's screen reroutes when it is running; with the phone locked, the car does it.
+- **Green ground on the car's map,** as on the phone and on Apple's car map.
+- **The car's map looks closer in town and further at speed,** as Apple's and Google's do: 550 m of road ahead below 30 mph, widening to 1,100 m at 60. Closer in, Mapbox draws the buildings, which the car's map did not show at all.
+
+### Fixed
+
+- **The car's speed never showed.** The car's map is refreshed on compass changes as well as on fixes, several times per fix; each refresh was taken for a fix, found no distance or time since the "last" one, and cleared the speed. Only a new fix sets it now.
+
+
 ## [1.0.0] build 34 - 2026-11-15
 
 Build 33 was run on Apple's CarPlay Simulator from the iPhone Duo: the speed limit sign on the car's map is whole again, and the load on a car trip was 15% of a core. Two things were still wrong.
