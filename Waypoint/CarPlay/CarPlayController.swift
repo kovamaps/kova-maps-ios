@@ -56,6 +56,10 @@ final class CarPlayController: NSObject {
     private let favorites = FavoritesStore()
     private let recents = RecentSearchesStore()
     private let alongRoute = SearchAlongRouteViewModel()
+    /// The car looks the posted limit up itself. It was read from the phone's screen, which
+    /// only looks limits up while it is on show: with Kova opened from the car and the phone
+    /// in a pocket, the car's map had no limit at all (seen on build 36).
+    private let speedLimits = SpeedLimitService()
 
     private var navigationSession: CPNavigationSession?
     private var activeTrip: CPTrip?
@@ -271,6 +275,27 @@ final class CarPlayController: NSObject {
         }
     }
 
+    private func refreshSpeedLimit(at location: CLLocation) {
+        guard Preferences.showsSpeedLimit() else {
+            CarScreen.shared.speedLimit = nil
+            return
+        }
+        if let coordinates = navigation.route?.coordinates {
+            speedLimits.prefetch(along: navigation.remainingCoordinates.isEmpty ? coordinates : navigation.remainingCoordinates,
+                                 metresRemaining: navigation.remainingDistance)
+        }
+        // Where the car is on the route, not the raw fix: limits are stored along the road's
+        // centreline.
+        let onRoad = navigation.matchedCoordinate.map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) } ?? location
+        Task { [weak self] in
+            guard let self else { return }
+            await self.speedLimits.refreshIfNeeded(at: onRoad)
+            let limit = self.speedLimits.display
+            if CarScreen.shared.speedLimit != limit?.value { CarScreen.shared.speedLimit = limit?.value }
+            if let unit = limit?.unit, CarScreen.shared.speedLimitUnit != unit { CarScreen.shared.speedLimitUnit = unit }
+        }
+    }
+
     private func follow(_ location: CLLocation) {
         guard !isShowingOverview else { return }
         mapViewController.follow(location, matchedCourse: navigation.matchedCourse,
@@ -311,6 +336,7 @@ final class CarPlayController: NSObject {
         // The phone's screen may feed the same fix; the shared trip takes each fix once.
         navigation.update(with: location)
         follow(location)
+        refreshSpeedLimit(at: location)
         // The line was sent to the map again on every fix: on a 40 mile trip, thousands of
         // points a second for a cut that moves a few metres. Every few seconds is enough; the
         // stretch just driven sits under the car at the bottom of the screen.
@@ -627,6 +653,8 @@ final class CarPlayController: NSObject {
         pendingDestination = nil
         shownStepIndex = nil; shownTripEstimate = nil; shownStepEstimate = nil
         shownRouteID = nil
+        speedLimits.reset()
+        CarScreen.shared.speedLimit = nil
         isShowingOverview = false
         // The speaker button mutes one trip; the next starts from the setting again.
         CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)

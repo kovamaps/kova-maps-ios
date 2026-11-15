@@ -6,6 +6,15 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 37 - 2026-11-15
+
+Build 36 was installed through TestFlight from the Mac and run on Apple's CarPlay Simulator: the new compact speed pill shows the car's speed.
+
+### Fixed
+
+- **No speed limit on the car's map when Kova was opened from the car.** The limit was read from the phone's screen, which only looks limits up while it is on show. With the phone in a pocket and the trip started from the car, the car's map had the speed and no limit. The car now looks the limit up itself, on every fix, from the same service.
+
+
 ## [1.0.0] build 36 - 2026-11-15
 
 Build 35 was installed on the iPhone Duo through TestFlight from the Mac (Device Hub mirrors the phone and passes clicks) and run on Apple's CarPlay Simulator. Seen working: Add Stop from the car (categories, places with distances, the trip rerouted through the stop), green ground on the car's map, the car's speed, and 15% of a core on a car trip.

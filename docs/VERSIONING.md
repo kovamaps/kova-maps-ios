@@ -73,5 +73,6 @@ public release once every platform is on it.
 | 34 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b34`. Phone map opens where you are after a car trip (start position, not a later move); car speed worked out when a fix reports zero |
 | 35 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b35`. Add Stop from the car; green ground and closer in-town view with buildings on the car map; car speed readout fixed. Build 34 is the public one |
 | 36 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b36`. Car speed limit redrawn as one compact pill, after Apple's and Google's |
+| 37 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b37`. The car looks up the speed limit itself, so it shows with the phone in a pocket |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.
