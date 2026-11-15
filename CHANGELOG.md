@@ -6,14 +6,18 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 23 - 2026-11-14
+
 ### Added
+
+- **Crash reports say where.** The Profile sheet's reports from the drive on build 21 read `0x8BADF00D`: the system killed the app because its main thread had stopped answering, at 4:39 and 5:03 pm, and the same kill is there for builds 10, 16 and 17. But a report kept one line and no call stack, so none says what the thread was stuck in. Each new report now keeps every thread's stack as MetricKit gives it, the summary is shown in full, and Share Reports sends the file.
 
 - **The car screen, on the phone.** A debug build launched with `WaypointDebugCarScreen` shows the car's own map at a car screen's size (800 × 480) over the phone's, driven by the same trip; `WaypointDebugCarScreenDark` gives the night map and `WaypointDebugCarScreenLongRoute` redraws a 12,000 point line on every fix. This Mac has no CarPlay window, and car changes had been shipped unseen.
 - **"Trees and Wider Roads in the Car (Testing)" in Settings**, off by default. The car screen draws our planted trees (a quarter of the phone's) and widened roads only with it on, so they can be tried in a real car before any tester gets them.
 
 ### Changed
 
-- **The car's route line is redrawn every 3 seconds, not on every GPS fix.**
+- **The car is told less, less often.** On every GPS fix the car screen was sent the whole route line and two sets of estimates. The line now goes every 3 seconds, and estimates only when a number shown on screen changes. Not a proven fix for the freeze: a simulated 40 mile trip with the car's map on the phone ran with the main thread idle, so the hang has not been reproduced.
 
 ### Notes
 

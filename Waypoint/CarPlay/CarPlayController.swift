@@ -188,7 +188,7 @@ final class CarPlayController: NSObject {
             adoptTrip()
         case .redraw:
             shownRouteID = navigation.route?.id
-            shownStepIndex = nil
+            shownStepIndex = nil; shownTripEstimate = nil; shownStepEstimate = nil
             maneuvers = [:]
             mapViewController.draw(route: navigation.remainingCoordinates)
             refreshGuidance()
@@ -221,7 +221,7 @@ final class CarPlayController: NSObject {
         isShowingOverview = false
         configureButtons()
         maneuvers = [:]
-        shownStepIndex = nil
+        shownStepIndex = nil; shownTripEstimate = nil; shownStepEstimate = nil
         shownRouteID = route.id
         mapViewController.draw(route: navigation.remainingCoordinates)
         if let location = locationManager.currentLocation { follow(location) }
@@ -426,25 +426,42 @@ final class CarPlayController: NSObject {
             destinationCoordinate: destination.placemark.coordinate,
             origin: .carPlay
         )
-        shownStepIndex = nil
+        shownStepIndex = nil; shownTripEstimate = nil; shownStepEstimate = nil
         mapViewController.draw(route: route.coordinates)
         if let location = locationManager.currentLocation { follow(location) }
         refreshGuidance()
     }
 
+    private var shownTripEstimate: String?
+    private var shownStepEstimate: String?
+
+    /// What a pair of estimates comes out as on the car screen, near enough: distance to 10 m
+    /// under a kilometre and a tenth of a mile or so beyond, time to the minute.
+    nonisolated static func shownEstimate(metres: Double, seconds: TimeInterval) -> String {
+        let step = metres < 1_000 ? 10.0 : 100.0
+        return "\(Int((max(metres, 0) / step).rounded()) * Int(step))|\(Int((max(seconds, 0) / 60).rounded()))"
+    }
+
     private func refreshGuidance() {
         guard let session = navigationSession, let trip = activeTrip else { return }
 
-        let estimates = CPTravelEstimates(
-            distanceRemaining: CarPlayDistance.measurement(metres: navigation.remainingDistance),
-            timeRemaining: navigation.remainingTime
-        )
-        mapTemplate.update(estimates, for: trip, with: .default)
+        // Each update is a message to the car. Sent on every fix they were two a second for
+        // numbers that change on screen every few seconds; send one only when a shown number moves.
+        let tripShown = Self.shownEstimate(metres: navigation.remainingDistance, seconds: navigation.remainingTime)
+        if tripShown != shownTripEstimate {
+            shownTripEstimate = tripShown
+            let estimates = CPTravelEstimates(
+                distanceRemaining: CarPlayDistance.measurement(metres: navigation.remainingDistance),
+                timeRemaining: navigation.remainingTime
+            )
+            mapTemplate.update(estimates, for: trip, with: .default)
+        }
 
         // Only rebuild the maneuver card when the step actually changes — otherwise every GPS fix
         // replaces the card and CarPlay re-animates it.
         if shownStepIndex != navigation.currentStepIndex {
             shownStepIndex = navigation.currentStepIndex
+            shownStepEstimate = nil
             registerManeuvers(with: session)
             if let card = maneuvers[navigation.currentStepIndex] {
                 session.upcomingManeuvers = [card]
@@ -455,6 +472,9 @@ final class CarPlayController: NSObject {
         // distance to the destination itself rather than showing nothing.
         if let maneuver = session.upcomingManeuvers.first {
             let metres = navigation.distanceToNextManeuver ?? navigation.remainingDistance
+            let stepShown = Self.shownEstimate(metres: metres, seconds: navigation.remainingTime)
+            if stepShown != shownStepEstimate {
+            shownStepEstimate = stepShown
             session.updateEstimates(
                 CPTravelEstimates(
                     distanceRemaining: CarPlayDistance.measurement(metres: metres),
@@ -462,6 +482,7 @@ final class CarPlayController: NSObject {
                 ),
                 for: maneuver
             )
+            }
         }
 
         if navigation.hasArrived {
@@ -512,7 +533,7 @@ final class CarPlayController: NSObject {
         activeTrip = nil
         pendingRoute = nil
         pendingDestination = nil
-        shownStepIndex = nil
+        shownStepIndex = nil; shownTripEstimate = nil; shownStepEstimate = nil
         shownRouteID = nil
         isShowingOverview = false
         configureButtons()

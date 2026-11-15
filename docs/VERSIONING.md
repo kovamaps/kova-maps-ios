@@ -59,5 +59,6 @@ public release once every platform is on it.
 | 20 | 1.0.0 | 2026-11-14 | Tag `ios-v1.0.0-b20`. Single trees at their real spots and heights from a 1 m canopy height map (Florida first); trees and wider roads on the car screen |
 | 21 | 1.0.0 | 2026-11-14 | Tag `ios-v1.0.0-b21`. Apple's four-row trip list; overhead map 0.3 miles before a turn; tree tiles read from Cloudflare R2 first; fewer paid Google and Mapbox requests |
 | 22 | 1.0.0 | 2026-11-14 | Tag `ios-v1.0.0-b22`. Car screen: planted trees and widened roads taken off after a slow map and a freeze in a real car; route line keeps its blue on the night map |
+| 23 | 1.0.0 | 2026-11-14 | Tag `ios-v1.0.0-b23`. Car screen sends the car far fewer updates; crash reports keep call stacks and can be shared; car trees and wider roads behind a Settings switch |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

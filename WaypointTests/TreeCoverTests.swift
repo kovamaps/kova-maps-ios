@@ -233,3 +233,14 @@ final class CarScreenTests: XCTestCase {
         XCTAssertTrue(CarPlayController.shouldRedrawRoute(sinceLast: 3))
     }
 }
+
+extension CarScreenTests {
+    func testCarEstimatesAreSentOnlyWhenAShownNumberMoves() {
+        XCTAssertEqual(CarPlayController.shownEstimate(metres: 64_010, seconds: 2_890),
+                       CarPlayController.shownEstimate(metres: 64_030, seconds: 2_900))
+        XCTAssertNotEqual(CarPlayController.shownEstimate(metres: 64_000, seconds: 2_890),
+                          CarPlayController.shownEstimate(metres: 63_800, seconds: 2_890))
+        XCTAssertNotEqual(CarPlayController.shownEstimate(metres: 400, seconds: 60),
+                          CarPlayController.shownEstimate(metres: 380, seconds: 60))
+    }
+}

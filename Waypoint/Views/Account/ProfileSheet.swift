@@ -219,13 +219,15 @@ struct ProfileSheet: View {
                         Image(systemName: report.kind.symbol).foregroundStyle(.red).frame(width: 20)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(report.kind.label).font(.subheadline.weight(.medium))
-                            Text(report.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            Text(report.summary).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                             Text("\(report.date.formatted(date: .abbreviated, time: .shortened)) · v\(report.appVersion) · iOS \(report.osVersion)")
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
                         }
                     }
                 }
+                ShareLink("Share Reports", item: diagnostics.reportsFileURL)
+                    .font(.caption)
                 Button("Clear Reports", role: .destructive) { diagnostics.clearReports() }
                     .font(.caption)
             }
