@@ -72,5 +72,6 @@ public release once every platform is on it.
 | 33 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b33`. Fixes to build 32 found on the CarPlay Simulator: cut-off speed limit sign, missing speed, phone map reopening over Manhattan |
 | 34 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b34`. Phone map opens where you are after a car trip (start position, not a later move); car speed worked out when a fix reports zero |
 | 35 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b35`. Add Stop from the car; green ground and closer in-town view with buildings on the car map; car speed readout fixed. Build 34 is the public one |
+| 36 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b36`. Car speed limit redrawn as one compact pill, after Apple's and Google's |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

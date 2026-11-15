@@ -353,37 +353,70 @@ final class CarPlayMapViewController: UIViewController {
     }
 }
 
-/// The posted limit and the car's own speed, top right of the car's map, as Google's car map
-/// has them. The speed turns red over the limit. Smaller than the phone's sign: it sits over
-/// road the driver wants to see.
+/// The posted limit and the car's own speed, top right of the car's map.
+///
+/// Drawn the way the other two draw theirs, looked at side by side on Apple's CarPlay Simulator
+/// on 2026-11-15. Google: one dark pill holding a small white sign with only the number, then
+/// the speed over "mph", red when over. Apple: the small white sign alone, "SPEED LIMIT" over
+/// the number. Ours had the phone's full-size road sign beside a separate black box, which was
+/// two objects and twice the size of either. Now it is Google's pill with Apple's sign in it,
+/// and the sign alone when the speed is not known.
 struct CarSpeedBadge: View {
     let limit: Int?
     let speed: Int?
     let unit: String
 
+    private var isOver: Bool { if let limit, let speed { speed > limit } else { false } }
+
     var body: some View {
-        HStack(spacing: 8) {
-            if let limit {
-                // Sized at its own size first, then shrunk. Given the small frame directly, as
-                // build 32 did, the sign laid its text out in it and cut it to "SPEE D...".
-                SpeedLimitSign(speedLimit: limit, unitLabel: unit)
-                    .fixedSize()
-                    .scaleEffect(0.75, anchor: .topTrailing)
-                    .frame(width: 54, height: 66, alignment: .topTrailing)
-            }
+        HStack(spacing: 7) {
+            if let limit { sign(limit) }
             if let speed {
-                VStack(spacing: 0) {
+                VStack(spacing: -1) {
                     Text("\(speed)")
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                        .font(.system(size: 21, weight: .bold, design: .rounded))
                         .monospacedDigit()
-                        .foregroundStyle(limit.map { speed > $0 } == true ? Color.red : Color.white)
-                    Text(unit).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(isOver ? Color(red: 1, green: 0.35, blue: 0.3) : .white)
+                    Text(unit)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
                 }
-                .frame(minWidth: 48)
-                .padding(.vertical, 6)
-                .padding(.horizontal, 6)
-                .background(Color.black.opacity(0.72), in: .rect(cornerRadius: 12))
+                .frame(minWidth: 34)
+                .padding(.trailing, limit == nil ? 0 : 3)
             }
+        }
+        .padding(speed == nil ? 0 : 4)
+        .padding(.horizontal, speed != nil && limit == nil ? 6 : 0)
+        .background {
+            if speed != nil { RoundedRectangle(cornerRadius: 11).fill(Color(white: 0.1).opacity(0.9)) }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([limit.map { "Speed limit \($0)" }, speed.map { "Speed \($0) \(unit)" }]
+            .compactMap { $0 }.joined(separator: ", "))
+    }
+
+    /// A US speed limit sign at badge size; outside the US the number in a red ring.
+    @ViewBuilder
+    private func sign(_ limit: Int) -> some View {
+        if unit == "mph" {
+            VStack(spacing: -1) {
+                Text("SPEED\nLIMIT")
+                    .font(.system(size: 6.5, weight: .heavy))
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(-1)
+                Text("\(limit)").font(.system(size: 19, weight: .bold)).monospacedDigit()
+            }
+            .foregroundStyle(.black)
+            .frame(width: 36, height: 42)
+            .background(.white, in: .rect(cornerRadius: 6))
+            .overlay { RoundedRectangle(cornerRadius: 4.5).inset(by: 1.5).stroke(.black, lineWidth: 1.2) }
+        } else {
+            Text("\(limit)")
+                .font(.system(size: 17, weight: .bold)).monospacedDigit()
+                .foregroundStyle(.black)
+                .frame(width: 40, height: 40)
+                .background(.white, in: .circle)
+                .overlay { Circle().inset(by: 2).stroke(.red, lineWidth: 3.5) }
         }
     }
 }

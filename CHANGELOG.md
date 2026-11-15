@@ -6,6 +6,15 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 36 - 2026-11-15
+
+Build 35 was installed on the iPhone Duo through TestFlight from the Mac (Device Hub mirrors the phone and passes clicks) and run on Apple's CarPlay Simulator. Seen working: Add Stop from the car (categories, places with distances, the trip rerouted through the stop), green ground on the car's map, the car's speed, and 15% of a core on a car trip.
+
+### Changed
+
+- **The speed limit on the car's map, redrawn after Apple's and Google's.** Both were looked at on the same car screen on the same road. Google: one dark pill, a small white sign with only the number, then the speed over "mph", red when over. Apple: a small white sign alone. Ours was the phone's full-size road sign beside a separate black box. It is now one compact dark pill with a small sign in it and the speed beside it, and the small sign alone when the speed is not known.
+
+
 ## [1.0.0] build 35 - 2026-11-15
 
 Build 34 was run on Apple's CarPlay Simulator from the iPhone Duo and made public (Kova Beta): the phone's map reopens where the phone is after a car trip, and the speed limit sign is whole. The car's speed still did not show.
