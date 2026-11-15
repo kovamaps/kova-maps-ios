@@ -397,16 +397,17 @@ struct MapScreen: View {
             #if DEBUG
             // `-WaypointDebugCamera "lat,lon,distance"` opens the map at a fixed spot, so a venue can
             // be checked from `simctl launch` without the camera wandering off to follow the dot.
+            // A fourth value tilts the map, which is the only way trees are drawn.
             if let raw = UserDefaults.standard.string(forKey: "WaypointDebugCamera") {
                 let parts = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-                if parts.count == 3 {
+                if parts.count == 3 || parts.count == 4 {
                     hasAppliedInitialTracking = true
                     viewModel.skipInitialCentering()
                     isCameraUserControlled = true
                     trackingMode = .off
                     viewModel.cameraPosition = .camera(MapCamera(
                         centerCoordinate: CLLocationCoordinate2D(latitude: parts[0], longitude: parts[1]),
-                        distance: parts[2], heading: 0, pitch: 0))
+                        distance: parts[2], heading: 0, pitch: parts.count == 4 ? parts[3] : 0))
                 }
             }
             // `-WaypointDebugMapMode transit` opens in that map mode, for screenshots.

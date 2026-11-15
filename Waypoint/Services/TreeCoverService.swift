@@ -136,20 +136,23 @@ final class TreeCoverService {
         }
     }
 
-    /// Where 3D trees are stood up at all: the cities Apple gives its detailed 3D map, of
-    /// which New York is the one loaded so far. Everywhere else the trees are green ground
+    /// Where 3D trees are stood up at all: the cities Apple gives its detailed 3D map. Looked
+    /// at in Apple Maps on 2026-11-15: trees in Central Park and in Miami's Bayfront and Lummus
+    /// parks; none in downtown Orlando, Tampa, Clermont or Mascotte. Everywhere else the trees are green ground
     /// (`GreenCoverService`), which is all Apple draws in a town like Mascotte, Florida, flat
     /// or in 3D, browsing or driving; Google draws no trees anywhere.
     nonisolated static let treeCities: [(south: Double, west: Double, north: Double, east: Double)] = [
-        (40.48, -74.27, 40.93, -73.68),
+        (40.48, -74.27, 40.93, -73.68),   // New York City
+        (25.70, -80.32, 25.90, -80.11),   // Miami and Miami Beach
     ]
 
     nonisolated static func standsTrees(at coordinate: CLLocationCoordinate2D) -> Bool {
         treeCities.contains { ($0.south...$0.north).contains(coordinate.latitude) && ($0.west...$0.east).contains(coordinate.longitude) }
     }
 
-    /// About zoom 15 on a phone: closer than this a single tree is worth drawing.
-    nonisolated static let maxCameraDistance = 2400.0
+    /// About zoom 17 on a phone. Apple's trees are absent at zoom 17.5, a few show at 18 and
+    /// all of them by 19.5; ours come in a little earlier so they are there on arrival.
+    nonisolated static let maxCameraDistance = 500.0
     /// Tilted at least this far, the map is being looked at in 3D.
     nonisolated static let minimumPitch = 20.0
 

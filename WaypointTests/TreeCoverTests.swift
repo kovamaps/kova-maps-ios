@@ -247,9 +247,9 @@ extension CarScreenTests {
 
 extension CarScreenTests {
     func testTreesAreDrawnOnlyOnATiltedMapSeenUpClose() {
-        XCTAssertFalse(TreeCoverService.isWorthDrawing(cameraDistance: 600, pitch: 0), "flat map")
-        XCTAssertTrue(TreeCoverService.isWorthDrawing(cameraDistance: 600, pitch: 45))
-        XCTAssertFalse(TreeCoverService.isWorthDrawing(cameraDistance: 5_000, pitch: 45), "too far out")
+        XCTAssertFalse(TreeCoverService.isWorthDrawing(cameraDistance: 300, pitch: 0), "flat map")
+        XCTAssertTrue(TreeCoverService.isWorthDrawing(cameraDistance: 300, pitch: 45))
+        XCTAssertFalse(TreeCoverService.isWorthDrawing(cameraDistance: 900, pitch: 45), "too far out")
     }
 }
 
@@ -283,6 +283,8 @@ final class GreenCoverTests: XCTestCase {
 extension GreenCoverTests {
     func testTreesStandOnlyInADetailedCity() {
         XCTAssertTrue(TreeCoverService.standsTrees(at: CLLocationCoordinate2D(latitude: 40.7060, longitude: -73.9420)), "Brooklyn")
+        XCTAssertTrue(TreeCoverService.standsTrees(at: CLLocationCoordinate2D(latitude: 25.7745, longitude: -80.1860)), "Bayfront Park, Miami")
+        XCTAssertFalse(TreeCoverService.standsTrees(at: CLLocationCoordinate2D(latitude: 28.5421, longitude: -81.3790)), "downtown Orlando")
         XCTAssertFalse(TreeCoverService.standsTrees(at: CLLocationCoordinate2D(latitude: 28.5775, longitude: -81.8868)), "Mascotte")
     }
 }

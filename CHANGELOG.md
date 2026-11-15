@@ -6,6 +6,13 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 25 - 2026-11-15
+
+### Changed
+
+- **3D trees where Apple has them, and as close as Apple brings them in.** Apple Maps was looked at in 3D on 2026-11-15 in nine places. It stands trees in Central Park and in Miami's Bayfront and Lummus parks (round trees, conifers and palms), and none in downtown Orlando, Tampa, Clermont, Mascotte or on Manhattan's streets. They are absent at zoom 17.5, a few show at 18 and all by 19.5. Google's map draws none, Bayfront Park included. So Miami and Miami Beach join New York City as tree cities, and trees now come in at about zoom 17 (camera within 500 m) rather than zoom 15 (2,400 m). Everywhere else stays green ground.
+- `WaypointDebugCamera` takes an optional fourth value, the pitch, so a tilted map can be checked from a launch.
+
 ## [1.0.0] build 24 - 2026-11-14
 
 ### Added
