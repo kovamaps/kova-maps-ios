@@ -65,5 +65,6 @@ public release once every platform is on it.
 | 26 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b26`. Add Stop searches the whole road ahead, nearest first, with how far ahead and how far off route; saved and recent places when planning |
 | 27 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b27`. Add Stop results show the place photo and open to a page with photos, hours and Add Stop |
 | 28 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b28`. A place opened from Add Stop shows the full place card, with Add Stop as its main button |
+| 29 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b29`. Both maps draw at 30 a second with a car connected; car trip preview fixed (shown, with time and distance, framed); car map follows the car's day and night |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

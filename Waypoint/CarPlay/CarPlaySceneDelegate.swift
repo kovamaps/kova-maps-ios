@@ -1,4 +1,5 @@
 import CarPlay
+import Observation
 import UIKit
 
 /// The entry point for the car screen. iOS creates this scene alongside (or instead of) the phone
@@ -25,7 +26,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             interfaceController.setRootTemplate(CPMapTemplate(), animated: false, completion: CarPlayTemplateResult.logged("set placeholder"))
             return
         }
+        CarScreen.shared.isConnected = true
         let mapViewController = CarPlayMapViewController()
+        mapViewController.contentStyle = templateApplicationScene.contentStyle
         window.rootViewController = mapViewController
         self.mapViewController = mapViewController
         controller = CarPlayController(
@@ -41,6 +44,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     ) {
         controller = nil
         mapViewController = nil
+        CarScreen.shared.isConnected = false
+    }
+
+    /// The car says whether its map should be light or dark (its own day and night setting,
+    /// or the headlights). This is the car's word, not the phone's appearance: read from the
+    /// view's traits, a phone in Dark Mode drew a night map on a car set to day.
+    func contentStyleDidChange(_ contentStyle: UIUserInterfaceStyle) {
+        mapViewController?.contentStyle = contentStyle
     }
 
     /// The car tells us which part of the screen its own panels aren't covering; the map insets
@@ -73,5 +84,18 @@ final class CarPlayUnavailableViewController: UIViewController {
             label.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
             label.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
         ])
+    }
+}
+
+/// Whether a car screen is showing Kova. The phone's map reads it to draw at half its rate
+/// while there are two maps to draw; see `MapboxFrameRate`.
+@Observable
+@MainActor
+final class CarScreen {
+    static let shared = CarScreen()
+    static let didChange = Notification.Name("waypoint.carScreen.didChange")
+
+    var isConnected = false {
+        didSet { if isConnected != oldValue { NotificationCenter.default.post(name: Self.didChange, object: nil) } }
     }
 }

@@ -256,7 +256,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
                 // and a 120Hz ProMotion one cover the same ground per second. Low Power Mode and
                 // a hot phone ask for 60 instead — see `MapboxFrameRate`.
-                .frameRate(range: 30...120, preferred: MapboxFrameRate.current(following: glide))
+                .frameRate(range: CarScreen.shared.isConnected ? 20...30 : 30...120,
+                           preferred: MapboxFrameRate.current(following: glide))
                 .ornamentOptions(ornaments)
                 .onMapLoadingError { error in
                     // Only imagery matters here; a stray vector tile miss elsewhere isn't news.
@@ -701,18 +702,34 @@ enum MapboxImageryError {
 /// phone that is warming up gets 60 everywhere, and a hot one 30 while following. Everything
 /// animated is driven by elapsed time, so a slower rate covers the same ground per second.
 enum MapboxFrameRate {
-    static func preferred(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState, following: Bool = false) -> Float {
+    /// With a car screen connected the app draws two maps, and Mapbox draws both on the main
+    /// thread. Measured on an iPhone Duo with Apple's CarPlay Simulator on 2026-11-15: 17% of
+    /// a core with the car map alone, 50 to 70% with the phone's map up as well, climbing as
+    /// the map got busier, and four fifths of the main thread's time inside `MTKView draw`.
+    /// At a full core the main thread has no time left for anything else, which is the "slow,
+    /// then frozen" car screen and the watchdog kills. 30 a second each halves the drawing; a
+    /// map that follows a car reads the same at 30 as at 60.
+    static let withCarScreen: Float = 30
+
+    static func preferred(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState, following: Bool = false,
+                          carScreen: Bool = false) -> Float {
+        let alone: Float
         switch thermalState {
-        case .serious, .critical: return following ? 30 : 60
-        case .fair: return 60
-        case .nominal: return lowPowerMode || following ? 60 : 120
-        @unknown default: return 60
+        case .serious, .critical: alone = following ? 30 : 60
+        case .fair: alone = 60
+        case .nominal: alone = lowPowerMode || following ? 60 : 120
+        @unknown default: alone = 60
         }
+        guard carScreen else { return alone }
+        // A hot phone with a car connected gives up more still.
+        return thermalState == .serious || thermalState == .critical ? 20 : min(alone, withCarScreen)
     }
 
+    @MainActor
     static func current(following: Bool) -> Float {
         preferred(lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
-                  thermalState: ProcessInfo.processInfo.thermalState, following: following)
+                  thermalState: ProcessInfo.processInfo.thermalState, following: following,
+                  carScreen: CarScreen.shared.isConnected)
     }
 
     /// Window and door textures on buildings and the drawn landmark icons are the dearest
@@ -786,14 +803,18 @@ final class MapboxGlideDriver: NSObject {
 
     private var frameRateRange: CAFrameRateRange {
         let preferred = MapboxFrameRate.current(following: followsCamera)
-        return CAFrameRateRange(minimum: min(30, preferred), maximum: 120, preferred: preferred)
+        // The ceiling comes down with the preferred rate when a car screen is connected; left
+        // at 120 the system is free to run the link faster than was asked.
+        return CAFrameRateRange(minimum: min(30, preferred), maximum: CarScreen.shared.isConnected ? preferred : 120,
+                                preferred: preferred)
     }
 
     /// Drops the glide to 60 Hz when Low Power Mode comes on or the phone heats up mid-drive,
     /// and goes back to 120 when it clears, without restarting the driver.
     private func observeThrottling() {
         let center = NotificationCenter.default
-        let names: [Notification.Name] = [.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification]
+        let names: [Notification.Name] = [.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification,
+                                          CarScreen.didChange]
         observers = names.map { name in
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { if let self { self.link?.preferredFrameRateRange = self.frameRateRange } }

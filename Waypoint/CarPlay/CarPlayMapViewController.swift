@@ -51,6 +51,10 @@ final class CarPlayMapViewController: UIViewController {
     private let showsDetail = CarScreenDetail.isOn
     /// Set by the on-phone preview to see the night map without waiting for dusk.
     var forcedInterfaceStyle: UIUserInterfaceStyle? { didSet { if isViewLoaded { applyInterfaceStyle() } } }
+    /// What the car asked for, from `CPTemplateApplicationScene.contentStyle`.
+    var contentStyle: UIUserInterfaceStyle = .unspecified { didSet { if isViewLoaded { applyInterfaceStyle() } } }
+    /// Room kept clear on the left for the trip preview card while the whole route is shown.
+    var previewCardWidth: CGFloat = 0
     private var isDriving = false
 
     /// The driving view on a car screen sits just under zoom 15, where the phone's trees would
@@ -74,6 +78,11 @@ final class CarPlayMapViewController: UIViewController {
         mapView.location.options.puckBearing = .course
         mapView.ornaments.options.compass.visibility = .hidden
         mapView.ornaments.options.scaleBar.visibility = .hidden
+        applyFrameRate()
+        NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil,
+                                               queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyFrameRate() }
+        }
         routeManager = mapView.annotations.makePolylineAnnotationManager()
         routeManager?.lineCap = .round
         routeManager?.lineJoin = .round
@@ -92,8 +101,17 @@ final class CarPlayMapViewController: UIViewController {
         }
     }
 
+    /// Half the display's rate: this map and the phone's are both drawn on the main thread.
+    private func applyFrameRate() {
+        let rate = MapboxFrameRate.preferred(lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                                             thermalState: ProcessInfo.processInfo.thermalState,
+                                             following: true, carScreen: true)
+        mapView.preferredFrameRateRange = CAFrameRateRange(minimum: min(15, rate), maximum: rate, preferred: rate)
+    }
+
     private func applyInterfaceStyle() {
-        let style: UIUserInterfaceStyle = (forcedInterfaceStyle ?? traitCollection.userInterfaceStyle) == .dark ? .dark : .light
+        let asked = forcedInterfaceStyle ?? (contentStyle == .unspecified ? traitCollection.userInterfaceStyle : contentStyle)
+        let style: UIUserInterfaceStyle = asked == .dark ? .dark : .light
         guard style != appliedInterfaceStyle else { return }
         appliedInterfaceStyle = style
         mapView.mapboxMap.mapStyle = CarPlayMapStyle.style(for: style)
@@ -154,7 +172,7 @@ final class CarPlayMapViewController: UIViewController {
 
     func showWholeRoute() {
         guard routeCoordinates.count > 1 else { return }
-        let padding = UIEdgeInsets(top: safeInsets.top + 40, left: safeInsets.left + 40,
+        let padding = UIEdgeInsets(top: safeInsets.top + 40, left: safeInsets.left + 40 + previewCardWidth,
                                    bottom: safeInsets.bottom + 40, right: safeInsets.right + 40)
         guard let camera = try? mapView.mapboxMap.camera(
             for: routeCoordinates, camera: CameraOptions(bearing: 0, pitch: 0),
@@ -167,12 +185,21 @@ final class CarPlayMapViewController: UIViewController {
     /// country road filled it with nothing.
     static let followDistance: CLLocationDistance = 1_100
 
+    /// The guidance card and the arrival card sit down the left of the screen, this wide at most.
+    static let guidanceCardsWidth: CGFloat = 345
+
     /// Where the car sits while driving: low on the screen so most of it shows the road ahead,
-    /// as Apple's car map does. Returned as padding, which moves the map's centre down.
-    static func followPadding(safe: UIEdgeInsets, height: CGFloat) -> UIEdgeInsets {
+    /// and in the middle of what the guidance cards leave free, as Apple's car map does.
+    /// Returned as padding, which moves the map's centre. Seen in Apple's CarPlay Simulator on
+    /// 2026-11-15: centred on the whole screen, the car and the road just ahead of it ran under
+    /// the arrival card.
+    static func followPadding(safe: UIEdgeInsets, height: CGFloat, width: CGFloat = 0) -> UIEdgeInsets {
         var padding = safe
         padding.top = max(safe.top, height * 0.5)
         padding.bottom = max(safe.bottom, 12)
+        // Never more than 55% of the screen: on a narrow one the map still needs room.
+        let cards = safe.left + guidanceCardsWidth
+        if width > 0, safe.left < cards { padding.left = min(cards, width * 0.55) }
         return padding
     }
 
@@ -184,7 +211,8 @@ final class CarPlayMapViewController: UIViewController {
         let bearing = Self.followBearing(matchedCourse: matchedCourse, course: location.course,
                                          speed: location.speed, heading: heading)
         mapView.camera.ease(to: CameraOptions(center: location.coordinate,
-                                              padding: Self.followPadding(safe: safeInsets, height: view.bounds.height),
+                                              padding: Self.followPadding(safe: safeInsets, height: view.bounds.height,
+                                                                          width: view.bounds.width),
                                               zoom: zoom, bearing: bearing, pitch: 45),
                             duration: 0.9, curve: .linear)
     }

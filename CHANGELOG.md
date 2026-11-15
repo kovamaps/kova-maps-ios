@@ -6,6 +6,24 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 29 - 2026-11-15
+
+Kova was run for the first time on a real CarPlay session without a car: Apple's CarPlay Simulator (Xcode's Device Hub, Device > CarPlay Simulator) with the iPhone Duo on a USB cable, a simulated 43 mile drive from Mascotte to Orlando airport fed in with `devicectl device simulate location route`, and the phone's CPU read with Instruments. Everything below was seen there.
+
+### Fixed
+
+- **The car screen going slow, then freezing.** Measured on build 28: 17% of a core with only the car map drawing, 50 to 70% once the phone's map was on screen too, and four fifths of the main thread's time inside Mapbox's `MTKView draw`. Mapbox draws on the main thread, and with a car connected there are two maps, the phone's at 60 a second and the car's at the display's rate. As the map gets busier that reaches a whole core, the main thread has no time left, and iOS kills the app (the `0x8BADF00D` reports, whose stacks from the phone all show the main thread mid-redraw). Both maps now draw at 30 a second while a car is connected, 20 if the phone is hot (`MapboxFrameRate`, `CarScreen`). The saving is to be measured on this build; it is not yet proven to end the freeze.
+- **Choosing a place from Recents or Favorites in the car did nothing.** The row stayed highlighted and the list stayed up. The trip preview and its Go button were drawn on the map underneath, where only Back found them. The list now comes off first.
+- **The trip preview card was a name over an empty box.** It now carries the time and distance.
+- **The route in the preview ran under the card and off the screen.** It is framed in the space beside the card.
+- **A night map on a car set to day.** The car's map followed the phone's Dark Mode. It now follows what the car asks for (`CPTemplateApplicationScene.contentStyle`).
+- **The car's position ran under the arrival card.** While driving, the car sits in the middle of what the guidance cards leave free.
+
+### Notes
+
+- The phone's own crash files can be pulled once it is paired (`devicectl device info files --domain-type systemCrashLogs`); copies and reader scripts are kept in `~/.kova-import`. Debug symbols for each upload are kept in `~/.kova-import/dsyms` from this build on.
+
+
 ## [1.0.0] build 28 - 2026-11-15
 
 ### Changed

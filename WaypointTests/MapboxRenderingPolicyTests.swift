@@ -60,4 +60,11 @@ final class CarPlayMapStyleTests: XCTestCase {
         XCTAssertEqual(CarPlayMapStyle.preset(for: .unspecified), .day)
         XCTAssertEqual(CarPlayMapStyle.preset(for: .dark), .night)
     }
+
+    func testACarScreenHalvesTheDrawing() {
+        XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: false, thermalState: .nominal, following: true, carScreen: true), 30)
+        XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: false, thermalState: .nominal, carScreen: true), 30, "browsing on the phone too")
+        XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: false, thermalState: .serious, following: true, carScreen: true), 20)
+        XCTAssertEqual(MapboxFrameRate.preferred(lowPowerMode: false, thermalState: .nominal, following: true), 60, "no car, as before")
+    }
 }

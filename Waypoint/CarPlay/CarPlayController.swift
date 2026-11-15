@@ -208,6 +208,7 @@ final class CarPlayController: NSObject {
         destination.name = navigation.destinationName
         let trip = makeTrip(for: route, from: origin, to: destination)
         mapTemplate.hideTripPreviews()
+        mapViewController.previewCardWidth = 0
         // Only when something is stacked on the map. Asked to pop with nothing to pop, CarPlay
         // reports a failure, and with no one listening for it the failure was raised as an
         // exception: the app closed the moment a trip was started with the car connected.
@@ -379,6 +380,15 @@ final class CarPlayController: NSObject {
         let trip = makeTrip(for: route, from: origin, to: destination)
         activeTrip = trip
 
+        // The preview is drawn on the map, so the list or search it was chosen from has to come
+        // off first. Left stacked on top, the row stayed highlighted and nothing else happened:
+        // the preview and its Go button were underneath, where only Back would find them.
+        if interfaceController.templates.count > 1 {
+            interfaceController.popToRootTemplate(animated: true, completion: CarPlayTemplateResult.logged("pop to preview"))
+        }
+
+        // The card covers the left of the map; frame the route in what is left beside it.
+        mapViewController.previewCardWidth = mapViewController.view.bounds.width * 0.45
         mapViewController.draw(route: route.coordinates)
         mapViewController.showWholeRoute()
 
@@ -388,6 +398,12 @@ final class CarPlayController: NSObject {
             overviewButtonTitle: "Overview"
         )
         mapTemplate.showTripPreviews([trip], textConfiguration: text)
+        // Without these the card is a name over an empty box: the time and distance the car
+        // shows on it come from here, not from the route choice's text.
+        mapTemplate.updateEstimates(
+            CPTravelEstimates(distanceRemaining: CarPlayDistance.measurement(metres: route.distanceMeters),
+                              timeRemaining: route.travelTime),
+            for: trip)
     }
 
     private func presentAlert(_ message: String) {
@@ -407,10 +423,12 @@ final class CarPlayController: NSObject {
         // Tower can switch the car screen off while it is connected; checked again per trip.
         guard RemoteFlags.allows(.carPlay) else {
             mapTemplate.hideTripPreviews()
+            mapViewController.previewCardWidth = 0
             presentAlert(CarPlayUnavailableViewController.message)
             return
         }
         mapTemplate.hideTripPreviews()
+        mapViewController.previewCardWidth = 0
 
         // The session is set before the shared trip starts, so the trip watcher sees a car that
         // already has it and doesn't adopt it a second time.

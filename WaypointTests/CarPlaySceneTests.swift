@@ -114,4 +114,11 @@ final class CarPlaySceneTests: XCTestCase {
     func testCarPlaySceneDelegateIsConstructible() {
         XCTAssertNotNil(CarPlaySceneDelegate())
     }
+
+    func testTheCarSitsClearOfTheGuidanceCards() {
+        let safe = UIEdgeInsets(top: 0, left: 95, bottom: 0, right: 0)
+        XCTAssertEqual(CarPlayMapViewController.followPadding(safe: safe, height: 440, width: 800).left, 440)
+        XCTAssertEqual(CarPlayMapViewController.followPadding(safe: safe, height: 440, width: 600).left, 330, "a narrow screen keeps 45% for the map")
+        XCTAssertEqual(CarPlayMapViewController.followPadding(safe: safe, height: 440).left, 95, "unchanged when the width is unknown")
+    }
 }
