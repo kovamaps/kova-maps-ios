@@ -251,6 +251,16 @@ struct MapScreen: View {
                 LocationPermissionDeniedView()
             }
 
+            #if DEBUG
+            if CarScreenPreview.isRequested {
+                CarScreenPreview(location: viewModel.currentLocation, matchedCourse: navigationViewModel.matchedCourse,
+                                 route: navigationViewModel.remainingCoordinates, isDriving: navigationViewModel.isActive)
+                    .frame(width: CarScreenPreview.size.width, height: CarScreenPreview.size.height)
+                    .frame(maxHeight: .infinity, alignment: .center)
+                    .allowsHitTesting(false)
+            }
+            #endif
+
             // While navigating, the nav overlay carries its own offline line under the maneuver
             // banner — a second strip over the top of it would cover the turn.
             if !networkMonitor.isConnected, !navigationViewModel.isActive {

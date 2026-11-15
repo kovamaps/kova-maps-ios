@@ -17,6 +17,7 @@ struct SettingsSection: View {
     @AppStorage(Preferences.preferredTravelModeKey) private var preferredTravelMode = DirectionsViewModel.Mode.automobile.rawValue
     @AppStorage(Preferences.showsSpeedLimitKey) private var showsSpeedLimit = true
     @AppStorage(Preferences.navigationNorthUpKey) private var navigationNorthUp = false
+    @AppStorage(CarScreenDetail.key) private var carScreenDetail = false
     @AppStorage(Preferences.keepsScreenAwakeKey) private var keepsScreenAwake = true
     @AppStorage(Preferences.showsTrafficKey) private var showsTraffic = true
     @AppStorage(Preferences.prefers3DMapKey) private var prefers3DMap = false
@@ -76,6 +77,7 @@ struct SettingsSection: View {
             Toggle("Speed Camera Alerts", isOn: $speedCameraAlerts)
             Toggle("Keep Map North Up", isOn: $navigationNorthUp)
             Toggle("Keep Screen Awake", isOn: $keepsScreenAwake)
+            Toggle("Trees and Wider Roads in the Car (Testing)", isOn: $carScreenDetail)
             Toggle("Remember Where I Park", isOn: $rememberParking)
             if let car = parkedCar.parkedCar {
                 Button(role: .destructive) { parkedCar.forget() } label: {

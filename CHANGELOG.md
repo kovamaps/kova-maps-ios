@@ -6,6 +6,19 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Added
+
+- **The car screen, on the phone.** A debug build launched with `WaypointDebugCarScreen` shows the car's own map at a car screen's size (800 × 480) over the phone's, driven by the same trip; `WaypointDebugCarScreenDark` gives the night map and `WaypointDebugCarScreenLongRoute` redraws a 12,000 point line on every fix. This Mac has no CarPlay window, and car changes had been shipped unseen.
+- **"Trees and Wider Roads in the Car (Testing)" in Settings**, off by default. The car screen draws our planted trees (a quarter of the phone's) and widened roads only with it on, so they can be tried in a real car before any tester gets them.
+
+### Changed
+
+- **The car's route line is redrawn every 3 seconds, not on every GPS fix.**
+
+### Notes
+
+- Build 22's entry blames the planted trees and widened roads for the freeze and says the night roads were pale outlines. Neither held up on the preview: at the car's driving zoom the trees and widened roads are barely drawn and add no measurable load (the whole car map adds about 60 MB and a few percent of CPU on the simulator), and the "outlines" in the photo were Standard's own thin streets. Redrawing the long route every fix did not show as load either. The cause of the freeze is still unknown.
+
 ## [1.0.0] build 22 - 2026-11-14
 
 ### Fixed

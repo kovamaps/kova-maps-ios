@@ -218,3 +218,18 @@ final class TreeCoverTests: XCTestCase {
                        "https://tiles.kovamaps.com/trees/v1/14/4477/6857.json")
     }
 }
+
+final class CarScreenTests: XCTestCase {
+    func testCarDetailIsOffUntilSwitchedOn() {
+        UserDefaults.standard.removeObject(forKey: CarScreenDetail.key)
+        XCTAssertFalse(CarScreenDetail.isOn)
+        for tier in [DeviceCapacity.MemoryTier.small, .medium, .large] {
+            XCTAssertLessThanOrEqual(CarPlayMapViewController.treeLimit(tier), TreeCoverService.treeLimit(tier) / 4)
+        }
+    }
+
+    func testCarRouteLineIsNotRedrawnOnEveryFix() {
+        XCTAssertFalse(CarPlayController.shouldRedrawRoute(sinceLast: 1))
+        XCTAssertTrue(CarPlayController.shouldRedrawRoute(sinceLast: 3))
+    }
+}

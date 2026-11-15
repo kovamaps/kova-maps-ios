@@ -276,6 +276,10 @@ final class CarPlayController: NSObject {
         }
     }
 
+    private var routeDrawnAt = Date.distantPast
+    nonisolated static let routeRedrawSeconds: TimeInterval = 3
+    nonisolated static func shouldRedrawRoute(sinceLast seconds: TimeInterval) -> Bool { seconds >= routeRedrawSeconds }
+
     private func handle(_ location: CLLocation) {
         guard navigationSession != nil, navigation.isActive else {
             // Before a trip starts, the first fix is what puts the car on the map at all.
@@ -285,7 +289,13 @@ final class CarPlayController: NSObject {
         // The phone's screen may feed the same fix; the shared trip takes each fix once.
         navigation.update(with: location)
         follow(location)
-        mapViewController.draw(route: navigation.remainingCoordinates)
+        // The line was sent to the map again on every fix: on a 40 mile trip, thousands of
+        // points a second for a cut that moves a few metres. Every few seconds is enough; the
+        // stretch just driven sits under the car at the bottom of the screen.
+        if Self.shouldRedrawRoute(sinceLast: Date().timeIntervalSince(routeDrawnAt)) {
+            routeDrawnAt = Date()
+            mapViewController.draw(route: navigation.remainingCoordinates)
+        }
         refreshGuidance()
     }
 

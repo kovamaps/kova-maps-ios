@@ -6,9 +6,9 @@ import UIKit
 /// buildings, trees and green space, bright by day and dark by night so the dash isn't a glare
 /// after sunset. (It used Mapbox's older navigation styles, which draw roads on a bare field.)
 ///
-/// It does not draw our own planted trees or widened roads. Build 20 added both without a car
-/// to try them in; in one the map was slow, then froze, and the widened roads showed as pale
-/// outlines around Standard's darker night roads. They come back only after a run on a car screen.
+/// Our own planted trees and widened roads are drawn only with `CarScreenDetail` switched on.
+/// Build 20 put both on every car screen without a car to try them in; in the first real car
+/// the map was slow, then froze, and the widened roads showed as pale outlines at night.
 enum CarPlayMapStyle {
     static func preset(for interface: UIUserInterfaceStyle) -> StandardLightPreset {
         interface == .dark ? .night : .day
@@ -29,6 +29,13 @@ enum CarPlayMapStyle {
     }
 }
 
+/// Whether the car screen draws our planted trees and widened roads. Off unless switched on in
+/// Settings, until both have been driven with in a real car.
+enum CarScreenDetail {
+    static let key = "waypoint.carScreenDetail"
+    static var isOn: Bool { UserDefaults.standard.bool(forKey: key) }
+}
+
 /// Mapbox renders beneath CarPlay's system templates; routes still come from the existing services.
 final class CarPlayMapViewController: UIViewController {
     private let mapView = MapView(frame: .zero)
@@ -36,6 +43,26 @@ final class CarPlayMapViewController: UIViewController {
     private var routeCoordinates: [CLLocationCoordinate2D] = []
     private var routeManager: PolylineAnnotationManager?
     private var safeInsets = UIEdgeInsets.zero
+    private var cancelables = Set<AnyCancelable>()
+    /// The car screen's own trees: it is centred on the car, wherever the phone's map is looking.
+    /// Fewer than the phone draws, since both maps are on screen at once.
+    private let trees = TreeCoverService(limit: CarPlayMapViewController.treeLimit())
+    /// Read once: a switch flipped mid-drive takes hold the next time the car screen connects.
+    private let showsDetail = CarScreenDetail.isOn
+    /// Set by the on-phone preview to see the night map without waiting for dusk.
+    var forcedInterfaceStyle: UIUserInterfaceStyle? { didSet { if isViewLoaded { applyInterfaceStyle() } } }
+    private var isDriving = false
+
+    /// The driving view on a car screen sits just under zoom 15, where the phone's trees would
+    /// still be hidden.
+    static let treesMinimumZoom = 14.2
+    /// Wider than on the phone by this much; see `MapboxWideRoadLayers.sync`.
+    static let wideRoadScale = 1.5
+
+    static func treeLimit(_ tier: DeviceCapacity.MemoryTier = DeviceCapacity.memoryTier()) -> Int {
+        TreeCoverService.treeLimit(tier) / 4
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         mapView.frame = view.bounds
@@ -54,6 +81,9 @@ final class CarPlayMapViewController: UIViewController {
         // the route to a navy that could not be told from the dark ground.
         routeManager?.lineEmissiveStrength = 1
         view.addSubview(mapView)
+        // A new style (day to night) drops every layer added by hand; put them back.
+        mapView.mapboxMap.onStyleLoaded.observe { [weak self] _ in self?.syncOverlays() }.store(in: &cancelables)
+        watchTrees()
         draw(route: routeCoordinates)
         // CarPlay flips the screen's appearance at dusk (or with the car's lights); follow it.
         applyInterfaceStyle()
@@ -63,10 +93,46 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     private func applyInterfaceStyle() {
-        let style: UIUserInterfaceStyle = traitCollection.userInterfaceStyle == .dark ? .dark : .light
+        let style: UIUserInterfaceStyle = (forcedInterfaceStyle ?? traitCollection.userInterfaceStyle) == .dark ? .dark : .light
         guard style != appliedInterfaceStyle else { return }
         appliedInterfaceStyle = style
         mapView.mapboxMap.mapStyle = CarPlayMapStyle.style(for: style)
+    }
+
+    private func watchTrees() {
+        withObservationTracking { _ = trees.cover } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.syncTrees()
+                self?.watchTrees()
+            }
+        }
+    }
+
+    private func syncOverlays() {
+        syncTrees()
+        syncWideRoads()
+    }
+
+    private func syncTrees() {
+        MapboxTreeLayers.sync(on: mapView.mapboxMap, cover: showsDetail && RemoteFlags.allows(.mapTrees) ? trees.cover : nil,
+                              minimumZoom: Self.treesMinimumZoom)
+    }
+
+    private func syncWideRoads() {
+        MapboxWideRoadLayers.sync(on: mapView.mapboxMap, enabled: showsDetail && isDriving,
+                                  color: MapboxWideRoadLook.color(for: CarPlayMapStyle.preset(for: appliedInterfaceStyle)),
+                                  scale: Self.wideRoadScale)
+    }
+
+    private func setDriving(_ driving: Bool) {
+        guard driving != isDriving else { return }
+        isDriving = driving
+        syncWideRoads()
+    }
+
+    private func plantTrees(around coordinate: CLLocationCoordinate2D) {
+        guard showsDetail, RemoteFlags.allows(.mapTrees) else { return }
+        trees.refresh(around: coordinate)
     }
 
     func applySafeArea(_ insets: UIEdgeInsets) {
@@ -111,6 +177,8 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     func follow(_ location: CLLocation, matchedCourse: CLLocationDirection?, heading: CLLocationDirection?) {
+        setDriving(true)
+        plantTrees(around: location.coordinate)
         let zoom = MapboxCameraBridge.zoom(distance: Self.followDistance, latitude: location.coordinate.latitude,
                                            height: max(view.bounds.height, 1))
         let bearing = Self.followBearing(matchedCourse: matchedCourse, course: location.course,
@@ -140,6 +208,8 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     func center(on location: CLLocation) {
+        setDriving(false)
+        plantTrees(around: location.coordinate)
         mapView.camera.ease(to: CameraOptions(center: location.coordinate, padding: safeInsets,
                                               zoom: 15, bearing: 0, pitch: 0), duration: 0.4)
     }
