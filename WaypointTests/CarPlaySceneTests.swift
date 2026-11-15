@@ -136,16 +136,31 @@ final class CarPlaySceneTests: XCTestCase {
         XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 31), 1_100, "70 mph")
     }
 
-    func testTheDotIsPutBackOnTheRoad() throws {
-        // A road running east, then north: a right-angle corner at (28.5, -81.8).
-        let path = [CLLocationCoordinate2D(latitude: 28.5, longitude: -81.801),
-                    CLLocationCoordinate2D(latitude: 28.5, longitude: -81.8),
-                    CLLocationCoordinate2D(latitude: 28.501, longitude: -81.8)]
-        // Cutting the corner, about 5 m inside it.
-        let cut = try XCTUnwrap(MapboxGlideDriver.snapped(lat: 28.50005, lon: -81.80005, to: path, within: 15))
-        let onFirst = abs(cut.lat - 28.5) < 1e-9, onSecond = abs(cut.lon - -81.8) < 1e-9
-        XCTAssertTrue(onFirst || onSecond, "on one of the two roads")
-        XCTAssertNil(MapboxGlideDriver.snapped(lat: 28.51, lon: -81.79, to: path, within: 15), "too far off to be the same road")
-        XCTAssertNil(MapboxGlideDriver.snapped(lat: 28.5, lon: -81.8, to: [path[0]], within: 15))
+    func testARoadIsMeasuredSoTheDotCanBeMovedAlongIt() throws {
+        // East 97.8 m, then north 111.3 m: a right-angle corner.
+        let path = try XCTUnwrap(MeasuredPath([CLLocationCoordinate2D(latitude: 28.5, longitude: -81.801),
+                                              CLLocationCoordinate2D(latitude: 28.5, longitude: -81.8),
+                                              CLLocationCoordinate2D(latitude: 28.501, longitude: -81.8)]))
+        XCTAssertEqual(path.length, 209.1, accuracy: 0.5)
+        // 150 m along is 52 m up the second road.
+        let point = path.point(at: 150)
+        XCTAssertEqual(point.longitude, -81.8, accuracy: 1e-9)
+        XCTAssertEqual(point.latitude, 28.5 + 52.2 / 111_320, accuracy: 1e-6)
+        // A point 5 m inside the corner lands on the road, close to the corner.
+        let cut = try XCTUnwrap(path.project(CLLocationCoordinate2D(latitude: 28.50005, longitude: -81.80005)))
+        XCTAssertEqual(cut.distance, 97.8, accuracy: 8)
+        XCTAssertLessThan(cut.off, 6)
+        // Looked for near the start, the far end of the path is not matched.
+        let far = path.project(CLLocationCoordinate2D(latitude: 28.501, longitude: -81.8), near: 10, window: 30)
+        XCTAssertGreaterThan(try XCTUnwrap(far).off, 50)
+        XCTAssertEqual(try XCTUnwrap(path.bearing(from: 0, to: 50)), 90, accuracy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(path.bearing(from: 120, to: 180)), 0, accuracy: 0.5)
+        XCTAssertNil(MeasuredPath([path.points[0]]))
+    }
+
+    func testALongRoadNameIsShortenedToFitOneLine() {
+        XCTAssertEqual(CarPlayController.shortened("Florida's Turnpike South"), "Florida's Tpke S")
+        XCTAssertEqual(CarPlayController.shortened("N Lake Ave"), "N Lake Ave", "already fits")
+        XCTAssertEqual(CarPlayController.shortened("North Orange Blossom Trail"), "North Orange Blossom Trl", "the name keeps its first word")
     }
 }

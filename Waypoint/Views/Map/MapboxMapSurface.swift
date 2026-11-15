@@ -606,6 +606,10 @@ final class MapboxPuckFeed {
         // The cone's width is baked into its image, so a change in heading accuracy needs a redraw too.
         if !layersPresent || kind != lastKind || (kind != .dot && state.coneSpread != lastSpread) {
             rebuild(map, state: state, kind: kind)
+            // The layers are new and start with the screen-aligned arrow hidden; forget which
+            // one was showing so it is set again. (After a day or night switch while heading
+            // up, the wrong arrow stayed on.)
+            lastUpright = nil
         }
         map.updateGeoJSONSource(withId: Self.sourceID, geoJSON: .feature(Feature(geometry: .point(Point(state.coordinate)))))
         // Runs every display frame while gliding. `updateLayer` reads the layer's whole property
@@ -773,6 +777,9 @@ final class MapboxGlideDriver: NSObject {
     /// in a straight line, which lags a few metres and cuts across the inside of a bend or a
     /// roundabout; with this on, it is put back on the path after each step.
     var keepsToPath = false
+    /// Degrees a second the map may turn. Unlimited on the phone; on the car's map a cap
+    /// makes a roundabout one even sweep, where an uncapped ease swung fast and then crept.
+    var maximumTurnRate = Double.infinity
     private var link: CADisplayLink?
     /// How long nothing visible has moved. Past `idleSecondsBeforePause` the link pauses, so a
     /// parked phone isn't redrawing the map; any new input wakes it. Counted in time, not
@@ -804,6 +811,8 @@ final class MapboxGlideDriver: NSObject {
     private var applied: AppliedCamera?
     private var lastTick = 0.0
     private var primed = false
+    private var measuredPath: MeasuredPath?
+    private var fixS = 0.0, shownS = 0.0
 
     func start(map: MapboxMap, feed: MapboxPuckFeed, fix: MapboxPuckState?, screen: UIScreen? = nil) {
         stop()
@@ -902,11 +911,27 @@ final class MapboxGlideDriver: NSObject {
         if predictor.ingest(state) { primed = false }
         guard let accepted = predictor.fix else { return }
         fix = accepted
+        let wasPrimed = primed
         if !primed {
             shownLat = state.coordinate.latitude
             shownLon = state.coordinate.longitude
             puckBearing = state.bearing ?? puckBearing
             primed = true
+        }
+        guard keepsToPath else { return }
+        // Measure the road ahead once per fix, and find the fix and the dot on it. The dot is
+        // looked for near the fix, so it cannot be matched to the far side of a roundabout.
+        guard let path = MeasuredPath(accepted.predictionPath), let onPath = path.project(accepted.coordinate), onPath.off < 40 else {
+            measuredPath = nil
+            return
+        }
+        measuredPath = path
+        fixS = onPath.distance
+        let shown = CLLocationCoordinate2D(latitude: shownLat, longitude: shownLon)
+        if wasPrimed, let dot = path.project(shown, near: fixS, window: 80), dot.off < 25 {
+            shownS = dot.distance
+        } else {
+            shownS = fixS
         }
     }
 
@@ -920,27 +945,6 @@ final class MapboxGlideDriver: NSObject {
         recenterOrigin = camera.center
         recenterTime = CACurrentMediaTime()
         followsCamera = true
-    }
-
-    /// The point on `path` nearest `(lat, lon)`, if within `limit` metres of it.
-    nonisolated static func snapped(lat: Double, lon: Double, to path: [CLLocationCoordinate2D],
-                                    within limit: Double) -> (lat: Double, lon: Double)? {
-        guard path.count > 1 else { return nil }
-        let scale = cos(lat * .pi / 180)
-        var best: (distance: Double, lat: Double, lon: Double)?
-        for index in 0..<(path.count - 1) {
-            let a = path[index], b = path[index + 1]
-            let bx = (b.longitude - a.longitude) * scale, by = b.latitude - a.latitude
-            let px = (lon - a.longitude) * scale, py = lat - a.latitude
-            let length = bx * bx + by * by
-            let t = length > 0 ? min(1, max(0, (px * bx + py * by) / length)) : 0
-            let qLat = a.latitude + (b.latitude - a.latitude) * t
-            let qLon = a.longitude + (b.longitude - a.longitude) * t
-            let distance = metres(fromLat: lat, lon: lon, toLat: qLat, lon: qLon)
-            if best == nil || distance < best!.distance { best = (distance, qLat, qLon) }
-        }
-        guard let best, best.distance <= limit else { return nil }
-        return (best.lat, best.lon)
     }
 
     func setTarget(_ options: CameraOptions, fix state: MapboxPuckState?) {
@@ -978,11 +982,36 @@ final class MapboxGlideDriver: NSObject {
         let follow = 1 - exp(-dt / 0.18)
         let before = (lat: shownLat, lon: shownLon, zoom: zoom, pitch: pitch, bearing: bearing,
                       puck: puckBearing, padding: padding)
-        shownLat += (predictedLat - shownLat) * follow
-        shownLon += (predictedLon - shownLon) * follow
-        if keepsToPath, let onPath = Self.snapped(lat: shownLat, lon: shownLon, to: fix.predictionPath, within: 15) {
-            shownLat = onPath.lat
-            shownLon = onPath.lon
+        var pathBearing: Double?
+        if keepsToPath, let path = measuredPath {
+            // Along the road, by distance. Never backward: when a fix lands behind where the
+            // dot has got to, the dot slows to let the car catch up; it does not reverse.
+            let speed = max(fix.speed, 0)
+            let age = min(max(presentationTime.timeIntervalSince(fix.timestamp), 0), 1.6)
+            let predictedS = min(fixS + speed * age, path.length)
+            let gap = predictedS - shownS
+            if speed < 0.5 {
+                // Stopped: hold.
+            } else if gap >= 0 || gap < -25 {
+                shownS += gap * follow
+            } else {
+                shownS += speed * dt * 0.6
+            }
+            shownS = min(max(shownS, 0), path.length)
+            let point = path.point(at: shownS)
+            shownLat = point.latitude
+            shownLon = point.longitude
+            // Which way the road runs here: a chord from just behind the dot to a little ahead,
+            // longer at speed. Held when crawling, where the chord is too short to trust.
+            if speed >= 1.5 {
+                let ahead = min(max(speed * 1.2, 12), 35)
+                pathBearing = path.bearing(from: shownS - 0.3 * ahead, to: shownS + ahead)
+            } else {
+                pathBearing = bearing
+            }
+        } else {
+            shownLat += (predictedLat - shownLat) * follow
+            shownLon += (predictedLon - shownLon) * follow
         }
 
         if let target {
@@ -993,13 +1022,24 @@ final class MapboxGlideDriver: NSObject {
                 padding.left += (p.left - padding.left) * settle
                 padding.right += (p.right - padding.right) * settle
             }
-            if let z = target.zoom { zoom += (z - zoom) * (1 - exp(-dt / zoomSettleSeconds)) }
+            // A big change (back from the whole-route view) settles quickly whatever the
+            // setting; the slow settle is for the small changes that come with speed.
+            if let z = target.zoom {
+                let seconds = abs(z - zoom) > 1.2 || recenterOrigin != nil ? min(zoomSettleSeconds, 0.5) : zoomSettleSeconds
+                zoom += (z - zoom) * (1 - exp(-dt / seconds))
+            }
             if let p = target.pitch { pitch += (p - pitch) * settle }
             // Hold the route camera's commanded bearing until motion prediction has enough
             // signal to provide a stable course. Without this fallback, a fresh/slow GPS fix
             // could leave the map facing north while navigation was meant to be heading-up.
-            if let b = courseUp ? (predictor.cameraBearing(at: presentationTime) ?? predictedBearing ?? target.bearing) : target.bearing {
-                bearing = Self.turn(from: bearing, to: b, fraction: settle)
+            if let b = courseUp ? (pathBearing ?? predictor.cameraBearing(at: presentationTime) ?? predictedBearing ?? target.bearing) : target.bearing {
+                if maximumTurnRate.isFinite {
+                    let delta = (b - bearing).remainder(dividingBy: 360)
+                    let step = min(max(delta * settle, -maximumTurnRate * dt), maximumTurnRate * dt)
+                    bearing = (bearing + step + 360).truncatingRemainder(dividingBy: 360)
+                } else {
+                    bearing = Self.turn(from: bearing, to: b, fraction: settle)
+                }
             }
         }
         if courseUp, followsCamera, target != nil, fix.isNavigating {

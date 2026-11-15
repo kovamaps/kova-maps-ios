@@ -6,6 +6,25 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 40 - 2026-11-15
+
+Build 39 was run on Apple's CarPlay Simulator (the picture changed on every one of 240 recorded frames, 19% of a core) and reviewed a second time by GPT 6.1 and Claude Opus 5.5. Both found that build 39's own change to hold the dot on the road was wrong on curves, and both proposed the same replacement. Ratings of build 39: correctness 6 and 6, smoothness design 6 and 5, polish 7 and 7.
+
+### Fixed
+
+- **On a curve the dot's prediction could run backward, and the map could swing toward it.** Build 39 rounded the path ahead and put the dot on its nearest point each frame. The rounded path's second point can lie behind the car, so the prediction walked back before going forward; and the nearest point can be behind the dot or across a roundabout. The dot is now moved by distance along the road (`MeasuredPath`): it eases toward where the car should be, slows when a fix lands behind it, and never reverses. The path starts two points behind the car so the corner it is in is rounded exactly as the drawn line is. The map's bearing is the road's own direction from just behind the dot to a little ahead.
+- **Off the route with the phone's screen never opened, nothing rerouted.** Only the phone's screen asked for a new route. The car now does when the phone's screen is not there to.
+- **After unplugging and replugging, the car's mute button muted a voice nothing was using.** The first car's voice stayed wired to the trip. Each car hands the trip's callbacks back when it disconnects.
+- **The wrong arrow after a day or night switch while heading up.**
+- A fix already on its way at disconnect could restart the car's map; a cancelled limit lookup could free the slot of the one that replaced it; a parked car with no speed in its fixes could read a few mph; the whole-route move and the glide could both drive the camera for half a second.
+
+### Changed
+
+- **The map turns at most 60 degrees a second** on the car, so a roundabout is one even sweep. A real one at 20 mph turns at about 32.
+- **Long road names on the car's turn card are shortened** the way signs are ("Florida's Tpke S"), so the card stays one line and covers less of the map. The arrival card below it is drawn by CarPlay at a size apps cannot change.
+- Coming back from the whole-route view the zoom settles in half a second, not several.
+
+
 ## [1.0.0] build 39 - 2026-11-15
 
 Build 38 was run on Apple's CarPlay Simulator from the iPhone Duo: the limit sign and the speed show together, the route is cut at the dot, the picture changed on 225 of 239 recorded frames (longest hold a sixth of a second), and the load was 15% of a core. It was then reviewed by two other models (GPT 6.1 and Claude Opus 5.5) working from the code alone. Both rated it 5 of 10 for correctness, 7 for the smoothness design and 7 for polish. What follows is what at least two of the three agreed on.

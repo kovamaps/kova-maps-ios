@@ -58,6 +58,10 @@ final class CarPlayController: NSObject {
     private let alongRoute = SearchAlongRouteViewModel()
     private var stopRequest: Task<Void, Never>?
     private var trackingTask: Task<Void, Never>?
+    private var ownsVoice = false
+    private var ownsReroute = false
+    private var isTornDown = false
+    private var limitGeneration = 0
     private var limitRequest: Task<Void, Never>?
     /// The car looks the posted limit up itself. It was read from the phone's screen, which
     /// only looks limits up while it is on show: with Kova opened from the car and the phone
@@ -103,6 +107,14 @@ final class CarPlayController: NSObject {
         if navigation.onAnnouncement == nil {
             navigation.onAnnouncement = { [voice] text in voice.speak(text) }
             navigation.onAlert = { [voice] text in voice.speak(text, isAlert: true) }
+            ownsVoice = true
+        }
+        // Off the route with the phone's screen never opened, nothing asked for a new one: the
+        // car kept showing a route the driver had left. The phone's screen installs its own
+        // handler when it runs, and it reroutes through Google; this is for when it does not.
+        if navigation.onOffRoute == nil {
+            navigation.onOffRoute = { [weak self] in self?.rerouteFromCar() }
+            ownsReroute = true
         }
         observeTrip()
         // A trip already under way on the phone when the car connects.
@@ -293,9 +305,12 @@ final class CarPlayController: NSObject {
         // One at a time: answers arriving out of order could put a limit back after the trip
         // had cleared it.
         guard limitRequest == nil else { return }
+        limitGeneration += 1
+        let generation = limitGeneration
         limitRequest = Task { [weak self] in
             guard let self else { return }
-            defer { self.limitRequest = nil }
+            // Only its own slot: a cancelled request must not free the one that replaced it.
+            defer { if self.limitGeneration == generation { self.limitRequest = nil } }
             await self.speedLimits.refreshIfNeeded(at: onRoad)
             guard !Task.isCancelled, self.navigationSession != nil else { return }
             let limit = self.speedLimits.display
@@ -321,10 +336,11 @@ final class CarPlayController: NSObject {
     /// The next 64 points of the route, without copying the rest of it first.
     private static func pathAhead(_ navigation: NavigationViewModel) -> [CLLocationCoordinate2D] {
         guard let coordinates = navigation.route?.coordinates, coordinates.indices.contains(navigation.progressIndex) else { return [] }
-        let start = navigation.progressIndex
-        // Rounded the way the drawn line is, so the dot and the line follow one shape through
-        // a corner or a roundabout.
-        return RoundedPathCache.rounded(Array(coordinates[start..<min(coordinates.count, start + 64)]))
+        // From two points behind the car, so the corner it is in is rounded exactly as the drawn
+        // line rounds it (rounding leaves the first and last corners of what it is given
+        // square), and the dot and the line follow one shape through a bend or a roundabout.
+        let start = max(0, navigation.progressIndex - 2)
+        return RoundedPathCache.rounded(Array(coordinates[start..<min(coordinates.count, start + 66)]))
     }
 
     /// Called when the car disconnects.
@@ -338,6 +354,31 @@ final class CarPlayController: NSObject {
         trackingTask?.cancel()
         trackingTask = nil
         locationManager.stop()
+        isTornDown = true
+        CarScreen.shared.speedLimit = nil
+        CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
+        // Hand the shared trip's callbacks back, so the next car to connect installs its own.
+        // Left in place, a reconnected car's mute button muted a voice nothing was using.
+        if ownsVoice { navigation.onAnnouncement = nil; navigation.onAlert = nil }
+        if ownsReroute { navigation.onOffRoute = nil }
+    }
+
+    /// A new route from where the car is, through the stops still to come.
+    private func rerouteFromCar() {
+        guard !isTornDown, navigationSession != nil, navigation.isActive,
+              let origin = locationManager.currentLocation?.coordinate else { return }
+        let destination = MKMapItem(placemark: MKPlacemark(coordinate: navigation.destinationCoordinate))
+        let stops = navigation.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
+        stopRequest?.cancel()
+        let tripID = navigation.route?.id
+        stopRequest = Task { [weak self] in
+            guard let self else { return }
+            let route = try? await self.routesService.computeRoutes(from: origin, to: destination, stops: stops,
+                                                                    transportType: .automobile).first
+            guard !Task.isCancelled, !self.isTornDown, self.navigationSession != nil, self.navigation.isActive,
+                  self.navigation.route?.id == tripID, let route else { return }
+            self.navigation.reroute(to: route)
+        }
     }
 
     func updateSafeArea(_ insets: UIEdgeInsets) {
@@ -366,6 +407,8 @@ final class CarPlayController: NSObject {
     nonisolated static func shouldRedrawRoute(sinceLast seconds: TimeInterval) -> Bool { seconds >= routeRedrawSeconds }
 
     private func handle(_ location: CLLocation) {
+        // A fix already on its way when the car disconnected.
+        guard !isTornDown else { return }
         guard navigationSession != nil, navigation.isActive else {
             // Before a trip starts, the first fix is what puts the car on the map at all.
             if navigationSession == nil, activeTrip == nil { mapViewController.center(on: location) }
@@ -520,6 +563,7 @@ final class CarPlayController: NSObject {
     }
 
     private func showPreview(of route: RouteOption, to destination: MKMapItem, from origin: CLLocationCoordinate2D) {
+        guard !isTornDown else { return }
         pendingRoute = route
         pendingDestination = destination
 
@@ -553,6 +597,7 @@ final class CarPlayController: NSObject {
     }
 
     private func presentAlert(_ message: String) {
+        guard !isTornDown else { return }
         let alert = CPAlertTemplate(
             titleVariants: [message],
             actions: [CPAlertAction(title: "OK", style: .default) { [weak self] _ in
@@ -788,8 +833,23 @@ extension CarPlayController {
     nonisolated static func instructionVariants(step: String, next: String?) -> [String] {
         let trimmed = step.trimmingCharacters(in: .whitespacesAndNewlines)
         let main = trimmed.isEmpty ? "Continue" : trimmed
-        if let road = RoadName.turnedOnto(main) { return [road] }
+        // One line where it can be: the card is as tall as its text, and a name that wraps
+        // takes a third more of the map. Long names are shortened the way road signs do it.
+        if let road = RoadName.turnedOnto(main) { return [shortened(road)] }
         return [main]
+    }
+
+    /// "Florida's Turnpike South" to "Florida's Tpke S". Names that already fit are left alone.
+    nonisolated static func shortened(_ road: String, fitting limit: Int = 17) -> String {
+        guard road.count > limit else { return road }
+        let short = ["Turnpike": "Tpke", "Expressway": "Expy", "Parkway": "Pkwy", "Highway": "Hwy", "Boulevard": "Blvd",
+                     "Avenue": "Ave", "Street": "St", "Road": "Rd", "Drive": "Dr", "Lane": "Ln", "Court": "Ct",
+                     "Place": "Pl", "Terrace": "Ter", "Circle": "Cir", "Trail": "Trl",
+                     "North": "N", "South": "S", "East": "E", "West": "W",
+                     "Northbound": "N", "Southbound": "S", "Eastbound": "E", "Westbound": "W"]
+        let words = road.split(separator: " ").map(String.init)
+        // The first word is the name itself ("North Avenue" keeps its North).
+        return words.enumerated().map { index, word in index == 0 ? word : (short[word] ?? word) }.joined(separator: " ")
     }
 }
 

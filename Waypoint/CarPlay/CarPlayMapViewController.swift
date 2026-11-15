@@ -71,6 +71,8 @@ final class CarPlayMapViewController: UIViewController {
     private let puckFeed = MapboxPuckFeed()
     private let glide = MapboxGlideDriver()
     private var isGliding = false
+    private var isTornDown = false
+    private var thermalObserver: NSObjectProtocol?
     private var lastPuck: MapboxPuckState?
     private var lastSpeed: Double = -1
     private var heldFollowDistance: CLLocationDistance = 550
@@ -105,7 +107,7 @@ final class CarPlayMapViewController: UIViewController {
         mapView.ornaments.options.compass.visibility = .hidden
         mapView.ornaments.options.scaleBar.visibility = .hidden
         applyFrameRate()
-        NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil,
+        thermalObserver = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil,
                                                queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.applyFrameRate() }
         }
@@ -221,9 +223,10 @@ final class CarPlayMapViewController: UIViewController {
         puckFeed.routeLine.styleReloaded()
         // Gliding or not: a glide at rest has paused, and would leave the map without a dot
         // until the next fix.
+        // The glide redraws its own dot when woken; pushing the raw fix as well showed the dot
+        // at the fix for a frame.
         if let lastPuck {
-            puckFeed.push(lastPuck)
-            if isGliding { glide.setFix(lastPuck) }
+            if isGliding { glide.setFix(lastPuck) } else { puckFeed.push(lastPuck) }
         }
         syncGreen()
         syncTrees()
@@ -287,6 +290,8 @@ final class CarPlayMapViewController: UIViewController {
 
     /// Called when the car disconnects.
     func tearDown() {
+        isTornDown = true
+        if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
         glide.stop()
         isGliding = false
         puckFeed.routeLine.set(nil)
@@ -340,7 +345,7 @@ final class CarPlayMapViewController: UIViewController {
                 route: MapboxLiveRoute? = nil, matched: CLLocationCoordinate2D? = nil,
                 path: [CLLocationCoordinate2D] = [], followsCamera: Bool = true) {
         // Not on a map that has left the car's screen.
-        guard view.window != nil else { return }
+        guard view.window != nil, !isTornDown else { return }
         setDriving(true)
         // This is called on compass changes as well as on fixes, several times for one fix.
         // Only a new fix says anything about speed; between fixes the last answer stands.
@@ -358,7 +363,8 @@ final class CarPlayMapViewController: UIViewController {
                 let seconds = location.timestamp.timeIntervalSince(last.timestamp)
                 if seconds > 0.2, seconds < 5 {
                     let derived = location.distance(from: last) / seconds
-                    if metresPerSecond < 0 || derived > 3 { metresPerSecond = derived } else { metresPerSecond = 0 }
+                    // Missing or zero alike. 5 m/s: a parked fix can drift 4 m in a second.
+                    metresPerSecond = derived > 5 ? derived : 0
                 }
             }
             lastFix = location
@@ -391,6 +397,7 @@ final class CarPlayMapViewController: UIViewController {
             glide.start(map: mapView.mapboxMap, feed: puckFeed, fix: state, screen: view.window?.screen)
             glide.courseUp = true
             glide.keepsToPath = true
+            glide.maximumTurnRate = 60
             glide.zoomSettleSeconds = 2.5
             isGliding = true
         }
@@ -398,6 +405,8 @@ final class CarPlayMapViewController: UIViewController {
         // With the whole route on show the dot, the line and the speed still follow the car;
         // only the camera is left alone.
         let resumed = followsCamera && !glide.followsCamera
+        // The whole-route move may still be running; two things moving one camera fight.
+        if resumed { mapView.camera.cancelAnimations() }
         if resumed { glide.resumeFollowing() } else if glide.followsCamera != followsCamera { glide.followsCamera = followsCamera }
         if state != lastPuck {
             lastPuck = state
