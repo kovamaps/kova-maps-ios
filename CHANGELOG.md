@@ -6,6 +6,22 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 38 - 2026-11-15
+
+Build 37 was run on Apple's CarPlay Simulator from the iPhone Duo with Kova closed on the phone. The speed limit still did not show, and the cause turned out to be older than the fix in 37.
+
+### Fixed
+
+- **The car's map showed the limit or the speed, never both.** The sign's view kept the size of whatever it showed first: the limit alone in builds 32 to 34 (so the speed never appeared), the speed alone in 35 to 37 (so the sign never did). It now resizes with its content. The lookup itself was checked directly and answers in under half a second (25 mph in Mascotte, 50 on the way out).
+- **A tail of blue route behind the car.** The car's route was a plain line redrawn every three seconds from the nearest point of the route. It is now the phone's live line, cut at wherever the dot is drawn, every frame.
+- **The dot stepped once a second and cut corners.** The car's map had Mapbox's stock dot and one camera ease per fix. It now uses the phone's dot and its frame-by-frame glide: the dot runs along the road between fixes and the map turns through a bend or a roundabout with it.
+
+### Changed
+
+- **The speed limit is drawn as Apple's car map draws it:** a small white road sign on its own, "SPEED LIMIT" over the number, no box. The car's speed sits under it as small text, red when over.
+- **Mapbox's logo and info button on the car's map are about half the size,** tucked into the bottom corners.
+
+
 ## [1.0.0] build 37 - 2026-11-15
 
 Build 36 was installed through TestFlight from the Mac and run on Apple's CarPlay Simulator: the new compact speed pill shows the car's speed.

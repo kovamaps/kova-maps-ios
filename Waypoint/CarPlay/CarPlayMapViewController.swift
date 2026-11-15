@@ -63,6 +63,15 @@ final class CarPlayMapViewController: UIViewController {
     /// The car's speed in the shown unit, nil below walking pace or without a fix.
     private var shownSpeed: Int?
     private var lastFix: CLLocation?
+    /// The same dot, route line and frame-by-frame glide the phone's map uses. The car's map
+    /// had Mapbox's stock dot and an ease per fix: the dot stepped once a second and cut
+    /// corners, and the route was a plain line redrawn every three seconds, so a tail of it
+    /// trailed behind the car. These move the dot along the road between fixes, turn the map
+    /// through a bend with it, and cut the line at wherever the dot is drawn.
+    private let puckFeed = MapboxPuckFeed()
+    private let glide = MapboxGlideDriver()
+    private var isGliding = false
+    private var lastPuck: MapboxPuckState?
     private var lastSpeed: Double = -1
     /// Green where the trees are, as on the phone and on Apple's car map. Flat pictures laid
     /// under the roads, nine at most: cheap next to anything drawn in 3D.
@@ -83,10 +92,15 @@ final class CarPlayMapViewController: UIViewController {
         mapView.frame = view.bounds
         mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         mapView.mapboxMap.mapStyle = CarPlayMapStyle.style(for: .light)
-        // An arrow that points the way the car is going, as on Apple's car map.
-        mapView.location.options.puckType = .puck2D(.makeDefault(showBearing: true))
-        mapView.location.options.puckBearingEnabled = true
-        mapView.location.options.puckBearing = .course
+        // The dot is ours (`puckFeed`), not Mapbox's.
+        mapView.location.options.puckType = nil
+        puckFeed.install(on: mapView.mapboxMap)
+        // Mapbox's mark and its info button, as small as they go and still be read: at full
+        // size the two were the biggest things on the map after the turn card.
+        mapView.ornaments.logoView.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
+        mapView.ornaments.attributionButton.transform = CGAffineTransform(scaleX: 0.55, y: 0.55)
+        mapView.ornaments.logoView.alpha = 0.7
+        mapView.ornaments.attributionButton.alpha = 0.7
         mapView.ornaments.options.compass.visibility = .hidden
         mapView.ornaments.options.scaleBar.visibility = .hidden
         applyFrameRate()
@@ -160,8 +174,14 @@ final class CarPlayMapViewController: UIViewController {
         if let host = speedLimitHost {
             host.rootView = badge
             host.view.isHidden = false
+            host.view.invalidateIntrinsicContentSize()
         } else {
             let host = UIHostingController(rootView: badge)
+            // Sized by its content, and resized when the content changes. Without this the
+            // view kept the size of whatever it first showed: the limit sign alone in builds
+            // 32 to 34 (so the speed never appeared), the speed alone in 35 to 37 (so the
+            // sign never did).
+            host.sizingOptions = [.intrinsicContentSize]
             host.view.backgroundColor = .clear
             host.view.translatesAutoresizingMaskIntoConstraints = false
             host.view.isUserInteractionEnabled = false
@@ -197,6 +217,8 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     private func syncOverlays() {
+        puckFeed.routeLine.styleReloaded()
+        if let lastPuck, !isGliding { puckFeed.push(lastPuck) }
         syncGreen()
         syncTrees()
         syncWideRoads()
@@ -218,6 +240,15 @@ final class CarPlayMapViewController: UIViewController {
         isDriving = driving
         syncWideRoads()
         syncSpeedLimit()
+        if !driving {
+            glide.stop()
+            isGliding = false
+            puckFeed.routeLine.set(nil)
+            draw(route: routeCoordinates)
+        } else {
+            // The live line takes over from the plain one.
+            routeManager?.annotations = []
+        }
     }
 
     private func plantTrees(around coordinate: CLLocationCoordinate2D) {
@@ -227,14 +258,16 @@ final class CarPlayMapViewController: UIViewController {
 
     func applySafeArea(_ insets: UIEdgeInsets) {
         safeInsets = insets
-        mapView.ornaments.options.logo.margins = CGPoint(x: insets.left + 8, y: insets.bottom + 8)
-        mapView.ornaments.options.attributionButton.margins = CGPoint(x: insets.right + 8, y: insets.bottom + 8)
+        // Tucked into the corners: scaled to half size they sit inset from where they are put.
+        mapView.ornaments.options.logo.margins = CGPoint(x: insets.left - 14, y: insets.bottom - 2)
+        mapView.ornaments.options.attributionButton.margins = CGPoint(x: insets.right - 4, y: insets.bottom - 4)
         mapView.mapboxMap.setCamera(to: CameraOptions(padding: insets))
     }
 
     func draw(route coordinates: [CLLocationCoordinate2D]) {
         routeCoordinates = coordinates
-        guard coordinates.count > 1 else { routeManager?.annotations = []; return }
+        // While driving, the route is the live line trimmed at the dot.
+        guard coordinates.count > 1, !isDriving else { routeManager?.annotations = []; return }
         routeManager?.annotations = [PolylineAnnotation(lineCoordinates: coordinates)
             .lineColor(StyleColor(UIColor(red: 0.04, green: 0.52, blue: 1, alpha: 1))).lineWidth(10)
             .lineBorderColor(StyleColor(UIColor(red: 0.02, green: 0.30, blue: 0.75, alpha: 1))).lineBorderWidth(1.5)]
@@ -244,6 +277,7 @@ final class CarPlayMapViewController: UIViewController {
 
     func showWholeRoute() {
         guard routeCoordinates.count > 1 else { return }
+        glide.followsCamera = false
         let padding = UIEdgeInsets(top: safeInsets.top + 40, left: safeInsets.left + 40 + previewCardWidth,
                                    bottom: safeInsets.bottom + 40, right: safeInsets.right + 40)
         guard let camera = try? mapView.mapboxMap.camera(
@@ -285,7 +319,9 @@ final class CarPlayMapViewController: UIViewController {
         return padding
     }
 
-    func follow(_ location: CLLocation, matchedCourse: CLLocationDirection?, heading: CLLocationDirection?) {
+    func follow(_ location: CLLocation, matchedCourse: CLLocationDirection?, heading: CLLocationDirection?,
+                route: MapboxLiveRoute? = nil, matched: CLLocationCoordinate2D? = nil,
+                path: [CLLocationCoordinate2D] = []) {
         setDriving(true)
         // This is called on compass changes as well as on fixes, several times for one fix.
         // Only a new fix says anything about speed; between fixes the last answer stands.
@@ -313,11 +349,28 @@ final class CarPlayMapViewController: UIViewController {
                                            height: max(view.bounds.height, 1))
         let bearing = Self.followBearing(matchedCourse: matchedCourse, course: location.course,
                                          speed: location.speed, heading: heading)
-        mapView.camera.ease(to: CameraOptions(center: location.coordinate,
-                                              padding: Self.followPadding(safe: safeInsets, height: view.bounds.height,
-                                                                          width: view.bounds.width),
-                                              zoom: zoom, bearing: bearing, pitch: 45),
-                            duration: 0.9, curve: .linear)
+        puckFeed.routeLine.set(route)
+        let onRoad = matched ?? location.coordinate
+        let state = MapboxPuckState(coordinate: onRoad, bearing: bearing, isNavigating: true, isLockedUpright: true,
+                                    headingAccuracy: 30, accuracyMetres: max(location.horizontalAccuracy, 0),
+                                    timestamp: location.timestamp, speed: lastSpeed,
+                                    predictionPath: matched == nil ? [] : path)
+        let camera = CameraOptions(center: onRoad,
+                                   padding: Self.followPadding(safe: safeInsets, height: view.bounds.height,
+                                                               width: view.bounds.width),
+                                   zoom: zoom, bearing: bearing, pitch: 45)
+        if !isGliding {
+            glide.start(map: mapView.mapboxMap, feed: puckFeed, fix: state)
+            glide.courseUp = true
+            isGliding = true
+        }
+        glide.followsCamera = true
+        // Called on compass changes too, several times a fix: only a new state is news.
+        if state != lastPuck {
+            lastPuck = state
+            glide.setFix(state)
+        }
+        glide.setTarget(camera, fix: state)
     }
 
     /// Below this a GPS course is noise: stopped at a light it swings to any direction.
@@ -342,6 +395,11 @@ final class CarPlayMapViewController: UIViewController {
         setDriving(false)
         plantTrees(around: location.coordinate)
         green.refresh(around: location.coordinate)
+        let state = MapboxPuckState(coordinate: location.coordinate, bearing: location.course >= 0 ? location.course : nil,
+                                    isNavigating: false, headingAccuracy: 30,
+                                    accuracyMetres: max(location.horizontalAccuracy, 0), timestamp: location.timestamp)
+        lastPuck = state
+        puckFeed.push(state)
         mapView.camera.ease(to: CameraOptions(center: location.coordinate, padding: safeInsets,
                                               zoom: 15, bearing: 0, pitch: 0), duration: 0.4)
     }
@@ -353,14 +411,11 @@ final class CarPlayMapViewController: UIViewController {
     }
 }
 
-/// The posted limit and the car's own speed, top right of the car's map.
-///
-/// Drawn the way the other two draw theirs, looked at side by side on Apple's CarPlay Simulator
-/// on 2026-11-15. Google: one dark pill holding a small white sign with only the number, then
-/// the speed over "mph", red when over. Apple: the small white sign alone, "SPEED LIMIT" over
-/// the number. Ours had the phone's full-size road sign beside a separate black box, which was
-/// two objects and twice the size of either. Now it is Google's pill with Apple's sign in it,
-/// and the sign alone when the speed is not known.
+/// The posted limit, top right of the car's map, drawn as Apple's car map draws it: a small
+/// white road sign on its own, "SPEED LIMIT" over the number, with no box around it. (Seen
+/// beside ours on Apple's CarPlay Simulator on 2026-11-15.) Apple shows no speed; ours sits
+/// under the sign as plain small text, and turns red over the limit, which is the one thing
+/// from Google's worth keeping.
 struct CarSpeedBadge: View {
     let limit: Int?
     let speed: Int?
@@ -369,54 +424,45 @@ struct CarSpeedBadge: View {
     private var isOver: Bool { if let limit, let speed { speed > limit } else { false } }
 
     var body: some View {
-        HStack(spacing: 7) {
+        VStack(spacing: 3) {
             if let limit { sign(limit) }
             if let speed {
-                VStack(spacing: -1) {
-                    Text("\(speed)")
-                        .font(.system(size: 21, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(isOver ? Color(red: 1, green: 0.35, blue: 0.3) : .white)
-                    Text(unit)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.75))
-                }
-                .frame(minWidth: 34)
-                .padding(.trailing, limit == nil ? 0 : 3)
+                Text("\(speed) \(unit)")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(isOver ? Color(red: 1, green: 0.38, blue: 0.33) : .white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.black.opacity(0.55), in: .capsule)
             }
         }
-        .padding(speed == nil ? 0 : 4)
-        .padding(.horizontal, speed != nil && limit == nil ? 6 : 0)
-        .background {
-            if speed != nil { RoundedRectangle(cornerRadius: 11).fill(Color(white: 0.1).opacity(0.9)) }
-        }
+        .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([limit.map { "Speed limit \($0)" }, speed.map { "Speed \($0) \(unit)" }]
             .compactMap { $0 }.joined(separator: ", "))
     }
 
-    /// A US speed limit sign at badge size; outside the US the number in a red ring.
+    /// A US speed limit sign at Apple's size; outside the US the number in a red ring.
     @ViewBuilder
     private func sign(_ limit: Int) -> some View {
         if unit == "mph" {
-            VStack(spacing: -1) {
-                Text("SPEED\nLIMIT")
-                    .font(.system(size: 6.5, weight: .heavy))
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(-1)
-                Text("\(limit)").font(.system(size: 19, weight: .bold)).monospacedDigit()
+            VStack(spacing: 0) {
+                Text("SPEED").font(.system(size: 8.5, weight: .heavy))
+                Text("LIMIT").font(.system(size: 8.5, weight: .heavy))
+                Text("\(limit)").font(.system(size: 23, weight: .bold)).monospacedDigit().padding(.top, -2)
             }
             .foregroundStyle(.black)
-            .frame(width: 36, height: 42)
-            .background(.white, in: .rect(cornerRadius: 6))
-            .overlay { RoundedRectangle(cornerRadius: 4.5).inset(by: 1.5).stroke(.black, lineWidth: 1.2) }
+            .frame(width: 46, height: 54)
+            .background(.white, in: .rect(cornerRadius: 7))
+            .overlay { RoundedRectangle(cornerRadius: 5).inset(by: 2).stroke(.black, lineWidth: 1.5) }
+            .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
         } else {
             Text("\(limit)")
-                .font(.system(size: 17, weight: .bold)).monospacedDigit()
+                .font(.system(size: 20, weight: .bold)).monospacedDigit()
                 .foregroundStyle(.black)
-                .frame(width: 40, height: 40)
+                .frame(width: 46, height: 46)
                 .background(.white, in: .circle)
-                .overlay { Circle().inset(by: 2).stroke(.red, lineWidth: 3.5) }
+                .overlay { Circle().inset(by: 2).stroke(.red, lineWidth: 4) }
         }
     }
 }

@@ -298,8 +298,16 @@ final class CarPlayController: NSObject {
 
     private func follow(_ location: CLLocation) {
         guard !isShowingOverview else { return }
+        let live = navigation.route.map {
+            MapboxLiveRoute(routeID: $0.id, coordinates: $0.coordinates,
+                            spans: RemoteFlags.allows(.trafficColoring)
+                                ? $0.congestionSpans.map { .init(start: $0.range.lowerBound, end: $0.range.upperBound - 1, level: $0.level) }
+                                : [])
+        }
         mapViewController.follow(location, matchedCourse: navigation.matchedCourse,
-                                 heading: locationManager.currentHeading)
+                                 heading: locationManager.currentHeading,
+                                 route: live, matched: navigation.matchedCoordinate,
+                                 path: Array(navigation.remainingCoordinates.prefix(64)))
     }
 
     func updateSafeArea(_ insets: UIEdgeInsets) {

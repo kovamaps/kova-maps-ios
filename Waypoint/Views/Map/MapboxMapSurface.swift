@@ -578,6 +578,12 @@ final class MapboxPuckFeed {
         routeLine.install(on: proxy.map)
     }
 
+    /// For a map held directly, as the car's is.
+    func install(on map: MapboxMap) {
+        self.map = map
+        routeLine.install(on: map)
+    }
+
     func push(_ state: MapboxPuckState?) {
         guard let map else { return }
         guard let state else {
