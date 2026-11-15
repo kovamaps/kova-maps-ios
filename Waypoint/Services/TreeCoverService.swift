@@ -136,6 +136,18 @@ final class TreeCoverService {
         }
     }
 
+    /// About zoom 15 on a phone: closer than this a single tree is worth drawing.
+    nonisolated static let maxCameraDistance = 2400.0
+    /// Tilted at least this far, the map is being looked at in 3D.
+    nonisolated static let minimumPitch = 20.0
+
+    /// Whether a map being browsed should have trees at all. Apple draws its 3D trees only on
+    /// a tilted map looked at closely, and Google draws none; on a flat map a tree is a green
+    /// dot from above that says nothing the park's green doesn't, and costs tiles and drawing.
+    nonisolated static func isWorthDrawing(cameraDistance: Double, pitch: Double) -> Bool {
+        pitch >= minimumPitch && cameraDistance <= maxCameraDistance
+    }
+
     /// Cheap to call on every camera move or GPS fix: within `replantMetres` of the last
     /// planting it is one distance check.
     func refresh(around coordinate: CLLocationCoordinate2D) {

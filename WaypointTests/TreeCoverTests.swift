@@ -244,3 +244,11 @@ extension CarScreenTests {
                           CarPlayController.shownEstimate(metres: 380, seconds: 60))
     }
 }
+
+extension CarScreenTests {
+    func testTreesAreDrawnOnlyOnATiltedMapSeenUpClose() {
+        XCTAssertFalse(TreeCoverService.isWorthDrawing(cameraDistance: 600, pitch: 0), "flat map")
+        XCTAssertTrue(TreeCoverService.isWorthDrawing(cameraDistance: 600, pitch: 45))
+        XCTAssertFalse(TreeCoverService.isWorthDrawing(cameraDistance: 5_000, pitch: 45), "too far out")
+    }
+}

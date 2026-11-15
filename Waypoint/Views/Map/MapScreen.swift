@@ -1037,9 +1037,6 @@ struct MapScreen: View {
             && RemoteFlags.allows(.mapTrees)
     }
 
-    /// About zoom 15 on a phone: closer than this a single tree is worth drawing.
-    private static let treesMaxCameraDistance = 2400.0
-
     private var mapSurface: some View {
         MapboxMapSurface(
             position: viewModel.cameraPosition,
@@ -1506,7 +1503,7 @@ struct MapScreen: View {
         // On a drive the map never settles, so the trees follow the car instead (see the
         // location handler); here they follow the map being looked at.
         if !navigationViewModel.isActive || isCameraUserControlled {
-            if showsTrees, context.camera.distance <= Self.treesMaxCameraDistance {
+            if showsTrees, TreeCoverService.isWorthDrawing(cameraDistance: context.camera.distance, pitch: context.camera.pitch) {
                 treeCover.refresh(around: context.region.center)
             } else {
                 treeCover.clear()

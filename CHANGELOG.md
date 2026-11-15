@@ -6,6 +6,10 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Changed
+
+- **Trees only where they say something.** Apple's flat map has no trees at all, even zoomed right in on a detailed city (checked on maps.apple.com over DUMBO); its 3D trees come in on a tilted map seen up close. Google draws none. Ours were planted on the flat map too, from zoom 15, where a tree from straight above is a green dot. A browsed map now gets trees only when it is tilted 20° or more and within the old distance; a flat one fetches no tree tiles and draws none. A drive is unchanged: trees around the car.
+
 ## [1.0.0] build 23 - 2026-11-14
 
 ### Added
