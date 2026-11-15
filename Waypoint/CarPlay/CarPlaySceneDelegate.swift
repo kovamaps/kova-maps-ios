@@ -99,6 +99,11 @@ final class CarScreen {
         didSet { if isConnected != oldValue { NotificationCenter.default.post(name: Self.didChange, object: nil) } }
     }
 
+    /// The posted limit on the road being driven, for the sign on the car's map. Set by the
+    /// phone's screen, which is what looks limits up.
+    var speedLimit: Int?
+    var speedLimitUnit = "mph"
+
     #if DEBUG
     /// `-WaypointDebugCarConnected YES` pretends a car screen is connected, so what the phone
     /// does during a car trip can be checked on a simulator, which cannot run CarPlay.

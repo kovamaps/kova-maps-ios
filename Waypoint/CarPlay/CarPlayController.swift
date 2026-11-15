@@ -128,7 +128,14 @@ final class CarPlayController: NSObject {
                                      : "point.topleft.down.to.point.bottomright.curvepath")
             mapTemplate.mapButtons = [overview]
             mapTemplate.leadingNavigationBarButtons = []
-            mapTemplate.trailingNavigationBarButtons = []
+            // The one thing in the bar, which shows on a tap and hides again. Found on Apple's
+            // CarPlay Simulator on 2026-11-15: a trip could be started from the car and then
+            // only ended from the phone. Apple and Google both end a trip from the car.
+            let end = CPBarButton(title: "End") { [weak self] _ in
+                self?.navigationSession?.cancelTrip()
+                self?.endNavigation()
+            }
+            mapTemplate.trailingNavigationBarButtons = [end]
             return
         }
 

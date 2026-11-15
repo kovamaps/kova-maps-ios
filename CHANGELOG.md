@@ -6,6 +6,22 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 31 - 2026-11-15
+
+Build 30 was run on Apple's CarPlay Simulator from the iPhone Duo, in the car's night mode, over the Mascotte to Orlando airport drive.
+
+### Measured on build 30
+
+- **Kova's load during a car trip is 15 to 20% of a core, down from 50 to 70% on build 28**, with Kova open on the phone. The phone showed the turn list and no map; the car showed the map.
+- Seen working on the car screen: the trip preview coming up on its own from Recents, with arrival time, duration and distance and the route beside the card; one map button while driving; symbols in the top bar; the car's position clear of the cards; the map going dark with the car's Night Mode.
+- After the app was updated with the car connected, Kova's icon on the car screen stayed dimmed and would not open until the car session was reconnected. Not caused by Kova as far as could be told; noted in case it recurs.
+
+### Added
+
+- **End, on the car screen.** A trip started from the car could only be ended from the phone. Tapping the car's map during a trip now shows an End button in the bar, which hides again on its own.
+- **The speed limit on the car's map.** Google's car map shows the posted limit; ours showed it only on the phone, which now shows no map during a car trip. The same sign is drawn top right of the car's map while driving (`CarScreen.speedLimit`), when the phone has a limit for the road and the speed limit setting is on.
+
+
 ## [1.0.0] build 30 - 2026-11-15
 
 ### Changed

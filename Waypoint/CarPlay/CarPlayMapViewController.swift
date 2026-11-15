@@ -1,5 +1,6 @@
 import CarPlay
 import MapboxMaps
+import SwiftUI
 import UIKit
 
 /// The car screen draws the same map as the phone's driving view: Mapbox Standard with 3D
@@ -56,6 +57,9 @@ final class CarPlayMapViewController: UIViewController {
     /// Room kept clear on the left for the trip preview card while the whole route is shown.
     var previewCardWidth: CGFloat = 0
     private var isDriving = false
+    /// The posted limit, top right of the map while driving, as Google's car map shows it.
+    /// Drawn on the map's own view: CarPlay's templates have no place for one.
+    private var speedLimitHost: UIHostingController<SpeedLimitSign>?
 
     /// The driving view on a car screen sits just under zoom 15, where the phone's trees would
     /// still be hidden.
@@ -93,6 +97,7 @@ final class CarPlayMapViewController: UIViewController {
         // A new style (day to night) drops every layer added by hand; put them back.
         mapView.mapboxMap.onStyleLoaded.observe { [weak self] _ in self?.syncOverlays() }.store(in: &cancelables)
         watchTrees()
+        watchSpeedLimit()
         draw(route: routeCoordinates)
         // CarPlay flips the screen's appearance at dusk (or with the car's lights); follow it.
         applyInterfaceStyle()
@@ -126,6 +131,41 @@ final class CarPlayMapViewController: UIViewController {
         }
     }
 
+    private func watchSpeedLimit() {
+        withObservationTracking { _ = (CarScreen.shared.speedLimit, CarScreen.shared.speedLimitUnit) } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.syncSpeedLimit()
+                self?.watchSpeedLimit()
+            }
+        }
+        syncSpeedLimit()
+    }
+
+    private func syncSpeedLimit() {
+        guard isDriving, let limit = CarScreen.shared.speedLimit else {
+            speedLimitHost?.view.isHidden = true
+            return
+        }
+        let sign = SpeedLimitSign(speedLimit: limit, unitLabel: CarScreen.shared.speedLimitUnit)
+        if let host = speedLimitHost {
+            host.rootView = sign
+            host.view.isHidden = false
+        } else {
+            let host = UIHostingController(rootView: sign)
+            host.view.backgroundColor = .clear
+            host.view.translatesAutoresizingMaskIntoConstraints = false
+            host.view.isUserInteractionEnabled = false
+            addChild(host)
+            view.addSubview(host.view)
+            NSLayoutConstraint.activate([
+                host.view.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
+                host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
+            ])
+            host.didMove(toParent: self)
+            speedLimitHost = host
+        }
+    }
+
     private func syncOverlays() {
         syncTrees()
         syncWideRoads()
@@ -146,6 +186,7 @@ final class CarPlayMapViewController: UIViewController {
         guard driving != isDriving else { return }
         isDriving = driving
         syncWideRoads()
+        syncSpeedLimit()
     }
 
     private func plantTrees(around coordinate: CLLocationCoordinate2D) {

@@ -722,6 +722,11 @@ struct MapScreen: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .onChange(of: speedLimitService.speedLimitKph, initial: true) { _, _ in
+            let limit = Preferences.showsSpeedLimit() ? speedLimitService.display : nil
+            CarScreen.shared.speedLimit = limit?.value
+            CarScreen.shared.speedLimitUnit = limit?.unit ?? "mph"
+        }
         .overlay {
             if carHasTheMap {
                 CarTripPhoneView(navigation: navigationViewModel, onEndRoute: endRoute)
