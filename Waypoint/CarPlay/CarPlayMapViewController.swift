@@ -258,9 +258,10 @@ final class CarPlayMapViewController: UIViewController {
 
     func follow(_ location: CLLocation, matchedCourse: CLLocationDirection?, heading: CLLocationDirection?) {
         setDriving(true)
-        // Some fixes carry no speed (a negative one): work it out from the last fix then.
+        // Some fixes carry no speed (negative, or zero from a simulated drive): work it out
+        // from the last fix then.
         var metresPerSecond = location.speed
-        if metresPerSecond < 0, let last = lastFix {
+        if metresPerSecond <= 0, let last = lastFix {
             let seconds = location.timestamp.timeIntervalSince(last.timestamp)
             if seconds > 0.2, seconds < 5 { metresPerSecond = location.distance(from: last) / seconds }
         }

@@ -198,8 +198,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var body: some View {
         GeometryReader { geometry in
             MapReader { proxy in
+                // Opens where the phone is when that is known, not on a fixed spot. The map is
+                // built afresh when the car hands it back after a trip, and it reopened over
+                // lower Manhattan from Florida (builds 31 to 33, seen on the CarPlay Simulator).
                 MapboxMaps.Map(initialViewport: .camera(
-                    center: CLLocationCoordinate2D(latitude: 40.7128, longitude: -74.006), zoom: 13
+                    center: puck?.coordinate ?? CLLocationCoordinate2D(latitude: 40.7128, longitude: -74.006),
+                    zoom: puck == nil ? 13 : 15
                 )) {
                     content()
                     TapInteraction(.standardPoi) { poi, _ in

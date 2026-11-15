@@ -6,6 +6,16 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 34 - 2026-11-15
+
+Build 33 was run on Apple's CarPlay Simulator from the iPhone Duo: the speed limit sign on the car's map is whole again, and the load on a car trip was 15% of a core. Two things were still wrong.
+
+### Fixed
+
+- **The phone's map reopened over lower Manhattan after a car trip, a third time.** Build 33 moved the camera once the new map had loaded, which did not take. A new map now starts on the phone's position (`initialViewport`) and only falls back to the fixed spot when the position is not known. Seen working on the simulator: a trip ended and the map opened on the simulator's own location.
+- **Your speed still did not show on the car's map.** The simulated drive reports a speed of zero, not a missing one; the speed is now worked out from the fixes in that case too. Not yet seen working.
+
+
 ## [1.0.0] build 33 - 2026-11-15
 
 Build 32 was run on Apple's CarPlay Simulator from the iPhone Duo. Three things were wrong.
