@@ -6,9 +6,15 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 24 - 2026-11-14
+
+### Added
+
+- **Green ground where the trees are.** Apple's Mac app, Apple's web map and Google Maps were put beside ours over Mascotte, Florida. Neither draws a tree there: Apple not flat, not in 3D and not in its Driving map; Google nowhere. What Apple draws is a soft green shape over every wood and leafy yard, and our ground between the roads was blank. The tiles the 3D trees were planted from already hold where tree cover is, so each tile's cover is smoothed (lone 8 m specks dropped, edges rounded) into one 512 px picture and laid flat under the roads, nine tiles around the map's centre or the car, from zoom 12.5 (`GreenCoverService`, `MapboxGreenLayers`). All of Florida and the loaded part of New York have it.
+
 ### Changed
 
-- **Trees only where they say something.** Apple's flat map has no trees at all, even zoomed right in on a detailed city (checked on maps.apple.com over DUMBO); its 3D trees come in on a tilted map seen up close. Google draws none. Ours were planted on the flat map too, from zoom 15, where a tree from straight above is a green dot. A browsed map now gets trees only when it is tilted 20° or more and within the old distance; a flat one fetches no tree tiles and draws none. A drive is unchanged: trees around the car.
+- **3D trees only in a detailed city, tilted and close.** Following Apple: its 3D trees exist only in its detailed cities, on a tilted map seen up close. Ours now stand only inside New York City's box and only when the map is tilted 20° or more (or on a drive there). Florida gets the green ground and no 3D trees, which also takes thousands of 3D blocks off every Florida drive.
 
 ## [1.0.0] build 23 - 2026-11-14
 

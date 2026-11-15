@@ -135,6 +135,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var showsTraffic = true
     /// Our own 3D trees around the middle of the map; nil where there are none to show.
     var trees: TreeCover?
+    /// Green ground where there are trees, as flat pictures under the roads.
+    var greenery: GreenCover?
     /// Roads drawn wider, for a drive (see `MapboxWideRoadLayers`).
     var widensRoads = false
     var topCoverage: CGFloat = 0
@@ -270,6 +272,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     if let map = proxy.map {
                         MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
                         MapboxTreeLayers.sync(on: map, cover: trees)
+                        MapboxGreenLayers.sync(on: map, cover: greenery)
                         syncWideRoads(on: map)
                     }
                     puckFeed.routeLine.styleReloaded()
@@ -278,6 +281,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     if let map = proxy.map {
                         MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
                         MapboxTreeLayers.sync(on: map, cover: trees)
+                        MapboxGreenLayers.sync(on: map, cover: greenery)
                         syncWideRoads(on: map)
                     }
                     // Hold more decoded tiles in memory than the default screen-sized budget, so
@@ -335,6 +339,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 .onChange(of: liveRoute) { _, value in puckFeed.routeLine.set(value) }
                 .onChange(of: trees) { _, value in
                     if let map = proxy.map { MapboxTreeLayers.sync(on: map, cover: value) }
+                }
+                .onChange(of: greenery) { _, value in
+                    if let map = proxy.map { MapboxGreenLayers.sync(on: map, cover: value) }
                 }
                 .onChange(of: widensRoads) { _, _ in
                     if let map = proxy.map { syncWideRoads(on: map) }

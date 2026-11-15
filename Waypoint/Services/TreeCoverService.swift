@@ -119,7 +119,7 @@ final class TreeCoverService {
     nonisolated static let sparsity: UInt64 = 3
     nonisolated static let retryAfter: TimeInterval = 60
     private static let maxRememberedTiles = 16
-    private static let cache = DiskCache<TreeCoverTile>(name: "tree-cover-2", ttl: 60 * 24 * 3600)
+    static let cache = DiskCache<TreeCoverTile>(name: "tree-cover-2", ttl: 60 * 24 * 3600)
 
     /// `limit` caps the trees drawn at once; the car screen asks for fewer than the phone.
     init(session: URLSession = .shared, limit: Int = TreeCoverService.treeLimit()) {
@@ -134,6 +134,18 @@ final class TreeCoverService {
         case .medium: 3200
         case .large: 4500
         }
+    }
+
+    /// Where 3D trees are stood up at all: the cities Apple gives its detailed 3D map, of
+    /// which New York is the one loaded so far. Everywhere else the trees are green ground
+    /// (`GreenCoverService`), which is all Apple draws in a town like Mascotte, Florida, flat
+    /// or in 3D, browsing or driving; Google draws no trees anywhere.
+    nonisolated static let treeCities: [(south: Double, west: Double, north: Double, east: Double)] = [
+        (40.48, -74.27, 40.93, -73.68),
+    ]
+
+    nonisolated static func standsTrees(at coordinate: CLLocationCoordinate2D) -> Bool {
+        treeCities.contains { ($0.south...$0.north).contains(coordinate.latitude) && ($0.west...$0.east).contains(coordinate.longitude) }
     }
 
     /// About zoom 15 on a phone: closer than this a single tree is worth drawing.
@@ -151,7 +163,7 @@ final class TreeCoverService {
     /// Cheap to call on every camera move or GPS fix: within `replantMetres` of the last
     /// planting it is one distance check.
     func refresh(around coordinate: CLLocationCoordinate2D) {
-        guard ServiceRegion.isWithinUnitedStates(coordinate) else { return clear() }
+        guard Self.standsTrees(at: coordinate) else { return clear() }
         wanted = coordinate
         if let plantedAt, Self.metres(plantedAt, coordinate) < Self.replantMetres {
             // Planted here already. Only a tile that failed to arrive is worth another go.

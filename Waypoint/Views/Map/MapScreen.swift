@@ -116,6 +116,7 @@ struct MapScreen: View {
     @State private var speedCameras = SpeedCameraService()
     @State private var trafficSignals = TrafficSignalService()
     @State private var treeCover = TreeCoverService()
+    @State private var greenCover = GreenCoverService()
     @State private var currentRoad = CurrentRoadService()
     @State private var cameraAlert: SpeedCameraAlert?
     @State private var announcedCameraID: UUID?
@@ -486,6 +487,7 @@ struct MapScreen: View {
                     }
                     if showsTrees, !isCameraUserControlled {
                         treeCover.refresh(around: navigationViewModel.matchedCoordinate ?? location.coordinate)
+                        greenCover.refresh(around: navigationViewModel.matchedCoordinate ?? location.coordinate)
                     }
                     if directionsViewModel.mode == .automobile {
                         trafficSignals.setRoute(id: navigationViewModel.route?.id,
@@ -1055,6 +1057,7 @@ struct MapScreen: View {
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
             showsTraffic: Preferences.showsTraffic() && RemoteFlags.allows(.trafficColoring),
             trees: showsTrees ? treeCover.cover : nil,
+            greenery: showsTrees ? greenCover.cover : nil,
             widensRoads: navigationViewModel.isActive && directionsViewModel.mode == .automobile,
             topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 8,
             ornamentBottomInset: isSearchSheetPresented
@@ -1503,6 +1506,11 @@ struct MapScreen: View {
         // On a drive the map never settles, so the trees follow the car instead (see the
         // location handler); here they follow the map being looked at.
         if !navigationViewModel.isActive || isCameraUserControlled {
+            if showsTrees, context.camera.distance <= GreenCoverService.maxCameraDistance {
+                greenCover.refresh(around: context.region.center)
+            } else {
+                greenCover.clear()
+            }
             if showsTrees, TreeCoverService.isWorthDrawing(cameraDistance: context.camera.distance, pitch: context.camera.pitch) {
                 treeCover.refresh(around: context.region.center)
             } else {

@@ -252,3 +252,37 @@ extension CarScreenTests {
         XCTAssertFalse(TreeCoverService.isWorthDrawing(cameraDistance: 5_000, pitch: 45), "too far out")
     }
 }
+
+final class GreenCoverTests: XCTestCase {
+    private func bits(_ covered: (Int, Int) -> Bool) -> Data {
+        let side = TreeCoverTile.cells
+        var data = Data(count: side * side / 8)
+        for y in 0..<side { for x in 0..<side where covered(x, y) { data[(y * side + x) >> 3] |= 0x80 >> UInt8((y * side + x) & 7) } }
+        return data
+    }
+
+    func testAWoodIsGreenAndALoneSpeckIsDropped() throws {
+        let wood = GreenCoverService.smoothed(bits { x, y in (100..<140).contains(x) && (100..<140).contains(y) })
+        XCTAssertGreaterThan(wood[120 * TreeCoverTile.cells + 120], 0.99, "the middle of a wood")
+        XCTAssertLessThan(wood[120 * TreeCoverTile.cells + 60], 0.01, "open ground beside it")
+        let speck = GreenCoverService.smoothed(bits { x, y in x == 50 && y == 50 })
+        XCTAssertLessThan(speck.max() ?? 1, 0.40, "one cell of noise stays under the threshold")
+        XCTAssertNil(GreenCoverService.image(for: bits { x, y in x == 50 && y == 50 }))
+        XCTAssertNil(GreenCoverService.image(for: bits { _, _ in false }))
+        let image = try XCTUnwrap(GreenCoverService.image(for: bits { x, _ in x < 128 }))
+        XCTAssertEqual(image.width, GreenCoverService.imageSide)
+    }
+
+    func testNineTilesAroundTheMiddle() {
+        let block = GreenCoverService.block(around: (4470, 6850))
+        XCTAssertEqual(block.count, 9)
+        XCTAssertTrue(block.contains { $0.x == 4469 && $0.y == 6851 })
+    }
+}
+
+extension GreenCoverTests {
+    func testTreesStandOnlyInADetailedCity() {
+        XCTAssertTrue(TreeCoverService.standsTrees(at: CLLocationCoordinate2D(latitude: 40.7060, longitude: -73.9420)), "Brooklyn")
+        XCTAssertFalse(TreeCoverService.standsTrees(at: CLLocationCoordinate2D(latitude: 28.5775, longitude: -81.8868)), "Mascotte")
+    }
+}
