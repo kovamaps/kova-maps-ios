@@ -70,8 +70,17 @@ final class BuildingFootprintService {
 
     init(session: URLSession = BuildingFootprintService.tileSession) { self.session = session }
 
+    /// Off until the files hold only what Mapbox really lacks. They were cut from "Overture
+    /// buildings whose source is not OpenStreetMap", on the belief that Mapbox draws only
+    /// OpenStreetMap's. Checked against Mapbox's own street tiles on 2026-11-15, it already has
+    /// most of them, extruded: 95% of ours in Mascotte, 90% in North Port, 79% in Haines City
+    /// sit inside a building Mapbox draws. Drawn as well, each house was two boxes flickering
+    /// through one another. Nothing is fetched or drawn while this is false.
+    nonisolated static let isEnabled = false
+
     /// Cheap to call on every camera move or GPS fix: within the same tile it is one comparison.
     func refresh(around coordinate: CLLocationCoordinate2D) {
+        guard Self.isEnabled else { return clear() }
         // Only Florida is published so far; elsewhere every request would come back missing.
         guard ServiceRegion.isWithinFlorida(coordinate) else { return clear() }
         let tile = TreeCoverService.tile(for: coordinate)

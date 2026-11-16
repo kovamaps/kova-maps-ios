@@ -8,8 +8,11 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ### Added
 
-- **The houses Mapbox lacks, across Florida.** 3.2 million buildings from Overture's open set that OpenStreetMap (and so Mapbox) does not have, one small file per map tile on our own file host. Standing on the phone's map; on the car's, flat while the view is wide and standing in town, as Mapbox's own are.
 - **The routes not chosen are drawn grey in the car's trip preview,** under the chosen one, and the button reads "More Routes", as Apple's does.
+
+### Held back
+
+- **The added Florida houses are switched off** (`BuildingFootprintService.isEnabled`). 3.2 million buildings from Overture's open set were put on our file host as "the houses Mapbox lacks", chosen as those whose source is not OpenStreetMap. Checked against Mapbox's own street tiles, Mapbox already draws most of them: 95% of ours in Mascotte, 90% in North Port, 79% in Haines City, 66% in Lehigh Acres. Drawn as well, a house was two boxes flickering through one another. The code and the files stay; the files need cutting down to what Mapbox really lacks before this is turned on.
 
 ### Fixed
 
