@@ -6,6 +6,24 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 45 - 2026-11-15
+
+Build 44 was run on Apple's CarPlay Simulator from the iPhone Duo (300 of 300 frames changed, 19% of a core, a stop added from the car through the shared rerouter) and scored by three reviewers: GPT 6.1 (7.5, 8.5, 8.5), GPT 6 Astra (7.5, 8.5, 8), Claude Opus 5.5 (8, 8, 8). All three called the shared rerouter the right structure and named the same remaining faults.
+
+### Fixed
+
+- **A stop added to a new trip while the old trip's reroute was still out was never routed.** The stale answer threw the waiting request away with it. What was asked for meanwhile now runs, whichever trip asked.
+- **The same place added twice was treated as one stop.** Each added stop has its own identity, and is confirmed or taken back once.
+- **A new route was saved under the mode picker's mode, not the trip's** (a drive started from the car, picker on Walking, came back after a relaunch as a walk), and the picker also switched off traffic refresh and faster-route checks for such a trip.
+- **A faster-route offer could be accepted after the trip or its stops had changed,** putting the old trip's road under the new one. Offers carry their trip and stop count and are withdrawn when either changes.
+- **A bicycle trip on the phone lost its frame-by-frame route line** (build 44).
+- **An expired speed came back** when the car's map was recentred. It shows only while fixes are arriving.
+- **Off the route with no signal, the car put up an alert every fifteen seconds.** It says so only when a stop had to come off.
+- **A stop added before the first fix vanished without a word.**
+- **After leaving the route, the car kept the name of the road it had left.** It takes the new road's from the first step, or shows none.
+- The phone's screen releases its hooks into the rerouter when it goes away; the rerouter no longer holds the trip in a way that could outlive it.
+
+
 ## [1.0.0] build 44 - 2026-11-15
 
 Build 43 was run on Apple's CarPlay Simulator from the iPhone Duo (every frame changed across a 100 second drive; the "Then" line, the short-trip preview, car search and the car's reroute all seen working; the arrival card not reached) and scored by three reviewers: GPT 6.1 (7.5, 8, 8.5), GPT 6 Astra (7.5, 8, 8.5), Claude Opus 5.5 (7.5, 8, 8). All three said correctness would not reach 8.5 by patching, and named the same smallest structural change: one place that reroutes a trip.

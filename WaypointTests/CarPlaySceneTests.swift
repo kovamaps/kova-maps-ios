@@ -312,7 +312,7 @@ final class TripRerouterTests: XCTestCase {
         let navigation = trip()
         navigation.rerouter.fetch = { _ in nil }
         var failures = 0
-        navigation.rerouter.failureHandlers[UUID()] = { failures += 1 }
+        navigation.rerouter.failureHandlers[UUID()] = { _ in failures += 1 }
         navigation.addStop(CLLocationCoordinate2D(latitude: 28.55, longitude: -81.75))
         await settle()
         XCTAssertTrue(navigation.remainingStops.isEmpty, "the stop came off again")
@@ -328,7 +328,7 @@ final class TripRerouterTests: XCTestCase {
             return late
         }
         var failures = 0
-        navigation.rerouter.failureHandlers[UUID()] = { failures += 1 }
+        navigation.rerouter.failureHandlers[UUID()] = { _ in failures += 1 }
         navigation.rerouter.request(.offRoute)
         await settle()
         let second = route()
@@ -345,5 +345,54 @@ final class TripRerouterTests: XCTestCase {
                          destinationCoordinate: CLLocationCoordinate2D(latitude: 28.6, longitude: -81.7), mode: .cycling)
         XCTAssertEqual(navigation.travelMode, .cycling)
         XCTAssertFalse(navigation.isDrivingTrip)
+    }
+
+    func testAStopAddedToANewTripWhileTheOldTripsRerouteRunsIsStillRouted() async {
+        let navigation = trip()
+        var asked: [[CLLocationCoordinate2D]] = []
+        var release: [CheckedContinuation<Void, Never>] = []
+        let made = route()
+        navigation.rerouter.fetch = { request in
+            asked.append(request.stops)
+            await withCheckedContinuation { release.append($0) }
+            return made
+        }
+        navigation.rerouter.request(.offRoute)
+        await settle()
+        // A second trip starts and gets a stop while the first trip's answer is still out.
+        let there = CLLocationCoordinate2D(latitude: 28.6, longitude: -81.7)
+        navigation.start(route: route(), destinationName: "There", destinationCoordinate: there)
+        navigation.update(with: CLLocation(coordinate: CLLocationCoordinate2D(latitude: 28.5, longitude: -81.8), altitude: 0,
+                                           horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: Date()))
+        navigation.addStop(CLLocationCoordinate2D(latitude: 28.55, longitude: -81.75))
+        await settle()
+        release.removeFirst().resume()
+        await settle()
+        XCTAssertEqual(asked.count, 2, "the new trip's request ran once the stale answer was in")
+        XCTAssertEqual(asked[1].count, 1)
+        release.removeFirst().resume()
+        await settle()
+        XCTAssertTrue(navigation.pendingStops.isEmpty)
+    }
+
+    func testTheSamePlaceAddedTwiceIsTwoStops() async {
+        let navigation = trip()
+        navigation.rerouter.fetch = { _ in nil }
+        var removed = 0
+        navigation.rerouter.failureHandlers[UUID()] = { removed += $0.stopsRemoved }
+        let place = CLLocationCoordinate2D(latitude: 28.55, longitude: -81.75)
+        navigation.addStop(place)
+        navigation.addStop(place)
+        await settle()
+        XCTAssertTrue(navigation.remainingStops.isEmpty, "both came off, one each")
+        XCTAssertTrue(navigation.pendingStops.isEmpty)
+        XCTAssertEqual(removed, 2)
+    }
+
+    func testTheRoadInAFirstStep() {
+        XCTAssertEqual(RoadName.headedOn("Head north on Main St"), "Main St")
+        XCTAssertEqual(RoadName.headedOn("Head east on FL-50 toward Clermont"), "FL-50")
+        XCTAssertNil(RoadName.headedOn("Turn left onto Main St"))
+        XCTAssertNil(RoadName.headedOn("Head north"))
     }
 }

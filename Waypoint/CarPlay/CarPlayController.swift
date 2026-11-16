@@ -129,8 +129,11 @@ final class CarPlayController: NSObject {
         }
         // The trip reroutes itself (`TripRerouter`), with the phone's screen running or not.
         // The car only needs to say so when a stop could not be added.
-        navigation.rerouter.failureHandlers[ownerToken] = { [weak self] in
-            self?.presentAlert("Couldn't find a route for that right now.")
+        navigation.rerouter.failureHandlers[ownerToken] = { [weak self] failure in
+            // Only when a stop had to come off. Off the route with no signal, the same failure
+            // comes round every fifteen seconds, and an alert each time is no help to a driver.
+            guard failure.stopsRemoved > 0 else { return }
+            self?.presentAlert("Couldn't add that stop right now.")
         }
         observeTrip()
         // A trip already under way on the phone when the car connects.
@@ -737,10 +740,13 @@ final class CarPlayController: NSObject {
                     // ("Take exit 12"): not the name of the road before it.
                     let road = RoadName.turnedOnto(route.steps[previous].instruction)
                     session.currentRoadNameVariants = road.map { [$0, Self.shortened($0)] } ?? []
-                } else if roadNameTrip != navigation.tripGeneration {
-                    // A new trip starts with no name. A new route for the same trip starts at
-                    // its first step too, but the car is on the same road: the name stays.
-                    session.currentRoadNameVariants = []
+                } else if roadNameTrip != navigation.tripGeneration || navigation.rerouter.lastApplied == .offRoute {
+                    // A new trip, or a new route after leaving the old one: the car is on a
+                    // different road. Its name if the first step gives one ("Head north on
+                    // Main St"), else none. A route changed for an added stop starts at its
+                    // first step too, but on the same road: the name stays.
+                    let road = navigation.route?.steps.first.flatMap { RoadName.headedOn($0.instruction) }
+                    session.currentRoadNameVariants = road.map { [$0, Self.shortened($0)] } ?? []
                 }
                 roadNameTrip = navigation.tripGeneration
             }

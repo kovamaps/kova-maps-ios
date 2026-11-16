@@ -673,7 +673,7 @@ struct MapScreen: View {
             navigationViewModel.rerouter.blocked = { trafficReports.blockedCoordinates + roadwork.blockedCoordinates }
             navigationViewModel.rerouter.avoidsFerries = { directionsViewModel.avoidFerries }
             navigationViewModel.rerouter.adopt = { adoptActiveRoute($0) }
-            navigationViewModel.rerouter.failureHandlers[phoneRerouteHandler] = { handleRerouteFailure() }
+            navigationViewModel.rerouter.failureHandlers[phoneRerouteHandler] = { _ in handleRerouteFailure() }
             await viewModel.start()
         }
         // Compass-driven camera rotation ONLY applies once the user explicitly opts in via the
@@ -731,6 +731,13 @@ struct MapScreen: View {
         }
         .onChange(of: CarScreen.shared.isVoiceMuted) { _, muted in
             voiceGuidance.isMuted = muted
+        }
+        .onChange(of: navigationViewModel.tripGeneration) { _, _ in fasterRoute = nil }
+        .onChange(of: navigationViewModel.remainingStops.count) { _, _ in fasterRoute = nil }
+        .onDisappear {
+            // The trip's rerouter outlives this screen; it must not keep calling into it.
+            navigationViewModel.rerouter.failureHandlers[phoneRerouteHandler] = nil
+            navigationViewModel.rerouter.adopt = nil
         }
         .onChange(of: carHasTheMap) { _, hasIt in
             // The phone's map is built afresh when the car gives it back, and a fresh map opens
@@ -2012,7 +2019,7 @@ struct MapScreen: View {
         // driven, so they're rebuilt for the new one — without clearing the sign, which is
         // still right for the road under the car.
         speedLimitService.invalidatePrefetch()
-        if directionsViewModel.mode == .automobile {
+        if navigationViewModel.travelMode == .automobile {
             speedLimitService.prefetch(along: newRoute.coordinates, metresRemaining: newRoute.distanceMeters)
         }
         ActiveTripStore.shared.save(
@@ -2021,7 +2028,7 @@ struct MapScreen: View {
             destinationCoordinate: navigationViewModel.destinationCoordinate,
             stops: navigationViewModel.remainingStops,
             force: true,
-                    travelMode: directionsViewModel.mode.rawValue
+                    travelMode: navigationViewModel.travelMode.rawValue
         )
         // A reroute changes the ETA/instruction enough that it's worth refreshing right
         // away rather than waiting out the normal GPS-driven throttle window.
@@ -2042,7 +2049,7 @@ struct MapScreen: View {
     /// Re-measures traffic on the road still ahead every three minutes, and right away on a new
     /// route. Only from the driver's position onward: the stretch behind them is already hidden.
     private func refreshTrafficIfDue() {
-        guard directionsViewModel.mode == .automobile, navigationViewModel.isActive,
+        guard navigationViewModel.travelMode == .automobile, navigationViewModel.isActive,
               let route = navigationViewModel.route,
               Date().timeIntervalSince(lastTrafficRefresh) > 180 else { return }
         lastTrafficRefresh = Date()
@@ -2057,7 +2064,7 @@ struct MapScreen: View {
     /// couple of minutes the remaining trip is re-planned with live traffic; a route that saves
     /// at least two minutes (and a noticeable share of what's left) is offered, not forced.
     private func checkForFasterRouteIfDue(from location: CLLocation) {
-        guard directionsViewModel.mode == .automobile, navigationViewModel.isActive,
+        guard navigationViewModel.travelMode == .automobile, navigationViewModel.isActive,
               !isRerouting, fasterRoute == nil,
               Date().timeIntervalSince(lastFasterRouteCheck) > 150,
               // Close to arriving there's nothing worth switching for.
@@ -2085,7 +2092,8 @@ struct MapScreen: View {
                   let best = options?.min(by: { $0.travelTime < $1.travelTime }) else { return }
             let saved = remaining - best.travelTime
             guard saved >= 120, saved >= remaining * 0.08 else { return }
-            let offer = FasterRouteOffer(route: best, savedSeconds: saved)
+            let offer = FasterRouteOffer(route: best, savedSeconds: saved, trip: tripAsked,
+                                         stopCount: navigationViewModel.remainingStops.count)
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { fasterRoute = offer }
             let minutes = max(2, Int((saved / 60).rounded()))
             voiceGuidance.speak("Faster route available. It saves \(minutes) minutes.", isAlert: true)
@@ -2772,7 +2780,9 @@ struct MapScreen: View {
 
     /// The route of a drive in progress, for the line that is trimmed at the dot.
     private var liveRoute: MapboxLiveRoute? {
-        guard navigationViewModel.isDrivingTrip, let route = navigationViewModel.route, route.coordinates.count > 1 else { return nil }
+        // Any trip on the road, a bicycle's included: `isDrivingTrip` is for the car's screen.
+        guard let route = navigationViewModel.route, route.transitSteps.isEmpty, !navigationViewModel.isWalking,
+              route.coordinates.count > 1 else { return nil }
         let spans = RemoteFlags.allows(.trafficColoring)
             ? route.congestionSpans.map { MapboxLiveRoute.Span(start: $0.range.lowerBound, end: $0.range.upperBound - 1, level: $0.level) }
             : []
@@ -3102,7 +3112,16 @@ struct MapScreen: View {
                         if let offer = fasterRoute {
                             FasterRouteCard(offer: offer) {
                                 Haptics.select()
-                                adoptActiveRoute(offer.route)
+                                // Only for the trip and the stops it was worked out for; a stale one is
+                                // dropped, not driven.
+                                if offer.trip == navigationViewModel.tripGeneration,
+                                   offer.stopCount == navigationViewModel.remainingStops.count,
+                                   navigationViewModel.pendingStops.isEmpty, !isRerouting,
+                                   !navigationViewModel.hasAnnouncedArrival {
+                                    adoptActiveRoute(offer.route)
+                                } else {
+                                    fasterRoute = nil
+                                }
                             } onDismiss: {
                                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { fasterRoute = nil }
                             }

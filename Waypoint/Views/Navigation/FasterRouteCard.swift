@@ -5,6 +5,9 @@ struct FasterRouteOffer: Identifiable {
     let id = UUID()
     let route: RouteOption
     let savedSeconds: TimeInterval
+    /// The trip and the number of stops it was worked out for; taken only while both hold.
+    var trip = 0
+    var stopCount = 0
 
     var savedMinutes: Int { max(2, Int((savedSeconds / 60).rounded())) }
 }

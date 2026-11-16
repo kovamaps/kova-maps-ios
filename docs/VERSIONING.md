@@ -81,5 +81,6 @@ public release once every platform is on it.
 | 42 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b42`. Round 4 with four reviewers and an 8.5 bar: dot motion as one tested unit, arrival card, Then line, car search and Add Stop fixes, reroutes keep the trip's mode and settings |
 | 43 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b43`. Round 5 must-haves: arrival tied to its trip, no reroute after arriving, stale routes dropped, stop rollback from either screen, crawl speed, Then only for close turns |
 | 44 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b44`. Round 6: one shared rerouter for the trip (phone and car), trip keeps its travel mode, new car session per trip, steady speed from fixes, speed taken down when fixes stop |
+| 45 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b45`. Round 7: rerouter keeps requests across a trip change, stops have identities, routes saved under the trip's mode, faster-route offers tied to their trip |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

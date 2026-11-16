@@ -69,7 +69,14 @@ final class NavigationViewModel {
     private(set) var tripGeneration = 0
     /// Stops added and not yet routed through. Each comes off again if the request that
     /// carried it finds no route.
-    private(set) var pendingStops: [CLLocationCoordinate2D] = []
+    private(set) var pendingStops: [PendingStop] = []
+
+    /// One added stop awaiting a route. The identity is its own: the same place added twice
+    /// is two of these, and each is confirmed or taken back on its own.
+    struct PendingStop: Identifiable, Sendable {
+        let id = UUID()
+        let coordinate: CLLocationCoordinate2D
+    }
     var voiceOwner: UUID?
 
     /// Projected copy of `route.coordinates`, built once when a route is set.
@@ -358,24 +365,21 @@ final class NavigationViewModel {
     /// further along than any earlier ones.
     func addStop(_ coordinate: CLLocationCoordinate2D) {
         intermediateStops.append(coordinate)
-        pendingStops.append(coordinate)
+        pendingStops.append(PendingStop(coordinate: coordinate))
         rerouter.request(.stopAdded)
     }
 
-    private static func same(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Bool {
-        a.latitude == b.latitude && a.longitude == b.longitude
-    }
-
     /// A route through these stops was found: they are part of the trip now.
-    func confirm(stops: [CLLocationCoordinate2D]) {
-        pendingStops.removeAll { pending in stops.contains { Self.same($0, pending) } }
+    func confirm(stops: [PendingStop]) {
+        let ids = Set(stops.map(\.id))
+        pendingStops.removeAll { ids.contains($0.id) }
     }
 
-    /// No route was found through these stops: they come off the trip again.
-    func rollBack(stops: [CLLocationCoordinate2D]) {
-        for stop in stops where pendingStops.contains(where: { Self.same($0, stop) }) {
-            pendingStops.removeAll { Self.same($0, stop) }
-            removeStop(stop)
+    /// No route was found through these stops: each comes off the trip again, once.
+    func rollBack(stops: [PendingStop]) {
+        for stop in stops where pendingStops.contains(where: { $0.id == stop.id }) {
+            pendingStops.removeAll { $0.id == stop.id }
+            removeStop(stop.coordinate)
         }
     }
 

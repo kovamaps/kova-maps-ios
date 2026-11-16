@@ -38,26 +38,44 @@ final class TripRerouter {
     /// than swap the route (speed limits, the saved trip, the Live Activity); without it the
     /// route is swapped and nothing else.
     @ObservationIgnored var adopt: ((RouteOption) -> Void)?
-    /// Told when no route was found, by whoever is showing the trip.
-    @ObservationIgnored var failureHandlers: [UUID: () -> Void] = [:]
+    /// What went wrong, for whoever is showing the trip: why the route was asked for, and how
+    /// many added stops had to come off again.
+    struct Failure: Equatable { var reason: Reason; var stopsRemoved: Int }
+    @ObservationIgnored var failureHandlers: [UUID: (Failure) -> Void] = [:]
+    /// Why the route now in place was asked for.
+    private(set) var lastApplied: Reason?
 
     private(set) var isRunning = false
     @ObservationIgnored private var isQueued = false
-    @ObservationIgnored private unowned let navigation: NavigationViewModel
+    @ObservationIgnored private var queuedReason = Reason.offRoute
+    @ObservationIgnored private weak var owner: NavigationViewModel?
 
-    init(navigation: NavigationViewModel) { self.navigation = navigation }
+    init(navigation: NavigationViewModel) { owner = navigation }
 
     func request(_ reason: Reason) {
-        guard navigation.isActive, !navigation.hasAnnouncedArrival else { return }
+        guard let navigation = owner, navigation.isActive, !navigation.hasAnnouncedArrival else { return }
         // One at a time. This one runs when the one in flight is done, with whatever the
         // trip's stops are by then.
-        if isRunning { isQueued = true; return }
-        run()
+        if isRunning {
+            isQueued = true
+            if reason == .stopAdded { queuedReason = .stopAdded }
+            return
+        }
+        run(reason)
     }
 
-    private func run() {
+    private func fail(_ reason: Reason, taking stops: [NavigationViewModel.PendingStop], from navigation: NavigationViewModel) {
+        // Only the stops this request carried: one added since has not been tried yet.
+        navigation.rollBack(stops: stops)
+        let failure = Failure(reason: reason, stopsRemoved: stops.count)
+        for handler in failureHandlers.values { handler(failure) }
+    }
+
+    private func run(_ reason: Reason) {
+        guard let navigation = owner else { return }
         guard let origin = navigation.currentLocation?.coordinate else {
-            navigation.rollBack(stops: navigation.pendingStops)
+            // No fix yet to route from. Said, not swallowed: the stop comes off again.
+            fail(reason, taking: navigation.pendingStops, from: navigation)
             return
         }
         isRunning = true
@@ -74,23 +92,26 @@ final class TripRerouter {
             guard let self else { return }
             let route = await self.fetch(request)
             self.isRunning = false
-            // For another trip, or one that has ended or arrived: dropped without a word.
-            guard self.navigation.isActive, self.navigation.tripGeneration == generation,
-                  !self.navigation.hasAnnouncedArrival else {
-                self.isQueued = false
-                return
+            guard let navigation = self.owner else { return }
+            let live = navigation.isActive && !navigation.hasAnnouncedArrival
+            // For the trip it was asked for, still under way. Anything else is dropped
+            // without a word.
+            if live, navigation.tripGeneration == generation {
+                if let route {
+                    navigation.confirm(stops: carried)
+                    self.lastApplied = reason
+                    if let adopt = self.adopt { adopt(route) } else { navigation.reroute(to: route) }
+                } else {
+                    self.fail(reason, taking: carried, from: navigation)
+                }
             }
-            if let route {
-                self.navigation.confirm(stops: carried)
-                if let adopt = self.adopt { adopt(route) } else { self.navigation.reroute(to: route) }
-            } else {
-                // Only the stops this request carried: one added since has not been tried yet.
-                self.navigation.rollBack(stops: carried)
-                for handler in self.failureHandlers.values { handler() }
-            }
+            // What was asked for while this ran, whichever trip asked: a request queued by
+            // the trip that replaced this one used to be thrown away with the stale answer.
             if self.isQueued {
                 self.isQueued = false
-                self.run()
+                let next = self.queuedReason
+                self.queuedReason = .offRoute
+                if live { self.run(next) }
             }
         }
     }

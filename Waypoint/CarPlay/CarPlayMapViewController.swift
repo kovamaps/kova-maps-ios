@@ -65,6 +65,7 @@ final class CarPlayMapViewController: UIViewController {
     private var lastFix: CLLocation?
     private var speedHistory: [CLLocation] = []
     private var speedExpiry: Task<Void, Never>?
+    private var fixReceivedAt = Date.distantPast
     /// The same dot, route line and frame-by-frame glide the phone's map uses. The car's map
     /// had Mapbox's stock dot and an ease per fix: the dot stepped once a second and cut
     /// corners, and the route was a plain line redrawn every three seconds, so a tail of it
@@ -407,10 +408,14 @@ final class CarPlayMapViewController: UIViewController {
             }
             speedHistory.append(location)
             speedHistory.removeAll { location.timestamp.timeIntervalSince($0.timestamp) > 6 }
+            fixReceivedAt = Date()
             scheduleSpeedExpiry()
             lastFix = location
             lastSpeed = metresPerSecond
         }
+        // A speed is shown only while fixes are coming. This is called again for the same fix
+        // (recentre, back from the whole route), and brought an expired speed back.
+        if Date().timeIntervalSince(fixReceivedAt) > 3 { metresPerSecond = -1 }
         let speed = Self.shownSpeed(metresPerSecond: metresPerSecond,
                                     miles: CarScreen.shared.speedLimit == nil ? Preferences.usesMiles() : CarScreen.shared.speedLimitUnit == "mph")
         if speed != shownSpeed { shownSpeed = speed; syncSpeedLimit() }

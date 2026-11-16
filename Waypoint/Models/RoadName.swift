@@ -5,6 +5,16 @@ import Foundation
 enum RoadName {
     /// The road a maneuver puts you on: "Turn left onto CR-474" names CR-474. Nil when the
     /// instruction names no road ("Turn left", "Arrive at your destination").
+    /// The road in a first step such as "Head north on Main St".
+    nonisolated static func headedOn(_ instruction: String) -> String? {
+        let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.lowercased().hasPrefix("head"), let range = text.range(of: " on ", options: [.caseInsensitive]) else { return nil }
+        var road = text[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        if let toward = road.range(of: " toward ", options: [.caseInsensitive]) { road = String(road[..<toward.lowerBound]) }
+        while let last = road.last, ".,".contains(last) { road.removeLast() }
+        return road.isEmpty ? nil : road
+    }
+
     nonisolated static func turnedOnto(_ instruction: String) -> String? {
         let text = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let range = text.range(of: " onto ", options: [.backwards, .caseInsensitive]) else { return nil }
