@@ -20,6 +20,13 @@ enum MapboxExtraBuildingLayers {
     /// Standard's wall colour by day; the style's light darkens it at dusk and at night.
     static let wall = UIColor(red: 0.93, green: 0.91, blue: 0.87, alpha: 1)
 
+    /// Day to night on the car: only the flat shapes' colour changes. Going through `sync`
+    /// handed every house to the map again, and a car flips its light at each tunnel mouth.
+    static func recolor(on map: MapboxMap, night: Bool) {
+        guard map.layerExists(withId: flatLayerID) else { return }
+        try? map.setLayerProperty(for: flatLayerID, property: "fill-color", value: StyleColor(MapboxBuildingShapes.color(night: night)).rawValue)
+    }
+
     /// `car` adds the flat shapes for the wide driving view; `night` colours them, since they
     /// carry their own colour whatever the light.
     static func sync(on map: MapboxMap, buildings: ExtraBuildings?, car: Bool = false, night: Bool = false) {
@@ -75,7 +82,9 @@ enum MapboxExtraBuildingLayers {
                 start; 0
                 start + (car ? handover.to - handover.from : 0.3); 1
             })
-            layer.fillExtrusionAmbientOcclusionIntensity = .constant(0.3)
+            // Not on the car, whose map shares a thread with the phone's: the shading is a
+            // second pass over every wall.
+            if !car { layer.fillExtrusionAmbientOcclusionIntensity = .constant(0.3) }
             layer.fillExtrusionVerticalGradient = .constant(true)
             try map.addLayer(layer)
         } catch {

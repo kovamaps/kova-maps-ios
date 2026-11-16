@@ -17,6 +17,14 @@
 -- the function below in schema imports, with an optional where clause for text speed fields) through the
 -- Management API. Sarasota's server fails the database's TLS handshake, so its pages were fetched on the
 -- Mac and passed to imports.load_page instead.
+-- Loaded 2026-11-15 with arcgis_speed_pages.py (fetched on the Mac; Clay's server fails the database's TLS
+-- handshake, and the rest went the same way): Pasco 36,326 (a 2022 copy on the City of Clearwater's server),
+-- Clay 12,965, Clearwater 11,610, Palm Bay 9,620, Gainesville 7,888, Fort Lauderdale 4,549, Martin 4,032
+-- (a road-maintenance layer, not every street). Sources and fields are in the list at the bottom.
+-- Looked for and not found 2026-11-15: Broward (county server refuses), Pinellas County (speeds only on
+-- trails), Hillsborough (estimated speed only), Polk, Escambia, Hernando, St. Johns, Alachua County, Charlotte,
+-- Monroe. Nassau's layer is two values (25, 45) and reads as a default; Collier's is one line per street
+-- name with a text speed on a quarter of them; Cape Coral's own layer overlaps Lee, already loaded.
 -- Skipped: Brevard (speeds like 26, 36, 48: not mph), Okaloosa (TF_MPH is a model speed), a Polk TPO
 -- layer whose FR/TO_SPD_LIM fields look like licensed commercial data, Jacksonville (as before).
 -- Not used: Jacksonville. Both layers found (a consultant's copy and the city tax map) show
@@ -109,6 +117,14 @@ end $f$;
 -- select imports.arcgis_speeds('leon-roads', 'LEON', 'https://services.arcgis.com/HdtZMT2FmI4wPzTM/arcgis/rest/services/TT_Leon_Tallahassee_FieldMap/FeatureServer/1', 'OBJECTID_1', 'SPEED', 'FULLNAME', 0, 30);   -- Leon County road file, as copied by Tetra Tech; 1,000 a page
 -- select imports.arcgis_speeds('lakeland-streets', 'POLK', 'https://services1.arcgis.com/mcbQY5xNGGGM1vBX/arcgis/rest/services/LandBase_Feature_Service/FeatureServer/8', 'OBJECTID', 'SPEED', 'NAME', 0, 10);
 -- select imports.arcgis_speeds('columbia-centerline', 'COLUMBIA', 'https://services.arcgis.com/4YineAQdtmx0tv46/arcgis/rest/services/RoadCenterline_ColumbiaFL/FeatureServer/0', 'OBJECTID', 'L_SPDLIM', 'FULLNAME', 0, 6);
+-- Fetched on the Mac (python3 -I supabase/imports/arcgis_speed_pages.py <source> <COUNTY> <url> <oid> <speed> <name>):
+--   clay-streets CLAY https://maps.claycountygov.com/server/rest/services/EnerGov_CSS_Map/MapServer/22 OBJECTID SpeedLimit Full_StreetName
+--   pasco-streets PASCO https://gis.myclearwater.com/arcgis/rest/services/ArcGISMapServices/Gas_Centroid_Builder/MapServer/33 OBJECTID SPEED_LIMI FULL_STREE
+--   palm-bay-streets BREVARD https://services1.arcgis.com/wg8dR8lh5iQ4TX0X/arcgis/rest/services/Streets/FeatureServer/0 OBJECTID Speed_Limit St_Name_Ty
+--   gainesville-streets ALACHUA https://services2.arcgis.com/Zzhtlau4ccHkQgTu/arcgis/rest/services/PW_streets_copy/FeatureServer/0 FID SPEED FULL_NAME
+--   clearwater-streets PINELLAS https://gis.myclearwater.com/arcgis/rest/services/ArcGISMapServices/Basemap_Web/MapServer/8 OBJECTID SPEED NAME
+--   martin-roads MARTIN https://geoweb.martin.fl.us/arcgis/rest/services/Roadway_Assets/Roadway_Maintenance/MapServer/0 OBJECTID SPEEDLIMIT STREET
+--   fort-lauderdale-streets BROWARD https://gis.fortlauderdale.gov/arcgis/rest/services/GeneralPurpose/gisdata/MapServer/78 OBJECTID SPEEDLIMIT FULLNAME
 -- New York State (region 'NY', authoritative): NYSDOT's posted limits for the state highway system, 63,036 rows, source 'nysdot-posted'.
 --   https://gisdev.dot.ny.gov/hostingny/rest/services/Roadways/RoadwayData/FeatureServer/15  OBJECTID / Posted_Speed_Limit_MPH / Route_Display_Value
 --   The server refuses the database's connection, so pages are fetched on the Mac and handed to imports.load_page;

@@ -40,7 +40,10 @@ final class TripRerouter {
     @ObservationIgnored var adopt: ((RouteOption) -> Void)?
     /// What went wrong, for whoever is showing the trip: why the route was asked for, and how
     /// many added stops had to come off again.
-    struct Failure: Equatable { var reason: Reason; var stopsRemoved: Int }
+    /// `wasOffRoute`: the car had also left the route. A stop added while an off-route request
+    /// was waiting makes one request of the two, said as the stop's; the driver is still off
+    /// the route with no new one, which the phone has to say and try again.
+    struct Failure: Equatable { var reason: Reason; var stopsRemoved: Int; var wasOffRoute = false }
     @ObservationIgnored var failureHandlers: [UUID: (Failure) -> Void] = [:]
     /// Why the route now in place was asked for.
     private(set) var lastApplied: Reason?
@@ -48,6 +51,7 @@ final class TripRerouter {
     private(set) var isRunning = false
     @ObservationIgnored private var isQueued = false
     @ObservationIgnored private var queuedReason = Reason.offRoute
+    @ObservationIgnored private var queuedOffRoute = false
     @ObservationIgnored private var queuedTrip = -1
     @ObservationIgnored private weak var owner: NavigationViewModel?
 
@@ -60,8 +64,13 @@ final class TripRerouter {
         if isRunning {
             // Remembered with the trip that asked. A request left waiting by a trip that has
             // since been replaced must not reroute the trip that replaced it.
-            if !isQueued || queuedTrip != navigation.tripGeneration { queuedReason = reason }
-            else if reason == .stopAdded { queuedReason = .stopAdded }
+            if !isQueued || queuedTrip != navigation.tripGeneration {
+                queuedReason = reason
+                queuedOffRoute = reason == .offRoute
+            } else {
+                if reason == .stopAdded { queuedReason = .stopAdded }
+                if reason == .offRoute { queuedOffRoute = true }
+            }
             isQueued = true
             queuedTrip = navigation.tripGeneration
             return
@@ -76,18 +85,19 @@ final class TripRerouter {
         for handler in failureHandlers.values { handler(failure) }
     }
 
-    private func fail(_ reason: Reason, taking stops: [NavigationViewModel.PendingStop], from navigation: NavigationViewModel) {
+    private func fail(_ reason: Reason, offRoute: Bool, taking stops: [NavigationViewModel.PendingStop], from navigation: NavigationViewModel) {
         // Only the stops this request carried: one added since has not been tried yet.
         navigation.rollBack(stops: stops)
-        let failure = Failure(reason: reason, stopsRemoved: stops.count)
+        let failure = Failure(reason: reason, stopsRemoved: stops.count, wasOffRoute: offRoute)
         for handler in failureHandlers.values { handler(failure) }
     }
 
-    private func run(_ reason: Reason) {
+    private func run(_ reason: Reason, offRoute wasOffRoute: Bool? = nil) {
         guard let navigation = owner else { return }
+        let offRoute = wasOffRoute ?? (reason == .offRoute)
         guard let origin = navigation.currentLocation?.coordinate else {
             // No fix yet to route from. Said, not swallowed: the stop comes off again.
-            fail(reason, taking: navigation.pendingStops, from: navigation)
+            fail(reason, offRoute: offRoute, taking: navigation.pendingStops, from: navigation)
             return
         }
         isRunning = true
@@ -115,7 +125,12 @@ final class TripRerouter {
                 // Not adopted and nothing settled: asked again for the stops as they are now.
                 // Put in place, a route through a stop already passed counted the next stop
                 // as done when the car reached the passed one's place on it.
-                if !self.isQueued || self.queuedTrip != generation { self.queuedReason = reason }
+                if !self.isQueued || self.queuedTrip != generation {
+                    self.queuedReason = reason
+                    self.queuedOffRoute = offRoute
+                } else if offRoute {
+                    self.queuedOffRoute = true
+                }
                 self.isQueued = true
                 self.queuedTrip = generation
             } else if live, navigation.tripGeneration == generation {
@@ -124,7 +139,7 @@ final class TripRerouter {
                     self.lastApplied = reason
                     if let adopt = self.adopt { adopt(route) } else { navigation.reroute(to: route) }
                 } else {
-                    self.fail(reason, taking: carried, from: navigation)
+                    self.fail(reason, offRoute: offRoute, taking: carried, from: navigation)
                 }
             }
             // What was asked for while this ran, whichever trip asked: a request queued by
@@ -132,8 +147,10 @@ final class TripRerouter {
             if self.isQueued {
                 self.isQueued = false
                 let next = self.queuedReason
+                let nextOffRoute = self.queuedOffRoute
                 self.queuedReason = .offRoute
-                if live, navigation.tripGeneration == self.queuedTrip { self.run(next) }
+                self.queuedOffRoute = false
+                if live, navigation.tripGeneration == self.queuedTrip { self.run(next, offRoute: nextOffRoute) }
             }
         }
     }

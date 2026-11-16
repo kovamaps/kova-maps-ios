@@ -154,7 +154,9 @@ final class CarPlayMapViewController: UIViewController {
         // The same style with another light: Mapbox changes the setting and reloads nothing,
         // so no "style loaded" follows. The layers that carry their own colour are recoloured
         // here, or the day's pale buildings glowed on the night map until the next tile.
-        syncBuildings()
+        // Colour only: the shapes themselves have not changed.
+        MapboxBuildingShapes.sync(on: mapView.mapboxMap, enabled: RemoteFlags.allows(.mapTrees), night: style == .dark)
+        MapboxExtraBuildingLayers.recolor(on: mapView.mapboxMap, night: style == .dark)
         syncWideRoads()
     }
 

@@ -194,6 +194,14 @@ final class CarPlayController: NSObject {
         recenter.image = UIImage(systemName: "location.fill")
         mapTemplate.mapButtons = [recenter, zoomIn, zoomOut]
 
+        // A trip preview on show: the one thing to offer is the way out of it. Without this
+        // the only way off the preview was to start the trip.
+        if pendingRoute != nil {
+            mapTemplate.leadingNavigationBarButtons = [CPBarButton(title: "Cancel") { [weak self] _ in self?.cancelPreview() }]
+            mapTemplate.trailingNavigationBarButtons = []
+            return
+        }
+
         // Symbols, not words: four titled buttons ran the full width of the screen across the
         // top of the map. Favorites and recents lead, because they're the two lists a driver
         // can use without typing; search is there for the cars that offer a keyboard. With a
@@ -597,11 +605,34 @@ final class CarPlayController: NSObject {
         }
     }
 
+    /// Takes a trip preview off the car's screen: the card, the blue line and the grey ones.
+    private func cancelPreview() {
+        guard navigationSession == nil else { return }
+        mapTemplate.hideTripPreviews()
+        mapViewController.previewCardWidth = 0
+        pendingRoute = nil
+        pendingRoutes = []
+        pendingDestination = nil
+        activeTrip = nil
+        mapViewController.draw(route: [])
+        if let location = locationManager.currentLocation { mapViewController.center(on: location) }
+        configureButtons()
+    }
+
     private func showPreview(of route: RouteOption, to destination: MKMapItem, from origin: CLLocationCoordinate2D,
                              alternatives: [RouteOption] = []) {
         // Directions asked for before a trip began can come back after it has (started from the
         // phone meanwhile): a preview then would replace the trip being driven.
-        guard !isTornDown, navigationSession == nil else { return }
+        guard !isTornDown else { return }
+        if navigationSession != nil {
+            // An arrival card still on show is not a trip being driven: a place picked in its ten
+            // seconds closes it and gets its preview. Any other session is a live trip.
+            guard navigation.hasArrived || !navigation.isActive else { return }
+            arrivalTask?.cancel()
+            arrivalTask = nil
+            navigationSession?.finishTrip()
+            endNavigation()
+        }
         pendingRoute = route
         pendingRoutes = alternatives.isEmpty ? [route] : alternatives
         pendingDestination = destination
@@ -627,6 +658,7 @@ final class CarPlayController: NSObject {
             overviewButtonTitle: "Overview"
         )
         mapTemplate.showTripPreviews([trip], textConfiguration: text)
+        configureButtons()
         // Without these the card is a name over an empty box: the time and distance the car
         // shows on it come from here, not from the route choice's text.
         mapTemplate.updateEstimates(
@@ -661,8 +693,7 @@ final class CarPlayController: NSObject {
         guard let route = pendingRoute, let destination = pendingDestination else { return }
         // Tower can switch the car screen off while it is connected; checked again per trip.
         guard RemoteFlags.allows(.carPlay) else {
-            mapTemplate.hideTripPreviews()
-            mapViewController.previewCardWidth = 0
+            cancelPreview()
             presentAlert(CarPlayUnavailableViewController.message)
             return
         }
@@ -1013,7 +1044,7 @@ extension CarPlayController {
 
     /// The exit number in an instruction such as "Take exit 259A onto I-4 E", if it has one.
     nonisolated static func exitNumber(in instruction: String) -> String? {
-        guard let range = instruction.range(of: #"(?<!onto )(?<!on )\bexit\s+(\d+[A-Za-z]?(?:-[A-Za-z0-9]+)?)\b(?!\s+(?:rd|road|st|street|ave|avenue|dr|drive|blvd|ln|lane|way)\b)"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        guard let range = instruction.range(of: #"(?<!onto )(?<!on )\bexit\s+(\d+[A-Za-z]?(?:-[A-Za-z0-9]+)?)\b(?!\s+(?:rd|road|st|street|ave|avenue|dr|drive|blvd|ln|lane|way|hwy|highway|pkwy|parkway|ct|court|cir|circle|pl|place|trl|trail)\b)"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
         let match = instruction[range]
         return match.split(separator: " ").last.map(String.init)
     }

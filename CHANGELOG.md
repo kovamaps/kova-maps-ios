@@ -10,6 +10,11 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 - **The routes not chosen are drawn grey in the car's trip preview,** under the chosen one, and the button reads "More Routes", as Apple's does.
 
+### Data
+
+- **Posted speed limits for seven more Florida places,** about 87,000 streets: Pasco County, Clay County, Clearwater, Palm Bay, Gainesville, Fort Lauderdale and Martin County's maintained roads.
+- **New York's trees** finished loading and are on the file host (78,716 tiles).
+
 ### Held back
 
 - **The added Florida houses are switched off** (`BuildingFootprintService.isEnabled`). 3.2 million buildings from Overture's open set were put on our file host as "the houses Mapbox lacks", chosen as those whose source is not OpenStreetMap. Checked against Mapbox's own street tiles, Mapbox already draws most of them: 95% of ours in Mascotte, 90% in North Port, 79% in Haines City, 66% in Lehigh Acres. Drawn as well, a house was two boxes flickering through one another. The code and the files stay; the files need cutting down to what Mapbox really lacks before this is turned on.
@@ -29,6 +34,10 @@ Found by Claude Opus 5.5 reviewing everything since build 47 (7.5, 7.5, 7 before
 - **Offline with a stop dropped, the phone no longer said it was offline** or tried the route again when the network came back.
 - **A preview that arrived after a trip had started on the phone replaced the trip on the car;** the list of previewed routes was never emptied.
 - **"Turn left onto Exit 7 Rd" was read as exit 7.**
+- **A place picked from the car while the arrival card was up did nothing.** The card is closed and the preview shown.
+- **There was no way off the car's trip preview but to start the trip.** A Cancel button takes the card and the lines away.
+- **A stop added while off the route with no signal** was said as a failed stop only; the phone also says it is offline and tries again.
+- **Each day-to-night change on the car handed every house to the map again;** only the colour changes now.
 - Import scripts: a building on the seam between two fetch boxes was dropped from both, and a tile on the seam kept only the last run's half.
 
 ## [1.0.0] build 48 - 2026-11-15

@@ -269,6 +269,7 @@ final class CarPlayTurnCardTests: XCTestCase {
         XCTAssertNil(CarPlayController.exitNumber(in: "Turn left onto Exit Rd"))
         // A road that is named for an exit is not an exit to take.
         XCTAssertNil(CarPlayController.exitNumber(in: "Turn left onto Exit 7 Rd"))
+        XCTAssertNil(CarPlayController.exitNumber(in: "Continue on Old Exit 10 Pkwy"))
         XCTAssertEqual(CarPlayController.exitNumber(in: "Keep right to take exit 12B toward Tampa"), "12B")
         XCTAssertEqual(CarPlayController.instructionVariants(step: "Take exit 259 onto I-4 E", next: nil).first, "Exit 259 · I-4 E")
         XCTAssertEqual(CarPlayController.instructionVariants(step: "Take exit 12 toward Tampa", next: nil).first, "Exit 12 · Tampa")
@@ -335,6 +336,30 @@ final class TripRerouterTests: XCTestCase {
         await settle()
         XCTAssertTrue(navigation.remainingStops.isEmpty, "the stop came off again")
         XCTAssertEqual(failures, 1)
+    }
+
+    func testAStopAddedWhileOffRouteStillFailsAsOffRoute() async {
+        // Off the route with no signal, a stop is added while the off-route request is out.
+        // The two become one request, said as the stop's; the phone still has to hear that
+        // the car is off the route, to say it is offline and try again.
+        let navigation = trip()
+        var release: [CheckedContinuation<Void, Never>] = []
+        navigation.rerouter.fetch = { _ in
+            await withCheckedContinuation { release.append($0) }
+            return nil
+        }
+        var failures: [TripRerouter.Failure] = []
+        navigation.rerouter.failureHandlers[UUID()] = { failures.append($0) }
+        navigation.rerouter.request(.offRoute)
+        await settle()
+        navigation.addStop(CLLocationCoordinate2D(latitude: 28.55, longitude: -81.75))
+        await settle()
+        release.removeFirst().resume()
+        await settle()
+        release.removeFirst().resume()
+        await settle()
+        XCTAssertEqual(failures.last?.stopsRemoved, 1)
+        XCTAssertEqual(failures.last?.wasOffRoute, true)
     }
 
     func testAnAnswerForATripThatHasBeenReplacedIsDropped() async {

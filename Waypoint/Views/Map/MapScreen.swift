@@ -687,7 +687,7 @@ struct MapScreen: View {
                 }
                 // A stop that came off with a failed off-route reroute is still a failed
                 // reroute: say it is offline or has no new route, and try again when it can.
-                if failure.reason != .stopAdded { handleRerouteFailure() }
+                if failure.reason != .stopAdded || failure.wasOffRoute { handleRerouteFailure() }
             }
             await viewModel.start()
         }
