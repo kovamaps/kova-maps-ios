@@ -82,6 +82,7 @@ final class CarPlayMapViewController: UIViewController {
     /// Green where the trees are, as on the phone and on Apple's car map. Flat pictures laid
     /// under the roads, nine at most: cheap next to anything drawn in 3D.
     private let green = GreenCoverService()
+    private let footprints = BuildingFootprintService()
 
     /// The driving view on a car screen sits just under zoom 15, where the phone's trees would
     /// still be hidden.
@@ -126,6 +127,7 @@ final class CarPlayMapViewController: UIViewController {
         watchTrees()
         watchSpeedLimit()
         watchGreen()
+        watchFootprints()
         draw(route: routeCoordinates)
         // CarPlay flips the screen's appearance at dusk (or with the car's lights); follow it.
         applyInterfaceStyle()
@@ -254,12 +256,22 @@ final class CarPlayMapViewController: UIViewController {
         }
     }
 
+    private func watchFootprints() {
+        withObservationTracking { _ = footprints.buildings } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.syncBuildings()
+                self?.watchFootprints()
+            }
+        }
+    }
+
     private func syncGreen() {
         MapboxGreenLayers.sync(on: mapView.mapboxMap, cover: RemoteFlags.allows(.mapTrees) ? green.cover : nil)
     }
 
     private func syncBuildings() {
         MapboxBuildingShapes.sync(on: mapView.mapboxMap, enabled: true, night: appliedInterfaceStyle == .dark)
+        MapboxExtraBuildingLayers.sync(on: mapView.mapboxMap, buildings: footprints.buildings, flat: true, night: appliedInterfaceStyle == .dark)
     }
 
     private func syncOverlays() {
@@ -426,6 +438,7 @@ final class CarPlayMapViewController: UIViewController {
         if speed != shownSpeed { shownSpeed = speed; syncSpeedLimit() }
         plantTrees(around: location.coordinate)
         green.refresh(around: location.coordinate)
+        footprints.refresh(around: location.coordinate)
         // Held until it would change by a tenth, so the map is not zooming on every fix.
         let wanted = Self.followDistance(metresPerSecond: max(lastSpeed, 0))
         if abs(wanted - heldFollowDistance) > heldFollowDistance * 0.1 { heldFollowDistance = wanted }
@@ -491,6 +504,7 @@ final class CarPlayMapViewController: UIViewController {
         setDriving(false)
         plantTrees(around: location.coordinate)
         green.refresh(around: location.coordinate)
+        footprints.refresh(around: location.coordinate)
         let state = MapboxPuckState(coordinate: location.coordinate, bearing: location.course >= 0 ? location.course : nil,
                                     isNavigating: false, headingAccuracy: 30,
                                     accuracyMetres: max(location.horizontalAccuracy, 0), timestamp: location.timestamp)

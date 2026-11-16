@@ -117,6 +117,7 @@ struct MapScreen: View {
     @State private var trafficSignals = TrafficSignalService()
     @State private var treeCover = TreeCoverService()
     @State private var greenCover = GreenCoverService()
+    @State private var buildingFootprints = BuildingFootprintService()
     @State private var currentRoad = CurrentRoadService()
     @State private var cameraAlert: SpeedCameraAlert?
     @State private var announcedCameraID: UUID?
@@ -494,6 +495,7 @@ struct MapScreen: View {
                     if showsTrees, !isCameraUserControlled {
                         treeCover.refresh(around: navigationViewModel.matchedCoordinate ?? location.coordinate)
                         greenCover.refresh(around: navigationViewModel.matchedCoordinate ?? location.coordinate)
+                        buildingFootprints.refresh(around: navigationViewModel.matchedCoordinate ?? location.coordinate)
                     }
                     if navigationViewModel.travelMode == .automobile {
                         trafficSignals.setRoute(id: navigationViewModel.route?.id,
@@ -1133,6 +1135,7 @@ struct MapScreen: View {
             showsTraffic: Preferences.showsTraffic() && RemoteFlags.allows(.trafficColoring),
             trees: showsTrees ? treeCover.cover : nil,
             greenery: showsTrees ? greenCover.cover : nil,
+            extraBuildings: showsTrees ? buildingFootprints.buildings : nil,
             widensRoads: navigationViewModel.isActive && directionsViewModel.mode == .automobile,
             topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 8,
             ornamentBottomInset: isSearchSheetPresented
@@ -1585,6 +1588,11 @@ struct MapScreen: View {
                 greenCover.refresh(around: context.region.center)
             } else {
                 greenCover.clear()
+            }
+            if showsTrees, context.camera.distance <= BuildingFootprintService.maxCameraDistance {
+                buildingFootprints.refresh(around: context.region.center)
+            } else {
+                buildingFootprints.clear()
             }
             if showsTrees, TreeCoverService.isWorthDrawing(cameraDistance: context.camera.distance, pitch: context.camera.pitch) {
                 treeCover.refresh(around: context.region.center)

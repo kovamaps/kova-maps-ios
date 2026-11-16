@@ -137,6 +137,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var trees: TreeCover?
     /// Green ground where there are trees, as flat pictures under the roads.
     var greenery: GreenCover?
+    /// The buildings Mapbox lacks, standing among its own; nil where there are none.
+    var extraBuildings: ExtraBuildings?
     /// Roads drawn wider, for a drive (see `MapboxWideRoadLayers`).
     var widensRoads = false
     var topCoverage: CGFloat = 0
@@ -278,6 +280,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                         MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
                         MapboxTreeLayers.sync(on: map, cover: trees)
                         MapboxGreenLayers.sync(on: map, cover: greenery)
+                        MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
                         syncWideRoads(on: map)
                     }
                     puckFeed.routeLine.styleReloaded()
@@ -287,6 +290,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                         MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
                         MapboxTreeLayers.sync(on: map, cover: trees)
                         MapboxGreenLayers.sync(on: map, cover: greenery)
+                        MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
                         syncWideRoads(on: map)
                     }
                     // Hold more decoded tiles in memory than the default screen-sized budget, so
@@ -352,8 +356,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 .onChange(of: trees) { _, value in
                     if let map = proxy.map { MapboxTreeLayers.sync(on: map, cover: value) }
                 }
-                .onChange(of: greenery) { _, value in
-                    if let map = proxy.map { MapboxGreenLayers.sync(on: map, cover: value) }
+                // One observer for both: the body is at the limit of what the compiler will check.
+                .onChange(of: groundRevisions) { old, new in
+                    guard let map = proxy.map else { return }
+                    if old.first != new.first { MapboxGreenLayers.sync(on: map, cover: greenery) }
+                    if old.last != new.last { MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings) }
                 }
                 .onChange(of: widensRoads) { _, _ in
                     if let map = proxy.map { syncWideRoads(on: map) }
@@ -453,6 +460,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     private func syncWideRoads(on map: MapboxMap) {
         MapboxWideRoadLayers.sync(on: map, enabled: widensRoads && mode == .driving, color: MapboxWideRoadLook.color(for: lightPreset))
     }
+
+    /// The green ground's revision, then the extra buildings'; -1 for none.
+    private var groundRevisions: [Int] { [greenery?.revision ?? -1, extraBuildings?.revision ?? -1] }
 
     private var lightPreset: StandardLightPreset {
         switch look {
