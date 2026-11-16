@@ -677,7 +677,15 @@ struct MapScreen: View {
             // place while the screen is out of view (a full-screen cover, another tab): this is
             // the app's root screen and lives as long as the app, and a reroute in that time
             // still has to save the trip and update the Live Activity.
-            navigationViewModel.rerouter.failureHandlers[phoneRerouteHandler] = { _ in handleRerouteFailure() }
+            navigationViewModel.rerouter.failureHandlers[phoneRerouteHandler] = { failure in
+                // A stop that could not be added is said as that, whenever it happens: arrived
+                // or not, and whether or not a route failure has been said already.
+                if failure.stopsRemoved > 0 {
+                    voiceGuidance.speak(failure.stopsRemoved == 1 ? "Couldn't add that stop." : "Couldn't add those stops.", isAlert: true)
+                } else {
+                    handleRerouteFailure()
+                }
+            }
             await viewModel.start()
         }
         // Compass-driven camera rotation ONLY applies once the user explicitly opts in via the

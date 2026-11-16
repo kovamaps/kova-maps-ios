@@ -258,7 +258,12 @@ final class CarPlayMapViewController: UIViewController {
         MapboxGreenLayers.sync(on: mapView.mapboxMap, cover: RemoteFlags.allows(.mapTrees) ? green.cover : nil)
     }
 
+    private func syncBuildings() {
+        MapboxBuildingShapes.sync(on: mapView.mapboxMap, enabled: true, night: appliedInterfaceStyle == .dark)
+    }
+
     private func syncOverlays() {
+        syncBuildings()
         puckFeed.routeLine.styleReloaded()
         // Gliding or not: a glide at rest has paused, and would leave the map without a dot
         // until the next fix.

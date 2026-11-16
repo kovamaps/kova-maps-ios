@@ -84,5 +84,6 @@ public release once every platform is on it.
 | 45 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b45`. Round 7: rerouter keeps requests across a trip change, stops have identities, routes saved under the trip's mode, faster-route offers tied to their trip |
 | 46 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b46`. Round 8 correctness lists: offers tied to the stops' state, stop identity through the itinerary, pending stops settled, waiting reroutes only for their own trip |
 | 47 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b47`. Round 9: routes worked out before a stop was passed are not adopted; a stop dropped at arrival is reported |
+| 48 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b48`. Car map: building shapes, route alternatives in the preview, exit numbers on the turn card. Build 47 is the public one (8.5 from all three reviewers) |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

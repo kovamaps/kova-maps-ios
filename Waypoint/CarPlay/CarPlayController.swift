@@ -88,6 +88,8 @@ final class CarPlayController: NSObject {
     private var navigationSession: CPNavigationSession?
     private var activeTrip: CPTrip?
     private var pendingRoute: RouteOption?
+    /// The ways there on offer in the preview; `pendingRoute` is the one picked.
+    private var pendingRoutes: [RouteOption] = []
     private var pendingDestination: MKMapItem?
     /// Which of the route's steps is currently on the guidance card, so the maneuver is only
     /// rebuilt when it actually changes rather than on every GPS fix.
@@ -304,17 +306,25 @@ final class CarPlayController: NSObject {
         refreshGuidance()
     }
 
-    private func makeTrip(for route: RouteOption, from origin: CLLocationCoordinate2D, to destination: MKMapItem) -> CPTrip {
-        let choice = CPRouteChoice(
-            // "via I-4" under the name, when the route has a road to name. The time and the
-            // distance are on the card already, from the estimates; given here too they showed
-            // twice, and a summary that was the place's own name showed that twice.
-            summaryVariants: [Self.previewSummary(route.summary, destination: destination.name)],
-            additionalInformationVariants: [],
-            selectionSummaryVariants: [route.formattedDuration]
-        )
+    private func makeTrip(for route: RouteOption, from origin: CLLocationCoordinate2D, to destination: MKMapItem,
+                          alternatives: [RouteOption] = []) -> CPTrip {
+        // Up to three ways there, as Apple's and Google's previews offer. Each choice carries
+        // the place of its route in `pendingRoutes`.
+        let routes = alternatives.isEmpty ? [route] : alternatives
+        let choices = routes.enumerated().map { index, option -> CPRouteChoice in
+            let choice = CPRouteChoice(
+                // "via I-4" under the name, when the route has a road to name. The time and the
+                // distance are on the card already, from the estimates; given here too they showed
+                // twice, and a summary that was the place's own name showed that twice.
+                summaryVariants: [Self.previewSummary(option.summary, destination: destination.name)],
+                additionalInformationVariants: routes.count > 1 ? ["\(option.formattedDuration) · \(option.formattedDistance)"] : [],
+                selectionSummaryVariants: [option.formattedDuration]
+            )
+            choice.userInfo = NSNumber(value: index)
+            return choice
+        }
         return CPTrip(origin: MKMapItem(placemark: MKPlacemark(coordinate: origin)), destination: destination,
-                      routeChoices: [choice])
+                      routeChoices: choices)
     }
 
     /// "via I-4" for the trip preview. Some summaries arrive saying "via" already.
@@ -579,19 +589,21 @@ final class CarPlayController: NSObject {
                     presentAlert("No route to \(destination.name ?? "there").")
                     return
                 }
-                showPreview(of: route, to: destination, from: origin)
+                showPreview(of: route, to: destination, from: origin, alternatives: Array(routes.prefix(3)))
             } catch {
                 presentAlert("Couldn't get directions right now.")
             }
         }
     }
 
-    private func showPreview(of route: RouteOption, to destination: MKMapItem, from origin: CLLocationCoordinate2D) {
+    private func showPreview(of route: RouteOption, to destination: MKMapItem, from origin: CLLocationCoordinate2D,
+                             alternatives: [RouteOption] = []) {
         guard !isTornDown else { return }
         pendingRoute = route
+        pendingRoutes = alternatives.isEmpty ? [route] : alternatives
         pendingDestination = destination
 
-        let trip = makeTrip(for: route, from: origin, to: destination)
+        let trip = makeTrip(for: route, from: origin, to: destination, alternatives: pendingRoutes)
         activeTrip = trip
 
         // The preview is drawn on the map, so the list or search it was chosen from has to come
@@ -608,7 +620,7 @@ final class CarPlayController: NSObject {
 
         let text = CPTripPreviewTextConfiguration(
             startButtonTitle: "Go",
-            additionalRoutesButtonTitle: nil,
+            additionalRoutesButtonTitle: pendingRoutes.count > 1 ? "Routes" : nil,
             overviewButtonTitle: "Overview"
         )
         mapTemplate.showTripPreviews([trip], textConfiguration: text)
@@ -872,11 +884,27 @@ final class CarPlayController: NSObject {
 
 extension CarPlayController: CPMapTemplateDelegate {
     func mapTemplate(_ mapTemplate: CPMapTemplate, startedTrip trip: CPTrip, using routeChoice: CPRouteChoice) {
+        choose(routeChoice)
         beginNavigation(with: trip)
     }
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, selectedPreviewFor trip: CPTrip, using routeChoice: CPRouteChoice) {
+        // The route picked in the list is the one drawn, and its time and distance the ones shown.
+        choose(routeChoice)
+        if let route = pendingRoute {
+            mapViewController.draw(route: route.coordinates)
+            mapTemplate.updateEstimates(
+                CPTravelEstimates(distanceRemaining: CarPlayDistance.measurement(metres: route.distanceMeters),
+                                  timeRemaining: route.travelTime),
+                for: trip)
+        }
         mapViewController.showWholeRoute()
+    }
+
+    /// Makes the route behind a preview choice the one that will be driven.
+    private func choose(_ routeChoice: CPRouteChoice) {
+        guard let index = (routeChoice.userInfo as? NSNumber)?.intValue, pendingRoutes.indices.contains(index) else { return }
+        pendingRoute = pendingRoutes[index]
     }
 
     func mapTemplateDidCancelNavigation(_ mapTemplate: CPMapTemplate) {
@@ -957,8 +985,28 @@ extension CarPlayController {
         let main = trimmed.isEmpty ? "Continue" : trimmed
         // One line where it can be: the card is as tall as its text, and a name that wraps
         // takes a third more of the map. Long names are shortened the way road signs do it.
-        if let road = RoadName.turnedOnto(main) { return [shortened(road)] }
+        if let road = RoadName.turnedOnto(main) {
+            // An exit keeps its number: "Exit 259 · I-4 E". The number is what the sign says.
+            if let exit = exitNumber(in: main) { return ["Exit \(exit) · \(shortened(road))", shortened(road)] }
+            return [shortened(road)]
+        }
+        if let exit = exitNumber(in: main) {
+            // "Take exit 12 toward Tampa" as "Exit 12 · Tampa", with the full sentence for
+            // screens with the room.
+            if let range = main.range(of: " toward ", options: .caseInsensitive) {
+                let place = main[range.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+                if !place.isEmpty { return ["Exit \(exit) · \(place)", "Exit \(exit)"] }
+            }
+            return ["Exit \(exit)", main]
+        }
         return [main]
+    }
+
+    /// The exit number in an instruction such as "Take exit 259A onto I-4 E", if it has one.
+    nonisolated static func exitNumber(in instruction: String) -> String? {
+        guard let range = instruction.range(of: #"\bexit\s+(\d+[A-Za-z]?(?:-[A-Za-z0-9]+)?)"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let match = instruction[range]
+        return match.split(separator: " ").last.map(String.init)
     }
 
     /// "Florida's Turnpike South" to "Florida's Tpke S". Names that already fit are left alone.

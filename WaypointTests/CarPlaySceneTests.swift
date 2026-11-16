@@ -263,6 +263,20 @@ final class CarPlaySceneTests: XCTestCase {
     }
 }
 
+final class CarPlayTurnCardTests: XCTestCase {
+    func testAnExitKeepsItsNumber() {
+        XCTAssertEqual(CarPlayController.exitNumber(in: "Take exit 259A onto I-4 E"), "259A")
+        XCTAssertNil(CarPlayController.exitNumber(in: "Turn left onto Exit Rd"))
+        XCTAssertEqual(CarPlayController.instructionVariants(step: "Take exit 259 onto I-4 E", next: nil).first, "Exit 259 · I-4 E")
+        XCTAssertEqual(CarPlayController.instructionVariants(step: "Take exit 12 toward Tampa", next: nil).first, "Exit 12 · Tampa")
+        XCTAssertEqual(CarPlayController.instructionVariants(step: "Turn left onto CR-474", next: nil), ["CR-474"])
+    }
+
+    func testBuildingShapesHaveAColourForEachLight() {
+        XCTAssertNotEqual(MapboxBuildingShapes.color(night: true), MapboxBuildingShapes.color(night: false))
+    }
+}
+
 @MainActor
 final class TripRerouterTests: XCTestCase {
     private func trip() -> NavigationViewModel {

@@ -11,7 +11,7 @@ struct CarPlayGuidanceTests {
         #expect(CarPlayController.instructionVariants(step: "  ", next: "Turn left") == ["Continue"])
         // The arrow says which way; the card names the road, as Apple's does.
         #expect(CarPlayController.instructionVariants(step: "Turn left onto CR-474", next: "Turn right onto US-27 S") == ["CR-474"])
-        #expect(CarPlayController.instructionVariants(step: "Take exit 12 toward Tampa", next: nil) == ["Take exit 12 toward Tampa"])
+        #expect(CarPlayController.instructionVariants(step: "Take exit 12 toward Tampa", next: nil) == ["Exit 12 · Tampa", "Exit 12"])
         // Miles for a driver who reads miles: the car printed "12,083 m" and "45,575 meter".
         #expect(CarPlayDistance.measurement(metres: 12_083, usesMiles: true) == Measurement(value: 7.5, unit: UnitLength.miles))
         #expect(CarPlayDistance.measurement(metres: 45_575, usesMiles: true) == Measurement(value: 28, unit: UnitLength.miles))

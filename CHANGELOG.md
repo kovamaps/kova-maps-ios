@@ -6,6 +6,21 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 48 - 2026-11-15
+
+Build 47 was scored 8.5, 8.5 and 8.5 (correctness, smoothness design, polish) by all three reviewers, GPT 6.1, Claude Opus 5.5 and GPT 6 Astra, with no must-haves left, and was made the public build (Kova Beta).
+
+### Added
+
+- **Building shapes on the car's map.** Apple's and Google's car maps show them while driving; Mapbox's own appear only from about zoom 15 and the car's driving view sits below that, so ours showed roads over bare ground. The same buildings are drawn flat under the roads from zoom 13 and fade out where Mapbox's 3D ones take over (`MapboxBuildingShapes`).
+- **Up to three routes in the car's trip preview,** with a Routes button, as Apple's and Google's offer. The one picked is the one drawn and driven.
+- **Exit numbers on the car's turn card:** "Exit 259 · I-4 E", "Exit 12 · Tampa".
+
+### Fixed
+
+- **On the phone, a stop that could not be added was dropped without a word** when it happened at arrival, or said as "Couldn't find a new route". It is said as what it is.
+
+
 ## [1.0.0] build 47 - 2026-11-15
 
 Build 46 was run on Apple's CarPlay Simulator from the iPhone Duo (every frame changed, 19% of a core, a stop added from the car rerouted the trip) and scored the same by all three reviewers: correctness 8, smoothness 8.5, polish 8.5. They named the same two correctness faults.
