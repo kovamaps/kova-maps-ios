@@ -46,7 +46,11 @@ final class NavigationViewModel {
     /// How many of those are already behind you. Without this, drifting off course after the
     /// second stop recalculated a route back through the first one — sending you to the pharmacy
     /// you'd just walked out of.
-    private var completedStopCount = 0
+    private var completedStopCount = 0 {
+        // Passing a stop changes what is left of the trip as much as adding one does: a route
+        // worked out before it still goes through the stop just passed.
+        didSet { if completedStopCount != oldValue { itineraryRevision += 1 } }
+    }
 
     /// The stops still ahead, which is what a reroute should actually be routed through.
     var remainingStops: [CLLocationCoordinate2D] {
@@ -377,7 +381,7 @@ final class NavigationViewModel {
     func addStop(_ coordinate: CLLocationCoordinate2D) {
         // Only on a trip still under way. Picked from a list opened before arriving and tapped
         // after, a stop went on the trip with nothing left to route it, and stayed there.
-        guard isActive, !hasAnnouncedArrival else { return rerouter.refuseStop() }
+        guard isActive, !hasAnnouncedArrival else { return rerouter.reportStopsNotAdded(1) }
         let stop = PendingStop(coordinate: coordinate)
         stopIDs.append(stop.id)
         intermediateStops.append(coordinate)
@@ -497,8 +501,11 @@ final class NavigationViewModel {
 
         if hasArrived, !hasAnnouncedArrival {
             hasAnnouncedArrival = true
-            // Arrived: a stop still waiting for a route will not get one.
-            rollBack(stops: pendingStops)
+            // Arrived: a stop still waiting for a route will not get one. Said, so the driver
+            // knows it was not added.
+            let dropped = pendingStops
+            rollBack(stops: dropped)
+            if !dropped.isEmpty { rerouter.reportStopsNotAdded(dropped.count) }
             onAnnouncement?("You have arrived at \(destinationName.isEmpty ? "your destination" : destinationName)")
         }
 

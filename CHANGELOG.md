@@ -6,6 +6,17 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 47 - 2026-11-15
+
+Build 46 was run on Apple's CarPlay Simulator from the iPhone Duo (every frame changed, 19% of a core, a stop added from the car rerouted the trip) and scored the same by all three reviewers: correctness 8, smoothness 8.5, polish 8.5. They named the same two correctness faults.
+
+### Fixed
+
+- **A route worked out before a stop was passed could be put in place after it** (a faster-route offer accepted late, or a reroute that came back late). It still went through the passed stop, and when the car reached that stop's place on it the next stop was counted as done and dropped from the trip. Passing a stop now counts as a change to the trip (`itineraryRevision`), which withdraws such an offer; and a reroute whose stops changed while it was out is not adopted but asked again.
+- **A stop still waiting for a route when the car arrived disappeared without a word.** The driver is told it was not added.
+- On the phone, a reroute failure after arriving no longer says "Continuing on the current one", and a new trip no longer inherits the old trip's "already said so" flag.
+
+
 ## [1.0.0] build 46 - 2026-11-15
 
 Build 45 was scored by three reviewers: GPT 6.1 (8, 8.5, 8.5), Claude Opus 5.5 (8, 8.5, 8.5), GPT 6 Astra (7.5, 8.5, 8.5). Smoothness and polish are at the 8.5 bar with all three; this build is their correctness lists, which agreed.

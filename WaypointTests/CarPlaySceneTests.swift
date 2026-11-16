@@ -299,6 +299,7 @@ final class TripRerouterTests: XCTestCase {
         XCTAssertEqual(asked.count, 1, "one at a time")
         release.removeFirst().resume()
         await settle()
+        XCTAssertNotEqual(navigation.route?.id, made.id, "a route worked out before the stops changed is not put in place")
         XCTAssertEqual(asked.count, 2, "the stop's request ran after the first")
         XCTAssertEqual(asked[1].count, 1)
         XCTAssertEqual(navigation.pendingStops.count, 1, "not confirmed by a route that did not carry it")
@@ -396,22 +397,43 @@ final class TripRerouterTests: XCTestCase {
         XCTAssertNil(RoadName.headedOn("Head north"))
     }
 
-    func testTheStopThatFailedIsTheOneTakenOffEvenWithTheSamePlaceTwice() async {
+    func testTheStopTakenOffIsThatStopEvenWithTheSamePlaceTwice() async {
         let navigation = trip()
-        var release: [CheckedContinuation<RouteOption?, Never>] = []
-        navigation.rerouter.fetch = { _ in await withCheckedContinuation { release.append($0) } }
+        navigation.rerouter.fetch = { _ in await withCheckedContinuation { (_: CheckedContinuation<RouteOption?, Never>) in } }
         let a = CLLocationCoordinate2D(latitude: 28.55, longitude: -81.75)
         let b = CLLocationCoordinate2D(latitude: 28.56, longitude: -81.74)
-        navigation.addStop(a)          // carried by the first request
-        await settle()
-        navigation.addStop(b)          // queued behind it
         navigation.addStop(a)
-        await settle()
-        release.removeFirst().resume(returning: nil)   // the first request fails
-        await settle()
-        // The first A came off; B and the second A remain, in that order.
+        navigation.addStop(b)
+        navigation.addStop(a)
+        // The first A is taken back: B and the second A remain, in that order.
+        navigation.rollBack(stops: [navigation.pendingStops[0]])
         XCTAssertEqual(navigation.remainingStops.map(\.latitude), [b.latitude, a.latitude])
         XCTAssertEqual(navigation.pendingStops.count, 2)
+    }
+
+    func testAnAnswerForStopsThatHaveSinceChangedIsNotSettledButAskedAgain() async {
+        let navigation = trip()
+        var asked: [Int] = []
+        var release: [CheckedContinuation<RouteOption?, Never>] = []
+        navigation.rerouter.fetch = { request in
+            asked.append(request.stops.count)
+            return await withCheckedContinuation { release.append($0) }
+        }
+        var failures = 0
+        navigation.rerouter.failureHandlers[UUID()] = { _ in failures += 1 }
+        navigation.addStop(CLLocationCoordinate2D(latitude: 28.55, longitude: -81.75))
+        await settle()
+        navigation.addStop(CLLocationCoordinate2D(latitude: 28.56, longitude: -81.74))   // the stops change mid-request
+        await settle()
+        release.removeFirst().resume(returning: nil)   // the first answer, a failure, is for the old stops
+        await settle()
+        XCTAssertEqual(failures, 0, "not treated as a failure")
+        XCTAssertEqual(navigation.remainingStops.count, 2, "nothing taken off")
+        XCTAssertEqual(asked, [1, 2], "asked again with the stops as they are")
+        release.removeFirst().resume(returning: nil)
+        await settle()
+        XCTAssertTrue(navigation.remainingStops.isEmpty, "the real failure takes both off")
+        XCTAssertEqual(failures, 1)
     }
 
     func testEndingTheTripLeavesNothingPendingAndStopsCountAsAChange() async {
@@ -450,5 +472,13 @@ final class TripRerouterTests: XCTestCase {
         XCTAssertEqual(refused, 1)
         XCTAssertTrue(navigation.pendingStops.isEmpty)
         XCTAssertTrue(navigation.remainingStops.isEmpty)
+    }
+
+    func testStopsThatCouldNotBeAddedAreReported() {
+        let navigation = NavigationViewModel()
+        var notAdded = 0
+        navigation.rerouter.failureHandlers[UUID()] = { notAdded += $0.stopsRemoved }
+        navigation.rerouter.reportStopsNotAdded(2)
+        XCTAssertEqual(notAdded, 2)
     }
 }

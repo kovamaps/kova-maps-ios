@@ -69,9 +69,10 @@ final class TripRerouter {
         run(reason)
     }
 
-    /// A stop that could not even be tried (no trip under way, or already arrived).
-    func refuseStop() {
-        let failure = Failure(reason: .stopAdded, stopsRemoved: 1)
+    /// Stops that could not be added without a route ever being tried or finished: no trip
+    /// under way, already arrived, or arrived while the route was still being worked out.
+    func reportStopsNotAdded(_ count: Int) {
+        let failure = Failure(reason: .stopAdded, stopsRemoved: count)
         for handler in failureHandlers.values { handler(failure) }
     }
 
@@ -92,6 +93,9 @@ final class TripRerouter {
         isRunning = true
         let generation = navigation.tripGeneration
         let carried = navigation.pendingStops
+        // The stops as they are now. If they have changed by the time the answer is in (one
+        // passed, one added), the route is for a trip that no longer exists.
+        let stopsAsked = navigation.itineraryRevision
         let defaults = UserDefaults.standard
         let request = Request(
             origin: origin, destination: navigation.destinationCoordinate, stops: navigation.remainingStops,
@@ -107,7 +111,14 @@ final class TripRerouter {
             let live = navigation.isActive && !navigation.hasAnnouncedArrival
             // For the trip it was asked for, still under way. Anything else is dropped
             // without a word.
-            if live, navigation.tripGeneration == generation {
+            if live, navigation.tripGeneration == generation, navigation.itineraryRevision != stopsAsked {
+                // Not adopted and nothing settled: asked again for the stops as they are now.
+                // Put in place, a route through a stop already passed counted the next stop
+                // as done when the car reached the passed one's place on it.
+                if !self.isQueued || self.queuedTrip != generation { self.queuedReason = reason }
+                self.isQueued = true
+                self.queuedTrip = generation
+            } else if live, navigation.tripGeneration == generation {
                 if let route {
                     navigation.confirm(stops: carried)
                     self.lastApplied = reason

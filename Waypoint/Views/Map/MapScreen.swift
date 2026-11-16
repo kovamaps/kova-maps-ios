@@ -736,7 +736,11 @@ struct MapScreen: View {
         .onChange(of: CarScreen.shared.isVoiceMuted) { _, muted in
             voiceGuidance.isMuted = muted
         }
-        .onChange(of: navigationViewModel.tripGeneration) { _, _ in fasterRoute = nil }
+        .onChange(of: navigationViewModel.tripGeneration) { _, _ in
+            fasterRoute = nil
+            // A new trip starts with a clean slate; left set, it muted that trip's first failure.
+            needsRerouteRetry = false
+        }
         .onChange(of: navigationViewModel.itineraryRevision) { _, _ in
             // The stops changed: an offer worked out before is for another trip. A reroute that
             // keeps the stops also counts, and an offer older than the road now under the car
@@ -2119,7 +2123,8 @@ struct MapScreen: View {
     /// hand is still good — the road hasn't moved — so it stays up, the driver is told once, and
     /// the retry is armed for the moment the connection comes back.
     private func handleRerouteFailure() {
-        guard navigationViewModel.isActive else { return }
+        // Not once arrived: there is no route to carry on along.
+        guard navigationViewModel.isActive, !navigationViewModel.hasAnnouncedArrival else { return }
         guard !needsRerouteRetry else { return }
         needsRerouteRetry = true
         voiceGuidance.speak(
