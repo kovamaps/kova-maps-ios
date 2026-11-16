@@ -940,9 +940,9 @@ final class MapboxGlideDriver: NSObject {
         fixS = onPath.distance
         let stopped = accepted.speed < 0.5
         if wasPrimed, let dot = path.project(previous, near: fixS, window: 120), dot.off < 8,
-           // Far ahead of a car that turns out to be stopped (it coasted on through a tunnel):
-           // backing up at a metre a second would take a minute and a half. Start again.
-           !(stopped && dot.distance - fixS > max(40, 2 * accepted.accuracyMetres)) {
+           // Well ahead of a car that turns out to be stopped (it coasted on through a tunnel):
+           // start again from the car and glide back, which takes half a second.
+           !(stopped && dot.distance - fixS > max(15, 1.5 * accepted.accuracyMetres)) {
             // Already on this road: carry on from where the dot is, at the speed it had.
             shownS = dot.distance
         } else {

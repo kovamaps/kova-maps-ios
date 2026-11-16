@@ -127,7 +127,8 @@ struct MapScreen: View {
     /// comes back rather than waiting for the driver to drift off the route again.
     @State private var needsRerouteRetry = false
     @State private var navigationNotifications = NavigationNotificationService()
-    @State private var isRerouting = false
+    private var isRerouting: Bool { navigationViewModel.rerouter.isRunning }
+    @State private var phoneRerouteHandler = UUID()
     /// A quicker way to the destination found mid-drive, offered the way Apple does.
     @State private var fasterRoute: FasterRouteOffer?
     @State private var lastFasterRouteCheck = Date()
@@ -649,7 +650,6 @@ struct MapScreen: View {
                 }
             }
             navigationViewModel.voiceOwner = UUID()
-            navigationViewModel.rerouteOwner = UUID()
             navigationViewModel.onAnnouncement = { text in
                 voiceGuidance.speak(text)
                 // A tap alongside the voice cue so a turn still registers over road noise or
@@ -667,8 +667,13 @@ struct MapScreen: View {
             // mid-trip via search-along-route — either way it doesn't fetch routes itself,
             // that's recomputeActiveRoute()'s job.
             directionsViewModel.reportedIncidentCoordinates = { trafficReports.blockedCoordinates + roadwork.blockedCoordinates }
-            navigationViewModel.onOffRoute = { recomputeActiveRoute() }
-            navigationViewModel.onStopAdded = { recomputeActiveRoute() }
+            // The trip's rerouter does the asking. This screen gives it what only it knows (the
+            // roads reported blocked, the ferry setting) and does the extra work a new route
+            // needs here.
+            navigationViewModel.rerouter.blocked = { trafficReports.blockedCoordinates + roadwork.blockedCoordinates }
+            navigationViewModel.rerouter.avoidsFerries = { directionsViewModel.avoidFerries }
+            navigationViewModel.rerouter.adopt = { adoptActiveRoute($0) }
+            navigationViewModel.rerouter.failureHandlers[phoneRerouteHandler] = { handleRerouteFailure() }
             await viewModel.start()
         }
         // Compass-driven camera rotation ONLY applies once the user explicitly opts in via the
@@ -1766,7 +1771,8 @@ struct MapScreen: View {
                         route: route,
                         destinationName: name,
                         destinationCoordinate: destinationCoordinate,
-                        intermediateStops: directionsViewModel.stops.map(\.coordinate)
+                        intermediateStops: directionsViewModel.stops.map(\.coordinate),
+                        mode: directionsViewModel.mode
                     )
                     ActiveTripStore.shared.save(
                         route: route,
@@ -1992,67 +1998,9 @@ struct MapScreen: View {
     /// original path and for a stop added mid-trip via search-along-route, since both are "the
     /// route changed, get a new one" the same way.
     private func recomputeActiveRoute() {
-        guard !isRerouting else { return }
-        isRerouting = true
-        Task {
-            defer { isRerouting = false }
-            guard let location = viewModel.currentLocation else { return }
-            // A trip the car started is a drive, whatever the mode picker was last left on (it
-            // was never touched: left on Walking, opening the phone turned the car's reroutes
-            // into walking routes). A trip started here keeps the mode it was started in.
-            let mode: DirectionsViewModel.Mode = navigationViewModel.origin == .carPlay ? .automobile : directionsViewModel.mode
-            // And for this trip only: an answer that comes back after the trip ended and
-            // another began must not replace the new one's route.
-            let tripAsked = navigationViewModel.tripGeneration
-            let destinationItem = MKMapItem(placemark: MKPlacemark(coordinate: navigationViewModel.destinationCoordinate))
-            let stopItems = navigationViewModel.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
-            let options: [RouteOption]?
-            if mode == .cycling {
-                options = try? await BicycleRoutesService().routes(
-                    from: location.coordinate,
-                    to: destinationItem,
-                    stops: stopItems
-                )
-            } else if mode == .transit {
-                options = try? await GoogleTransitService().routes(
-                    from: location.coordinate,
-                    to: navigationViewModel.destinationCoordinate,
-                    departureDate: nil
-                )
-            } else if mode == .automobile {
-                // Back through Google so the new route keeps its traffic colours.
-                options = try? await DrivingRoutesService().routes(
-                    from: location.coordinate,
-                    to: destinationItem,
-                    stops: stopItems,
-                    avoidTolls: directionsViewModel.avoidTolls,
-                    avoidHighways: directionsViewModel.avoidHighways,
-                    avoidFerries: directionsViewModel.avoidFerries,
-                    departureDate: nil,
-                    arrivalDate: nil,
-                    avoiding: trafficReports.blockedCoordinates + roadwork.blockedCoordinates
-                )
-            } else {
-                options = try? await AppleRoutesService().computeRoutes(
-                    from: location.coordinate,
-                    to: destinationItem,
-                    stops: stopItems,
-                    transportType: .walking
-                )
-            }
-            // For another trip, or none: drop it quietly. Only a real "no route" is a failure.
-            guard navigationViewModel.isActive, navigationViewModel.tripGeneration == tripAsked else { return }
-            guard let newRoute = options?.first else {
-                navigationViewModel.rollBackPendingStop()
-                handleRerouteFailure()
-                return
-            }
-            adoptActiveRoute(newRoute)
-        }
+        navigationViewModel.rerouter.request(.offRoute)
     }
 
-    /// Swaps the trip onto a new route — after drifting off the old one, a stop added mid-trip,
-    /// or a faster route the driver accepted.
     private func adoptActiveRoute(_ newRoute: RouteOption) {
         fasterRoute = nil
         // A new route has no colouring yet; let the next fix measure it instead of waiting minutes.
@@ -2116,6 +2064,7 @@ struct MapScreen: View {
               navigationViewModel.remainingTime > 360 else { return }
         lastFasterRouteCheck = Date()
         let remaining = navigationViewModel.remainingTime
+        let tripAsked = navigationViewModel.tripGeneration
         let destinationItem = MKMapItem(placemark: MKPlacemark(coordinate: navigationViewModel.destinationCoordinate))
         let stopItems = navigationViewModel.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
         Task {
@@ -2130,7 +2079,9 @@ struct MapScreen: View {
                 arrivalDate: nil,
                 avoiding: trafficReports.blockedCoordinates + roadwork.blockedCoordinates
             )
-            guard navigationViewModel.isActive, !isRerouting,
+            // An offer is for the trip it was worked out for, and not once arrived.
+            guard navigationViewModel.isActive, !isRerouting, navigationViewModel.tripGeneration == tripAsked,
+                  !navigationViewModel.hasAnnouncedArrival,
                   let best = options?.min(by: { $0.travelTime < $1.travelTime }) else { return }
             let saved = remaining - best.travelTime
             guard saved >= 120, saved >= remaining * 0.08 else { return }
@@ -2175,7 +2126,8 @@ struct MapScreen: View {
             route: route,
             destinationName: trip.destinationName,
             destinationCoordinate: trip.destination.coordinate,
-            intermediateStops: trip.stops.map(\.coordinate)
+            intermediateStops: trip.stops.map(\.coordinate),
+            mode: mode
         )
         if mode == .automobile {
             speedLimitService.prefetch(along: route.coordinates, metresRemaining: route.distanceMeters)

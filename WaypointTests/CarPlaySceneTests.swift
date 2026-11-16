@@ -189,7 +189,7 @@ final class CarPlaySceneTests: XCTestCase {
         XCTAssertEqual(held.shownS, 100, accuracy: 0.01)
         // Stopped with the dot 12 m past the car: it comes back.
         var past = RouteDotMotion(shownS: 112, rate: 0)
-        for _ in 0..<600 { past.step(fixS: 100, speed: 0, age: 0.5, accuracy: 5, dt: 1.0 / 30, length: 1_000) }
+        for _ in 0..<180 { past.step(fixS: 100, speed: 0, age: 0.5, accuracy: 5, dt: 1.0 / 30, length: 1_000) }
         XCTAssertEqual(past.shownS, 100, accuracy: 5.5)
     }
 
@@ -203,20 +203,49 @@ final class CarPlaySceneTests: XCTestCase {
         XCTAssertEqual(match.off, 720, accuracy: 2)
     }
 
-    func testSpeedFromFixesSeesACrawlAndIgnoresAParkedJump() {
+    func testSpeedFromFixesSeesACrawlAndIgnoresParkedWander() {
         func fix(_ metresNorth: Double, at seconds: Double, accuracy: Double) -> CLLocation {
             CLLocation(coordinate: CLLocationCoordinate2D(latitude: 28.5 + metresNorth / 111_320, longitude: -81.8),
                        altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 5,
                        timestamp: Date(timeIntervalSince1970: 1_000 + seconds))
         }
-        // No speed in the fixes, 3 m/s, 5 m accuracy: over two seconds that is 6 m, more than the doubt.
-        XCTAssertEqual(CarPlayMapViewController.derivedSpeed(reported: -1, fix: fix(6, at: 2, accuracy: 5), base: fix(0, at: 0, accuracy: 5), last: 0),
-                       3, accuracy: 0.1)
-        // Parked in a garage, 30 m of accuracy, a 20 m jump: not movement. The last speed fades.
-        XCTAssertEqual(CarPlayMapViewController.derivedSpeed(reported: -1, fix: fix(20, at: 2, accuracy: 30), base: fix(0, at: 0, accuracy: 30), last: 0), 0)
-        XCTAssertEqual(CarPlayMapViewController.derivedSpeed(reported: -1, fix: fix(2, at: 2, accuracy: 5), base: fix(0, at: 0, accuracy: 5), last: 10), 8)
+        typealias Car = CarPlayMapViewController
+        // A steady 3 m/s with no speed in the fixes, one a second, 5 m accuracy: every fix once
+        // there is history gives 3 m/s, with no alternating and no drop to zero.
+        var history: [CLLocation] = [], last = 3.0, seen: [Double] = []
+        for second in 0..<12 {
+            let now = fix(Double(second) * 3, at: Double(second), accuracy: 5)
+            last = Car.derivedSpeed(reported: -1, fix: now, history: history, last: last, sinceLast: 1)
+            history.append(now)
+            if second >= 4 { seen.append(last) }
+        }
+        for speed in seen { XCTAssertEqual(speed, 3, accuracy: 0.05) }
+        // The same at ten fixes a second.
+        history = []; last = 3
+        for tick in 0..<100 {
+            let now = fix(Double(tick) * 0.3, at: Double(tick) / 10, accuracy: 5)
+            last = Car.derivedSpeed(reported: -1, fix: now, history: history, last: last, sinceLast: 0.1)
+            history.append(now)
+            if tick >= 40 { XCTAssertEqual(last, 3, accuracy: 0.05) }
+        }
+        // Parked, wandering 6 m between 5 m fixes: never movement; the last speed fades.
+        let parked = [fix(0, at: 0, accuracy: 5), fix(6, at: 2, accuracy: 5), fix(0, at: 4, accuracy: 5)]
+        XCTAssertEqual(Car.derivedSpeed(reported: -1, fix: fix(6, at: 6, accuracy: 5), history: parked, last: 0), 0)
+        XCTAssertEqual(Car.derivedSpeed(reported: -1, fix: fix(6, at: 6, accuracy: 5), history: parked, last: 10, sinceLast: 1), 8, accuracy: 0.01)
         // A reported zero is believed at walking pace.
-        XCTAssertEqual(CarPlayMapViewController.derivedSpeed(reported: 0, fix: fix(6, at: 2, accuracy: 5), base: fix(0, at: 0, accuracy: 5), last: 3), 0)
+        XCTAssertEqual(Car.derivedSpeed(reported: 0, fix: fix(12, at: 4, accuracy: 5), history: [fix(0, at: 0, accuracy: 5)], last: 3), 0)
+    }
+
+    func testANewTripOnTheCarIsANewSessionAndThenIsForCloseTurns() {
+        typealias Sync = CarPlayTripSync
+        let a = UUID(), b = UUID()
+        XCTAssertEqual(Sync.action(tripActive: true, isDrivingTrip: true, hasSession: true, shownRouteID: a, routeID: b, sessionTrip: 1, trip: 2), .restart)
+        XCTAssertEqual(Sync.action(tripActive: true, isDrivingTrip: true, hasSession: true, shownRouteID: a, routeID: b, sessionTrip: 2, trip: 2), .redraw, "a reroute of the same trip")
+        XCTAssertTrue(Sync.showsThen(metresToTurn: 250, metresBetweenTurns: 50, isShowing: false))
+        XCTAssertFalse(Sync.showsThen(metresToTurn: 250, metresBetweenTurns: 5_000, isShowing: false), "the next turn is miles on")
+        XCTAssertFalse(Sync.showsThen(metresToTurn: 350, metresBetweenTurns: 50, isShowing: false))
+        XCTAssertTrue(Sync.showsThen(metresToTurn: 350, metresBetweenTurns: 50, isShowing: true), "stays on until 400 m")
+        XCTAssertFalse(Sync.showsThen(metresToTurn: 100, metresBetweenTurns: nil, isShowing: true))
     }
 
     func testThePreviewSaysViaOnce() {
@@ -231,5 +260,90 @@ final class CarPlaySceneTests: XCTestCase {
         dot.step(fixS: 100, speed: 10, age: 0, accuracy: 5, dt: 1.0 / 30, length: 1_000)
         XCTAssertGreaterThanOrEqual(dot.rate, 0)
         XCTAssertGreaterThanOrEqual(dot.shownS, 100)
+    }
+}
+
+@MainActor
+final class TripRerouterTests: XCTestCase {
+    private func trip() -> NavigationViewModel {
+        let navigation = NavigationViewModel()
+        let here = CLLocationCoordinate2D(latitude: 28.5, longitude: -81.8)
+        let there = CLLocationCoordinate2D(latitude: 28.6, longitude: -81.7)
+        navigation.start(route: route(), destinationName: "There", destinationCoordinate: there)
+        navigation.update(with: CLLocation(coordinate: here, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: Date()))
+        return navigation
+    }
+
+    private func route() -> RouteOption {
+        RouteOption(coordinates: [CLLocationCoordinate2D(latitude: 28.5, longitude: -81.8), CLLocationCoordinate2D(latitude: 28.6, longitude: -81.7)],
+                    travelTime: 600, distanceMeters: 15_000, summary: "Test", transitSteps: [])
+    }
+
+    private func settle() async { for _ in 0..<20 { await Task.yield() } }
+
+    func testAStopAddedWhileARerouteRunsIsRoutedAfterIt() async {
+        let navigation = trip()
+        var asked: [[CLLocationCoordinate2D]] = []
+        var release: [CheckedContinuation<Void, Never>] = []
+        let made = route()
+        navigation.rerouter.fetch = { request in
+            asked.append(request.stops)
+            await withCheckedContinuation { release.append($0) }
+            return made
+        }
+        navigation.rerouter.request(.offRoute)
+        await settle()
+        let stop = CLLocationCoordinate2D(latitude: 28.55, longitude: -81.75)
+        navigation.addStop(stop)
+        await settle()
+        XCTAssertEqual(asked.count, 1, "one at a time")
+        release.removeFirst().resume()
+        await settle()
+        XCTAssertEqual(asked.count, 2, "the stop's request ran after the first")
+        XCTAssertEqual(asked[1].count, 1)
+        XCTAssertEqual(navigation.pendingStops.count, 1, "not confirmed by a route that did not carry it")
+        release.removeFirst().resume()
+        await settle()
+        XCTAssertTrue(navigation.pendingStops.isEmpty)
+        XCTAssertEqual(navigation.remainingStops.count, 1)
+    }
+
+    func testAFailureTakesOffOnlyTheStopItCarriedAndSaysSo() async {
+        let navigation = trip()
+        navigation.rerouter.fetch = { _ in nil }
+        var failures = 0
+        navigation.rerouter.failureHandlers[UUID()] = { failures += 1 }
+        navigation.addStop(CLLocationCoordinate2D(latitude: 28.55, longitude: -81.75))
+        await settle()
+        XCTAssertTrue(navigation.remainingStops.isEmpty, "the stop came off again")
+        XCTAssertEqual(failures, 1)
+    }
+
+    func testAnAnswerForATripThatHasBeenReplacedIsDropped() async {
+        let navigation = trip()
+        var release: CheckedContinuation<Void, Never>?
+        let late = route()
+        navigation.rerouter.fetch = { _ in
+            await withCheckedContinuation { release = $0 }
+            return late
+        }
+        var failures = 0
+        navigation.rerouter.failureHandlers[UUID()] = { failures += 1 }
+        navigation.rerouter.request(.offRoute)
+        await settle()
+        let second = route()
+        navigation.start(route: second, destinationName: "There", destinationCoordinate: CLLocationCoordinate2D(latitude: 28.6, longitude: -81.7))
+        release?.resume()
+        await settle()
+        XCTAssertEqual(navigation.route?.id, second.id, "the new trip keeps its own route")
+        XCTAssertEqual(failures, 0)
+    }
+
+    func testABicycleTripIsNotADriveAndKeepsItsMode() {
+        let navigation = NavigationViewModel()
+        navigation.start(route: route(), destinationName: "There",
+                         destinationCoordinate: CLLocationCoordinate2D(latitude: 28.6, longitude: -81.7), mode: .cycling)
+        XCTAssertEqual(navigation.travelMode, .cycling)
+        XCTAssertFalse(navigation.isDrivingTrip)
     }
 }

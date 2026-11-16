@@ -6,6 +6,26 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 44 - 2026-11-15
+
+Build 43 was run on Apple's CarPlay Simulator from the iPhone Duo (every frame changed across a 100 second drive; the "Then" line, the short-trip preview, car search and the car's reroute all seen working; the arrival card not reached) and scored by three reviewers: GPT 6.1 (7.5, 8, 8.5), GPT 6 Astra (7.5, 8, 8.5), Claude Opus 5.5 (7.5, 8, 8). All three said correctness would not reach 8.5 by patching, and named the same smallest structural change: one place that reroutes a trip.
+
+### Changed
+
+- **A trip in progress gets its new routes from one place** (`TripRerouter`, owned by the trip). The phone's screen and the car each used to reroute for themselves, and every review round found a new fault where they met. There is one request at a time; a request that arrives while one is running waits and runs after it; each knows the trip it was for and the stops it carried, and commits or takes back only those; nothing is applied once arrived. Both screens use it, so a reroute from the car has the same settings, blocked roads and traffic colours as one from the phone. Tested with a stand-in for the route service: a stop added mid-reroute is routed, a failure takes off only its own stop, an answer for a replaced trip is dropped.
+- **A trip knows how it is being made** (`NavigationViewModel.travelMode`, set at the start). Reroutes use that, not the mode picker; a bicycle trip is no longer taken for a drive by the car.
+
+### Fixed
+
+- **A stop added while a reroute was running was never routed through,** and showed up as a detour at some later reroute.
+- **A new trip started over an old one on the car ran on the old trip's session,** which was never finished; started from the car during an arrival, it had no turn card. A different trip now gets a new session.
+- **The speed worked out from fixes wobbled** (2.4, 3.0, 2.4 at a steady crawl) and dropped to zero at ten fixes a second. It is measured over the last few seconds of fixes; tested steady at one and ten fixes a second.
+- **The speed stayed on the car's map after fixes stopped** ("25 mph" for a minute in a parked car, seen on the car screen). It is taken down after three seconds without one.
+- **The road name went blank after every reroute** (build 43) for the rest of that road.
+- **A dot ahead of a stopped car crept backward for up to half a minute.** It starts again from the car beyond 15 m, and closes smaller gaps at up to 3 m/s.
+- A faster-route offer worked out for one trip could be shown on the next.
+
+
 ## [1.0.0] build 43 - 2026-11-15
 
 Build 42 was run on Apple's CarPlay Simulator from the iPhone Duo (448 of 449 frames changed, 20% of a core; with fixes cut for 20 seconds the picture kept moving and the dot stayed on the route) and scored by three reviewers: GPT 6.1 (7, 7.5, 7.5), GPT 6 Astra (7, 7.5, 7.5), Claude Opus 5.5 (6.5, 7.5, 7.5). None counted lane guidance or junction pictures against it. Their must-have lists for 8.5 overlapped almost entirely; this build is those lists.

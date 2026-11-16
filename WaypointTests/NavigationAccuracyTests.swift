@@ -146,7 +146,7 @@ final class NavigationAccuracyTests: XCTestCase {
         ]
         let navigation = NavigationViewModel()
         var rerouted = false
-        navigation.onOffRoute = { rerouted = true }
+        navigation.rerouter.fetch = { _ in rerouted = true; return nil }
         navigation.start(route: route(ends), destinationName: "End", destinationCoordinate: ends[1])
 
         let middle = CLLocationCoordinate2D(latitude: 40.705, longitude: -73.900)

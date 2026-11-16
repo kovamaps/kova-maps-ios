@@ -127,7 +127,7 @@ struct RouteDotMotion: Equatable, Sendable {
             // Stopped. GPS wanders a few metres at a light: hold inside that. Past it, close
             // on the fix in either direction, gently; a dot that overshot while braking
             // comes back to the car.
-            wanted = abs(gap) > max(3, accuracy) ? min(max(gap / 1.2, -1), 2) : 0
+            wanted = abs(gap) > max(3, accuracy) ? min(max(gap / 1.2, -3), 3) : 0
         } else {
             // The car's own speed (fading once fixes stop), plus a correction spread over
             // about a second. Never backward, never more than 1.6 times the car.

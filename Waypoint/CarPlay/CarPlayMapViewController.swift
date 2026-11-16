@@ -63,7 +63,8 @@ final class CarPlayMapViewController: UIViewController {
     /// The car's speed in the shown unit, nil below walking pace or without a fix.
     private var shownSpeed: Int?
     private var lastFix: CLLocation?
-    private var speedBase: CLLocation?
+    private var speedHistory: [CLLocation] = []
+    private var speedExpiry: Task<Void, Never>?
     /// The same dot, route line and frame-by-frame glide the phone's map uses. The car's map
     /// had Mapbox's stock dot and an ease per fix: the dot stepped once a second and cut
     /// corners, and the route was a plain line redrawn every three seconds, so a tail of it
@@ -205,15 +206,35 @@ final class CarPlayMapViewController: UIViewController {
     /// a garage can jump thirty metres with the car parked. Nothing over 60 m/s. A reported zero
     /// is believed unless the car is plainly moving (a replay with no speed in it). With no
     /// speed and no clear movement, the last speed fades out; it is not dropped to zero.
-    static func derivedSpeed(reported: Double, fix: CLLocation, base: CLLocation?, last: Double) -> Double {
-        guard let base else { return 0 }
-        let seconds = fix.timestamp.timeIntervalSince(base.timestamp)
-        guard seconds > 0.2, seconds < 8 else { return 0 }
-        let moved = fix.distance(from: base)
-        let doubt = max(max(fix.horizontalAccuracy, 0), max(base.horizontalAccuracy, 0))
-        let derived = moved / seconds
-        if moved > doubt, derived <= 60, derived > (reported < 0 ? 1.0 : 5.0) { return derived }
-        return reported < 0 ? max(last, 0) * 0.8 : 0
+    static func derivedSpeed(reported: Double, fix: CLLocation, history: [CLLocation], last: Double, sinceLast: Double = 1) -> Double {
+        // Measured against the last few seconds of fixes, newest first, from two seconds back:
+        // against the last fix alone a crawl is smaller than GPS error. The first span over
+        // which the car has moved further than both fixes' uncertainty together gives the
+        // speed, so a crawl shows after four seconds or so and parked wander never does.
+        for base in history.reversed() {
+            let seconds = fix.timestamp.timeIntervalSince(base.timestamp)
+            guard seconds >= 2 else { continue }
+            guard seconds <= 6 else { break }
+            let moved = fix.distance(from: base)
+            let doubt = max(fix.horizontalAccuracy, 0) + max(base.horizontalAccuracy, 0)
+            let derived = moved / seconds
+            if moved > doubt, derived <= 60, derived > (reported < 0 ? 1.0 : 5.0) { return derived }
+        }
+        // No clear movement. A reported zero is believed. A missing speed fades out by a fifth
+        // a second, whatever the rate fixes arrive at.
+        return reported < 0 ? max(last, 0) * pow(0.8, min(max(sinceLast, 0), 5)) : 0
+    }
+
+    /// Without a new fix for three seconds the speed is not known, and is taken down. Left
+    /// up, a car that had stopped moving (or lost GPS) kept showing its last speed.
+    private func scheduleSpeedExpiry() {
+        speedExpiry?.cancel()
+        speedExpiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, !Task.isCancelled, self.shownSpeed != nil else { return }
+            self.shownSpeed = nil
+            self.syncSpeedLimit()
+        }
     }
 
     /// The speed to show for a fix: whole units, and nothing below 3 mph, where GPS speed is
@@ -308,6 +329,7 @@ final class CarPlayMapViewController: UIViewController {
     /// Called when the car disconnects.
     func tearDown() {
         isTornDown = true
+        speedExpiry?.cancel()
         if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
         glide.stop()
         isGliding = false
@@ -380,11 +402,12 @@ final class CarPlayMapViewController: UIViewController {
             // that must not read as motion. A zero while covering ground faster than a walk is
             // a replay with no speed in it.
             if metresPerSecond <= 0 {
-                metresPerSecond = Self.derivedSpeed(reported: metresPerSecond, fix: location, base: speedBase, last: lastSpeed)
+                metresPerSecond = Self.derivedSpeed(reported: metresPerSecond, fix: location, history: speedHistory, last: lastSpeed,
+                                                    sinceLast: lastFix.map { location.timestamp.timeIntervalSince($0.timestamp) } ?? 1)
             }
-            // Measured against a fix a couple of seconds back, not the last one: at a crawl
-            // one second's movement is smaller than GPS error and read as standing still.
-            if speedBase.map({ location.timestamp.timeIntervalSince($0.timestamp) >= 2 }) ?? true { speedBase = location }
+            speedHistory.append(location)
+            speedHistory.removeAll { location.timestamp.timeIntervalSince($0.timestamp) > 6 }
+            scheduleSpeedExpiry()
             lastFix = location
             lastSpeed = metresPerSecond
         }

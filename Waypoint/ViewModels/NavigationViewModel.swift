@@ -19,7 +19,14 @@ final class NavigationViewModel {
     private(set) var origin: Origin = .phone
 
     /// True for a trip the car screen can show: driving, not walking or transit.
-    var isDrivingTrip: Bool { (route.map { $0.transitSteps.isEmpty } ?? false) && !isWalking }
+    var isDrivingTrip: Bool { (route.map { $0.transitSteps.isEmpty } ?? false) && !isWalking && travelMode == .automobile }
+
+    /// How this trip is being made, fixed when it starts. Reroutes use it; the mode picker can
+    /// be changed mid-trip without changing the trip.
+    private(set) var travelMode: DirectionsViewModel.Mode = .automobile
+
+    /// Gets the trip a new route when it leaves its own or a stop is added.
+    @ObservationIgnored private(set) lazy var rerouter = TripRerouter(navigation: self)
 
     /// The fix last fed in. The phone and the car each listen to location, and the same fix
     /// arriving from both must only move the trip along once.
@@ -53,7 +60,6 @@ final class NavigationViewModel {
     /// recalculated, or a stop was added mid-trip via search-along-route. Either way this view
     /// model doesn't know how to compute a new route itself — that's the routing service's job —
     /// so it just signals the need; the caller supplies the new route via `reroute(to:)`.
-    var onOffRoute: (() -> Void)?
     /// Which installation the voice callbacks and the reroute callback belong to, one token
     /// each. Whoever installs sets a new token; whoever leaves clears a callback only if the
     /// token is still its own, so nobody clears a replacement.
@@ -61,11 +67,10 @@ final class NavigationViewModel {
     /// so an answer that arrives late cannot land on the trip that replaced it, even one to
     /// the same place.
     private(set) var tripGeneration = 0
-    /// A stop added and not yet routed through. Taken off again if no route is found.
-    private(set) var pendingStop: CLLocationCoordinate2D?
+    /// Stops added and not yet routed through. Each comes off again if the request that
+    /// carried it finds no route.
+    private(set) var pendingStops: [CLLocationCoordinate2D] = []
     var voiceOwner: UUID?
-    var rerouteOwner: UUID?
-    var onStopAdded: (() -> Void)?
 
     /// Projected copy of `route.coordinates`, built once when a route is set.
     ///
@@ -94,7 +99,7 @@ final class NavigationViewModel {
 
     private var announcedUpcomingForStep: Int?
     private var announcedImmediateForStep = -1
-    private var hasAnnouncedArrival = false
+    private(set) var hasAnnouncedArrival = false
     private var offRouteStreak = 0
     private var lastRerouteRequest: Date = .distantPast
     /// Two consecutive fixes further than this from the route (not one — GPS jitters near
@@ -254,11 +259,13 @@ final class NavigationViewModel {
         destinationName: String,
         destinationCoordinate: CLLocationCoordinate2D,
         intermediateStops: [CLLocationCoordinate2D] = [],
-        origin: Origin = .phone
+        origin: Origin = .phone,
+        mode: DirectionsViewModel.Mode = .automobile
     ) {
         self.origin = origin
+        travelMode = mode
         tripGeneration += 1
-        pendingStop = nil
+        pendingStops = []
         lastFix = nil
         self.route = route
         self.destinationName = destinationName
@@ -322,7 +329,6 @@ final class NavigationViewModel {
         // The new route was computed through the stops still ahead, so the list we count against
         // has to start from those too — otherwise the next reroute counts the wrong ones as done.
         intermediateStops = remainingStops
-        pendingStop = nil
         completedStopCount = 0
         route = newRoute
         currentStepIndex = 0
@@ -352,16 +358,25 @@ final class NavigationViewModel {
     /// further along than any earlier ones.
     func addStop(_ coordinate: CLLocationCoordinate2D) {
         intermediateStops.append(coordinate)
-        pendingStop = coordinate
-        onStopAdded?()
+        pendingStops.append(coordinate)
+        rerouter.request(.stopAdded)
     }
 
-    /// Called when a reroute found nothing: the stop that asked for it comes off again, whoever
-    /// was doing the rerouting, the phone's screen or the car.
-    func rollBackPendingStop() {
-        guard let stop = pendingStop else { return }
-        pendingStop = nil
-        removeStop(stop)
+    private static func same(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Bool {
+        a.latitude == b.latitude && a.longitude == b.longitude
+    }
+
+    /// A route through these stops was found: they are part of the trip now.
+    func confirm(stops: [CLLocationCoordinate2D]) {
+        pendingStops.removeAll { pending in stops.contains { Self.same($0, pending) } }
+    }
+
+    /// No route was found through these stops: they come off the trip again.
+    func rollBack(stops: [CLLocationCoordinate2D]) {
+        for stop in stops where pendingStops.contains(where: { Self.same($0, stop) }) {
+            pendingStops.removeAll { Self.same($0, stop) }
+            removeStop(stop)
+        }
     }
 
     /// Takes back a stop that no route could be found through, so the trip is what it was.
@@ -478,7 +493,7 @@ final class NavigationViewModel {
         if offRouteStreak >= 2, !hasAnnouncedArrival, Date().timeIntervalSince(lastRerouteRequest) > 15 {
             lastRerouteRequest = Date()
             offRouteStreak = 0
-            onOffRoute?()
+            rerouter.request(.offRoute)
         }
     }
 
