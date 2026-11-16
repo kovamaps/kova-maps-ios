@@ -86,6 +86,7 @@ struct MapScreen: View {
     /// Shown for a few seconds when a stop could not be added: it is also spoken, but with the
     /// voice muted that was no word at all.
     @State private var stopNotice: StopNotice?
+    @State private var stopNoticeTimer: Task<Void, Never>?
     /// Each failure is its own notice, even with the same words: timed by the text, a second
     /// one four seconds after the first was gone a second later.
     private struct StopNotice: Equatable { let id = UUID(); let text: String }
@@ -694,9 +695,7 @@ struct MapScreen: View {
                     // Only over a trip (or its arrival): with none on screen it is spoken and
                     // no more, not a stray label on the browsing map.
                     if navigationViewModel.isActive {
-                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
-                            stopNotice = StopNotice(text: String(message.dropLast()) + (networkMonitor.isConnected ? "" : ": you're offline"))
-                        }
+                        showStopNotice(String(message.dropLast()) + (networkMonitor.isConnected ? "" : ": you're offline"))
                     }
                 }
                 // A stop that came off with a failed off-route reroute is still a failed
@@ -780,24 +779,7 @@ struct MapScreen: View {
             guard !hasIt, let location = viewModel.currentLocation else { return }
             viewModel.centerCamera(on: location.coordinate)
         }
-        .overlay {
-            if carHasTheMap {
-                CarTripPhoneView(navigation: navigationViewModel, onEndRoute: endRoute)
-                    .transition(.opacity)
-            }
-        }
-        // While a car has the map the phone shows the turn list over everything, so the notice
-        // goes over that: at the foot, in the room the list leaves above End Route, where it
-        // covers neither the summary nor a turn. On the phone's own map it is a row of the
-        // guidance stack (see `navigationOverlay`).
-        .overlay(alignment: .bottom) {
-            if let stopNotice, navigationViewModel.isActive, carHasTheMap {
-                stopNoticeLabel(stopNotice)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 84)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
+        .overlay { carTripOverlay }
         .sheet(isPresented: .constant(isSearchSheetPresented && !usesInlineCard)) {
             searchSheetContent
             // The sheet's real height, not the detent's nominal one: the detents floor at
@@ -1136,7 +1118,43 @@ struct MapScreen: View {
         navigationNotifications.clear()
     }
 
-    /// The failed-stop notice, with the timer that takes it down. One per failure (`id`).
+    /// The notice where the guidance stack cannot carry it. While a car has the map the phone
+    /// shows the turn list over everything: the notice goes at its foot, in room the list keeps
+    /// clear above End Route. With the trip list pulled up the guidance stack is hidden: the
+    /// notice goes over the top. Otherwise it is a row of the stack (see `navigationOverlay`).
+    /// The phone's turn list while a car has the map, with the failed-stop notice over it.
+    @ViewBuilder
+    private var carTripOverlay: some View {
+        ZStack {
+            if carHasTheMap {
+                CarTripPhoneView(extraBottomInset: stopNotice == nil ? 0 : 72,
+                                 navigation: navigationViewModel, onEndRoute: endRoute)
+                    .transition(.opacity)
+            }
+            stopNoticeOverlay
+        }
+    }
+
+    @ViewBuilder
+    private var stopNoticeOverlay: some View {
+        if let stopNotice, navigationViewModel.isActive {
+            if carHasTheMap {
+                stopNoticeLabel(stopNotice)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 84)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if isTripListExpanded {
+                stopNoticeLabel(stopNotice)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+    }
+
+    /// The failed-stop notice. One per failure (`id`); timed by `showStopNotice`.
     private func stopNoticeLabel(_ notice: StopNotice) -> some View {
         Label(notice.text, systemImage: "exclamationmark.triangle.fill")
             .font(.subheadline.weight(.semibold))
@@ -1145,10 +1163,19 @@ struct MapScreen: View {
             .background(.regularMaterial, in: Capsule())
             .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
             .accessibilityIdentifier("stopNotice")
-            .task(id: notice.id) {
-                try? await Task.sleep(for: .seconds(5))
-                if !Task.isCancelled { withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { stopNotice = nil } }
-            }
+    }
+
+    /// Puts a notice up for five seconds. Timed here, not on the label: the label moves between
+    /// places (a car connecting, the trip list opening) and a timer on it started again each time.
+    private func showStopNotice(_ text: String) {
+        let notice = StopNotice(text: text)
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { stopNotice = notice }
+        stopNoticeTimer?.cancel()
+        stopNoticeTimer = Task {
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled, stopNotice?.id == notice.id else { return }
+            withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { stopNotice = nil }
+        }
     }
 
     /// True while a drive is running with a car screen connected. The car draws the map then,
@@ -3160,7 +3187,7 @@ struct MapScreen: View {
 
                         // In the stack, under whatever else is showing (a camera alert, the
                         // lanes, the offline line), so it never lies over any of them.
-                        if let stopNotice, !carHasTheMap {
+                        if let stopNotice, !carHasTheMap, !isTripListExpanded {
                             stopNoticeLabel(stopNotice)
                                 .padding(.top, 6)
                                 .padding(.horizontal, 16)

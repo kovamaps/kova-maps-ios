@@ -10,6 +10,9 @@ import SwiftUI
 /// Mapbox draws on the main thread, and drawing two maps took 50 to 70% of a core against 17%
 /// for the car's map alone, which is what slowed and then froze the car screen.
 struct CarTripPhoneView: View {
+    /// Room kept clear above End Route for a notice shown over this list, so the last turn is
+    /// never under it.
+    var extraBottomInset: CGFloat = 0
     let navigation: NavigationViewModel
     let onEndRoute: () -> Void
 
@@ -28,7 +31,7 @@ struct CarTripPhoneView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 8)
-                .padding(.bottom, 96)
+                .padding(.bottom, 96 + extraBottomInset)
             }
             Button(role: .destructive, action: onEndRoute) {
                 Text("End Route")
