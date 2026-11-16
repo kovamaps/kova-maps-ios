@@ -170,7 +170,8 @@ final class BuildingFootprintService {
         // is a failure to try again, not an empty town for the rest of the session.
         if http.statusCode == 404 { return .bare }
         guard (200..<300).contains(http.statusCode) else { return .failed }
-        let features = shapes(from: data, x: tile.x, y: tile.y)
+        // A file that does not read is a failure to try again, not an empty tile for the session.
+        guard let features = decodedShapes(from: data, x: tile.x, y: tile.y) else { return .failed }
         return features.isEmpty ? .bare : .shapes(Shapes(features: features))
     }
 
@@ -180,7 +181,12 @@ final class BuildingFootprintService {
     /// pairs, 4096 to a tile, from the tile's north-west corner. A building sits whole in the
     /// tile its centre is in, so an outline may run past the tile's edge.
     nonisolated static func shapes(from data: Data, x: Int, y: Int) -> [Feature] {
-        guard let file = try? JSONDecoder().decode(File.self, from: data) else { return [] }
+        decodedShapes(from: data, x: x, y: y) ?? []
+    }
+
+    /// Nil when the file is not a building tile at all.
+    nonisolated static func decodedShapes(from data: Data, x: Int, y: Int) -> [Feature]? {
+        guard let file = try? JSONDecoder().decode(File.self, from: data) else { return nil }
         return file.b.compactMap { numbers in
             guard numbers.count >= 7, numbers.count % 2 == 1 else { return nil }
             var ring: [CLLocationCoordinate2D] = []

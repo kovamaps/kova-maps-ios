@@ -48,3 +48,10 @@ final class BuildingFootprintTests: XCTestCase {
         XCTAssertLessThan(MapboxBuildingShapes.fadeOutFrom, MapboxBuildingShapes.fadeOutTo)
     }
 }
+
+final class BuildingFootprintDecodeTests: XCTestCase {
+    func testUnreadableFileIsNotAnEmptyTile() {
+        XCTAssertNil(BuildingFootprintService.decodedShapes(from: Data("<html>".utf8), x: 1, y: 1))
+        XCTAssertEqual(BuildingFootprintService.decodedShapes(from: Data(#"{"x":1,"y":1,"b":[]}"#.utf8), x: 1, y: 1)?.count, 0)
+    }
+}

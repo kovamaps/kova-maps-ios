@@ -87,6 +87,8 @@ struct MapScreen: View {
     /// voice muted that was no word at all.
     @State private var stopNotice: StopNotice?
     @State private var stopNoticeTimer: Task<Void, Never>?
+    /// Asked for on the phone while a car has the map (`CarConnectedPhoneView`); until the car goes.
+    @State private var phoneMapWhileCar = false
     /// Each failure is its own notice, even with the same words: timed by the text, a second
     /// one four seconds after the first was gone a second later.
     private struct StopNotice: Equatable { let id = UUID(); let text: String }
@@ -257,6 +259,8 @@ struct MapScreen: View {
         ZStack {
             if carHasTheMap {
                 Color.black.ignoresSafeArea()
+            } else if carIsShowingTheMap {
+                CarConnectedPhoneView { phoneMapWhileCar = true }
             } else {
                 mapSurface
             }
@@ -771,7 +775,7 @@ struct MapScreen: View {
             // is stale too.
             if let offer = fasterRoute, offer.stopsRevision != navigationViewModel.itineraryRevision { fasterRoute = nil }
         }
-        .onChange(of: carHasTheMap) { _, hasIt in
+        .onChange(of: carHasTheMap || carIsShowingTheMap) { _, hasIt in
             // The phone's map is built afresh when the car gives it back, and a fresh map opens
             // on its built-in starting point (lower Manhattan). Seen on 2026-11-15: a trip
             // ended in Florida and the phone came back looking at New York. Give it somewhere
@@ -780,6 +784,11 @@ struct MapScreen: View {
             viewModel.centerCamera(on: location.coordinate)
         }
         .overlay { carTripOverlay }
+        // A notice belongs to the trip it happened on. Here, on the screen itself, and not on the
+        // map, which is taken away while a car has it: the next trip opened with the last one's.
+        .onChange(of: navigationViewModel.isActive) { _, active in if !active { clearStopNotice() } }
+        .onChange(of: navigationViewModel.tripGeneration) { _, _ in clearStopNotice() }
+        .onChange(of: CarScreen.shared.isConnected) { _, connected in if !connected { phoneMapWhileCar = false } }
         .sheet(isPresented: .constant(isSearchSheetPresented && !usesInlineCard)) {
             searchSheetContent
             // The sheet's real height, not the detent's nominal one: the detents floor at
@@ -1165,6 +1174,12 @@ struct MapScreen: View {
             .accessibilityIdentifier("stopNotice")
     }
 
+    private func clearStopNotice() {
+        stopNoticeTimer?.cancel()
+        stopNoticeTimer = nil
+        stopNotice = nil
+    }
+
     /// Puts a notice up for five seconds. Timed here, not on the label: the label moves between
     /// places (a car connecting, the trip list opening) and a timer on it started again each time.
     private func showStopNotice(_ text: String) {
@@ -1181,6 +1196,16 @@ struct MapScreen: View {
     /// True while a drive is running with a car screen connected. The car draws the map then,
     /// and the phone shows the turn list (`CarTripPhoneView`) with no map under it: the map view
     /// is taken out of the screen, not hidden, so nothing is drawn for it at all.
+    /// A car is connected, nothing is under way on the phone, and the phone's map was not asked
+    /// for: the car draws the only map. Two Mapbox maps drawing at once on the main thread is
+    /// what froze the car screen before, and launching on the car with the phone awake did that
+    /// until a trip started. As Apple Maps does, the phone says the map is on the car; a search,
+    /// a place card or directions bring the phone's map back, as does its button.
+    private var carIsShowingTheMap: Bool {
+        CarScreen.shared.isConnected && !phoneMapWhileCar && !navigationViewModel.isActive
+            && !isShowingSearchScreen && !isSearching && searchViewModel.selectedResult == nil && !directionsViewModel.isActive
+    }
+
     private var carHasTheMap: Bool {
         CarScreen.shared.isConnected && navigationViewModel.isActive && navigationViewModel.isDrivingTrip
     }
@@ -1261,8 +1286,6 @@ struct MapScreen: View {
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { currentRoad.reset() } }
         // A notice belongs to the trip it happened on. Left set, the next trip opened with
         // "Couldn't add that stop" from the last one.
-        .onChange(of: navigationViewModel.isActive) { _, active in if !active { stopNotice = nil } }
-        .onChange(of: navigationViewModel.tripGeneration) { _, _ in stopNotice = nil }
         // A new step is usually a new road: look it up at the next fix, not 70 m later.
         .onChange(of: navigationViewModel.currentStepIndex) { _, _ in currentRoad.roadChanged() }
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { cameraAlert = nil; announcedCameraID = nil; overLimitAnnounced = [] } }
