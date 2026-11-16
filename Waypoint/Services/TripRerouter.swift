@@ -48,6 +48,7 @@ final class TripRerouter {
     private(set) var isRunning = false
     @ObservationIgnored private var isQueued = false
     @ObservationIgnored private var queuedReason = Reason.offRoute
+    @ObservationIgnored private var queuedTrip = -1
     @ObservationIgnored private weak var owner: NavigationViewModel?
 
     init(navigation: NavigationViewModel) { owner = navigation }
@@ -57,11 +58,21 @@ final class TripRerouter {
         // One at a time. This one runs when the one in flight is done, with whatever the
         // trip's stops are by then.
         if isRunning {
+            // Remembered with the trip that asked. A request left waiting by a trip that has
+            // since been replaced must not reroute the trip that replaced it.
+            if !isQueued || queuedTrip != navigation.tripGeneration { queuedReason = reason }
+            else if reason == .stopAdded { queuedReason = .stopAdded }
             isQueued = true
-            if reason == .stopAdded { queuedReason = .stopAdded }
+            queuedTrip = navigation.tripGeneration
             return
         }
         run(reason)
+    }
+
+    /// A stop that could not even be tried (no trip under way, or already arrived).
+    func refuseStop() {
+        let failure = Failure(reason: .stopAdded, stopsRemoved: 1)
+        for handler in failureHandlers.values { handler(failure) }
     }
 
     private func fail(_ reason: Reason, taking stops: [NavigationViewModel.PendingStop], from navigation: NavigationViewModel) {
@@ -111,7 +122,7 @@ final class TripRerouter {
                 self.isQueued = false
                 let next = self.queuedReason
                 self.queuedReason = .offRoute
-                if live { self.run(next) }
+                if live, navigation.tripGeneration == self.queuedTrip { self.run(next) }
             }
         }
     }

@@ -479,7 +479,7 @@ struct MapScreen: View {
             viewModel.onLocationUpdate = { location in
                 if navigationViewModel.isActive {
                     navigationViewModel.update(with: location)
-                    if directionsViewModel.mode == .automobile {
+                    if navigationViewModel.travelMode == .automobile {
                         // Looked up where the car is on the route, not at the raw fix: the limits
                         // are stored along the road's centreline, and a fix two lanes over on a
                         // wide road fell outside the match distance and blanked the sign.
@@ -488,19 +488,19 @@ struct MapScreen: View {
                         } ?? location
                         Task { await speedLimitService.refreshIfNeeded(at: onRoad) }
                     }
-                    if directionsViewModel.mode == .automobile {
+                    if navigationViewModel.travelMode == .automobile {
                         currentRoad.refresh(at: navigationViewModel.matchedCoordinate ?? location.coordinate)
                     }
                     if showsTrees, !isCameraUserControlled {
                         treeCover.refresh(around: navigationViewModel.matchedCoordinate ?? location.coordinate)
                         greenCover.refresh(around: navigationViewModel.matchedCoordinate ?? location.coordinate)
                     }
-                    if directionsViewModel.mode == .automobile {
+                    if navigationViewModel.travelMode == .automobile {
                         trafficSignals.setRoute(id: navigationViewModel.route?.id,
                                                 coordinates: navigationViewModel.route?.coordinates ?? [])
                         trafficSignals.refresh(around: location.coordinate)
                     }
-                    if directionsViewModel.mode == .automobile, Preferences.speedCameraAlerts() {
+                    if navigationViewModel.travelMode == .automobile, Preferences.speedCameraAlerts() {
                         speedCameras.refresh(around: location.coordinate)
                         updateCameraAlert(for: location)
                     } else if cameraAlert != nil {
@@ -514,12 +514,12 @@ struct MapScreen: View {
                             destinationName: navigationViewModel.destinationName,
                             destinationCoordinate: navigationViewModel.destinationCoordinate,
                             stops: navigationViewModel.remainingStops,
-                            travelMode: directionsViewModel.mode.rawValue
+                            travelMode: navigationViewModel.travelMode.rawValue
                         )
                     }
                     // Top the prefetched limits up as the driver eats through the stretch already
                     // pulled; it no-ops until there's actually more road to cover.
-                    if directionsViewModel.mode == .automobile, let coordinates = navigationViewModel.route?.coordinates {
+                    if navigationViewModel.travelMode == .automobile, let coordinates = navigationViewModel.route?.coordinates {
                         speedLimitService.prefetch(
                             along: navigationViewModel.remainingCoordinates.isEmpty
                                 ? coordinates
@@ -529,7 +529,7 @@ struct MapScreen: View {
                     }
                     // Lane arrows only mean anything behind a wheel, so a transit trip skips the
                     // lookup entirely rather than querying Overpass from a subway car.
-                    if directionsViewModel.mode == .automobile {
+                    if navigationViewModel.travelMode == .automobile {
                         let course = navigationViewModel.matchedCourse
                             ?? (location.course >= 0 ? location.course : nil)
                         Task {
@@ -673,6 +673,10 @@ struct MapScreen: View {
             navigationViewModel.rerouter.blocked = { trafficReports.blockedCoordinates + roadwork.blockedCoordinates }
             navigationViewModel.rerouter.avoidsFerries = { directionsViewModel.avoidFerries }
             navigationViewModel.rerouter.adopt = { adoptActiveRoute($0) }
+            // One slot each, set again whenever this runs, so nothing piles up. They are left in
+            // place while the screen is out of view (a full-screen cover, another tab): this is
+            // the app's root screen and lives as long as the app, and a reroute in that time
+            // still has to save the trip and update the Live Activity.
             navigationViewModel.rerouter.failureHandlers[phoneRerouteHandler] = { _ in handleRerouteFailure() }
             await viewModel.start()
         }
@@ -733,11 +737,11 @@ struct MapScreen: View {
             voiceGuidance.isMuted = muted
         }
         .onChange(of: navigationViewModel.tripGeneration) { _, _ in fasterRoute = nil }
-        .onChange(of: navigationViewModel.remainingStops.count) { _, _ in fasterRoute = nil }
-        .onDisappear {
-            // The trip's rerouter outlives this screen; it must not keep calling into it.
-            navigationViewModel.rerouter.failureHandlers[phoneRerouteHandler] = nil
-            navigationViewModel.rerouter.adopt = nil
+        .onChange(of: navigationViewModel.itineraryRevision) { _, _ in
+            // The stops changed: an offer worked out before is for another trip. A reroute that
+            // keeps the stops also counts, and an offer older than the road now under the car
+            // is stale too.
+            if let offer = fasterRoute, offer.stopsRevision != navigationViewModel.itineraryRevision { fasterRoute = nil }
         }
         .onChange(of: carHasTheMap) { _, hasIt in
             // The phone's map is built afresh when the car gives it back, and a fresh map opens
@@ -2072,6 +2076,9 @@ struct MapScreen: View {
         lastFasterRouteCheck = Date()
         let remaining = navigationViewModel.remainingTime
         let tripAsked = navigationViewModel.tripGeneration
+        // The stops as they are when the route is asked for. Read when the answer came back,
+        // a stop added meanwhile stamped the old route as good for the new stops.
+        let stopsAsked = navigationViewModel.itineraryRevision
         let destinationItem = MKMapItem(placemark: MKPlacemark(coordinate: navigationViewModel.destinationCoordinate))
         let stopItems = navigationViewModel.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
         Task {
@@ -2088,12 +2095,12 @@ struct MapScreen: View {
             )
             // An offer is for the trip it was worked out for, and not once arrived.
             guard navigationViewModel.isActive, !isRerouting, navigationViewModel.tripGeneration == tripAsked,
+                  navigationViewModel.itineraryRevision == stopsAsked,
                   !navigationViewModel.hasAnnouncedArrival,
                   let best = options?.min(by: { $0.travelTime < $1.travelTime }) else { return }
             let saved = remaining - best.travelTime
             guard saved >= 120, saved >= remaining * 0.08 else { return }
-            let offer = FasterRouteOffer(route: best, savedSeconds: saved, trip: tripAsked,
-                                         stopCount: navigationViewModel.remainingStops.count)
+            let offer = FasterRouteOffer(route: best, savedSeconds: saved, trip: tripAsked, stopsRevision: stopsAsked)
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { fasterRoute = offer }
             let minutes = max(2, Int((saved / 60).rounded()))
             voiceGuidance.speak("Faster route available. It saves \(minutes) minutes.", isAlert: true)
@@ -3115,7 +3122,7 @@ struct MapScreen: View {
                                 // Only for the trip and the stops it was worked out for; a stale one is
                                 // dropped, not driven.
                                 if offer.trip == navigationViewModel.tripGeneration,
-                                   offer.stopCount == navigationViewModel.remainingStops.count,
+                                   offer.stopsRevision == navigationViewModel.itineraryRevision,
                                    navigationViewModel.pendingStops.isEmpty, !isRerouting,
                                    !navigationViewModel.hasAnnouncedArrival {
                                     adoptActiveRoute(offer.route)

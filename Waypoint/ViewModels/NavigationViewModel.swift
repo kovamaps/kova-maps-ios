@@ -36,7 +36,13 @@ final class NavigationViewModel {
     private(set) var destinationName: String = ""
     private(set) var destinationCoordinate: CLLocationCoordinate2D = CLLocationCoordinate2D()
     /// The stops this trip was started with, in trip order.
-    private(set) var intermediateStops: [CLLocationCoordinate2D] = []
+    private(set) var intermediateStops: [CLLocationCoordinate2D] = [] { didSet { itineraryRevision += 1 } }
+    /// One identity per entry of `intermediateStops`, in the same order, so a stop that has to
+    /// come off again is that stop and not another at the same place.
+    @ObservationIgnored private var stopIDs: [UUID] = []
+    /// Counts changes to the stops. A route worked out for one set of stops is good only while
+    /// this has not moved.
+    private(set) var itineraryRevision = 0
     /// How many of those are already behind you. Without this, drifting off course after the
     /// second stop recalculated a route back through the first one — sending you to the pharmacy
     /// you'd just walked out of.
@@ -74,7 +80,7 @@ final class NavigationViewModel {
     /// One added stop awaiting a route. The identity is its own: the same place added twice
     /// is two of these, and each is confirmed or taken back on its own.
     struct PendingStop: Identifiable, Sendable {
-        let id = UUID()
+        var id = UUID()
         let coordinate: CLLocationCoordinate2D
     }
     var voiceOwner: UUID?
@@ -277,6 +283,7 @@ final class NavigationViewModel {
         self.route = route
         self.destinationName = destinationName
         self.destinationCoordinate = destinationCoordinate
+        stopIDs = intermediateStops.map { _ in UUID() }
         self.intermediateStops = intermediateStops
         completedStopCount = 0
         currentStepIndex = 0
@@ -311,7 +318,10 @@ final class NavigationViewModel {
     func end() {
         route = nil
         destinationName = ""
+        stopIDs = []
         intermediateStops = []
+        // Nothing is waiting on a route once the trip is over.
+        pendingStops = []
         completedStopCount = 0
         currentStepIndex = 0
         progressIndex = 0
@@ -335,6 +345,7 @@ final class NavigationViewModel {
     func reroute(to newRoute: RouteOption) {
         // The new route was computed through the stops still ahead, so the list we count against
         // has to start from those too — otherwise the next reroute counts the wrong ones as done.
+        stopIDs = Array(stopIDs.dropFirst(completedStopCount))
         intermediateStops = remainingStops
         completedStopCount = 0
         route = newRoute
@@ -364,8 +375,13 @@ final class NavigationViewModel {
     /// surfaced from points ahead of the driver on the remaining route, a new stop is always
     /// further along than any earlier ones.
     func addStop(_ coordinate: CLLocationCoordinate2D) {
+        // Only on a trip still under way. Picked from a list opened before arriving and tapped
+        // after, a stop went on the trip with nothing left to route it, and stayed there.
+        guard isActive, !hasAnnouncedArrival else { return rerouter.refuseStop() }
+        let stop = PendingStop(coordinate: coordinate)
+        stopIDs.append(stop.id)
         intermediateStops.append(coordinate)
-        pendingStops.append(PendingStop(coordinate: coordinate))
+        pendingStops.append(stop)
         rerouter.request(.stopAdded)
     }
 
@@ -379,16 +395,12 @@ final class NavigationViewModel {
     func rollBack(stops: [PendingStop]) {
         for stop in stops where pendingStops.contains(where: { $0.id == stop.id }) {
             pendingStops.removeAll { $0.id == stop.id }
-            removeStop(stop.coordinate)
+            // That stop, by its identity: the same place may be on the trip twice.
+            if let index = stopIDs.firstIndex(of: stop.id), intermediateStops.indices.contains(index) {
+                stopIDs.remove(at: index)
+                intermediateStops.remove(at: index)
+            }
         }
-    }
-
-    /// Takes back a stop that no route could be found through, so the trip is what it was.
-    func removeStop(_ coordinate: CLLocationCoordinate2D) {
-        guard let index = intermediateStops.lastIndex(where: {
-            $0.latitude == coordinate.latitude && $0.longitude == coordinate.longitude
-        }) else { return }
-        intermediateStops.remove(at: index)
     }
 
     /// Speaks a warning for a reported incident sitting on the road ahead.
@@ -485,6 +497,8 @@ final class NavigationViewModel {
 
         if hasArrived, !hasAnnouncedArrival {
             hasAnnouncedArrival = true
+            // Arrived: a stop still waiting for a route will not get one.
+            rollBack(stops: pendingStops)
             onAnnouncement?("You have arrived at \(destinationName.isEmpty ? "your destination" : destinationName)")
         }
 

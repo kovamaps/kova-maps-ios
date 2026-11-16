@@ -6,6 +6,20 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 46 - 2026-11-15
+
+Build 45 was scored by three reviewers: GPT 6.1 (8, 8.5, 8.5), Claude Opus 5.5 (8, 8.5, 8.5), GPT 6 Astra (7.5, 8.5, 8.5). Smoothness and polish are at the 8.5 bar with all three; this build is their correctness lists, which agreed.
+
+### Fixed
+
+- **A faster-route offer worked out while a stop was being added could still be taken,** dropping the new stop. An offer is tied to the state of the stops when it was asked for (`itineraryRevision`), checked when the answer comes back and again when it is accepted.
+- **With one place on the trip twice, a failed stop took off the wrong one.** Each stop keeps its identity through the whole itinerary.
+- **A stop waiting for a route stayed pending after the trip ended or arrived,** and one picked after arriving went onto the trip with nothing to route it. Pending stops are settled at arrival and at the end, and a stop is refused, with a word, when there is no trip to add it to.
+- **A reroute left waiting by a trip that had been replaced rerouted the new trip** (build 45), saying "Rerouting" and replacing the route just chosen. A waiting request runs only for the trip that asked.
+- **The trip was still saved under the mode picker's mode on every fix,** and speed limits, camera alerts and lane hints followed the picker. All of it follows the trip.
+- **A reroute while the phone's map was out of view skipped saving the trip and updating the Live Activity** (build 45, which released the screen's hooks when it left view). The hooks stay in place, one slot each.
+
+
 ## [1.0.0] build 45 - 2026-11-15
 
 Build 44 was run on Apple's CarPlay Simulator from the iPhone Duo (300 of 300 frames changed, 19% of a core, a stop added from the car through the shared rerouter) and scored by three reviewers: GPT 6.1 (7.5, 8.5, 8.5), GPT 6 Astra (7.5, 8.5, 8), Claude Opus 5.5 (8, 8, 8). All three called the shared rerouter the right structure and named the same remaining faults.

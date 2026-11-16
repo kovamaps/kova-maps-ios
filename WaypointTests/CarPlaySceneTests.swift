@@ -395,4 +395,60 @@ final class TripRerouterTests: XCTestCase {
         XCTAssertNil(RoadName.headedOn("Turn left onto Main St"))
         XCTAssertNil(RoadName.headedOn("Head north"))
     }
+
+    func testTheStopThatFailedIsTheOneTakenOffEvenWithTheSamePlaceTwice() async {
+        let navigation = trip()
+        var release: [CheckedContinuation<RouteOption?, Never>] = []
+        navigation.rerouter.fetch = { _ in await withCheckedContinuation { release.append($0) } }
+        let a = CLLocationCoordinate2D(latitude: 28.55, longitude: -81.75)
+        let b = CLLocationCoordinate2D(latitude: 28.56, longitude: -81.74)
+        navigation.addStop(a)          // carried by the first request
+        await settle()
+        navigation.addStop(b)          // queued behind it
+        navigation.addStop(a)
+        await settle()
+        release.removeFirst().resume(returning: nil)   // the first request fails
+        await settle()
+        // The first A came off; B and the second A remain, in that order.
+        XCTAssertEqual(navigation.remainingStops.map(\.latitude), [b.latitude, a.latitude])
+        XCTAssertEqual(navigation.pendingStops.count, 2)
+    }
+
+    func testEndingTheTripLeavesNothingPendingAndStopsCountAsAChange() async {
+        let navigation = trip()
+        navigation.rerouter.fetch = { _ in await withCheckedContinuation { (_: CheckedContinuation<RouteOption?, Never>) in } }
+        let before = navigation.itineraryRevision
+        navigation.addStop(CLLocationCoordinate2D(latitude: 28.55, longitude: -81.75))
+        XCTAssertGreaterThan(navigation.itineraryRevision, before)
+        navigation.end()
+        XCTAssertTrue(navigation.pendingStops.isEmpty)
+    }
+
+    func testARequestLeftWaitingByAReplacedTripDoesNotRerouteTheNewOne() async {
+        let navigation = trip()
+        var asked = 0
+        var release: [CheckedContinuation<RouteOption?, Never>] = []
+        navigation.rerouter.fetch = { _ in asked += 1; return await withCheckedContinuation { release.append($0) } }
+        navigation.rerouter.request(.offRoute)
+        await settle()
+        navigation.rerouter.request(.offRoute)   // waits behind the first, for trip 1
+        let second = route()
+        navigation.start(route: second, destinationName: "There", destinationCoordinate: CLLocationCoordinate2D(latitude: 28.6, longitude: -81.7))
+        navigation.update(with: CLLocation(coordinate: CLLocationCoordinate2D(latitude: 28.5, longitude: -81.8), altitude: 0,
+                                           horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: Date()))
+        release.removeFirst().resume(returning: route())
+        await settle()
+        XCTAssertEqual(asked, 1, "trip 2 was not rerouted on trip 1's behalf")
+        XCTAssertEqual(navigation.route?.id, second.id)
+    }
+
+    func testAStopIsRefusedWhenNoTripIsUnderWay() {
+        let navigation = NavigationViewModel()
+        var refused = 0
+        navigation.rerouter.failureHandlers[UUID()] = { refused += $0.stopsRemoved }
+        navigation.addStop(CLLocationCoordinate2D(latitude: 28.55, longitude: -81.75))
+        XCTAssertEqual(refused, 1)
+        XCTAssertTrue(navigation.pendingStops.isEmpty)
+        XCTAssertTrue(navigation.remainingStops.isEmpty)
+    }
 }
