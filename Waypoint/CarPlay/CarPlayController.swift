@@ -185,6 +185,8 @@ final class CarPlayController: NSObject {
             // CarPlay Simulator on 2026-11-15: a trip could be started from the car and then
             // only ended from the phone. Apple and Google both end a trip from the car.
             let end = CPBarButton(title: "End") { [weak self] _ in
+                // Ended by hand: directions asked for from the arrival card are not wanted now.
+                self?.previewAsk += 1
                 self?.navigationSession?.cancelTrip()
                 self?.endNavigation()
             }
@@ -280,6 +282,7 @@ final class CarPlayController: NSObject {
         case .finish:
             // Ended on the phone (or it arrived there): close the car's session to match. The
             // phone already recorded where the car was parked.
+            previewAsk += 1
             navigationSession?.finishTrip()
             clearTrip()
         }
@@ -968,6 +971,7 @@ extension CarPlayController: CPMapTemplateDelegate {
     }
 
     func mapTemplateDidCancelNavigation(_ mapTemplate: CPMapTemplate) {
+        previewAsk += 1
         navigationSession?.cancelTrip()
         endNavigation()
     }

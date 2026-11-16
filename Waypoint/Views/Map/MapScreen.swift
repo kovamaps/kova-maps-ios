@@ -786,25 +786,16 @@ struct MapScreen: View {
                     .transition(.opacity)
             }
         }
-        // Over everything, the turn list shown while a car has the map included: inside the map's
-        // own stack that list covered it for the whole five seconds.
-        .overlay(alignment: .top) {
-            if let stopNotice, navigationViewModel.isActive {
-                Label(stopNotice.text, systemImage: "exclamationmark.triangle.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(.regularMaterial, in: Capsule())
-                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-                    // Just under the turn banner, wherever this layout puts it (the same sum
-                    // the map is told the banner covers); at the top when the car has the map.
-                    .padding(.top, carHasTheMap ? 8 : navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 16)
-                    .ignoresSafeArea(edges: carHasTheMap ? [] : .top)
-                    .accessibilityIdentifier("stopNotice")
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .task(id: stopNotice.id) {
-                        try? await Task.sleep(for: .seconds(5))
-                        if !Task.isCancelled { withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { self.stopNotice = nil } }
-                    }
+        // While a car has the map the phone shows the turn list over everything, so the notice
+        // goes over that: at the foot, in the room the list leaves above End Route, where it
+        // covers neither the summary nor a turn. On the phone's own map it is a row of the
+        // guidance stack (see `navigationOverlay`).
+        .overlay(alignment: .bottom) {
+            if let stopNotice, navigationViewModel.isActive, carHasTheMap {
+                stopNoticeLabel(stopNotice)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 84)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .sheet(isPresented: .constant(isSearchSheetPresented && !usesInlineCard)) {
@@ -1145,6 +1136,21 @@ struct MapScreen: View {
         navigationNotifications.clear()
     }
 
+    /// The failed-stop notice, with the timer that takes it down. One per failure (`id`).
+    private func stopNoticeLabel(_ notice: StopNotice) -> some View {
+        Label(notice.text, systemImage: "exclamationmark.triangle.fill")
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(2)
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(.regularMaterial, in: Capsule())
+            .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+            .accessibilityIdentifier("stopNotice")
+            .task(id: notice.id) {
+                try? await Task.sleep(for: .seconds(5))
+                if !Task.isCancelled { withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { stopNotice = nil } }
+            }
+    }
+
     /// True while a drive is running with a car screen connected. The car draws the map then,
     /// and the phone shows the turn list (`CarTripPhoneView`) with no map under it: the map view
     /// is taken out of the screen, not hidden, so nothing is drawn for it at all.
@@ -1229,6 +1235,7 @@ struct MapScreen: View {
         // A notice belongs to the trip it happened on. Left set, the next trip opened with
         // "Couldn't add that stop" from the last one.
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { stopNotice = nil } }
+        .onChange(of: navigationViewModel.tripGeneration) { _, _ in stopNotice = nil }
         // A new step is usually a new road: look it up at the next fix, not 70 m later.
         .onChange(of: navigationViewModel.currentStepIndex) { _, _ in currentRoad.roadChanged() }
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { cameraAlert = nil; announcedCameraID = nil; overLimitAnnounced = [] } }
@@ -3149,6 +3156,17 @@ struct MapScreen: View {
                         if !networkMonitor.isConnected {
                             OfflineBanner(message: "Offline · Navigating on the saved route")
                                 .padding(.top, 6)
+                        }
+
+                        // In the stack, under whatever else is showing (a camera alert, the
+                        // lanes, the offline line), so it never lies over any of them.
+                        if let stopNotice, !carHasTheMap {
+                            stopNoticeLabel(stopNotice)
+                                .padding(.top, 6)
+                                .padding(.horizontal, 16)
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .transition(.move(edge: .top).combined(with: .opacity))
                         }
 
                         if directionsViewModel.mode == .automobile, Preferences.showsSpeedLimit(), speedLimitSignFits, let limit = speedLimitService.display {

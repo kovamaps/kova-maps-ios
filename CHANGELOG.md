@@ -42,6 +42,8 @@ Found by Claude Opus 5.5 reviewing everything since build 47 (7.5, 7.5, 7 before
 - **A slow answer to an earlier tap put its preview up after a newer one, or after Cancel.** Only the newest ask is answered.
 - **The car's preview framed the chosen route only,** so a bypass could run off the screen and the map moved when it was picked. It frames every route on offer.
 - **The short form of an exit card dropped the number** ("I-4 E"); it is "Exit 259".
+- **Directions asked for from the arrival card came up after the trip was ended by hand.** Ending a trip, from the car or the phone, drops them.
+- **The failed-stop notice lay over the lanes, a camera alert or the offline line,** and one left up at the end of a trip opened the next. It is a row under them, and ends with its trip.
 - Import scripts: a building on the seam between two fetch boxes was dropped from both, and a tile on the seam kept only the last run's half.
 
 ## [1.0.0] build 48 - 2026-11-15
