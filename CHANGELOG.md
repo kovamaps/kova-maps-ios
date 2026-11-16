@@ -6,6 +6,17 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 49 - 2026-11-16
+
+Build 48 froze on a real car screen a few seconds after Kova opened (iPhone on iOS 27.3 beta 1), and CarPlay dropped. No Kova crash was recorded; Apple's CarPlay daemon (carkitd) was overloaded at the time. On the desk CarPlay Simulator over a cable, build 48 did not freeze in about 10 minutes of browsing and simulated driving.
+
+### Fixed
+
+- **Only one map draws while a car is connected.** The phone took its map away only during a car trip; browsing or previewing on the car, both maps drew at once, which is what froze the car before. The phone now says "Kova is on your car's screen", as Apple Maps does, with search still there and a Show Map on iPhone button.
+- **The car's map is back to build 47's load.** Build 48's building shapes on the car pulled in a second full set of Mapbox street tiles and always ran; they now sit behind the car screen detail setting (off by default), as the trees do.
+- A failed-stop notice from one car trip no longer shows on the next. A building tile that fails to read is tried again.
+
+
 ### Added
 
 - **The routes not chosen are drawn grey in the car's trip preview,** under the chosen one, and the button reads "More Routes", as Apple's does.
