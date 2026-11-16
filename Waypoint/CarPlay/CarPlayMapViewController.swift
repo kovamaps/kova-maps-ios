@@ -122,7 +122,8 @@ final class CarPlayMapViewController: UIViewController {
         // the route to a navy that could not be told from the dark ground.
         routeManager?.lineEmissiveStrength = 1
         view.addSubview(mapView)
-        // A new style (day to night) drops every layer added by hand; put them back.
+        // A new style drops every layer added by hand; put them back. (Day to night is not a
+        // new style to Mapbox, only a setting of the same one: see `applyInterfaceStyle`.)
         mapView.mapboxMap.onStyleLoaded.observe { [weak self] _ in self?.syncOverlays() }.store(in: &cancelables)
         watchTrees()
         watchSpeedLimit()
@@ -150,6 +151,11 @@ final class CarPlayMapViewController: UIViewController {
         guard style != appliedInterfaceStyle else { return }
         appliedInterfaceStyle = style
         mapView.mapboxMap.mapStyle = CarPlayMapStyle.style(for: style)
+        // The same style with another light: Mapbox changes the setting and reloads nothing,
+        // so no "style loaded" follows. The layers that carry their own colour are recoloured
+        // here, or the day's pale buildings glowed on the night map until the next tile.
+        syncBuildings()
+        syncWideRoads()
     }
 
     private func watchTrees() {
@@ -267,11 +273,25 @@ final class CarPlayMapViewController: UIViewController {
 
     private func syncGreen() {
         MapboxGreenLayers.sync(on: mapView.mapboxMap, cover: RemoteFlags.allows(.mapTrees) ? green.cover : nil)
+        raiseBuildingsAboveGreen()
+    }
+
+    /// The green ground is cut around OpenStreetMap's buildings, not the ones we add, and all of
+    /// these sit in one slot in the order they were added. Buildings go back on top whenever
+    /// green is laid, so a house is never tinted under it.
+    private func raiseBuildingsAboveGreen() {
+        for id in [MapboxBuildingShapes.layerID, MapboxExtraBuildingLayers.flatLayerID] where mapView.mapboxMap.layerExists(withId: id) {
+            try? mapView.mapboxMap.moveLayer(withId: id, to: .default)
+        }
     }
 
     private func syncBuildings() {
-        MapboxBuildingShapes.sync(on: mapView.mapboxMap, enabled: true, night: appliedInterfaceStyle == .dark)
-        MapboxExtraBuildingLayers.sync(on: mapView.mapboxMap, buildings: footprints.buildings, flat: true, night: appliedInterfaceStyle == .dark)
+        // Behind the same switch as the trees and the green: if buildings ever make the car's
+        // map hitch in the field, Tower can take them off.
+        let allowed = RemoteFlags.allows(.mapTrees)
+        MapboxBuildingShapes.sync(on: mapView.mapboxMap, enabled: allowed, night: appliedInterfaceStyle == .dark)
+        MapboxExtraBuildingLayers.sync(on: mapView.mapboxMap, buildings: allowed ? footprints.buildings : nil,
+                                       car: true, night: appliedInterfaceStyle == .dark)
     }
 
     private func syncOverlays() {
@@ -329,11 +349,18 @@ final class CarPlayMapViewController: UIViewController {
         mapView.mapboxMap.setCamera(to: CameraOptions(padding: insets))
     }
 
-    func draw(route coordinates: [CLLocationCoordinate2D]) {
+    /// `others` are the routes not chosen in a trip preview, drawn grey under the chosen one,
+    /// as Apple's and Google's previews do.
+    func draw(route coordinates: [CLLocationCoordinate2D], others: [[CLLocationCoordinate2D]] = []) {
         routeCoordinates = coordinates
         // While driving, the route is the live line trimmed at the dot.
         guard coordinates.count > 1, !isDriving else { routeManager?.annotations = []; return }
-        routeManager?.annotations = [PolylineAnnotation(lineCoordinates: coordinates)
+        let dimmed = others.filter { $0.count > 1 }.map {
+            PolylineAnnotation(lineCoordinates: $0)
+                .lineColor(StyleColor(UIColor(red: 0.56, green: 0.62, blue: 0.72, alpha: 1))).lineWidth(7)
+                .lineBorderColor(StyleColor(UIColor(red: 0.40, green: 0.45, blue: 0.54, alpha: 1))).lineBorderWidth(1)
+        }
+        routeManager?.annotations = dimmed + [PolylineAnnotation(lineCoordinates: coordinates)
             .lineColor(StyleColor(UIColor(red: 0.04, green: 0.52, blue: 1, alpha: 1))).lineWidth(10)
             .lineBorderColor(StyleColor(UIColor(red: 0.02, green: 0.30, blue: 0.75, alpha: 1))).lineBorderWidth(1.5)]
     }

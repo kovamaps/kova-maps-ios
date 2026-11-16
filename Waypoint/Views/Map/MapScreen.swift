@@ -684,9 +684,10 @@ struct MapScreen: View {
                 // or not, and whether or not a route failure has been said already.
                 if failure.stopsRemoved > 0 {
                     voiceGuidance.speak(failure.stopsRemoved == 1 ? "Couldn't add that stop." : "Couldn't add those stops.", isAlert: true)
-                } else {
-                    handleRerouteFailure()
                 }
+                // A stop that came off with a failed off-route reroute is still a failed
+                // reroute: say it is offline or has no new route, and try again when it can.
+                if failure.reason != .stopAdded { handleRerouteFailure() }
             }
             await viewModel.start()
         }
@@ -1589,9 +1590,11 @@ struct MapScreen: View {
             } else {
                 greenCover.clear()
             }
+            // Fetched from close in, dropped only from well out: with one line for both, a
+            // pinch back and forth across it tore down and rebuilt 12,000 houses each way.
             if showsTrees, context.camera.distance <= BuildingFootprintService.maxCameraDistance {
                 buildingFootprints.refresh(around: context.region.center)
-            } else {
+            } else if !showsTrees || context.camera.distance > BuildingFootprintService.maxCameraDistance * 1.35 {
                 buildingFootprints.clear()
             }
             if showsTrees, TreeCoverService.isWorthDrawing(cameraDistance: context.camera.distance, pitch: context.camera.pitch) {

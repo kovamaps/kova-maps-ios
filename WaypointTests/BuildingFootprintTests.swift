@@ -33,4 +33,18 @@ final class BuildingFootprintTests: XCTestCase {
         XCTAssertEqual(BuildingFootprintService.shapes(from: data, x: 1, y: 1).count, 1)
         XCTAssertTrue(BuildingFootprintService.shapes(from: Data("not json".utf8), x: 1, y: 1).isEmpty)
     }
+
+    func testALowHeightIsRaisedToAHouse() {
+        // The source rounds some estimates to a metre or two; drawn so, a house is a slab.
+        let data = Data(#"{"x":1,"y":1,"b":[[1,0,0,100,0,100,100],[9,0,0,100,0,100,100]]}"#.utf8)
+        let shapes = BuildingFootprintService.shapes(from: data, x: 1, y: 1)
+        XCTAssertEqual(shapes[0].properties?["h"], .number(BuildingFootprintService.minimumHeight))
+        XCTAssertEqual(shapes[1].properties?["h"], .number(9))
+    }
+
+    func testTheCarsFlatShapesHandOverWhereMapboxsDo() {
+        XCTAssertNotEqual(MapboxExtraBuildingLayers.flatLayerID, MapboxExtraBuildingLayers.standingLayerID)
+        XCTAssertGreaterThanOrEqual(MapboxBuildingShapes.minimumZoom, 14)
+        XCTAssertLessThan(MapboxBuildingShapes.fadeOutFrom, MapboxBuildingShapes.fadeOutTo)
+    }
 }

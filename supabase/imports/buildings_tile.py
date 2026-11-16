@@ -8,7 +8,11 @@ Each file: {"x":..,"y":..,"b":[[h, x0,y0, x1,y1, ...], ...]}. A building is its 
 metres (0 when not known) followed by its outer ring as whole numbers 0...4095 across the tile,
 west to east and north to south, without the closing point. A building goes in the tile its
 centre is in, whole, so none is cut at an edge or drawn twice. Rings are simplified to about a
-metre; anything under 12 square metres (sheds, noise) is dropped."""
+metre; anything under 12 square metres (sheds, noise) is dropped.
+
+A tile already written under out_dir by an earlier run (a neighbouring box) is added to, not
+replaced, so a tile on the seam between two boxes keeps both halves. Use one out_dir per state
+load and run the upload last."""
 import json, math, os, sys
 import duckdb
 src, out = sys.argv[1], sys.argv[2]
@@ -41,6 +45,10 @@ print(f"{count} buildings in {len(tiles)} tiles", flush=True)
 total = 0
 for (X, Y), b in tiles.items():
     d = f"{out}/buildings/v1/14/{X}"; os.makedirs(d, exist_ok=True)
+    path = f"{d}/{Y}.json"
+    if os.path.exists(path):
+        seen = {tuple(r) for r in b}
+        b = b + [r for r in json.load(open(path))["b"] if tuple(r) not in seen]
     body = json.dumps({"x": X, "y": Y, "b": b}, separators=(",", ":"))
     total += len(body)
     open(f"{d}/{Y}.json", "w").write(body)

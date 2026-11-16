@@ -267,6 +267,9 @@ final class CarPlayTurnCardTests: XCTestCase {
     func testAnExitKeepsItsNumber() {
         XCTAssertEqual(CarPlayController.exitNumber(in: "Take exit 259A onto I-4 E"), "259A")
         XCTAssertNil(CarPlayController.exitNumber(in: "Turn left onto Exit Rd"))
+        // A road that is named for an exit is not an exit to take.
+        XCTAssertNil(CarPlayController.exitNumber(in: "Turn left onto Exit 7 Rd"))
+        XCTAssertEqual(CarPlayController.exitNumber(in: "Keep right to take exit 12B toward Tampa"), "12B")
         XCTAssertEqual(CarPlayController.instructionVariants(step: "Take exit 259 onto I-4 E", next: nil).first, "Exit 259 · I-4 E")
         XCTAssertEqual(CarPlayController.instructionVariants(step: "Take exit 12 toward Tampa", next: nil).first, "Exit 12 · Tampa")
         XCTAssertEqual(CarPlayController.instructionVariants(step: "Turn left onto CR-474", next: nil), ["CR-474"])

@@ -25,9 +25,22 @@ final class BuildingFootprintService {
     private(set) var buildings: ExtraBuildings?
 
     private let session: URLSession
-    private var tiles: [String: Shapes] = [:]
+    /// Shared by the phone's map and the car's: with a car connected both follow the same
+    /// streets, and each used to download, decode and hold the same nine tiles.
+    private static var tiles: [String: Shapes] = [:]
     /// Tiles with no file: nothing missing there, or outside what has been published.
-    private var bare: Set<String> = []
+    private static var bare: Set<String> = []
+    private var tiles: [String: Shapes] {
+        get { Self.tiles }
+        set { Self.tiles = newValue }
+    }
+    private var bare: Set<String> {
+        get { Self.bare }
+        set { Self.bare = newValue }
+    }
+    /// The tiles whose buildings are on the map now. Nothing is handed to the map again
+    /// unless this changes: a retry that brings nothing new must not re-send 12,000 houses.
+    private var shownKeys: [String] = []
     private var wanted: (x: Int, y: Int)?
     private var shown: (x: Int, y: Int)?
     private var inFlight = false
@@ -40,9 +53,22 @@ final class BuildingFootprintService {
     nonisolated static let maxCameraDistance = 4_500.0
     /// A house: used where the source gives no height, which is most of them.
     nonisolated static let defaultHeight = 3.5
-    private static let maxRememberedTiles = 25
+    /// A house drawn lower than this is a slab on the ground; the source rounds some to 1 or 2.
+    nonisolated static let minimumHeight = 3.0
+    /// Enough for the phone's block and the car's when they are looking at different places.
+    private static let maxRememberedTiles = 40
 
-    init(session: URLSession = .shared) { self.session = session }
+    /// Its own cache on disk, so a tile seen before costs no request. The shared one is 10 MB
+    /// and holds everything else the app fetches.
+    nonisolated static let tileSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = URLCache(memoryCapacity: 4 << 20, diskCapacity: 50 << 20, directory:
+            FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("building-tiles"))
+        configuration.requestCachePolicy = .useProtocolCachePolicy
+        return URLSession(configuration: configuration)
+    }()
+
+    init(session: URLSession = BuildingFootprintService.tileSession) { self.session = session }
 
     /// Cheap to call on every camera move or GPS fix: within the same tile it is one comparison.
     func refresh(around coordinate: CLLocationCoordinate2D) {
@@ -59,6 +85,7 @@ final class BuildingFootprintService {
     func clear() {
         wanted = nil
         shown = nil
+        shownKeys = []
         if buildings != nil { buildings = nil }
     }
 
@@ -91,9 +118,13 @@ final class BuildingFootprintService {
             }
             guard wanted != nil else { return }
             shown = centre
-            let features = block.flatMap { tiles[TreeCoverService.key($0.x, $0.y)]?.features ?? [] }
-            revision += 1
-            buildings = features.isEmpty ? nil : ExtraBuildings(revision: revision, shapes: FeatureCollection(features: features))
+            let keys = block.map { TreeCoverService.key($0.x, $0.y) }.filter { tiles[$0] != nil }
+            if keys != shownKeys {
+                shownKeys = keys
+                let features = keys.flatMap { tiles[$0]?.features ?? [] }
+                revision += 1
+                buildings = features.isEmpty ? nil : ExtraBuildings(revision: revision, shapes: FeatureCollection(features: features))
+            }
             if let now = wanted, now == centre { break }
         }
         if tiles.count > Self.maxRememberedTiles, let centre = shown {
@@ -123,7 +154,9 @@ final class BuildingFootprintService {
         request.timeoutInterval = 8
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse else { return .failed }
-        if (400..<500).contains(http.statusCode) { return .bare }
+        // Only "no such file" means nothing is missing here. A 403 or 429 from the file host
+        // is a failure to try again, not an empty town for the rest of the session.
+        if http.statusCode == 404 { return .bare }
         guard (200..<300).contains(http.statusCode) else { return .failed }
         let features = shapes(from: data, x: tile.x, y: tile.y)
         return features.isEmpty ? .bare : .shapes(Shapes(features: features))
@@ -146,7 +179,7 @@ final class BuildingFootprintService {
             }
             ring.append(ring[0])
             var feature = Feature(geometry: .polygon(Polygon([ring])))
-            feature.properties = ["h": .number(numbers[0] > 0 ? Double(numbers[0]) : defaultHeight)]
+            feature.properties = ["h": .number(numbers[0] > 0 ? max(Double(numbers[0]), minimumHeight) : defaultHeight)]
             return feature
         }
     }

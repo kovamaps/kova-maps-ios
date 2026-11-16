@@ -291,6 +291,7 @@ final class CarPlayController: NSObject {
             interfaceController.popToRootTemplate(animated: false, completion: CarPlayTemplateResult.logged("pop to map"))
         }
         pendingRoute = nil
+        pendingRoutes = []
         pendingDestination = nil
         activeTrip = trip
         navigationSession = mapTemplate.startNavigationSession(for: trip)
@@ -598,7 +599,9 @@ final class CarPlayController: NSObject {
 
     private func showPreview(of route: RouteOption, to destination: MKMapItem, from origin: CLLocationCoordinate2D,
                              alternatives: [RouteOption] = []) {
-        guard !isTornDown else { return }
+        // Directions asked for before a trip began can come back after it has (started from the
+        // phone meanwhile): a preview then would replace the trip being driven.
+        guard !isTornDown, navigationSession == nil else { return }
         pendingRoute = route
         pendingRoutes = alternatives.isEmpty ? [route] : alternatives
         pendingDestination = destination
@@ -615,12 +618,12 @@ final class CarPlayController: NSObject {
 
         // The card covers the left of the map; frame the route in what is left beside it.
         mapViewController.previewCardWidth = mapViewController.view.bounds.width * 0.45
-        mapViewController.draw(route: route.coordinates)
+        mapViewController.draw(route: route.coordinates, others: otherPendingRoutes)
         mapViewController.showWholeRoute()
 
         let text = CPTripPreviewTextConfiguration(
             startButtonTitle: "Go",
-            additionalRoutesButtonTitle: pendingRoutes.count > 1 ? "Routes" : nil,
+            additionalRoutesButtonTitle: pendingRoutes.count > 1 ? "More Routes" : nil,
             overviewButtonTitle: "Overview"
         )
         mapTemplate.showTripPreviews([trip], textConfiguration: text)
@@ -860,6 +863,7 @@ final class CarPlayController: NSObject {
         setTripTracking(false)
         activeTrip = nil
         pendingRoute = nil
+        pendingRoutes = []
         pendingDestination = nil
         shownStepIndex = nil; shownTripEstimate = nil; shownStepEstimate = nil
         shownRouteID = nil
@@ -892,13 +896,18 @@ extension CarPlayController: CPMapTemplateDelegate {
         // The route picked in the list is the one drawn, and its time and distance the ones shown.
         choose(routeChoice)
         if let route = pendingRoute {
-            mapViewController.draw(route: route.coordinates)
+            mapViewController.draw(route: route.coordinates, others: otherPendingRoutes)
             mapTemplate.updateEstimates(
                 CPTravelEstimates(distanceRemaining: CarPlayDistance.measurement(metres: route.distanceMeters),
                                   timeRemaining: route.travelTime),
                 for: trip)
         }
         mapViewController.showWholeRoute()
+    }
+
+    /// The previewed routes that are not the chosen one.
+    private var otherPendingRoutes: [[CLLocationCoordinate2D]] {
+        pendingRoutes.filter { $0.id != pendingRoute?.id }.map(\.coordinates)
     }
 
     /// Makes the route behind a preview choice the one that will be driven.
@@ -1004,7 +1013,7 @@ extension CarPlayController {
 
     /// The exit number in an instruction such as "Take exit 259A onto I-4 E", if it has one.
     nonisolated static func exitNumber(in instruction: String) -> String? {
-        guard let range = instruction.range(of: #"\bexit\s+(\d+[A-Za-z]?(?:-[A-Za-z0-9]+)?)"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        guard let range = instruction.range(of: #"(?<!onto )(?<!on )\bexit\s+(\d+[A-Za-z]?(?:-[A-Za-z0-9]+)?)\b(?!\s+(?:rd|road|st|street|ave|avenue|dr|drive|blvd|ln|lane|way)\b)"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
         let match = instruction[range]
         return match.split(separator: " ").last.map(String.init)
     }

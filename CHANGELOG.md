@@ -6,6 +6,28 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+### Added
+
+- **The houses Mapbox lacks, across Florida.** 3.2 million buildings from Overture's open set that OpenStreetMap (and so Mapbox) does not have, one small file per map tile on our own file host. Standing on the phone's map; on the car's, flat while the view is wide and standing in town, as Mapbox's own are.
+- **The routes not chosen are drawn grey in the car's trip preview,** under the chosen one, and the button reads "More Routes", as Apple's does.
+
+### Fixed
+
+Found by Claude Opus 5.5 reviewing everything since build 47 (7.5, 7.5, 7 before these).
+
+- **The car's buildings kept their day colour at night.** Day to night is a setting of the same Mapbox style, not a new one, so nothing told our layers to recolour: pale glowing shapes on the night map until the next tile.
+- **In town the car showed Mapbox's buildings in 3D and ours flat beside them.** Ours now hand over from flat to standing over the same stretch of zoom.
+- **Every retry re-sent every house to the map.** With a neighbouring tile failing (offline), 12,000 buildings were handed over again each minute, unchanged. Nothing is sent unless the set of tiles changed.
+- **The phone and the car each downloaded and held the same tiles.** One shared store, and a 50 MB cache on disk of its own.
+- **A refused request emptied a town for the session.** Only "no such file" means there is nothing to add; anything else is tried again.
+- **Pinching across one zoom level tore the houses down and rebuilt them each way.** Fetched from close in, dropped only from well out.
+- **Houses given a height of a metre or two were slabs on the ground;** none is drawn under 3 m.
+- **The car's flat shapes started at zoom 13,** where a house is a pixel: now 14. They also stay above the green ground, and sit behind the same remote switch as the trees.
+- **Offline with a stop dropped, the phone no longer said it was offline** or tried the route again when the network came back.
+- **A preview that arrived after a trip had started on the phone replaced the trip on the car;** the list of previewed routes was never emptied.
+- **"Turn left onto Exit 7 Rd" was read as exit 7.**
+- Import scripts: a building on the seam between two fetch boxes was dropped from both, and a tile on the seam kept only the last run's half.
+
 ## [1.0.0] build 48 - 2026-11-15
 
 Build 47 was scored 8.5, 8.5 and 8.5 (correctness, smoothness design, polish) by all three reviewers, GPT 6.1, Claude Opus 5.5 and GPT 6 Astra, with no must-haves left, and was made the public build (Kova Beta).
