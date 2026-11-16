@@ -40,9 +40,9 @@ final class BuildingFootprintService {
     }
     /// The tiles whose buildings are on the map now. Nothing is handed to the map again
     /// unless this changes: a retry that brings nothing new must not re-send 12,000 houses.
-    private var shownKeys: [String] = []
-    private var wanted: (x: Int, y: Int)?
-    private var shown: (x: Int, y: Int)?
+    @ObservationIgnored private var shownKeys: [String] = []
+    @ObservationIgnored private var wanted: (x: Int, y: Int)?
+    @ObservationIgnored private var shown: (x: Int, y: Int)?
     private var inFlight = false
     private var failedAt = Date.distantPast
     private var revision = 0
@@ -92,6 +92,7 @@ final class BuildingFootprintService {
     }
 
     func clear() {
+        guard wanted != nil || shown != nil || buildings != nil else { return }
         wanted = nil
         shown = nil
         shownKeys = []

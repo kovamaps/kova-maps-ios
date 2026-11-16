@@ -607,7 +607,7 @@ final class CarPlayController: NSObject {
 
     /// Takes a trip preview off the car's screen: the card, the blue line and the grey ones.
     private func cancelPreview() {
-        guard navigationSession == nil else { return }
+        guard !isTornDown, navigationSession == nil else { return }
         mapTemplate.hideTripPreviews()
         mapViewController.previewCardWidth = 0
         pendingRoute = nil
@@ -627,11 +627,14 @@ final class CarPlayController: NSObject {
         if navigationSession != nil {
             // An arrival card still on show is not a trip being driven: a place picked in its ten
             // seconds closes it and gets its preview. Any other session is a live trip.
-            guard navigation.hasArrived || !navigation.isActive else { return }
+            // Asked of the card, not of where the car is: a driver who rolls on into the car park
+            // is no longer "at" the destination, and the pick was dropped without a word.
+            guard arrivalTask != nil || !navigation.isActive else { return }
             arrivalTask?.cancel()
             arrivalTask = nil
             navigationSession?.finishTrip()
-            endNavigation()
+            // The preview sets the buttons and the camera itself; done twice, both jumped.
+            endNavigation(forPreview: true)
         }
         pendingRoute = route
         pendingRoutes = alternatives.isEmpty ? [route] : alternatives
@@ -709,6 +712,8 @@ final class CarPlayController: NSObject {
         // The session is set before the shared trip starts, so the trip watcher sees a car that
         // already has it and doesn't adopt it a second time.
         navigationSession = mapTemplate.startNavigationSession(for: trip)
+        // The other previewed routes are done with; only the chosen one is driven.
+        pendingRoutes = []
         setTripTracking(true)
         isShowingOverview = false
         configureButtons()
@@ -881,14 +886,16 @@ final class CarPlayController: NSObject {
     }
 
     /// Ends the trip from the car: the shared trip stops, so the phone's screen ends with it.
-    private func endNavigation() {
+    private func endNavigation(forPreview: Bool = false) {
         ParkedCarStore.shared.tripEnded(mode: .automobile, at: locationManager.currentLocation)
-        clearTrip()
+        clearTrip(forPreview: forPreview)
         navigation.end()
     }
 
     /// Puts the car screen back to the plain map. Leaves the shared trip alone.
-    private func clearTrip() {
+    /// `forPreview`: a trip preview is about to take the screen, with its own buttons and
+    /// framing, so neither is set here first.
+    private func clearTrip(forPreview: Bool = false) {
         maneuvers = [:]
         navigationSession = nil
         setTripTracking(false)
@@ -909,8 +916,9 @@ final class CarPlayController: NSObject {
         // The speaker button mutes one trip; the next starts from the setting again.
         CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
         voice.resetToPreference()
-        configureButtons()
         mapViewController.clearRoute()
+        guard !forPreview else { return }
+        configureButtons()
         if let location = locationManager.currentLocation { mapViewController.center(on: location) }
     }
 }

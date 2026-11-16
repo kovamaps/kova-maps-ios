@@ -38,6 +38,7 @@ Found by Claude Opus 5.5 reviewing everything since build 47 (7.5, 7.5, 7 before
 - **There was no way off the car's trip preview but to start the trip.** A Cancel button takes the card and the lines away.
 - **A stop added while off the route with no signal** was said as a failed stop only; the phone also says it is offline and tries again.
 - **Each day-to-night change on the car handed every house to the map again;** only the colour changes now.
+- **A stop that could not be added was only spoken on the phone;** with the voice muted there was nothing. A short notice shows as well, and says so when the reason is being offline.
 - Import scripts: a building on the seam between two fetch boxes was dropped from both, and a tile on the seam kept only the last run's half.
 
 ## [1.0.0] build 48 - 2026-11-15

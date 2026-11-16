@@ -83,6 +83,9 @@ struct MapScreen: View {
     @State private var mapLook: MapLook = MapLook.stored
     @State private var mapMode: MapMode = MapMode(rawValue: UserDefaults.standard.string(forKey: "waypoint.mapMode") ?? "") ?? .explore
     @State private var isImageryUnavailable = false
+    /// Shown for a few seconds when a stop could not be added: it is also spoken, but with the
+    /// voice muted that was no word at all.
+    @State private var stopNotice: String?
     @State private var isShowingMapModes = false
     @State private var mapCenter: CLLocationCoordinate2D?
     /// One-shot: the discover shelves are warmed on the first camera settle, not on every pan.
@@ -278,6 +281,25 @@ struct MapScreen: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            if let stopNotice {
+                VStack {
+                    Label(stopNotice, systemImage: "exclamationmark.triangle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(.regularMaterial, in: Capsule())
+                        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                        .padding(.top, navBannerHeight + topSafeArea + 16)
+                        .accessibilityIdentifier("stopNotice")
+                    Spacer()
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(4)
+                .task(id: stopNotice) {
+                    try? await Task.sleep(for: .seconds(5))
+                    if !Task.isCancelled { withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { self.stopNotice = nil } }
+                }
             }
 
             if isImageryUnavailable, mapMode == .satellite, !navigationViewModel.isActive, !isShowingSearchScreen {
@@ -683,7 +705,11 @@ struct MapScreen: View {
                 // A stop that could not be added is said as that, whenever it happens: arrived
                 // or not, and whether or not a route failure has been said already.
                 if failure.stopsRemoved > 0 {
-                    voiceGuidance.speak(failure.stopsRemoved == 1 ? "Couldn't add that stop." : "Couldn't add those stops.", isAlert: true)
+                    let message = failure.stopsRemoved == 1 ? "Couldn't add that stop." : "Couldn't add those stops."
+                    voiceGuidance.speak(message, isAlert: true)
+                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
+                        stopNotice = String(message.dropLast()) + (networkMonitor.isConnected ? "" : ": you're offline")
+                    }
                 }
                 // A stop that came off with a failed off-route reroute is still a failed
                 // reroute: say it is offline or has no new route, and try again when it can.
