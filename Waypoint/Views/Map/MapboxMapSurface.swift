@@ -815,6 +815,10 @@ final class MapboxGlideDriver: NSObject {
     private var fixS = 0.0, shownS = 0.0
     /// Set while the zoom has a long way to go; held until it lands.
     private var settlesZoomFast = false
+    private var turnsFast = false
+    private var motion = RouteDotMotion()
+    private var blendFrom: CLLocationCoordinate2D?
+    private var blendStart = 0.0
 
     func start(map: MapboxMap, feed: MapboxPuckFeed, fix: MapboxPuckState?, screen: UIScreen? = nil) {
         stop()
@@ -930,11 +934,20 @@ final class MapboxGlideDriver: NSObject {
         measuredPath = path
         fixS = onPath.distance
         let shown = CLLocationCoordinate2D(latitude: shownLat, longitude: shownLon)
-        if wasPrimed, let dot = path.project(shown, near: fixS, window: 80), dot.off < 25 {
+        if wasPrimed, let dot = path.project(shown, near: fixS, window: 120), dot.off < 8 {
+            // Already on this road: carry on from where the dot is, at the speed it had.
             shownS = dot.distance
         } else {
+            // Not on it (first fix, back on the route, a new route, a jump): start at the fix
+            // and glide across from where the dot was drawn.
             shownS = fixS
+            motion.rate = max(accepted.speed, 0)
+            if wasPrimed, MeasuredPath.metres(shown, accepted.coordinate) < 400 {
+                blendFrom = shown
+                blendStart = CACurrentMediaTime()
+            }
         }
+        motion.shownS = shownS
     }
 
     /// Takes the camera back after something else moved it (the whole-route view), easing
@@ -947,6 +960,7 @@ final class MapboxGlideDriver: NSObject {
         recenterOrigin = camera.center
         recenterTime = CACurrentMediaTime()
         settlesZoomFast = true
+        turnsFast = true
         followsCamera = true
     }
 
@@ -990,30 +1004,21 @@ final class MapboxGlideDriver: NSObject {
             // Along the road, by distance. Never backward: when a fix lands behind where the
             // dot has got to, the dot slows to let the car catch up; it does not reverse.
             let speed = max(fix.speed, 0)
-            let age = min(max(presentationTime.timeIntervalSince(fix.timestamp), 0), 1.6)
-            let predictedS = min(fixS + speed * age, path.length)
-            let gap = predictedS - shownS
-            if gap < -40 {
-                // A real jump (a tunnel exit, a new route): go there.
-                shownS = predictedS
-            } else {
-                // At the car's own speed, plus a correction spread over about a second, so a
-                // fix that disagrees by a couple of metres changes the dot's speed a little
-                // and not all at once. Never backward, and never faster than 1.6 times the
-                // car. A stale fix (a tunnel) stops carrying the dot on; a stopped car's dot
-                // still closes on the fix.
-                let stale = presentationTime.timeIntervalSince(fix.timestamp) >= 1.6
-                let lag = speed * 0.18
-                var rate = (stale ? 0 : speed) + (gap - lag) / 1.2
-                rate = min(max(rate, 0), max(speed * 1.6, 2))
-                shownS += rate * dt
+            let age = max(presentationTime.timeIntervalSince(fix.timestamp), 0)
+            motion.step(fixS: fixS, speed: speed, age: age, accuracy: fix.accuracyMetres, dt: dt, length: path.length)
+            shownS = motion.shownS
+            var point = path.point(at: shownS)
+            // Joining the path from somewhere else (back on the route, a new route, a jump):
+            // glide over, do not appear there.
+            if let from = blendFrom {
+                let t = min(1, max(0, (now - blendStart) / 0.5))
+                let eased = t * t * (3 - 2 * t)
+                point = CLLocationCoordinate2D(latitude: from.latitude + (point.latitude - from.latitude) * eased,
+                                               longitude: from.longitude + (point.longitude - from.longitude) * eased)
+                if t >= 1 { blendFrom = nil }
             }
-            shownS = min(max(shownS, 0), path.length)
-            let point = path.point(at: shownS)
             shownLat = point.latitude
             shownLon = point.longitude
-            // Which way the road runs here: a chord from just behind the dot to a little ahead,
-            // longer at speed. Held when crawling, where the chord is too short to trust.
             // Crawling or stopped: straight ahead along the road, so a trip started at a
             // standstill faces the way it is about to go.
             let ahead = speed >= 1.5 ? min(max(speed * 1.2, 12), 35) : 12
@@ -1046,7 +1051,11 @@ final class MapboxGlideDriver: NSObject {
             if let b = courseUp ? (pathBearing ?? predictor.cameraBearing(at: presentationTime) ?? predictedBearing ?? target.bearing) : target.bearing {
                 if maximumTurnRate.isFinite {
                     let delta = (b - bearing).remainder(dividingBy: 360)
-                    let step = min(max(delta * settle, -maximumTurnRate * dt), maximumTurnRate * dt)
+                    // Coming back from the whole-route view the map may be facing anywhere:
+                    // turn quickly until it is nearly round, then go back to the even sweep.
+                    if abs(delta) < 5 { turnsFast = false }
+                    let cap = turnsFast ? 180 : maximumTurnRate
+                    let step = min(max(delta * settle, -cap * dt), cap * dt)
                     bearing = (bearing + step + 360).truncatingRemainder(dividingBy: 360)
                 } else {
                     bearing = Self.turn(from: bearing, to: b, fraction: settle)

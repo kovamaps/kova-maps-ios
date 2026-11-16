@@ -78,5 +78,6 @@ public release once every platform is on it.
 | 39 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b39`. Fixes agreed in a three-model review of build 38: car torn down on disconnect, glide timed by the car's screen, dot held on the road in bends, whole-route view no longer freezes the dot |
 | 40 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b40`. Second three-model review: car dot moved by distance along the road and never backward, 60 degrees a second turn cap, car reroutes itself off route, shorter turn card |
 | 41 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b41`. Third three-model review: car no longer clears the phone's voice and rerouting on unplug; dot moves at the car's speed with a gentle correction and cannot reverse |
+| 42 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b42`. Round 4 with four reviewers and an 8.5 bar: dot motion as one tested unit, arrival card, Then line, car search and Add Stop fixes, reroutes keep the trip's mode and settings |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

@@ -59,6 +59,10 @@ final class CarPlayController: NSObject {
     private var stopRequest: Task<Void, Never>?
     private var trackingTask: Task<Void, Never>?
     private var ownsVoice = false
+    private let ownerToken = UUID()
+    private var arrivalTask: Task<Void, Never>?
+    private var shownThen = false
+    private var searchGeneration = 0
     private var ownsReroute = false
     private var isTornDown = false
     private var limitGeneration = 0
@@ -108,7 +112,7 @@ final class CarPlayController: NSObject {
             navigation.onAnnouncement = { [voice] text in voice.speak(text) }
             navigation.onAlert = { [voice] text in voice.speak(text, isAlert: true) }
             ownsVoice = true
-            navigation.callbackOwner = .car
+            navigation.voiceOwner = ownerToken
         }
         // Off the route with the phone's screen never opened, nothing asked for a new one: the
         // car kept showing a route the driver had left. The phone's screen installs its own
@@ -116,7 +120,7 @@ final class CarPlayController: NSObject {
         if navigation.onOffRoute == nil {
             navigation.onOffRoute = { [weak self] in self?.rerouteFromCar() }
             ownsReroute = true
-            if navigation.callbackOwner == nil { navigation.callbackOwner = .car }
+            navigation.rerouteOwner = ownerToken
         }
         observeTrip()
         // A trip already under way on the phone when the car connects.
@@ -262,6 +266,7 @@ final class CarPlayController: NSObject {
         pendingDestination = nil
         activeTrip = trip
         navigationSession = mapTemplate.startNavigationSession(for: trip)
+        setTripTracking(true)
         isShowingOverview = false
         configureButtons()
         maneuvers = [:]
@@ -274,8 +279,11 @@ final class CarPlayController: NSObject {
 
     private func makeTrip(for route: RouteOption, from origin: CLLocationCoordinate2D, to destination: MKMapItem) -> CPTrip {
         let choice = CPRouteChoice(
-            summaryVariants: [route.summary.isEmpty ? "Fastest route" : route.summary],
-            additionalInformationVariants: ["\(route.formattedDuration) · \(route.formattedDistance)"],
+            // "via I-4" under the name, when the route has a road to name. The time and the
+            // distance are on the card already, from the estimates; given here too they showed
+            // twice, and a summary that was the place's own name showed that twice.
+            summaryVariants: [route.summary.isEmpty || route.summary == destination.name ? "Fastest route" : "via \(route.summary)"],
+            additionalInformationVariants: [],
             selectionSummaryVariants: [route.formattedDuration]
         )
         return CPTrip(origin: MKMapItem(placemark: MKPlacemark(coordinate: origin)), destination: destination,
@@ -365,11 +373,28 @@ final class CarPlayController: NSObject {
         // Only if they are still the car's. Opened after the car connected, the phone's screen
         // replaces them with its own, and clearing those left the phone with no voice and no
         // rerouting for the rest of the trip.
-        if navigation.callbackOwner == .car {
-            if ownsVoice { navigation.onAnnouncement = nil; navigation.onAlert = nil }
-            if ownsReroute { navigation.onOffRoute = nil }
-            navigation.callbackOwner = nil
+        if ownsVoice, navigation.voiceOwner == ownerToken {
+            navigation.onAnnouncement = nil; navigation.onAlert = nil
+            navigation.voiceOwner = nil
         }
+        if ownsReroute, navigation.rerouteOwner == ownerToken {
+            navigation.onOffRoute = nil
+            navigation.rerouteOwner = nil
+        }
+        arrivalTask?.cancel()
+    }
+
+    /// Directions the way the phone asks for them: the same service, the driver's toll and
+    /// highway settings. The car asked Apple directly with no settings, so a reroute or an
+    /// added stop made from the car could take a toll road the driver had switched off.
+    private func carRoutes(from origin: CLLocationCoordinate2D, to destination: MKMapItem,
+                           stops: [MKMapItem] = []) async throws -> [RouteOption] {
+        let defaults = UserDefaults.standard
+        return try await DrivingRoutesService().routes(
+            from: origin, to: destination, stops: stops,
+            avoidTolls: defaults.bool(forKey: Preferences.avoidTollsKey),
+            avoidHighways: defaults.bool(forKey: Preferences.avoidHighwaysKey),
+            avoidFerries: false, departureDate: nil, arrivalDate: nil, avoiding: [])
     }
 
     /// A new route from where the car is, through the stops still to come.
@@ -382,8 +407,7 @@ final class CarPlayController: NSObject {
         let tripID = navigation.route?.id
         stopRequest = Task { [weak self] in
             guard let self else { return }
-            let route = try? await self.routesService.computeRoutes(from: origin, to: destination, stops: stops,
-                                                                    transportType: .automobile).first
+            let route = try? await self.carRoutes(from: origin, to: destination, stops: stops).first
             guard !Task.isCancelled, !self.isTornDown, self.navigationSession != nil, self.navigation.isActive,
                   self.navigation.route?.id == tripID, let route else { return }
             self.navigation.reroute(to: route)
@@ -516,11 +540,13 @@ final class CarPlayController: NSObject {
         let tripID = navigation.route?.id
         stopRequest = Task { [weak self] in
             guard let self else { return }
-            let route = try? await self.routesService.computeRoutes(from: origin, to: destination, stops: stops,
-                                                                    transportType: .automobile).first
+            let route = try? await self.carRoutes(from: origin, to: destination, stops: stops).first
             guard !Task.isCancelled, self.navigationSession != nil, self.navigation.isActive,
                   self.navigation.route?.id == tripID else { return }
             guard let route else {
+                // No route through it: the trip stays as it was. Left on the list, the stop
+                // came back the next time anything rerouted.
+                self.navigation.removeStop(coordinate)
                 self.presentAlert("Couldn't add that stop right now.")
                 return
             }
@@ -557,9 +583,7 @@ final class CarPlayController: NSObject {
         }
         Task {
             do {
-                let routes = try await routesService.computeRoutes(
-                    from: origin, to: destination, transportType: .automobile
-                )
+                let routes = try await carRoutes(from: origin, to: destination)
                 guard let route = routes.first else {
                     presentAlert("No route to \(destination.name ?? "there").")
                     return
@@ -618,6 +642,15 @@ final class CarPlayController: NSObject {
 
     // MARK: - Guidance
 
+    /// Keeps fixes coming with the phone locked, for a trip the car started. The phone's screen
+    /// asks for this when it starts a trip; opened from the car with the phone in a pocket,
+    /// nothing did.
+    private func setTripTracking(_ on: Bool) {
+        if on { locationManager.requestAlwaysPermission() }
+        locationManager.setBackgroundUpdatesEnabled(on)
+        locationManager.setProfile(on ? .driving : .navigating)
+    }
+
     private func beginNavigation(with trip: CPTrip) {
         guard let route = pendingRoute, let destination = pendingDestination else { return }
         // Tower can switch the car screen off while it is connected; checked again per trip.
@@ -633,6 +666,7 @@ final class CarPlayController: NSObject {
         // The session is set before the shared trip starts, so the trip watcher sees a car that
         // already has it and doesn't adopt it a second time.
         navigationSession = mapTemplate.startNavigationSession(for: trip)
+        setTripTracking(true)
         isShowingOverview = false
         configureButtons()
         maneuvers = [:]
@@ -675,37 +709,67 @@ final class CarPlayController: NSObject {
             mapTemplate.update(estimates, for: trip, with: .default)
         }
 
+        guard arrivalTask == nil else { return }
+
         // Only rebuild the maneuver card when the step actually changes — otherwise every GPS fix
         // replaces the card and CarPlay re-animates it.
-        if shownStepIndex != navigation.currentStepIndex {
+        let metres = navigation.distanceToNextManeuver ?? navigation.remainingDistance
+        // With the turn after this one close behind, both go up and CarPlay draws its "Then".
+        let showsThen = metres < 300 && maneuvers[navigation.currentStepIndex + 1] != nil
+        if shownStepIndex != navigation.currentStepIndex || showsThen != shownThen {
+            let stepChanged = shownStepIndex != navigation.currentStepIndex
             shownStepIndex = navigation.currentStepIndex
-            shownStepEstimate = nil
+            shownThen = showsThen
+            if stepChanged { shownStepEstimate = nil }
             registerManeuvers(with: session)
             if let card = maneuvers[navigation.currentStepIndex] {
-                session.upcomingManeuvers = [card]
+                session.upcomingManeuvers = showsThen ? [card, maneuvers[navigation.currentStepIndex + 1]].compactMap { $0 } : [card]
+            }
+            // The road being driven, as Apple's car map names it under the car: the one the
+            // last turn was onto.
+            if stepChanged, let route = navigation.route, route.steps.indices.contains(navigation.currentStepIndex - 1),
+               let road = RoadName.turnedOnto(route.steps[navigation.currentStepIndex - 1].instruction) {
+                session.currentRoadNameVariants = [road, Self.shortened(road)]
             }
         }
 
         // On the last step there's no "next maneuver" to measure to, so the card counts down the
         // distance to the destination itself rather than showing nothing.
         if let maneuver = session.upcomingManeuvers.first {
-            let metres = navigation.distanceToNextManeuver ?? navigation.remainingDistance
-            let stepShown = Self.shownEstimate(metres: metres, seconds: navigation.remainingTime)
+            let seconds = stepSeconds(metres: metres)
+            let stepShown = Self.shownEstimate(metres: metres, seconds: seconds)
             if stepShown != shownStepEstimate {
-            shownStepEstimate = stepShown
-            session.updateEstimates(
-                CPTravelEstimates(
-                    distanceRemaining: CarPlayDistance.measurement(metres: metres),
-                    timeRemaining: navigation.remainingTime
-                ),
-                for: maneuver
-            )
+                shownStepEstimate = stepShown
+                session.updateEstimates(
+                    CPTravelEstimates(distanceRemaining: CarPlayDistance.measurement(metres: metres), timeRemaining: seconds),
+                    for: maneuver
+                )
             }
         }
 
-        if navigation.hasArrived {
-            session.finishTrip()
-            endNavigation()
+        if navigation.hasArrived { showArrival(in: session) }
+    }
+
+    /// Arrived: say so on the card and leave it up for ten seconds, as Apple's and Google's do.
+    /// The trip used to end the instant the car was within 30 m, and the screen went back to
+    /// a bare map before the driver had seen where the place was.
+    private func showArrival(in session: CPNavigationSession) {
+        let name = navigation.destinationName.isEmpty ? "your destination" : navigation.destinationName
+        let card = CPManeuver()
+        card.instructionVariants = ["Arrived at \(name)", "Arrived"]
+        card.dashboardInstructionVariants = card.instructionVariants
+        card.notificationInstructionVariants = card.instructionVariants
+        card.symbolImage = UIImage(systemName: "flag.checkered", withConfiguration: UIImage.SymbolConfiguration(weight: .bold))?
+            .withTintColor(.white, renderingMode: .alwaysOriginal)
+        session.add([card])
+        session.upcomingManeuvers = [card]
+        arrivalTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(10))
+            guard let self, !Task.isCancelled, !self.isTornDown else { return }
+            self.arrivalTask = nil
+            guard self.navigationSession != nil else { return }
+            self.navigationSession?.finishTrip()
+            self.endNavigation()
         }
     }
 
@@ -730,11 +794,21 @@ final class CarPlayController: NSObject {
         if let symbol = UIImage(systemName: step.maneuverIcon, withConfiguration: weight) {
             maneuver.symbolImage = symbol.withTintColor(.white, renderingMode: .alwaysOriginal)
         }
+        // The instrument cluster and the banner shown over other apps take their own text.
+        maneuver.dashboardInstructionVariants = maneuver.instructionVariants
+        maneuver.notificationInstructionVariants = maneuver.instructionVariants
         maneuver.initialTravelEstimates = CPTravelEstimates(
             distanceRemaining: CarPlayDistance.measurement(metres: step.distanceMeters),
-            timeRemaining: navigation.remainingTime
+            timeRemaining: stepSeconds(metres: step.distanceMeters)
         )
         return maneuver
+    }
+
+    /// The time to the next turn, at the trip's own pace. The card showed the whole trip's time
+    /// beside the distance to the turn.
+    private func stepSeconds(metres: Double) -> TimeInterval {
+        guard navigation.remainingDistance > 1 else { return 0 }
+        return max(0, metres / navigation.remainingDistance * navigation.remainingTime)
     }
 
     /// Ends the trip from the car: the shared trip stops, so the phone's screen ends with it.
@@ -748,6 +822,7 @@ final class CarPlayController: NSObject {
     private func clearTrip() {
         maneuvers = [:]
         navigationSession = nil
+        setTripTracking(false)
         activeTrip = nil
         pendingRoute = nil
         pendingDestination = nil
@@ -755,6 +830,9 @@ final class CarPlayController: NSObject {
         shownRouteID = nil
         speedLimits.reset()
         CarScreen.shared.speedLimit = nil
+        arrivalTask?.cancel()
+        arrivalTask = nil
+        shownThen = false
         stopRequest?.cancel()
         stopRequest = nil
         limitRequest?.cancel()
@@ -799,21 +877,30 @@ extension CarPlayController: CPSearchTemplateDelegate {
             completionHandler([])
             return
         }
-        Task {
+        // Only the latest search fills the list; an earlier one that answers late is dropped.
+        searchGeneration += 1
+        let generation = searchGeneration
+        Task { [weak self] in
+            guard let self else { return completionHandler([]) }
             let request = MKLocalSearch.Request()
             request.naturalLanguageQuery = searchText
-            if let location = locationManager.currentLocation {
+            if let location = self.locationManager.currentLocation {
                 request.region = MKCoordinateRegion(
                     center: location.coordinate, latitudinalMeters: 30_000, longitudinalMeters: 30_000
                 )
             }
             let response = try? await MKLocalSearch(request: request).start()
+            guard generation == self.searchGeneration, !self.isTornDown else { return completionHandler([]) }
             // CarPlay caps how many rows a car will show while moving, so this is trimmed here
             // rather than handing over a list the system silently truncates.
             let items = Array((response?.mapItems ?? []).prefix(12))
-            searchResults = items
+            self.searchResults = items
+            // Each row carries the place it stands for. Matched back by name, two branches of
+            // one chain both led to whichever came first.
             completionHandler(items.map { item in
-                CPListItem(text: item.name ?? "Place", detailText: item.placemark.title)
+                let row = CPListItem(text: item.name ?? "Place", detailText: item.placemark.title)
+                row.userInfo = item
+                return row
             })
         }
     }
@@ -823,9 +910,7 @@ extension CarPlayController: CPSearchTemplateDelegate {
         selectedResult item: CPListItem,
         completionHandler: @escaping () -> Void
     ) {
-        // CPListItem carries no identifier of its own, so the row is matched back to the map item
-        // by the text it was built from.
-        if let match = searchResults.first(where: { $0.name == item.text }) {
+        if let match = item.userInfo as? MKMapItem ?? searchResults.first(where: { $0.name == item.text }) {
             interfaceController.popToRootTemplate(animated: true) { [weak self] _, _ in
                 self?.previewTrip(to: match)
             }

@@ -648,7 +648,8 @@ struct MapScreen: View {
                     viewModel.fitCamera(toRoute: selected.boundingMapRect)
                 }
             }
-            navigationViewModel.callbackOwner = .phone
+            navigationViewModel.voiceOwner = UUID()
+            navigationViewModel.rerouteOwner = UUID()
             navigationViewModel.onAnnouncement = { text in
                 voiceGuidance.speak(text)
                 // A tap alongside the voice cue so a turn still registers over road noise or
@@ -1996,22 +1997,29 @@ struct MapScreen: View {
         Task {
             defer { isRerouting = false }
             guard let location = viewModel.currentLocation else { return }
+            // What the trip is, not what the mode picker was last left on. A drive started
+            // from the car never set the picker: left on Walking, opening the phone turned
+            // the car's reroutes into walking routes.
+            let mode: DirectionsViewModel.Mode = navigationViewModel.isDrivingTrip ? .automobile : directionsViewModel.mode
+            // And for this trip only: an answer that comes back after the trip ended and
+            // another began must not replace the new one's route.
+            let destinationAsked = navigationViewModel.destinationCoordinate
             let destinationItem = MKMapItem(placemark: MKPlacemark(coordinate: navigationViewModel.destinationCoordinate))
             let stopItems = navigationViewModel.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
             let options: [RouteOption]?
-            if directionsViewModel.mode == .cycling {
+            if mode == .cycling {
                 options = try? await BicycleRoutesService().routes(
                     from: location.coordinate,
                     to: destinationItem,
                     stops: stopItems
                 )
-            } else if directionsViewModel.mode == .transit {
+            } else if mode == .transit {
                 options = try? await GoogleTransitService().routes(
                     from: location.coordinate,
                     to: navigationViewModel.destinationCoordinate,
                     departureDate: nil
                 )
-            } else if directionsViewModel.mode == .automobile {
+            } else if mode == .automobile {
                 // Back through Google so the new route keeps its traffic colours.
                 options = try? await DrivingRoutesService().routes(
                     from: location.coordinate,
@@ -2032,7 +2040,10 @@ struct MapScreen: View {
                     transportType: .walking
                 )
             }
-            guard navigationViewModel.isActive, let newRoute = options?.first else {
+            guard navigationViewModel.isActive,
+                  navigationViewModel.destinationCoordinate.latitude == destinationAsked.latitude,
+                  navigationViewModel.destinationCoordinate.longitude == destinationAsked.longitude,
+                  let newRoute = options?.first else {
                 handleRerouteFailure()
                 return
             }

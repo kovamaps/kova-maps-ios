@@ -6,6 +6,36 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 42 - 2026-11-15
+
+The bar for this work is now 8.5 out of 10 from every reviewer on correctness, smoothness and polish. Build 41 was scored by three: GPT 6.1 (7, 7, 7), Claude Opus 5.5 (7, 7, 6.5) and, new this round, GPT 6 Astra (6, 6.5, 7). Each gave an ordered list of what would take its own score to 8.5. This build is the must-haves the lists share, and the bugs the newcomer found that three rounds had missed.
+
+### Fixed
+
+- **A drive started from the car could be rerouted as a walk.** The phone's reroute used whatever the mode picker was last left on, and a trip started from the car never sets it. It uses the trip's own mode now, and an answer that arrives after the trip has ended and another begun is dropped.
+- **Two places with one name in the car's search both led to the first.** Each row carries its own place. A slow earlier search can no longer overwrite a later one's results.
+- **A stop that no route could be found through stayed on the trip** and came back at the next reroute. It is taken off again.
+- **A trip started from the car did not ask to keep fixes coming with the phone locked.**
+- **The car's reroutes and added stops ignored the toll and highway settings.** They go through the same service as the phone's.
+- **Each of the trip's callbacks has its own owner token,** so a disconnecting car clears only what it installed.
+- **Matching a point to the road measured the error to one place and returned the distance of another** (build 41), which could move the dot 120 m in a step after a tunnel.
+- **Speed worked out from fixes counted GPS jumps as driving.** Only movement larger than the two fixes' own uncertainty counts, up to 60 m/s.
+- **The turn card showed the whole trip's time** beside the distance to the turn.
+
+### Changed
+
+- **The dot's motion is one small tested unit** (`RouteDotMotion`): a moving car, a stopped one, and one whose fixes have stopped. It coasts at full speed for 1.6 seconds without a fix and comes to rest by 5 (it used to stop dead at 1.6); stopped, it holds against GPS wander and comes back if it overshot; its speed is eased over a quarter second; it joins the road from elsewhere in a half-second glide where it used to appear there. Tests cover no reversal, coming to rest in a tunnel, no jolt, and the stopped cases.
+- **Arrival stays on the card for ten seconds** ("Arrived at ..."), as Apple's and Google's do. The screen used to go back to a bare map the moment the car was within 30 m.
+- **The next turn but one is shown** when it follows within 300 m (CarPlay's "Then").
+- **The road being driven is given to the car** for its own display.
+- **The trip preview** says "via" the main road, no longer repeats the time, the distance or the place's name, and frames the route clear of the bar and the buttons.
+- Back from the whole-route view the map turns round quickly. The speed under the limit sign is larger.
+
+### Not done from the lists
+
+- Lane guidance and junction pictures (the route source gives none), route alternatives in the preview, exit numbers on the turn card, and moving voice and rerouting out of the screens into one trip service.
+
+
 ## [1.0.0] build 41 - 2026-11-15
 
 Build 40 was run on Apple's CarPlay Simulator from the iPhone Duo and reviewed a third time by GPT 6.1 and Claude Opus 5.5.

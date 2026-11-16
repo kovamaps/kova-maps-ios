@@ -54,11 +54,11 @@ final class NavigationViewModel {
     /// model doesn't know how to compute a new route itself — that's the routing service's job —
     /// so it just signals the need; the caller supplies the new route via `reroute(to:)`.
     var onOffRoute: (() -> Void)?
-    /// Who installed the callbacks above: the phone's screen or the car. The car hands them
-    /// back when it disconnects, but only if they are still its own; the phone's screen takes
-    /// them over whenever it opens.
-    enum CallbackOwner { case phone, car }
-    var callbackOwner: CallbackOwner?
+    /// Which installation the voice callbacks and the reroute callback belong to, one token
+    /// each. Whoever installs sets a new token; whoever leaves clears a callback only if the
+    /// token is still its own, so nobody clears a replacement.
+    var voiceOwner: UUID?
+    var rerouteOwner: UUID?
     var onStopAdded: (() -> Void)?
 
     /// Projected copy of `route.coordinates`, built once when a route is set.
@@ -344,6 +344,14 @@ final class NavigationViewModel {
     func addStop(_ coordinate: CLLocationCoordinate2D) {
         intermediateStops.append(coordinate)
         onStopAdded?()
+    }
+
+    /// Takes back a stop that no route could be found through, so the trip is what it was.
+    func removeStop(_ coordinate: CLLocationCoordinate2D) {
+        guard let index = intermediateStops.lastIndex(where: {
+            $0.latitude == coordinate.latitude && $0.longitude == coordinate.longitude
+        }) else { return }
+        intermediateStops.remove(at: index)
     }
 
     /// Speaks a warning for a reported incident sitting on the road ahead.

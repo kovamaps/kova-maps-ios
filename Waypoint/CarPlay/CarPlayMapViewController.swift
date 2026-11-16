@@ -300,8 +300,11 @@ final class CarPlayMapViewController: UIViewController {
     func showWholeRoute() {
         guard routeCoordinates.count > 1 else { return }
         glide.followsCamera = false
-        let padding = UIEdgeInsets(top: safeInsets.top + 40, left: safeInsets.left + 40 + previewCardWidth,
-                                   bottom: safeInsets.bottom + 40, right: safeInsets.right + 40)
+        // Clear of the bar across the top, the card on the left and the buttons down the right,
+        // with a margin: a short route used to run under the bar.
+        let margin = max(40, view.bounds.height * 0.15)
+        let padding = UIEdgeInsets(top: safeInsets.top + margin + 20, left: safeInsets.left + 40 + previewCardWidth,
+                                   bottom: safeInsets.bottom + margin, right: safeInsets.right + 70)
         guard let camera = try? mapView.mapboxMap.camera(
             for: routeCoordinates, camera: CameraOptions(bearing: 0, pitch: 0),
             coordinatesPadding: padding, maxZoom: 19, offset: nil) else { return }
@@ -362,12 +365,18 @@ final class CarPlayMapViewController: UIViewController {
             if metresPerSecond <= 0, let last = lastFix {
                 let seconds = location.timestamp.timeIntervalSince(last.timestamp)
                 if seconds > 0.2, seconds < 5 {
-                    let derived = location.distance(from: last) / seconds
-                    // Missing or zero alike. 5 m/s: a parked fix can drift 4 m in a second.
-                    // No speed in the fix is not the same as stopped: take the speed the fixes
-                    // imply once it is more than a walk. A reported zero is believed unless
-                    // the fixes say the car is plainly moving (a replay with no speed in it).
-                    metresPerSecond = derived > (metresPerSecond < 0 ? 1.5 : 5) ? derived : 0
+                    // Only movement bigger than the two fixes' own uncertainty counts: a fix in
+                    // a garage can jump thirty metres without the car moving. Nothing over
+                    // 60 m/s. A reported zero is believed unless the car is plainly moving (a
+                    // replay with no speed in it); a missing speed is taken from the fixes from
+                    // walking pace up.
+                    let moved = location.distance(from: last)
+                    let doubt = max(location.horizontalAccuracy, 0) + max(last.horizontalAccuracy, 0)
+                    let derived = moved / seconds
+                    let threshold = metresPerSecond < 0 ? 1.5 : 5.0
+                    metresPerSecond = moved > doubt && derived > threshold && derived <= 60 ? derived : 0
+                } else {
+                    metresPerSecond = 0
                 }
             }
             lastFix = location
@@ -476,7 +485,7 @@ struct CarSpeedBadge: View {
             if let limit { sign(limit) }
             if let speed {
                 Text("\(speed) \(unit)")
-                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .font(.system(size: 14, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(isOver ? Color(red: 1, green: 0.38, blue: 0.33) : .white)
                     .padding(.horizontal, 6)

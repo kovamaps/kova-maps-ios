@@ -164,4 +164,42 @@ final class CarPlaySceneTests: XCTestCase {
         XCTAssertEqual(CarPlayController.shortened("North Orange Blossom Trail"), "North Orange Blossom Trl", "the name keeps its first word")
         XCTAssertEqual(CarPlayController.shortened("East West Expressway"), "East West Expy", "a direction is only one when it comes last")
     }
+
+    func testTheDotNeverReversesWhileMovingAndComesToRestInATunnel() {
+        var dot = RouteDotMotion(shownS: 100, rate: 15)
+        var last = dot.shownS, worstStep = 0.0, lastRate = dot.rate
+        // 30 frames a second. A fix every second at 15 m/s, each landing 6 m behind where the
+        // dot has got to, then no fixes at all for 20 seconds.
+        var fixS = 94.0, age = 0.0
+        for frame in 0..<(30 * 30) {
+            if frame < 10 * 30, frame % 30 == 0, frame > 0 { fixS += 15; age = 0 }
+            dot.step(fixS: fixS, speed: 15, age: age, accuracy: 5, dt: 1.0 / 30, length: 10_000)
+            XCTAssertGreaterThanOrEqual(dot.shownS, last, "never backward while moving")
+            worstStep = max(worstStep, abs(dot.rate - lastRate) * 30)
+            last = dot.shownS; lastRate = dot.rate; age += 1.0 / 30
+        }
+        XCTAssertLessThan(dot.rate, 0.05, "at rest once the fixes have been gone a while")
+        XCTAssertLessThan(worstStep, 30, "no jolt: the dot's speed changes gradually")
+    }
+
+    func testAStoppedDotHoldsAgainstWanderAndComesBackToTheCar() {
+        // Stopped, GPS wandering 2 m either way: the dot does not move.
+        var held = RouteDotMotion(shownS: 100, rate: 0)
+        for frame in 0..<300 { held.step(fixS: frame % 60 < 30 ? 102 : 98, speed: 0, age: 0.5, accuracy: 5, dt: 1.0 / 30, length: 1_000) }
+        XCTAssertEqual(held.shownS, 100, accuracy: 0.01)
+        // Stopped with the dot 12 m past the car: it comes back.
+        var past = RouteDotMotion(shownS: 112, rate: 0)
+        for _ in 0..<600 { past.step(fixS: 100, speed: 0, age: 0.5, accuracy: 5, dt: 1.0 / 30, length: 1_000) }
+        XCTAssertEqual(past.shownS, 100, accuracy: 5.5)
+    }
+
+    func testAPointIsMatchedOnlyInsideTheStretchAskedFor() throws {
+        // One 1,000 m segment. A point 900 m along, looked for within 80 m of 100: the answer is
+        // the edge of that stretch, and it says it is 720 m off, so the caller can reject it.
+        let path = try XCTUnwrap(MeasuredPath([CLLocationCoordinate2D(latitude: 28.5, longitude: -81.8),
+                                              CLLocationCoordinate2D(latitude: 28.5 + 1_000 / 111_320.0, longitude: -81.8)]))
+        let match = try XCTUnwrap(path.project(path.point(at: 900), near: 100, window: 80))
+        XCTAssertEqual(match.distance, 180, accuracy: 0.5)
+        XCTAssertEqual(match.off, 720, accuracy: 2)
+    }
 }
