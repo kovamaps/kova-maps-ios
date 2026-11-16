@@ -24,7 +24,9 @@ struct ExtraBuildings: Equatable {
 final class BuildingFootprintService {
     private(set) var buildings: ExtraBuildings?
 
-    private let session: URLSession
+    private let givenSession: URLSession?
+    /// Made on first use: while the layer is off nothing asks, and no cache folder is made.
+    @ObservationIgnored private lazy var session: URLSession = givenSession ?? Self.tileSession
     /// Shared by the phone's map and the car's: with a car connected both follow the same
     /// streets, and each used to download, decode and hold the same nine tiles.
     private static var tiles: [String: Shapes] = [:]
@@ -68,7 +70,7 @@ final class BuildingFootprintService {
         return URLSession(configuration: configuration)
     }()
 
-    init(session: URLSession = BuildingFootprintService.tileSession) { self.session = session }
+    init(session: URLSession? = nil) { givenSession = session }
 
     /// Off until the files hold only what Mapbox really lacks. They were cut from "Overture
     /// buildings whose source is not OpenStreetMap", on the belief that Mapbox draws only

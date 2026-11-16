@@ -85,7 +85,10 @@ struct MapScreen: View {
     @State private var isImageryUnavailable = false
     /// Shown for a few seconds when a stop could not be added: it is also spoken, but with the
     /// voice muted that was no word at all.
-    @State private var stopNotice: String?
+    @State private var stopNotice: StopNotice?
+    /// Each failure is its own notice, even with the same words: timed by the text, a second
+    /// one four seconds after the first was gone a second later.
+    private struct StopNotice: Equatable { let id = UUID(); let text: String }
     @State private var isShowingMapModes = false
     @State private var mapCenter: CLLocationCoordinate2D?
     /// One-shot: the discover shelves are warmed on the first camera settle, not on every pan.
@@ -283,20 +286,22 @@ struct MapScreen: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            if let stopNotice {
+            if let stopNotice, navigationViewModel.isActive {
                 VStack {
-                    Label(stopNotice, systemImage: "exclamationmark.triangle.fill")
+                    Label(stopNotice.text, systemImage: "exclamationmark.triangle.fill")
                         .font(.subheadline.weight(.semibold))
                         .padding(.horizontal, 16).padding(.vertical, 10)
                         .background(.regularMaterial, in: Capsule())
                         .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-                        .padding(.top, navBannerHeight + topSafeArea + 16)
+                        // Just under the turn banner, wherever this layout puts it (the same
+                        // sum the map is told the banner covers).
+                        .padding(.top, navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 16)
                         .accessibilityIdentifier("stopNotice")
                     Spacer()
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .zIndex(4)
-                .task(id: stopNotice) {
+                .task(id: stopNotice.id) {
                     try? await Task.sleep(for: .seconds(5))
                     if !Task.isCancelled { withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { self.stopNotice = nil } }
                 }
@@ -707,8 +712,12 @@ struct MapScreen: View {
                 if failure.stopsRemoved > 0 {
                     let message = failure.stopsRemoved == 1 ? "Couldn't add that stop." : "Couldn't add those stops."
                     voiceGuidance.speak(message, isAlert: true)
-                    withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
-                        stopNotice = String(message.dropLast()) + (networkMonitor.isConnected ? "" : ": you're offline")
+                    // Only over a trip (or its arrival): with none on screen it is spoken and
+                    // no more, not a stray label on the browsing map.
+                    if navigationViewModel.isActive {
+                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
+                            stopNotice = StopNotice(text: String(message.dropLast()) + (networkMonitor.isConnected ? "" : ": you're offline"))
+                        }
                     }
                 }
                 // A stop that came off with a failed off-route reroute is still a failed
