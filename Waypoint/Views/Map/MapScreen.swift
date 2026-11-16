@@ -1226,6 +1226,9 @@ struct MapScreen: View {
         .task { await VenueDirectory.shared.refreshIfNeeded() }
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { trafficSignals.setRoute(id: nil, coordinates: []) } }
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { currentRoad.reset() } }
+        // A notice belongs to the trip it happened on. Left set, the next trip opened with
+        // "Couldn't add that stop" from the last one.
+        .onChange(of: navigationViewModel.isActive) { _, active in if !active { stopNotice = nil } }
         // A new step is usually a new road: look it up at the next fix, not 70 m later.
         .onChange(of: navigationViewModel.currentStepIndex) { _, _ in currentRoad.roadChanged() }
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { cameraAlert = nil; announcedCameraID = nil; overLimitAnnounced = [] } }
