@@ -6,6 +6,31 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 41 - 2026-11-15
+
+Build 40 was run on Apple's CarPlay Simulator from the iPhone Duo and reviewed a third time by GPT 6.1 and Claude Opus 5.5.
+
+On the car screen: every frame changed across 30 seconds of the Florida drive and 44 seconds through Carmel, Indiana (a trip started by typing on the car's own keyboard, on a route with roundabouts); the whole-route view kept the dot moving and eased back; unplugging dropped Kova to 1% of a core and replugging resumed the trip; the car rerouted itself when the drive left its route. Load 21% of a core on the highway, 29% in town.
+
+Both reviewers: correctness 6, smoothness design 6, polish 7, and "ship, with these fixes". The fixes they both named are below.
+
+### Fixed
+
+- **Unplugging the car could leave the phone with no voice and no rerouting** (new in build 40). The car handed the trip's callbacks back on disconnect, without checking they were still its own. Opened after the car connected, the phone's screen had replaced them, and the car then cleared the phone's. The trip now records who installed them (`NavigationViewModel.callbackOwner`) and the car clears only its own.
+- **The dot's speed lurched on each fix, and it could still step backward.** Build 40 closed on its target with a 0.18 second lag, so a fix that disagreed by two metres swung the dot's speed by eleven metres a second; a fix more than 25 m behind pulled it back; and with fixes stopped (a tunnel) it crept on and snapped back, over and over. The dot now moves at the car's speed plus a correction spread over about a second, between zero and 1.6 times the car's speed, so it cannot reverse; a stale fix stops carrying it on; only a jump of more than 40 m moves it at once.
+- **A stopped dot stayed wherever it had got to,** even ahead of the car. It closes on the fix.
+- **No speed in a fix was read as stopped** below 11 mph, which froze the dot in crawling traffic on a phone that reports none. The speed the fixes imply is used from walking pace up.
+- **A trip started at a standstill could face the wrong way** until the car moved. It faces along the road ahead.
+- **Back from the whole-route view the zoom took about seven seconds to finish.** The quick settle is held until it lands.
+- A trip change queued at disconnect could still reach the car's templates; "East West Expressway" was shortened to "East W Expy".
+
+### Known, not fixed
+
+- A reroute made by the car (phone's screen never opened) uses Apple's directions without the toll and highway settings, and without traffic colours.
+- Coming back onto the route after being off it, the dot is put on the road in one step.
+- After the whole-route view the map can take up to three seconds to turn back to heading-up.
+
+
 ## [1.0.0] build 40 - 2026-11-15
 
 Build 39 was run on Apple's CarPlay Simulator (the picture changed on every one of 240 recorded frames, 19% of a core) and reviewed a second time by GPT 6.1 and Claude Opus 5.5. Both found that build 39's own change to hold the dot on the road was wrong on curves, and both proposed the same replacement. Ratings of build 39: correctness 6 and 6, smoothness design 6 and 5, polish 7 and 7.

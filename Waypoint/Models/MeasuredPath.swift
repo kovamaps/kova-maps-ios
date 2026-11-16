@@ -63,9 +63,11 @@ struct MeasuredPath: Sendable {
             let q = CLLocationCoordinate2D(latitude: a.latitude + (b.latitude - a.latitude) * t,
                                            longitude: a.longitude + (b.longitude - a.longitude) * t)
             let off = Self.metres(coordinate, q)
-            if best == nil || off < best!.off {
-                best = (cumulative[index] + (cumulative[index + 1] - cumulative[index]) * t, off)
-            }
+            var along = cumulative[index] + (cumulative[index + 1] - cumulative[index]) * t
+            // Held inside the stretch asked for: a long segment that reaches into it can
+            // have its nearest point outside.
+            if let near { along = min(max(along, near - window), near + window) }
+            if best == nil || off < best!.off { best = (along, off) }
         }
         return best
     }

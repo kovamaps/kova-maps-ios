@@ -108,6 +108,7 @@ final class CarPlayController: NSObject {
             navigation.onAnnouncement = { [voice] text in voice.speak(text) }
             navigation.onAlert = { [voice] text in voice.speak(text, isAlert: true) }
             ownsVoice = true
+            navigation.callbackOwner = .car
         }
         // Off the route with the phone's screen never opened, nothing asked for a new one: the
         // car kept showing a route the driver had left. The phone's screen installs its own
@@ -115,6 +116,7 @@ final class CarPlayController: NSObject {
         if navigation.onOffRoute == nil {
             navigation.onOffRoute = { [weak self] in self?.rerouteFromCar() }
             ownsReroute = true
+            if navigation.callbackOwner == nil { navigation.callbackOwner = .car }
         }
         observeTrip()
         // A trip already under way on the phone when the car connects.
@@ -218,6 +220,7 @@ final class CarPlayController: NSObject {
     }
 
     private func syncWithTrip() {
+        guard !isTornDown else { return }
         let action = CarPlayTripSync.action(
             tripActive: navigation.isActive, isDrivingTrip: navigation.isDrivingTrip,
             hasSession: navigationSession != nil, shownRouteID: shownRouteID, routeID: navigation.route?.id)
@@ -359,8 +362,14 @@ final class CarPlayController: NSObject {
         CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
         // Hand the shared trip's callbacks back, so the next car to connect installs its own.
         // Left in place, a reconnected car's mute button muted a voice nothing was using.
-        if ownsVoice { navigation.onAnnouncement = nil; navigation.onAlert = nil }
-        if ownsReroute { navigation.onOffRoute = nil }
+        // Only if they are still the car's. Opened after the car connected, the phone's screen
+        // replaces them with its own, and clearing those left the phone with no voice and no
+        // rerouting for the rest of the trip.
+        if navigation.callbackOwner == .car {
+            if ownsVoice { navigation.onAnnouncement = nil; navigation.onAlert = nil }
+            if ownsReroute { navigation.onOffRoute = nil }
+            navigation.callbackOwner = nil
+        }
     }
 
     /// A new route from where the car is, through the stops still to come.
@@ -847,9 +856,15 @@ extension CarPlayController {
                      "Place": "Pl", "Terrace": "Ter", "Circle": "Cir", "Trail": "Trl",
                      "North": "N", "South": "S", "East": "E", "West": "W",
                      "Northbound": "N", "Southbound": "S", "Eastbound": "E", "Westbound": "W"]
+        let directions: Set = ["North", "South", "East", "West", "Northbound", "Southbound", "Eastbound", "Westbound"]
         let words = road.split(separator: " ").map(String.init)
-        // The first word is the name itself ("North Avenue" keeps its North).
-        return words.enumerated().map { index, word in index == 0 ? word : (short[word] ?? word) }.joined(separator: " ")
+        // The first word is the name itself ("North Avenue" keeps its North), and a direction
+        // is only one when it comes last ("East West Expressway" keeps its West).
+        return words.enumerated().map { index, word in
+            if index == 0 { return word }
+            if directions.contains(word), index != words.count - 1 { return word }
+            return short[word] ?? word
+        }.joined(separator: " ")
     }
 }
 

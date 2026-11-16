@@ -813,6 +813,8 @@ final class MapboxGlideDriver: NSObject {
     private var primed = false
     private var measuredPath: MeasuredPath?
     private var fixS = 0.0, shownS = 0.0
+    /// Set while the zoom has a long way to go; held until it lands.
+    private var settlesZoomFast = false
 
     func start(map: MapboxMap, feed: MapboxPuckFeed, fix: MapboxPuckState?, screen: UIScreen? = nil) {
         stop()
@@ -944,6 +946,7 @@ final class MapboxGlideDriver: NSObject {
         padding = camera.padding
         recenterOrigin = camera.center
         recenterTime = CACurrentMediaTime()
+        settlesZoomFast = true
         followsCamera = true
     }
 
@@ -990,12 +993,20 @@ final class MapboxGlideDriver: NSObject {
             let age = min(max(presentationTime.timeIntervalSince(fix.timestamp), 0), 1.6)
             let predictedS = min(fixS + speed * age, path.length)
             let gap = predictedS - shownS
-            if speed < 0.5 {
-                // Stopped: hold.
-            } else if gap >= 0 || gap < -25 {
-                shownS += gap * follow
+            if gap < -40 {
+                // A real jump (a tunnel exit, a new route): go there.
+                shownS = predictedS
             } else {
-                shownS += speed * dt * 0.6
+                // At the car's own speed, plus a correction spread over about a second, so a
+                // fix that disagrees by a couple of metres changes the dot's speed a little
+                // and not all at once. Never backward, and never faster than 1.6 times the
+                // car. A stale fix (a tunnel) stops carrying the dot on; a stopped car's dot
+                // still closes on the fix.
+                let stale = presentationTime.timeIntervalSince(fix.timestamp) >= 1.6
+                let lag = speed * 0.18
+                var rate = (stale ? 0 : speed) + (gap - lag) / 1.2
+                rate = min(max(rate, 0), max(speed * 1.6, 2))
+                shownS += rate * dt
             }
             shownS = min(max(shownS, 0), path.length)
             let point = path.point(at: shownS)
@@ -1003,12 +1014,10 @@ final class MapboxGlideDriver: NSObject {
             shownLon = point.longitude
             // Which way the road runs here: a chord from just behind the dot to a little ahead,
             // longer at speed. Held when crawling, where the chord is too short to trust.
-            if speed >= 1.5 {
-                let ahead = min(max(speed * 1.2, 12), 35)
-                pathBearing = path.bearing(from: shownS - 0.3 * ahead, to: shownS + ahead)
-            } else {
-                pathBearing = bearing
-            }
+            // Crawling or stopped: straight ahead along the road, so a trip started at a
+            // standstill faces the way it is about to go.
+            let ahead = speed >= 1.5 ? min(max(speed * 1.2, 12), 35) : 12
+            pathBearing = path.bearing(from: shownS - (speed >= 1.5 ? 0.3 * ahead : 0), to: shownS + ahead) ?? bearing
         } else {
             shownLat += (predictedLat - shownLat) * follow
             shownLon += (predictedLon - shownLon) * follow
@@ -1025,7 +1034,9 @@ final class MapboxGlideDriver: NSObject {
             // A big change (back from the whole-route view) settles quickly whatever the
             // setting; the slow settle is for the small changes that come with speed.
             if let z = target.zoom {
-                let seconds = abs(z - zoom) > 1.2 || recenterOrigin != nil ? min(zoomSettleSeconds, 0.5) : zoomSettleSeconds
+                if abs(z - zoom) > 1.2 { settlesZoomFast = true }
+                if abs(z - zoom) < 0.05 { settlesZoomFast = false }
+                let seconds = settlesZoomFast ? min(zoomSettleSeconds, 0.5) : zoomSettleSeconds
                 zoom += (z - zoom) * (1 - exp(-dt / seconds))
             }
             if let p = target.pitch { pitch += (p - pitch) * settle }

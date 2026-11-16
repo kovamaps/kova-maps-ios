@@ -162,5 +162,6 @@ final class CarPlaySceneTests: XCTestCase {
         XCTAssertEqual(CarPlayController.shortened("Florida's Turnpike South"), "Florida's Tpke S")
         XCTAssertEqual(CarPlayController.shortened("N Lake Ave"), "N Lake Ave", "already fits")
         XCTAssertEqual(CarPlayController.shortened("North Orange Blossom Trail"), "North Orange Blossom Trl", "the name keeps its first word")
+        XCTAssertEqual(CarPlayController.shortened("East West Expressway"), "East West Expy", "a direction is only one when it comes last")
     }
 }

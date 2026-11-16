@@ -54,6 +54,11 @@ final class NavigationViewModel {
     /// model doesn't know how to compute a new route itself — that's the routing service's job —
     /// so it just signals the need; the caller supplies the new route via `reroute(to:)`.
     var onOffRoute: (() -> Void)?
+    /// Who installed the callbacks above: the phone's screen or the car. The car hands them
+    /// back when it disconnects, but only if they are still its own; the phone's screen takes
+    /// them over whenever it opens.
+    enum CallbackOwner { case phone, car }
+    var callbackOwner: CallbackOwner?
     var onStopAdded: (() -> Void)?
 
     /// Projected copy of `route.coordinates`, built once when a route is set.

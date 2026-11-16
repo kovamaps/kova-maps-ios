@@ -364,7 +364,10 @@ final class CarPlayMapViewController: UIViewController {
                 if seconds > 0.2, seconds < 5 {
                     let derived = location.distance(from: last) / seconds
                     // Missing or zero alike. 5 m/s: a parked fix can drift 4 m in a second.
-                    metresPerSecond = derived > 5 ? derived : 0
+                    // No speed in the fix is not the same as stopped: take the speed the fixes
+                    // imply once it is more than a walk. A reported zero is believed unless
+                    // the fixes say the car is plainly moving (a replay with no speed in it).
+                    metresPerSecond = derived > (metresPerSecond < 0 ? 1.5 : 5) ? derived : 0
                 }
             }
             lastFix = location

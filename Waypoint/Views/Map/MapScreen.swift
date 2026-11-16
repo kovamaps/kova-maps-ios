@@ -648,6 +648,7 @@ struct MapScreen: View {
                     viewModel.fitCamera(toRoute: selected.boundingMapRect)
                 }
             }
+            navigationViewModel.callbackOwner = .phone
             navigationViewModel.onAnnouncement = { text in
                 voiceGuidance.speak(text)
                 // A tap alongside the voice cue so a turn still registers over road noise or
