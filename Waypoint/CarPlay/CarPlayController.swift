@@ -90,6 +90,8 @@ final class CarPlayController: NSObject {
     private var pendingRoute: RouteOption?
     /// The ways there on offer in the preview; `pendingRoute` is the one picked.
     private var pendingRoutes: [RouteOption] = []
+    /// Counts asks for a preview; anything that makes an earlier ask stale moves it on.
+    private var previewAsk = 0
     private var pendingDestination: MKMapItem?
     /// Which of the route's steps is currently on the guidance card, so the maneuver is only
     /// rebuilt when it actually changes rather than on every GPS fix.
@@ -300,6 +302,7 @@ final class CarPlayController: NSObject {
         }
         pendingRoute = nil
         pendingRoutes = []
+        previewAsk += 1
         pendingDestination = nil
         activeTrip = trip
         navigationSession = mapTemplate.startNavigationSession(for: trip)
@@ -418,6 +421,7 @@ final class CarPlayController: NSObject {
         trackingTask = nil
         locationManager.stop()
         isTornDown = true
+        previewAsk += 1
         CarScreen.shared.speedLimit = nil
         CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
         // Hand the shared trip's callbacks back, so the next car to connect installs its own.
@@ -591,15 +595,21 @@ final class CarPlayController: NSObject {
             presentAlert("Waiting for your location.")
             return
         }
+        // The newest ask is the only one answered. A slow answer to an earlier tap, or to one
+        // since cancelled, used to put its preview (or its alert) up anyway.
+        previewAsk += 1
+        let ask = previewAsk
         Task {
             do {
                 let routes = try await carRoutes(from: origin, to: destination)
+                guard ask == previewAsk else { return }
                 guard let route = routes.first else {
                     presentAlert("No route to \(destination.name ?? "there").")
                     return
                 }
                 showPreview(of: route, to: destination, from: origin, alternatives: Array(routes.prefix(3)))
             } catch {
+                guard ask == previewAsk else { return }
                 presentAlert("Couldn't get directions right now.")
             }
         }
@@ -608,6 +618,7 @@ final class CarPlayController: NSObject {
     /// Takes a trip preview off the car's screen: the card, the blue line and the grey ones.
     private func cancelPreview() {
         guard !isTornDown, navigationSession == nil else { return }
+        previewAsk += 1
         mapTemplate.hideTripPreviews()
         mapViewController.previewCardWidth = 0
         pendingRoute = nil
@@ -714,6 +725,7 @@ final class CarPlayController: NSObject {
         navigationSession = mapTemplate.startNavigationSession(for: trip)
         // The other previewed routes are done with; only the chosen one is driven.
         pendingRoutes = []
+        previewAsk += 1
         setTripTracking(true)
         isShowingOverview = false
         configureButtons()
@@ -1035,7 +1047,7 @@ extension CarPlayController {
         // takes a third more of the map. Long names are shortened the way road signs do it.
         if let road = RoadName.turnedOnto(main) {
             // An exit keeps its number: "Exit 259 · I-4 E". The number is what the sign says.
-            if let exit = exitNumber(in: main) { return ["Exit \(exit) · \(shortened(road))", shortened(road)] }
+            if let exit = exitNumber(in: main) { return ["Exit \(exit) · \(shortened(road))", "Exit \(exit)"] }
             return [shortened(road)]
         }
         if let exit = exitNumber(in: main) {

@@ -286,27 +286,6 @@ struct MapScreen: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
 
-            if let stopNotice, navigationViewModel.isActive {
-                VStack {
-                    Label(stopNotice.text, systemImage: "exclamationmark.triangle.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .background(.regularMaterial, in: Capsule())
-                        .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
-                        // Just under the turn banner, wherever this layout puts it (the same
-                        // sum the map is told the banner covers).
-                        .padding(.top, navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 16)
-                        .accessibilityIdentifier("stopNotice")
-                    Spacer()
-                }
-                .transition(.move(edge: .top).combined(with: .opacity))
-                .zIndex(4)
-                .task(id: stopNotice.id) {
-                    try? await Task.sleep(for: .seconds(5))
-                    if !Task.isCancelled { withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { self.stopNotice = nil } }
-                }
-            }
-
             if isImageryUnavailable, mapMode == .satellite, !navigationViewModel.isActive, !isShowingSearchScreen {
                 VStack {
                     ImageryUnavailableBanner {
@@ -805,6 +784,27 @@ struct MapScreen: View {
             if carHasTheMap {
                 CarTripPhoneView(navigation: navigationViewModel, onEndRoute: endRoute)
                     .transition(.opacity)
+            }
+        }
+        // Over everything, the turn list shown while a car has the map included: inside the map's
+        // own stack that list covered it for the whole five seconds.
+        .overlay(alignment: .top) {
+            if let stopNotice, navigationViewModel.isActive {
+                Label(stopNotice.text, systemImage: "exclamationmark.triangle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                    // Just under the turn banner, wherever this layout puts it (the same sum
+                    // the map is told the banner covers); at the top when the car has the map.
+                    .padding(.top, carHasTheMap ? 8 : navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 16)
+                    .ignoresSafeArea(edges: carHasTheMap ? [] : .top)
+                    .accessibilityIdentifier("stopNotice")
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .task(id: stopNotice.id) {
+                        try? await Task.sleep(for: .seconds(5))
+                        if !Task.isCancelled { withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { self.stopNotice = nil } }
+                    }
             }
         }
         .sheet(isPresented: .constant(isSearchSheetPresented && !usesInlineCard)) {

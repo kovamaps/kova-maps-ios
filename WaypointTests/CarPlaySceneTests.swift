@@ -273,6 +273,8 @@ final class CarPlayTurnCardTests: XCTestCase {
         XCTAssertEqual(CarPlayController.exitNumber(in: "Keep right to take exit 12B toward Tampa"), "12B")
         XCTAssertEqual(CarPlayController.instructionVariants(step: "Take exit 259 onto I-4 E", next: nil).first, "Exit 259 · I-4 E")
         XCTAssertEqual(CarPlayController.instructionVariants(step: "Take exit 12 toward Tampa", next: nil).first, "Exit 12 · Tampa")
+        // The short form a narrow screen falls back to still has the number.
+        XCTAssertEqual(CarPlayController.instructionVariants(step: "Take exit 259 onto I-4 E", next: nil).last, "Exit 259")
         XCTAssertEqual(CarPlayController.instructionVariants(step: "Turn left onto CR-474", next: nil), ["CR-474"])
     }
 

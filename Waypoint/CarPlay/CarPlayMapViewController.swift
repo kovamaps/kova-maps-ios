@@ -83,6 +83,8 @@ final class CarPlayMapViewController: UIViewController {
     /// under the roads, nine at most: cheap next to anything drawn in 3D.
     private let green = GreenCoverService()
     private let footprints = BuildingFootprintService()
+    /// What the whole-route view frames: the route, and in a preview the other routes too.
+    private var fitCoordinates: [CLLocationCoordinate2D] = []
 
     /// The driving view on a car screen sits just under zoom 15, where the phone's trees would
     /// still be hidden.
@@ -355,6 +357,9 @@ final class CarPlayMapViewController: UIViewController {
     /// as Apple's and Google's previews do.
     func draw(route coordinates: [CLLocationCoordinate2D], others: [[CLLocationCoordinate2D]] = []) {
         routeCoordinates = coordinates
+        // A preview is framed round every route on offer, so the grey ones can be compared and
+        // the map does not move when another is picked.
+        fitCoordinates = coordinates + others.flatMap { $0 }
         // While driving, the route is the live line trimmed at the dot.
         guard coordinates.count > 1, !isDriving else { routeManager?.annotations = []; return }
         let dimmed = others.filter { $0.count > 1 }.map {
@@ -392,7 +397,7 @@ final class CarPlayMapViewController: UIViewController {
         let padding = UIEdgeInsets(top: safeInsets.top + margin + 20, left: safeInsets.left + 40 + previewCardWidth,
                                    bottom: safeInsets.bottom + margin, right: safeInsets.right + 70)
         guard let camera = try? mapView.mapboxMap.camera(
-            for: routeCoordinates, camera: CameraOptions(bearing: 0, pitch: 0),
+            for: fitCoordinates.count > 1 ? fitCoordinates : routeCoordinates, camera: CameraOptions(bearing: 0, pitch: 0),
             coordinatesPadding: padding, maxZoom: 19, offset: nil) else { return }
         mapView.camera.ease(to: camera, duration: 0.5)
     }
