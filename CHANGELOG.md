@@ -6,6 +6,29 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 43 - 2026-11-15
+
+Build 42 was run on Apple's CarPlay Simulator from the iPhone Duo (448 of 449 frames changed, 20% of a core; with fixes cut for 20 seconds the picture kept moving and the dot stayed on the route) and scored by three reviewers: GPT 6.1 (7, 7.5, 7.5), GPT 6 Astra (7, 7.5, 7.5), Claude Opus 5.5 (6.5, 7.5, 7.5). None counted lane guidance or junction pictures against it. Their must-have lists for 8.5 overlapped almost entirely; this build is those lists.
+
+### Fixed
+
+- **A trip started within ten seconds of arriving was ended by the arrival timer** (build 42), and had no turn card until then. The arrival belongs to the trip that arrived (`NavigationViewModel.tripGeneration`).
+- **"Rerouting" straight after "You have arrived".** Pulling into the car park is off the route. Nothing reroutes once arrived.
+- **A late reroute answer was treated as a failure on the trip that replaced it** ("Couldn't find a new route"), and one to the same destination was applied. Routes are applied only to the trip they were asked for, and a stale one is dropped without a word.
+- **A bicycle trip could be rerouted as a drive.** The trip's own mode is kept; only a trip the car started is taken to be a drive.
+- **A stop that failed to route stayed on the trip when the phone was doing the rerouting.** It comes off again whoever reroutes (`rollBackPendingStop`).
+- **Clearing the car's search box let the search before it refill the list.**
+- **A crawl with no speed in the fixes read as standing still** (build 42). Speed is measured against a fix two seconds back and against the worse of the two fixes' uncertainty; with neither speed nor clear movement the last speed fades out.
+- **After a tunnel, a dot far ahead of a stopped car backed up for a minute and a half.** It starts again from the car and glides over.
+- **A jump lost its glide, and a glide in progress could sweep across a later jump.**
+
+### Changed
+
+- **"Then" shows only when the two turns are close together** (300 m of road between them), not when this turn is near and the next is miles on. It comes on under 300 m and goes off over 400.
+- **The road name is cleared when it is not known,** where the last road's name used to stay up.
+- The trip preview no longer says "via via".
+
+
 ## [1.0.0] build 42 - 2026-11-15
 
 The bar for this work is now 8.5 out of 10 from every reviewer on correctness, smoothness and polish. Build 41 was scored by three: GPT 6.1 (7, 7, 7), Claude Opus 5.5 (7, 7, 6.5) and, new this round, GPT 6 Astra (6, 6.5, 7). Each gave an ordered list of what would take its own score to 8.5. This build is the must-haves the lists share, and the bugs the newcomer found that three rounds had missed.

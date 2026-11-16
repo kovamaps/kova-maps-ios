@@ -61,6 +61,7 @@ final class CarPlayController: NSObject {
     private var ownsVoice = false
     private let ownerToken = UUID()
     private var arrivalTask: Task<Void, Never>?
+    private var arrivalGeneration = -1
     private var shownThen = false
     private var searchGeneration = 0
     private var ownsReroute = false
@@ -225,6 +226,12 @@ final class CarPlayController: NSObject {
 
     private func syncWithTrip() {
         guard !isTornDown else { return }
+        // An arrival still on show belongs to the trip that arrived; a new one takes over.
+        if arrivalTask != nil, navigation.tripGeneration != arrivalGeneration {
+            arrivalTask?.cancel()
+            arrivalTask = nil
+            shownThen = false
+        }
         let action = CarPlayTripSync.action(
             tripActive: navigation.isActive, isDrivingTrip: navigation.isDrivingTrip,
             hasSession: navigationSession != nil, shownRouteID: shownRouteID, routeID: navigation.route?.id)
@@ -282,12 +289,20 @@ final class CarPlayController: NSObject {
             // "via I-4" under the name, when the route has a road to name. The time and the
             // distance are on the card already, from the estimates; given here too they showed
             // twice, and a summary that was the place's own name showed that twice.
-            summaryVariants: [route.summary.isEmpty || route.summary == destination.name ? "Fastest route" : "via \(route.summary)"],
+            summaryVariants: [Self.previewSummary(route.summary, destination: destination.name)],
             additionalInformationVariants: [],
             selectionSummaryVariants: [route.formattedDuration]
         )
         return CPTrip(origin: MKMapItem(placemark: MKPlacemark(coordinate: origin)), destination: destination,
                       routeChoices: [choice])
+    }
+
+    /// "via I-4" for the trip preview. Some summaries arrive saying "via" already.
+    nonisolated static func previewSummary(_ summary: String, destination: String?) -> String {
+        var road = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if road.lowercased().hasPrefix("via ") { road = String(road.dropFirst(4)).trimmingCharacters(in: .whitespaces) }
+        guard !road.isEmpty, road != destination else { return "Fastest route" }
+        return "via \(road)"
     }
 
     /// Whole route on screen, until the driver taps back to the car.
@@ -404,12 +419,12 @@ final class CarPlayController: NSObject {
         let destination = MKMapItem(placemark: MKPlacemark(coordinate: navigation.destinationCoordinate))
         let stops = navigation.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
         stopRequest?.cancel()
-        let tripID = navigation.route?.id
+        let tripAsked = navigation.tripGeneration
         stopRequest = Task { [weak self] in
             guard let self else { return }
             let route = try? await self.carRoutes(from: origin, to: destination, stops: stops).first
             guard !Task.isCancelled, !self.isTornDown, self.navigationSession != nil, self.navigation.isActive,
-                  self.navigation.route?.id == tripID, let route else { return }
+                  self.navigation.tripGeneration == tripAsked, let route else { return }
             self.navigation.reroute(to: route)
         }
     }
@@ -537,16 +552,16 @@ final class CarPlayController: NSObject {
         // One at a time, and only applied to the trip it was asked for: ended or replaced
         // while the directions were on their way, the answer would have started a trip again.
         stopRequest?.cancel()
-        let tripID = navigation.route?.id
+        let tripAsked = navigation.tripGeneration
         stopRequest = Task { [weak self] in
             guard let self else { return }
             let route = try? await self.carRoutes(from: origin, to: destination, stops: stops).first
             guard !Task.isCancelled, self.navigationSession != nil, self.navigation.isActive,
-                  self.navigation.route?.id == tripID else { return }
+                  self.navigation.tripGeneration == tripAsked else { return }
             guard let route else {
                 // No route through it: the trip stays as it was. Left on the list, the stop
                 // came back the next time anything rerouted.
-                self.navigation.removeStop(coordinate)
+                self.navigation.rollBackPendingStop()
                 self.presentAlert("Couldn't add that stop right now.")
                 return
             }
@@ -714,22 +729,37 @@ final class CarPlayController: NSObject {
         // Only rebuild the maneuver card when the step actually changes — otherwise every GPS fix
         // replaces the card and CarPlay re-animates it.
         let metres = navigation.distanceToNextManeuver ?? navigation.remainingDistance
-        // With the turn after this one close behind, both go up and CarPlay draws its "Then".
-        let showsThen = metres < 300 && maneuvers[navigation.currentStepIndex + 1] != nil
+        // With the turn after this one close behind it, both go up and CarPlay draws its "Then".
+        // Close behind means the road between the two turns is short (a step's length is the
+        // road up to its turn), not that this turn is near: that advertised a turn ten
+        // kilometres on. On below 300 m of approach and off above 400, so it does not flicker.
+        registerManeuvers(with: session)
+        let nextIndex = navigation.currentStepIndex + 1
+        let spacing = navigation.route.flatMap { $0.steps.indices.contains(nextIndex) ? $0.steps[nextIndex].distanceMeters : nil }
+        let showsThen = maneuvers[nextIndex] != nil && (spacing ?? .infinity) <= 300
+            && metres < (shownThen ? 400 : 300)
         if shownStepIndex != navigation.currentStepIndex || showsThen != shownThen {
             let stepChanged = shownStepIndex != navigation.currentStepIndex
             shownStepIndex = navigation.currentStepIndex
             shownThen = showsThen
-            if stepChanged { shownStepEstimate = nil }
+            // The cards are set again either way, and start from their first estimate.
+            shownStepEstimate = nil
             registerManeuvers(with: session)
             if let card = maneuvers[navigation.currentStepIndex] {
                 session.upcomingManeuvers = showsThen ? [card, maneuvers[navigation.currentStepIndex + 1]].compactMap { $0 } : [card]
             }
             // The road being driven, as Apple's car map names it under the car: the one the
             // last turn was onto.
-            if stepChanged, let route = navigation.route, route.steps.indices.contains(navigation.currentStepIndex - 1),
-               let road = RoadName.turnedOnto(route.steps[navigation.currentStepIndex - 1].instruction) {
-                session.currentRoadNameVariants = [road, Self.shortened(road)]
+            if stepChanged {
+                let previous = navigation.currentStepIndex - 1
+                if let route = navigation.route, route.steps.indices.contains(previous),
+                   let road = RoadName.turnedOnto(route.steps[previous].instruction) {
+                    session.currentRoadNameVariants = [road, Self.shortened(road)]
+                } else {
+                    // Not known (the first step, "Take exit 12", a new route): show none, not
+                    // the name of the road before.
+                    session.currentRoadNameVariants = []
+                }
             }
         }
 
@@ -763,11 +793,15 @@ final class CarPlayController: NSObject {
             .withTintColor(.white, renderingMode: .alwaysOriginal)
         session.add([card])
         session.upcomingManeuvers = [card]
+        // For this trip only. A new trip started inside the ten seconds was left with no turn
+        // card and then ended when the timer ran out.
+        let tripArrived = navigation.tripGeneration
+        arrivalGeneration = tripArrived
         arrivalTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(10))
             guard let self, !Task.isCancelled, !self.isTornDown else { return }
             self.arrivalTask = nil
-            guard self.navigationSession != nil else { return }
+            guard self.navigationSession != nil, self.navigation.tripGeneration == tripArrived else { return }
             self.navigationSession?.finishTrip()
             self.endNavigation()
         }
@@ -872,14 +906,17 @@ extension CarPlayController: CPSearchTemplateDelegate {
         updatedSearchText searchText: String,
         completionHandler: @escaping ([CPListItem]) -> Void
     ) {
+        // Every edit makes earlier searches stale, cleared text included: counted after this
+        // check, deleting back to one letter let the search before it refill the list.
+        searchGeneration += 1
+        let generation = searchGeneration
         guard searchText.count >= 2 else {
             searchResults = []
             completionHandler([])
             return
         }
-        // Only the latest search fills the list; an earlier one that answers late is dropped.
-        searchGeneration += 1
-        let generation = searchGeneration
+        // Only the latest search fills the list; an earlier one that answers late hands back
+        // what is showing now.
         Task { [weak self] in
             guard let self else { return completionHandler([]) }
             let request = MKLocalSearch.Request()
@@ -890,19 +927,23 @@ extension CarPlayController: CPSearchTemplateDelegate {
                 )
             }
             let response = try? await MKLocalSearch(request: request).start()
-            guard generation == self.searchGeneration, !self.isTornDown else { return completionHandler([]) }
+            guard generation == self.searchGeneration, !self.isTornDown else {
+                return completionHandler(self.searchResults.map(Self.searchRow))
+            }
             // CarPlay caps how many rows a car will show while moving, so this is trimmed here
             // rather than handing over a list the system silently truncates.
             let items = Array((response?.mapItems ?? []).prefix(12))
             self.searchResults = items
             // Each row carries the place it stands for. Matched back by name, two branches of
             // one chain both led to whichever came first.
-            completionHandler(items.map { item in
-                let row = CPListItem(text: item.name ?? "Place", detailText: item.placemark.title)
-                row.userInfo = item
-                return row
-            })
+            completionHandler(items.map(Self.searchRow))
         }
+    }
+
+    private static func searchRow(_ item: MKMapItem) -> CPListItem {
+        let row = CPListItem(text: item.name ?? "Place", detailText: item.placemark.title)
+        row.userInfo = item
+        return row
     }
 
     func searchTemplate(

@@ -202,4 +202,34 @@ final class CarPlaySceneTests: XCTestCase {
         XCTAssertEqual(match.distance, 180, accuracy: 0.5)
         XCTAssertEqual(match.off, 720, accuracy: 2)
     }
+
+    func testSpeedFromFixesSeesACrawlAndIgnoresAParkedJump() {
+        func fix(_ metresNorth: Double, at seconds: Double, accuracy: Double) -> CLLocation {
+            CLLocation(coordinate: CLLocationCoordinate2D(latitude: 28.5 + metresNorth / 111_320, longitude: -81.8),
+                       altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 5,
+                       timestamp: Date(timeIntervalSince1970: 1_000 + seconds))
+        }
+        // No speed in the fixes, 3 m/s, 5 m accuracy: over two seconds that is 6 m, more than the doubt.
+        XCTAssertEqual(CarPlayMapViewController.derivedSpeed(reported: -1, fix: fix(6, at: 2, accuracy: 5), base: fix(0, at: 0, accuracy: 5), last: 0),
+                       3, accuracy: 0.1)
+        // Parked in a garage, 30 m of accuracy, a 20 m jump: not movement. The last speed fades.
+        XCTAssertEqual(CarPlayMapViewController.derivedSpeed(reported: -1, fix: fix(20, at: 2, accuracy: 30), base: fix(0, at: 0, accuracy: 30), last: 0), 0)
+        XCTAssertEqual(CarPlayMapViewController.derivedSpeed(reported: -1, fix: fix(2, at: 2, accuracy: 5), base: fix(0, at: 0, accuracy: 5), last: 10), 8)
+        // A reported zero is believed at walking pace.
+        XCTAssertEqual(CarPlayMapViewController.derivedSpeed(reported: 0, fix: fix(6, at: 2, accuracy: 5), base: fix(0, at: 0, accuracy: 5), last: 3), 0)
+    }
+
+    func testThePreviewSaysViaOnce() {
+        XCTAssertEqual(CarPlayController.previewSummary("via I-4 E", destination: "Airport"), "via I-4 E")
+        XCTAssertEqual(CarPlayController.previewSummary("Florida's Tpke", destination: "Airport"), "via Florida's Tpke")
+        XCTAssertEqual(CarPlayController.previewSummary("Airport", destination: "Airport"), "Fastest route")
+        XCTAssertEqual(CarPlayController.previewSummary("", destination: nil), "Fastest route")
+    }
+
+    func testADotThatBackedUpToAStoppedCarGoesForwardAtOnce() {
+        var dot = RouteDotMotion(shownS: 100, rate: -1)
+        dot.step(fixS: 100, speed: 10, age: 0, accuracy: 5, dt: 1.0 / 30, length: 1_000)
+        XCTAssertGreaterThanOrEqual(dot.rate, 0)
+        XCTAssertGreaterThanOrEqual(dot.shownS, 100)
+    }
 }

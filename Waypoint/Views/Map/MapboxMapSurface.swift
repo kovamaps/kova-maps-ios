@@ -914,6 +914,10 @@ final class MapboxGlideDriver: NSObject {
             feed?.push(nil)
             return
         }
+        // Where the dot is drawn now, before anything below moves it: a jump or a new road is
+        // glided to from here.
+        let hadDot = primed
+        let previous = CLLocationCoordinate2D(latitude: shownLat, longitude: shownLon)
         if predictor.ingest(state) { primed = false }
         guard let accepted = predictor.fix else { return }
         fix = accepted
@@ -929,22 +933,28 @@ final class MapboxGlideDriver: NSObject {
         // looked for near the fix, so it cannot be matched to the far side of a roundabout.
         guard let path = MeasuredPath(accepted.predictionPath), let onPath = path.project(accepted.coordinate), onPath.off < 40 else {
             measuredPath = nil
+            blendFrom = nil
             return
         }
         measuredPath = path
         fixS = onPath.distance
-        let shown = CLLocationCoordinate2D(latitude: shownLat, longitude: shownLon)
-        if wasPrimed, let dot = path.project(shown, near: fixS, window: 120), dot.off < 8 {
+        let stopped = accepted.speed < 0.5
+        if wasPrimed, let dot = path.project(previous, near: fixS, window: 120), dot.off < 8,
+           // Far ahead of a car that turns out to be stopped (it coasted on through a tunnel):
+           // backing up at a metre a second would take a minute and a half. Start again.
+           !(stopped && dot.distance - fixS > max(40, 2 * accepted.accuracyMetres)) {
             // Already on this road: carry on from where the dot is, at the speed it had.
             shownS = dot.distance
         } else {
             // Not on it (first fix, back on the route, a new route, a jump): start at the fix
-            // and glide across from where the dot was drawn.
+            // and glide across from where the dot was drawn. Too far to glide, appear there.
             shownS = fixS
             motion.rate = max(accepted.speed, 0)
-            if wasPrimed, MeasuredPath.metres(shown, accepted.coordinate) < 400 {
-                blendFrom = shown
+            if hadDot, MeasuredPath.metres(previous, accepted.coordinate) < 400 {
+                blendFrom = previous
                 blendStart = CACurrentMediaTime()
+            } else {
+                blendFrom = nil
             }
         }
         motion.shownS = shownS

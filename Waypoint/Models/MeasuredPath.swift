@@ -132,6 +132,8 @@ struct RouteDotMotion: Equatable, Sendable {
             // The car's own speed (fading once fixes stop), plus a correction spread over
             // about a second. Never backward, never more than 1.6 times the car.
             wanted = min(max(Self.carry(speed: v, age: age) + (gap - v * 0.18) / 1.2, 0), v * 1.6)
+            // Moving again after backing up to a stopped car: forward from the first frame.
+            rate = max(rate, 0)
         }
         // The rate itself is eased, so a fix that disagrees changes the dot's speed over a
         // quarter second and not in one frame.

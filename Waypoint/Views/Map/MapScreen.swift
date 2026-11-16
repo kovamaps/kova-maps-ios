@@ -1997,13 +1997,13 @@ struct MapScreen: View {
         Task {
             defer { isRerouting = false }
             guard let location = viewModel.currentLocation else { return }
-            // What the trip is, not what the mode picker was last left on. A drive started
-            // from the car never set the picker: left on Walking, opening the phone turned
-            // the car's reroutes into walking routes.
-            let mode: DirectionsViewModel.Mode = navigationViewModel.isDrivingTrip ? .automobile : directionsViewModel.mode
+            // A trip the car started is a drive, whatever the mode picker was last left on (it
+            // was never touched: left on Walking, opening the phone turned the car's reroutes
+            // into walking routes). A trip started here keeps the mode it was started in.
+            let mode: DirectionsViewModel.Mode = navigationViewModel.origin == .carPlay ? .automobile : directionsViewModel.mode
             // And for this trip only: an answer that comes back after the trip ended and
             // another began must not replace the new one's route.
-            let destinationAsked = navigationViewModel.destinationCoordinate
+            let tripAsked = navigationViewModel.tripGeneration
             let destinationItem = MKMapItem(placemark: MKPlacemark(coordinate: navigationViewModel.destinationCoordinate))
             let stopItems = navigationViewModel.remainingStops.map { MKMapItem(placemark: MKPlacemark(coordinate: $0)) }
             let options: [RouteOption]?
@@ -2040,10 +2040,10 @@ struct MapScreen: View {
                     transportType: .walking
                 )
             }
-            guard navigationViewModel.isActive,
-                  navigationViewModel.destinationCoordinate.latitude == destinationAsked.latitude,
-                  navigationViewModel.destinationCoordinate.longitude == destinationAsked.longitude,
-                  let newRoute = options?.first else {
+            // For another trip, or none: drop it quietly. Only a real "no route" is a failure.
+            guard navigationViewModel.isActive, navigationViewModel.tripGeneration == tripAsked else { return }
+            guard let newRoute = options?.first else {
+                navigationViewModel.rollBackPendingStop()
                 handleRerouteFailure()
                 return
             }

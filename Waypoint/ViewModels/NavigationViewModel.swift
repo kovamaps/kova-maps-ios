@@ -57,6 +57,12 @@ final class NavigationViewModel {
     /// Which installation the voice callbacks and the reroute callback belong to, one token
     /// each. Whoever installs sets a new token; whoever leaves clears a callback only if the
     /// token is still its own, so nobody clears a replacement.
+    /// Counts trips. A route asked for under one trip is only applied while this is unchanged,
+    /// so an answer that arrives late cannot land on the trip that replaced it, even one to
+    /// the same place.
+    private(set) var tripGeneration = 0
+    /// A stop added and not yet routed through. Taken off again if no route is found.
+    private(set) var pendingStop: CLLocationCoordinate2D?
     var voiceOwner: UUID?
     var rerouteOwner: UUID?
     var onStopAdded: (() -> Void)?
@@ -251,6 +257,8 @@ final class NavigationViewModel {
         origin: Origin = .phone
     ) {
         self.origin = origin
+        tripGeneration += 1
+        pendingStop = nil
         lastFix = nil
         self.route = route
         self.destinationName = destinationName
@@ -314,6 +322,7 @@ final class NavigationViewModel {
         // The new route was computed through the stops still ahead, so the list we count against
         // has to start from those too — otherwise the next reroute counts the wrong ones as done.
         intermediateStops = remainingStops
+        pendingStop = nil
         completedStopCount = 0
         route = newRoute
         currentStepIndex = 0
@@ -343,7 +352,16 @@ final class NavigationViewModel {
     /// further along than any earlier ones.
     func addStop(_ coordinate: CLLocationCoordinate2D) {
         intermediateStops.append(coordinate)
+        pendingStop = coordinate
         onStopAdded?()
+    }
+
+    /// Called when a reroute found nothing: the stop that asked for it comes off again, whoever
+    /// was doing the rerouting, the phone's screen or the car.
+    func rollBackPendingStop() {
+        guard let stop = pendingStop else { return }
+        pendingStop = nil
+        removeStop(stop)
     }
 
     /// Takes back a stop that no route could be found through, so the trip is what it was.
@@ -455,7 +473,9 @@ final class NavigationViewModel {
         // distance to the nearest polyline vertex, which on a long straight stretch reads as
         // hundreds of metres off-route from the middle of a lane you're driving perfectly.
         offRouteStreak = match.offRouteDistance > offRouteThreshold ? offRouteStreak + 1 : 0
-        if offRouteStreak >= 2, Date().timeIntervalSince(lastRerouteRequest) > 15 {
+        // Not once arrived: pulling into the car park is off the route, and "Rerouting" straight
+        // after "You have arrived" is wrong.
+        if offRouteStreak >= 2, !hasAnnouncedArrival, Date().timeIntervalSince(lastRerouteRequest) > 15 {
             lastRerouteRequest = Date()
             offRouteStreak = 0
             onOffRoute?()

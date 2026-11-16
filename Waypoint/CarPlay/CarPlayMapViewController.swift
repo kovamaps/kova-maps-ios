@@ -63,6 +63,7 @@ final class CarPlayMapViewController: UIViewController {
     /// The car's speed in the shown unit, nil below walking pace or without a fix.
     private var shownSpeed: Int?
     private var lastFix: CLLocation?
+    private var speedBase: CLLocation?
     /// The same dot, route line and frame-by-frame glide the phone's map uses. The car's map
     /// had Mapbox's stock dot and an ease per fix: the dot stepped once a second and cut
     /// corners, and the route was a plain line redrawn every three seconds, so a tail of it
@@ -197,6 +198,22 @@ final class CarPlayMapViewController: UIViewController {
             host.didMove(toParent: self)
             speedLimitHost = host
         }
+    }
+
+    /// The car's speed from two fixes, when a fix carries none (`reported` negative) or says
+    /// zero. Only movement larger than the worse of the two fixes' uncertainty counts: a fix in
+    /// a garage can jump thirty metres with the car parked. Nothing over 60 m/s. A reported zero
+    /// is believed unless the car is plainly moving (a replay with no speed in it). With no
+    /// speed and no clear movement, the last speed fades out; it is not dropped to zero.
+    static func derivedSpeed(reported: Double, fix: CLLocation, base: CLLocation?, last: Double) -> Double {
+        guard let base else { return 0 }
+        let seconds = fix.timestamp.timeIntervalSince(base.timestamp)
+        guard seconds > 0.2, seconds < 8 else { return 0 }
+        let moved = fix.distance(from: base)
+        let doubt = max(max(fix.horizontalAccuracy, 0), max(base.horizontalAccuracy, 0))
+        let derived = moved / seconds
+        if moved > doubt, derived <= 60, derived > (reported < 0 ? 1.0 : 5.0) { return derived }
+        return reported < 0 ? max(last, 0) * 0.8 : 0
     }
 
     /// The speed to show for a fix: whole units, and nothing below 3 mph, where GPS speed is
@@ -362,23 +379,12 @@ final class CarPlayMapViewController: UIViewController {
             // A real zero stands: stopped at a light, GPS wanders a metre or two a second and
             // that must not read as motion. A zero while covering ground faster than a walk is
             // a replay with no speed in it.
-            if metresPerSecond <= 0, let last = lastFix {
-                let seconds = location.timestamp.timeIntervalSince(last.timestamp)
-                if seconds > 0.2, seconds < 5 {
-                    // Only movement bigger than the two fixes' own uncertainty counts: a fix in
-                    // a garage can jump thirty metres without the car moving. Nothing over
-                    // 60 m/s. A reported zero is believed unless the car is plainly moving (a
-                    // replay with no speed in it); a missing speed is taken from the fixes from
-                    // walking pace up.
-                    let moved = location.distance(from: last)
-                    let doubt = max(location.horizontalAccuracy, 0) + max(last.horizontalAccuracy, 0)
-                    let derived = moved / seconds
-                    let threshold = metresPerSecond < 0 ? 1.5 : 5.0
-                    metresPerSecond = moved > doubt && derived > threshold && derived <= 60 ? derived : 0
-                } else {
-                    metresPerSecond = 0
-                }
+            if metresPerSecond <= 0 {
+                metresPerSecond = Self.derivedSpeed(reported: metresPerSecond, fix: location, base: speedBase, last: lastSpeed)
             }
+            // Measured against a fix a couple of seconds back, not the last one: at a crawl
+            // one second's movement is smaller than GPS error and read as standing still.
+            if speedBase.map({ location.timestamp.timeIntervalSince($0.timestamp) >= 2 }) ?? true { speedBase = location }
             lastFix = location
             lastSpeed = metresPerSecond
         }
