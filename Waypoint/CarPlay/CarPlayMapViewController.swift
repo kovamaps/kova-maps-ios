@@ -74,6 +74,10 @@ final class CarPlayMapViewController: UIViewController {
     private let puckFeed = MapboxPuckFeed()
     private let glide = MapboxGlideDriver()
     private var isGliding = false
+    /// The glide running for the browse map (no trip): north up, flat, at `browseZoom`.
+    private var isBrowseGliding = false
+    /// The browse map's zoom. Kept here so a fix does not undo the + and - buttons.
+    private var browseZoom = 15.0
     private var isTornDown = false
     private var thermalObserver: NSObjectProtocol?
     private var lastPuck: MapboxPuckState?
@@ -308,7 +312,7 @@ final class CarPlayMapViewController: UIViewController {
         // The glide redraws its own dot when woken; pushing the raw fix as well showed the dot
         // at the fix for a frame.
         if let lastPuck {
-            if isGliding { glide.setFix(lastPuck) } else { puckFeed.push(lastPuck) }
+            if isGliding || isBrowseGliding { glide.setFix(lastPuck) } else { puckFeed.push(lastPuck) }
         }
         syncGreen()
         syncTrees()
@@ -387,6 +391,7 @@ final class CarPlayMapViewController: UIViewController {
         if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
         glide.stop()
         isGliding = false
+        isBrowseGliding = false
         puckFeed.routeLine.set(nil)
     }
 
@@ -493,6 +498,11 @@ final class CarPlayMapViewController: UIViewController {
                                    padding: Self.followPadding(safe: safeInsets, height: view.bounds.height,
                                                                width: view.bounds.width),
                                    zoom: zoom, bearing: bearing, pitch: 45)
+        if isBrowseGliding {
+            // Browse settings off; the trip's settings go on below.
+            glide.stop()
+            isBrowseGliding = false
+        }
         if !isGliding {
             glide.start(map: mapView.mapboxMap, feed: puckFeed, fix: state, screen: view.window?.screen)
             glide.courseUp = true
@@ -543,15 +553,38 @@ final class CarPlayMapViewController: UIViewController {
         if showsDetail, RemoteFlags.allows(.mapTrees) { footprints.refresh(around: location.coordinate) }
         let state = MapboxPuckState(coordinate: location.coordinate, bearing: location.course >= 0 ? location.course : nil,
                                     isNavigating: false, headingAccuracy: 30,
-                                    accuracyMetres: max(location.horizontalAccuracy, 0), timestamp: location.timestamp)
+                                    accuracyMetres: max(location.horizontalAccuracy, 0), timestamp: location.timestamp,
+                                    speed: location.speed)
         lastPuck = state
-        puckFeed.push(state)
-        mapView.camera.ease(to: CameraOptions(center: location.coordinate, padding: safeInsets,
-                                              zoom: 15, bearing: 0, pitch: 0), duration: 0.4)
+        // Glided every frame, as on a trip. A placed dot and a 0.4 s ease per fix moved the
+        // dot ahead of the centre once a second and then held still: a step a second.
+        if !isBrowseGliding {
+            glide.start(map: mapView.mapboxMap, feed: puckFeed, fix: state, screen: view.window?.screen)
+            glide.courseUp = false
+            glide.keepsToPath = false
+            glide.maximumTurnRate = .infinity
+            glide.zoomSettleSeconds = 0.4
+            isBrowseGliding = true
+        } else {
+            // The route preview takes the camera; a recentre or the next fix takes it back.
+            if !glide.followsCamera { mapView.camera.cancelAnimations(); glide.resumeFollowing() }
+            glide.setFix(state)
+        }
+        glide.setTarget(browseCamera(at: location.coordinate), fix: state)
+    }
+
+    private func browseCamera(at coordinate: CLLocationCoordinate2D) -> CameraOptions {
+        CameraOptions(center: coordinate, padding: safeInsets, zoom: browseZoom, bearing: 0, pitch: 0)
     }
 
     func zoom(by factor: Double) {
         guard factor.isFinite, factor > 0 else { return }
+        if isBrowseGliding, glide.followsCamera, let lastPuck {
+            // The glide owns the camera here; an ease of its own would fight it.
+            browseZoom = min(20, max(3, browseZoom - log2(factor)))
+            glide.setTarget(browseCamera(at: lastPuck.coordinate), fix: lastPuck)
+            return
+        }
         mapView.camera.ease(to: CameraOptions(zoom: min(22, max(0, mapView.mapboxMap.cameraState.zoom - log2(factor)))),
                             duration: 0.3)
     }

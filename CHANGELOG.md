@@ -6,6 +6,13 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 50 - 2026-11-17
+
+### Fixed
+
+- **The blue dot glides on the car's browse map.** With no trip, the dot was placed at each GPS fix and the map eased after it for 0.4 s, so the dot jumped ahead once a second and then sat still. It now moves every frame, as it does during a trip.
+- **Zoom on the car's browse map stays where you put it.** Each fix reset the zoom to 15, undoing + and - within a second.
+
 ## [1.0.0] build 49 - 2026-11-16
 
 Build 48 froze on a real car screen a few seconds after Kova opened (iPhone on iOS 27.3 beta 1), and CarPlay dropped. No Kova crash was recorded; Apple's CarPlay daemon (carkitd) was overloaded at the time. On the desk CarPlay Simulator over a cable, build 48 did not freeze in about 10 minutes of browsing and simulated driving.
