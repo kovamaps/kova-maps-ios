@@ -14,7 +14,9 @@ final class RouteRoadMatcherLiveTests: XCTestCase {
         let routes = try await AppleRoutesService().computeRoutes(
             from: .init(latitude: 28.6560, longitude: -81.8040), to: destination, stops: [], transportType: .automobile)
         let apple = try XCTUnwrap(routes.first)
+        let started = Date()
         let matched = await RouteRoadMatcher.matched(apple, budget: 10)
+        print("LIVE took \(Date().timeIntervalSince(started)) s for \(apple.coordinates.count) points")
         // Mapbox's own route here is on the southbound carriageway; these points are on it.
         let southbound = [CLLocationCoordinate2D(latitude: 28.637215, longitude: -81.78095),
                           CLLocationCoordinate2D(latitude: 28.634177, longitude: -81.775926)]
