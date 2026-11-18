@@ -373,8 +373,6 @@ final class CarPlayMapViewController: UIViewController {
         // On a trip the next fix brings the follow padding, worked out from these insets.
     }
 
-    /// `others` are the routes not chosen in a trip preview, drawn grey under the chosen one,
-    /// as Apple's and Google's previews do.
     /// Off the car's screen (its Dashboard or another app in front): the map comes out of the
     /// window, so Mapbox stops drawing it, and the glide stops ticking. Only one Kova map draws
     /// on the car at a time: build 48 froze a car with two.
@@ -389,6 +387,8 @@ final class CarPlayMapViewController: UIViewController {
         }
     }
 
+    /// `others` are the routes not chosen in a trip preview, drawn grey under the chosen one,
+    /// as Apple's and Google's previews do.
     func draw(route coordinates: [CLLocationCoordinate2D], others: [[CLLocationCoordinate2D]] = []) {
         routeCoordinates = coordinates
         // A preview is framed round every route on offer, so the grey ones can be compared and
@@ -416,6 +416,7 @@ final class CarPlayMapViewController: UIViewController {
     /// Called when the car disconnects.
     func tearDown() {
         isTornDown = true
+        CarScreen.shared.routeCoordinates = []
         speedExpiry?.cancel()
         if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
         glide.stop()
@@ -454,7 +455,10 @@ final class CarPlayMapViewController: UIViewController {
         // Closing on a turn, in as Apple's car map does, so the street to take is plain to see:
         // down to 250 m of road ahead at the turn itself, back out once it is behind.
         guard let toTurn, toTurn.isFinite, toTurn >= 0 else { return cruising }
-        return min(cruising, max(250, toTurn + 150))
+        // Never closer than 15 seconds of road: at 70 mph a 250 m view is 8 s, and every
+        // highway step boundary would pull the map in that far.
+        let floor = min(cruising, max(250, speed * 15))
+        return min(cruising, max(floor, toTurn + 150))
     }
 
     /// The guidance card and the arrival card sit down the left of the screen, this wide at most.
@@ -528,7 +532,10 @@ final class CarPlayMapViewController: UIViewController {
         let bearing = Self.followBearing(matchedCourse: matchedCourse, course: location.course,
                                          speed: location.speed, heading: heading)
         puckFeed.routeLine.set(route)
-        if let route, route.coordinates.count != CarScreen.shared.routeCoordinates.count {
+        // The line itself compared: a route redrawn on the map's roads keeps its id and may keep
+        // its point count.
+        if let route, route.coordinates.count != CarScreen.shared.routeCoordinates.count
+            || !zip(route.coordinates, CarScreen.shared.routeCoordinates).allSatisfy({ $0.latitude == $1.latitude && $0.longitude == $1.longitude }) {
             CarScreen.shared.routeCoordinates = route.coordinates
         }
         let onRoad = matched ?? location.coordinate

@@ -167,10 +167,8 @@ final class CarPlayController: NSObject {
         zoomOut.image = UIImage(systemName: "minus")
 
         guard navigationSession == nil else {
-            // On a trip: one button, whole route and back. Nothing in the bar, so the turn card
-            // and the arrival panel are the only other things over the map. The zoom pair was
-            // here too; the driving view picks its own zoom, and three buttons down the right
-            // edge covered road a driver would rather see.
+            // On a trip: whole route and back, zoom in and out (on top of the automatic zoom,
+            // as Apple's car map has them), and the voice: CarPlay's limit of four.
             let overview = CPMapButton { [weak self] _ in self?.toggleOverview() }
             overview.image = UIImage(systemName: isShowingOverview
                                      ? "location.north.line.fill"
@@ -246,7 +244,20 @@ final class CarPlayController: NSObject {
         // Taken either way: one tapped as a trip began is not kept to run on some later connect.
         guard !isTornDown, let action = CarDashboardShortcut.take(), navigationSession == nil else { return }
         switch action {
-        case let .place(coordinate, name): previewTrip(to: coordinate, named: name)
+        case let .place(coordinate, name):
+            // Fresh from the Dashboard there may be no fix yet: wait for one (10 s at most)
+            // rather than spend the tap on "Waiting for your location".
+            Task { @MainActor [weak self] in
+                for _ in 0..<20 {
+                    guard let self, !self.isTornDown, self.navigationSession == nil else { return }
+                    if self.locationManager.currentLocation != nil {
+                        self.previewTrip(to: coordinate, named: name)
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(500))
+                }
+                self?.previewTrip(to: coordinate, named: name)
+            }
         case .favorites: presentFavorites()
         }
     }

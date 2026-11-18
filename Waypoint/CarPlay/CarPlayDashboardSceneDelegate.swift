@@ -54,8 +54,10 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         mapViewController = nil
     }
 
-    func sceneDidBecomeActive(_ scene: UIScene) { mapViewController?.setShowing(true) }
-    func sceneWillResignActive(_ scene: UIScene) { mapViewController?.setShowing(false) }
+    // Foreground and background, not active and inactive: Siri, a call or a notification over
+    // the Dashboard makes it inactive but it is still on show.
+    func sceneWillEnterForeground(_ scene: UIScene) { mapViewController?.setShowing(true) }
+    func sceneDidEnterBackground(_ scene: UIScene) { mapViewController?.setShowing(false) }
 
     /// Shown on the card when no trip is running. A tap opens Kova on the car with the trip
     /// to that place ready to go.

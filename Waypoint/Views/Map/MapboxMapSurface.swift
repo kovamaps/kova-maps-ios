@@ -848,6 +848,9 @@ final class MapboxGlideDriver: NSObject {
         let link = screen?.displayLink(withTarget: self, selector: #selector(tick(_:)))
             ?? CADisplayLink(target: self, selector: #selector(tick(_:)))
         link.preferredFrameRateRange = frameRateRange
+        // Started while off the screen (a trip begun on the phone with the car's Dashboard
+        // showing): it waits paused until the map shows.
+        link.isPaused = isSuspended
         link.add(to: .main, forMode: .common)
         self.link = link
         observeThrottling()

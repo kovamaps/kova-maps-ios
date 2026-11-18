@@ -38,8 +38,6 @@
 	<string>Kova Maps uses the microphone for voice search.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Kova Maps uses speech recognition to turn your voice into a search query.</string>
-	<key>CPSupportsDashboardNavigationScene</key>
-	<true/>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

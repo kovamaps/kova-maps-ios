@@ -136,6 +136,8 @@ final class CarPlaySceneTests: XCTestCase {
         XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 31), 1_100, "70 mph")
         // Closing on a turn the view comes in; far from one it is the cruising distance.
         XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 31, toTurn: 2_000), 1_100)
+        // At 70 mph a step boundary 100 m off does not pull the view in past 15 s of road.
+        XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 31, toTurn: 100), 465)
         XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 11, toTurn: 200), 350)
         XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 11, toTurn: 0), 250)
         XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 11, toTurn: -1), 550, "no turn known")
