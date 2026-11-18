@@ -6,6 +6,17 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 55 - 2026-11-18
+
+CarPlay review round 1 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5).
+
+### Fixed
+
+- **Only one Kova map draws on the car.** The car's main map comes out of the window and its glide pauses while the Dashboard (or another app) is in front, and a trip started from the phone in that state waits paused.
+- **The Dashboard card shows the trip's route line**, and stays on show under Siri, calls and notifications.
+- **Home and Favorites on the Dashboard card** wait for the car's map (and, for Home, a location fix) instead of being lost; a tap more than 30 seconds old is dropped.
+- **Zoom:** a new trip starts from the automatic zoom; the zoom-in for a turn never comes closer than 15 seconds of road, so highway step changes don't pull the map in.
+
 ## [1.0.0] build 54 - 2026-11-18
 
 ### Fixed
