@@ -356,7 +356,17 @@ final class CarPlayMapViewController: UIViewController {
         // Tucked into the corners: scaled to half size they sit inset from where they are put.
         mapView.ornaments.options.logo.margins = CGPoint(x: insets.left - 14, y: insets.bottom - 2)
         mapView.ornaments.options.attributionButton.margins = CGPoint(x: insets.right - 4, y: insets.bottom - 4)
-        mapView.mapboxMap.setCamera(to: CameraOptions(padding: insets))
+        // Whoever owns the camera takes the new insets; a raw padding write lost the preview's
+        // card clearance and was undone by a running glide's old target.
+        let routeOnShow = routeCoordinates.count > 1 && (!glide.followsCamera || (!isGliding && !isBrowseGliding))
+        if routeOnShow {
+            showWholeRoute()
+        } else if isBrowseGliding, let lastPuck {
+            glide.setTarget(browseCamera(at: lastPuck.coordinate), fix: lastPuck)
+        } else if !isGliding {
+            mapView.mapboxMap.setCamera(to: CameraOptions(padding: insets))
+        }
+        // On a trip the next fix brings the follow padding, worked out from these insets.
     }
 
     /// `others` are the routes not chosen in a trip preview, drawn grey under the chosen one,
@@ -547,6 +557,8 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     func center(on location: CLLocation) {
+        // A fix on its way when the car went: a new display link here would outlive the car.
+        guard !isTornDown else { return }
         setDriving(false)
         plantTrees(around: location.coordinate)
         green.refresh(around: location.coordinate)
@@ -554,7 +566,9 @@ final class CarPlayMapViewController: UIViewController {
         let state = MapboxPuckState(coordinate: location.coordinate, bearing: location.course >= 0 ? location.course : nil,
                                     isNavigating: false, headingAccuracy: 30,
                                     accuracyMetres: max(location.horizontalAccuracy, 0), timestamp: location.timestamp,
-                                    speed: location.speed)
+                                    // No speed (indoors, a fix not from GPS) counts as stopped, so the
+                                    // glide holds still and rests instead of chasing GPS wander.
+                                    speed: location.speed >= 0 ? location.speed : 0)
         lastPuck = state
         // Glided every frame, as on a trip. A placed dot and a 0.4 s ease per fix moved the
         // dot ahead of the centre once a second and then held still: a step a second.
@@ -566,7 +580,7 @@ final class CarPlayMapViewController: UIViewController {
             glide.zoomSettleSeconds = 0.4
             isBrowseGliding = true
         } else {
-            // The route preview takes the camera; a recentre or the next fix takes it back.
+            // Back from the whole-route view (a recentre); a preview keeps fixes from coming here.
             if !glide.followsCamera { mapView.camera.cancelAnimations(); glide.resumeFollowing() }
             glide.setFix(state)
         }
@@ -612,7 +626,8 @@ struct CarSpeedBadge: View {
                     .foregroundStyle(isOver ? Color(red: 1, green: 0.38, blue: 0.33) : .white)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.black.opacity(0.55), in: .capsule)
+                    // Near-solid: at 0.55 map labels showed through and read as part of the number.
+                    .background(Color(white: 0.08).opacity(0.92), in: .capsule)
             }
         }
         .fixedSize()

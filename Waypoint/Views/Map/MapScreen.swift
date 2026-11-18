@@ -780,8 +780,22 @@ struct MapScreen: View {
             // on its built-in starting point (lower Manhattan). Seen on 2026-11-15: a trip
             // ended in Florida and the phone came back looking at New York. Give it somewhere
             // to open: where the phone is.
-            guard !hasIt, let location = viewModel.currentLocation else { return }
-            viewModel.centerCamera(on: location.coordinate)
+            guard !hasIt else { return }
+            // What brought the map back is what it opens on. Its own camera move was sent to a
+            // map that did not exist yet, and a new map does not see a starting value change.
+            // So it opens there at once, then flies to the framing once the new map is up.
+            if let guide = searchViewModel.activeGuide {
+                if let first = guide.stops.first { viewModel.centerCamera(on: first.coordinate) }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    if let current = searchViewModel.activeGuide, current.id == guide.id,
+                       searchViewModel.selectedResult == nil { fitGuide(current) }
+                }
+            } else if let place = searchViewModel.selectedResult {
+                viewModel.centerCamera(on: place.coordinate)
+            } else if let location = viewModel.currentLocation {
+                viewModel.centerCamera(on: location.coordinate)
+            }
         }
         .overlay { carTripOverlay }
         // A notice belongs to the trip it happened on. Here, on the screen itself, and not on the
@@ -1204,6 +1218,7 @@ struct MapScreen: View {
     private var carIsShowingTheMap: Bool {
         CarScreen.shared.isConnected && !phoneMapWhileCar && !navigationViewModel.isActive
             && !isShowingSearchScreen && !isSearching && searchViewModel.selectedResult == nil && !directionsViewModel.isActive
+            && searchViewModel.activeGuide == nil
     }
 
     private var carHasTheMap: Bool {

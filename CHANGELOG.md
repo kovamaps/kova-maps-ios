@@ -6,6 +6,17 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 51 - 2026-11-17
+
+Round 15 review fixes (GPT 6.1 Sol, Opus 5.5, GPT 6 Astra).
+
+### Fixed
+
+- **A parked car's map rests.** A fix with no speed (indoors, not from GPS) kept the car's browse glide chasing GPS wander, redrawing the map every frame while parked. No speed now counts as stopped.
+- **The car's map keeps its framing when its safe area changes.** A route preview or overview refits with room for the card; the browse map takes the new insets without a jump.
+- **A guide opened on the phone while a car is connected has its map.** The phone's map comes back for a guide, and a guide or a picked place opens on itself, not on your location.
+- The speed under the car's limit sign has a near-solid backing, so map labels no longer show through it.
+
 ## [1.0.0] build 50 - 2026-11-17
 
 ### Fixed

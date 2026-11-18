@@ -87,5 +87,6 @@ public release once every platform is on it.
 | 48 | 1.0.0 | 2026-11-15 | Tag `ios-v1.0.0-b48`. Car map: building shapes, route alternatives in the preview, exit numbers on the turn card. Build 47 is the public one (8.5 from all three reviewers) |
 | 49 | 1.0.0 | 2026-11-16 | Tag `ios-v1.0.0-b49`. Car freeze fix: one map while a car is connected, car building layers off by default |
 | 50 | 1.0.0 | 2026-11-17 | Tag `ios-v1.0.0-b50`. Car browse map: the dot glides every frame; zoom buttons hold |
+| 51 | 1.0.0 | 2026-11-17 | Tag `ios-v1.0.0-b51`. Round 15 fixes: parked car map rests, safe-area framing, guide map with a car connected |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.
