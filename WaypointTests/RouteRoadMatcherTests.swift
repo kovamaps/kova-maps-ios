@@ -154,7 +154,8 @@ extension RouteRoadMatcherTests {
         let matchedOut = (0...20).map { pt(Double($0) * 50, 20) }
         let matched = matchedOut + appleOut.reversed().dropFirst()
         var route = RouteOption(coordinates: apple, travelTime: 60, distanceMeters: 2000, summary: "", transitSteps: [])
-        route.steps = [RouteStep(instruction: "Keep right", distanceMeters: 300), RouteStep(instruction: "Turn", distanceMeters: 1000)]
+        // Step one: 300 m out to the end (1000 m) and back to 300 m, 1400 m. Step two from there.
+        route.steps = [RouteStep(instruction: "Keep right", distanceMeters: 1400), RouteStep(instruction: "Turn", distanceMeters: 300)]
         route.steps[0].startCoordinate = pt(300, 0)     // outbound, 300 m out
         route.steps[1].startCoordinate = pt(300, 0)     // the same spot on the way back
         let moved = try XCTUnwrap(route.replacingCoordinates(with: matched))
@@ -183,11 +184,31 @@ extension RouteRoadMatcherTests {
         let out = stride(from: 0.0, through: 1000, by: 100).map { p($0, 0) }
         let line = out + out.reversed().dropFirst()
         var route = RouteOption(coordinates: line, travelTime: 60, distanceMeters: 2000, summary: "", transitSteps: [])
-        route.steps = [RouteStep(instruction: "Out", distanceMeters: 300), RouteStep(instruction: "Back", distanceMeters: 1400)]
+        // Step one runs from 300 m out to the end and back to 300 m (1400 m); step two starts there.
+        route.steps = [RouteStep(instruction: "Out", distanceMeters: 1400), RouteStep(instruction: "Back", distanceMeters: 300)]
         route.steps[0].startCoordinate = p(300, 0)
         route.steps[1].startCoordinate = p(300, 0)
         let moved = try XCTUnwrap(route.replacingCoordinates(with: line))
         let indices = try XCTUnwrap(moved.stepVertexIndices)
         XCTAssertEqual(indices, [3, 17])
+    }
+}
+
+extension RouteRoadMatcherTests {
+    /// Arriving at a stop and setting off again: two steps at one spot share its vertex, and
+    /// the match is not refused for it.
+    func testArriveAndDepartShareTheStop() throws {
+        let line = stride(from: 0.0, through: 1000, by: 100).map { p($0, 0) }
+        var route = RouteOption(coordinates: line, travelTime: 60, distanceMeters: 1000, summary: "", transitSteps: [])
+        route.steps = [RouteStep(instruction: "Head north", distanceMeters: 500),
+                       RouteStep(instruction: "Arrive at stop", distanceMeters: 0),
+                       RouteStep(instruction: "Continue north", distanceMeters: 500)]
+        route.steps[0].startCoordinate = p(0, 0)
+        route.steps[1].startCoordinate = p(500, 0)
+        route.steps[2].startCoordinate = p(500, 0)
+        route.stopIndices = [5]
+        let moved = try XCTUnwrap(route.replacingCoordinates(with: line.map { p(($0.latitude - 28.6) * 111_320, 15) }))
+        XCTAssertEqual(moved.stepVertexIndices, [0, 5, 5])
+        XCTAssertEqual(moved.stopIndices, [5])
     }
 }

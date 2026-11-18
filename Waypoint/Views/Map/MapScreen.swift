@@ -2198,7 +2198,7 @@ struct MapScreen: View {
         let start = navigationViewModel.progressIndex
         Task {
             guard let spans = await AppleTrafficEstimator.shared.spans(along: route.coordinates, from: start) else { return }
-            navigationViewModel.updateCongestion(spans, forRouteID: route.id)
+            navigationViewModel.updateCongestion(spans, forRouteID: route.id, on: route.coordinates)
         }
     }
 
@@ -2218,8 +2218,9 @@ struct MapScreen: View {
             let better = await RouteRoadMatcher.matched(route, budget: RouteRoadMatcher.timeout)
             guard navigationViewModel.isActive, !isRerouting, navigationViewModel.tripGeneration == trip,
                   navigationViewModel.route?.id == route.id else { return }
-            if better.coordinates != route.coordinates { navigationViewModel.replaceGeometry(of: better) }
-            else if !better.roadMatchPending { navigationViewModel.replaceGeometry(of: better) }
+            navigationViewModel.replaceGeometry(of: better)
+            // Traffic for the new line now, not in three minutes: the swap cleared it.
+            if better.coordinates != route.coordinates { lastTrafficRefresh = .distantPast }
         }
     }
 

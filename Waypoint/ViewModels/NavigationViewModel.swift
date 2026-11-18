@@ -402,8 +402,12 @@ final class NavigationViewModel {
     }
 
     /// Replaces the traffic colouring on the route being driven, without touching guidance.
-    func updateCongestion(_ spans: [CongestionSpan], forRouteID routeID: RouteOption.ID) {
+    func updateCongestion(_ spans: [CongestionSpan], forRouteID routeID: RouteOption.ID,
+                          on coordinates: [CLLocationCoordinate2D]? = nil) {
         guard route?.id == routeID else { return }
+        // Spans index the line they were worked out on; after a geometry swap (same id, new
+        // line) they would land in the wrong places.
+        if let coordinates, coordinates != route?.coordinates { return }
         route?.congestionSpans = spans
     }
 

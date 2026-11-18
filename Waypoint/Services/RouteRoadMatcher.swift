@@ -487,19 +487,35 @@ extension RouteOption {
         // line is found walking forward from the last, as navigation does, and a stop's is its
         // own index, so a junction passed twice keeps each visit apart.
         var anchors: [(anchor: Anchor, oldIndex: Int, coordinate: CLLocationCoordinate2D)] = []
+        // Where the next step should start: the last one's start plus that step's length (a
+        // step's line leads from its start to the next). Two steps at one spot (arriving at a
+        // stop, then setting off) share a vertex; the way back past an earlier spot is far on.
+        var cumulativeOld = [0.0]
+        for (a, b) in zip(coordinates, coordinates.dropFirst()) {
+            cumulativeOld.append(cumulativeOld[cumulativeOld.count - 1] + RouteRoadMatcher.distance(a, b))
+        }
         var from = 0
+        var expectedAlong = 0.0
         for (n, step) in steps.enumerated() {
             guard let start = step.startCoordinate, from < coordinates.count else { continue }
-            // Each step after the one before: two steps at the same spot (the way out and the
-            // way back) are two visits.
-            let first = anchors.isEmpty ? from : min(from + 1, coordinates.count - 1)
-            var best = first, bestDistance = CLLocationDistance.infinity
-            for i in first..<coordinates.count {
+            let slack = max(60, (n > 0 ? steps[n - 1].distanceMeters : 0) * 0.2)
+            var best = -1, bestDistance = CLLocationDistance.infinity
+            for i in from..<coordinates.count {
+                if cumulativeOld[i] > expectedAlong + slack { break }
+                guard cumulativeOld[i] >= expectedAlong - slack else { continue }
                 let d = RouteRoadMatcher.distance(coordinates[i], start)
                 if d < bestDistance { best = i; bestDistance = d }
-                if d < 1 { break }
+            }
+            if best < 0 || bestDistance > RouteRoadMatcher.maxDeviation {
+                // Not where its length says: the nearest from here on, as navigation does.
+                best = from; bestDistance = .infinity
+                for i in from..<coordinates.count {
+                    let d = RouteRoadMatcher.distance(coordinates[i], start)
+                    if d < bestDistance { best = i; bestDistance = d }
+                }
             }
             from = best
+            expectedAlong = cumulativeOld[best] + step.distanceMeters
             anchors.append((.step(n), best, start))
         }
         for (n, index) in stopIndices.enumerated() where coordinates.indices.contains(index) {
