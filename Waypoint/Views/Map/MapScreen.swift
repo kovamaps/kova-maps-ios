@@ -136,6 +136,8 @@ struct MapScreen: View {
     /// Set when a reroute couldn't be computed, so the retry can fire the moment the connection
     /// comes back rather than waiting for the driver to drift off the route again.
     @State private var needsRerouteRetry = false
+    @State private var lastRoadMatchTry = Date.distantPast
+    @State private var roadMatchRetries = 0
     @State private var navigationNotifications = NavigationNotificationService()
     private var isRerouting: Bool { navigationViewModel.rerouter.isRunning }
     @State private var phoneRerouteHandler = UUID()
@@ -520,6 +522,7 @@ struct MapScreen: View {
                         cameraAlert = nil
                     }
                     checkForFasterRouteIfDue(from: location)
+                    finishRoadMatchingIfDue()
                     refreshTrafficIfDue()
                     if let route = navigationViewModel.route {
                         ActiveTripStore.shared.save(
@@ -766,6 +769,7 @@ struct MapScreen: View {
         }
         .onChange(of: navigationViewModel.tripGeneration) { _, _ in
             fasterRoute = nil
+            roadMatchRetries = 0
             // A new trip starts with a clean slate; left set, it muted that trip's first failure.
             needsRerouteRetry = false
         }
@@ -2147,6 +2151,7 @@ struct MapScreen: View {
 
     private func adoptActiveRoute(_ newRoute: RouteOption) {
         fasterRoute = nil
+        roadMatchRetries = 0
         // A new route has no colouring yet; let the next fix measure it instead of waiting minutes.
         lastTrafficRefresh = .distantPast
         needsRerouteRetry = false
@@ -2200,6 +2205,24 @@ struct MapScreen: View {
     /// Apple re-checks traffic as you drive and offers a quicker way when one opens up. Every
     /// couple of minutes the remaining trip is re-planned with live traffic; a route that saves
     /// at least two minutes (and a noticeable share of what's left) is offered, not forced.
+    /// Stretches of the route that could not be put on the map's roads in time are tried again
+    /// a minute apart, three times at most, and swapped in quietly when they land.
+    private func finishRoadMatchingIfDue() {
+        guard navigationViewModel.travelMode == .automobile, navigationViewModel.isActive, !isRerouting,
+              let route = navigationViewModel.route, route.roadMatchPending,
+              roadMatchRetries < 3, Date().timeIntervalSince(lastRoadMatchTry) > 60 else { return }
+        lastRoadMatchTry = Date()
+        roadMatchRetries += 1
+        let trip = navigationViewModel.tripGeneration
+        Task {
+            let better = await RouteRoadMatcher.matched(route, budget: RouteRoadMatcher.timeout)
+            guard navigationViewModel.isActive, !isRerouting, navigationViewModel.tripGeneration == trip,
+                  navigationViewModel.route?.id == route.id else { return }
+            if better.coordinates != route.coordinates { navigationViewModel.replaceGeometry(of: better) }
+            else if !better.roadMatchPending { navigationViewModel.replaceGeometry(of: better) }
+        }
+    }
+
     private func checkForFasterRouteIfDue(from location: CLLocation) {
         guard navigationViewModel.travelMode == .automobile, navigationViewModel.isActive,
               !isRerouting, fasterRoute == nil,
@@ -2236,7 +2259,10 @@ struct MapScreen: View {
             let saved = remaining - best.travelTime
             guard saved >= 120, saved >= remaining * 0.08 else { return }
             let offered = await RouteRoadMatcher.matched(best, budget: RouteRoadMatcher.timeout)
-            guard navigationViewModel.isActive, navigationViewModel.tripGeneration == tripAsked,
+            // Matching takes a moment: everything that stops an offer is checked again.
+            guard navigationViewModel.isActive, !isRerouting, fasterRoute == nil,
+                  !navigationViewModel.hasAnnouncedArrival,
+                  navigationViewModel.tripGeneration == tripAsked,
                   navigationViewModel.itineraryRevision == stopsAsked else { return }
             let offer = FasterRouteOffer(route: offered, savedSeconds: saved, trip: tripAsked, stopsRevision: stopsAsked)
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { fasterRoute = offer }

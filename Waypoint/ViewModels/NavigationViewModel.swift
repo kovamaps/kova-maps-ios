@@ -368,6 +368,17 @@ final class NavigationViewModel {
         announceFirstStep(of: newRoute)
     }
 
+    /// The same route on better geometry (stretches put on the map's roads after the trip
+    /// started): guidance carries on where it was, with no "Rerouting".
+    func replaceGeometry(of newRoute: RouteOption) {
+        guard let route, newRoute.id == route.id else { return }
+        self.route = newRoute
+        progressIndex = 0
+        lastDrawPoint = nil
+        cacheGeometry(of: newRoute)
+        rebuildDrawableSegments()
+    }
+
     /// Replaces the traffic colouring on the route being driven, without touching guidance.
     func updateCongestion(_ spans: [CongestionSpan], forRouteID routeID: RouteOption.ID) {
         guard route?.id == routeID else { return }

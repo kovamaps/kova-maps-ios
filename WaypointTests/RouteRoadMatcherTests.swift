@@ -45,20 +45,20 @@ final class RouteRoadMatcherTests: XCTestCase {
         XCTAssertFalse(RouteRoadMatcher.accepts(line(30), against: apple))
     }
 
-    func testReplacingCoordinatesKeepsIdAndFindsStops() {
+    func testReplacingCoordinatesKeepsIdAndFindsStops() throws {
         var route = RouteOption(coordinates: line(10), travelTime: 60, distanceMeters: 450, summary: "", transitSteps: [])
         route.stopIndices = [4]
-        let moved = route.replacingCoordinates(with: line(19, step: 25))
+        let moved = try XCTUnwrap(route.replacingCoordinates(with: line(19, step: 25)))
         XCTAssertEqual(moved.id, route.id)
         XCTAssertEqual(moved.stopIndices, [8])
     }
 
-    func testTurnsArePutOnTheNewLine() {
+    func testTurnsArePutOnTheNewLine() throws {
         var route = RouteOption(coordinates: line(3, step: 500), travelTime: 60, distanceMeters: 1000, summary: "", transitSteps: [])
         route.steps = [RouteStep(instruction: "Turn", distanceMeters: 300)]
         // A turn 300 m along, between two vertices 500 m apart, on a line 20 m over.
         route.steps[0].startCoordinate = line(2, step: 300)[1]
-        let moved = route.replacingCoordinates(with: line(3, step: 500, east: 20))
+        let moved = try XCTUnwrap(route.replacingCoordinates(with: line(3, step: 500, east: 20)))
         let start = moved.steps[0].startCoordinate!
         XCTAssertTrue(moved.coordinates.contains { RouteRoadMatcher.distance($0, start) < 0.01 }, "a vertex of its own")
         XCTAssertEqual(RouteRoadMatcher.distance(start, line(2, step: 300, east: 20)[1]), 0, accuracy: 0.5)
@@ -127,13 +127,40 @@ extension RouteRoadMatcherTests {
         XCTAssertFalse(RouteRoadMatcher.accepts(loop, against: apple))
     }
 
-    func testStopPassedTwiceKeepsItsVisit() {
+    func testStopPassedTwiceKeepsItsVisit() throws {
         // Out to a turnaround and back the same way, with a stop on the way back.
         let out = north(10)
         let back = Array(out.reversed().dropFirst())
         var route = RouteOption(coordinates: out + back, travelTime: 60, distanceMeters: 900, summary: "", transitSteps: [])
         route.stopIndices = [14]   // on the way back, at the same spot as index 4
-        let moved = route.replacingCoordinates(with: out + back)
+        let moved = try XCTUnwrap(route.replacingCoordinates(with: out + back))
         XCTAssertEqual(moved.stopIndices, [14])
+    }
+}
+
+extension RouteRoadMatcherTests {
+    /// Out and back along a divided road, Apple's outbound line on the far carriageway (as on the
+    /// Turnpike): the outbound turn must stay on the outbound leg, not jump to the return leg
+    /// that runs right over Apple's point.
+    func testOutboundTurnStaysOnTheWayOut() throws {
+        let k = 111_320 * cos(28.6 * .pi / 180)
+        func pt(_ n: Double, _ e: Double) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(latitude: 28.6 + n / 111_320, longitude: -81.8 + e / k)
+        }
+        // Apple: out along e = 0 (really the return carriageway), back along e = 0.
+        let appleOut = (0...20).map { pt(Double($0) * 50, 0) }
+        let apple = appleOut + appleOut.reversed().dropFirst()
+        // Matched: out along e = 20 (the correct side), back along e = 0.
+        let matchedOut = (0...20).map { pt(Double($0) * 50, 20) }
+        let matched = matchedOut + appleOut.reversed().dropFirst()
+        var route = RouteOption(coordinates: apple, travelTime: 60, distanceMeters: 2000, summary: "", transitSteps: [])
+        route.steps = [RouteStep(instruction: "Keep right", distanceMeters: 300), RouteStep(instruction: "Turn", distanceMeters: 1000)]
+        route.steps[0].startCoordinate = pt(300, 0)     // outbound, 300 m out
+        route.steps[1].startCoordinate = pt(300, 0)     // the same spot on the way back
+        let moved = try XCTUnwrap(route.replacingCoordinates(with: matched))
+        let first = try XCTUnwrap(moved.steps[0].startCoordinate)
+        let second = try XCTUnwrap(moved.steps[1].startCoordinate)
+        XCTAssertEqual(RouteRoadMatcher.distance(first, pt(300, 20)), 0, accuracy: 1, "outbound turn on the outbound leg")
+        XCTAssertEqual(RouteRoadMatcher.distance(second, pt(300, 0)), 0, accuracy: 1, "return turn on the return leg")
     }
 }

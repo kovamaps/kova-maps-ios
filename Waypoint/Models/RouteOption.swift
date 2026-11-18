@@ -36,6 +36,9 @@ struct RouteOption: Identifiable {
     /// Set when this route still runs through somewhere a problem has been reported, which only
     /// happens when every alternate does — see `AppleRoutesService.preferring(_:avoiding:)`.
     var passesReportedIncident: Bool = false
+    /// Some stretches of this driving route could not be put on the map's roads in time (no
+    /// network, or the time ran out), so they are still Apple's line; tried again on the way.
+    var roadMatchPending: Bool = false
     /// True when the provider's own steps include a stretch on foot — a bike route through a park
     /// path or across a bridge walkway, say. Read from the steps' travel modes, never assumed.
     var requiresWalking: Bool = false
