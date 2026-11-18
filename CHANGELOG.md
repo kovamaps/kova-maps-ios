@@ -6,6 +6,12 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 54 - 2026-11-18
+
+### Fixed
+
+- **Kova's CarPlay Dashboard card.** Build 53 on the CarPlay Simulator never showed Kova's map on the Dashboard: the setting that turns it on sat outside the scene section of Info.plist, where CarPlay looks for it, and the card's connect and disconnect methods now carry the exact Objective-C names CarPlay calls (they are optional, so a mismatch fails silently). The card logs when it connects.
+
 ## [1.0.0] build 53 - 2026-11-18
 
 On a drive down Florida's Turnpike (build 51) the route and the dot were drawn on the carriageway coming the other way: a picture that tells a driver to cross into oncoming traffic. Routes come from Apple and are drawn on Mapbox's map, which is built from different road data; on a 2.4 km stretch near US-27 Apple's line runs 20 m to the left, on Mapbox's other carriageway. Reviewed over six rounds by GPT 6.1 Sol, GPT 6 Astra, Opus 5.5 and Fable 5.2 (final: 8.5 to 9 on correctness, smoothness and polish).

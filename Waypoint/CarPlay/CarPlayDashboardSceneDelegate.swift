@@ -1,5 +1,6 @@
 import CarPlay
 import Observation
+import OSLog
 import MapboxMaps
 import UIKit
 
@@ -28,9 +29,13 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         }
     }
 
+    // The Objective-C names pinned: these methods are optional, so a Swift name that did not
+    // map to them would simply never be called, with no error anywhere.
+    @objc(templateApplicationDashboardScene:didConnectDashboardController:toWindow:)
     func templateApplicationDashboardScene(_ scene: CPTemplateApplicationDashboardScene,
                                            didConnect dashboardController: CPDashboardController,
                                            to window: UIWindow) {
+        Logger(subsystem: "com.danielguzman.waypoint", category: "CarPlayDashboard").notice("Dashboard card connected")
         _ = RemoteConfigService.shared
         guard RemoteFlags.allows(.carPlay) else { return }
         let controller = CarPlayDashboardMapViewController()
@@ -41,6 +46,7 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         observeFavorites()
     }
 
+    @objc(templateApplicationDashboardScene:didDisconnectDashboardController:fromWindow:)
     func templateApplicationDashboardScene(_ scene: CPTemplateApplicationDashboardScene,
                                            didDisconnect dashboardController: CPDashboardController,
                                            from window: UIWindow) {
