@@ -32,6 +32,13 @@ final class RouteRoadMatcherTests: XCTestCase {
         let apple = line(60)
         // The same road 20 m over, as on the Turnpike: used.
         XCTAssertTrue(RouteRoadMatcher.accepts(line(60, east: 20), against: apple))
+        // An out-and-back inside the corridor: refused.
+        let backtrack = Array(line(40)) + Array(line(40).reversed().prefix(10)) + Array(line(60).suffix(30))
+        XCTAssertFalse(RouteRoadMatcher.accepts(backtrack, against: apple))
+        // A turn Apple announces that the match does not pass: refused.
+        let turn = CLLocationCoordinate2D(latitude: apple[30].latitude, longitude: apple[30].longitude)
+        XCTAssertFalse(RouteRoadMatcher.accepts(line(60, east: 30), against: apple, maneuvers: [turn]))
+        XCTAssertTrue(RouteRoadMatcher.accepts(line(60, east: 20), against: apple, maneuvers: [turn]))
         // A parallel street 80 m over: refused.
         XCTAssertFalse(RouteRoadMatcher.accepts(line(60, east: 80), against: apple))
         // Half the stretch missing: refused.
@@ -47,7 +54,8 @@ final class RouteRoadMatcherTests: XCTestCase {
         let first = chunks[0]
         let pieces: [[CLLocationCoordinate2D]?] = [Array(shifted[first.first!...first.last!])] + Array(repeating: nil, count: chunks.count - 1)
         let out = RouteRoadMatcher.assemble(original: apple, samples: samples, chunks: chunks, pieces: pieces)
-        XCTAssertEqual(out.first?.latitude, apple.first?.latitude)
+        // The matched stretch is used whole, its first point included: no step back to Apple's.
+        XCTAssertEqual(out.first?.longitude ?? 0, shifted[0].longitude, accuracy: 1e-9)
         XCTAssertEqual(out.last?.longitude, apple.last?.longitude)
         // The first stretch moved over, the end is Apple's own.
         XCTAssertGreaterThan(RouteRoadMatcher.distance(out[out.count / 8], apple[0]) , 0)
@@ -60,6 +68,17 @@ final class RouteRoadMatcherTests: XCTestCase {
         let moved = route.replacingCoordinates(with: line(19, step: 25))
         XCTAssertEqual(moved.id, route.id)
         XCTAssertEqual(moved.stopIndices, [8])
+    }
+
+    func testTurnsArePutOnTheNewLine() {
+        var route = RouteOption(coordinates: line(3, step: 500), travelTime: 60, distanceMeters: 1000, summary: "", transitSteps: [])
+        route.steps = [RouteStep(instruction: "Turn", distanceMeters: 300)]
+        // A turn 300 m along, between two vertices 500 m apart, on a line 20 m over.
+        route.steps[0].startCoordinate = line(2, step: 300)[1]
+        let moved = route.replacingCoordinates(with: line(3, step: 500, east: 20))
+        let start = moved.steps[0].startCoordinate!
+        XCTAssertTrue(moved.coordinates.contains { RouteRoadMatcher.distance($0, start) < 0.01 }, "a vertex of its own")
+        XCTAssertEqual(RouteRoadMatcher.distance(start, line(2, step: 300, east: 20)[1]), 0, accuracy: 0.5)
     }
 
     func testURLHasOneRadiusPerPoint() {

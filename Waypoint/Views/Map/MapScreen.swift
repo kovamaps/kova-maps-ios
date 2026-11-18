@@ -2279,6 +2279,9 @@ struct MapScreen: View {
             mode: mode
         )
         if mode == .automobile {
+            // A saved route may predate matching onto the map's roads (build 53), and its
+            // traffic is old: fetch a fresh one from here. Until it lands the saved one guides.
+            recomputeActiveRoute()
             speedLimitService.prefetch(along: route.coordinates, metresRemaining: route.distanceMeters)
         }
         viewModel.beginBackgroundTracking(driving: mode == .automobile)
