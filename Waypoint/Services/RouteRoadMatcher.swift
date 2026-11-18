@@ -87,19 +87,33 @@ enum RouteRoadMatcher {
         let chunks = Self.chunks(of: samples, breakingAt: stops)
         let token = Self.token
         let behind = newIndex.indices.contains(skippingBefore) ? newIndex[skippingBefore] : 0
-        let wanted = chunks.indices.filter { (chunks[$0].last ?? 0) > behind }
+        var alongOriginal = [0.0]
+        for (a, b) in zip(original, original.dropFirst()) { alongOriginal.append(alongOriginal[alongOriginal.count - 1] + distance(a, b)) }
+        func span(_ chunk: [Int]) -> ClosedRange<Double> {
+            alongOriginal[chunk.first ?? 0]...alongOriginal[chunk.last ?? 0]
+        }
+        // A retry asks only for what is still waiting (with 200 m to spare either side, as the
+        // line's length shifts a little each time); a first try asks for everything ahead.
+        let waiting = route.roadMatchPendingSpans
+        let wanted = chunks.indices.filter { index in
+            guard (chunks[index].last ?? 0) > behind else { return false }
+            guard route.roadMatchPending, !waiting.isEmpty else { return true }
+            let s = span(chunks[index])
+            return waiting.contains { $0.lowerBound - 200 <= s.upperBound && s.lowerBound <= $0.upperBound + 200 }
+        }
         let outcomes = await fetchAll(wanted.map { chunks[$0].map { original[$0] } }, token: token, budget: budget)
         var pieces = [[CLLocationCoordinate2D]?](repeating: nil, count: chunks.count)
         // Pending: a stretch ahead that got no answer (no network, timed out, rate limited).
         // One Mapbox answered and the checks refused will not change on asking again.
-        var pending = false
+        var pendingSpans: [ClosedRange<Double>] = []
         for (n, index) in wanted.enumerated() {
             switch outcomes[n] {
             case let .matched(line)?: pieces[index] = line
             case .refused?: break
-            case .failed?, nil: pending = true
+            case .failed?, nil: pendingSpans.append(span(chunks[index]))
             }
         }
+        let pending = !pendingSpans.isEmpty
         let maneuvers = route.steps.compactMap(\.startCoordinate)
         let assembled = assemble(original: original, samples: samples, chunks: chunks, pieces: pieces, maneuvers: maneuvers)
         var result = route
@@ -108,6 +122,9 @@ enum RouteRoadMatcher {
             result = moved
         }
         result.roadMatchPending = pending
+        // Kept in metres along the old line; the new one is within a few per cent of it, and
+        // the 200 m margin on a retry covers the difference.
+        result.roadMatchPendingSpans = pendingSpans
         if pending { log.info("Route matching: stretches left as Apple's for now") }
         return result
     }
@@ -520,12 +537,15 @@ extension RouteOption {
         for (n, step) in steps.enumerated() {
             guard let start = step.startCoordinate, from < coordinates.count else { continue }
             let slack = max(60, (n > 0 ? steps[n - 1].distanceMeters : 0) * 0.2)
-            var best = -1, bestDistance = CLLocationDistance.infinity
+            var best = -1, bestDistance = CLLocationDistance.infinity, bestScore = Double.infinity
             for i in from..<coordinates.count {
                 if cumulativeOld[i] > expectedAlong + slack { break }
                 guard cumulativeOld[i] >= expectedAlong - slack else { continue }
                 let d = RouteRoadMatcher.distance(coordinates[i], start)
-                if d < bestDistance { best = i; bestDistance = d }
+                // Of the close ones, the one nearest the expected distance along: on a short
+                // turnaround the way out and the way back are both in the window.
+                let score = d <= 5 ? abs(cumulativeOld[i] - expectedAlong) : 1e9 + d
+                if score < bestScore { best = i; bestDistance = d; bestScore = score }
             }
             if best < 0 || bestDistance > RouteRoadMatcher.maxDeviation {
                 // Not where its length says: the nearest from here on, as navigation does.
@@ -604,6 +624,7 @@ extension RouteRoadMatcher {
         guard line.count > 1, from < line.count - 1 else { return nil }
         let k = cos(p.latitude * .pi / 180)
         var best: (Int, CLLocationCoordinate2D, Double)?
+        var bestScore = Double.infinity
         for i in max(0, from)..<(line.count - 1) {
             if let along, let window, along.count == line.count,
                along[i + 1] < window.lowerBound || along[i] > window.upperBound { continue }
@@ -613,7 +634,18 @@ extension RouteRoadMatcher {
             let vx = bx - ax, vy = by - ay, l = vx * vx + vy * vy
             let t = l == 0 ? 0 : max(0, min(1, -(ax * vx + ay * vy) / l))
             let d = ((ax + t * vx) * (ax + t * vx) + (ay + t * vy) * (ay + t * vy)).squareRoot()
-            if best == nil || d < best!.2 {
+            // In a window, of the places close enough the one nearest the expected distance
+            // along wins: a short turnaround puts the way out and the way back both in reach.
+            let score: Double
+            if let along, let window, along.count == line.count {
+                let at = along[i] + t * (along[i + 1] - along[i])
+                let centre = (window.lowerBound + window.upperBound) / 2
+                score = d <= maxDeviation ? abs(at - centre) : 1e9 + d
+            } else {
+                score = d
+            }
+            if best == nil || score < bestScore {
+                bestScore = score
                 best = (i, CLLocationCoordinate2D(latitude: a.latitude + (b.latitude - a.latitude) * t,
                                                   longitude: a.longitude + (b.longitude - a.longitude) * t), d)
             }

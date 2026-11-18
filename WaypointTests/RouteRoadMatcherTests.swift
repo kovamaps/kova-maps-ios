@@ -212,3 +212,22 @@ extension RouteRoadMatcherTests {
         XCTAssertEqual(moved.stopIndices, [5])
     }
 }
+
+extension RouteRoadMatcherTests {
+    /// GPT 6.1 Sol's round 19 case: 100 m to a turnaround and back, Apple drawing both ways on
+    /// one line, Mapbox's way out 20 m over. The turn at 50 m out stays on the way out.
+    func testShortTurnaroundKeepsTheWayOut() throws {
+        let out = stride(from: 0.0, through: 100, by: 10).map { p($0, 0) }
+        let apple = out + out.reversed().dropFirst()
+        let matched = stride(from: 0.0, through: 100, by: 10).map { p($0, 20) } + out.reversed().dropFirst()
+        var route = RouteOption(coordinates: apple, travelTime: 60, distanceMeters: 200, summary: "", transitSteps: [])
+        route.steps = [RouteStep(instruction: "Start", distanceMeters: 50), RouteStep(instruction: "Keep", distanceMeters: 100),
+                       RouteStep(instruction: "Back", distanceMeters: 50)]
+        route.steps[0].startCoordinate = p(0, 0)
+        route.steps[1].startCoordinate = p(50, 0)    // 50 m out
+        route.steps[2].startCoordinate = p(50, 0)    // the same spot, 150 m along, on the way back
+        let moved = try XCTUnwrap(route.replacingCoordinates(with: matched))
+        XCTAssertEqual(RouteRoadMatcher.distance(moved.steps[1].startCoordinate!, p(50, 20)), 0, accuracy: 1)
+        XCTAssertEqual(RouteRoadMatcher.distance(moved.steps[2].startCoordinate!, p(50, 0)), 0, accuracy: 1)
+    }
+}
