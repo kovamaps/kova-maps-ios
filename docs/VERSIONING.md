@@ -89,5 +89,6 @@ public release once every platform is on it.
 | 50 | 1.0.0 | 2026-11-17 | Tag `ios-v1.0.0-b50`. Car browse map: the dot glides every frame; zoom buttons hold |
 | 51 | 1.0.0 | 2026-11-17 | Tag `ios-v1.0.0-b51`. Round 15 fixes: parked car map rests, safe-area framing, guide map with a car connected |
 | 52 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b52`. CarPlay Dashboard card; trip zoom buttons; closer zoom at turns |
+| 53 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b53`. Routes matched onto the map's roads (wrong-carriageway fix); route width by zoom; logo bottom right in trips |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

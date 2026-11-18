@@ -6,6 +6,16 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 53 - 2026-11-18
+
+On a drive down Florida's Turnpike (build 51) the route and the dot were drawn on the carriageway coming the other way: a picture that tells a driver to cross into oncoming traffic. Routes come from Apple and are drawn on Mapbox's map, which is built from different road data; on a 2.4 km stretch near US-27 Apple's line runs 20 m to the left, on Mapbox's other carriageway. Reviewed over six rounds by GPT 6.1 Sol, GPT 6 Astra, Opus 5.5 and Fable 5.2 (final: 8.5 to 9 on correctness, smoothness and polish).
+
+### Fixed
+
+- **Driving routes are drawn on the map's own roads.** Each route is walked over Mapbox's road graph (Map Matching), which knows which way each carriageway runs, so the line and the dot are on the side the car is on. Every stretch is checked against Apple's (distance, order, turns, length, detours, joins) and kept as Apple's where it doesn't pass; stretches that got no answer are tried again quietly during the trip. On the Turnpike stretch: 18.5 m off before, 0.0 m after. Orlando to Miami (378 km) is fully matched in under 3 s. Can be switched off from Kova Tower (`route_road_matching`).
+- **The route line is as wide as the road it is on** at every zoom, as Google's and Apple's are, instead of a fixed thread.
+- **The Mapbox logo and info button sit bottom right during a trip**, clear of the road ahead and the recenter button.
+
 ## [1.0.0] build 52 - 2026-11-18
 
 ### Added

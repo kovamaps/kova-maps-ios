@@ -115,9 +115,13 @@ enum RouteRoadMatcher {
             // A retry: the whole waiting run, behind the car as well as ahead. A run is waiting
             // together because its stretches only join each other; leaving the part the car has
             // already reached as it was would make the stretch ahead give way at that join.
+            // A run that ends behind the car is no longer worth a swap (each clears the traffic
+            // colours); only runs still reaching the road ahead are asked for.
+            let carAt = alongOriginal[min(behind, alongOriginal.count - 1)]
+            let live = waiting.filter { $0.upperBound + 200 >= carAt }
             for index in chunks.indices {
                 let s = span(chunks[index])
-                guard waiting.contains(where: { $0.lowerBound - 200 <= s.upperBound && s.lowerBound <= $0.upperBound + 200 }) else { continue }
+                guard live.contains(where: { $0.lowerBound - 200 <= s.upperBound && s.lowerBound <= $0.upperBound + 200 }) else { continue }
                 // And one neighbour each side, so where the run meets the line already there,
                 // the stretch across the join is asked for again too.
                 wantedSet.formUnion([index - 1, index, index + 1].filter { chunks.indices.contains($0) })
@@ -125,10 +129,15 @@ enum RouteRoadMatcher {
         }
         // The stretch just behind the car, always.
         if chunks.indices.contains(firstAhead - 1) { wantedSet.insert(firstAhead - 1) }
-        let wanted = wantedSet.sorted()
+        // The road ahead first, nearest first, then what is behind: if time runs out, it is the
+        // stretches the car has passed that go without.
+        let wanted = wantedSet.sorted { a, b in
+            let aAhead = a >= firstAhead - 1, bAhead = b >= firstAhead - 1
+            return aAhead != bAhead ? aAhead : (aAhead ? a < b : a > b)
+        }
         let outcomes = await fetchAll(wanted.map { chunks[$0].map { original[$0] } }, budget: budget, fetching: fetching)
         var pieces = [[CLLocationCoordinate2D]?](repeating: nil, count: chunks.count)
-        // Pending: a stretch ahead that got no answer (no network, timed out, rate limited).
+        // Pending: a stretch that got no answer (no network, timed out, rate limited).
         // One Mapbox answered and the checks refused will not change on asking again.
         var failed = Set<Int>()
         for (n, index) in wanted.enumerated() {
