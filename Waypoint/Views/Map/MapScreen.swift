@@ -2208,7 +2208,7 @@ struct MapScreen: View {
     /// couple of minutes the remaining trip is re-planned with live traffic; a route that saves
     /// at least two minutes (and a noticeable share of what's left) is offered, not forced.
     /// Stretches of the route that got no answer in time are tried again (15 s, then a minute
-    /// apart, five times at most) for the road still ahead, and swapped in quietly.
+    /// apart, five times at most), each waiting run whole, and swapped in quietly.
     private func finishRoadMatchingIfDue() {
         guard navigationViewModel.travelMode == .automobile, navigationViewModel.isActive, !isRerouting,
               let route = navigationViewModel.route, route.roadMatchPending,
@@ -2218,7 +2218,7 @@ struct MapScreen: View {
         let trip = navigationViewModel.tripGeneration
         let progress = navigationViewModel.progressIndex
         Task {
-            // In the background, so with time for a long trip: only the road ahead, nearest first.
+            // In the background, so with time for a long trip: only what is still waiting.
             let better = await RouteRoadMatcher.matched(route, budget: 20, skippingBefore: progress)
             guard navigationViewModel.isActive, !isRerouting, navigationViewModel.tripGeneration == trip,
                   navigationViewModel.route?.id == route.id else { return }

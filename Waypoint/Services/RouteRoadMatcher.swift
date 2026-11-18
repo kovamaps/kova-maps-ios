@@ -101,8 +101,8 @@ enum RouteRoadMatcher {
         func span(_ chunk: [Int]) -> ClosedRange<Double> {
             alongOriginal[chunk.first ?? 0]...alongOriginal[chunk.last ?? 0]
         }
-        // A retry asks only for what is still waiting (with 200 m to spare either side, as the
-        // line's length shifts a little each time); a first try asks for everything ahead.
+        // A first try asks for everything ahead of the car; a retry for the whole waiting run
+        // (behind the car too, with 200 m to spare and one neighbour each side).
         let waiting = route.roadMatchPendingSpans
         // The stretch just behind the car is asked for too: if it were left as it is and did not
         // line up with the car's own, the join check would undo the car's stretch for good.
