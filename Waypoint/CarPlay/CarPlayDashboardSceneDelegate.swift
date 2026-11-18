@@ -85,21 +85,26 @@ enum CarDashboardShortcut {
     enum Action { case place(CLLocationCoordinate2D, name: String), favorites }
     static let notification = Notification.Name("waypoint.carDashboard.shortcut")
     private(set) static var pending: Action?
+    private static var postedAt = Date.distantPast
 
     static func post(_ action: Action) {
         pending = action
+        postedAt = Date()
         NotificationCenter.default.post(name: notification, object: nil)
     }
 
+    /// The tap still waiting, if it was made in the last 30 seconds; older ones are dropped.
     static func take() -> Action? {
         defer { pending = nil }
-        return pending
+        return Date().timeIntervalSince(postedAt) < 30 ? pending : nil
     }
 }
 
 /// The dashboard card's map: Mapbox's own dot, following, north up, flat.
 final class CarPlayDashboardMapViewController: UIViewController {
     private let mapView = MapView(frame: .zero, mapInitOptions: MapInitOptions())
+    private var routeManager: PolylineAnnotationManager?
+    private var tracking = true
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -120,6 +125,12 @@ final class CarPlayDashboardMapViewController: UIViewController {
         mapView.gestures.options.panEnabled = false
         mapView.gestures.options.pinchEnabled = false
         view.addSubview(mapView)
+        // The trip's route, so the card shows which road to follow and not only the dot.
+        routeManager = mapView.annotations.makePolylineAnnotationManager()
+        routeManager?.lineCap = .round
+        routeManager?.lineJoin = .round
+        routeManager?.lineEmissiveStrength = 1
+        watchRoute()
         mapView.viewport.transition(to: mapView.viewport.makeFollowPuckViewportState(
             options: FollowPuckViewportStateOptions(zoom: 15, bearing: .constant(0), pitch: 0)))
     }
@@ -146,7 +157,29 @@ final class CarPlayDashboardMapViewController: UIViewController {
         }
     }
 
+    private func watchRoute() {
+        drawRoute(CarScreen.shared.routeCoordinates)
+        withObservationTracking { _ = CarScreen.shared.routeCoordinates } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.tracking else { return }
+                self.watchRoute()
+            }
+        }
+    }
+
+    private func drawRoute(_ coordinates: [CLLocationCoordinate2D]) {
+        guard coordinates.count > 1 else { routeManager?.annotations = []; return }
+        var casing = PolylineAnnotation(lineCoordinates: coordinates)
+        casing.lineColor = StyleColor(UIColor(red: 0.08, green: 0.35, blue: 0.85, alpha: 1))
+        casing.lineWidth = 9
+        var line = PolylineAnnotation(lineCoordinates: coordinates)
+        line.lineColor = StyleColor(UIColor(red: 0.2, green: 0.55, blue: 1, alpha: 1))
+        line.lineWidth = 6
+        routeManager?.annotations = [casing, line]
+    }
+
     func tearDown() {
+        tracking = false
         mapView.viewport.idle()
         mapView.removeFromSuperview()
     }

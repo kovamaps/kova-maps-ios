@@ -1,4 +1,5 @@
 import CarPlay
+import CoreLocation
 import Observation
 import UIKit
 
@@ -54,6 +55,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     /// The car says whether its map should be light or dark (its own day and night setting,
     /// or the headlights). This is the car's word, not the phone's appearance: read from the
     /// view's traits, a phone in Dark Mode drew a night map on a car set to day.
+    func sceneDidBecomeActive(_ scene: UIScene) { mapViewController?.setShowing(true) }
+    func sceneWillEnterForeground(_ scene: UIScene) { mapViewController?.setShowing(true) }
+    func sceneDidEnterBackground(_ scene: UIScene) { mapViewController?.setShowing(false) }
+
     func contentStyleDidChange(_ contentStyle: UIUserInterfaceStyle) {
         mapViewController?.contentStyle = contentStyle
     }
@@ -106,6 +111,8 @@ final class CarScreen {
     /// The posted limit on the road being driven, for the sign on the car's map. Set by the
     /// phone's screen, which is what looks limits up.
     var speedLimit: Int?
+    /// The trip's route, for the line on the Dashboard card. Empty with no trip.
+    var routeCoordinates: [CLLocationCoordinate2D] = []
     var speedLimitUnit = "mph"
 
     /// Voice muted for this trip, from the speaker button on the car's map. The car and the

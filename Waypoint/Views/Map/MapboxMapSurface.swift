@@ -875,9 +875,18 @@ final class MapboxGlideDriver: NSObject {
     }
 
     /// Resumes a paused link; called whenever a fix, camera target or mode arrives.
+    /// Held paused while the map is off the screen (the car showing its Dashboard): fixes still
+    /// arrive and are kept, but nothing is drawn until it shows again.
+    var isSuspended = false {
+        didSet {
+            guard isSuspended != oldValue else { return }
+            if isSuspended { link?.isPaused = true } else { wake() }
+        }
+    }
+
     private func wake() {
         stillSeconds = 0
-        guard let link, link.isPaused else { return }
+        guard !isSuspended, let link, link.isPaused else { return }
         lastTick = CACurrentMediaTime()
         link.isPaused = false
     }

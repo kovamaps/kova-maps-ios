@@ -123,8 +123,12 @@ final class CarPlayController: NSObject {
         mapTemplate.tripEstimateStyle = .dark
         configureButtons()
         observeFavorites()
-        observeDashboardShortcuts()
-        interfaceController.setRootTemplate(mapTemplate, animated: false, completion: CarPlayTemplateResult.logged("set map"))
+        // Shortcuts from the Dashboard card once the map is the root, so a list pushed for
+        // one has something to go on top of.
+        interfaceController.setRootTemplate(mapTemplate, animated: false) { [weak self] done, error in
+            CarPlayTemplateResult.logged("set map")(done, error)
+            Task { @MainActor in self?.observeDashboardShortcuts() }
+        }
         // The phone's screen wires up the voice when it's running; plugged into a car with the
         // phone screen never opened, nothing would speak the turns.
         if navigation.onAnnouncement == nil {
@@ -239,7 +243,8 @@ final class CarPlayController: NSObject {
     }
 
     private func takeDashboardShortcut() {
-        guard !isTornDown, navigationSession == nil, let action = CarDashboardShortcut.take() else { return }
+        // Taken either way: one tapped as a trip began is not kept to run on some later connect.
+        guard !isTornDown, let action = CarDashboardShortcut.take(), navigationSession == nil else { return }
         switch action {
         case let .place(coordinate, name): previewTrip(to: coordinate, named: name)
         case .favorites: presentFavorites()

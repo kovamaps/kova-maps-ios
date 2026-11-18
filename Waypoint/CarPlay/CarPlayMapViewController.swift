@@ -375,6 +375,20 @@ final class CarPlayMapViewController: UIViewController {
 
     /// `others` are the routes not chosen in a trip preview, drawn grey under the chosen one,
     /// as Apple's and Google's previews do.
+    /// Off the car's screen (its Dashboard or another app in front): the map comes out of the
+    /// window, so Mapbox stops drawing it, and the glide stops ticking. Only one Kova map draws
+    /// on the car at a time: build 48 froze a car with two.
+    func setShowing(_ showing: Bool) {
+        guard isViewLoaded, !isTornDown else { return }
+        if showing {
+            if mapView.superview == nil { view.insertSubview(mapView, at: 0) }
+            glide.isSuspended = false
+        } else {
+            glide.isSuspended = true
+            mapView.removeFromSuperview()
+        }
+    }
+
     func draw(route coordinates: [CLLocationCoordinate2D], others: [[CLLocationCoordinate2D]] = []) {
         routeCoordinates = coordinates
         // A preview is framed round every route on offer, so the grey ones can be compared and
@@ -396,6 +410,7 @@ final class CarPlayMapViewController: UIViewController {
         // Even with no fix to recentre on: the live line and the glide end with the trip.
         setDriving(false)
         draw(route: [])
+        CarScreen.shared.routeCoordinates = []
     }
 
     /// Called when the car disconnects.
@@ -466,6 +481,11 @@ final class CarPlayMapViewController: UIViewController {
                 distanceToTurn: CLLocationDistance? = nil) {
         // Not on a map that has left the car's screen.
         guard view.window != nil, !isTornDown else { return }
+        if !isGliding {
+            // A new trip starts from the automatic zoom, before its first camera is worked out.
+            tripZoomOffset = 0
+            lastTripCamera = nil
+        }
         setDriving(true)
         // This is called on compass changes as well as on fixes, several times for one fix.
         // Only a new fix says anything about speed; between fixes the last answer stands.
@@ -508,6 +528,9 @@ final class CarPlayMapViewController: UIViewController {
         let bearing = Self.followBearing(matchedCourse: matchedCourse, course: location.course,
                                          speed: location.speed, heading: heading)
         puckFeed.routeLine.set(route)
+        if let route, route.coordinates.count != CarScreen.shared.routeCoordinates.count {
+            CarScreen.shared.routeCoordinates = route.coordinates
+        }
         let onRoad = matched ?? location.coordinate
         let state = MapboxPuckState(coordinate: onRoad, bearing: bearing, isNavigating: true, isLockedUpright: true,
                                     headingAccuracy: 30, accuracyMetres: max(location.horizontalAccuracy, 0),
@@ -530,7 +553,6 @@ final class CarPlayMapViewController: UIViewController {
             glide.maximumTurnRate = 60
             glide.zoomSettleSeconds = 2.5
             isGliding = true
-            tripZoomOffset = 0
         }
         // Setting these wakes the driver and clears what it last applied, so only on a change.
         // With the whole route on show the dot, the line and the speed still follow the car;
