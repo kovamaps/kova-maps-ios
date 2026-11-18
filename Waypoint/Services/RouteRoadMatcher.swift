@@ -107,16 +107,20 @@ enum RouteRoadMatcher {
         // line up with the car's own, the join check would undo the car's stretch for good.
         let firstAhead = chunks.firstIndex { ($0.last ?? 0) > behind } ?? chunks.count
         var wantedSet = Set<Int>()
-        for index in chunks.indices where index >= firstAhead - 1 {
-            if !route.roadMatchPending || waiting.isEmpty {
-                wantedSet.insert(index)
-                continue
+        if !route.roadMatchPending || waiting.isEmpty {
+            // First try: everything ahead of the car.
+            wantedSet.formUnion(chunks.indices.filter { $0 >= firstAhead - 1 })
+        } else {
+            // A retry: the whole waiting run, behind the car as well as ahead. A run is waiting
+            // together because its stretches only join each other; leaving the part the car has
+            // already reached as it was would make the stretch ahead give way at that join.
+            for index in chunks.indices {
+                let s = span(chunks[index])
+                guard waiting.contains(where: { $0.lowerBound - 200 <= s.upperBound && s.lowerBound <= $0.upperBound + 200 }) else { continue }
+                // And one neighbour each side, so where the run meets the line already there,
+                // the stretch across the join is asked for again too.
+                wantedSet.formUnion([index - 1, index, index + 1].filter { chunks.indices.contains($0) })
             }
-            let s = span(chunks[index])
-            guard waiting.contains(where: { $0.lowerBound - 200 <= s.upperBound && s.lowerBound <= $0.upperBound + 200 }) else { continue }
-            // And one neighbour each side: where a waiting run meets the line already there,
-            // the stretch across the join is asked for again too, so the two can line up.
-            wantedSet.formUnion([index - 1, index, index + 1].filter { chunks.indices.contains($0) && $0 >= firstAhead - 1 })
         }
         // The stretch just behind the car, always.
         if chunks.indices.contains(firstAhead - 1) { wantedSet.insert(firstAhead - 1) }
@@ -278,7 +282,8 @@ enum RouteRoadMatcher {
             let next = piece(index)
             let start = travelled
             if let previous = out.last, let head = next.first, distance(previous, head) <= maxJoinGap {
-                travelled += distance(previous, head)
+                // The head is dropped: the line runs from `previous` straight to the next point.
+                if next.count > 1 { travelled += distance(previous, next[1]) - distance(head, next[1]) }
                 out.append(contentsOf: next.dropFirst())
             } else {
                 if let previous = out.last, let head = next.first { travelled += distance(previous, head) }
