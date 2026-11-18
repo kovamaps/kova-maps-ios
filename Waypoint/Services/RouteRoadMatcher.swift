@@ -26,7 +26,9 @@ enum RouteRoadMatcher {
     /// carriageways, so the matcher can choose the right one; the checks below keep it honest.
     nonisolated static let searchRadius: CLLocationDistance = 35
     /// A matched stretch may stray this far from Apple's line and no more.
-    nonisolated static let maxDeviation: CLLocationDistance = 35
+    /// Under navigation's 45 m off-route distance, so a road this far off is never taken for
+    /// the route while the car drives past it on the real one.
+    nonisolated static let maxDeviation: CLLocationDistance = 30
     /// A turn Apple describes must be on the matched line, this close.
     nonisolated static let maneuverTolerance: CLLocationDistance = 25
     /// Requests in flight at once for one route.
@@ -37,11 +39,27 @@ enum RouteRoadMatcher {
     private static let token: String = Bundle.main.object(forInfoDictionaryKey: "MBXAccessToken") as? String ?? ""
 
     /// Each route with its line on Mapbox's roads where that could be done safely.
-    static func matched(_ routes: [RouteOption]) async -> [RouteOption] {
-        guard RemoteFlags.allows(.routeRoadMatching), !token.isEmpty, !token.hasPrefix("$(") else { return routes }
+    /// Which routes of an answer to match, so no requests go on routes nobody will see.
+    enum Scope: Sendable {
+        /// Every alternative: they are all drawn when planning.
+        case all
+        /// The first only, within `budget` seconds: a reroute takes the first and is in a hurry.
+        case firstOnly(budget: TimeInterval)
+        /// None: compared on time only (the faster-route check); the one used is matched later.
+        case none
+    }
+
+    static func matched(_ routes: [RouteOption], scope: Scope = .all) async -> [RouteOption] {
+        let indices: [Int], budget: TimeInterval
+        switch scope {
+        case .all: indices = Array(routes.indices); budget = timeout
+        case let .firstOnly(seconds): indices = routes.isEmpty ? [] : [0]; budget = seconds
+        case .none: return routes
+        }
         return await withTaskGroup(of: (Int, RouteOption).self) { group in
-            for (index, route) in routes.enumerated() {
-                group.addTask { (index, await matched(route)) }
+            for index in indices {
+                let route = routes[index]
+                group.addTask { (index, await matched(route, budget: budget)) }
             }
             var out = routes
             for await (index, route) in group { out[index] = route }
@@ -49,20 +67,23 @@ enum RouteRoadMatcher {
         }
     }
 
-    static func matched(_ route: RouteOption) async -> RouteOption {
-        let original = route.coordinates
+    static func matched(_ route: RouteOption, budget: TimeInterval) async -> RouteOption {
+        guard RemoteFlags.allows(.routeRoadMatching), !token.isEmpty, !token.hasPrefix("$(") else { return route }
+        // Points added along long straights first, so the matcher has a sample every
+        // `sampleSpacing` and not only Apple's vertices, which can be kilometres apart.
+        let (original, newIndex) = Self.densifiedKeepingVertices(route.coordinates, every: sampleSpacing)
         guard original.count > 1 else { return route }
         // Stops are where legs join and where the trip pauses: each one ends a stretch, so it
         // keeps Apple's exact point and its place on the line.
-        let stops = Set(route.stopIndices.filter { original.indices.contains($0) })
+        let stops = Set(route.stopIndices.filter { newIndex.indices.contains($0) }.map { newIndex[$0] })
         let samples = Array(Set(Self.samples(of: original)).union(stops)).sorted()
         let chunks = Self.chunks(of: samples, breakingAt: stops)
         let token = Self.token
         let requests = chunks.map { chunk in chunk.map { original[$0] } }
-        let pieces = await fetchAll(requests, token: token)
+        let pieces = await fetchAll(requests, token: token, budget: budget)
         let maneuvers = route.steps.compactMap(\.startCoordinate)
         let assembled = assemble(original: original, samples: samples, chunks: chunks, pieces: pieces, maneuvers: maneuvers)
-        guard assembled.count > 1, assembled != original else { return route }
+        guard assembled.count > 1, assembled != original, assembled != route.coordinates else { return route }
         return route.replacingCoordinates(with: assembled)
     }
 
@@ -155,7 +176,32 @@ enum RouteRoadMatcher {
             guard off <= maxDeviation, along >= furthest - 25 else { return false }
             furthest = max(furthest, along)
         }
-        return maneuvers.allSatisfy { distance(from: $0, to: matched) <= maneuverTolerance }
+        guard maneuvers.allSatisfy({ distance(from: $0, to: matched) <= maneuverTolerance }) else { return false }
+        // No about-turn Apple's line does not make too: a spur into a side street and back stays
+        // close and keeps its place along the line, so only its turning gives it away.
+        for turn in reversals(in: matched) where !reversals(in: apple).contains(where: { distance($0, turn) <= 60 }) {
+            _ = turn
+            return false
+        }
+        return true
+    }
+
+    /// Where a line turns back on itself by more than 135 degrees, measured over 10 m pieces.
+    nonisolated static func reversals(in line: [CLLocationCoordinate2D]) -> [CLLocationCoordinate2D] {
+        let points = densified(line, every: 10)
+        guard points.count > 2 else { return [] }
+        var out: [CLLocationCoordinate2D] = []
+        var previous: Double?
+        var previousPoint = points[0]
+        for (a, b) in zip(points, points.dropFirst()) where distance(a, b) > 1 {
+            let heading = bearing(a, b)
+            if let previous, abs((heading - previous + 540).truncatingRemainder(dividingBy: 360) - 180) > 135 {
+                out.append(previousPoint)
+            }
+            previous = heading
+            previousPoint = b
+        }
+        return out
     }
 
     /// Metres off `line` and metres along it to the nearest place.
@@ -205,12 +251,13 @@ enum RouteRoadMatcher {
 
     /// Every stretch's match, at most `maxConcurrentRequests` at a time, all within `timeout`.
     /// At the deadline the requests still out are cancelled and their stretches stay Apple's.
-    private static func fetchAll(_ requests: [[CLLocationCoordinate2D]], token: String) async -> [[CLLocationCoordinate2D]?] {
+    private static func fetchAll(_ requests: [[CLLocationCoordinate2D]], token: String,
+                                 budget: TimeInterval) async -> [[CLLocationCoordinate2D]?] {
         enum Event: Sendable { case piece(Int, [CLLocationCoordinate2D]?), deadline }
         return await withTaskGroup(of: Event.self) { group in
             var pieces = [[CLLocationCoordinate2D]?](repeating: nil, count: requests.count)
             group.addTask {
-                try? await Task.sleep(for: .seconds(timeout))
+                try? await Task.sleep(for: .seconds(budget))
                 return .deadline
             }
             var next = 0
@@ -245,7 +292,12 @@ enum RouteRoadMatcher {
         request.timeoutInterval = timeout
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else {
+                // 429 is the rate limit: the fix is off for this stretch, which should be seen.
+                log.error("Route matching HTTP \(status, privacy: .public); keeping Apple's line")
+                return nil
+            }
             let decoded = try JSONDecoder().decode(Response.self, from: data)
             // Split into several matchings means a gap Mapbox could not join: keep Apple's.
             guard decoded.code == "Ok", let matchings = decoded.matchings, matchings.count == 1,
@@ -276,6 +328,24 @@ enum RouteRoadMatcher {
 
     nonisolated static func length(_ line: [CLLocationCoordinate2D]) -> CLLocationDistance {
         zip(line, line.dropFirst()).reduce(0) { $0 + distance($1.0, $1.1) }
+    }
+
+    /// `line` with points added so no gap is over `step`, and where each old vertex now is.
+    nonisolated static func densifiedKeepingVertices(_ line: [CLLocationCoordinate2D], every step: CLLocationDistance)
+        -> (points: [CLLocationCoordinate2D], newIndex: [Int]) {
+        guard let first = line.first else { return ([], []) }
+        var out = [first], map = [0]
+        for (a, b) in zip(line, line.dropFirst()) {
+            let parts = max(1, Int((distance(a, b) / step).rounded(.up)))
+            for k in 1..<parts {
+                let t = Double(k) / Double(parts)
+                out.append(CLLocationCoordinate2D(latitude: a.latitude + (b.latitude - a.latitude) * t,
+                                                  longitude: a.longitude + (b.longitude - a.longitude) * t))
+            }
+            out.append(b)
+            map.append(out.count - 1)
+        }
+        return (out, map)
     }
 
     nonisolated static func densified(_ line: [CLLocationCoordinate2D], every step: CLLocationDistance) -> [CLLocationCoordinate2D] {

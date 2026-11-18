@@ -20,7 +20,8 @@ struct DrivingRoutesService {
         avoidFerries: Bool,
         departureDate: Date?,
         arrivalDate: Date?,
-        avoiding blocked: [CLLocationCoordinate2D]
+        avoiding blocked: [CLLocationCoordinate2D],
+        matching: RouteRoadMatcher.Scope = .all
     ) async throws -> [RouteOption] {
         // MapKit has no ferry preference; `avoidFerries` stays in the signature for the options UI.
         let routes = try await apple.computeRoutes(
@@ -35,6 +36,6 @@ struct DrivingRoutesService {
             avoiding: blocked
         )
         // Onto the map's own roads, so a divided highway's line is on the car's side of it.
-        return await RouteRoadMatcher.matched(routes)
+        return await RouteRoadMatcher.matched(routes, scope: matching)
     }
 }

@@ -2224,7 +2224,9 @@ struct MapScreen: View {
                 avoidFerries: directionsViewModel.avoidFerries,
                 departureDate: nil,
                 arrivalDate: nil,
-                avoiding: trafficReports.blockedCoordinates + roadwork.blockedCoordinates
+                avoiding: trafficReports.blockedCoordinates + roadwork.blockedCoordinates,
+                // Only compared on time; the one offered is put on the map's roads below.
+                matching: .none
             )
             // An offer is for the trip it was worked out for, and not once arrived.
             guard navigationViewModel.isActive, !isRerouting, navigationViewModel.tripGeneration == tripAsked,
@@ -2233,7 +2235,10 @@ struct MapScreen: View {
                   let best = options?.min(by: { $0.travelTime < $1.travelTime }) else { return }
             let saved = remaining - best.travelTime
             guard saved >= 120, saved >= remaining * 0.08 else { return }
-            let offer = FasterRouteOffer(route: best, savedSeconds: saved, trip: tripAsked, stopsRevision: stopsAsked)
+            let offered = await RouteRoadMatcher.matched(best, budget: RouteRoadMatcher.timeout)
+            guard navigationViewModel.isActive, navigationViewModel.tripGeneration == tripAsked,
+                  navigationViewModel.itineraryRevision == stopsAsked else { return }
+            let offer = FasterRouteOffer(route: offered, savedSeconds: saved, trip: tripAsked, stopsRevision: stopsAsked)
             withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { fasterRoute = offer }
             let minutes = max(2, Int((saved / 60).rounded()))
             voiceGuidance.speak("Faster route available. It saves \(minutes) minutes.", isAlert: true)

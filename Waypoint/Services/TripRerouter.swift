@@ -170,7 +170,9 @@ final class TripRerouter {
             options = try? await DrivingRoutesService().routes(
                 from: request.origin, to: destination, stops: stops,
                 avoidTolls: request.avoidTolls, avoidHighways: request.avoidHighways, avoidFerries: request.avoidFerries,
-                departureDate: nil, arrivalDate: nil, avoiding: request.blocked)
+                departureDate: nil, arrivalDate: nil, avoiding: request.blocked,
+                // Only the route it takes, and quickly: the car is moving off the old one.
+                matching: .firstOnly(budget: 2))
         case .walking:
             options = try? await AppleRoutesService().computeRoutes(from: request.origin, to: destination, stops: stops,
                                                                     transportType: .walking)

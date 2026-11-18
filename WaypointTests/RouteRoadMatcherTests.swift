@@ -88,3 +88,23 @@ final class RouteRoadMatcherTests: XCTestCase {
         XCTAssertNil(RouteRoadMatcher.url(for: line(101), token: "pk.test"))
     }
 }
+
+extension RouteRoadMatcherTests {
+    func testSpurIsRefused() {
+        let apple = (0..<60).map { CLLocationCoordinate2D(latitude: 28.6 + Double($0) * 50 / 111_320, longitude: -81.8) }
+        // Up the road, 25 m into a side street and back, then on.
+        let k = 111_320 * cos(28.6 * .pi / 180)
+        var spur = Array(apple.prefix(30))
+        spur.append(CLLocationCoordinate2D(latitude: apple[29].latitude, longitude: -81.8 + 25 / k))
+        spur.append(apple[29])
+        spur.append(contentsOf: apple.suffix(30))
+        XCTAssertFalse(RouteRoadMatcher.accepts(spur, against: apple))
+    }
+
+    func testDensifyKeepsVertexPlaces() {
+        let line = (0..<3).map { CLLocationCoordinate2D(latitude: 28.6 + Double($0) * 600 / 111_320, longitude: -81.8) }
+        let (points, map) = RouteRoadMatcher.densifiedKeepingVertices(line, every: 150)
+        XCTAssertEqual(map, [0, 4, 8])
+        XCTAssertEqual(points.count, 9)
+    }
+}
