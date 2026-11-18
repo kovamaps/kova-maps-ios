@@ -481,13 +481,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // and Mapbox's terms only ask for the wordmark and attribution.
         options.scaleBar.visibility = .hidden
         if puck?.isNavigating == true {
-            // Just above the trip bar, beside the recenter button. Under the banner, top right,
-            // it floated mid-map once the banner stopped spanning the window (iPhone Duo open)
-            // and crowded the status bar on the Duo's outer screen.
-            options.logo.position = .bottomLeft
-            options.logo.margins = CGPoint(x: 72, y: bottomCoverage - 22)
-            options.attributionButton.position = .bottomLeft
-            options.attributionButton.margins = CGPoint(x: 156, y: bottomCoverage - 20)
+            // Bottom right, just above the trip bar, where nothing else sits during a trip. Bottom
+            // left it crowded the recenter button and sat over the road ahead of the car.
+            options.logo.position = .bottomRight
+            options.logo.margins = CGPoint(x: 44, y: bottomCoverage - 22)
+            options.attributionButton.position = .bottomRight
+            options.attributionButton.margins = CGPoint(x: 14, y: bottomCoverage - 20)
         } else {
             // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
             // Mapbox's terms, so they stay visible.

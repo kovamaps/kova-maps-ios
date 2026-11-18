@@ -90,6 +90,7 @@ final class RemoteConfigTests: XCTestCase {
             (.incidentFeeds, "incident_feeds"), (.sync, "sync"), (.speedLimits, "speed_limits"),
             (.trafficColoring, "traffic_coloring"), (.transit, "transit"),
             (.voiceGuidance, "voice_guidance"), (.carPlay, "carplay_b17"), (.mapTrees, "map_trees"),
+            (.routeRoadMatching, "route_road_matching"),
         ]
         XCTAssertEqual(Set(keys.map(\.1)).count, RemoteConfig.Feature.allCases.count)
         let absent = try config(#"[{"key":"features","value":{}}]"#)

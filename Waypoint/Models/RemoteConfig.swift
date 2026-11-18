@@ -39,6 +39,9 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         var carPlay = true
         /// Our own 3D trees on the map (build 19). Off here if they ever cost too much to draw.
         var mapTrees = true
+        /// Driving routes put onto the map's own roads (build 53), so a divided highway's line
+        /// is on the carriageway the car is on. Off here falls back to Apple's line as it comes.
+        var routeRoadMatching = true
 
         enum CodingKeys: String, CodingKey {
             case indoorMaps = "indoor_maps", trafficReports = "traffic_reports", feedback
@@ -50,6 +53,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             // (carplay = false) while the fixed ones stay on.
             case carPlay = "carplay_b17"
             case mapTrees = "map_trees"
+            case routeRoadMatching = "route_road_matching"
         }
 
         /// The stored key for each switch, as Tower names it (also what a platform override uses).
@@ -66,6 +70,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             case .voiceGuidance: CodingKeys.voiceGuidance.rawValue
             case .carPlay: CodingKeys.carPlay.rawValue
             case .mapTrees: CodingKeys.mapTrees.rawValue
+            case .routeRoadMatching: CodingKeys.routeRoadMatching.rawValue
             }
         }
 
@@ -82,6 +87,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             case .voiceGuidance: voiceGuidance
             case .carPlay: carPlay
             case .mapTrees: mapTrees
+            case .routeRoadMatching: routeRoadMatching
             }
         }
 
@@ -100,6 +106,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             voiceGuidance = (try? c.decodeIfPresent(Bool.self, forKey: .voiceGuidance)) ?? true
             carPlay = (try? c.decodeIfPresent(Bool.self, forKey: .carPlay)) ?? true
             mapTrees = (try? c.decodeIfPresent(Bool.self, forKey: .mapTrees)) ?? true
+            routeRoadMatching = (try? c.decodeIfPresent(Bool.self, forKey: .routeRoadMatching)) ?? true
         }
     }
 
@@ -290,12 +297,12 @@ struct RemoteConfig: Codable, Equatable, Sendable {
 
     enum Feature: CaseIterable, Sendable {
         case indoorMaps, trafficReports, feedback, incidentFeeds, sync
-        case speedLimits, trafficColoring, transit, voiceGuidance, carPlay, mapTrees
+        case speedLimits, trafficColoring, transit, voiceGuidance, carPlay, mapTrees, routeRoadMatching
 
         var pausesInMaintenance: Bool {
             switch self {
             case .indoorMaps, .trafficReports, .feedback, .incidentFeeds, .sync, .transit: true
-            case .speedLimits, .trafficColoring, .voiceGuidance, .carPlay, .mapTrees: false
+            case .speedLimits, .trafficColoring, .voiceGuidance, .carPlay, .mapTrees, .routeRoadMatching: false
             }
         }
     }
@@ -363,6 +370,7 @@ enum ClientCheckIn {
         case .voiceGuidance: "voice_guidance"
         case .carPlay: "carplay_b17"
         case .mapTrees: "map_trees"
+        case .routeRoadMatching: "route_road_matching"
         }
     }
 

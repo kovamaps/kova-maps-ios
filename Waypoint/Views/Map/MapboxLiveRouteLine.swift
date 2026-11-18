@@ -94,11 +94,10 @@ final class MapboxLiveRouteLine {
         source.data = .geometry(.lineString(LineString(drawn)))
         Self.attempt { try map.addSource(source) }
 
-        let width = 10.0
-        func layer(_ id: String, color: UIColor, width: Double, opacity: Double = 1) -> LineLayer {
+        func layer(_ id: String, color: UIColor, extra: Double, opacity: Double = 1) -> LineLayer {
             var layer = LineLayer(id: id, source: Self.sourceID)
             layer.lineColor = .constant(StyleColor(color))
-            layer.lineWidth = .constant(width)
+            layer.lineWidth = .expression(Self.width(extra: extra))
             layer.lineOpacity = .constant(opacity)
             layer.lineCap = .constant(.round)
             layer.lineJoin = .constant(.round)
@@ -110,9 +109,9 @@ final class MapboxLiveRouteLine {
         // Under the dot, so its arrow is never painted over.
         let position: LayerPosition? = map.layerExists(withId: Self.puckLayerID) ? .below(Self.puckLayerID) : nil
         let layers = [
-            layer(Self.behindID, color: UIColor(RouteLineStyle.blue), width: width - 3, opacity: 0.3),
-            layer(Self.casingID, color: UIColor(RouteLineStyle.blueEdge), width: width + 4),
-            layer(Self.fillID, color: UIColor(RouteLineStyle.blue), width: width),
+            layer(Self.behindID, color: UIColor(RouteLineStyle.blue), extra: -3, opacity: 0.3),
+            layer(Self.casingID, color: UIColor(RouteLineStyle.blueEdge), extra: 4),
+            layer(Self.fillID, color: UIColor(RouteLineStyle.blue), extra: 0),
         ]
         for layer in layers { Self.attempt { try map.addLayer(layer, layerPosition: position) } }
 
@@ -133,6 +132,22 @@ final class MapboxLiveRouteLine {
         }
 
         if let lastCoordinate, let fraction = follower?.fraction(at: lastCoordinate) { apply(fraction, on: map) }
+    }
+
+    /// The route's width in points at each zoom, as wide as the road it is on and then some, as
+    /// Google's and Apple's are: a fixed 10 points was a thread beside a highway seen close up,
+    /// and on a divided road it was hard to tell which side it was on.
+    nonisolated static let widthStops: [(zoom: Double, points: Double)] = [
+        (10, 6), (13, 8), (15, 11), (16, 13), (17, 18), (18, 28), (19, 44), (20, 70),
+    ]
+
+    static func width(extra: Double) -> Exp {
+        var arguments: [Exp.Argument] = [.expression(Exp(.exponential) { 1.5 }), .expression(Exp(.zoom))]
+        for stop in widthStops {
+            arguments.append(.number(stop.zoom))
+            arguments.append(.number(max(1, stop.points + extra * (stop.points / 11).squareRoot())))
+        }
+        return Exp(operator: .interpolate, arguments: arguments)
     }
 
     /// Where the line's colour changes, as strictly rising fractions. A nil colour is the

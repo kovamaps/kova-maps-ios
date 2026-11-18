@@ -7,7 +7,7 @@ import SwiftUI
 /// so the directions UI can present and draw them the same way.
 struct RouteOption: Identifiable {
     let id = UUID()
-    let coordinates: [CLLocationCoordinate2D]
+    var coordinates: [CLLocationCoordinate2D]
     let travelTime: TimeInterval
     let distanceMeters: Double
     let summary: String
