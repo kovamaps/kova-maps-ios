@@ -372,8 +372,30 @@ final class NavigationViewModel {
     /// started): guidance carries on where it was, with no "Rerouting".
     func replaceGeometry(of newRoute: RouteOption) {
         guard let route, newRoute.id == route.id else { return }
+        guard newRoute.coordinates != route.coordinates else {
+            // Nothing moved (only "still pending" cleared): no reset at all.
+            self.route = newRoute
+            return
+        }
+        // Where the car has got to, carried over by distance along: the new line is about as
+        // long as the old, so the same distance along is the same place, and the way back past
+        // the same spot cannot be mistaken for the way out.
+        let oldCoordinates = route.coordinates
+        var travelled = 0.0
+        if progressIndex > 0, progressIndex < oldCoordinates.count {
+            for i in 0..<progressIndex { travelled += RouteRoadMatcher.distance(oldCoordinates[i], oldCoordinates[i + 1]) }
+        }
+        let oldLength = RouteRoadMatcher.length(oldCoordinates)
+        let scale = oldLength > 0 ? RouteRoadMatcher.length(newRoute.coordinates) / oldLength : 1
+        var along = [0.0]
+        for (a, b) in zip(newRoute.coordinates, newRoute.coordinates.dropFirst()) {
+            along.append(along[along.count - 1] + RouteRoadMatcher.distance(a, b))
+        }
+        let expected = travelled * scale
+        let index = max(0, (along.lastIndex { $0 <= expected } ?? 0))
         self.route = newRoute
-        progressIndex = 0
+        progressIndex = min(index, max(0, newRoute.coordinates.count - 2))
+        matchedCoordinate = nil
         lastDrawPoint = nil
         cacheGeometry(of: newRoute)
         rebuildDrawableSegments()
@@ -701,6 +723,13 @@ final class NavigationViewModel {
     private func cacheStepIndices(of route: RouteOption) {
         stepIndices = []
         guard !route.steps.isEmpty else { return }
+        // Known exactly when the line was replaced: taken as they are, so a step on the way back
+        // along the same road is not found at the way out.
+        if let known = route.stepVertexIndices, known.count == route.steps.count,
+           known.allSatisfy({ mapPoints.indices.contains($0) }), zip(known, known.dropFirst()).allSatisfy({ $0 <= $1 }) {
+            stepIndices = known
+            return
+        }
         stepIndices.reserveCapacity(route.steps.count)
 
         var searchFrom = 0

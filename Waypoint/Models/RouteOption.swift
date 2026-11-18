@@ -39,6 +39,10 @@ struct RouteOption: Identifiable {
     /// Some stretches of this driving route could not be put on the map's roads in time (no
     /// network, or the time ran out), so they are still Apple's line; tried again on the way.
     var roadMatchPending: Bool = false
+    /// Where each step starts in `coordinates`, when known exactly (set when the line was
+    /// replaced). Navigation uses it instead of searching by coordinate, which cannot tell the
+    /// way out from the way back along the same road.
+    var stepVertexIndices: [Int]?
     /// True when the provider's own steps include a stretch on foot — a bike route through a park
     /// path or across a bridge walkway, say. Read from the steps' travel modes, never assumed.
     var requiresWalking: Bool = false

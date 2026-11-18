@@ -231,14 +231,17 @@ enum RouteRoadMatcher {
     nonisolated static func addsDetour(_ matched: [CLLocationCoordinate2D], against apple: [CLLocationCoordinate2D]) -> Bool {
         let appleLength = length(apple)
         guard appleLength > 0 else { return false }
-        let windows = max(1, Int((appleLength / windowLength).rounded(.up)))
+        // 50 m bins, summed over every run of four: any 200 m, not fixed blocks a detour could
+        // straddle.
+        let bin = windowLength / 4
+        let windows = max(1, Int((appleLength / bin).rounded(.up)))
         func perWindow(_ line: [CLLocationCoordinate2D]) -> (length: [Double], turning: [Double]) {
             var lengths = [Double](repeating: 0, count: windows), turning = [Double](repeating: 0, count: windows)
             let points = densified(line, every: 10)
             var previous: Double?
             for (a, b) in zip(points, points.dropFirst()) where distance(a, b) > 1 {
                 let along = project(a, onto: apple).along
-                let w = min(windows - 1, max(0, Int(along / windowLength)))
+                let w = min(windows - 1, max(0, Int(along / bin)))
                 lengths[w] += distance(a, b)
                 let heading = bearing(a, b)
                 if let previous { turning[w] += abs((heading - previous + 540).truncatingRemainder(dividingBy: 360) - 180) }
@@ -247,9 +250,11 @@ enum RouteRoadMatcher {
             return (lengths, turning)
         }
         let m = perWindow(matched), a = perWindow(apple)
-        for w in 0..<windows {
-            if m.length[w] > a.length[w] + maxWindowExcess { return true }
-            if m.turning[w] > a.turning[w] + 150 { return true }
+        for start in 0..<windows {
+            let run = start..<min(windows, start + 4)
+            let mLength = run.reduce(0) { $0 + m.length[$1] }, aLength = run.reduce(0) { $0 + a.length[$1] }
+            let mTurn = run.reduce(0) { $0 + m.turning[$1] }, aTurn = run.reduce(0) { $0 + a.turning[$1] }
+            if mLength > aLength + maxWindowExcess || mTurn > aTurn + 150 { return true }
         }
         return false
     }
@@ -512,6 +517,7 @@ extension RouteOption {
         func newAlong() -> [Double] { cumulative(points) }
         var floor = 0
         var newStops = stopIndices
+        var stepVertices = [Int?](repeating: nil, count: steps.count)
         for i in order {
             let (anchor, oldIndex, target) = anchors[i]
             // Near the same distance along: the new line is about as long as the old, so this
@@ -532,12 +538,17 @@ extension RouteOption {
             }
             floor = index
             switch anchor {
-            case let .step(n): copy.steps[n].startCoordinate = points[index]
+            case let .step(n):
+                copy.steps[n].startCoordinate = points[index]
+                stepVertices[n] = index
             case let .stop(n): newStops[n] = index
             }
         }
         copy.coordinates = points
         copy.stopIndices = newStops
+        // Anchors go in in route order and each insert lands after `floor`, so no insert moves
+        // an index already taken.
+        copy.stepVertexIndices = !steps.isEmpty && stepVertices.allSatisfy({ $0 != nil }) ? stepVertices.compactMap { $0 } : nil
         if !congestionSpans.isEmpty { copy.congestionSpans = [] }
         return copy
     }

@@ -164,3 +164,30 @@ extension RouteRoadMatcherTests {
         XCTAssertEqual(RouteRoadMatcher.distance(second, pt(300, 0)), 0, accuracy: 1, "return turn on the return leg")
     }
 }
+
+extension RouteRoadMatcherTests {
+    private func p(_ n: Double, _ e: Double) -> CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: 28.6 + n / 111_320, longitude: -81.8 + e / (111_320 * cos(28.6 * .pi / 180)))
+    }
+
+    /// GPT 6.1 Sol's round 18 case: a fork over a 200 m boundary, 180 degrees of extra turning.
+    func testForkAcrossAWindowBoundaryIsRefused() {
+        let apple = stride(from: 0.0, through: 400, by: 10).map { p($0, 0) }
+        let fork = stride(from: 0.0, through: 170, by: 10).map { p($0, 0) } + [p(175, 0), p(200, 25), p(225, 0)]
+            + stride(from: 230.0, through: 400, by: 10).map { p($0, 0) }
+        XCTAssertFalse(RouteRoadMatcher.accepts(fork, against: apple))
+    }
+
+    /// Out and back along exactly the same road: the step on the way back keeps its own vertex.
+    func testSameRoadOutAndBackStepsKeepTheirVisits() throws {
+        let out = stride(from: 0.0, through: 1000, by: 100).map { p($0, 0) }
+        let line = out + out.reversed().dropFirst()
+        var route = RouteOption(coordinates: line, travelTime: 60, distanceMeters: 2000, summary: "", transitSteps: [])
+        route.steps = [RouteStep(instruction: "Out", distanceMeters: 300), RouteStep(instruction: "Back", distanceMeters: 1400)]
+        route.steps[0].startCoordinate = p(300, 0)
+        route.steps[1].startCoordinate = p(300, 0)
+        let moved = try XCTUnwrap(route.replacingCoordinates(with: line))
+        let indices = try XCTUnwrap(moved.stepVertexIndices)
+        XCTAssertEqual(indices, [3, 17])
+    }
+}
