@@ -267,3 +267,29 @@ extension RouteRoadMatcherTests {
         XCTAssertTrue(assembly.line.allSatisfy { RouteRoadMatcher.distance(from: $0, to: apple) < 0.5 })
     }
 }
+
+extension RouteRoadMatcherTests {
+    /// End to end, with a stand-in for Mapbox that puts every stretch 20 m over (the right
+    /// carriageway). The first try loses one stretch in the middle to a timeout, and its
+    /// neighbours fall back with it; the retry brings the whole line over.
+    func testTimedOutStretchAndItsNeighboursRecoverOnRetry() async {
+        let apple = stride(from: 0.0, through: 45_000, by: 500).map { p($0, 0) }
+        let route = RouteOption(coordinates: apple, travelTime: 1800, distanceMeters: 45_000, summary: "", transitSteps: [])
+        let k = 111_320 * cos(28.6 * .pi / 180)
+        @Sendable func over(_ points: [CLLocationCoordinate2D]) -> RouteRoadMatcher.Outcome {
+            .matched(points.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude + 20 / k) })
+        }
+        // The stretch starting between 15 and 30 km gets no answer the first time.
+        let first = await RouteRoadMatcher.matched(route, budget: 10) { points in
+            let start = (points[0].latitude - 28.6) * 111_320
+            return start > 15_000 && start < 30_000 ? .failed : over(points)
+        }
+        XCTAssertTrue(first.roadMatchPending)
+        let second = await RouteRoadMatcher.matched(first, budget: 10) { over($0) }
+        XCTAssertFalse(second.roadMatchPending)
+        let target = stride(from: 0.0, through: 45_000, by: 500).map { p($0, 20) }
+        let interior = second.coordinates.dropFirst().dropLast()
+        XCTAssertTrue(interior.allSatisfy { RouteRoadMatcher.distance(from: $0, to: target) < 1 },
+                      "every point on the right carriageway after the retry")
+    }
+}

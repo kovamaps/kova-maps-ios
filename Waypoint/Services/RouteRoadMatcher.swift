@@ -76,6 +76,15 @@ enum RouteRoadMatcher {
     ///   retry): stretches wholly behind it are left as they are and not requested.
     static func matched(_ route: RouteOption, budget: TimeInterval, skippingBefore: Int = 0) async -> RouteOption {
         guard RemoteFlags.allows(.routeRoadMatching), !token.isEmpty, !token.hasPrefix("$(") else { return route }
+        let token = Self.token
+        return await matched(route, budget: budget, skippingBefore: skippingBefore) { points in
+            await fetch(points, token: token)
+        }
+    }
+
+    /// The same, with the request for one stretch supplied (tests stand in for Mapbox here).
+    static func matched(_ route: RouteOption, budget: TimeInterval, skippingBefore: Int = 0,
+                        fetching: @escaping @Sendable ([CLLocationCoordinate2D]) async -> Outcome) async -> RouteOption {
         // Points added along long straights first, so the matcher has a sample every
         // `sampleSpacing` and not only Apple's vertices, which can be kilometres apart.
         let (original, newIndex) = Self.densifiedKeepingVertices(route.coordinates, every: sampleSpacing)
@@ -85,7 +94,6 @@ enum RouteRoadMatcher {
         let stops = Set(route.stopIndices.filter { newIndex.indices.contains($0) }.map { newIndex[$0] })
         let samples = Array(Set(Self.samples(of: original)).union(stops)).sorted()
         let chunks = Self.chunks(of: samples, breakingAt: stops)
-        let token = Self.token
         let behind = newIndex.indices.contains(skippingBefore) ? newIndex[skippingBefore] : 0
         var alongOriginal = [0.0]
         for (a, b) in zip(original, original.dropFirst()) { alongOriginal.append(alongOriginal[alongOriginal.count - 1] + distance(a, b)) }
@@ -98,13 +106,22 @@ enum RouteRoadMatcher {
         // The stretch just behind the car is asked for too: if it were left as it is and did not
         // line up with the car's own, the join check would undo the car's stretch for good.
         let firstAhead = chunks.firstIndex { ($0.last ?? 0) > behind } ?? chunks.count
-        let wanted = chunks.indices.filter { index in
-            guard index >= firstAhead - 1 else { return false }
-            guard route.roadMatchPending, !waiting.isEmpty else { return true }
+        var wantedSet = Set<Int>()
+        for index in chunks.indices where index >= firstAhead - 1 {
+            if !route.roadMatchPending || waiting.isEmpty {
+                wantedSet.insert(index)
+                continue
+            }
             let s = span(chunks[index])
-            return waiting.contains { $0.lowerBound - 200 <= s.upperBound && s.lowerBound <= $0.upperBound + 200 }
+            guard waiting.contains(where: { $0.lowerBound - 200 <= s.upperBound && s.lowerBound <= $0.upperBound + 200 }) else { continue }
+            // And one neighbour each side: where a waiting run meets the line already there,
+            // the stretch across the join is asked for again too, so the two can line up.
+            wantedSet.formUnion([index - 1, index, index + 1].filter { chunks.indices.contains($0) && $0 >= firstAhead - 1 })
         }
-        let outcomes = await fetchAll(wanted.map { chunks[$0].map { original[$0] } }, token: token, budget: budget)
+        // The stretch just behind the car, always.
+        if chunks.indices.contains(firstAhead - 1) { wantedSet.insert(firstAhead - 1) }
+        let wanted = wantedSet.sorted()
+        let outcomes = await fetchAll(wanted.map { chunks[$0].map { original[$0] } }, budget: budget, fetching: fetching)
         var pieces = [[CLLocationCoordinate2D]?](repeating: nil, count: chunks.count)
         // Pending: a stretch ahead that got no answer (no network, timed out, rate limited).
         // One Mapbox answered and the checks refused will not change on asking again.
@@ -432,8 +449,8 @@ enum RouteRoadMatcher {
 
     /// Every stretch's match, at most `maxConcurrentRequests` at a time, all within `timeout`.
     /// At the deadline the requests still out are cancelled and their stretches stay Apple's.
-    private static func fetchAll(_ requests: [[CLLocationCoordinate2D]], token: String,
-                                 budget: TimeInterval) async -> [Outcome?] {
+    private static func fetchAll(_ requests: [[CLLocationCoordinate2D]], budget: TimeInterval,
+                                 fetching: @escaping @Sendable ([CLLocationCoordinate2D]) async -> Outcome) async -> [Outcome?] {
         enum Event: Sendable { case piece(Int, Outcome), deadline }
         return await withTaskGroup(of: Event.self) { group in
             var pieces = [Outcome?](repeating: nil, count: requests.count)
@@ -446,7 +463,7 @@ enum RouteRoadMatcher {
                 guard next < requests.count else { return }
                 let index = next, points = requests[index]
                 next += 1
-                group.addTask { .piece(index, await fetch(points, token: token)) }
+                group.addTask { .piece(index, await fetching(points)) }
             }
             for _ in 0..<min(maxConcurrentRequests, requests.count) { launch() }
             var done = 0
