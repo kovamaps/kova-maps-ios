@@ -16,6 +16,8 @@ CarPlay review round 1 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5).
 - **The Dashboard card shows the trip's route line**, and stays on show under Siri, calls and notifications.
 - **Home and Favorites on the Dashboard card** wait for the car's map (and, for Home, a location fix) instead of being lost; a tap more than 30 seconds old is dropped.
 - **Zoom:** a new trip starts from the automatic zoom; the zoom-in for a turn never comes closer than 15 seconds of road, so highway step changes don't pull the map in.
+- **The close view holds through a turn** (6 s or so after the step moves on) instead of pulling out mid-corner.
+- The Dashboard card's map waits off the window if the card connects while Kova's full map is in front, and the phone's map keeps to the car's frame rate while the card draws.
 
 ## [1.0.0] build 54 - 2026-11-18
 
