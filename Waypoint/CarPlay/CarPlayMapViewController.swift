@@ -78,6 +78,10 @@ final class CarPlayMapViewController: UIViewController {
     private var isBrowseGliding = false
     /// The browse map's zoom. Kept here so a fix does not undo the + and - buttons.
     private var browseZoom = 15.0
+    /// The driver's + and - on a trip, in zoom levels on top of the automatic zoom. Kept for
+    /// the trip, so the next fix does not undo it; a new trip starts from 0.
+    private var tripZoomOffset = 0.0
+    private var lastTripCamera: CameraOptions?
     private var isTornDown = false
     private var thermalObserver: NSObjectProtocol?
     private var lastPuck: MapboxPuckState?
@@ -428,10 +432,14 @@ final class CarPlayMapViewController: UIViewController {
     /// next turn is a block away and the buildings are worth seeing, which Mapbox only draws
     /// from about zoom 15; on a highway the next thing that matters is a mile off. Below
     /// 30 mph 550 m of road ahead, at 60 mph and over the full 1,100.
-    static func followDistance(metresPerSecond speed: Double) -> CLLocationDistance {
+    static func followDistance(metresPerSecond speed: Double, toTurn: CLLocationDistance? = nil) -> CLLocationDistance {
         let slow = 13.4, fast = 26.8
         let t = min(1, max(0, (speed - slow) / (fast - slow)))
-        return 550 + (followDistance - 550) * t
+        let cruising = 550 + (followDistance - 550) * t
+        // Closing on a turn, in as Apple's car map does, so the street to take is plain to see:
+        // down to 250 m of road ahead at the turn itself, back out once it is behind.
+        guard let toTurn, toTurn.isFinite, toTurn >= 0 else { return cruising }
+        return min(cruising, max(250, toTurn + 150))
     }
 
     /// The guidance card and the arrival card sit down the left of the screen, this wide at most.
@@ -454,7 +462,8 @@ final class CarPlayMapViewController: UIViewController {
 
     func follow(_ location: CLLocation, matchedCourse: CLLocationDirection?, heading: CLLocationDirection?,
                 route: MapboxLiveRoute? = nil, matched: CLLocationCoordinate2D? = nil,
-                path: [CLLocationCoordinate2D] = [], followsCamera: Bool = true) {
+                path: [CLLocationCoordinate2D] = [], followsCamera: Bool = true,
+                distanceToTurn: CLLocationDistance? = nil) {
         // Not on a map that has left the car's screen.
         guard view.window != nil, !isTornDown else { return }
         setDriving(true)
@@ -491,11 +500,11 @@ final class CarPlayMapViewController: UIViewController {
         green.refresh(around: location.coordinate)
         if showsDetail, RemoteFlags.allows(.mapTrees) { footprints.refresh(around: location.coordinate) }
         // Held until it would change by a tenth, so the map is not zooming on every fix.
-        let wanted = Self.followDistance(metresPerSecond: max(lastSpeed, 0))
+        let wanted = Self.followDistance(metresPerSecond: max(lastSpeed, 0), toTurn: distanceToTurn)
         if abs(wanted - heldFollowDistance) > heldFollowDistance * 0.1 { heldFollowDistance = wanted }
         let zoom = MapboxCameraBridge.zoom(distance: heldFollowDistance,
                                            latitude: location.coordinate.latitude,
-                                           height: max(view.bounds.height, 1))
+                                           height: max(view.bounds.height, 1)) + tripZoomOffset
         let bearing = Self.followBearing(matchedCourse: matchedCourse, course: location.course,
                                          speed: location.speed, heading: heading)
         puckFeed.routeLine.set(route)
@@ -507,7 +516,8 @@ final class CarPlayMapViewController: UIViewController {
         let camera = CameraOptions(center: onRoad,
                                    padding: Self.followPadding(safe: safeInsets, height: view.bounds.height,
                                                                width: view.bounds.width),
-                                   zoom: zoom, bearing: bearing, pitch: 45)
+                                   zoom: min(21, max(3, zoom)), bearing: bearing, pitch: 45)
+        lastTripCamera = camera
         if isBrowseGliding {
             // Browse settings off; the trip's settings go on below.
             glide.stop()
@@ -520,6 +530,7 @@ final class CarPlayMapViewController: UIViewController {
             glide.maximumTurnRate = 60
             glide.zoomSettleSeconds = 2.5
             isGliding = true
+            tripZoomOffset = 0
         }
         // Setting these wakes the driver and clears what it last applied, so only on a change.
         // With the whole route on show the dot, the line and the speed still follow the car;
@@ -593,9 +604,19 @@ final class CarPlayMapViewController: UIViewController {
 
     func zoom(by factor: Double) {
         guard factor.isFinite, factor > 0 else { return }
+        if isGliding, glide.followsCamera, var camera = lastTripCamera, let lastPuck {
+            // On a trip the glide owns the camera; the driver's zoom rides on the automatic one.
+            let step = -log2(factor)
+            let offset = min(3, max(-2, tripZoomOffset + step))
+            camera.zoom = min(21, max(3, (camera.zoom ?? 15) + offset - tripZoomOffset))
+            tripZoomOffset = offset
+            lastTripCamera = camera
+            glide.setTarget(camera, fix: lastPuck)
+            return
+        }
         if isBrowseGliding, glide.followsCamera, let lastPuck {
             // The glide owns the camera here; an ease of its own would fight it.
-            browseZoom = min(20, max(3, browseZoom - log2(factor)))
+            browseZoom = min(21, max(3, browseZoom - log2(factor)))
             glide.setTarget(browseCamera(at: lastPuck.coordinate), fix: lastPuck)
             return
         }

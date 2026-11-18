@@ -78,6 +78,7 @@ final class CarPlayController: NSObject {
     private var shownThen = false
     private var searchGeneration = 0
     private var isTornDown = false
+    private var dashboardObserver: NSObjectProtocol?
     private var limitGeneration = 0
     private var limitRequest: Task<Void, Never>?
     /// The car looks the posted limit up itself. It was read from the phone's screen, which
@@ -122,6 +123,7 @@ final class CarPlayController: NSObject {
         mapTemplate.tripEstimateStyle = .dark
         configureButtons()
         observeFavorites()
+        observeDashboardShortcuts()
         interfaceController.setRootTemplate(mapTemplate, animated: false, completion: CarPlayTemplateResult.logged("set map"))
         // The phone's screen wires up the voice when it's running; plugged into a car with the
         // phone screen never opened, nothing would speak the turns.
@@ -177,7 +179,8 @@ final class CarPlayController: NSObject {
                 self?.configureButtons()
             }
             mute.image = UIImage(systemName: CarScreen.shared.isVoiceMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-            mapTemplate.mapButtons = [mute, overview]
+            // Zoom as on Apple's car map: on top of the automatic zoom, kept for the trip.
+            mapTemplate.mapButtons = [overview, zoomIn, zoomOut, mute]
             // Shown with End on a tap, as Apple's trip tray has Add Stop and End Route.
             let addStop = CPBarButton(title: "Add Stop") { [weak self] _ in self?.presentStopCategories() }
             mapTemplate.leadingNavigationBarButtons = [addStop]
@@ -223,6 +226,23 @@ final class CarPlayController: NSObject {
         } else {
             mapTemplate.leadingNavigationBarButtons = [favoritesButton, recentsButton]
             mapTemplate.trailingNavigationBarButtons = [searchButton]
+        }
+    }
+
+    /// A shortcut tapped on the dashboard card: the trip to that place, or the saved places.
+    private func observeDashboardShortcuts() {
+        dashboardObserver = NotificationCenter.default.addObserver(forName: CarDashboardShortcut.notification, object: nil,
+                                                                   queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.takeDashboardShortcut() }
+        }
+        takeDashboardShortcut()
+    }
+
+    private func takeDashboardShortcut() {
+        guard !isTornDown, navigationSession == nil, let action = CarDashboardShortcut.take() else { return }
+        switch action {
+        case let .place(coordinate, name): previewTrip(to: coordinate, named: name)
+        case .favorites: presentFavorites()
         }
     }
 
@@ -401,7 +421,8 @@ final class CarPlayController: NSObject {
                                  heading: locationManager.currentHeading,
                                  route: live, matched: navigation.matchedCoordinate,
                                  path: Self.pathAhead(navigation),
-                                 followsCamera: !isShowingOverview)
+                                 followsCamera: !isShowingOverview,
+                                 distanceToTurn: navigation.distanceToNextManeuver)
     }
 
     /// The next 64 points of the route, without copying the rest of it first.
@@ -424,6 +445,7 @@ final class CarPlayController: NSObject {
         trackingTask = nil
         locationManager.stop()
         isTornDown = true
+        if let dashboardObserver { NotificationCenter.default.removeObserver(dashboardObserver) }
         previewAsk += 1
         CarScreen.shared.speedLimit = nil
         CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)

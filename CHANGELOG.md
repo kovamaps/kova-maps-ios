@@ -6,6 +6,17 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 52 - 2026-11-18
+
+### Added
+
+- **Kova on the CarPlay Dashboard.** The CarPlay home screen can show Kova's map card, as it does Apple Maps', with Home and Favorites shortcuts. The car sets the card's size. The card's map is kept light (flat, 30 frames a second, off the screen when the dashboard isn't showing).
+- **Zoom on the car during a trip.** + and - are back beside the overview and voice buttons; the zoom you pick holds for the trip.
+
+### Changed
+
+- **The car's map comes in close for a turn**, as Apple's does: down to about 250 m of road ahead at the turn, back out once it's behind. The browse map zooms one step closer than before.
+
 ## [1.0.0] build 51 - 2026-11-17
 
 Round 15 review fixes (GPT 6.1 Sol, Opus 5.5, GPT 6 Astra).

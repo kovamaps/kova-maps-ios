@@ -134,6 +134,11 @@ final class CarPlaySceneTests: XCTestCase {
         XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 11), 550, "25 mph")
         XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 20.1), 825, accuracy: 1, "45 mph")
         XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 31), 1_100, "70 mph")
+        // Closing on a turn the view comes in; far from one it is the cruising distance.
+        XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 31, toTurn: 2_000), 1_100)
+        XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 11, toTurn: 200), 350)
+        XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 11, toTurn: 0), 250)
+        XCTAssertEqual(CarPlayMapViewController.followDistance(metresPerSecond: 11, toTurn: -1), 550, "no turn known")
     }
 
     func testARoadIsMeasuredSoTheDotCanBeMovedAlongIt() throws {
