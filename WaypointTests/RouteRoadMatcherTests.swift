@@ -248,3 +248,22 @@ extension RouteRoadMatcherTests {
         XCTAssertEqual(RouteRoadMatcher.distance(moved.steps[1].startCoordinate!, p(1000, 0)), 0, accuracy: 2)
     }
 }
+
+extension RouteRoadMatcherTests {
+    /// The reviewers' round 20 case: three stretches need the same 20 m correction, the third
+    /// times out. All three fall back together, and all three are left waiting, so a retry
+    /// can bring them back as one.
+    func testNeighboursGivenUpForATimeoutWaitToo() {
+        let apple = (0..<600).map { p(Double($0) * 50, 0) }
+        let shifted = (0..<600).map { p(Double($0) * 50, 20) }
+        let samples = RouteRoadMatcher.samples(of: apple)
+        let chunks = RouteRoadMatcher.chunks(of: samples)
+        XCTAssertGreaterThanOrEqual(chunks.count, 3)
+        var pieces: [[CLLocationCoordinate2D]?] = chunks.map { Array(shifted[$0.first!...$0.last!]) }
+        pieces[2] = nil
+        let assembly = RouteRoadMatcher.assembleDetailed(original: apple, chunks: chunks, pieces: pieces)
+        XCTAssertEqual(assembly.passed.prefix(3), [true, true, false])
+        XCTAssertEqual(assembly.used.prefix(3), [false, false, false])
+        XCTAssertTrue(assembly.line.allSatisfy { RouteRoadMatcher.distance(from: $0, to: apple) < 0.5 })
+    }
+}

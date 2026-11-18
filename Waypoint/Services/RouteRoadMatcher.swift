@@ -108,25 +108,52 @@ enum RouteRoadMatcher {
         var pieces = [[CLLocationCoordinate2D]?](repeating: nil, count: chunks.count)
         // Pending: a stretch ahead that got no answer (no network, timed out, rate limited).
         // One Mapbox answered and the checks refused will not change on asking again.
-        var pendingSpans: [ClosedRange<Double>] = []
+        var failed = Set<Int>()
         for (n, index) in wanted.enumerated() {
             switch outcomes[n] {
             case let .matched(line)?: pieces[index] = line
             case .refused?: break
-            case .failed?, nil: pendingSpans.append(span(chunks[index]))
+            case .failed?, nil: failed.insert(index)
+            }
+        }
+        let maneuvers = route.steps.compactMap(\.startCoordinate)
+        let assembly = assembleDetailed(original: original, chunks: chunks, pieces: pieces, maneuvers: maneuvers)
+        let assembled = assembly.line
+        // What waits for a retry: each stretch that got no answer, together with the run of
+        // neighbours whose good matches were given up only because they could not join it.
+        // They are asked for again together, so they can join each other next time.
+        var waitingChunks = failed
+        for index in failed {
+            var left = index - 1
+            while left >= 0, assembly.passed[left], !assembly.used[left] { waitingChunks.insert(left); left -= 1 }
+            var right = index + 1
+            while right < chunks.count, assembly.passed[right], !assembly.used[right] { waitingChunks.insert(right); right += 1 }
+        }
+        // In metres along the line handed back, which is what the retry will measure against.
+        var pendingSpans: [ClosedRange<Double>] = []
+        for index in waitingChunks.sorted() {
+            guard let s = assembly.spans[index] else { continue }
+            if let last = pendingSpans.last, last.upperBound >= s.lowerBound - 1 {
+                pendingSpans[pendingSpans.count - 1] = last.lowerBound...max(last.upperBound, s.upperBound)
+            } else {
+                pendingSpans.append(s)
             }
         }
         let pending = !pendingSpans.isEmpty
-        let maneuvers = route.steps.compactMap(\.startCoordinate)
-        let assembled = assemble(original: original, samples: samples, chunks: chunks, pieces: pieces, maneuvers: maneuvers)
         var result = route
+        var replaced = false
         if assembled.count > 1, assembled != original, assembled != route.coordinates,
            let moved = route.replacingCoordinates(with: assembled) {
             result = moved
+            replaced = true
+        }
+        if !replaced {
+            // The route keeps its own line, so the waiting stretches are measured along that.
+            pendingSpans = waitingChunks.sorted().map { span(chunks[$0]) }
         }
         result.roadMatchPending = pending
-        // Kept in metres along the old line; the new one is within a few per cent of it, and
-        // the 200 m margin on a retry covers the difference.
+        // Measured along `assembled`. `replacingCoordinates` only inserts turn and stop points
+        // on the line, which adds no length, so they hold for the route handed back.
         result.roadMatchPendingSpans = pendingSpans
         if pending { log.info("Route matching: stretches left as Apple's for now") }
         return result
@@ -182,17 +209,33 @@ enum RouteRoadMatcher {
     nonisolated static func assemble(original: [CLLocationCoordinate2D], samples: [Int], chunks: [[Int]],
                                      pieces: [[CLLocationCoordinate2D]?],
                                      maneuvers: [CLLocationCoordinate2D] = []) -> [CLLocationCoordinate2D] {
+        assembleDetailed(original: original, chunks: chunks, pieces: pieces, maneuvers: maneuvers).line
+    }
+
+    /// What `assemble` built: the line, whether each stretch's match passed its own checks,
+    /// whether it was used, and where each stretch lies along the line, in metres.
+    struct Assembly {
+        var line: [CLLocationCoordinate2D]
+        var passed: [Bool]
+        var used: [Bool]
+        var spans: [ClosedRange<Double>?]
+    }
+
+    nonisolated static func assembleDetailed(original: [CLLocationCoordinate2D], chunks: [[Int]],
+                                             pieces: [[CLLocationCoordinate2D]?],
+                                             maneuvers: [CLLocationCoordinate2D] = []) -> Assembly {
         let apples: [[CLLocationCoordinate2D]] = chunks.map { chunk in
             guard let first = chunk.first, let last = chunk.last, last > first else { return [] }
             return Array(original[first...last])
         }
         // Each stretch on its own: matched if its match passes every check.
-        var useMatch: [Bool] = apples.indices.map { index in
+        let passed: [Bool] = apples.indices.map { index in
             guard apples[index].count > 1, index < pieces.count, let matched = pieces[index] else { return false }
             // The turns Apple will announce on this stretch must lie on the matched line.
             let turnsHere = maneuvers.filter { distance(from: $0, to: apples[index]) <= 5 }
             return accepts(matched, against: apples[index], maneuvers: turnsHere)
         }
+        var useMatch = passed
         func piece(_ index: Int) -> [CLLocationCoordinate2D] {
             useMatch[index] ? (pieces[index] ?? apples[index]) : apples[index]
         }
@@ -212,15 +255,22 @@ enum RouteRoadMatcher {
             }
         }
         var out: [CLLocationCoordinate2D] = []
+        var spans = [ClosedRange<Double>?](repeating: nil, count: apples.count)
+        var travelled = 0.0
         for index in apples.indices where !apples[index].isEmpty {
             let next = piece(index)
+            let start = travelled
             if let previous = out.last, let head = next.first, distance(previous, head) <= maxJoinGap {
+                travelled += distance(previous, head)
                 out.append(contentsOf: next.dropFirst())
             } else {
+                if let previous = out.last, let head = next.first { travelled += distance(previous, head) }
                 out.append(contentsOf: next)
             }
+            travelled += length(next)
+            spans[index] = start...max(start, travelled)
         }
-        return out
+        return Assembly(line: out, passed: passed, used: useMatch, spans: spans)
     }
 
     /// A match is used only if:
