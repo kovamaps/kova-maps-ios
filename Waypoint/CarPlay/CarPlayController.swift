@@ -93,6 +93,7 @@ final class CarPlayController: NSObject {
     private var pendingRoutes: [RouteOption] = []
     /// Counts asks for a preview; anything that makes an earlier ask stale moves it on.
     private var previewAsk = 0
+    private var dashboardWait: Task<Void, Never>?
     private var pendingDestination: MKMapItem?
     /// Which of the route's steps is currently on the guidance card, so the maneuver is only
     /// rebuilt when it actually changes rather than on every GPS fix.
@@ -233,6 +234,8 @@ final class CarPlayController: NSObject {
 
     /// A shortcut tapped on the dashboard card: the trip to that place, or the saved places.
     private func observeDashboardShortcuts() {
+        // The car may have gone before the root template finished going up.
+        guard !isTornDown else { return }
         dashboardObserver = NotificationCenter.default.addObserver(forName: CarDashboardShortcut.notification, object: nil,
                                                                    queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.takeDashboardShortcut() }
@@ -247,16 +250,20 @@ final class CarPlayController: NSObject {
         case let .place(coordinate, name):
             // Fresh from the Dashboard there may be no fix yet: wait for one (10 s at most)
             // rather than spend the tap on "Waiting for your location".
-            Task { @MainActor [weak self] in
-                for _ in 0..<20 {
-                    guard let self, !self.isTornDown, self.navigationSession == nil else { return }
-                    if self.locationManager.currentLocation != nil {
+            // Given up if the driver asks for anything else meanwhile (each preview bumps
+            // `previewAsk`), so a late Home never replaces a newer choice.
+            let ask = previewAsk
+            dashboardWait?.cancel()
+            dashboardWait = Task { @MainActor [weak self] in
+                for attempt in 0...20 {
+                    guard let self, !Task.isCancelled, !self.isTornDown, self.navigationSession == nil,
+                          self.previewAsk == ask else { return }
+                    if self.locationManager.currentLocation != nil || attempt == 20 {
                         self.previewTrip(to: coordinate, named: name)
                         return
                     }
                     try? await Task.sleep(for: .milliseconds(500))
                 }
-                self?.previewTrip(to: coordinate, named: name)
             }
         case .favorites: presentFavorites()
         }
@@ -461,6 +468,7 @@ final class CarPlayController: NSObject {
         trackingTask = nil
         locationManager.stop()
         isTornDown = true
+        dashboardWait?.cancel()
         if let dashboardObserver { NotificationCenter.default.removeObserver(dashboardObserver) }
         previewAsk += 1
         CarScreen.shared.speedLimit = nil
@@ -541,6 +549,7 @@ final class CarPlayController: NSObject {
     // MARK: - Destination lists
 
     private func presentFavorites() {
+        dashboardWait?.cancel()   // the driver chose something else
         let items = favorites.orderedFavorites.map { favorite -> CPListItem in
             let item = CPListItem(text: favorite.displayTitle, detailText: favorite.subtitle)
             if let role = favorite.role {
@@ -557,6 +566,7 @@ final class CarPlayController: NSObject {
     }
 
     private func presentRecents() {
+        dashboardWait?.cancel()   // the driver chose something else
         let items = recents.recents.map { recent -> CPListItem in
             let item = CPListItem(text: recent.title, detailText: recent.subtitle)
             item.handler = { [weak self] _, completion in
@@ -618,6 +628,7 @@ final class CarPlayController: NSObject {
     }
 
     private func presentSearch() {
+        dashboardWait?.cancel()   // the driver chose something else
         let template = CPSearchTemplate()
         template.delegate = self
         interfaceController.pushTemplate(template, animated: true, completion: CarPlayTemplateResult.logged("push search"))

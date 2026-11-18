@@ -31,6 +31,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let mapViewController = CarPlayMapViewController()
         mapViewController.contentStyle = templateApplicationScene.contentStyle
         window.rootViewController = mapViewController
+        // Connected behind the Dashboard (a trip started on the phone with the car showing its
+        // Dashboard): no background event will come, so the map starts off the window and
+        // waits for the foreground. Two Kova maps drawing at once froze a car (build 48).
+        mapViewController.loadViewIfNeeded()
+        let onShow = templateApplicationScene.activationState == .foregroundActive
+            || templateApplicationScene.activationState == .foregroundInactive
+        mapViewController.setShowing(onShow)
         self.mapViewController = mapViewController
         controller = CarPlayController(
             interfaceController: interfaceController,
@@ -52,13 +59,13 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         CarScreen.shared.isConnected = false
     }
 
-    /// The car says whether its map should be light or dark (its own day and night setting,
-    /// or the headlights). This is the car's word, not the phone's appearance: read from the
-    /// view's traits, a phone in Dark Mode drew a night map on a car set to day.
-    func sceneDidBecomeActive(_ scene: UIScene) { mapViewController?.setShowing(true) }
+    // On show and off: only one Kova map draws on the car at a time.
     func sceneWillEnterForeground(_ scene: UIScene) { mapViewController?.setShowing(true) }
     func sceneDidEnterBackground(_ scene: UIScene) { mapViewController?.setShowing(false) }
 
+    /// The car says whether its map should be light or dark (its own day and night setting,
+    /// or the headlights). This is the car's word, not the phone's appearance: read from the
+    /// view's traits, a phone in Dark Mode drew a night map on a car set to day.
     func contentStyleDidChange(_ contentStyle: UIUserInterfaceStyle) {
         mapViewController?.contentStyle = contentStyle
     }
