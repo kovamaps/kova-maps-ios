@@ -41,6 +41,12 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         let controller = CarPlayDashboardMapViewController()
         window.rootViewController = controller
         mapViewController = controller
+        // Connected in the background (Kova's full map in front): the card's map waits off the
+        // window until the Dashboard is really on show, so two car maps never draw at once.
+        let onShow = scene.activationState == .foregroundActive || scene.activationState == .foregroundInactive
+        controller.loadViewIfNeeded()
+        controller.setShowing(onShow)
+        CarScreen.shared.isDashboardShowing = onShow
         dashboardController.shortcutButtons = Self.shortcutButtons(favorites)
         dashboard = dashboardController
         observeFavorites()
@@ -52,12 +58,19 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
                                            from window: UIWindow) {
         mapViewController?.tearDown()
         mapViewController = nil
+        CarScreen.shared.isDashboardShowing = false
     }
 
     // Foreground and background, not active and inactive: Siri, a call or a notification over
     // the Dashboard makes it inactive but it is still on show.
-    func sceneWillEnterForeground(_ scene: UIScene) { mapViewController?.setShowing(true) }
-    func sceneDidEnterBackground(_ scene: UIScene) { mapViewController?.setShowing(false) }
+    func sceneWillEnterForeground(_ scene: UIScene) {
+        mapViewController?.setShowing(true)
+        CarScreen.shared.isDashboardShowing = mapViewController != nil
+    }
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        mapViewController?.setShowing(false)
+        CarScreen.shared.isDashboardShowing = false
+    }
 
     /// Shown on the card when no trip is running. A tap opens Kova on the car with the trip
     /// to that place ready to go.

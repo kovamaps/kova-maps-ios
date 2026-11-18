@@ -111,6 +111,13 @@ final class CarScreen {
     /// The posted limit on the road being driven, for the sign on the car's map. Set by the
     /// phone's screen, which is what looks limits up.
     var speedLimit: Int?
+    /// Kova's card is on show on the car's Dashboard (the main car scene may not be connected).
+    var isDashboardShowing = false {
+        didSet { if isDashboardShowing != oldValue { NotificationCenter.default.post(name: Self.didChange, object: nil) } }
+    }
+    /// A Kova map is drawing on the car, full screen or on the Dashboard: the phone's map
+    /// keeps to the car's lower frame rate then.
+    var isDrawingOnCar: Bool { isConnected || isDashboardShowing }
     /// The trip's route, for the line on the Dashboard card. Empty with no trip.
     var routeCoordinates: [CLLocationCoordinate2D] = []
     var speedLimitUnit = "mph"

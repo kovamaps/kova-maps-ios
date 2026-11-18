@@ -262,7 +262,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
                 // and a 120Hz ProMotion one cover the same ground per second. Low Power Mode and
                 // a hot phone ask for 60 instead — see `MapboxFrameRate`.
-                .frameRate(range: CarScreen.shared.isConnected ? 20...30 : 30...120,
+                .frameRate(range: CarScreen.shared.isDrawingOnCar ? 20...30 : 30...120,
                            preferred: MapboxFrameRate.current(following: glide))
                 .ornamentOptions(ornaments)
                 .onMapLoadingError { error in
@@ -759,7 +759,7 @@ enum MapboxFrameRate {
     static func current(following: Bool) -> Float {
         preferred(lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
                   thermalState: ProcessInfo.processInfo.thermalState, following: following,
-                  carScreen: CarScreen.shared.isConnected)
+                  carScreen: CarScreen.shared.isDrawingOnCar)
     }
 
     /// Window and door textures on buildings and the drawn landmark icons are the dearest
@@ -860,7 +860,7 @@ final class MapboxGlideDriver: NSObject {
         let preferred = MapboxFrameRate.current(following: followsCamera)
         // The ceiling comes down with the preferred rate when a car screen is connected; left
         // at 120 the system is free to run the link faster than was asked.
-        return CAFrameRateRange(minimum: min(30, preferred), maximum: CarScreen.shared.isConnected ? preferred : 120,
+        return CAFrameRateRange(minimum: min(30, preferred), maximum: CarScreen.shared.isDrawingOnCar ? preferred : 120,
                                 preferred: preferred)
     }
 

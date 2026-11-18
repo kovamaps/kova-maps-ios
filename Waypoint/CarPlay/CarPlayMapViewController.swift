@@ -81,6 +81,9 @@ final class CarPlayMapViewController: UIViewController {
     /// The driver's + and - on a trip, in zoom levels on top of the automatic zoom. Kept for
     /// the trip, so the next fix does not undo it; a new trip starts from 0.
     private var tripZoomOffset = 0.0
+    private var lastToTurn: CLLocationDistance?
+    private var turnHoldUntil: Date?
+    private var turnHoldDistance: CLLocationDistance?
     private var lastTripCamera: CameraOptions?
     private var isTornDown = false
     private var thermalObserver: NSObjectProtocol?
@@ -524,7 +527,21 @@ final class CarPlayMapViewController: UIViewController {
         green.refresh(around: location.coordinate)
         if showsDetail, RemoteFlags.allows(.mapTrees) { footprints.refresh(around: location.coordinate) }
         // Held until it would change by a tenth, so the map is not zooming on every fix.
-        let wanted = Self.followDistance(metresPerSecond: max(lastSpeed, 0), toTurn: distanceToTurn)
+        // Through the turn: the step moves on 15 m before the corner, and the distance to the
+        // next turn jumps up then. The close view is held 6 s or 100 m so the map does not pull
+        // out mid-turn.
+        var toTurn = distanceToTurn
+        if let previous = lastToTurn, let now = toTurn, now > previous + 150, previous < 200 {
+            turnHoldUntil = Date().addingTimeInterval(6)
+            turnHoldDistance = previous
+        }
+        if let holdUntil = turnHoldUntil, Date() < holdUntil, let held = turnHoldDistance {
+            toTurn = min(toTurn ?? .infinity, held)
+        } else {
+            turnHoldUntil = nil
+        }
+        lastToTurn = distanceToTurn
+        let wanted = Self.followDistance(metresPerSecond: max(lastSpeed, 0), toTurn: toTurn)
         if abs(wanted - heldFollowDistance) > heldFollowDistance * 0.1 { heldFollowDistance = wanted }
         let zoom = MapboxCameraBridge.zoom(distance: heldFollowDistance,
                                            latitude: location.coordinate.latitude,
