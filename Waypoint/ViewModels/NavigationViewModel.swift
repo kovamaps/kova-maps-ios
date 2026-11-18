@@ -386,7 +386,11 @@ final class NavigationViewModel {
         let oldLength = RouteRoadMatcher.length(oldCoordinates)
         // From the car itself, not the last vertex passed: Apple's vertices on a highway can be
         // kilometres apart.
-        let travelled = max(0, oldLength - remainingDistance)
+        // As a share of the line, in the line's own measure (`metresRemaining`), so MapKit's
+        // distance and this one's never mix (Fable 5.2, round 20).
+        let total = metresRemaining.first ?? oldLength
+        let share = total > 0 ? min(1, max(0, 1 - remainingDistance / total)) : 0
+        let travelled = share * oldLength
         let scale = oldLength > 0 ? RouteRoadMatcher.length(newRoute.coordinates) / oldLength : 1
         var along = [0.0]
         for (a, b) in zip(newRoute.coordinates, newRoute.coordinates.dropFirst()) {
