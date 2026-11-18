@@ -73,7 +73,8 @@ enum RouteRoadMatcher {
     }
 
     /// - Parameter skippingBefore: an index into `route.coordinates` (the car's progress on a
-    ///   retry): stretches wholly behind it are left as they are and not requested.
+    ///   retry): stretches wholly behind it are not requested on a first try. A retry asks for
+    ///   the whole waiting run, behind the car as well, so the run can join up.
     static func matched(_ route: RouteOption, budget: TimeInterval, skippingBefore: Int = 0) async -> RouteOption {
         guard RemoteFlags.allows(.routeRoadMatching), !token.isEmpty, !token.hasPrefix("$(") else { return route }
         let token = Self.token
