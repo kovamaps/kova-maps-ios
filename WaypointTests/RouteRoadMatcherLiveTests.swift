@@ -27,3 +27,21 @@ final class RouteRoadMatcherLiveTests: XCTestCase {
         XCTAssertLessThan(worst(matched.coordinates), 5)
     }
 }
+
+extension RouteRoadMatcherLiveTests {
+    /// A long trip, Orlando to Miami: the far end is matched too, given a background budget.
+    @MainActor
+    func testLongTripIsMatchedToTheEnd() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["KOVA_LIVE"] == "1", "live test")
+        let destination = MKMapItem(placemark: MKPlacemark(coordinate: .init(latitude: 25.7743, longitude: -80.1937)))
+        let routes = try await AppleRoutesService().computeRoutes(
+            from: .init(latitude: 28.5383, longitude: -81.3792), to: destination, stops: [], transportType: .automobile)
+        let apple = try XCTUnwrap(routes.first)
+        let started = Date()
+        let matched = await RouteRoadMatcher.matched(apple, budget: 20)
+        print("LIVE long: \(Int(RouteRoadMatcher.length(apple.coordinates) / 1000)) km, \(Date().timeIntervalSince(started)) s, pending \(matched.roadMatchPending), changed \(matched.coordinates != apple.coordinates)")
+        XCTAssertFalse(matched.roadMatchPending, "every stretch answered")
+        // The last stretch came back from Mapbox: not Apple's points as they were.
+        XCTAssertNotEqual(matched.coordinates.suffix(200).map(\.latitude), apple.coordinates.suffix(200).map(\.latitude))
+    }
+}

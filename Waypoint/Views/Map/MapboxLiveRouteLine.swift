@@ -17,7 +17,10 @@ struct MapboxLiveRoute: Equatable {
     var spans: [Span]
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.routeID == rhs.routeID && lhs.coordinates.count == rhs.coordinates.count && lhs.spans == rhs.spans
+        // The coordinates themselves: a line swapped onto the map's roads keeps its id, and may
+        // keep its point count too.
+        lhs.routeID == rhs.routeID && lhs.spans == rhs.spans && lhs.coordinates.count == rhs.coordinates.count
+            && zip(lhs.coordinates, rhs.coordinates).allSatisfy { $0.latitude == $1.latitude && $0.longitude == $1.longitude }
     }
 }
 

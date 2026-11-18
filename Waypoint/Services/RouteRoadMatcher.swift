@@ -72,7 +72,9 @@ enum RouteRoadMatcher {
         }
     }
 
-    static func matched(_ route: RouteOption, budget: TimeInterval) async -> RouteOption {
+    /// - Parameter skippingBefore: an index into `route.coordinates` (the car's progress on a
+    ///   retry): stretches wholly behind it are left as they are and not requested.
+    static func matched(_ route: RouteOption, budget: TimeInterval, skippingBefore: Int = 0) async -> RouteOption {
         guard RemoteFlags.allows(.routeRoadMatching), !token.isEmpty, !token.hasPrefix("$(") else { return route }
         // Points added along long straights first, so the matcher has a sample every
         // `sampleSpacing` and not only Apple's vertices, which can be kilometres apart.
@@ -84,9 +86,20 @@ enum RouteRoadMatcher {
         let samples = Array(Set(Self.samples(of: original)).union(stops)).sorted()
         let chunks = Self.chunks(of: samples, breakingAt: stops)
         let token = Self.token
-        let requests = chunks.map { chunk in chunk.map { original[$0] } }
-        let pieces = await fetchAll(requests, token: token, budget: budget)
-        let pending = pieces.contains { $0 == nil }
+        let behind = newIndex.indices.contains(skippingBefore) ? newIndex[skippingBefore] : 0
+        let wanted = chunks.indices.filter { (chunks[$0].last ?? 0) > behind }
+        let outcomes = await fetchAll(wanted.map { chunks[$0].map { original[$0] } }, token: token, budget: budget)
+        var pieces = [[CLLocationCoordinate2D]?](repeating: nil, count: chunks.count)
+        // Pending: a stretch ahead that got no answer (no network, timed out, rate limited).
+        // One Mapbox answered and the checks refused will not change on asking again.
+        var pending = false
+        for (n, index) in wanted.enumerated() {
+            switch outcomes[n] {
+            case let .matched(line)?: pieces[index] = line
+            case .refused?: break
+            case .failed?, nil: pending = true
+            }
+        }
         let maneuvers = route.steps.compactMap(\.startCoordinate)
         let assembled = assemble(original: original, samples: samples, chunks: chunks, pieces: pieces, maneuvers: maneuvers)
         var result = route
@@ -346,10 +359,10 @@ enum RouteRoadMatcher {
     /// Every stretch's match, at most `maxConcurrentRequests` at a time, all within `timeout`.
     /// At the deadline the requests still out are cancelled and their stretches stay Apple's.
     private static func fetchAll(_ requests: [[CLLocationCoordinate2D]], token: String,
-                                 budget: TimeInterval) async -> [[CLLocationCoordinate2D]?] {
-        enum Event: Sendable { case piece(Int, [CLLocationCoordinate2D]?), deadline }
+                                 budget: TimeInterval) async -> [Outcome?] {
+        enum Event: Sendable { case piece(Int, Outcome), deadline }
         return await withTaskGroup(of: Event.self) { group in
-            var pieces = [[CLLocationCoordinate2D]?](repeating: nil, count: requests.count)
+            var pieces = [Outcome?](repeating: nil, count: requests.count)
             group.addTask {
                 try? await Task.sleep(for: .seconds(budget))
                 return .deadline
@@ -379,9 +392,17 @@ enum RouteRoadMatcher {
         }
     }
 
-    /// One unbroken, confident match for a stretch, or nil.
-    private static func fetch(_ points: [CLLocationCoordinate2D], token: String) async -> [CLLocationCoordinate2D]? {
-        guard let url = url(for: points, token: token) else { return nil }
+    enum Outcome: Sendable {
+        /// One unbroken, confident match.
+        case matched([CLLocationCoordinate2D])
+        /// Mapbox answered, and there is no usable match: asking again won't change it.
+        case refused
+        /// No answer: network, timeout, rate limit or a server error. Worth asking again.
+        case failed
+    }
+
+    private static func fetch(_ points: [CLLocationCoordinate2D], token: String) async -> Outcome {
+        guard let url = url(for: points, token: token) else { return .refused }
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
         do {
@@ -390,19 +411,19 @@ enum RouteRoadMatcher {
             guard status == 200 else {
                 // 429 is the rate limit: the fix is off for this stretch, which should be seen.
                 log.error("Route matching HTTP \(status, privacy: .public); keeping Apple's line")
-                return nil
+                return status == 429 || status >= 500 ? .failed : .refused
             }
             let decoded = try JSONDecoder().decode(Response.self, from: data)
             // Split into several matchings means a gap Mapbox could not join: keep Apple's.
             guard decoded.code == "Ok", let matchings = decoded.matchings, matchings.count == 1,
-                  matchings[0].confidence >= 0.2 else { return nil }
+                  matchings[0].confidence >= 0.2 else { return .refused }
             let line = matchings[0].geometry.coordinates.compactMap { pair -> CLLocationCoordinate2D? in
                 pair.count >= 2 ? CLLocationCoordinate2D(latitude: pair[1], longitude: pair[0]) : nil
             }
-            return line.count > 1 ? line : nil
+            return line.count > 1 ? .matched(line) : .refused
         } catch {
             log.info("Route matching failed: \(error.localizedDescription, privacy: .public)")
-            return nil
+            return .failed
         }
     }
 
@@ -540,8 +561,13 @@ extension RouteOption {
             // tells the way out from the way back where both pass the same spot.
             let expected = oldAlong[oldIndex] * scale
             let window = (expected - 150)...(expected + 150)
-            guard let (segment, point) = RouteRoadMatcher.nearestSegmentPoint(target, on: points, from: floor, along: newAlong(), within: window)
-                    ?? RouteRoadMatcher.nearestSegmentPoint(target, on: points, from: floor),
+            // Near the expected distance first; if nothing there is close (the line ran longer
+            // in one place and shorter in another), the nearest from the last anchor on.
+            var found = RouteRoadMatcher.nearestSegmentPoint(target, on: points, from: floor, along: newAlong(), within: window)
+            if found.map({ RouteRoadMatcher.distance($0.point, target) > RouteRoadMatcher.maxDeviation }) ?? true {
+                found = RouteRoadMatcher.nearestSegmentPoint(target, on: points, from: floor)
+            }
+            guard let (segment, point) = found,
                   RouteRoadMatcher.distance(point, target) <= RouteRoadMatcher.maxDeviation else { return nil }
             let index: Int
             if RouteRoadMatcher.distance(point, points[segment]) < 0.5 {

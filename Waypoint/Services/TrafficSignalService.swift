@@ -51,8 +51,18 @@ final class TrafficSignalService {
     }
 
     /// The route being driven. Cheap to call on every fix: the same route is a comparison.
+    private var routeCoordinateCount = 0
+    private var routeLastLatitude: Double?
+    private var routeFirstLatitude: Double?
+
     func setRoute(id: UUID?, coordinates: [CLLocationCoordinate2D]) {
-        guard id != routeID else { return }
+        // Same id and same line is the same route; a line swapped onto the map's roads keeps
+        // its id, so the line is compared too.
+        guard id != routeID || coordinates.count != routeCoordinateCount || coordinates.last?.latitude != routeLastLatitude
+                || coordinates.first?.latitude != routeFirstLatitude else { return }
+        routeCoordinateCount = coordinates.count
+        routeLastLatitude = coordinates.last?.latitude
+        routeFirstLatitude = coordinates.first?.latitude
         routeID = id
         routeMeasure = id == nil || coordinates.count < 2 ? nil : RouteLineMeasure(coordinates)
         publish()
