@@ -373,19 +373,20 @@ final class NavigationViewModel {
     func replaceGeometry(of newRoute: RouteOption) {
         guard let route, newRoute.id == route.id else { return }
         guard newRoute.coordinates != route.coordinates else {
-            // Nothing moved (only "still pending" cleared): no reset at all.
-            self.route = newRoute
+            // Nothing moved: only the matching state is taken. Traffic that landed while the
+            // matching ran is newer than the copy it started from, so it stays.
+            self.route?.roadMatchPending = newRoute.roadMatchPending
+            self.route?.roadMatchPendingSpans = newRoute.roadMatchPendingSpans
             return
         }
         // Where the car has got to, carried over by distance along: the new line is about as
         // long as the old, so the same distance along is the same place, and the way back past
         // the same spot cannot be mistaken for the way out.
         let oldCoordinates = route.coordinates
-        var travelled = 0.0
-        if progressIndex > 0, progressIndex < oldCoordinates.count {
-            for i in 0..<progressIndex { travelled += RouteRoadMatcher.distance(oldCoordinates[i], oldCoordinates[i + 1]) }
-        }
         let oldLength = RouteRoadMatcher.length(oldCoordinates)
+        // From the car itself, not the last vertex passed: Apple's vertices on a highway can be
+        // kilometres apart.
+        let travelled = max(0, oldLength - remainingDistance)
         let scale = oldLength > 0 ? RouteRoadMatcher.length(newRoute.coordinates) / oldLength : 1
         var along = [0.0]
         for (a, b) in zip(newRoute.coordinates, newRoute.coordinates.dropFirst()) {
