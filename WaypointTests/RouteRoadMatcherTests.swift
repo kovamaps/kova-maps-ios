@@ -231,3 +231,20 @@ extension RouteRoadMatcherTests {
         XCTAssertEqual(RouteRoadMatcher.distance(moved.steps[2].startCoordinate!, p(50, 0)), 0, accuracy: 1)
     }
 }
+
+extension RouteRoadMatcherTests {
+    /// Fable 5.2's round 19 case: one pass, dense vertices near the turn, the new line 40 m
+    /// longer by then. The turn stays where it is, not on a vertex nearer the expected distance.
+    func testDriftDoesNotMoveAnOrdinaryTurn() throws {
+        let apple = stride(from: 0.0, through: 2000, by: 100).map { p($0, 0) }
+        // The matched line wanders 40 m extra early on, then dense vertices round 1000 m.
+        var matched = [p(0, 0), p(200, 30), p(400, 0)]
+        matched += stride(from: 500.0, through: 2000, by: 15).map { p($0, 0) }
+        var route = RouteOption(coordinates: apple, travelTime: 60, distanceMeters: 2000, summary: "", transitSteps: [])
+        route.steps = [RouteStep(instruction: "Start", distanceMeters: 1000), RouteStep(instruction: "Turn", distanceMeters: 1000)]
+        route.steps[0].startCoordinate = p(0, 0)
+        route.steps[1].startCoordinate = p(1000, 0)
+        let moved = try XCTUnwrap(route.replacingCoordinates(with: matched))
+        XCTAssertEqual(RouteRoadMatcher.distance(moved.steps[1].startCoordinate!, p(1000, 0)), 0, accuracy: 2)
+    }
+}

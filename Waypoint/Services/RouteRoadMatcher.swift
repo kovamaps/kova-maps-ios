@@ -95,8 +95,11 @@ enum RouteRoadMatcher {
         // A retry asks only for what is still waiting (with 200 m to spare either side, as the
         // line's length shifts a little each time); a first try asks for everything ahead.
         let waiting = route.roadMatchPendingSpans
+        // The stretch just behind the car is asked for too: if it were left as it is and did not
+        // line up with the car's own, the join check would undo the car's stretch for good.
+        let firstAhead = chunks.firstIndex { ($0.last ?? 0) > behind } ?? chunks.count
         let wanted = chunks.indices.filter { index in
-            guard (chunks[index].last ?? 0) > behind else { return false }
+            guard index >= firstAhead - 1 else { return false }
             guard route.roadMatchPending, !waiting.isEmpty else { return true }
             let s = span(chunks[index])
             return waiting.contains { $0.lowerBound - 200 <= s.upperBound && s.lowerBound <= $0.upperBound + 200 }
@@ -269,8 +272,12 @@ enum RouteRoadMatcher {
             var lengths = [Double](repeating: 0, count: windows), turning = [Double](repeating: 0, count: windows)
             let points = densified(line, every: 10)
             var previous: Double?
+            var reached = -Double.infinity
             for (a, b) in zip(points, points.dropFirst()) where distance(a, b) > 1 {
-                let along = project(a, onto: apple).along
+                // Walked forward, as in `accepts`, so a stretch that comes back past itself
+                // (a U-turn) is not counted twice in the same bins.
+                let along = reached.isFinite ? project(a, onto: apple, near: reached, window: 300).along : project(a, onto: apple).along
+                reached = max(reached, along)
                 let w = min(windows - 1, max(0, Int(along / bin)))
                 lengths[w] += distance(a, b)
                 let heading = bearing(a, b)
@@ -544,7 +551,7 @@ extension RouteOption {
                 let d = RouteRoadMatcher.distance(coordinates[i], start)
                 // Of the close ones, the one nearest the expected distance along: on a short
                 // turnaround the way out and the way back are both in the window.
-                let score = d <= 5 ? abs(cumulativeOld[i] - expectedAlong) : 1e9 + d
+                let score = d <= 5 ? d + 0.5 * abs(cumulativeOld[i] - expectedAlong) : 1e9 + d
                 if score < bestScore { best = i; bestDistance = d; bestScore = score }
             }
             if best < 0 || bestDistance > RouteRoadMatcher.maxDeviation {
@@ -640,7 +647,10 @@ extension RouteRoadMatcher {
             if let along, let window, along.count == line.count {
                 let at = along[i] + t * (along[i + 1] - along[i])
                 let centre = (window.lowerBound + window.upperBound) / 2
-                score = d <= maxDeviation ? abs(at - centre) : 1e9 + d
+                // Closeness and position together: the true point on a single pass (small d)
+                // keeps it against a vertex nearer the expected distance, and on a turnaround the
+                // pass at the right distance along wins (Fable 5.2's round 19 blend).
+                score = d <= maxDeviation ? d + 0.5 * abs(at - centre) : 1e9 + d
             } else {
                 score = d
             }
