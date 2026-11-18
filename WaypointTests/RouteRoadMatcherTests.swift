@@ -45,23 +45,6 @@ final class RouteRoadMatcherTests: XCTestCase {
         XCTAssertFalse(RouteRoadMatcher.accepts(line(30), against: apple))
     }
 
-    func testAssembleKeepsAppleWhereTheMatchFailed() {
-        let apple = line(400)
-        let samples = RouteRoadMatcher.samples(of: apple)
-        let chunks = RouteRoadMatcher.chunks(of: samples)
-        XCTAssertGreaterThan(chunks.count, 1)
-        let shifted = line(400, east: 20)
-        let first = chunks[0]
-        let pieces: [[CLLocationCoordinate2D]?] = [Array(shifted[first.first!...first.last!])] + Array(repeating: nil, count: chunks.count - 1)
-        let out = RouteRoadMatcher.assemble(original: apple, samples: samples, chunks: chunks, pieces: pieces)
-        // The matched stretch is used whole, its first point included: no step back to Apple's.
-        XCTAssertEqual(out.first?.longitude ?? 0, shifted[0].longitude, accuracy: 1e-9)
-        XCTAssertEqual(out.last?.longitude, apple.last?.longitude)
-        // The first stretch moved over, the end is Apple's own.
-        XCTAssertGreaterThan(RouteRoadMatcher.distance(out[out.count / 8], apple[0]) , 0)
-        XCTAssertEqual(RouteRoadMatcher.distance(from: out[out.count - 2], to: apple), 0, accuracy: 0.5)
-    }
-
     func testReplacingCoordinatesKeepsIdAndFindsStops() {
         var route = RouteOption(coordinates: line(10), travelTime: 60, distanceMeters: 450, summary: "", transitSteps: [])
         route.stopIndices = [4]
@@ -106,5 +89,51 @@ extension RouteRoadMatcherTests {
         let (points, map) = RouteRoadMatcher.densifiedKeepingVertices(line, every: 150)
         XCTAssertEqual(map, [0, 4, 8])
         XCTAssertEqual(points.count, 9)
+    }
+}
+
+extension RouteRoadMatcherTests {
+    private func north(_ count: Int, east: Double = 0) -> [CLLocationCoordinate2D] {
+        (0..<count).map { CLLocationCoordinate2D(latitude: 28.6 + Double($0) * 50 / 111_320,
+                                                 longitude: -81.8 + east / (111_320 * cos(28.6 * .pi / 180))) }
+    }
+
+    func testJoinBesideAKeptStretchGivesWay() {
+        // Stretch one matched 20 m over, stretch two kept as Apple's: joining them would cross
+        // the median, so stretch one is kept as Apple's too.
+        let apple = north(400)
+        let samples = RouteRoadMatcher.samples(of: apple)
+        let chunks = RouteRoadMatcher.chunks(of: samples)
+        let shifted = north(400, east: 20)
+        let first = chunks[0]
+        let pieces: [[CLLocationCoordinate2D]?] = [Array(shifted[first.first!...first.last!])] + Array(repeating: nil, count: chunks.count - 1)
+        let out = RouteRoadMatcher.assemble(original: apple, samples: samples, chunks: chunks, pieces: pieces)
+        XCTAssertTrue(out.allSatisfy { RouteRoadMatcher.distance(from: $0, to: apple) < 0.5 })
+        // Both matched, both 20 m over: joined, every point on the shifted line.
+        let both: [[CLLocationCoordinate2D]?] = chunks.map { Array(shifted[$0.first!...$0.last!]) }
+        let joined = RouteRoadMatcher.assemble(original: apple, samples: samples, chunks: chunks, pieces: both)
+        XCTAssertTrue(joined.allSatisfy { RouteRoadMatcher.distance(from: $0, to: shifted) < 0.5 })
+    }
+
+    func testSquareLoopIsRefused() {
+        let apple = north(60)
+        let k = 111_320 * cos(28.6 * .pi / 180)
+        let c = apple[30]
+        func at(_ dn: Double, _ de: Double) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(latitude: c.latitude + dn / 111_320, longitude: c.longitude + de / k)
+        }
+        // Round a 20 m square off the road and back onto it.
+        let loop = Array(apple.prefix(31)) + [at(0, 20), at(20, 20), at(20, 0), at(0, 0)] + Array(apple.suffix(29))
+        XCTAssertFalse(RouteRoadMatcher.accepts(loop, against: apple))
+    }
+
+    func testStopPassedTwiceKeepsItsVisit() {
+        // Out to a turnaround and back the same way, with a stop on the way back.
+        let out = north(10)
+        let back = Array(out.reversed().dropFirst())
+        var route = RouteOption(coordinates: out + back, travelTime: 60, distanceMeters: 900, summary: "", transitSteps: [])
+        route.stopIndices = [14]   // on the way back, at the same spot as index 4
+        let moved = route.replacingCoordinates(with: out + back)
+        XCTAssertEqual(moved.stopIndices, [14])
     }
 }

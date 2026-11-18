@@ -2284,14 +2284,25 @@ struct MapScreen: View {
             mode: mode
         )
         if mode == .automobile {
-            // A saved route may predate matching onto the map's roads (build 53), and its
-            // traffic is old: fetch a fresh one from here. Until it lands the saved one guides.
-            recomputeActiveRoute()
             speedLimitService.prefetch(along: route.coordinates, metresRemaining: route.distanceMeters)
         }
         viewModel.beginBackgroundTracking(driving: mode == .automobile)
         if let location = viewModel.currentLocation {
             navigationViewModel.update(with: location)
+        }
+        if mode == .automobile {
+            // A saved route may predate matching onto the map's roads (build 53), and its
+            // traffic is old: fetch a fresh one from here once there is a fix to route from.
+            // Fresh from a cold start there may be none yet, and the rerouter gives up without
+            // one, so this waits for it (a minute at most). Until then the saved route guides.
+            let trip = navigationViewModel.tripGeneration
+            Task { @MainActor in
+                for _ in 0..<60 {
+                    guard navigationViewModel.isActive, navigationViewModel.tripGeneration == trip else { return }
+                    if navigationViewModel.currentLocation != nil { recomputeActiveRoute(); return }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
         }
         Haptics.commit()
     }
