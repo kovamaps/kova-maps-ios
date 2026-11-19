@@ -9,7 +9,9 @@ enum CarLaneStrip {
     /// Nil with fewer than two lanes or none recommended: a strip that says nothing is noise.
     @MainActor
     static func image(for lanes: [LaneGuidanceService.Lane]) -> UIImage? {
-        guard lanes.count >= 2, lanes.contains(where: \.isRecommended) else { return nil }
+        // Up to eight lanes fit the 140-point row and stay readable; past that the row would be
+        // a smear, and the turn card alone is clearer.
+        guard (2...8).contains(lanes.count), lanes.contains(where: \.isRecommended) else { return nil }
         let renderer = ImageRenderer(content: Strip(lanes: lanes))
         renderer.scale = 3
         return renderer.uiImage
@@ -21,12 +23,18 @@ enum CarLaneStrip {
         var body: some View {
             HStack(spacing: 0) {
                 ForEach(lanes) { lane in
-                    HStack(spacing: 1) {
+                    // Each lane's arrows shrink to fit its own cell, so a shared left-through-right
+                    // lane never spills into the lane beside it.
+                    HStack(spacing: 0) {
                         ForEach(Array(lane.indications.enumerated()), id: \.offset) { _, indication in
                             Image(systemName: indication.symbol)
-                                .font(.system(size: 15, weight: .bold))
+                                .resizable()
+                                .scaledToFit()
+                                .fontWeight(.bold)
                         }
                     }
+                    .frame(maxWidth: cellWidth - 2, maxHeight: 16)
+                    .clipped()
                     .foregroundStyle(lane.isRecommended ? Color.white : Color.white.opacity(0.32))
                     .frame(width: cellWidth, height: 22)
                     if lane.id != lanes.last?.id {

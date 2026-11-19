@@ -282,6 +282,12 @@ final class LaneGuidanceService {
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
             guard !Task.isCancelled else { return .failed }
             let decoded = try JSONDecoder().decode(OverpassResponse.self, from: data)
+            // A 200 that says the query ran out of time or memory is no answer: not written
+            // down for 30 days as "no lanes here".
+            if let remark = decoded.remark, remark.localizedCaseInsensitiveContains("error")
+                || remark.localizedCaseInsensitiveContains("timed out") || remark.localizedCaseInsensitiveContains("runtime") {
+                return .failed
+            }
             return .answered(Self.approachLanes(
                 in: decoded.elements, at: coordinate, travelling: bearing
             ))
@@ -386,6 +392,8 @@ final class LaneGuidanceService {
 
     struct OverpassResponse: Decodable {
         let elements: [Element]
+        /// Overpass reports a query that ran out of time or memory here, with a 200.
+        let remark: String?
         struct Element: Decodable {
             let tags: [String: String]?
             let geometry: [Point]?
