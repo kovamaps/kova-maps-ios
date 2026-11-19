@@ -33,12 +33,20 @@ enum CarLaneStrip {
                                 .fontWeight(.bold)
                         }
                     }
-                    .frame(maxWidth: cellWidth - 2, maxHeight: 13)
+                    .frame(maxWidth: cellWidth - 3, maxHeight: 16)
                     .clipped()
-                    .foregroundStyle(lane.isRecommended ? Color.white : Color.white.opacity(0.32))
+                    .foregroundStyle(lane.isRecommended ? Color.white : Color.white.opacity(0.4))
                     .frame(width: cellWidth, height: 18)
+                    // The lanes to be in sit on a light pill, as Google marks them, so the answer
+                    // reads at a glance and not only by brightness.
+                    .background {
+                        if lane.isRecommended {
+                            RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.22))
+                                .padding(.horizontal, 1)
+                        }
+                    }
                     if lane.id != lanes.last?.id {
-                        Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1, height: 13)
+                        Rectangle().fill(Color.white.opacity(0.25)).frame(width: 1, height: 16)
                     }
                 }
             }
@@ -50,7 +58,7 @@ enum CarLaneStrip {
             let arrows = lanes.map(\.indications.count).max() ?? 1
             // Within Apple's 120 x 18 point limit for a symbol-only lane row, so it is shown at
             // size and not scaled down.
-            let natural = CGFloat(18 + max(0, arrows - 1) * 11)
+            let natural = CGFloat(26 + max(0, arrows - 1) * 14)
             return min(natural, (116 - CGFloat(lanes.count - 1)) / CGFloat(lanes.count))
         }
     }

@@ -141,10 +141,13 @@ final class LaneGuidanceService {
 
     /// Far enough out to fetch and have an answer before it's needed, close enough that a motorway
     /// stretch isn't querying Overpass for a junction three minutes away.
-    private let fetchWithinMetres: Double = 800
-    /// Apple puts the arrows up about a quarter mile out. Earlier than this and they're on screen
-    /// so long they stop meaning "now."
-    private let showWithinMetres: Double = 400
+    private let fetchWithinMetres: Double = 1200
+    /// About a quarter mile out on town roads, as Apple does. At highway speed that is under
+    /// 15 seconds, too late to cross lanes calmly, so from 45 mph the arrows go up half a mile
+    /// out, as Google's do.
+    static func showWithinMetres(metresPerSecond speed: Double?) -> Double {
+        (speed ?? 0) >= 20 ? 800 : 400
+    }
 
     init(session: URLSession = .shared) {
         self.session = session
@@ -196,9 +199,9 @@ final class LaneGuidanceService {
         }.joined(separator: "|")
     }
 
-    func isVisible(distanceToManeuver: Double?) -> Bool {
+    func isVisible(distanceToManeuver: Double?, metresPerSecond speed: Double? = nil) -> Bool {
         guard let distanceToManeuver else { return false }
-        return distanceToManeuver <= showWithinMetres
+        return distanceToManeuver <= Self.showWithinMetres(metresPerSecond: speed)
     }
 
     private func clearIfShowing() {

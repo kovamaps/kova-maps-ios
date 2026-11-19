@@ -3260,7 +3260,8 @@ struct MapScreen: View {
                         // Which lane to be in, on the run-in to the junction — directly under the
                         // banner it belongs to, the way Apple stacks them.
                         if directionsViewModel.mode == .automobile, !laneGuidance.lanes.isEmpty,
-                           laneGuidance.isVisible(distanceToManeuver: navigationViewModel.distanceToNextManeuver) {
+                           laneGuidance.isVisible(distanceToManeuver: navigationViewModel.distanceToNextManeuver,
+                                                  metresPerSecond: navigationViewModel.currentSpeed) {
                             LaneGuidanceBar(lanes: laneGuidance.lanes)
                                 .padding(.top, 6)
                         }

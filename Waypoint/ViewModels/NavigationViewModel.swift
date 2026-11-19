@@ -165,6 +165,8 @@ final class NavigationViewModel {
     }
 
     private(set) var currentLocation: CLLocation?
+    /// Metres a second, worked out from the fixes when the fix itself has no speed.
+    private(set) var currentSpeed: Double?
 
     /// The fix pulled onto the route — what the puck should be drawn at while a trip is running.
     ///
@@ -506,6 +508,7 @@ final class NavigationViewModel {
             if dt > 0.2, dt < 5 { speed = location.distance(from: previous) / dt }
         }
         self.currentLocation = location
+        if speed >= 0 { currentSpeed = speed }
         guard let route, let match = matchToRoute(location.coordinate) else {
             travelCourse = Self.travelCourse(matched: nil, fixCourse: location.course, speed: speed, previous: travelCourse)
             return

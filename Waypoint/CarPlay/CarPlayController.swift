@@ -577,11 +577,13 @@ final class CarPlayController: NSObject {
         guard !isTornDown, arrivalTask == nil, let session = navigationSession, navigation.isActive,
               let base = maneuvers[navigation.currentStepIndex] else { return }
         let step = navigation.currentStepIndex
-        // On within 400 m, off past 450 m: queued right at the line, GPS jitter flipped the row
-        // on and off every fix.
+        // On within 400 m (800 m at highway speed), off only past 850 m: queued right at the
+        // line, GPS jitter flipped the row on and off every fix, and slowing for the exit must
+        // not take the arrows away just when they matter.
         let metres = navigation.distanceToNextManeuver ?? .infinity
         let onShow = laneRow != nil && shownLanes?.step == step
-        let near = onShow ? metres <= 450 : laneGuidance.isVisible(distanceToManeuver: metres)
+        let near = onShow ? metres <= 850
+            : laneGuidance.isVisible(distanceToManeuver: metres, metresPerSecond: navigation.currentSpeed)
         let lanes = near ? laneGuidance.lanes(forTrip: navigation.route?.id, step: step + 1) : nil
         let signature = lanes == nil ? "" : laneGuidance.signature
         guard shownLanes?.step != step || shownLanes?.signature != signature else { return }

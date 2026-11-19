@@ -17,12 +17,12 @@ struct LaneGuidanceBar: View {
                     // row of icons.
                     Rectangle()
                         .fill(.white.opacity(0.16))
-                        .frame(width: 1, height: 22)
+                        .frame(width: 1, height: 32)
                 }
             }
         }
         .padding(.horizontal, 6)
-        .padding(.vertical, 7)
+        .padding(.vertical, 8)
         .background {
             Capsule().fill(Color.black.opacity(0.55))
         }
@@ -38,19 +38,19 @@ struct LaneGuidanceBar: View {
         HStack(spacing: 2) {
             ForEach(Array(lane.indications.enumerated()), id: \.offset) { _, indication in
                 Image(systemName: indication.symbol)
-                    .scaledFont(size: 17, weight: .semibold, relativeTo: .body)
+                    .scaledFont(size: 26, weight: .bold, relativeTo: .title2)
                     // The lane you want is white; the ones you don't are still legible but
                     // clearly not the answer.
-                    .foregroundStyle(lane.isRecommended ? .white : Color.white.opacity(0.3))
+                    .foregroundStyle(lane.isRecommended ? .white : Color.white.opacity(0.35))
             }
         }
         // Every lane the same width, however many arrows are painted in it. Apple draws a lane
         // that turns *and* goes straight as one composite arrow, so its lanes are all one size;
         // sizing to content instead made a four-lane road look like uneven pavement.
-        .frame(width: cellWidth, height: 26)
+        .frame(width: cellWidth, height: 40)
         .background {
             if lane.isRecommended {
-                Capsule().fill(.white.opacity(0.16)).padding(.horizontal, 2)
+                RoundedRectangle(cornerRadius: 10).fill(Color(red: 0.12, green: 0.58, blue: 1.0).opacity(0.55)).padding(.horizontal, 2)
             }
         }
     }
@@ -58,7 +58,8 @@ struct LaneGuidanceBar: View {
     /// Wide enough for the busiest lane on this road, applied to all of them.
     private var cellWidth: CGFloat {
         let arrows = lanes.map(\.indications.count).max() ?? 1
-        return CGFloat(arrows) * 21 + 16
+        // Big like Google's, but a wide junction still fits a phone held upright.
+        return min(CGFloat(arrows) * 30 + 18, 330 / CGFloat(max(lanes.count, 1)))
     }
 
     private var accessibilityDescription: String {

@@ -6,6 +6,13 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 63 - 2026-11-19
+
+### Changed
+- Lane arrows go up half a mile before a junction at highway speed (45 mph and up), a quarter mile in town; once up they stay until the turn even if you slow for the exit.
+- Car lane row: bigger arrows filling Apple's 120x18 lane-row size, with the lanes to use on a light pill.
+- Phone lane bar: much larger arrows, Google-style blue highlight on the lanes to use.
+
 ## [1.0.0] build 62 - 2026-11-18
 
 Lane review rounds 2 and 3 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5, Fable 5.2).
