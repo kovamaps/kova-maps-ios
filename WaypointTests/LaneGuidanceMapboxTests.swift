@@ -21,11 +21,20 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         XCTAssertNil(try LaneGuidanceService.mapboxRaw(from: data, at: junction))
     }
 
-    func testNoLitLaneIsNoAnswer() throws {
+    func testNoLitLaneIsInconclusive() {
+        // Not "no lanes here": it must not be cached as an answer.
         let data = response([
             #"{"location":[-81.3080,28.4400],"lanes":[{"valid":false,"indications":["left"]},{"valid":false,"indications":["straight"]}]}"#,
         ])
-        XCTAssertNil(try LaneGuidanceService.mapboxRaw(from: data, at: junction))
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: junction))
+    }
+
+    func testAbsentTargetDoesNotTakeNeighbour() {
+        // Nothing at the junction; the nearest intersection is ~33 m away with lanes.
+        let data = response([
+            #"{"location":[-81.3080,28.4403],"lanes":[{"valid":true,"indications":["left"]},{"valid":false,"indications":["straight"]}]}"#,
+        ])
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: junction))
     }
 
     func testActiveLanesPreferredOverValid() throws {

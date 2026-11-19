@@ -43,28 +43,41 @@ final class SpeedLimitService {
     /// The distance is 400 m or 25 s of driving, whichever is longer: at 80 mph, lookups 10 s
     /// apart plus a slow answer must not blink a correct sign.
     func expireIfUnconfirmed(at location: CLLocation) {
-        // Driven distance from good fixes only; a jump over 150 m between fixes is GPS, not
-        // driving, and neither counts nor clears anything.
+        // Driven distance from good fixes only. A step is believed if it is a speed a car can
+        // do (under 70 m/s over the time between fixes), however far apart the fixes are; a
+        // jump faster than that is GPS, and the sign must then be confirmed again.
         guard location.horizontalAccuracy >= 0, location.horizontalAccuracy < 50 else { return }
         if let lastFix {
             let step = location.distance(from: lastFix)
-            let seconds = location.timestamp.timeIntervalSince(lastFix.timestamp)
-            if step < 150 {
+            let seconds = max(location.timestamp.timeIntervalSince(lastFix.timestamp), 0.001)
+            if step / seconds < 70 {
                 travelled += step
                 if seconds > 0.2 { recentSpeed = step / seconds }
+            } else if speedLimitKph != nil {
+                expire()
             }
         }
         lastFix = location
-        let speed = location.speed >= 0 ? location.speed : recentSpeed
-        if speedLimitKph != nil, travelled - confirmedTravel > max(400, speed * 25) {
-            accept(nil, askedAt: travelled, generation: answerGeneration)
-        }
+        if speedLimitKph != nil, travelled - confirmedTravel > expiryDistance { expire() }
+    }
+
+    private var expiryDistance: Double {
+        max(400, (lastFix.map { $0.speed >= 0 ? $0.speed : recentSpeed } ?? recentSpeed) * 25)
+    }
+
+    /// Takes the sign down without disturbing answers already on their way: one asked for
+    /// recently enough can still put the limit back (see `accept`).
+    private func expire() {
+        speedLimitKph = nil
+        confirmedTravel = travelled
     }
 
     /// Puts a limit up (or down) as confirmed at `travel`, the driven distance when it was
     /// asked for; an answer older than the one on show is ignored.
     private func accept(_ kph: Int?, askedAt travel: Double, generation: Int) {
         guard generation == answerGeneration else { return }
+        // An answer for a place already too far behind is no longer about this road.
+        guard travelled - travel <= expiryDistance else { return }
         answerGeneration += 1
         speedLimitKph = kph
         confirmedTravel = travel

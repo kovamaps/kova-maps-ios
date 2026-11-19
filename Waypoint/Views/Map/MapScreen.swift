@@ -498,7 +498,7 @@ struct MapScreen: View {
                         // are stored along the road's centreline, and a fix two lanes over on a
                         // wide road fell outside the match distance and blanked the sign.
                         let onRoad = navigationViewModel.matchedCoordinate.map {
-                            CLLocation(latitude: $0.latitude, longitude: $0.longitude)
+                            CLLocation(coordinate: $0, altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp)
                         } ?? location
                         Task { await speedLimitService.refreshIfNeeded(at: onRoad) }
                     }

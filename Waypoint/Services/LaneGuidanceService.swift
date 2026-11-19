@@ -242,11 +242,16 @@ final class LaneGuidanceService {
         // The turn taken is part of the answer (which lanes are lit), so the key holds the way
         // in and the way out, both from the route at the junction: drive straight once and turn
         // left from the same approach later, and the two must not share an entry.
+        // Arrows for another junction come down first, before any wait or backoff below can
+        // leave them over this one.
+        if let loaded, loaded != key { lanes = []; self.loaded = nil }
         let path = Self.approachPath(route, around: coordinate)
         let turn = Self.junctionBearings(path, at: coordinate)
         let cacheKey = Self.cacheKey(at: coordinate, bearing: turn?.in ?? bearing)
-            + "|out:" + (turn.map { String(Int(($0.out / 15).rounded()) * 15 % 360) } ?? "-")
+            + "|out:" + (turn.map { String(Int(($0.out / 10).rounded()) * 10 % 360) } ?? "-")
         if let until = retryAfter[cacheKey], Date() < until { return }
+        // Without the turn's geometry the key cannot tell this route's turn from another's, so
+        // an answer is shown but never written down.
         var showingStale = false
         if let cached = await Self.laneCache.cached(forKey: cacheKey) {
             loaded = key
@@ -300,7 +305,7 @@ final class LaneGuidanceService {
                 }
                 return
             }
-            await Self.laneCache.store(CachedLanes(raw: raw), forKey: cacheKey)
+            if turn != nil { await Self.laneCache.store(CachedLanes(raw: raw), forKey: cacheKey) }
             guard !Task.isCancelled, loaded == key else { return }
             lanes = raw.map { Self.parse($0, for: maneuver) } ?? []
         }
@@ -361,7 +366,7 @@ final class LaneGuidanceService {
         var best = Double.infinity
         for (index, point) in route.enumerated() {
             let d = CLLocation(latitude: point.latitude, longitude: point.longitude).distance(from: target)
-            if d < best, d < 40 { best = d; nearest = index }
+            if d < best, d < 20 { best = d; nearest = index }
             else if nearest >= 0, d > best + 60 { break }
         }
         guard nearest >= 0 else { return [] }
@@ -401,7 +406,9 @@ final class LaneGuidanceService {
             let y = sin(dl) * cos(la2), x = cos(la1) * sin(la2) - sin(la1) * cos(la2) * cos(dl)
             return (atan2(y, x) * 180 / .pi + 360).truncatingRemainder(dividingBy: 360)
         }
-        let before = path[max(0, pivot - 2)], after = path[min(path.count - 1, pivot + 2)]
+        // The way out measured ~80 m on, where an exit ramp has pulled away from the main road
+        // it leaves beside.
+        let before = path[max(0, pivot - 2)], after = path[min(path.count - 1, pivot + 3)]
         return (bearing(before, path[pivot]), bearing(path[pivot], after))
     }
 
@@ -459,13 +466,13 @@ final class LaneGuidanceService {
                 }
             }
         }
-        guard let best, best.distance <= 30 else { throw URLError(.cannotParseResponse) }
+        guard let best, best.distance <= 20 else { throw URLError(.cannotParseResponse) }
         guard let lanes = best.lanes, lanes.count >= 2 else { return nil }
         // Mapbox's preferred lanes (`active`) when it names them, else every lane that works.
         let preferred = lanes.contains { $0.active == true }
         let lit = lanes.map { preferred ? ($0.active == true) : $0.valid }
         // No lane lit is no answer: it goes to the fallback instead of being cached as blank.
-        guard lit.contains(true) else { return nil }
+        guard lit.contains(true) else { throw URLError(.cannotParseResponse) }
         return mapboxPrefix + zip(lanes, lit).map { lane, on in
             lane.indications.joined(separator: ";") + (on ? "*" : "")
         }.joined(separator: "|")
