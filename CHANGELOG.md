@@ -6,6 +6,16 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 62 - 2026-11-18
+
+Lane review rounds 2 and 3 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5, Fable 5.2).
+
+### Fixed
+
+- **The lane row fits Apple's 120 x 18 point space** with each lane's arrows scaled to its own cell; junctions over eight lanes show the turn card alone.
+- **The lane row holds steady:** on within 400 m, off past 450 m; kept when "Then" changes; kept when a refresh is refused; the turn card's distance never jumps back.
+- An Overpass answer that reports a timeout is not saved as "no lanes".
+
 ## [1.0.0] build 61 - 2026-11-18
 
 Lane review round 1 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5, Fable 5.2).

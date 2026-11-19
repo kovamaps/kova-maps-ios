@@ -98,5 +98,6 @@ public release once every platform is on it.
 | 59 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b59`. Dashboard shortcut path logged end to end |
 | 60 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b60`. Google-style route line; lane arrows on the car's turn card |
 | 61 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b61`. Lane review round 1: Apple's lane row, lanes tied to their turn |
+| 62 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b62`. Lane review rounds 2-3: lane row size and steadiness |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.
