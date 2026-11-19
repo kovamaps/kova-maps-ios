@@ -166,6 +166,7 @@ final class CarPlayDashboardMapViewController: UIViewController {
     /// Off the screen, the map is out of the window and Mapbox stops drawing it.
     func setShowing(_ showing: Bool) {
         if showing {
+            mapView.frame = view.bounds
             if mapView.superview == nil { view.addSubview(mapView) }
         } else {
             mapView.removeFromSuperview()

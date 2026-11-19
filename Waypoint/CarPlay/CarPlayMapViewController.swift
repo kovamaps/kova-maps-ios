@@ -382,6 +382,8 @@ final class CarPlayMapViewController: UIViewController {
     func setShowing(_ showing: Bool) {
         guard isViewLoaded, !isTornDown else { return }
         if showing {
+            // Sized again: it may have been off the window while the car sized the view.
+            mapView.frame = view.bounds
             if mapView.superview == nil { view.insertSubview(mapView, at: 0) }
             glide.isSuspended = false
         } else {
@@ -533,7 +535,8 @@ final class CarPlayMapViewController: UIViewController {
         // next turn jumps up then. The close view is held 6 s so the map does not pull
         // out mid-turn.
         var toTurn = distanceToTurn
-        if let previous = lastToTurn, let now = toTurn, now > previous + 150, previous < 200 {
+        // No next turn (the last leg) counts as a jump too, so the final turn is held as well.
+        if let previous = lastToTurn, (toTurn ?? .infinity) > previous + 150, previous < 200 {
             turnHoldUntil = Date().addingTimeInterval(6)
             turnHoldDistance = previous
         }
