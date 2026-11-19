@@ -15,6 +15,7 @@ import UIKit
 final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDashboardSceneDelegate {
     private var mapViewController: CarPlayDashboardMapViewController?
     private let favorites = FavoritesStore()
+    private weak var scene: CPTemplateApplicationDashboardScene?
 
     private weak var dashboard: CPDashboardController?
 
@@ -23,7 +24,7 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         withObservationTracking { _ = favorites.favorites } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, let dashboard = self.dashboard, self.mapViewController != nil else { return }
-                dashboard.shortcutButtons = Self.shortcutButtons(self.favorites)
+                dashboard.shortcutButtons = Self.shortcutButtons(self.favorites, scene: self.scene)
                 self.observeFavorites()
             }
         }
@@ -47,7 +48,8 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         controller.loadViewIfNeeded()
         controller.setShowing(onShow)
         CarScreen.shared.isDashboardShowing = onShow
-        dashboardController.shortcutButtons = Self.shortcutButtons(favorites)
+        self.scene = scene
+        dashboardController.shortcutButtons = Self.shortcutButtons(favorites, scene: scene)
         dashboard = dashboardController
         observeFavorites()
     }
@@ -75,19 +77,31 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
     /// Shown on the card when no trip is running. A tap opens Kova on the car with the trip
     /// to that place ready to go.
     @MainActor
-    static func shortcutButtons(_ favorites: FavoritesStore) -> [CPDashboardButton] {
+    static func shortcutButtons(_ favorites: FavoritesStore, scene: CPTemplateApplicationDashboardScene?) -> [CPDashboardButton] {
         var buttons: [CPDashboardButton] = []
+        // The tap is posted for the car's main screen, then that screen is brought forward:
+        // a shortcut on its own changes nothing on the car (seen on build 56, 2026-11-18).
+        // Opening Kova's own link from the Dashboard scene is how Apple's CarPlay navigation
+        // sample brings its main scene up.
+        @MainActor func openKova() {
+            guard let url = URL(string: "kovamaps://carplay") else { return }
+            scene?.open(url, options: nil, completionHandler: nil)
+        }
         if let home = favorites.favorite(with: .home) {
             buttons.append(CPDashboardButton(titleVariants: ["Home"], subtitleVariants: ["Directions"],
                                              image: UIImage(systemName: "house.fill") ?? UIImage()) { _ in
                 MainActor.assumeIsolated {
                     CarDashboardShortcut.post(.place(home.coordinate, name: "Home"))
+                    openKova()
                 }
             })
         }
         buttons.append(CPDashboardButton(titleVariants: ["Favorites"], subtitleVariants: ["Saved places"],
                                          image: UIImage(systemName: "star.fill") ?? UIImage()) { _ in
-            MainActor.assumeIsolated { CarDashboardShortcut.post(.favorites) }
+            MainActor.assumeIsolated {
+                CarDashboardShortcut.post(.favorites)
+                openKova()
+            }
         })
         return buttons
     }

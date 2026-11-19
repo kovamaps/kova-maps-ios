@@ -103,6 +103,14 @@
 				<string>$(GOOGLE_IOS_URL_SCHEME)</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.danielguzman.waypoint.kovamaps</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>kovamaps</string>
+			</array>
+		</dict>
 	</array>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>

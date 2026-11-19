@@ -122,6 +122,7 @@ final class FavoritesStore {
               let decoded = try? JSONDecoder().decode([FavoritePlace].self, from: data) else { return }
         favorites = decoded
         SpotlightIndexer.index(favorites)
+        publishHomeForWidget()
     }
 
     private func save() {
@@ -135,5 +136,12 @@ final class FavoritesStore {
         (store as? NSUbiquitousKeyValueStore)?.synchronize()
         // Keeps system search in step with adds, renames and deletions.
         SpotlightIndexer.index(favorites)
+        publishHomeForWidget()
+    }
+
+    /// The widget (on the phone and in CarPlay) offers "Drive Home" when there's no trip, so it
+    /// needs to know whether a Home is saved; it lives in its own process.
+    private func publishHomeForWidget() {
+        NavigationWidgetDataStore.setHomeSaved(favorite(with: .home) != nil)
     }
 }

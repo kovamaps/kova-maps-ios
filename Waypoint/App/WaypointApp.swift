@@ -33,6 +33,8 @@ struct WaypointApp: App {
                 // Google's sign-in sheet redirects back into the app through this URL scheme
                 // (see GOOGLE_IOS_URL_SCHEME in Secrets.xcconfig) rather than a completion handler.
                 .onOpenURL { url in
+                    // Kova's own link only brings the car's screen forward (Dashboard card).
+                    guard url.scheme != "kovamaps" else { return }
                     GIDSignIn.sharedInstance.handle(url)
                 }
                 // Feedback that couldn't be sent earlier goes out on launch and whenever the

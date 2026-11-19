@@ -59,6 +59,27 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         CarScreen.shared.isConnected = false
     }
 
+    /// `kovamaps://carplay`, opened from the Dashboard card's buttons to bring this screen up.
+    /// The shortcut itself was posted already and is taken by the controller.
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        mapViewController?.setShowing(true)
+        URLContexts.forEach { Self.handle($0.url) }
+    }
+
+    /// Opened with the car not yet showing Kova (a widget tap from CarPlay's widget screen).
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
+        connectionOptions.urlContexts.forEach { Self.handle($0.url) }
+    }
+
+    /// `kovamaps://home` from the widget's "Drive Home": the trip home, as the Dashboard card's
+    /// Home button gives. `kovamaps://carplay` only brings this screen up.
+    @MainActor
+    static func handle(_ url: URL) {
+        guard url.scheme == "kovamaps", url.host == "home",
+              let home = FavoritesStore().favorite(with: .home) else { return }
+        CarDashboardShortcut.post(.place(home.coordinate, name: "Home"))
+    }
+
     // On show and off: only one Kova map draws on the car at a time.
     func sceneWillEnterForeground(_ scene: UIScene) { mapViewController?.setShowing(true) }
     func sceneDidEnterBackground(_ scene: UIScene) { mapViewController?.setShowing(false) }
