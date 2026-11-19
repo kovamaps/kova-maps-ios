@@ -6,6 +6,10 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 59 - 2026-11-18
+
+Builds 57 and 58 on the CarPlay Simulator: the Dashboard card's Home and Favorites buttons still do nothing, and the phone's logs show no Kova activity at the tap. This build logs each step of that path (tap received, link opened and its result, the car's screen receiving the link, the car controller taking the shortcut) to find where it stops.
+
 ## [1.0.0] build 58 - 2026-11-18
 
 CarPlay review round 4 (Opus 5.5, Fable 5.2).
