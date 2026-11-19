@@ -93,6 +93,13 @@ final class LaneGuidanceService {
     /// happens to start at the same step number doesn't inherit the first one's lanes.
     private var loaded: Key?
 
+    /// The lanes, only if they are the ones loaded for this trip and step: a lookup still
+    /// out for the junction just passed must not label the next one.
+    func lanes(forTrip trip: UUID?, step: Int) -> [Lane]? {
+        guard let trip, loaded == Key(trip: trip, step: step), !lanes.isEmpty else { return nil }
+        return lanes
+    }
+
     private struct Key: Equatable {
         let trip: UUID
         let step: Int

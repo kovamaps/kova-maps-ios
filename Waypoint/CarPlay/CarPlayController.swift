@@ -98,6 +98,7 @@ final class CarPlayController: NSObject {
     /// the phone's screen may not be drawing while the car is.
     private let laneGuidance = LaneGuidanceService()
     private var shownLanes: (step: Int, signature: String)?
+    private var laneRows: Set<ObjectIdentifier> = []
     private var pendingDestination: MKMapItem?
     /// Which of the route's steps is currently on the guidance card, so the maneuver is only
     /// rebuilt when it actually changes rather than on every GPS fix.
@@ -567,35 +568,30 @@ final class CarPlayController: NSObject {
         }
     }
 
+    /// The lane row, as Apple documents it: a second card under the turn, symbol only, its
+    /// symbol the lane arrows. It takes the place of "Then" while it shows; the turn card itself
+    /// is left alone, so its distance keeps counting down.
     private func applyLanes() {
         guard !isTornDown, let session = navigationSession, navigation.isActive,
               let base = maneuvers[navigation.currentStepIndex] else { return }
-        let showing = laneGuidance.isVisible(distanceToManeuver: navigation.distanceToNextManeuver) && !laneGuidance.lanes.isEmpty
-        let signature = showing ? laneGuidance.signature : ""
         let step = navigation.currentStepIndex
+        let lanes = laneGuidance.isVisible(distanceToManeuver: navigation.distanceToNextManeuver)
+            ? laneGuidance.lanes(forTrip: navigation.route?.id, step: step + 1) : nil
+        let image = lanes.flatMap { CarLaneStrip.image(for: $0) }
+        let signature = image == nil ? "" : laneGuidance.signature
         guard shownLanes?.step != step || shownLanes?.signature != signature else { return }
-        // A step's first card has no lanes; nothing to swap until there are some.
-        if shownLanes == nil || shownLanes?.step != step, signature.isEmpty { shownLanes = (step, signature); return }
         shownLanes = (step, signature)
-        let card = Self.copy(base)
-        if showing { card.junctionImage = CarLaneStrip.image(for: laneGuidance.lanes) }
-        session.add([card])
-        var upcoming = session.upcomingManeuvers
-        if upcoming.isEmpty { upcoming = [card] } else { upcoming[0] = card }
-        session.upcomingManeuvers = upcoming
-        // Estimates go on the card now in front.
-        shownStepEstimate = nil
-    }
-
-    /// The same turn as a new card (a card already sent to the car is not changed in place).
-    private static func copy(_ maneuver: CPManeuver) -> CPManeuver {
-        let card = CPManeuver()
-        card.instructionVariants = maneuver.instructionVariants
-        card.symbolImage = maneuver.symbolImage
-        card.dashboardInstructionVariants = maneuver.dashboardInstructionVariants
-        card.notificationInstructionVariants = maneuver.notificationInstructionVariants
-        card.initialTravelEstimates = maneuver.initialTravelEstimates
-        return card
+        if let image {
+            let row = CPManeuver()
+            row.symbolImage = image
+            row.instructionVariants = [""]
+            laneRows.insert(ObjectIdentifier(row))
+            session.add([row])
+            session.upcomingManeuvers = [base, row]
+        } else {
+            let next = shownThen ? maneuvers[step + 1] : nil
+            session.upcomingManeuvers = [base, next].compactMap { $0 }
+        }
     }
 
     // MARK: - Destination lists
@@ -1045,6 +1041,12 @@ final class CarPlayController: NSObject {
 // MARK: - CPMapTemplateDelegate
 
 extension CarPlayController: CPMapTemplateDelegate {
+    /// Lane rows show as their arrows alone, full width, under the turn card.
+    nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, displayStyleFor maneuver: CPManeuver) -> CPManeuverDisplayStyle {
+        let id = ObjectIdentifier(maneuver)
+        return MainActor.assumeIsolated { laneRows.contains(id) ? .symbolOnly : [] }
+    }
+
     func mapTemplate(_ mapTemplate: CPMapTemplate, startedTrip trip: CPTrip, using routeChoice: CPRouteChoice) {
         choose(routeChoice)
         beginNavigation(with: trip)
