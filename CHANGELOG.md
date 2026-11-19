@@ -6,6 +6,16 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 58 - 2026-11-18
+
+CarPlay review round 4 (Opus 5.5, Fable 5.2).
+
+### Fixed
+
+- **"Drive Home" on the phone's widget opens directions home**, as the Siri shortcut does (it opened Kova to the plain map).
+- **The car's map waits for Kova's screen to come forward** before drawing, even when the Dashboard's link arrives first, so two Kova maps never draw at once.
+- A Dashboard button that fails to bring Kova forward is logged; the widget stops offering Drive Home when no favorites load.
+
 ## [1.0.0] build 57 - 2026-11-18
 
 Build 56 on the CarPlay Simulator: **Kova's Dashboard card works** (Kova's map in the Dashboard's map slot, Home and Favorites beside it; tapping the map opens Kova). Its Home button did nothing visible.
