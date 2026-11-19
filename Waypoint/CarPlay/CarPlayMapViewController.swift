@@ -492,6 +492,8 @@ final class CarPlayMapViewController: UIViewController {
             // A new trip starts from the automatic zoom, before its first camera is worked out.
             tripZoomOffset = 0
             lastTripCamera = nil
+            lastToTurn = nil
+            turnHoldUntil = nil
         }
         setDriving(true)
         // This is called on compass changes as well as on fixes, several times for one fix.
@@ -528,7 +530,7 @@ final class CarPlayMapViewController: UIViewController {
         if showsDetail, RemoteFlags.allows(.mapTrees) { footprints.refresh(around: location.coordinate) }
         // Held until it would change by a tenth, so the map is not zooming on every fix.
         // Through the turn: the step moves on 15 m before the corner, and the distance to the
-        // next turn jumps up then. The close view is held 6 s or 100 m so the map does not pull
+        // next turn jumps up then. The close view is held 6 s so the map does not pull
         // out mid-turn.
         var toTurn = distanceToTurn
         if let previous = lastToTurn, let now = toTurn, now > previous + 150, previous < 200 {
