@@ -6,6 +6,16 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 56 - 2026-11-18
+
+CarPlay review rounds 2 and 3 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5 at 8.5 to 9; Fable 5.2's round 2 must-haves in).
+
+### Fixed
+
+- **Kova's car map starts off the window when it connects behind the Dashboard**, so two Kova maps never draw on the car at once; both maps are re-sized when they come back on show.
+- **A delayed Home tap on the Dashboard card is given up** when the driver picks anything else first.
+- **The close view holds through the last turn of a trip** too, and a new trip doesn't inherit the last one's turn hold.
+
 ## [1.0.0] build 55 - 2026-11-18
 
 CarPlay review round 1 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5).
