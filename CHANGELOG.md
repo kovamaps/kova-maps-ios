@@ -6,6 +6,16 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 61 - 2026-11-18
+
+Lane review round 1 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5, Fable 5.2).
+
+### Fixed
+
+- **Lanes show as Apple's lane row** (a second card under the turn, arrows only, sized to fit), not as a small picture on the turn card; the turn card's distance keeps counting down.
+- **Lanes belong to their own turn:** a lookup for the junction just passed never labels the next one; lane state resets with each trip; a refused lookup is tried again.
+- The lane row never covers the "Arrived" card. The Dashboard card's route line uses the new colours.
+
 ## [1.0.0] build 60 - 2026-11-18
 
 Compared with Google Maps and Apple Maps on the CarPlay Simulator down the Turnpike (2026-11-18).
