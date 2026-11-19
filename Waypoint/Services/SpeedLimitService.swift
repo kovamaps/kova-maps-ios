@@ -26,14 +26,25 @@ import Observation
 @Observable
 @MainActor
 final class SpeedLimitService {
-    private(set) var speedLimitKph: Int? {
-        didSet { if speedLimitKph != nil { confirmedAt = lastSeenAt } }
+    private(set) var speedLimitKph: Int?
+    /// Metres driven this session, from accepted fixes, and how far along that count the limit
+    /// on show was last confirmed. A number nobody has confirmed for 400 m of driving is taken
+    /// down: the airport road's 15 stayed up for miles of a 60 mph 528 when every lookup failed
+    /// (build 64, 2026-11-19). Driven distance, not straight-line, so a loop still counts.
+    private var travelled: Double = 0
+    private var confirmedTravel: Double = 0
+    private var lastFix: CLLocation?
+    /// Bumped whenever a newer answer lands, so a slow lookup cannot overwrite it.
+    private var answerGeneration = 0
+
+    /// Puts a limit up (or down) as confirmed at `travel`, the driven distance when it was
+    /// asked for; an answer older than the one on show is ignored.
+    private func accept(_ kph: Int?, askedAt travel: Double, generation: Int) {
+        guard generation == answerGeneration else { return }
+        answerGeneration += 1
+        speedLimitKph = kph
+        confirmedTravel = travel
     }
-    /// Where the limit on show was last confirmed for the road under the car. A number nobody
-    /// has confirmed for 400 m is taken down: the airport road's 15 stayed up for miles of a
-    /// 528 at 60 mph when every lookup failed (seen on build 64, 2026-11-19).
-    private var confirmedAt: CLLocationCoordinate2D?
-    private var lastSeenAt: CLLocationCoordinate2D?
 
     private let session: URLSession
     private let matchingCache: DiskCache<Data>
@@ -248,6 +259,10 @@ final class SpeedLimitService {
         table = []
         tableValidUntilMetresRemaining = nil
         speedLimitKph = nil
+        answerGeneration += 1
+        travelled = 0
+        confirmedTravel = 0
+        lastFix = nil
         lastFetch = .distantPast
         lastCoordinate = nil
     }
@@ -257,18 +272,25 @@ final class SpeedLimitService {
     /// turn onto a new street resolves quickly without firing on every GPS tick.
     func refreshIfNeeded(at location: CLLocation) async {
         guard RemoteFlags.allows(.speedLimits) else { return }
-        lastSeenAt = location.coordinate
-        if speedLimitKph != nil, let confirmedAt,
-           location.distance(from: CLLocation(latitude: confirmedAt.latitude, longitude: confirmedAt.longitude)) > 400 {
-            speedLimitKph = nil
+        // Driven distance from good fixes only; a jump over 150 m between fixes is GPS, not
+        // driving, and neither counts nor clears anything.
+        if location.horizontalAccuracy >= 0, location.horizontalAccuracy < 50 {
+            if let lastFix {
+                let step = location.distance(from: lastFix)
+                if step < 150 { travelled += step }
+            }
+            lastFix = location
         }
         // The prefetched table answers instantly and works with no signal, so it goes first and
         // short-circuits everything below — including the throttle, since there's nothing to be
         // gentle with.
         if let known = localLimit(at: location.coordinate) {
-            speedLimitKph = known
+            accept(known, askedAt: travelled, generation: answerGeneration)
             lastCoordinate = location.coordinate
             return
+        }
+        if speedLimitKph != nil, travelled - confirmedTravel > 400 {
+            accept(nil, askedAt: travelled, generation: answerGeneration)
         }
 
         let now = Date()
@@ -281,8 +303,10 @@ final class SpeedLimitService {
         lastCoordinate = location.coordinate
 
         inFlight?.cancel()
+        let askedAt = travelled
+        let generation = answerGeneration
         inFlight = Task { [weak self] in
-            await self?.fetch(around: location.coordinate)
+            await self?.fetch(around: location.coordinate, askedAt: askedAt, generation: generation)
         }
         await inFlight?.value
     }
@@ -953,7 +977,7 @@ final class SpeedLimitService {
         case failed
     }
 
-    private func fetch(around coordinate: CLLocationCoordinate2D) async {
+    private func fetch(around coordinate: CLLocationCoordinate2D, askedAt: Double, generation: Int) async {
         // NYC DOT is authoritative and complete inside the city — including the residential
         // streets OSM leaves untagged — and it answers far faster than Overpass, so it goes
         // first when in range. OSM is the worldwide source everywhere else.
@@ -962,7 +986,7 @@ final class SpeedLimitService {
         if Self.isWithinNYC(coordinate) {
             let city = await nycSpeedLimit(around: coordinate)
             if case .found(let kph) = city {
-                speedLimitKph = kph
+                accept(kph, askedAt: askedAt, generation: generation)
                 return
             }
             results.append(city)
@@ -972,7 +996,7 @@ final class SpeedLimitService {
         if ServiceRegion.hasKovaSpeedLimits(coordinate) {
             let state = await kovaSpeedLimit(around: coordinate)
             if case .found(let kph) = state {
-                speedLimitKph = kph
+                accept(kph, askedAt: askedAt, generation: generation)
                 return
             }
             // A miss here only means the road isn't a state road; OSM still gets its say, and
@@ -982,14 +1006,14 @@ final class SpeedLimitService {
 
         let osm = await openStreetMapSpeedLimit(around: coordinate)
         if case .found(let kph) = osm {
-            speedLimitKph = kph
+            accept(kph, askedAt: askedAt, generation: generation)
             return
         }
         results.append(osm)
 
         // Only clear once a source actually told us there's nothing here.
         if results.contains(where: { if case .noData = $0 { return true } else { return false } }) {
-            speedLimitKph = nil
+            accept(nil, askedAt: askedAt, generation: generation)
         }
     }
 

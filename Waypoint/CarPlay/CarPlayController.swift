@@ -567,7 +567,7 @@ final class CarPlayController: NSObject {
             await self.laneGuidance.refreshIfNeeded(tripID: trip, stepIndex: step + 1, maneuver: maneuver,
                                                     maneuverCoordinate: at, approachBearing: bearing,
                                                     distanceToManeuver: distance,
-                                                    route: self.navigation.route?.coordinates ?? [])
+                                                    route: self.navigation.remainingCoordinates)
             self.applyLanes()
         }
     }

@@ -560,7 +560,7 @@ struct MapScreen: View {
                                 maneuverCoordinate: navigationViewModel.nextStep?.startCoordinate,
                                 approachBearing: course,
                                 distanceToManeuver: navigationViewModel.distanceToNextManeuver,
-                                route: navigationViewModel.route?.coordinates ?? []
+                                route: navigationViewModel.remainingCoordinates
                             )
                         }
                     }
