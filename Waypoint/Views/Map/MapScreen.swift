@@ -559,7 +559,8 @@ struct MapScreen: View {
                                 maneuver: navigationViewModel.currentStep?.maneuver,
                                 maneuverCoordinate: navigationViewModel.nextStep?.startCoordinate,
                                 approachBearing: course,
-                                distanceToManeuver: navigationViewModel.distanceToNextManeuver
+                                distanceToManeuver: navigationViewModel.distanceToNextManeuver,
+                                route: navigationViewModel.route?.coordinates ?? []
                             )
                         }
                     }

@@ -182,14 +182,16 @@ final class CarPlayController: NSObject {
                                      : "point.topleft.down.to.point.bottomright.curvepath")
             // And the voice, as Apple's car map has it: the one control a driver reaches for
             // mid-trip that is not about the map.
-            let mute = CPMapButton { [weak self] _ in
+            // In the bar beside End, not on the map: Apple sets the size of map buttons, and a
+            // column of four left no room for the speed limit sign above it (2026-11-19).
+            let mute = CPBarButton(image: UIImage(systemName: CarScreen.shared.isVoiceMuted
+                                                  ? "speaker.slash.fill" : "speaker.wave.2.fill") ?? UIImage()) { [weak self] _ in
                 CarScreen.shared.isVoiceMuted.toggle()
                 self?.voice.isMuted = CarScreen.shared.isVoiceMuted
                 self?.configureButtons()
             }
-            mute.image = UIImage(systemName: CarScreen.shared.isVoiceMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
             // Zoom as on Apple's car map: on top of the automatic zoom, kept for the trip.
-            mapTemplate.mapButtons = [overview, zoomIn, zoomOut, mute]
+            mapTemplate.mapButtons = [overview, zoomIn, zoomOut]
             // Shown with End on a tap, as Apple's trip tray has Add Stop and End Route.
             let addStop = CPBarButton(title: "Add Stop") { [weak self] _ in self?.presentStopCategories() }
             mapTemplate.leadingNavigationBarButtons = [addStop]
@@ -202,7 +204,7 @@ final class CarPlayController: NSObject {
                 self?.navigationSession?.cancelTrip()
                 self?.endNavigation()
             }
-            mapTemplate.trailingNavigationBarButtons = [end]
+            mapTemplate.trailingNavigationBarButtons = [mute, end]
             return
         }
 
@@ -564,7 +566,8 @@ final class CarPlayController: NSObject {
             guard let self else { return }
             await self.laneGuidance.refreshIfNeeded(tripID: trip, stepIndex: step + 1, maneuver: maneuver,
                                                     maneuverCoordinate: at, approachBearing: bearing,
-                                                    distanceToManeuver: distance)
+                                                    distanceToManeuver: distance,
+                                                    route: self.navigation.route?.coordinates ?? [])
             self.applyLanes()
         }
     }

@@ -6,6 +6,15 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 65 - 2026-11-19
+
+### Changed
+- Lane arrows come from Mapbox (matched on the route around each junction), with OpenStreetMap only as a fallback. The free Overpass server was not answering, so no lanes showed on build 64.
+- Car: speed sign back in its stacked spot; the mute button moved to the top bar beside End, leaving three map buttons so the sign has room.
+
+### Fixed
+- A speed limit not confirmed for 400 m is taken down instead of staying up (the airport road's 15 stayed on for miles of the 528 on build 64).
+
 ## [1.0.0] build 64 - 2026-11-19
 
 ### Fixed

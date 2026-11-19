@@ -56,6 +56,22 @@ final class LaneGuidanceService {
             }
         }
 
+        /// Mapbox writes these with spaces.
+        init?(mapbox: String) {
+            switch mapbox {
+            case "left": self = .left
+            case "slight left": self = .slightLeft
+            case "sharp left": self = .sharpLeft
+            case "straight": self = .through
+            case "right": self = .right
+            case "slight right": self = .slightRight
+            case "sharp right": self = .sharpRight
+            case "uturn": self = .reverse
+            case "none": self = .none
+            default: return nil
+            }
+        }
+
         var symbol: String {
             switch self {
             case .left: "arrow.turn.up.left"
@@ -113,7 +129,7 @@ final class LaneGuidanceService {
     /// Fresh for 30 days, kept for 90, so an expired junction's arrows can go up immediately
     /// while the current markings are fetched underneath them.
     private static let laneCache = DiskCache<CachedLanes>(
-        name: "lane-guidance",
+        name: "lane-guidance-mapbox-v1",
         ttl: 30 * 24 * 3600,
         retention: 90 * 24 * 3600
     )
@@ -169,7 +185,8 @@ final class LaneGuidanceService {
         maneuver: String?,
         maneuverCoordinate: CLLocationCoordinate2D?,
         approachBearing: CLLocationDirection?,
-        distanceToManeuver: Double?
+        distanceToManeuver: Double?,
+        route: [CLLocationCoordinate2D] = []
     ) async {
         guard let tripID, let maneuverCoordinate, let distanceToManeuver else {
             clearIfShowing()
@@ -183,7 +200,7 @@ final class LaneGuidanceService {
             return
         }
         guard loaded != key else { return }
-        await load(key: key, maneuver: maneuver, at: maneuverCoordinate, bearing: approachBearing)
+        await load(key: key, maneuver: maneuver, at: maneuverCoordinate, bearing: approachBearing, route: route)
     }
 
     /// Whether the arrows should actually be on screen — fetched early so the answer is ready,
@@ -214,7 +231,8 @@ final class LaneGuidanceService {
         key: Key,
         maneuver: String?,
         at coordinate: CLLocationCoordinate2D,
-        bearing: CLLocationDirection?
+        bearing: CLLocationDirection?,
+        route: [CLLocationCoordinate2D]
     ) async {
         // A junction driven before answers from disk on this very fix — no four-second wait, no
         // request, and the arrows are up before the run-in rather than partway through it.
@@ -246,7 +264,12 @@ final class LaneGuidanceService {
         inFlight?.cancel()
         let task = Task { [weak self] in
             guard let self else { return }
-            let lookup = await fetch(at: coordinate, bearing: bearing)
+            // Mapbox first: its lanes come with the road network Kova already pays for, and it
+            // answered when the free OpenStreetMap server did not (2026-11-19). OSM stays as the
+            // fallback for a build with no token or a junction Mapbox says nothing about.
+            var lookup = await Self.fetchMapbox(at: coordinate, route: route, session: session)
+            if case .answered(nil) = lookup { lookup = await fetch(at: coordinate, bearing: bearing) }
+            if case .failed = lookup { lookup = await fetch(at: coordinate, bearing: bearing) }
             // Only a real answer gets written down. A timed-out Overpass isn't evidence that a
             // junction has no lane markings.
             guard case .answered(let raw) = lookup else {
@@ -296,6 +319,123 @@ final class LaneGuidanceService {
             return .answered(Self.approachLanes(
                 in: decoded.elements, at: coordinate, travelling: bearing
             ))
+        } catch {
+            return .failed
+        }
+    }
+
+    // MARK: Mapbox lanes
+
+    nonisolated static let mapboxPrefix = "mapbox:"
+    nonisolated private static let mapboxToken: String = Bundle.main.object(forInfoDictionaryKey: "MBXAccessToken") as? String ?? ""
+
+    /// The stretch of the route from about 250 m before the junction to about 100 m after it,
+    /// thinned to a few points: enough for Mapbox to match the road and the turn taken.
+    nonisolated static func approachPath(_ route: [CLLocationCoordinate2D], around coordinate: CLLocationCoordinate2D) -> [CLLocationCoordinate2D] {
+        guard route.count > 1 else { return [] }
+        let target = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        var nearest = 0
+        var best = Double.infinity
+        for (index, point) in route.enumerated() {
+            let d = CLLocation(latitude: point.latitude, longitude: point.longitude).distance(from: target)
+            if d < best { best = d; nearest = index }
+        }
+        guard best < 60 else { return [] }
+        func distance(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
+            CLLocation(latitude: a.latitude, longitude: a.longitude).distance(from: CLLocation(latitude: b.latitude, longitude: b.longitude))
+        }
+        var start = nearest, back = 0.0
+        while start > 0, back < 250 { back += distance(route[start - 1], route[start]); start -= 1 }
+        var end = nearest, ahead = 0.0
+        while end < route.count - 1, ahead < 100 { ahead += distance(route[end], route[end + 1]); end += 1 }
+        let slice = Array(route[start...end])
+        guard slice.count > 1 else { return [] }
+        // Every 25 m or so, capped well under Mapbox's 100.
+        var thinned = [slice[0]]
+        var run = 0.0
+        for index in 1..<slice.count {
+            run += distance(slice[index - 1], slice[index])
+            if run >= 25 || index == slice.count - 1 { thinned.append(slice[index]); run = 0 }
+        }
+        return Array(thinned.prefix(40))
+    }
+
+    nonisolated static func mapboxURL(for path: [CLLocationCoordinate2D], token: String) -> URL? {
+        guard path.count >= 2, !token.isEmpty, !token.hasPrefix("$(") else { return nil }
+        let coords = path.map { String(format: "%.6f,%.6f", $0.longitude, $0.latitude) }.joined(separator: ";")
+        var components = URLComponents(string: "https://api.mapbox.com/matching/v5/mapbox/driving/\(coords)")
+        components?.queryItems = [
+            URLQueryItem(name: "steps", value: "true"),
+            URLQueryItem(name: "overview", value: "false"),
+            URLQueryItem(name: "tidy", value: "true"),
+            URLQueryItem(name: "radiuses", value: path.map { _ in "20" }.joined(separator: ";")),
+            URLQueryItem(name: "access_token", value: token),
+        ]
+        return components?.url
+    }
+
+    struct MapboxMatching: Decodable {
+        struct Matching: Decodable { let legs: [Leg] }
+        struct Leg: Decodable { let steps: [Step] }
+        struct Step: Decodable { let intersections: [Intersection]? }
+        struct Intersection: Decodable {
+            let location: [Double]
+            let lanes: [LaneInfo]?
+        }
+        struct LaneInfo: Decodable {
+            let valid: Bool
+            let active: Bool?
+            let indications: [String]
+        }
+        let code: String
+        let matchings: [Matching]?
+    }
+
+    /// The lanes Mapbox gives for the intersection at the junction, encoded for the cache as
+    /// `mapbox:left|straight*|straight;right*` (a star marks a lane that serves the route).
+    nonisolated static func mapboxRaw(from data: Data, at coordinate: CLLocationCoordinate2D) throws -> String? {
+        let decoded = try JSONDecoder().decode(MapboxMatching.self, from: data)
+        guard decoded.code == "Ok" else { return nil }
+        let target = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        var best: (distance: Double, lanes: [MapboxMatching.LaneInfo])?
+        for matching in decoded.matchings ?? [] {
+            for leg in matching.legs {
+                for step in leg.steps {
+                    for intersection in step.intersections ?? [] {
+                        guard let lanes = intersection.lanes, lanes.count >= 2, intersection.location.count == 2 else { continue }
+                        let d = CLLocation(latitude: intersection.location[1], longitude: intersection.location[0]).distance(from: target)
+                        if d <= 45, d < (best?.distance ?? .infinity) { best = (d, lanes) }
+                    }
+                }
+            }
+        }
+        guard let lanes = best?.lanes else { return nil }
+        return mapboxPrefix + lanes.map { lane in
+            lane.indications.joined(separator: ";") + (lane.valid ? "*" : "")
+        }.joined(separator: "|")
+    }
+
+    nonisolated static func parseMapbox(_ raw: String) -> [Lane] {
+        let fields = raw.dropFirst(mapboxPrefix.count).components(separatedBy: "|")
+        guard fields.count >= 2, fields.count <= 12 else { return [] }
+        let lanes = fields.enumerated().map { index, field -> Lane in
+            let recommended = field.hasSuffix("*")
+            let names = (recommended ? String(field.dropLast()) : field).components(separatedBy: ";")
+            let indications = names.compactMap(Indication.init(mapbox:))
+            return Lane(id: index, indications: indications.isEmpty ? [.none] : indications, isRecommended: recommended)
+        }
+        return lanes.contains(where: \.isRecommended) ? lanes : []
+    }
+
+    private static func fetchMapbox(at coordinate: CLLocationCoordinate2D, route: [CLLocationCoordinate2D], session: URLSession) async -> Lookup {
+        let path = approachPath(route, around: coordinate)
+        guard let url = mapboxURL(for: path, token: mapboxToken) else { return .failed }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 8
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return .failed }
+            return .answered(try mapboxRaw(from: data, at: coordinate))
         } catch {
             return .failed
         }
@@ -376,6 +516,7 @@ final class LaneGuidanceService {
     /// Turns OSM's `left|through|through;right` into lanes, marking the ones that get you through
     /// the upcoming maneuver.
     static func parse(_ raw: String, for maneuver: String?) -> [Lane] {
+        if raw.hasPrefix(mapboxPrefix) { return parseMapbox(raw) }
         let wanted = maneuver ?? "STRAIGHT"
         let parsed = raw.components(separatedBy: "|").map { field in
             field.components(separatedBy: ";").compactMap(Indication.init(osm:))

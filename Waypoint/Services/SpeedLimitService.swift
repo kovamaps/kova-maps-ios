@@ -26,7 +26,14 @@ import Observation
 @Observable
 @MainActor
 final class SpeedLimitService {
-    private(set) var speedLimitKph: Int?
+    private(set) var speedLimitKph: Int? {
+        didSet { if speedLimitKph != nil { confirmedAt = lastSeenAt } }
+    }
+    /// Where the limit on show was last confirmed for the road under the car. A number nobody
+    /// has confirmed for 400 m is taken down: the airport road's 15 stayed up for miles of a
+    /// 528 at 60 mph when every lookup failed (seen on build 64, 2026-11-19).
+    private var confirmedAt: CLLocationCoordinate2D?
+    private var lastSeenAt: CLLocationCoordinate2D?
 
     private let session: URLSession
     private let matchingCache: DiskCache<Data>
@@ -250,6 +257,11 @@ final class SpeedLimitService {
     /// turn onto a new street resolves quickly without firing on every GPS tick.
     func refreshIfNeeded(at location: CLLocation) async {
         guard RemoteFlags.allows(.speedLimits) else { return }
+        lastSeenAt = location.coordinate
+        if speedLimitKph != nil, let confirmedAt,
+           location.distance(from: CLLocation(latitude: confirmedAt.latitude, longitude: confirmedAt.longitude)) > 400 {
+            speedLimitKph = nil
+        }
         // The prefetched table answers instantly and works with no signal, so it goes first and
         // short-circuits everything below — including the throttle, since there's nothing to be
         // gentle with.
