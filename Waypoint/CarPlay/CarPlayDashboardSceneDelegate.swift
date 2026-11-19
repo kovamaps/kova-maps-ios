@@ -87,7 +87,12 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         weak let scene = scene
         @MainActor func openKova() {
             guard let url = URL(string: "kovamaps://carplay") else { return }
-            scene?.open(url, options: nil, completionHandler: nil)
+            scene?.open(url, options: nil) { opened in
+                if !opened {
+                    Logger(subsystem: "com.danielguzman.waypoint", category: "CarPlayDashboard")
+                        .error("Dashboard shortcut could not bring Kova forward")
+                }
+            }
         }
         if let home = favorites.favorite(with: .home) {
             buttons.append(CPDashboardButton(titleVariants: ["Home"], subtitleVariants: ["Directions"],

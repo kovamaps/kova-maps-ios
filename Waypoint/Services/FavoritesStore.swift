@@ -119,7 +119,11 @@ final class FavoritesStore {
 
     private func load() {
         guard let data = store.data(forKey: defaultsKey),
-              let decoded = try? JSONDecoder().decode([FavoritePlace].self, from: data) else { return }
+              let decoded = try? JSONDecoder().decode([FavoritePlace].self, from: data) else {
+            // Nothing saved (or signed out of iCloud): no Home for the widget to offer.
+            publishHomeForWidget()
+            return
+        }
         favorites = decoded
         SpotlightIndexer.index(favorites)
         publishHomeForWidget()
