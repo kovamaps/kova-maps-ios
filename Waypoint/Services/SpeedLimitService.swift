@@ -35,6 +35,7 @@ final class SpeedLimitService {
     @ObservationIgnored private var confirmedTravel: Double = 0
     @ObservationIgnored private var lastFix: CLLocation?
     @ObservationIgnored private var recentSpeed: Double = 0
+    @ObservationIgnored private var confirmedAt: Date = .distantPast
     /// Bumped whenever a newer answer lands, so a slow lookup cannot overwrite it.
     @ObservationIgnored private var answerGeneration = 0
 
@@ -50,19 +51,26 @@ final class SpeedLimitService {
         if let lastFix {
             let step = location.distance(from: lastFix)
             let seconds = max(location.timestamp.timeIntervalSince(lastFix.timestamp), 0.001)
-            if step / seconds < 70 {
+            // Standing still, the matched point jitters along the road; that is not driving.
+            let moving = (location.speed >= 0 ? location.speed : step / seconds) > 1 || step > location.horizontalAccuracy
+            if step / seconds < 70, moving {
                 travelled += step
                 if seconds > 0.2 { recentSpeed = step / seconds }
-            } else if speedLimitKph != nil {
+            } else if step / seconds >= 70, speedLimitKph != nil {
                 expire()
             }
         }
         lastFix = location
-        if speedLimitKph != nil, travelled - confirmedTravel > expiryDistance { expire() }
+        if speedLimitKph != nil, isStale(askedAt: confirmedTravel, at: confirmedAt) { expire() }
     }
 
-    private var expiryDistance: Double {
-        max(400, (lastFix.map { $0.speed >= 0 ? $0.speed : recentSpeed } ?? recentSpeed) * 25)
+    /// Unconfirmed for over 400 m of driving and over 25 s, or over 60 s while moving: by
+    /// time as well as distance, so braking for an exit does not suddenly clear the sign, and
+    /// a crawl still clears it eventually.
+    private func isStale(askedAt travel: Double, at time: Date) -> Bool {
+        let seconds = Date().timeIntervalSince(time)
+        let metres = travelled - travel
+        return (metres > 400 && seconds > 25) || (seconds > 60 && metres > 50)
     }
 
     /// Takes the sign down without disturbing answers already on their way: one asked for
@@ -70,17 +78,19 @@ final class SpeedLimitService {
     private func expire() {
         speedLimitKph = nil
         confirmedTravel = travelled
+        confirmedAt = Date()
     }
 
     /// Puts a limit up (or down) as confirmed at `travel`, the driven distance when it was
     /// asked for; an answer older than the one on show is ignored.
     private func accept(_ kph: Int?, askedAt travel: Double, generation: Int) {
-        guard generation == answerGeneration else { return }
+        guard generation == answerGeneration, !Task.isCancelled else { return }
         // An answer for a place already too far behind is no longer about this road.
-        guard travelled - travel <= expiryDistance else { return }
+        guard travelled - travel <= 400 else { return }
         answerGeneration += 1
         speedLimitKph = kph
         confirmedTravel = travel
+        confirmedAt = Date()
     }
 
     private let session: URLSession
@@ -330,6 +340,8 @@ final class SpeedLimitService {
 
         inFlight?.cancel()
         let askedAt = travelled
+        // A new request supersedes the one it replaces at dispatch, not when either answers.
+        answerGeneration += 1
         let generation = answerGeneration
         inFlight = Task { [weak self] in
             await self?.fetch(around: location.coordinate, askedAt: askedAt, generation: generation)

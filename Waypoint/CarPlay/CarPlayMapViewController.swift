@@ -696,18 +696,17 @@ struct CarSpeedBadge: View {
         // Stacked under the sign, as Apple shows it. Room for it comes from three map buttons,
         // not four (2026-11-19).
         VStack(spacing: 3) {
-            if muted {
-                Image(systemName: "speaker.slash.fill")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(5)
-                    .background(Color(white: 0.08).opacity(0.92), in: .circle)
-                    .accessibilityLabel("Voice muted")
-            }
+
             if let limit { sign(limit) }
-            if let speed {
-                Text("\(speed) \(unit)")
-                    .font(.system(size: 14, weight: .bold, design: .rounded))
+            // Muted sits beside the speed, so muting never makes the badge taller.
+            if speed != nil || muted {
+                HStack(spacing: 4) {
+                    if muted {
+                        Image(systemName: "speaker.slash.fill").font(.system(size: 15, weight: .bold))
+                    }
+                    if let speed { Text("\(speed) \(unit)") }
+                }
+                .font(.system(size: 14, weight: .bold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(isOver ? Color(red: 1, green: 0.38, blue: 0.33) : .white)
                     .padding(.horizontal, 6)
@@ -718,7 +717,7 @@ struct CarSpeedBadge: View {
         }
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([limit.map { "Speed limit \($0)" }, speed.map { "Speed \($0) \(unit)" }]
+        .accessibilityLabel([limit.map { "Speed limit \($0)" }, speed.map { "Speed \($0) \(unit)" }, muted ? "Voice muted" : nil]
             .compactMap { $0 }.joined(separator: ", "))
     }
 

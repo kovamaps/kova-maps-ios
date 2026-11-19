@@ -6,6 +6,15 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 67 - 2026-11-19
+
+/collab round 2 on build 66 (Sol 7/6/7, Astra 6.5/6/7, Opus 7/7/7, Fable 7/7/6).
+
+### Fixed
+- Lanes: the junction is found by distance along the route, so a route that passes straight through first or loops back picks the right pass; the way out is measured 200 m on, and the maneuver is in the cache key, so the two arms of a highway fork never share lit lanes; a lit strip that only turns the other way from the maneuver is dropped; a divided junction can take lanes from its entry node, never one after it; a Mapbox failure plus OSM "nothing" is not stored; lanes with none lit are inconclusive; cancelled lookups do not back off; stored arrows show even while a refresh is backing off; the old junction's arrows clear on a step change before any wait.
+- Speed limit: the fix's accuracy, speed and time are kept; steps are judged by plausible speed, not a 150 m cap; standing still does not count as driving; cleared after 400 m and 25 s unconfirmed (or 60 s moving), so braking does not clear it; a new request supersedes the old at dispatch, and clearing no longer throws away a fresh answer on its way.
+- Car: the muted icon sits beside your speed, so the badge does not grow, and VoiceOver says "Voice muted".
+
 ## [1.0.0] build 66 - 2026-11-19
 
 /collab round 1 on build 65 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5, Fable 5.2).
