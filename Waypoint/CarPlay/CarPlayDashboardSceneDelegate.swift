@@ -2,6 +2,7 @@ import CarPlay
 import Observation
 import OSLog
 import MapboxMaps
+import SwiftUI
 import UIKit
 
 /// Kova's card on the CarPlay Dashboard, the home screen that shows a map beside Now Playing,
@@ -213,10 +214,10 @@ final class CarPlayDashboardMapViewController: UIViewController {
     private func drawRoute(_ coordinates: [CLLocationCoordinate2D]) {
         guard coordinates.count > 1 else { routeManager?.annotations = []; return }
         var casing = PolylineAnnotation(lineCoordinates: coordinates)
-        casing.lineColor = StyleColor(UIColor(red: 0.08, green: 0.35, blue: 0.85, alpha: 1))
+        casing.lineColor = StyleColor(UIColor(RouteLineStyle.blueEdge))
         casing.lineWidth = 9
         var line = PolylineAnnotation(lineCoordinates: coordinates)
-        line.lineColor = StyleColor(UIColor(red: 0.2, green: 0.55, blue: 1, alpha: 1))
+        line.lineColor = StyleColor(UIColor(RouteLineStyle.blue))
         line.lineWidth = 6
         routeManager?.annotations = [casing, line]
     }

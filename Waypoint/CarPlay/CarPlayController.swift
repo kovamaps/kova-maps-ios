@@ -572,7 +572,8 @@ final class CarPlayController: NSObject {
     /// symbol the lane arrows. It takes the place of "Then" while it shows; the turn card itself
     /// is left alone, so its distance keeps counting down.
     private func applyLanes() {
-        guard !isTornDown, let session = navigationSession, navigation.isActive,
+        // Not over the "Arrived" card, which is up for its own ten seconds.
+        guard !isTornDown, arrivalTask == nil, let session = navigationSession, navigation.isActive,
               let base = maneuvers[navigation.currentStepIndex] else { return }
         let step = navigation.currentStepIndex
         let lanes = laneGuidance.isVisible(distanceToManeuver: navigation.distanceToNextManeuver)
@@ -1012,6 +1013,9 @@ final class CarPlayController: NSObject {
     /// framing, so neither is set here first.
     private func clearTrip(forPreview: Bool = false) {
         maneuvers = [:]
+        laneGuidance.reset()
+        shownLanes = nil
+        laneRows = []
         navigationSession = nil
         setTripTracking(false)
         activeTrip = nil

@@ -246,7 +246,12 @@ final class LaneGuidanceService {
             let lookup = await fetch(at: coordinate, bearing: bearing)
             // Only a real answer gets written down. A timed-out Overpass isn't evidence that a
             // junction has no lane markings.
-            guard case .answered(let raw) = lookup else { return }
+            guard case .answered(let raw) = lookup else {
+                // Refused or timed out (the phone and the car may both be asking): forget this
+                // junction was looked up, so the next fix tries it again after the 4 s gap.
+                await MainActor.run { if self.loaded == key { self.loaded = nil } }
+                return
+            }
             await Self.laneCache.store(CachedLanes(raw: raw), forKey: cacheKey)
             guard !Task.isCancelled, loaded == key else { return }
             lanes = raw.map { Self.parse($0, for: maneuver) } ?? []

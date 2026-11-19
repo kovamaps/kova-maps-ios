@@ -1,11 +1,9 @@
 import SwiftUI
 
-/// Apple Maps' route colours: a bright blue line with a darker blue edge, alternates in a pale
-/// blue, and traffic drawn as the whole width of the line in amber or red with its own edge.
-///
-/// The edge used to be the line colour mixed toward black, which turned the route navy-outlined
-/// and heavy — closer to Google's look than Apple's. Apple's edge is a deeper shade of the same
-/// blue, so the line reads as one bright ribbon.
+/// Route colours: a bright blue line with a dark navy outline, as Google's car map draws its
+/// route (chosen 2026-11-18 after comparing both on a divided highway: the outline is what puts
+/// the line clearly on one carriageway). Alternates in a pale blue, and traffic drawn as the
+/// whole width of the line in amber or red with its own edge.
 enum RouteLineStyle {
     // Bright, with a dark outline, as Google's car map draws its route (compared on the
     // CarPlay Simulator, 2026-11-18): the outline is what makes the line read as sitting on one
