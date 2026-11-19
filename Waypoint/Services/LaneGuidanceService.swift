@@ -123,6 +123,8 @@ final class LaneGuidanceService {
     private var lastRequest: Date = .distantPast
     /// Junctions whose lookup failed, and when they may be asked again.
     private var retryAfter: [String: Date] = [:]
+    private var staleRetry: Key?
+    private var traceMemo: (key: Key, trace: Trace?, cacheKey: String)?
     private var inFlight: Task<Void, Never>?
 
     /// Lane paint is as static as a speed limit sign — the arrows on the tarmac at a junction are
@@ -173,6 +175,8 @@ final class LaneGuidanceService {
 
     func reset() {
         retryAfter = [:]
+        staleRetry = nil
+        traceMemo = nil
         inFlight?.cancel()
         inFlight = nil
         lanes = []
@@ -189,8 +193,9 @@ final class LaneGuidanceService {
         maneuverCoordinate: CLLocationCoordinate2D?,
         approachBearing: CLLocationDirection?,
         distanceToManeuver: Double?,
-        // Only read when a junction is actually looked up, not on every fix.
-        route: @autoclosure () -> [CLLocationCoordinate2D]
+        // The whole route (not copied: arrays share storage) and where on it the maneuver is.
+        route: [CLLocationCoordinate2D],
+        pivotIndex: Int?
     ) async {
         guard let tripID, let maneuverCoordinate, let distanceToManeuver else {
             clearIfShowing()
@@ -203,9 +208,10 @@ final class LaneGuidanceService {
             clearIfShowing()
             return
         }
-        guard loaded != key else { return }
+        // A shown stale strip whose refresh failed may try again once its wait is over.
+        guard loaded != key || staleRetry == key else { return }
         await load(key: key, maneuver: maneuver, at: maneuverCoordinate, bearing: approachBearing,
-                   alongMetres: distanceToManeuver, route: route)
+                   pivotIndex: pivotIndex, route: route)
     }
 
     /// Whether the arrows should actually be on screen — fetched early so the answer is ready,
@@ -237,8 +243,8 @@ final class LaneGuidanceService {
         maneuver: String?,
         at coordinate: CLLocationCoordinate2D,
         bearing: CLLocationDirection?,
-        alongMetres: Double,
-        route: () -> [CLLocationCoordinate2D]
+        pivotIndex: Int?,
+        route: [CLLocationCoordinate2D]
     ) async {
         // A junction driven before answers from disk on this very fix — no four-second wait, no
         // request, and the arrows are up before the run-in rather than partway through it.
@@ -248,15 +254,29 @@ final class LaneGuidanceService {
         // Arrows for another junction come down first, before any wait or backoff below can
         // leave them over this one.
         if let loaded, loaded != key { lanes = []; self.loaded = nil }
-        let trace = Self.junctionTrace(route(), around: coordinate, alongMetres: alongMetres)
+        // Worked out once per maneuver: through a backoff or the 4 s gap, later fixes reuse it
+        // instead of walking the route again.
+        let memo: (trace: Trace?, cacheKey: String)
+        if let held = traceMemo, held.key == key {
+            memo = (held.trace, held.cacheKey)
+        } else {
+            let trace = Self.junctionTrace(route, pivot: pivotIndex, around: coordinate)
+            let cacheKey = Self.cacheKey(at: coordinate, bearing: trace?.inBearing ?? bearing)
+                + "|out:" + (trace.map { String(Int(($0.outBearing / 10).rounded()) * 10 % 360) } ?? "-")
+                + "|" + (maneuver ?? "-")
+            traceMemo = (key, trace, cacheKey)
+            memo = (trace, cacheKey)
+        }
+        let trace = memo.trace, cacheKey = memo.cacheKey
         let path = trace?.path ?? []
-        let cacheKey = Self.cacheKey(at: coordinate, bearing: trace?.inBearing ?? bearing)
-            + "|out:" + (trace.map { String(Int(($0.outBearing / 10).rounded()) * 10 % 360) } ?? "-")
-            + "|" + (maneuver ?? "-")
+        if staleRetry == key {
+            // Only the refresh is due; the stale strip is already up.
+            if let until = retryAfter[cacheKey], Date() < until { return }
+        }
         // Without the turn's geometry the key cannot tell this route's turn from another's, so
         // an answer is shown but never written down.
-        var showingStale = false
-        if let cached = await Self.laneCache.cached(forKey: cacheKey) {
+        var showingStale = staleRetry == key
+        if staleRetry != key, let cached = await Self.laneCache.cached(forKey: cacheKey) {
             loaded = key
             lanes = cached.value.raw.map { Self.parse($0, for: maneuver) } ?? []
             // Fresh is the whole answer. An expired entry still goes up straight away — junctions
@@ -310,12 +330,15 @@ final class LaneGuidanceService {
                 if Task.isCancelled { return }
                 await MainActor.run {
                     if self.loaded == key, self.lanes.isEmpty { self.loaded = nil }
+                    // A stale strip stays up, and its refresh is retried after the wait.
+                    if self.loaded == key, !self.lanes.isEmpty { self.staleRetry = key }
                     // Mapbox bills each request: a junction that failed waits 30 s, then 2 min.
-                    let wait: TimeInterval = self.retryAfter[cacheKey] == nil ? 30 : 120
+                    let wait: TimeInterval = self.retryAfter[cacheKey] == nil ? 30 : 300
                     self.retryAfter[cacheKey] = Date().addingTimeInterval(wait)
                 }
                 return
             }
+            staleRetry = nil
             if trace != nil { await Self.laneCache.store(CachedLanes(raw: raw), forKey: cacheKey) }
             guard !Task.isCancelled, loaded == key else { return }
             lanes = raw.map { Self.parse($0, for: maneuver) } ?? []
@@ -374,43 +397,60 @@ final class LaneGuidanceService {
         let outBearing: Double
     }
 
-    /// Finds this visit of the junction by distance along the route, not by proximity alone:
-    /// `alongMetres` is how far ahead navigation says the turn is. Among route points within
-    /// 20 m of the junction, the one nearest that distance wins, so a route that passes
-    /// straight through first (a jughandle, a U-turn) or loops back later picks the right pass.
-    nonisolated static func junctionTrace(_ route: [CLLocationCoordinate2D], around coordinate: CLLocationCoordinate2D,
-                                          alongMetres: Double?) -> Trace? {
+    /// The route around the maneuver at `pivot` (its index on the route, from navigation),
+    /// so the right pass of a junction is used even when the route goes through it twice.
+    /// Without an index, the first route point within 20 m stands in. The window stops where
+    /// the route comes back to the junction after leaving it, so another pass is never in
+    /// the trace sent to Mapbox.
+    nonisolated static func junctionTrace(_ route: [CLLocationCoordinate2D], pivot: Int?,
+                                          around coordinate: CLLocationCoordinate2D) -> Trace? {
         guard route.count > 2 else { return nil }
+        // Flat-earth metres: plenty at these distances, and no allocation per point.
+        let metresPerDegree = 111_320.0
+        let cosLat = cos(coordinate.latitude * .pi / 180)
         func distance(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
-            CLLocation(latitude: a.latitude, longitude: a.longitude).distance(from: CLLocation(latitude: b.latitude, longitude: b.longitude))
+            let dy = (a.latitude - b.latitude) * metresPerDegree
+            let dx = (a.longitude - b.longitude) * metresPerDegree * cosLat
+            return (dx * dx + dy * dy).squareRoot()
         }
-        var along = [0.0]
-        for index in 1..<route.count { along.append(along[index - 1] + distance(route[index - 1], route[index])) }
-        var nearest = -1
-        var score = Double.infinity
-        for index in route.indices {
-            let d = distance(route[index], coordinate)
-            guard d < 20 else { continue }
-            let s = alongMetres.map { abs(along[index] - $0) } ?? Double(index)
-            if s < score { score = s; nearest = index }
+        var nearest: Int
+        if let pivot, route.indices.contains(pivot), distance(route[pivot], coordinate) < 30 {
+            nearest = pivot
+        } else if let first = route.firstIndex(where: { distance($0, coordinate) < 20 }) {
+            nearest = first
+        } else {
+            return nil
         }
-        guard nearest >= 0 else { return nil }
-        var start = nearest
-        while start > 0, along[nearest] - along[start] < 250 { start -= 1 }
-        var end = nearest
-        while end < route.count - 1, along[end] - along[nearest] < 300 { end += 1 }
-        // Every 25 m or so, capped well under Mapbox's 100; the junction itself always kept.
+        // The corner itself: the closest point to the junction near the pivot.
+        var probe = nearest
+        while probe + 1 < route.count, distance(route[probe + 1], coordinate) < distance(route[probe], coordinate) { probe += 1 }
+        nearest = probe
+        var start = nearest, back = 0.0
+        while start > 0, back < 250 {
+            let d = distance(route[start - 1], route[start])
+            // Back at the junction after having left it: an earlier pass. Stop short of it.
+            if back > 60, distance(route[start - 1], coordinate) < 30 { break }
+            back += d; start -= 1
+        }
+        var end = nearest, ahead = 0.0
+        while end < route.count - 1, ahead < 300 {
+            if ahead > 60, distance(route[end + 1], coordinate) < 30 { break }
+            ahead += distance(route[end], route[end + 1]); end += 1
+        }
+        var along = [Double](repeating: 0, count: end - start + 1)
+        for i in 1..<along.count { along[i] = along[i - 1] + distance(route[start + i - 1], route[start + i]) }
+        let pivotAlong = along[nearest - start]
         var path = [route[start]]
-        var last = along[start]
-        for index in (start + 1)...end where along[index] - last >= 25 || index == end || index == nearest {
-            path.append(route[index]); last = along[index]
+        var last = 0.0
+        for i in 1..<along.count where along[i] - last >= 25 || start + i == end || start + i == nearest {
+            path.append(route[start + i]); last = along[i]
         }
         func point(at metres: Double) -> CLLocationCoordinate2D {
-            let target = along[nearest] + metres
-            let index = metres < 0
-                ? (start...nearest).last { along[$0] <= target } ?? start
-                : (nearest...end).first { along[$0] >= target } ?? end
-            return route[index]
+            let target = pivotAlong + metres
+            let i = metres < 0
+                ? (0...(nearest - start)).last { along[$0] <= target } ?? 0
+                : ((nearest - start)..<along.count).first { along[$0] >= target } ?? (along.count - 1)
+            return route[start + i]
         }
         let before = point(at: -40), after = point(at: 200)
         guard distance(before, route[nearest]) > 5, distance(route[nearest], after) > 5 else { return nil }
@@ -418,8 +458,8 @@ final class LaneGuidanceService {
     }
 
     nonisolated static func approachPath(_ route: [CLLocationCoordinate2D], around coordinate: CLLocationCoordinate2D,
-                                         alongMetres: Double? = nil) -> [CLLocationCoordinate2D] {
-        junctionTrace(route, around: coordinate, alongMetres: alongMetres)?.path ?? []
+                                         pivot: Int? = nil) -> [CLLocationCoordinate2D] {
+        junctionTrace(route, pivot: pivot, around: coordinate)?.path ?? []
     }
 
     nonisolated static func bearing(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
@@ -604,14 +644,23 @@ final class LaneGuidanceService {
     static func parse(_ raw: String, for maneuver: String?) -> [Lane] {
         if raw.hasPrefix(mapboxPrefix) {
             let lanes = parseMapbox(raw)
-            // Lit lanes that only turn the other way from this maneuver were matched to a
-            // different turn: no strip beats a wrong one.
-            let wanted = maneuver ?? ""
-            let leftish: Set<Indication> = [.left, .slightLeft, .sharpLeft, .reverse]
-            let rightish: Set<Indication> = [.right, .slightRight, .sharpRight]
-            let lit = lanes.filter(\.isRecommended).flatMap(\.indications)
-            if wanted.contains("LEFT"), !lit.isEmpty, lit.allSatisfy(rightish.contains) { return [] }
-            if wanted.contains("RIGHT"), !lit.isEmpty, lit.allSatisfy(leftish.contains) { return [] }
+            // The lit lanes must actually point the maneuver's way, or they were matched to
+            // another turn (a node before the junction, the other arm): no strip beats a wrong
+            // one. Roundabouts and U-turns are left alone; their paint is its own thing.
+            let wanted = maneuver ?? "STRAIGHT"
+            if !wanted.hasPrefix("ROUNDABOUT"), !wanted.hasPrefix("UTURN") {
+                let lit = lanes.filter(\.isRecommended).flatMap(\.indications)
+                let gentle = wanted.contains("SLIGHT") || wanted.contains("FORK") || wanted.contains("RAMP")
+                    || wanted.contains("MERGE") || wanted.contains("KEEP")
+                let leftish: Set<Indication> = [.left, .slightLeft, .sharpLeft, .mergeLeft]
+                let rightish: Set<Indication> = [.right, .slightRight, .sharpRight, .mergeRight]
+                let sameSide = (wanted.contains("LEFT") && lit.contains(where: leftish.contains))
+                    || (wanted.contains("RIGHT") && lit.contains(where: rightish.contains))
+                let fits = sameSide || lit.contains { $0.servedManeuvers.contains(wanted) }
+                    || (gentle && lit.contains { $0 == .through || $0 == .none })
+                    || (wanted == "STRAIGHT" && lit.contains { $0 == .through || $0 == .none })
+                if !lit.isEmpty, !fits { return [] }
+            }
             return lanes
         }
         let wanted = maneuver ?? "STRAIGHT"

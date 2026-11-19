@@ -144,6 +144,13 @@ final class NavigationViewModel {
         return Array(route.coordinates[0...progressIndex])
     }
 
+    /// The route index of the maneuver being approached (where the next step begins), so the
+    /// lane lookup knows which pass of a junction is this one without guessing by distance.
+    var nextManeuverRouteIndex: Int? {
+        let next = currentStepIndex + 1
+        return stepIndices.indices.contains(next) ? stepIndices[next] : nil
+    }
+
     var isActive: Bool { route != nil }
     /// The step being driven right now — and, because a step's instruction describes the maneuver
     /// at its *end*, also the maneuver being approached. This is what the banner should name and

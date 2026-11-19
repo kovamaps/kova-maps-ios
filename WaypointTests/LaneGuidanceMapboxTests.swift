@@ -56,31 +56,52 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         }
     }
 
-    func testPicksVisitByDistanceAlongRoute() {
-        // First pass 12 m east of the junction (straight through), the turn itself ~1 km on,
-        // exactly on the junction. The old nearest-point search took the closer, later pass
-        // only by luck; this must take the pass at the distance navigation reports.
-        let firstPass = line(from: CLLocationCoordinate2D(latitude: 28.4380, longitude: -81.30788), count: 25, bearing: 0)
-        let loop = line(from: firstPass.last!, count: 15, bearing: 90)
-        let back = line(from: loop.last!, count: 40, bearing: 270, step: 15)
-        let route = firstPass + loop + back + line(from: junction, count: 20, bearing: 270)
-        let early = LaneGuidanceService.junctionTrace(route, around: junction, alongMetres: 200)
-        let late = LaneGuidanceService.junctionTrace(route, around: junction, alongMetres: 1_380)
-        XCTAssertNotNil(early); XCTAssertNotNil(late)
-        // Northbound on the first pass, westbound on the second.
-        XCTAssertEqual(early!.inBearing, 0, accuracy: 15)
-        XCTAssertEqual(late!.outBearing, 270, accuracy: 15)
+    func testPivotPicksTheRightPass() {
+        // North straight through the junction, round a block, and back through it heading
+        // west to make the turn. With the turn's route index, the westbound pass is used.
+        let south = CLLocationCoordinate2D(latitude: 28.4385, longitude: -81.3080)
+        let northbound: [CLLocationCoordinate2D] = line(from: south, count: 18, bearing: 0)
+        let east: [CLLocationCoordinate2D] = line(from: northbound[17], count: 10, bearing: 90)
+        let southbound: [CLLocationCoordinate2D] = line(from: east[9], count: 9, bearing: 180)
+        let westStart = southbound[8]
+        let west: [CLLocationCoordinate2D] = line(from: westStart, count: 25, bearing: 270)
+        let route: [CLLocationCoordinate2D] = northbound + east + southbound + west
+        // The westbound point nearest the junction.
+        let offset = 18 + 10 + 9
+        let westIndex = (offset..<route.count).min { a, b in
+            CLLocation(latitude: route[a].latitude, longitude: route[a].longitude)
+                .distance(from: CLLocation(latitude: junction.latitude, longitude: junction.longitude))
+            < CLLocation(latitude: route[b].latitude, longitude: route[b].longitude)
+                .distance(from: CLLocation(latitude: junction.latitude, longitude: junction.longitude))
+        }!
+        guard let trace = LaneGuidanceService.junctionTrace(route, pivot: westIndex, around: junction) else {
+            return XCTFail("no trace")
+        }
+        XCTAssertEqual(trace.inBearing, 270, accuracy: 20)
     }
 
     func testForkArmsGetDifferentExitBearings() {
-        // A highway splitting 6 degrees either side: 200 m on, the arms are far enough apart
-        // that the rounded way-out differs.
-        let approach = line(from: CLLocationCoordinate2D(latitude: 28.4370, longitude: -81.3080), count: 17, bearing: 0)
-        let left = approach + line(from: junction, count: 16, bearing: 354).dropFirst()
-        let right = approach + line(from: junction, count: 16, bearing: 6).dropFirst()
-        let a = LaneGuidanceService.junctionTrace(left, around: junction, alongMetres: 320)!
-        let b = LaneGuidanceService.junctionTrace(right, around: junction, alongMetres: 320)!
-        XCTAssertNotEqual(Int((a.outBearing / 10).rounded()) * 10 % 360, Int((b.outBearing / 10).rounded()) * 10 % 360)
+        let approach: [CLLocationCoordinate2D] = line(from: CLLocationCoordinate2D(latitude: 28.4370, longitude: -81.3080), count: 17, bearing: 0)
+        let leftArm: [CLLocationCoordinate2D] = Array(line(from: junction, count: 16, bearing: 354).dropFirst())
+        let rightArm: [CLLocationCoordinate2D] = Array(line(from: junction, count: 16, bearing: 6).dropFirst())
+        let a = LaneGuidanceService.junctionTrace(approach + leftArm, pivot: 16, around: junction)
+        let b = LaneGuidanceService.junctionTrace(approach + rightArm, pivot: 16, around: junction)
+        XCTAssertNotNil(a); XCTAssertNotNil(b)
+        let bucketA = Int((a!.outBearing / 10).rounded()) * 10 % 360
+        let bucketB = Int((b!.outBearing / 10).rounded()) * 10 % 360
+        XCTAssertNotEqual(bucketA, bucketB)
+    }
+
+    @MainActor func testStraightLitForLeftTurnIsDropped() {
+        // Lanes borrowed from a node before the junction, lit for going straight.
+        let raw = LaneGuidanceService.mapboxPrefix + "left|straight*|straight*"
+        XCTAssertTrue(LaneGuidanceService.parse(raw, for: "TURN_LEFT").isEmpty)
+        XCTAssertFalse(LaneGuidanceService.parse(raw, for: "STRAIGHT").isEmpty)
+    }
+
+    @MainActor func testRampAcceptsSameSideLane() {
+        let raw = LaneGuidanceService.mapboxPrefix + "straight|straight|slight right*"
+        XCTAssertFalse(LaneGuidanceService.parse(raw, for: "RAMP_RIGHT").isEmpty)
     }
 
     @MainActor func testStripLitForOtherSideIsDropped() {

@@ -695,24 +695,28 @@ struct CarSpeedBadge: View {
     var body: some View {
         // Stacked under the sign, as Apple shows it. Room for it comes from three map buttons,
         // not four (2026-11-19).
-        VStack(spacing: 3) {
-
+        VStack(alignment: .trailing, spacing: 3) {
             if let limit { sign(limit) }
-            // Muted sits beside the speed, so muting never makes the badge taller.
+            // Muted sits beside the speed, so muting never makes the badge taller; trailing, so
+            // the sign does not shift sideways when the capsule widens.
             if speed != nil || muted {
                 HStack(spacing: 4) {
                     if muted {
-                        Image(systemName: "speaker.slash.fill").font(.system(size: 15, weight: .bold))
+                        Image(systemName: "speaker.slash.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
                     }
-                    if let speed { Text("\(speed) \(unit)") }
+                    if let speed {
+                        Text("\(speed) \(unit)")
+                            .monospacedDigit()
+                            .foregroundStyle(isOver ? Color(red: 1, green: 0.38, blue: 0.33) : .white)
+                    }
                 }
                 .font(.system(size: 14, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(isOver ? Color(red: 1, green: 0.38, blue: 0.33) : .white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    // Near-solid: at 0.55 map labels showed through and read as part of the number.
-                    .background(Color(white: 0.08).opacity(0.92), in: .capsule)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                // Near-solid: at 0.55 map labels showed through and read as part of the number.
+                .background(Color(white: 0.08).opacity(0.92), in: .capsule)
             }
         }
         .fixedSize()

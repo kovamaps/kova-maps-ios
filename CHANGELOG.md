@@ -6,6 +6,16 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 68 - 2026-11-19
+
+/collab round 3 on build 67 (Sol 7/6.5/7, Astra 7/6.5/7, Opus 7.5/7/7, Fable 7.5/8/7).
+
+### Fixed
+- Lanes: the junction comes from navigation's own route index for the maneuver, and the trace stops where the route returns to the junction, so another pass is never used; lit lanes must point the maneuver's way (straight lanes borrowed from a node before a left turn are dropped; ramps and forks accept same-side and straight; roundabouts and U-turns exempt); a stale strip whose refresh failed retries after its wait; the trace and key are worked out once per maneuver with flat-earth distances, no route walk per fix; the phone only shows lanes loaded for the current step.
+- Speed limit: a late answer keeps the time it was asked and is judged by the same rule as the sign; fixes not newer than 0.2 s are ignored; a GPS jump no longer clears the sign but invalidates answers asked before it; standing still uses the fix's speed; the 60 s rule needs 200 m; the car confirms from the prefetched table every fix while a live lookup hangs.
+- Car badge: right-aligned so muting does not shift the sign; the mute icon stays white.
+- Tests: speed-limit expiry with a stepped clock (stopped, highway, out of order, jump), lanes for the right pass, fork arms, straight-for-left dropped.
+
 ## [1.0.0] build 67 - 2026-11-19
 
 /collab round 2 on build 66 (Sol 7/6/7, Astra 6.5/6/7, Opus 7/7/7, Fable 7/7/6).

@@ -428,7 +428,8 @@ final class CarPlayController: NSObject {
         let onRoad = navigation.matchedCoordinate.map { CLLocation(coordinate: $0, altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp) } ?? location
         // Every fix, even while a lookup hangs: an unconfirmed limit comes down on time.
         speedLimits.expireIfUnconfirmed(at: onRoad)
-        if speedLimits.display == nil, CarScreen.shared.speedLimit != nil { CarScreen.shared.speedLimit = nil }
+        speedLimits.confirmFromTable(at: onRoad)
+        if CarScreen.shared.speedLimit != speedLimits.display?.value { CarScreen.shared.speedLimit = speedLimits.display?.value }
         // One at a time: answers arriving out of order could put a limit back after the trip
         // had cleared it.
         guard limitRequest == nil else { return }
@@ -571,7 +572,8 @@ final class CarPlayController: NSObject {
             await self.laneGuidance.refreshIfNeeded(tripID: trip, stepIndex: step + 1, maneuver: maneuver,
                                                     maneuverCoordinate: at, approachBearing: bearing,
                                                     distanceToManeuver: distance,
-                                                    route: self.navigation.remainingCoordinates)
+                                                    route: self.navigation.route?.coordinates ?? [],
+                                                    pivotIndex: self.navigation.nextManeuverRouteIndex)
             self.applyLanes()
         }
     }

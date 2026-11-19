@@ -560,7 +560,8 @@ struct MapScreen: View {
                                 maneuverCoordinate: navigationViewModel.nextStep?.startCoordinate,
                                 approachBearing: course,
                                 distanceToManeuver: navigationViewModel.distanceToNextManeuver,
-                                route: navigationViewModel.remainingCoordinates
+                                route: navigationViewModel.route?.coordinates ?? [],
+                                pivotIndex: navigationViewModel.nextManeuverRouteIndex
                             )
                         }
                     }
@@ -3260,10 +3261,14 @@ struct MapScreen: View {
 
                         // Which lane to be in, on the run-in to the junction — directly under the
                         // banner it belongs to, the way Apple stacks them.
-                        if directionsViewModel.mode == .automobile, !laneGuidance.lanes.isEmpty,
+                        // Only the lanes loaded for this trip and step, as the car does: the old
+                        // junction's arrows never show for a frame after a step change.
+                        if directionsViewModel.mode == .automobile,
+                           let stepLanes = laneGuidance.lanes(forTrip: navigationViewModel.route?.id,
+                                                              step: navigationViewModel.currentStepIndex + 1),
                            laneGuidance.isVisible(distanceToManeuver: navigationViewModel.distanceToNextManeuver,
                                                   metresPerSecond: navigationViewModel.currentSpeed) {
-                            LaneGuidanceBar(lanes: laneGuidance.lanes)
+                            LaneGuidanceBar(lanes: stepLanes)
                                 .padding(.top, 6)
                         }
 
