@@ -6,6 +6,11 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 64 - 2026-11-19
+
+### Fixed
+- Car: your speed sits beside the speed limit sign instead of under it, so it no longer touches the map buttons.
+
 ## [1.0.0] build 63 - 2026-11-19
 
 ### Changed

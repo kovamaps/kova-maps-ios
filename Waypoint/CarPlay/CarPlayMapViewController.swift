@@ -689,8 +689,9 @@ struct CarSpeedBadge: View {
     private var isOver: Bool { if let limit, let speed { speed > limit } else { false } }
 
     var body: some View {
-        VStack(spacing: 3) {
-            if let limit { sign(limit) }
+        // Side by side, not stacked: stacked, the speed sat on top of the map buttons on a
+        // car screen of 480 points or less (seen on build 62, 2026-11-19).
+        HStack(spacing: 6) {
             if let speed {
                 Text("\(speed) \(unit)")
                     .font(.system(size: 14, weight: .bold, design: .rounded))
@@ -701,6 +702,7 @@ struct CarSpeedBadge: View {
                     // Near-solid: at 0.55 map labels showed through and read as part of the number.
                     .background(Color(white: 0.08).opacity(0.92), in: .capsule)
             }
+            if let limit { sign(limit) }
         }
         .fixedSize()
         .accessibilityElement(children: .ignore)
