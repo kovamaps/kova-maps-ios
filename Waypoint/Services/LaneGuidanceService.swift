@@ -249,7 +249,9 @@ final class LaneGuidanceService {
             guard case .answered(let raw) = lookup else {
                 // Refused or timed out (the phone and the car may both be asking): forget this
                 // junction was looked up, so the next fix tries it again after the 4 s gap.
-                await MainActor.run { if self.loaded == key { self.loaded = nil } }
+                // Arrows already up from an expired entry stay: dropping them on a refused
+                // refresh made the row blink every few seconds through the run-in.
+                await MainActor.run { if self.loaded == key, self.lanes.isEmpty { self.loaded = nil } }
                 return
             }
             await Self.laneCache.store(CachedLanes(raw: raw), forKey: cacheKey)

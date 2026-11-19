@@ -98,7 +98,8 @@ final class CarPlayController: NSObject {
     /// the phone's screen may not be drawing while the car is.
     private let laneGuidance = LaneGuidanceService()
     private var shownLanes: (step: Int, signature: String)?
-    private var laneRows: Set<ObjectIdentifier> = []
+    /// The lane row on show, held so its identity can't be reused by another card.
+    private var laneRow: CPManeuver?
     private var pendingDestination: MKMapItem?
     /// Which of the route's steps is currently on the guidance card, so the maneuver is only
     /// rebuilt when it actually changes rather than on every GPS fix.
@@ -582,16 +583,23 @@ final class CarPlayController: NSObject {
         let signature = image == nil ? "" : laneGuidance.signature
         guard shownLanes?.step != step || shownLanes?.signature != signature else { return }
         shownLanes = (step, signature)
+        let wanted: [CPManeuver]
         if let image {
             let row = CPManeuver()
             row.symbolImage = image
-            row.instructionVariants = [""]
-            laneRows.insert(ObjectIdentifier(row))
+            row.instructionVariants = []
+            laneRow = row
             session.add([row])
-            session.upcomingManeuvers = [base, row]
+            wanted = [base, row]
         } else {
-            let next = shownThen ? maneuvers[step + 1] : nil
-            session.upcomingManeuvers = [base, next].compactMap { $0 }
+            laneRow = nil
+            wanted = [base, shownThen ? maneuvers[step + 1] : nil].compactMap { $0 }
+        }
+        // Only if it changes: the same cards sent again can re-animate them.
+        if session.upcomingManeuvers.map(ObjectIdentifier.init) != wanted.map(ObjectIdentifier.init) {
+            session.upcomingManeuvers = wanted
+            // The turn card shows its live distance again on the next fix.
+            shownStepEstimate = nil
         }
     }
 
@@ -1015,7 +1023,7 @@ final class CarPlayController: NSObject {
         maneuvers = [:]
         laneGuidance.reset()
         shownLanes = nil
-        laneRows = []
+        laneRow = nil
         navigationSession = nil
         setTripTracking(false)
         activeTrip = nil
@@ -1048,7 +1056,7 @@ extension CarPlayController: CPMapTemplateDelegate {
     /// Lane rows show as their arrows alone, full width, under the turn card.
     nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, displayStyleFor maneuver: CPManeuver) -> CPManeuverDisplayStyle {
         let id = ObjectIdentifier(maneuver)
-        return MainActor.assumeIsolated { laneRows.contains(id) ? .symbolOnly : [] }
+        return MainActor.assumeIsolated { laneRow.map(ObjectIdentifier.init) == id ? .symbolOnly : [] }
     }
 
     func mapTemplate(_ mapTemplate: CPMapTemplate, startedTrip trip: CPTrip, using routeChoice: CPRouteChoice) {

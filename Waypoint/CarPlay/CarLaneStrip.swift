@@ -9,7 +9,7 @@ enum CarLaneStrip {
     /// Nil with fewer than two lanes or none recommended: a strip that says nothing is noise.
     @MainActor
     static func image(for lanes: [LaneGuidanceService.Lane]) -> UIImage? {
-        // Up to eight lanes fit the 140-point row and stay readable; past that the row would be
+        // Up to eight lanes fit the 120-point row and stay readable; past that the row would be
         // a smear, and the turn card alone is clearer.
         guard (2...8).contains(lanes.count), lanes.contains(where: \.isRecommended) else { return nil }
         let renderer = ImageRenderer(content: Strip(lanes: lanes))
@@ -33,12 +33,12 @@ enum CarLaneStrip {
                                 .fontWeight(.bold)
                         }
                     }
-                    .frame(maxWidth: cellWidth - 2, maxHeight: 16)
+                    .frame(maxWidth: cellWidth - 2, maxHeight: 13)
                     .clipped()
                     .foregroundStyle(lane.isRecommended ? Color.white : Color.white.opacity(0.32))
-                    .frame(width: cellWidth, height: 22)
+                    .frame(width: cellWidth, height: 18)
                     if lane.id != lanes.last?.id {
-                        Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1, height: 16)
+                        Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1, height: 13)
                     }
                 }
             }
@@ -48,10 +48,10 @@ enum CarLaneStrip {
 
         private var cellWidth: CGFloat {
             let arrows = lanes.map(\.indications.count).max() ?? 1
-            // Within CarPlay's 140-point width for up to six lanes, so it is shown at size and
-            // not scaled down to unreadable.
-            let natural = CGFloat(20 + max(0, arrows - 1) * 13)
-            return min(natural, (136 - CGFloat(lanes.count - 1)) / CGFloat(lanes.count))
+            // Within Apple's 120 x 18 point limit for a symbol-only lane row, so it is shown at
+            // size and not scaled down.
+            let natural = CGFloat(18 + max(0, arrows - 1) * 11)
+            return min(natural, (116 - CGFloat(lanes.count - 1)) / CGFloat(lanes.count))
         }
     }
 }
