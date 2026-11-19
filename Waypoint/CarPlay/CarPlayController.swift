@@ -577,11 +577,16 @@ final class CarPlayController: NSObject {
         guard !isTornDown, arrivalTask == nil, let session = navigationSession, navigation.isActive,
               let base = maneuvers[navigation.currentStepIndex] else { return }
         let step = navigation.currentStepIndex
-        let lanes = laneGuidance.isVisible(distanceToManeuver: navigation.distanceToNextManeuver)
-            ? laneGuidance.lanes(forTrip: navigation.route?.id, step: step + 1) : nil
-        let image = lanes.flatMap { CarLaneStrip.image(for: $0) }
-        let signature = image == nil ? "" : laneGuidance.signature
+        // On within 400 m, off past 450 m: queued right at the line, GPS jitter flipped the row
+        // on and off every fix.
+        let metres = navigation.distanceToNextManeuver ?? .infinity
+        let onShow = laneRow != nil && shownLanes?.step == step
+        let near = onShow ? metres <= 450 : laneGuidance.isVisible(distanceToManeuver: metres)
+        let lanes = near ? laneGuidance.lanes(forTrip: navigation.route?.id, step: step + 1) : nil
+        let signature = lanes == nil ? "" : laneGuidance.signature
         guard shownLanes?.step != step || shownLanes?.signature != signature else { return }
+        // Drawn only when the lanes change, not on every fix.
+        let image = lanes.flatMap { CarLaneStrip.image(for: $0) }
         shownLanes = (step, signature)
         let wanted: [CPManeuver]
         if let image {
@@ -598,8 +603,12 @@ final class CarPlayController: NSObject {
         // Only if it changes: the same cards sent again can re-animate them.
         if session.upcomingManeuvers.map(ObjectIdentifier.init) != wanted.map(ObjectIdentifier.init) {
             session.upcomingManeuvers = wanted
-            // The turn card shows its live distance again on the next fix.
-            shownStepEstimate = nil
+            // The turn card's live distance at once, not its full step length until the next fix.
+            let seconds = stepSeconds(metres: metres.isFinite ? metres : navigation.remainingDistance)
+            let live = metres.isFinite ? metres : navigation.remainingDistance
+            session.updateEstimates(CPTravelEstimates(distanceRemaining: CarPlayDistance.measurement(metres: live),
+                                                      timeRemaining: seconds), for: base)
+            shownStepEstimate = Self.shownEstimate(metres: live, seconds: seconds)
         }
     }
 
