@@ -427,9 +427,11 @@ final class CarPlayController: NSObject {
         // The fix's accuracy, speed and time kept: the speed-limit expiry needs them.
         let onRoad = navigation.matchedCoordinate.map { CLLocation(coordinate: $0, altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp) } ?? location
         // Every fix, even while a lookup hangs: an unconfirmed limit comes down on time.
-        speedLimits.expireIfUnconfirmed(at: onRoad)
         speedLimits.confirmFromTable(at: onRoad)
-        if CarScreen.shared.speedLimit != speedLimits.display?.value { CarScreen.shared.speedLimit = speedLimits.display?.value }
+        // Number and unit together, from one reading, so a km/h value never shows as mph.
+        let shown = speedLimits.display
+        if let unit = shown?.unit, CarScreen.shared.speedLimitUnit != unit { CarScreen.shared.speedLimitUnit = unit }
+        if CarScreen.shared.speedLimit != shown?.value { CarScreen.shared.speedLimit = shown?.value }
         // One at a time: answers arriving out of order could put a limit back after the trip
         // had cleared it.
         guard limitRequest == nil else { return }
@@ -442,8 +444,8 @@ final class CarPlayController: NSObject {
             await self.speedLimits.refreshIfNeeded(at: onRoad)
             guard !Task.isCancelled, self.navigationSession != nil else { return }
             let limit = self.speedLimits.display
-            if CarScreen.shared.speedLimit != limit?.value { CarScreen.shared.speedLimit = limit?.value }
             if let unit = limit?.unit, CarScreen.shared.speedLimitUnit != unit { CarScreen.shared.speedLimitUnit = unit }
+            if CarScreen.shared.speedLimit != limit?.value { CarScreen.shared.speedLimit = limit?.value }
         }
     }
 

@@ -124,6 +124,7 @@ final class LaneGuidanceService {
     /// Junctions whose lookup failed, and when they may be asked again.
     private var retryAfter: [String: Date] = [:]
     private var staleRetry: Key?
+    private var inFlightKey: Key?
     private var traceMemo: (key: Key, trace: Trace?, cacheKey: String)?
     private var inFlight: Task<Void, Never>?
 
@@ -284,6 +285,8 @@ final class LaneGuidanceService {
             // instead of being trusted forever, which is what reading it as stale amounted to.
             if cached.isFresh { return }
             showingStale = true
+            // Due a refresh from now on, even if the gap below makes this fix skip it.
+            staleRetry = key
         }
         // Checked after the disk: a junction whose refresh failed still shows what is stored.
         if let until = retryAfter[cacheKey], Date() < until { return }
@@ -301,8 +304,13 @@ final class LaneGuidanceService {
             lanes = []
         }
 
+        // One refresh per junction at a time: a slow one is not cancelled and restarted by
+        // the next fix.
+        if inFlightKey == key, inFlight != nil { return }
         inFlight?.cancel()
+        inFlightKey = key
         let task = Task { [weak self] in
+            defer { Task { @MainActor in if self?.inFlightKey == key { self?.inFlight = nil; self?.inFlightKey = nil } } }
             guard let self else { return }
             // Mapbox first: its lanes come with the road network Kova already pays for, and it
             // answered when the free OpenStreetMap server did not (2026-11-19). OSM stays as the
@@ -414,7 +422,10 @@ final class LaneGuidanceService {
             return (dx * dx + dy * dy).squareRoot()
         }
         var nearest: Int
-        if let pivot, route.indices.contains(pivot), distance(route[pivot], coordinate) < 30 {
+        if let pivot {
+            // Navigation's index is the answer; if it does not land near the junction, the
+            // two disagree, and no guess is better than the wrong pass.
+            guard route.indices.contains(pivot), distance(route[pivot], coordinate) < 30 else { return nil }
             nearest = pivot
         } else if let first = route.firstIndex(where: { distance($0, coordinate) < 20 }) {
             nearest = first
@@ -425,16 +436,28 @@ final class LaneGuidanceService {
         var probe = nearest
         while probe + 1 < route.count, distance(route[probe + 1], coordinate) < distance(route[probe], coordinate) { probe += 1 }
         nearest = probe
-        var start = nearest, back = 0.0
+        // Back at the junction after having left it (more than 40 m away) is another pass:
+        // the window stops short of it. Judged on segments, so a long segment that crosses the
+        // junction without a point near it is caught too.
+        func segmentDistance(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
+            let ax = (a.longitude - coordinate.longitude) * metresPerDegree * cosLat, ay = (a.latitude - coordinate.latitude) * metresPerDegree
+            let bx = (b.longitude - coordinate.longitude) * metresPerDegree * cosLat, by = (b.latitude - coordinate.latitude) * metresPerDegree
+            let dx = bx - ax, dy = by - ay
+            let t = max(0, min(1, -(ax * dx + ay * dy) / max(dx * dx + dy * dy, 1e-9)))
+            let px = ax + t * dx, py = ay + t * dy
+            return (px * px + py * py).squareRoot()
+        }
+        var start = nearest, back = 0.0, left = false
         while start > 0, back < 250 {
-            let d = distance(route[start - 1], route[start])
-            // Back at the junction after having left it: an earlier pass. Stop short of it.
-            if back > 60, distance(route[start - 1], coordinate) < 30 { break }
-            back += d; start -= 1
+            if distance(route[start - 1], coordinate) > 40 { left = true }
+            if left, segmentDistance(route[start - 1], route[start]) < 30, distance(route[start], coordinate) > 40 { break }
+            back += distance(route[start - 1], route[start]); start -= 1
         }
         var end = nearest, ahead = 0.0
+        left = false
         while end < route.count - 1, ahead < 300 {
-            if ahead > 60, distance(route[end + 1], coordinate) < 30 { break }
+            if distance(route[end + 1], coordinate) > 40 { left = true }
+            if left, segmentDistance(route[end], route[end + 1]) < 30, distance(route[end], coordinate) > 40 { break }
             ahead += distance(route[end], route[end + 1]); end += 1
         }
         var along = [Double](repeating: 0, count: end - start + 1)
@@ -648,20 +671,25 @@ final class LaneGuidanceService {
             // another turn (a node before the junction, the other arm): no strip beats a wrong
             // one. Roundabouts and U-turns are left alone; their paint is its own thing.
             let wanted = maneuver ?? "STRAIGHT"
-            if !wanted.hasPrefix("ROUNDABOUT"), !wanted.hasPrefix("UTURN") {
-                let lit = lanes.filter(\.isRecommended).flatMap(\.indications)
-                let gentle = wanted.contains("SLIGHT") || wanted.contains("FORK") || wanted.contains("RAMP")
-                    || wanted.contains("MERGE") || wanted.contains("KEEP")
-                let leftish: Set<Indication> = [.left, .slightLeft, .sharpLeft, .mergeLeft]
-                let rightish: Set<Indication> = [.right, .slightRight, .sharpRight, .mergeRight]
-                let sameSide = (wanted.contains("LEFT") && lit.contains(where: leftish.contains))
-                    || (wanted.contains("RIGHT") && lit.contains(where: rightish.contains))
-                let fits = sameSide || lit.contains { $0.servedManeuvers.contains(wanted) }
-                    || (gentle && lit.contains { $0 == .through || $0 == .none })
-                    || (wanted == "STRAIGHT" && lit.contains { $0 == .through || $0 == .none })
-                if !lit.isEmpty, !fits { return [] }
+            guard !wanted.hasPrefix("ROUNDABOUT"), !wanted.hasPrefix("UTURN") else { return lanes }
+            let leftish: Set<Indication> = [.left, .slightLeft, .sharpLeft, .mergeLeft]
+            let rightish: Set<Indication> = [.right, .slightRight, .sharpRight, .mergeRight]
+            let gentle = wanted.contains("SLIGHT") || wanted.contains("FORK") || wanted.contains("RAMP")
+                || wanted.contains("MERGE") || wanted.contains("KEEP")
+            // Each lit lane on its own: a lane lit for a movement this maneuver is not making is
+            // not lit here. If that leaves none, the strip was for another turn: none at all.
+            func serves(_ indication: Indication) -> Bool {
+                if indication.servedManeuvers.contains(wanted) { return true }
+                if wanted.contains("LEFT"), leftish.contains(indication) { return true }
+                if wanted.contains("RIGHT"), rightish.contains(indication) { return true }
+                if (gentle || wanted == "STRAIGHT"), indication == .through || indication == .none { return true }
+                return false
             }
-            return lanes
+            let checked = lanes.map { lane in
+                Lane(id: lane.id, indications: lane.indications,
+                     isRecommended: lane.isRecommended && lane.indications.contains(where: serves))
+            }
+            return checked.contains(where: \.isRecommended) ? checked : []
         }
         let wanted = maneuver ?? "STRAIGHT"
         let parsed = raw.components(separatedBy: "|").map { field in

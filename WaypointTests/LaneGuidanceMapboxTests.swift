@@ -99,6 +99,18 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         XCTAssertFalse(LaneGuidanceService.parse(raw, for: "STRAIGHT").isEmpty)
     }
 
+    @MainActor func testOnlyLanesForThisTurnStayLit() {
+        // Straight lit next to left, for a left turn: the straight lane is not lit here.
+        let lanes = LaneGuidanceService.parse(LaneGuidanceService.mapboxPrefix + "left*|straight*|right", for: "TURN_LEFT")
+        XCTAssertEqual(lanes.map(\.isRecommended), [true, false, false])
+    }
+
+    func testInvalidPivotGivesNoTrace() {
+        let route = line(from: CLLocationCoordinate2D(latitude: 28.4370, longitude: -81.3080), count: 40, bearing: 0)
+        // Index 2 is ~300 m from the junction: navigation and the geometry disagree.
+        XCTAssertNil(LaneGuidanceService.junctionTrace(route, pivot: 2, around: junction))
+    }
+
     @MainActor func testRampAcceptsSameSideLane() {
         let raw = LaneGuidanceService.mapboxPrefix + "straight|straight|slight right*"
         XCTAssertFalse(LaneGuidanceService.parse(raw, for: "RAMP_RIGHT").isEmpty)

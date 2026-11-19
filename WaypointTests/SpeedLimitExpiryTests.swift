@@ -59,6 +59,13 @@ final class SpeedLimitExpiryTests: XCTestCase {
         XCTAssertEqual(service.speedLimitKph, 60)
     }
 
+    func testOlderFixIsRejected() {
+        clock = t0.addingTimeInterval(10)
+        XCTAssertTrue(service.expireIfUnconfirmed(at: fix(0, at: 10, speed: 20)))
+        XCTAssertTrue(service.expireIfUnconfirmed(at: fix(0, at: 10, speed: 20)), "the same fix again is still taken")
+        XCTAssertFalse(service.expireIfUnconfirmed(at: fix(300, at: 9, speed: 20)))
+    }
+
     func testJumpDoesNotClearTheSign() {
         service.setLimitForTesting(60)
         clock = t0

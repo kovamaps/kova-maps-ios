@@ -45,13 +45,19 @@ final class SpeedLimitService {
     /// Counts driven distance and takes down a limit nobody has confirmed for a while. Cheap
     /// and synchronous, for every fix, so a lookup that hangs cannot hold an old number up.
     /// Stale means over 400 m and 25 s unconfirmed, or over 60 s and 200 m (see `isStale`).
-    func expireIfUnconfirmed(at location: CLLocation) {
-        guard location.horizontalAccuracy >= 0, location.horizontalAccuracy < 50 else { return }
+    /// Returns whether the fix was taken: only a taken fix may confirm a limit or start a
+    /// lookup. The very fix taken last counts as taken again (the car hands the same fix to
+    /// this and then to `refreshIfNeeded`).
+    @discardableResult
+    func expireIfUnconfirmed(at location: CLLocation) -> Bool {
+        guard location.horizontalAccuracy >= 0, location.horizontalAccuracy < 50 else { return false }
         if let lastFix {
+            if location.timestamp == lastFix.timestamp, location.coordinate.latitude == lastFix.coordinate.latitude,
+               location.coordinate.longitude == lastFix.coordinate.longitude { return true }
             let seconds = location.timestamp.timeIntervalSince(lastFix.timestamp)
             // Not newer, or too close in time to judge (a raw and a matched copy of one fix,
             // or fixes handled out of order): ignored, state untouched.
-            guard seconds >= 0.2 else { return }
+            guard seconds >= 0.2 else { return false }
             let step = location.distance(from: lastFix)
             let pace = step / seconds
             // Standing still, the matched point jitters along the road; that is not driving.
@@ -62,7 +68,7 @@ final class SpeedLimitService {
                 : step > max(location.horizontalAccuracy, lastFix.horizontalAccuracy)
             if pace < 70 {
                 if moving { travelled += step; recentSpeed = pace }
-            } else if step > 150 {
+            } else {
                 // A jump (GPS, or snapping to a new route): the distance is not counted, and
                 // answers asked for before it describe a road the car may not be on.
                 answerGeneration += 1
@@ -70,6 +76,7 @@ final class SpeedLimitService {
         }
         lastFix = location
         if speedLimitKph != nil, isStale(askedAt: confirmedTravel, at: confirmedAt) { expire() }
+        return true
     }
 
     /// Over 400 m and 25 s since the limit was asked for, or over 60 s and 200 m: by time as
@@ -91,7 +98,7 @@ final class SpeedLimitService {
     /// Confirms the limit from the prefetched table, synchronously: the car calls this every
     /// fix, so a hanging live lookup cannot let a road the table knows go blank.
     func confirmFromTable(at location: CLLocation) {
-        guard RemoteFlags.allows(.speedLimits), let known = localLimit(at: location.coordinate) else { return }
+        guard RemoteFlags.allows(.speedLimits), expireIfUnconfirmed(at: location), let known = localLimit(at: location.coordinate) else { return }
         accept(known, askedAt: travelled, askedTime: now(), generation: answerGeneration)
     }
 
@@ -343,7 +350,8 @@ final class SpeedLimitService {
     /// turn onto a new street resolves quickly without firing on every GPS tick.
     func refreshIfNeeded(at location: CLLocation) async {
         guard RemoteFlags.allows(.speedLimits) else { return }
-        expireIfUnconfirmed(at: location)
+        // A rejected fix (older, or poor) neither confirms a limit nor starts a lookup.
+        guard expireIfUnconfirmed(at: location) else { return }
         // The prefetched table answers instantly and works with no signal, so it goes first and
         // short-circuits everything below — including the throttle, since there's nothing to be
         // gentle with.
