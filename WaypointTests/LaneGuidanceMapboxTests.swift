@@ -127,6 +127,19 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         XCTAssertFalse(lanes.isEmpty)
     }
 
+    @MainActor func testOSMFallbackUnderstandsDerivedManeuvers() {
+        // OSM's own turn:lanes string, with the geometry-derived names.
+        XCTAssertFalse(LaneGuidanceService.parse("left|through|through", for: "KEEP").isEmpty)
+        XCTAssertFalse(LaneGuidanceService.parse("through|through|slight_right", for: "SLIGHT_RIGHT").isEmpty)
+    }
+
+    func testFingerprintFollowsGeometry() {
+        let a = line(from: junction, count: 10, bearing: 0)
+        var b = a; b[5].latitude += 0.0001
+        XCTAssertNotEqual(LaneGuidanceService.fingerprint(a, pivot: 5), LaneGuidanceService.fingerprint(b, pivot: 5))
+        XCTAssertNotEqual(LaneGuidanceService.fingerprint(a, pivot: 5), LaneGuidanceService.fingerprint(a, pivot: 6))
+    }
+
     @MainActor func testRampAcceptsSameSideLane() {
         let raw = LaneGuidanceService.mapboxPrefix + "straight|straight|slight right*"
         XCTAssertFalse(LaneGuidanceService.parse(raw, for: "RAMP_RIGHT").isEmpty)

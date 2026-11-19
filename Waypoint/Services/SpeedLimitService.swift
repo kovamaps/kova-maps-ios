@@ -50,13 +50,20 @@ final class SpeedLimitService {
     @discardableResult
     func expireIfUnconfirmed(at location: CLLocation) -> Bool {
         guard location.horizontalAccuracy >= 0, location.horizontalAccuracy < 50 else { return false }
+        // Over 10 s old or 5 s in the future by the clock: not about where the car is now.
+        let age = now().timeIntervalSince(location.timestamp)
+        guard age < 10, age > -5 else { return false }
         if let lastFix {
             if location.timestamp == lastFix.timestamp, location.coordinate.latitude == lastFix.coordinate.latitude,
                location.coordinate.longitude == lastFix.coordinate.longitude { return true }
             let seconds = location.timestamp.timeIntervalSince(lastFix.timestamp)
-            // A fix stamped in the future must not freeze everything after it: far behind it,
-            // start again from this one.
-            if seconds < -5 { self.lastFix = location; return true }
+            // The last fix was stamped in the future (a clock fault): start again from this
+            // one, and nothing asked for since then stands.
+            if seconds < -5, lastFix.timestamp > now().addingTimeInterval(5) {
+                self.lastFix = location
+                answerGeneration += 1
+                return true
+            }
             // Not newer, or too close in time to judge (a raw and a matched copy of one fix,
             // or fixes handled out of order): ignored, state untouched.
             guard seconds >= 0.2 else { return false }
@@ -77,6 +84,7 @@ final class SpeedLimitService {
                 // Ask about the new road at once, not after the dead request runs out.
                 inFlight?.cancel()
                 lastFetch = .distantPast
+                lastCoordinate = nil
             }
         }
         lastFix = location

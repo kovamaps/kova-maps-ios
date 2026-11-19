@@ -200,7 +200,10 @@ final class CarPlayMapViewController: UIViewController {
             return
         }
         let unit = limit == nil ? (Preferences.usesMiles() ? "mph" : "km/h") : CarScreen.shared.speedLimitUnit
-        let badge = CarSpeedBadge(limit: limit, speed: shownSpeed, unit: unit, muted: muted)
+        // The speed worked out for the unit on show now: a unit change between fixes must not
+        // put 60 mph up as 60 km/h.
+        let speed = shownSpeed == nil ? nil : Self.shownSpeed(metresPerSecond: lastSpeed, miles: unit == "mph")
+        let badge = CarSpeedBadge(limit: limit, speed: speed, unit: unit, muted: muted)
         if let host = speedLimitHost {
             host.rootView = badge
             host.view.isHidden = false

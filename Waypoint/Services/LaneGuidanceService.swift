@@ -125,6 +125,18 @@ final class LaneGuidanceService {
     private var retryAfter: [String: Date] = [:]
     private var staleRetry: Key?
     private var inFlightKey: Key?
+    private var loadedGeometry: Int?
+
+    /// Cheap identity for a route's line and the maneuver's place on it.
+    nonisolated static func fingerprint(_ route: [CLLocationCoordinate2D], pivot: Int?) -> Int {
+        var hasher = Hasher()
+        hasher.combine(route.count)
+        hasher.combine(pivot ?? -1)
+        for index in [0, route.count / 2, route.count - 1, pivot ?? 0] where route.indices.contains(index) {
+            hasher.combine(route[index].latitude); hasher.combine(route[index].longitude)
+        }
+        return hasher.finalize()
+    }
     /// Keyed by the route's point count too, so new geometry for the same trip is re-traced.
     private var traceMemo: (key: Key, count: Int, trace: Trace?, cacheKey: String)?
     private var inFlight: Task<Void, Never>?
@@ -210,6 +222,13 @@ final class LaneGuidanceService {
             clearIfShowing()
             return
         }
+        // New geometry for the same step (road matching landed): what was worked out for the
+        // old line goes, shown arrows included.
+        let geometry = Self.fingerprint(route, pivot: pivotIndex)
+        if loaded == key, loadedGeometry != geometry {
+            lanes = []; loaded = nil; staleRetry = nil; traceMemo = nil
+        }
+        loadedGeometry = geometry
         // A shown stale strip whose refresh failed may try again once its wait is over.
         guard loaded != key || staleRetry == key else { return }
         await load(key: key, maneuver: maneuver, at: maneuverCoordinate, bearing: approachBearing,
@@ -260,7 +279,7 @@ final class LaneGuidanceService {
         // Worked out once per maneuver: through a backoff or the 4 s gap, later fixes reuse it
         // instead of walking the route again.
         let memo: (trace: Trace?, cacheKey: String)
-        if let held = traceMemo, held.key == key, held.count == route.count {
+        if let held = traceMemo, held.key == key, held.count == loadedGeometry {
             memo = (held.trace, held.cacheKey)
         } else {
             let trace = Self.junctionTrace(route, pivot: pivotIndex, around: coordinate)
@@ -268,10 +287,13 @@ final class LaneGuidanceService {
                 + "|out:" + (trace.map { String(Int(($0.outBearing / 10).rounded()) * 10 % 360) } ?? "-")
                 + "|" + (maneuver ?? "-")
             // Only an answer from navigation's own index is kept; a guess is redone next fix.
-            if pivotIndex != nil { traceMemo = (key, route.count, trace, cacheKey) }
+            if pivotIndex != nil { traceMemo = (key, loadedGeometry ?? 0, trace, cacheKey) }
             memo = (trace, cacheKey)
         }
         let trace = memo.trace, cacheKey = memo.cacheKey
+        // Navigation named the place and the geometry disagrees: no lanes from any source,
+        // not a fallback guess from OSM.
+        if pivotIndex != nil, trace == nil { lanes = []; loaded = key; return }
         let path = trace?.path ?? []
         // Apple's steps only say TURN_* or U-turn; a gentle exit or fork comes with no maneuver
         // at all. Which way the road actually bends here comes from the route itself.
@@ -352,7 +374,7 @@ final class LaneGuidanceService {
                 }
                 return
             }
-            staleRetry = nil
+            if staleRetry == key, loaded == key, !Task.isCancelled { staleRetry = nil }
             if trace != nil { await Self.laneCache.store(CachedLanes(raw: raw), forKey: cacheKey) }
             guard !Task.isCancelled, loaded == key else { return }
             lanes = raw.map { Self.parse($0, for: maneuver) } ?? []
@@ -685,6 +707,13 @@ final class LaneGuidanceService {
     }
 
     static func parse(_ raw: String, for maneuver: String?) -> [Lane] {
+        // The geometry-derived names mean the same as the step names OSM's table uses.
+        let maneuver: String? = switch maneuver {
+        case "SLIGHT_LEFT" where !raw.hasPrefix(mapboxPrefix): "TURN_SLIGHT_LEFT"
+        case "SLIGHT_RIGHT" where !raw.hasPrefix(mapboxPrefix): "TURN_SLIGHT_RIGHT"
+        case "KEEP" where !raw.hasPrefix(mapboxPrefix): "STRAIGHT"
+        default: maneuver
+        }
         if raw.hasPrefix(mapboxPrefix) {
             let lanes = parseMapbox(raw)
             // The lit lanes must actually point the maneuver's way, or they were matched to
