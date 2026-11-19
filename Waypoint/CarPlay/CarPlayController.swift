@@ -94,6 +94,10 @@ final class CarPlayController: NSObject {
     /// Counts asks for a preview; anything that makes an earlier ask stale moves it on.
     private var previewAsk = 0
     private var dashboardWait: Task<Void, Never>?
+    /// Lane arrows for the junction ahead (OpenStreetMap's turn:lanes), the car's own lookup:
+    /// the phone's screen may not be drawing while the car is.
+    private let laneGuidance = LaneGuidanceService()
+    private var shownLanes: (step: Int, signature: String)?
     private var pendingDestination: MKMapItem?
     /// Which of the route's steps is currently on the guidance card, so the maneuver is only
     /// rebuilt when it actually changes rather than on every GPS fix.
@@ -537,6 +541,7 @@ final class CarPlayController: NSObject {
         navigation.update(with: location)
         follow(location)
         refreshSpeedLimit(at: location)
+        refreshLanes(course: location.course >= 0 ? location.course : nil)
         // The line was sent to the map again on every fix: on a 40 mile trip, thousands of
         // points a second for a cut that moves a few metres. Every few seconds is enough; the
         // stretch just driven sits under the car at the bottom of the screen.
@@ -545,6 +550,52 @@ final class CarPlayController: NSObject {
             mapViewController.draw(route: navigation.remainingCoordinates)
         }
         refreshGuidance()
+    }
+
+    /// Looks up the lanes for the junction ahead and puts them under the turn card once it is
+    /// close (400 m), as Google's and Apple's car maps do. Off again past the junction.
+    private func refreshLanes(course: CLLocationDirection?) {
+        let trip = navigation.route?.id, step = navigation.currentStepIndex
+        let maneuver = navigation.currentStep?.maneuver, at = navigation.nextStep?.startCoordinate
+        let bearing = navigation.matchedCourse ?? course, distance = navigation.distanceToNextManeuver
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.laneGuidance.refreshIfNeeded(tripID: trip, stepIndex: step + 1, maneuver: maneuver,
+                                                    maneuverCoordinate: at, approachBearing: bearing,
+                                                    distanceToManeuver: distance)
+            self.applyLanes()
+        }
+    }
+
+    private func applyLanes() {
+        guard !isTornDown, let session = navigationSession, navigation.isActive,
+              let base = maneuvers[navigation.currentStepIndex] else { return }
+        let showing = laneGuidance.isVisible(distanceToManeuver: navigation.distanceToNextManeuver) && !laneGuidance.lanes.isEmpty
+        let signature = showing ? laneGuidance.signature : ""
+        let step = navigation.currentStepIndex
+        guard shownLanes?.step != step || shownLanes?.signature != signature else { return }
+        // A step's first card has no lanes; nothing to swap until there are some.
+        if shownLanes == nil || shownLanes?.step != step, signature.isEmpty { shownLanes = (step, signature); return }
+        shownLanes = (step, signature)
+        let card = Self.copy(base)
+        if showing { card.junctionImage = CarLaneStrip.image(for: laneGuidance.lanes) }
+        session.add([card])
+        var upcoming = session.upcomingManeuvers
+        if upcoming.isEmpty { upcoming = [card] } else { upcoming[0] = card }
+        session.upcomingManeuvers = upcoming
+        // Estimates go on the card now in front.
+        shownStepEstimate = nil
+    }
+
+    /// The same turn as a new card (a card already sent to the car is not changed in place).
+    private static func copy(_ maneuver: CPManeuver) -> CPManeuver {
+        let card = CPManeuver()
+        card.instructionVariants = maneuver.instructionVariants
+        card.symbolImage = maneuver.symbolImage
+        card.dashboardInstructionVariants = maneuver.dashboardInstructionVariants
+        card.notificationInstructionVariants = maneuver.notificationInstructionVariants
+        card.initialTravelEstimates = maneuver.initialTravelEstimates
+        return card
     }
 
     // MARK: - Destination lists
@@ -846,6 +897,9 @@ final class CarPlayController: NSObject {
             registerManeuvers(with: session)
             if let card = maneuvers[navigation.currentStepIndex] {
                 session.upcomingManeuvers = showsThen ? [card, maneuvers[navigation.currentStepIndex + 1]].compactMap { $0 } : [card]
+                // The plain card is back up: lanes, if any, go on it again.
+                shownLanes = nil
+                applyLanes()
             }
             // The road being driven, as Apple's car map names it under the car: the one the
             // last turn was onto.

@@ -113,7 +113,7 @@ final class MapboxLiveRouteLine {
         let position: LayerPosition? = map.layerExists(withId: Self.puckLayerID) ? .below(Self.puckLayerID) : nil
         let layers = [
             layer(Self.behindID, color: UIColor(RouteLineStyle.blue), extra: -3, opacity: 0.3),
-            layer(Self.casingID, color: UIColor(RouteLineStyle.blueEdge), extra: 4),
+            layer(Self.casingID, color: UIColor(RouteLineStyle.blueEdge), extra: 7),
             layer(Self.fillID, color: UIColor(RouteLineStyle.blue), extra: 0),
         ]
         for layer in layers { Self.attempt { try map.addLayer(layer, layerPosition: position) } }
