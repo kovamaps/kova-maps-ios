@@ -83,6 +83,8 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         // a shortcut on its own changes nothing on the car (seen on build 56, 2026-11-18).
         // Opening Kova's own link from the Dashboard scene is how Apple's CarPlay navigation
         // sample brings its main scene up.
+        // Weakly: the scene holds the buttons, which hold this.
+        weak let scene = scene
         @MainActor func openKova() {
             guard let url = URL(string: "kovamaps://carplay") else { return }
             scene?.open(url, options: nil, completionHandler: nil)

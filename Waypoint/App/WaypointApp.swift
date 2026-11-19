@@ -33,8 +33,13 @@ struct WaypointApp: App {
                 // Google's sign-in sheet redirects back into the app through this URL scheme
                 // (see GOOGLE_IOS_URL_SCHEME in Secrets.xcconfig) rather than a completion handler.
                 .onOpenURL { url in
-                    // Kova's own link only brings the car's screen forward (Dashboard card).
-                    guard url.scheme != "kovamaps" else { return }
+                    // Kova's own links. "home" (the widget's Drive Home, tapped on the phone)
+                    // opens directions home, as the Siri shortcut does; the rest only bring
+                    // the car's screen forward and mean nothing here.
+                    if url.scheme == "kovamaps" {
+                        if url.host == "home" { PendingIntent.shared.request = .shortcut(.home) }
+                        return
+                    }
                     GIDSignIn.sharedInstance.handle(url)
                 }
                 // Feedback that couldn't be sent earlier goes out on launch and whenever the

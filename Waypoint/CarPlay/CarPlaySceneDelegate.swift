@@ -62,7 +62,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     /// `kovamaps://carplay`, opened from the Dashboard card's buttons to bring this screen up.
     /// The shortcut itself was posted already and is taken by the controller.
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
-        mapViewController?.setShowing(true)
+        // The map goes on show in `sceneWillEnterForeground`, not here: the link can arrive
+        // with the Dashboard still in front, and two Kova maps must not draw at once.
         URLContexts.forEach { Self.handle($0.url) }
     }
 
