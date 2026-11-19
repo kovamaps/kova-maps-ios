@@ -174,18 +174,18 @@ final class CarPlayController: NSObject {
         zoomOut.image = UIImage(systemName: "minus")
 
         guard navigationSession == nil else {
-            // On a trip: whole route and back, zoom in and out (on top of the automatic zoom,
-            // as Apple's car map has them), and the voice: CarPlay's limit of four.
+            // On a trip: whole route and back, and zoom in and out (on top of the automatic zoom,
+            // as Apple's car map has them). The voice is in the bar.
             let overview = CPMapButton { [weak self] _ in self?.toggleOverview() }
             overview.image = UIImage(systemName: isShowingOverview
                                      ? "location.north.line.fill"
                                      : "point.topleft.down.to.point.bottomright.curvepath")
             // And the voice, as Apple's car map has it: the one control a driver reaches for
             // mid-trip that is not about the map.
-            // In the bar beside End, not on the map: Apple sets the size of map buttons, and a
+            // In the bar with Add Stop, away from End, not on the map: Apple sets the size of map buttons, and a
             // column of four left no room for the speed limit sign above it (2026-11-19).
             let mute = CPBarButton(image: UIImage(systemName: CarScreen.shared.isVoiceMuted
-                                                  ? "speaker.slash.fill" : "speaker.wave.2.fill") ?? UIImage()) { [weak self] _ in
+                                                  ? "speaker.slash.fill" : "speaker.wave.2.fill")!) { [weak self] _ in
                 CarScreen.shared.isVoiceMuted.toggle()
                 self?.voice.isMuted = CarScreen.shared.isVoiceMuted
                 self?.configureButtons()
@@ -194,8 +194,8 @@ final class CarPlayController: NSObject {
             mapTemplate.mapButtons = [overview, zoomIn, zoomOut]
             // Shown with End on a tap, as Apple's trip tray has Add Stop and End Route.
             let addStop = CPBarButton(title: "Add Stop") { [weak self] _ in self?.presentStopCategories() }
-            mapTemplate.leadingNavigationBarButtons = [addStop]
-            // The one thing in the bar, which shows on a tap and hides again. Found on Apple's
+            mapTemplate.leadingNavigationBarButtons = [addStop, mute]
+            // Alone on the trailing side of the bar, which shows on a tap and hides again. Found on Apple's
             // CarPlay Simulator on 2026-11-15: a trip could be started from the car and then
             // only ended from the phone. Apple and Google both end a trip from the car.
             let end = CPBarButton(title: "End") { [weak self] _ in
@@ -204,7 +204,7 @@ final class CarPlayController: NSObject {
                 self?.navigationSession?.cancelTrip()
                 self?.endNavigation()
             }
-            mapTemplate.trailingNavigationBarButtons = [mute, end]
+            mapTemplate.trailingNavigationBarButtons = [end]
             return
         }
 
@@ -425,6 +425,9 @@ final class CarPlayController: NSObject {
         // Where the car is on the route, not the raw fix: limits are stored along the road's
         // centreline.
         let onRoad = navigation.matchedCoordinate.map { CLLocation(latitude: $0.latitude, longitude: $0.longitude) } ?? location
+        // Every fix, even while a lookup hangs: an unconfirmed limit comes down on time.
+        speedLimits.expireIfUnconfirmed(at: onRoad)
+        if speedLimits.display == nil, CarScreen.shared.speedLimit != nil { CarScreen.shared.speedLimit = nil }
         // One at a time: answers arriving out of order could put a limit back after the trip
         // had cleared it.
         guard limitRequest == nil else { return }

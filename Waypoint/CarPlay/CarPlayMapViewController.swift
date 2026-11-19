@@ -183,7 +183,7 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     private func watchSpeedLimit() {
-        withObservationTracking { _ = (CarScreen.shared.speedLimit, CarScreen.shared.speedLimitUnit) } onChange: { [weak self] in
+        withObservationTracking { _ = (CarScreen.shared.speedLimit, CarScreen.shared.speedLimitUnit, CarScreen.shared.isVoiceMuted) } onChange: { [weak self] in
             Task { @MainActor in
                 self?.syncSpeedLimit()
                 self?.watchSpeedLimit()
@@ -194,12 +194,13 @@ final class CarPlayMapViewController: UIViewController {
 
     private func syncSpeedLimit() {
         let limit = CarScreen.shared.speedLimit
-        guard isDriving, limit != nil || shownSpeed != nil else {
+        let muted = CarScreen.shared.isVoiceMuted
+        guard isDriving, limit != nil || shownSpeed != nil || muted else {
             speedLimitHost?.view.isHidden = true
             return
         }
         let unit = limit == nil ? (Preferences.usesMiles() ? "mph" : "km/h") : CarScreen.shared.speedLimitUnit
-        let badge = CarSpeedBadge(limit: limit, speed: shownSpeed, unit: unit)
+        let badge = CarSpeedBadge(limit: limit, speed: shownSpeed, unit: unit, muted: muted)
         if let host = speedLimitHost {
             host.rootView = badge
             host.view.isHidden = false
@@ -685,6 +686,9 @@ struct CarSpeedBadge: View {
     let limit: Int?
     let speed: Int?
     let unit: String
+    /// Mute lives in the bar, which hides while driving, so a muted voice is shown here too:
+    /// a driver who forgot would otherwise miss every spoken turn with no cue why.
+    var muted = false
 
     private var isOver: Bool { if let limit, let speed { speed > limit } else { false } }
 
@@ -692,6 +696,14 @@ struct CarSpeedBadge: View {
         // Stacked under the sign, as Apple shows it. Room for it comes from three map buttons,
         // not four (2026-11-19).
         VStack(spacing: 3) {
+            if muted {
+                Image(systemName: "speaker.slash.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(5)
+                    .background(Color(white: 0.08).opacity(0.92), in: .circle)
+                    .accessibilityLabel("Voice muted")
+            }
             if let limit { sign(limit) }
             if let speed {
                 Text("\(speed) \(unit)")

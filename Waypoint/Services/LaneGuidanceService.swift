@@ -189,7 +189,7 @@ final class LaneGuidanceService {
         maneuverCoordinate: CLLocationCoordinate2D?,
         approachBearing: CLLocationDirection?,
         distanceToManeuver: Double?,
-        route: [CLLocationCoordinate2D] = []
+        route: [CLLocationCoordinate2D]
     ) async {
         guard let tripID, let maneuverCoordinate, let distanceToManeuver else {
             clearIfShowing()
@@ -371,11 +371,12 @@ final class LaneGuidanceService {
         var start = nearest, back = 0.0
         while start > 0, back < 250 { back += distance(route[start - 1], route[start]); start -= 1 }
         var end = nearest, ahead = 0.0
-        while end < route.count - 1, ahead < 100 { ahead += distance(route[end], route[end + 1]); end += 1 }
+        while end < route.count - 1, ahead < 300 { ahead += distance(route[end], route[end + 1]); end += 1 }
         let slice = Array(route[start...end])
         guard slice.count > 1 else { return [] }
         let pivot = nearest - start
-        // Every 25 m or so, capped well under Mapbox's 100.
+        // Every 25 m or so, capped well under Mapbox's 100. 300 m past the junction, so an
+        // exit ramp that runs beside the main road for a while is still matched as the ramp.
         var thinned = [slice[0]]
         var run = 0.0
         for index in 1..<slice.count {
@@ -383,7 +384,7 @@ final class LaneGuidanceService {
             // The junction itself is always kept, so the turn is in the trace.
             if run >= 25 || index == slice.count - 1 || index == pivot { thinned.append(slice[index]); run = 0 }
         }
-        return Array(thinned.prefix(40))
+        return Array(thinned.prefix(60))
     }
 
     /// The way into and out of the junction, from the route either side of it.
@@ -442,7 +443,8 @@ final class LaneGuidanceService {
     /// `mapbox:left|straight*|straight;right*` (a star marks a lane that serves the route).
     nonisolated static func mapboxRaw(from data: Data, at coordinate: CLLocationCoordinate2D) throws -> String? {
         let decoded = try JSONDecoder().decode(MapboxMatching.self, from: data)
-        guard decoded.code == "Ok" else { return nil }
+        // NoMatch / NoSegment say the trace could not be matched, not that there are no lanes.
+        guard decoded.code == "Ok" else { throw URLError(.cannotParseResponse) }
         let target = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         // The intersection at the junction itself, chosen before looking at lanes: picking the
         // nearest one *with* lanes let a junction 20 m on lend its arrows to this turn.
@@ -457,7 +459,8 @@ final class LaneGuidanceService {
                 }
             }
         }
-        guard let best, best.distance <= 30, let lanes = best.lanes, lanes.count >= 2 else { return nil }
+        guard let best, best.distance <= 30 else { throw URLError(.cannotParseResponse) }
+        guard let lanes = best.lanes, lanes.count >= 2 else { return nil }
         // Mapbox's preferred lanes (`active`) when it names them, else every lane that works.
         let preferred = lanes.contains { $0.active == true }
         let lit = lanes.map { preferred ? ($0.active == true) : $0.valid }

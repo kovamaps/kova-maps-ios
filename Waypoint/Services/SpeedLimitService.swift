@@ -31,11 +31,35 @@ final class SpeedLimitService {
     /// on show was last confirmed. A number nobody has confirmed for 400 m of driving is taken
     /// down: the airport road's 15 stayed up for miles of a 60 mph 528 when every lookup failed
     /// (build 64, 2026-11-19). Driven distance, not straight-line, so a loop still counts.
-    private var travelled: Double = 0
-    private var confirmedTravel: Double = 0
-    private var lastFix: CLLocation?
+    @ObservationIgnored private var travelled: Double = 0
+    @ObservationIgnored private var confirmedTravel: Double = 0
+    @ObservationIgnored private var lastFix: CLLocation?
+    @ObservationIgnored private var recentSpeed: Double = 0
     /// Bumped whenever a newer answer lands, so a slow lookup cannot overwrite it.
-    private var answerGeneration = 0
+    @ObservationIgnored private var answerGeneration = 0
+
+    /// Counts driven distance and takes down a limit nobody has confirmed for a while. Cheap
+    /// and synchronous, for every fix, so a lookup that hangs cannot hold an old number up.
+    /// The distance is 400 m or 25 s of driving, whichever is longer: at 80 mph, lookups 10 s
+    /// apart plus a slow answer must not blink a correct sign.
+    func expireIfUnconfirmed(at location: CLLocation) {
+        // Driven distance from good fixes only; a jump over 150 m between fixes is GPS, not
+        // driving, and neither counts nor clears anything.
+        guard location.horizontalAccuracy >= 0, location.horizontalAccuracy < 50 else { return }
+        if let lastFix {
+            let step = location.distance(from: lastFix)
+            let seconds = location.timestamp.timeIntervalSince(lastFix.timestamp)
+            if step < 150 {
+                travelled += step
+                if seconds > 0.2 { recentSpeed = step / seconds }
+            }
+        }
+        lastFix = location
+        let speed = location.speed >= 0 ? location.speed : recentSpeed
+        if speedLimitKph != nil, travelled - confirmedTravel > max(400, speed * 25) {
+            accept(nil, askedAt: travelled, generation: answerGeneration)
+        }
+    }
 
     /// Puts a limit up (or down) as confirmed at `travel`, the driven distance when it was
     /// asked for; an answer older than the one on show is ignored.
@@ -272,15 +296,7 @@ final class SpeedLimitService {
     /// turn onto a new street resolves quickly without firing on every GPS tick.
     func refreshIfNeeded(at location: CLLocation) async {
         guard RemoteFlags.allows(.speedLimits) else { return }
-        // Driven distance from good fixes only; a jump over 150 m between fixes is GPS, not
-        // driving, and neither counts nor clears anything.
-        if location.horizontalAccuracy >= 0, location.horizontalAccuracy < 50 {
-            if let lastFix {
-                let step = location.distance(from: lastFix)
-                if step < 150 { travelled += step }
-            }
-            lastFix = location
-        }
+        expireIfUnconfirmed(at: location)
         // The prefetched table answers instantly and works with no signal, so it goes first and
         // short-circuits everything below — including the throttle, since there's nothing to be
         // gentle with.
@@ -288,9 +304,6 @@ final class SpeedLimitService {
             accept(known, askedAt: travelled, generation: answerGeneration)
             lastCoordinate = location.coordinate
             return
-        }
-        if speedLimitKph != nil, travelled - confirmedTravel > 400 {
-            accept(nil, askedAt: travelled, generation: answerGeneration)
         }
 
         let now = Date()

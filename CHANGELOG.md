@@ -6,6 +6,15 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 66 - 2026-11-19
+
+/collab round 1 on build 65 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5, Fable 5.2).
+
+### Fixed
+- Lanes: the cache key holds the way in and out of the junction, so another turn there never reuses these lit lanes; only the junction's own intersection counts (no borrowing a neighbour's lanes); the first visit on a route that loops back; one fallback, failures back off 30 s then 2 min; Mapbox "no match" counts as a failure, not "no lanes"; endpoint-only waypoints; Mapbox's preferred lanes used when given; 300 m after the junction so exit ramps match as ramps.
+- Speed limit: cleared after 400 m or 25 s of driving with no confirmation, counted by driven distance, checked on every fix even while a lookup hangs; a late answer cannot overwrite a newer one.
+- Car: mute sits with Add Stop, away from End, and a muted voice shows a small speaker icon over the speed sign.
+
 ## [1.0.0] build 65 - 2026-11-19
 
 ### Changed
