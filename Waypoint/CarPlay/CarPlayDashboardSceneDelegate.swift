@@ -87,7 +87,11 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         weak let scene = scene
         @MainActor func openKova() {
             guard let url = URL(string: "kovamaps://carplay") else { return }
+            Logger(subsystem: "com.danielguzman.waypoint", category: "CarPlayDashboard")
+                .notice("Dashboard opening Kova, scene present: \(scene != nil, privacy: .public)")
             scene?.open(url, options: nil) { opened in
+                Logger(subsystem: "com.danielguzman.waypoint", category: "CarPlayDashboard")
+                    .notice("Dashboard open result: \(opened, privacy: .public)")
                 if !opened {
                     Logger(subsystem: "com.danielguzman.waypoint", category: "CarPlayDashboard")
                         .error("Dashboard shortcut could not bring Kova forward")
@@ -97,6 +101,7 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         if let home = favorites.favorite(with: .home) {
             buttons.append(CPDashboardButton(titleVariants: ["Home"], subtitleVariants: ["Directions"],
                                              image: UIImage(systemName: "house.fill") ?? UIImage()) { _ in
+                Logger(subsystem: "com.danielguzman.waypoint", category: "CarPlayDashboard").notice("Dashboard Home tapped")
                 MainActor.assumeIsolated {
                     CarDashboardShortcut.post(.place(home.coordinate, name: "Home"))
                     openKova()
@@ -105,6 +110,7 @@ final class CarPlayDashboardSceneDelegate: UIResponder, CPTemplateApplicationDas
         }
         buttons.append(CPDashboardButton(titleVariants: ["Favorites"], subtitleVariants: ["Saved places"],
                                          image: UIImage(systemName: "star.fill") ?? UIImage()) { _ in
+            Logger(subsystem: "com.danielguzman.waypoint", category: "CarPlayDashboard").notice("Dashboard Favorites tapped")
             MainActor.assumeIsolated {
                 CarDashboardShortcut.post(.favorites)
                 openKova()

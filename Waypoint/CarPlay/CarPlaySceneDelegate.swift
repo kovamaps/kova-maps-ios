@@ -1,4 +1,5 @@
 import CarPlay
+import OSLog
 import CoreLocation
 import Observation
 import UIKit
@@ -64,6 +65,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
         // The map goes on show in `sceneWillEnterForeground`, not here: the link can arrive
         // with the Dashboard still in front, and two Kova maps must not draw at once.
+        Logger(subsystem: "com.danielguzman.waypoint", category: "CarPlayDashboard").notice("Car scene got link: \(URLContexts.count, privacy: .public)")
         URLContexts.forEach { Self.handle($0.url) }
     }
 

@@ -244,6 +244,7 @@ final class CarPlayController: NSObject {
     }
 
     private func takeDashboardShortcut() {
+        Logger(subsystem: "com.danielguzman.waypoint", category: "CarPlayDashboard").notice("Car controller checking for a Dashboard shortcut")
         // Taken either way: one tapped as a trip began is not kept to run on some later connect.
         guard !isTornDown, let action = CarDashboardShortcut.take(), navigationSession == nil else { return }
         switch action {
