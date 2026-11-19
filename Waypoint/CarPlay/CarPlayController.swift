@@ -900,11 +900,18 @@ final class CarPlayController: NSObject {
             // The cards are set again either way, and start from their first estimate.
             shownStepEstimate = nil
             registerManeuvers(with: session)
-            if let card = maneuvers[navigation.currentStepIndex] {
-                session.upcomingManeuvers = showsThen ? [card, maneuvers[navigation.currentStepIndex + 1]].compactMap { $0 } : [card]
-                // The plain card is back up: lanes, if any, go on it again.
+            if stepChanged {
+                // A new turn: its own cards, then its lanes if it has any.
+                laneRow = nil
                 shownLanes = nil
+                if let card = maneuvers[navigation.currentStepIndex] {
+                    session.upcomingManeuvers = showsThen ? [card, maneuvers[navigation.currentStepIndex + 1]].compactMap { $0 } : [card]
+                }
                 applyLanes()
+            } else if laneRow == nil, let card = maneuvers[navigation.currentStepIndex] {
+                // Only "Then" changed. Under a lane row nothing changes on screen; otherwise
+                // the second card comes or goes.
+                session.upcomingManeuvers = showsThen ? [card, maneuvers[navigation.currentStepIndex + 1]].compactMap { $0 } : [card]
             }
             // The road being driven, as Apple's car map names it under the car: the one the
             // last turn was onto.
