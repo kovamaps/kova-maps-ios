@@ -6,6 +6,14 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 69 - 2026-11-19
+
+/collab round 4 on build 68 (Sol 7.5/7.5/8, Astra 7.5/7/7.5, Opus 7/8/7.5, Fable 7.5/8/7.5).
+
+### Fixed
+- Lanes: Apple names no maneuver for gentle exits and forks, so the side comes from the route's own bend there (exit lanes were being dropped in build 68); each lit lane is checked against the turn on its own; navigation's index disagreeing with the geometry gives no lanes rather than a guess; the window stops at another pass judged on segments; a stale strip is marked for refresh when shown, a refresh is never cancelled and restarted mid-flight, and stale state clears on a step change; the car reads the route and its index together; the memo follows new geometry.
+- Speed limit: only a taken fix may confirm a limit or start a lookup; every impossible jump invalidates earlier answers and asks again at once; a future-stamped fix cannot freeze expiry; the car publishes the number and its unit together; unchanged values are not reassigned.
+
 ## [1.0.0] build 68 - 2026-11-19
 
 /collab round 3 on build 67 (Sol 7/6.5/7, Astra 7/6.5/7, Opus 7.5/7/7, Fable 7.5/8/7).

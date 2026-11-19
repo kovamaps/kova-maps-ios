@@ -54,6 +54,9 @@ final class SpeedLimitService {
             if location.timestamp == lastFix.timestamp, location.coordinate.latitude == lastFix.coordinate.latitude,
                location.coordinate.longitude == lastFix.coordinate.longitude { return true }
             let seconds = location.timestamp.timeIntervalSince(lastFix.timestamp)
+            // A fix stamped in the future must not freeze everything after it: far behind it,
+            // start again from this one.
+            if seconds < -5 { self.lastFix = location; return true }
             // Not newer, or too close in time to judge (a raw and a matched copy of one fix,
             // or fixes handled out of order): ignored, state untouched.
             guard seconds >= 0.2 else { return false }
@@ -71,6 +74,9 @@ final class SpeedLimitService {
                 // A jump (GPS, or snapping to a new route): the distance is not counted, and
                 // answers asked for before it describe a road the car may not be on.
                 answerGeneration += 1
+                // Ask about the new road at once, not after the dead request runs out.
+                inFlight?.cancel()
+                lastFetch = .distantPast
             }
         }
         lastFix = location
@@ -360,18 +366,18 @@ final class SpeedLimitService {
             return
         }
 
-        let now = Date()
-        guard now.timeIntervalSince(lastFetch) >= 10 else { return }
+        let current = self.now()
+        guard current.timeIntervalSince(lastFetch) >= 10 else { return }
         if let last = lastCoordinate {
             let moved = location.distance(from: CLLocation(latitude: last.latitude, longitude: last.longitude))
             guard moved >= 80 else { return }
         }
-        lastFetch = now
+        lastFetch = current
         lastCoordinate = location.coordinate
 
         inFlight?.cancel()
         let askedAt = travelled
-        let askedTime = self.now()
+        let askedTime = current
         // A new request supersedes the one it replaces at dispatch, not when either answers.
         answerGeneration += 1
         let generation = answerGeneration

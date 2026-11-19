@@ -238,6 +238,7 @@ final class LaneGuidanceService {
         guard !lanes.isEmpty || loaded != nil else { return }
         lanes = []
         loaded = nil
+        staleRetry = nil
     }
 
     private func load(
@@ -255,7 +256,7 @@ final class LaneGuidanceService {
         // left from the same approach later, and the two must not share an entry.
         // Arrows for another junction come down first, before any wait or backoff below can
         // leave them over this one.
-        if let loaded, loaded != key { lanes = []; self.loaded = nil }
+        if let loaded, loaded != key { lanes = []; self.loaded = nil; staleRetry = nil }
         // Worked out once per maneuver: through a backoff or the 4 s gap, later fixes reuse it
         // instead of walking the route again.
         let memo: (trace: Trace?, cacheKey: String)
