@@ -111,6 +111,22 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         XCTAssertNil(LaneGuidanceService.junctionTrace(route, pivot: 2, around: junction))
     }
 
+    @MainActor func testUnlabelledExitKeepsItsLanes() {
+        // Apple gives a gentle exit no maneuver; the route bends ~20 degrees right there.
+        let approach: [CLLocationCoordinate2D] = line(from: CLLocationCoordinate2D(latitude: 28.4370, longitude: -81.3080), count: 17, bearing: 0)
+        let exit: [CLLocationCoordinate2D] = Array(line(from: junction, count: 16, bearing: 20).dropFirst())
+        let trace = LaneGuidanceService.junctionTrace(approach + exit, pivot: 16, around: junction)
+        let wanted = LaneGuidanceService.effectiveManeuver(nil, trace: trace)
+        XCTAssertEqual(wanted, "SLIGHT_RIGHT")
+        let lanes = LaneGuidanceService.parse(LaneGuidanceService.mapboxPrefix + "straight|straight|slight right*", for: wanted)
+        XCTAssertEqual(lanes.map(\.isRecommended), [false, false, true])
+    }
+
+    @MainActor func testKeepAtForkAcceptsSlightLane() {
+        let lanes = LaneGuidanceService.parse(LaneGuidanceService.mapboxPrefix + "slight left*|slight left*|slight right", for: "KEEP")
+        XCTAssertFalse(lanes.isEmpty)
+    }
+
     @MainActor func testRampAcceptsSameSideLane() {
         let raw = LaneGuidanceService.mapboxPrefix + "straight|straight|slight right*"
         XCTAssertFalse(LaneGuidanceService.parse(raw, for: "RAMP_RIGHT").isEmpty)

@@ -569,13 +569,15 @@ final class CarPlayController: NSObject {
         let trip = navigation.route?.id, step = navigation.currentStepIndex
         let maneuver = navigation.currentStep?.maneuver, at = navigation.nextStep?.startCoordinate
         let bearing = navigation.matchedCourse ?? course, distance = navigation.distanceToNextManeuver
+        // Read with the rest, so a reroute in between cannot pair this junction with another
+        // route's index.
+        let route = navigation.route?.coordinates ?? [], pivot = navigation.nextManeuverRouteIndex
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.laneGuidance.refreshIfNeeded(tripID: trip, stepIndex: step + 1, maneuver: maneuver,
                                                     maneuverCoordinate: at, approachBearing: bearing,
                                                     distanceToManeuver: distance,
-                                                    route: self.navigation.route?.coordinates ?? [],
-                                                    pivotIndex: self.navigation.nextManeuverRouteIndex)
+                                                    route: route, pivotIndex: pivot)
             self.applyLanes()
         }
     }

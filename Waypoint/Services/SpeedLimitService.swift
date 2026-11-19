@@ -34,7 +34,6 @@ final class SpeedLimitService {
     @ObservationIgnored private var travelled: Double = 0
     @ObservationIgnored private var confirmedTravel: Double = 0
     @ObservationIgnored private var lastFix: CLLocation?
-    @ObservationIgnored private var recentSpeed: Double = 0
     @ObservationIgnored private var confirmedAt: Date = .distantPast
     /// Bumped whenever a newer answer lands, so a slow lookup cannot overwrite it.
     @ObservationIgnored private var answerGeneration = 0
@@ -67,7 +66,7 @@ final class SpeedLimitService {
                 ? location.speed > 1
                 : step > max(location.horizontalAccuracy, lastFix.horizontalAccuracy)
             if pace < 70 {
-                if moving { travelled += step; recentSpeed = pace }
+                if moving { travelled += step }
             } else {
                 // A jump (GPS, or snapping to a new route): the distance is not counted, and
                 // answers asked for before it describe a road the car may not be on.
@@ -117,7 +116,8 @@ final class SpeedLimitService {
         guard generation == answerGeneration, !Task.isCancelled else { return }
         guard !isStale(askedAt: travel, at: askedTime) else { return }
         answerGeneration += 1
-        speedLimitKph = kph
+        // Unchanged values are not reassigned, so observers do not redraw every fix.
+        if speedLimitKph != kph { speedLimitKph = kph }
         confirmedTravel = travel
         confirmedAt = askedTime
     }
@@ -339,7 +339,6 @@ final class SpeedLimitService {
         travelled = 0
         confirmedTravel = 0
         confirmedAt = .distantPast
-        recentSpeed = 0
         lastFix = nil
         lastFetch = .distantPast
         lastCoordinate = nil

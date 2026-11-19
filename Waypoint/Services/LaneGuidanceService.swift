@@ -125,7 +125,8 @@ final class LaneGuidanceService {
     private var retryAfter: [String: Date] = [:]
     private var staleRetry: Key?
     private var inFlightKey: Key?
-    private var traceMemo: (key: Key, trace: Trace?, cacheKey: String)?
+    /// Keyed by the route's point count too, so new geometry for the same trip is re-traced.
+    private var traceMemo: (key: Key, count: Int, trace: Trace?, cacheKey: String)?
     private var inFlight: Task<Void, Never>?
 
     /// Lane paint is as static as a speed limit sign — the arrows on the tarmac at a junction are
@@ -258,18 +259,22 @@ final class LaneGuidanceService {
         // Worked out once per maneuver: through a backoff or the 4 s gap, later fixes reuse it
         // instead of walking the route again.
         let memo: (trace: Trace?, cacheKey: String)
-        if let held = traceMemo, held.key == key {
+        if let held = traceMemo, held.key == key, held.count == route.count {
             memo = (held.trace, held.cacheKey)
         } else {
             let trace = Self.junctionTrace(route, pivot: pivotIndex, around: coordinate)
             let cacheKey = Self.cacheKey(at: coordinate, bearing: trace?.inBearing ?? bearing)
                 + "|out:" + (trace.map { String(Int(($0.outBearing / 10).rounded()) * 10 % 360) } ?? "-")
                 + "|" + (maneuver ?? "-")
-            traceMemo = (key, trace, cacheKey)
+            // Only an answer from navigation's own index is kept; a guess is redone next fix.
+            if pivotIndex != nil { traceMemo = (key, route.count, trace, cacheKey) }
             memo = (trace, cacheKey)
         }
         let trace = memo.trace, cacheKey = memo.cacheKey
         let path = trace?.path ?? []
+        // Apple's steps only say TURN_* or U-turn; a gentle exit or fork comes with no maneuver
+        // at all. Which way the road actually bends here comes from the route itself.
+        let maneuver = Self.effectiveManeuver(maneuver, trace: trace)
         if staleRetry == key {
             // Only the refresh is due; the stale strip is already up.
             if let until = retryAfter[cacheKey], Date() < until { return }
@@ -340,7 +345,7 @@ final class LaneGuidanceService {
                     if self.loaded == key, self.lanes.isEmpty { self.loaded = nil }
                     // A stale strip stays up, and its refresh is retried after the wait.
                     if self.loaded == key, !self.lanes.isEmpty { self.staleRetry = key }
-                    // Mapbox bills each request: a junction that failed waits 30 s, then 2 min.
+                    // Mapbox bills each request: a junction that failed waits 30 s, then 5 min.
                     let wait: TimeInterval = self.retryAfter[cacheKey] == nil ? 30 : 300
                     self.retryAfter[cacheKey] = Date().addingTimeInterval(wait)
                 }
@@ -664,6 +669,20 @@ final class LaneGuidanceService {
 
     /// Turns OSM's `left|through|through;right` into lanes, marking the ones that get you through
     /// the upcoming maneuver.
+    /// The step's maneuver when it names a real turn; otherwise one from the route's bend at
+    /// the junction: SLIGHT_LEFT / SLIGHT_RIGHT past 10 degrees, KEEP under that.
+    nonisolated static func effectiveManeuver(_ maneuver: String?, trace: Trace?) -> String? {
+        if let maneuver, maneuver.hasPrefix("TURN_") || maneuver.hasPrefix("UTURN") || maneuver.hasPrefix("ROUNDABOUT") {
+            return maneuver
+        }
+        guard let trace else { return maneuver }
+        var bend = trace.outBearing - trace.inBearing
+        if bend > 180 { bend -= 360 } else if bend < -180 { bend += 360 }
+        if bend < -10 { return "SLIGHT_LEFT" }
+        if bend > 10 { return "SLIGHT_RIGHT" }
+        return "KEEP"
+    }
+
     static func parse(_ raw: String, for maneuver: String?) -> [Lane] {
         if raw.hasPrefix(mapboxPrefix) {
             let lanes = parseMapbox(raw)
@@ -683,6 +702,8 @@ final class LaneGuidanceService {
                 if wanted.contains("LEFT"), leftish.contains(indication) { return true }
                 if wanted.contains("RIGHT"), rightish.contains(indication) { return true }
                 if (gentle || wanted == "STRAIGHT"), indication == .through || indication == .none { return true }
+                // Keeping on (a fork arm, an exit under 10 degrees): gentle lanes either side.
+                if wanted == "KEEP", [.slightLeft, .slightRight, .mergeLeft, .mergeRight].contains(indication) { return true }
                 return false
             }
             let checked = lanes.map { lane in
