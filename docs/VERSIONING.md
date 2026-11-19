@@ -93,5 +93,6 @@ public release once every platform is on it.
 | 54 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b54`. CarPlay Dashboard card setting moved into the scene manifest; delegate selectors pinned |
 | 55 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b55`. CarPlay review round 1: one map on the car, Dashboard route line, shortcut readiness, zoom fixes |
 | 56 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b56`. CarPlay review rounds 2-3: main map hidden when connected behind the Dashboard, Home wait cancellable, last-turn zoom hold |
+| 57 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b57`. Dashboard buttons open Kova via kovamaps://; widget Drive Home |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

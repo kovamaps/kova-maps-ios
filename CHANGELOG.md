@@ -6,6 +6,18 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 57 - 2026-11-18
+
+Build 56 on the CarPlay Simulator: **Kova's Dashboard card works** (Kova's map in the Dashboard's map slot, Home and Favorites beside it; tapping the map opens Kova). Its Home button did nothing visible.
+
+### Fixed
+
+- **The Dashboard card's Home and Favorites buttons open Kova on the car** and show the trip home or the saved places. They now open Kova's own link (`kovamaps://`), the way Apple's CarPlay navigation sample brings its main screen up.
+
+### Added
+
+- **The Kova widget offers "Drive Home"** when there's no trip (with a Home saved), on the phone and on CarPlay's widget screen; a tap in the car opens Kova with the trip home ready.
+
 ## [1.0.0] build 56 - 2026-11-18
 
 CarPlay review rounds 2 and 3 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5 at 8.5 to 9; Fable 5.2's round 2 must-haves in).
