@@ -96,5 +96,6 @@ public release once every platform is on it.
 | 57 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b57`. Dashboard buttons open Kova via kovamaps://; widget Drive Home |
 | 58 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b58`. CarPlay review round 4: phone Drive Home, no early car map, open failures logged |
 | 59 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b59`. Dashboard shortcut path logged end to end |
+| 60 | 1.0.0 | 2026-11-18 | Tag `ios-v1.0.0-b60`. Google-style route line; lane arrows on the car's turn card |
 
 Builds 3 and 4 predate this scheme and have no tags. Update a build's row with its upload date and tag once Apple accepts it.

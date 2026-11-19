@@ -6,6 +6,18 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 60 - 2026-11-18
+
+Compared with Google Maps and Apple Maps on the CarPlay Simulator down the Turnpike (2026-11-18).
+
+### Changed
+
+- **The route line looks like Google's:** a brighter blue with a dark outline nearly twice as wide, so it reads as sitting on your side of a divided road.
+
+### Added
+
+- **Lane arrows on the car's turn card.** Within 400 m of a junction OpenStreetMap has lane markings for, the car shows the lanes under the turn, the ones to be in bright and the rest dimmed, as Google's and Apple's car maps do.
+
 ## [1.0.0] build 59 - 2026-11-18
 
 Builds 57 and 58 on the CarPlay Simulator: the Dashboard card's Home and Favorites buttons still do nothing, and the phone's logs show no Kova activity at the tap. This build logs each step of that path (tap received, link opened and its result, the car's screen receiving the link, the car controller taking the shortcut) to find where it stops.
