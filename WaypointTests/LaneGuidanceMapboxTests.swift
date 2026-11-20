@@ -169,7 +169,7 @@ final class LaneGuidanceMapboxTests: XCTestCase {
     }
 
     func testSparseSCurveRampKeepsItsFirstSide() {
-        // The ramp leaves right for 80 m, then bends back left; its next vertex is 250 m on,
+        // The ramp leaves right for 55 m, then bends back left; its next vertex is 250 m on,
         // past the bend, so the old next-vertex pick read the side as left.
         let approach: [CLLocationCoordinate2D] = line(from: CLLocationCoordinate2D(latitude: 28.4370, longitude: -81.3080), count: 17, bearing: 0)
         let firstLeg: [CLLocationCoordinate2D] = line(from: junction, count: 2, bearing: 30, step: 55)
@@ -188,6 +188,20 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         let b = LaneGuidanceService.junctionTrace(approach + right, pivot: 16, around: junction)
         XCTAssertNotEqual(LaneGuidanceService.storeKey(at: junction, bearing: 0, maneuver: nil, trace: a),
                           LaneGuidanceService.storeKey(at: junction, bearing: 0, maneuver: nil, trace: b))
+    }
+
+    func testOSMIsNotAskedForDerivedTurns() {
+        XCTAssertFalse(LaneGuidanceService.osmCanPaint("KEEP"))
+        XCTAssertFalse(LaneGuidanceService.osmCanPaint("SLIGHT_RIGHT"))
+        XCTAssertTrue(LaneGuidanceService.osmCanPaint("TURN_LEFT"))
+    }
+
+    func testFingerprintIgnoresChangesFarFromTheJunction() {
+        var route = line(from: junction, count: 400, bearing: 0, step: 10)   // 4 km
+        let before = LaneGuidanceService.fingerprint(route, pivot: 50)
+        route[350].longitude += 0.001                                         // 3 km on
+        XCTAssertEqual(before, LaneGuidanceService.fingerprint(route, pivot: 50))
+        XCTAssertEqual(LaneGuidanceService.fingerprint([], pivot: nil), LaneGuidanceService.fingerprint([], pivot: nil))
     }
 
     @MainActor func testRampAcceptsSameSideLane() {

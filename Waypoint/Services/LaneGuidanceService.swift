@@ -138,7 +138,7 @@ final class LaneGuidanceService {
         // spacing) and the pivot's place in it: a match swapped in 30 km ahead must not blank
         // the strip on show. Without a pivot, the whole line.
         var hasher = Hasher()
-        hasher.combine(pivot ?? -1)
+        hasher.combine(pivot == nil)
         guard !route.isEmpty else { return hasher.finalize() }
         // By distance, not point count: 400 m back and 500 m on, more than the trace reads,
         // however sparse the line.
@@ -155,6 +155,9 @@ final class LaneGuidanceService {
             var hi = pivot, ahead = 0.0
             while hi < route.count - 1, ahead < 500 { ahead += step(hi, hi + 1); hi += 1 }
             window = lo...hi
+            // The pivot's place within the window, so a match behind it that shifts indices
+            // does not count as a change here.
+            hasher.combine(pivot - lo)
         }
         for index in window where route.indices.contains(index) {
             hasher.combine(route[index].latitude); hasher.combine(route[index].longitude)
@@ -299,6 +302,8 @@ final class LaneGuidanceService {
     }
 
     private func clearIfShowing() {
+        // A disk read still out must not put lanes up after the car left the range.
+        activeLoad = nil
         guard !lanes.isEmpty || loaded != nil else { return }
         lanes = []
         loaded = nil
@@ -401,12 +406,15 @@ final class LaneGuidanceService {
             defer { if self?.inFlightToken == token { self?.inFlight = nil; self?.inFlightKey = nil } }
             guard let self else { return }
             // Mapbox first: its lanes come with the road network Kova already pays for, and it
-            // answered when the free OpenStreetMap server did not (2026-11-19). OSM stays as the
-            // fallback for a build with no token or a junction Mapbox says nothing about.
+            // answered when the free OpenStreetMap server did not (2026-11-19). OSM is the
+            // fallback for named turns only.
             var lookup = await Self.fetchMapbox(at: coordinate, path: path, session: session)
             // One fallback, whichever way Mapbox came up empty.
             let usable: Bool = { if case .answered(.some) = lookup { true } else { false } }()
-            if !usable, !Task.isCancelled {
+            // OSM paints only named turns now; for a derived one it would only be stored as
+            // an empty answer that blocks Mapbox for a month. A Mapbox failure there stays a
+            // failure, retried after 30 s and then 5 min.
+            if !usable, Self.osmCanPaint(maneuver), !Task.isCancelled {
                 let osm = await fetch(at: coordinate, bearing: trace?.inBearing ?? bearing)
                 switch (lookup, osm) {
                 case (_, .answered(.some)): lookup = osm
@@ -775,6 +783,12 @@ final class LaneGuidanceService {
 
     /// Turns OSM's `left|through|through;right` into lanes, marking the ones that get you through
     /// the upcoming maneuver.
+    /// Whether OSM's lanes can be used for this maneuver: not for one worked out from the
+    /// geometry, where nothing would check its guessed side.
+    nonisolated static func osmCanPaint(_ maneuver: String?) -> Bool {
+        !["KEEP", "SLIGHT_LEFT", "SLIGHT_RIGHT"].contains(maneuver ?? "")
+    }
+
     /// The step's maneuver when it names a real turn; otherwise one from the route's bend at
     /// the junction, 60 m on: SLIGHT_LEFT / SLIGHT_RIGHT past 4 degrees, KEEP under that.
     nonisolated static func effectiveManeuver(_ maneuver: String?, trace: Trace?) -> String? {
