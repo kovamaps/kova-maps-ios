@@ -36,6 +36,7 @@ final class SpeedLimitService {
     @ObservationIgnored private var lastFix: CLLocation?
     @ObservationIgnored private var confirmedAt: Date = .distantPast
     @ObservationIgnored private var lastJumpReask: Date = .distantPast
+    @ObservationIgnored private var jumpReaskPending = false
     /// Bumped whenever a newer answer lands, so a slow lookup cannot overwrite it.
     @ObservationIgnored private var answerGeneration = 0
 
@@ -63,6 +64,8 @@ final class SpeedLimitService {
             if seconds < -5, lastFix.timestamp > now().addingTimeInterval(5) {
                 self.lastFix = location
                 answerGeneration += 1
+                lastFetch = .distantPast
+                lastCoordinate = nil
                 return true
             }
             // Not newer, or too close in time to judge (a raw and a matched copy of one fix,
@@ -84,13 +87,16 @@ final class SpeedLimitService {
                 answerGeneration += 1
                 // Ask about the new road at once, at most once every 10 s: GPS bouncing in a
                 // city canyon must not cancel every lookup before it can answer.
-                if now().timeIntervalSince(lastJumpReask) >= 10 {
-                    lastJumpReask = now()
-                    inFlight?.cancel()
-                    lastFetch = .distantPast
-                    lastCoordinate = nil
-                }
+                // Owed a fresh lookup either way; inside the cooldown it is paid when that ends.
+                jumpReaskPending = true
             }
+        }
+        if jumpReaskPending, now().timeIntervalSince(lastJumpReask) >= 10 {
+            jumpReaskPending = false
+            lastJumpReask = now()
+            inFlight?.cancel()
+            lastFetch = .distantPast
+            lastCoordinate = nil
         }
         lastFix = location
         if speedLimitKph != nil, isStale(askedAt: confirmedTravel, at: confirmedAt) { expire() }
@@ -358,6 +364,8 @@ final class SpeedLimitService {
         travelled = 0
         confirmedTravel = 0
         confirmedAt = .distantPast
+        lastJumpReask = .distantPast
+        jumpReaskPending = false
         lastFix = nil
         lastFetch = .distantPast
         lastCoordinate = nil

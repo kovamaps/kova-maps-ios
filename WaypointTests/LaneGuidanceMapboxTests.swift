@@ -159,6 +159,23 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         XCTAssertNotEqual(LaneGuidanceService.fingerprint(a, pivot: 5), LaneGuidanceService.fingerprint(a, pivot: 6))
     }
 
+    func testFingerprintSeesUnsampledPoints() {
+        let a = line(from: junction, count: 21, bearing: 0)
+        var b = a; b[7].longitude += 0.00005   // not an end, the middle, or the pivot
+        XCTAssertNotEqual(LaneGuidanceService.fingerprint(a, pivot: 5), LaneGuidanceService.fingerprint(b, pivot: 5))
+    }
+
+    func testSparseSCurveRampKeepsItsFirstSide() {
+        // The ramp leaves right for 80 m, then bends back left; its next vertex is 250 m on,
+        // past the bend, so the old next-vertex pick read the side as left.
+        let approach: [CLLocationCoordinate2D] = line(from: CLLocationCoordinate2D(latitude: 28.4370, longitude: -81.3080), count: 17, bearing: 0)
+        let firstLeg: [CLLocationCoordinate2D] = line(from: junction, count: 2, bearing: 30, step: 80)
+        let afterBend: [CLLocationCoordinate2D] = line(from: firstLeg[1], count: 2, bearing: 320, step: 250)
+        let route = approach + [firstLeg[1], afterBend[1]]
+        let trace = LaneGuidanceService.junctionTrace(route, pivot: 16, around: junction)
+        XCTAssertEqual(LaneGuidanceService.effectiveManeuver(nil, trace: trace), "SLIGHT_RIGHT")
+    }
+
     @MainActor func testRampAcceptsSameSideLane() {
         let raw = LaneGuidanceService.mapboxPrefix + "straight|straight|slight right*"
         XCTAssertFalse(LaneGuidanceService.parse(raw, for: "RAMP_RIGHT").isEmpty)

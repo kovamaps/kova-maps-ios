@@ -130,12 +130,12 @@ final class LaneGuidanceService {
 
     /// Cheap identity for a route's line and the maneuver's place on it.
     nonisolated static func fingerprint(_ route: [CLLocationCoordinate2D], pivot: Int?) -> Int {
+        // Every point: matching can move vertices beside the junction while keeping the count,
+        // the ends and the pivot. A few microseconds per fix, only inside the fetch range.
         var hasher = Hasher()
         hasher.combine(route.count)
         hasher.combine(pivot ?? -1)
-        for index in [0, route.count / 2, route.count - 1, pivot ?? 0] where route.indices.contains(index) {
-            hasher.combine(route[index].latitude); hasher.combine(route[index].longitude)
-        }
+        for point in route { hasher.combine(point.latitude); hasher.combine(point.longitude) }
         return hasher.finalize()
     }
     /// Keyed by the route's point count too, so new geometry for the same trip is re-traced.
@@ -148,7 +148,7 @@ final class LaneGuidanceService {
     /// Fresh for 30 days, kept for 90, so an expired junction's arrows can go up immediately
     /// while the current markings are fetched underneath them.
     private static let laneCache = DiskCache<CachedLanes>(
-        name: "lane-guidance-mapbox-v2",
+        name: "lane-guidance-mapbox-v3",
         ttl: 30 * 24 * 3600,
         retention: 90 * 24 * 3600
     )
@@ -228,8 +228,10 @@ final class LaneGuidanceService {
         // New geometry for the same step (road matching landed): what was worked out for the
         // old line goes, shown arrows included.
         let geometry = Self.fingerprint(route, pivot: pivotIndex)
-        if loaded == key, loadedGeometry != geometry {
+        if loadedGeometry != geometry, loaded == key || inFlightKey == key {
+            // Whatever was asked about the old line is void: its answer must not land.
             lanes = []; loaded = nil; staleRetry = nil; traceMemo = nil
+            inFlight?.cancel(); inFlight = nil; inFlightKey = nil; inFlightToken = nil
         }
         loadedGeometry = geometry
         // A shown stale strip whose refresh failed may try again once its wait is over.
@@ -276,6 +278,8 @@ final class LaneGuidanceService {
         // The turn taken is part of the answer (which lanes are lit), so the key holds the way
         // in and the way out, both from the route at the junction: drive straight once and turn
         // left from the same approach later, and the two must not share an entry.
+        // The line this load is about; anything it publishes later must still match it.
+        let geometry = loadedGeometry
         // Arrows for another junction come down first, before any wait or backoff below can
         // leave them over this one.
         if let loaded, loaded != key { lanes = []; self.loaded = nil; staleRetry = nil }
@@ -286,9 +290,12 @@ final class LaneGuidanceService {
             memo = (held.trace, held.cacheKey)
         } else {
             let trace = Self.junctionTrace(route, pivot: pivotIndex, around: coordinate)
+            // The way out both near (60 m) and far (200 m), and the turn as worked out, so two
+            // fork arms that run side by side further on still get separate entries.
             let cacheKey = Self.cacheKey(at: coordinate, bearing: trace?.inBearing ?? bearing)
                 + "|out:" + (trace.map { String(Int(($0.outBearing / 10).rounded()) * 10 % 360) } ?? "-")
-                + "|" + (maneuver ?? "-")
+                + "|near:" + (trace.map { String(Int(($0.sideBearing / 10).rounded()) * 10 % 360) } ?? "-")
+                + "|" + (Self.effectiveManeuver(maneuver, trace: trace) ?? "-")
             // Only an answer from navigation's own index is kept; a guess is redone next fix.
             if pivotIndex != nil, trace != nil { traceMemo = (key, loadedGeometry ?? 0, trace, cacheKey) }
             memo = (trace, cacheKey)
@@ -311,6 +318,8 @@ final class LaneGuidanceService {
         // an answer is shown but never written down.
         var showingStale = staleRetry == key
         if staleRetry != key, let cached = await Self.laneCache.cached(forKey: cacheKey) {
+            // The line may have changed while the disk was read.
+            guard loadedGeometry == geometry else { return }
             loaded = key
             lanes = cached.value.raw.map { Self.parse($0, for: maneuver) } ?? []
             // Fresh is the whole answer. An expired entry still goes up straight away — junctions
@@ -382,9 +391,11 @@ final class LaneGuidanceService {
                 }
                 return
             }
-            if staleRetry == key, loaded == key, !Task.isCancelled { staleRetry = nil }
+            // Only the request that still owns the slot, for the line still on show, publishes.
+            let owns = !Task.isCancelled && self.inFlightToken == token && self.loadedGeometry == geometry
+            if owns, staleRetry == key, loaded == key { staleRetry = nil }
             if trace != nil { await Self.laneCache.store(CachedLanes(raw: raw), forKey: cacheKey) }
-            guard !Task.isCancelled, loaded == key else { return }
+            guard owns, !Task.isCancelled, self.inFlightToken == token, loaded == key else { return }
             lanes = raw.map { Self.parse($0, for: maneuver) } ?? []
         }
         inFlight = task
@@ -507,12 +518,16 @@ final class LaneGuidanceService {
         for i in 1..<along.count where along[i] - last >= 25 || start + i == end || start + i == nearest {
             path.append(route[start + i]); last = along[i]
         }
+        // Interpolated at exactly that distance along the route (clamped to the window), not
+        // the next vertex past it, which on a sparse ramp can be beyond an S-bend.
         func point(at metres: Double) -> CLLocationCoordinate2D {
-            let target = pivotAlong + metres
-            let i = metres < 0
-                ? (0...(nearest - start)).last { along[$0] <= target } ?? 0
-                : ((nearest - start)..<along.count).first { along[$0] >= target } ?? (along.count - 1)
-            return route[start + i]
+            let target = min(max(pivotAlong + metres, 0), along[along.count - 1])
+            guard let j = (1..<along.count).first(where: { along[$0] >= target }) else { return route[end] }
+            let a = route[start + j - 1], b = route[start + j]
+            let span = along[j] - along[j - 1]
+            let t = span > 0 ? (target - along[j - 1]) / span : 0
+            return CLLocationCoordinate2D(latitude: a.latitude + (b.latitude - a.latitude) * t,
+                                          longitude: a.longitude + (b.longitude - a.longitude) * t)
         }
         let before = point(at: -40), after = point(at: 200), near = point(at: 60)
         guard distance(before, route[nearest]) > 5, distance(route[nearest], after) > 5, distance(route[nearest], near) > 5 else { return nil }
