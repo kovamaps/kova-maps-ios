@@ -139,8 +139,23 @@ final class LaneGuidanceService {
         // the strip on show. Without a pivot, the whole line.
         var hasher = Hasher()
         hasher.combine(pivot ?? -1)
-        let window = pivot.map { max(0, $0 - 150)...min(route.count - 1, $0 + 200) } ?? 0...(route.count - 1)
         guard !route.isEmpty else { return hasher.finalize() }
+        // By distance, not point count: 400 m back and 500 m on, more than the trace reads,
+        // however sparse the line.
+        var window = 0...(route.count - 1)
+        if let pivot, route.indices.contains(pivot) {
+            let cosLat = cos(route[pivot].latitude * .pi / 180)
+            func step(_ a: Int, _ b: Int) -> Double {
+                let dy = (route[a].latitude - route[b].latitude) * 111_320
+                let dx = (route[a].longitude - route[b].longitude) * 111_320 * cosLat
+                return (dx * dx + dy * dy).squareRoot()
+            }
+            var lo = pivot, back = 0.0
+            while lo > 0, back < 400 { back += step(lo - 1, lo); lo -= 1 }
+            var hi = pivot, ahead = 0.0
+            while hi < route.count - 1, ahead < 500 { ahead += step(hi, hi + 1); hi += 1 }
+            window = lo...hi
+        }
         for index in window where route.indices.contains(index) {
             hasher.combine(route[index].latitude); hasher.combine(route[index].longitude)
         }
