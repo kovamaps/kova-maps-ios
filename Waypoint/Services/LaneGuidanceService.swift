@@ -120,9 +120,12 @@ final class LaneGuidanceService {
         let trip: UUID
         let step: Int
     }
-    private var lastRequest: Date = .distantPast
+    /// Seconds on a clock that never steps backwards (uptime), for the request gaps: a wall
+    /// clock set back mid-drive must not block lookups until it catches up.
+    private var lastRequest: TimeInterval = -.infinity
+    private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
     /// Junctions whose lookup failed, and when they may be asked again.
-    private var retryAfter: [String: Date] = [:]
+    private var retryAfter: [String: TimeInterval] = [:]
     private var staleRetry: Key?
     private var inFlightKey: Key?
     private var loadedGeometry: Int?
@@ -131,12 +134,16 @@ final class LaneGuidanceService {
 
     /// Cheap identity for a route's line and the maneuver's place on it.
     nonisolated static func fingerprint(_ route: [CLLocationCoordinate2D], pivot: Int?) -> Int {
-        // Every point: matching can move vertices beside the junction while keeping the count,
-        // the ends and the pivot. A few microseconds per fix, only inside the fetch range.
+        // The stretch the trace reads (well past 250 m back and 300 m on at any point
+        // spacing) and the pivot's place in it: a match swapped in 30 km ahead must not blank
+        // the strip on show. Without a pivot, the whole line.
         var hasher = Hasher()
-        hasher.combine(route.count)
         hasher.combine(pivot ?? -1)
-        for point in route { hasher.combine(point.latitude); hasher.combine(point.longitude) }
+        let window = pivot.map { max(0, $0 - 150)...min(route.count - 1, $0 + 200) } ?? 0...(route.count - 1)
+        guard !route.isEmpty else { return hasher.finalize() }
+        for index in window where route.indices.contains(index) {
+            hasher.combine(route[index].latitude); hasher.combine(route[index].longitude)
+        }
         return hasher.finalize()
     }
     /// Keyed by the geometry fingerprint too, so new geometry for the same trip is re-traced.
@@ -158,6 +165,10 @@ final class LaneGuidanceService {
     /// remembering so it isn't re-asked every drive. Failures aren't stored at all.
     private struct CachedLanes: Codable {
         let raw: String?
+        /// Where the way out was 150 m on when this was stored. A hit only counts if today's
+        /// route leaves the same way to within 6 m, so rounding never lets a shallow fork's
+        /// other arm reuse these lanes.
+        var arm: [Double]? = nil
     }
 
     private enum Lookup {
@@ -212,7 +223,7 @@ final class LaneGuidanceService {
         inFlight = nil
         lanes = []
         loaded = nil
-        lastRequest = .distantPast
+        lastRequest = -.infinity
     }
 
     /// Called on each fix during a drive. Everything it needs about the trip is passed in so this
@@ -324,7 +335,7 @@ final class LaneGuidanceService {
         let maneuver = Self.effectiveManeuver(maneuver, trace: trace)
         if staleRetry == key {
             // Only the refresh is due; the stale strip is already up.
-            if let until = retryAfter[cacheKey], Date() < until { return }
+            if let until = retryAfter[cacheKey], Self.uptime < until { return }
         }
         var showingStale = staleRetry == key
         // This load's identity: geometry changes, resets and clears void it, and nothing this
@@ -333,7 +344,10 @@ final class LaneGuidanceService {
         activeLoad = load
         let cached = staleRetry != key ? await Self.laneCache.cached(forKey: cacheKey) : nil
         guard activeLoad == load, loadedGeometry == geometry, !Task.isCancelled else { return }
-        if let cached {
+        if let cached, let stored = cached.value.arm, let trace, stored.count == 2,
+           Self.metres(stored, trace.armPoint) > 6 {
+            // Same key, different arm: treated as never stored.
+        } else if let cached {
             loaded = key
             lanes = cached.value.raw.map { Self.parse($0, for: maneuver) } ?? []
             // Fresh is the whole answer. An expired entry still goes up straight away — junctions
@@ -345,12 +359,12 @@ final class LaneGuidanceService {
             staleRetry = key
         }
         // Checked after the disk: a junction whose refresh failed still shows what is stored.
-        if let until = retryAfter[cacheKey], Date() < until { return }
+        if let until = retryAfter[cacheKey], Self.uptime < until { return }
 
         // Overpass is a free, shared, community-run endpoint; this keeps to one request every few
         // seconds the same way the speed limit lookup does.
-        guard Date().timeIntervalSince(lastRequest) >= 4 else { return }
-        lastRequest = Date()
+        guard Self.uptime - lastRequest >= 4 else { return }
+        lastRequest = Self.uptime
         loaded = key
         if !showingStale {
             // The previous junction's arrows come down the moment a new one is being looked up,
@@ -401,7 +415,7 @@ final class LaneGuidanceService {
                     if self.loaded == key, !self.lanes.isEmpty { self.staleRetry = key }
                     // Mapbox bills each request: a junction that failed waits 30 s, then 5 min.
                     let wait: TimeInterval = self.retryAfter[cacheKey] == nil ? 30 : 300
-                    self.retryAfter[cacheKey] = Date().addingTimeInterval(wait)
+                    self.retryAfter[cacheKey] = Self.uptime + wait
                 }
                 return
             }
@@ -409,7 +423,9 @@ final class LaneGuidanceService {
             let owns = !Task.isCancelled && self.inFlightToken == token && self.loadedGeometry == geometry
             if owns, staleRetry == key, loaded == key { staleRetry = nil }
             // An answer for a line no longer on show is not written down either.
-            if owns, trace != nil { await Self.laneCache.store(CachedLanes(raw: raw), forKey: cacheKey) }
+            if owns, let trace {
+                await Self.laneCache.store(CachedLanes(raw: raw, arm: [trace.armPoint.latitude, trace.armPoint.longitude]), forKey: cacheKey)
+            }
             guard owns, !Task.isCancelled, self.inFlightToken == token, loaded == key else { return }
             lanes = raw.map { Self.parse($0, for: maneuver) } ?? []
         }
@@ -471,6 +487,11 @@ final class LaneGuidanceService {
         /// Where the way out is 150 m on, to ~11 m: two arms of a shallow fork that point the
         /// same way by then are still metres apart, so they never share a stored answer.
         let armSignature: String
+        let armPoint: CLLocationCoordinate2D
+    }
+
+    nonisolated static func metres(_ a: [Double], _ b: CLLocationCoordinate2D) -> Double {
+        CLLocation(latitude: a[0], longitude: a[1]).distance(from: CLLocation(latitude: b.latitude, longitude: b.longitude))
     }
 
     /// The route around the maneuver at `pivot` (its index on the route, from navigation),
@@ -552,7 +573,7 @@ final class LaneGuidanceService {
         let arm = point(at: 150)
         return Trace(path: path, inBearing: bearing(before, route[nearest]), outBearing: bearing(route[nearest], after),
                      sideBearing: bearing(route[nearest], near),
-                     armSignature: String(format: "%.4f,%.4f", arm.latitude, arm.longitude))
+                     armSignature: String(format: "%.4f,%.4f", arm.latitude, arm.longitude), armPoint: arm)
     }
 
     nonisolated static func approachPath(_ route: [CLLocationCoordinate2D], around coordinate: CLLocationCoordinate2D,
@@ -755,19 +776,11 @@ final class LaneGuidanceService {
 
     static func parse(_ raw: String, for maneuver: String?) -> [Lane] {
         // OSM with a name worked out from the geometry (Apple named no maneuver): OSM's lit
-        // lanes come from the name alone, and a few degrees of bend is within the noise, so
-        // only paint that unmistakably matches lights. "Keep on" lights nothing (a shallow
-        // exit reads as keep); a slight bend lights only slight or merge lanes on that side.
+        // lanes would come from that guess alone, with nothing to check it against (a main
+        // road curving right past an exit-only lane would light the exit). No strip: these
+        // steps get lanes from Mapbox, whose lit lanes come from matching the actual arm.
         if !raw.hasPrefix(mapboxPrefix), let derived = maneuver, ["KEEP", "SLIGHT_LEFT", "SLIGHT_RIGHT"].contains(derived) {
-            guard derived != "KEEP" else { return [] }
-            let side: Set<Indication> = derived == "SLIGHT_LEFT" ? [.slightLeft, .mergeLeft] : [.slightRight, .mergeRight]
-            let parsed = raw.components(separatedBy: "|").map { $0.components(separatedBy: ";").compactMap(Indication.init(osm:)) }
-            guard (2...12).contains(parsed.count) else { return [] }
-            let lanes = parsed.enumerated().map { index, indications in
-                Lane(id: index, indications: indications.isEmpty ? [.none] : indications,
-                     isRecommended: indications.contains(where: side.contains))
-            }
-            return lanes.contains(where: \.isRecommended) ? lanes : []
+            return []
         }
         if raw.hasPrefix(mapboxPrefix) {
             let lanes = parseMapbox(raw)

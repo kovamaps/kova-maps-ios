@@ -6,6 +6,15 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 72 - 2026-11-19
+
+/collab round 7 on build 71 (Sol 8/8/8.5, Astra 8/8/8.5, Opus 8.5/8.5/8, Fable 8.5/8/8).
+
+### Fixed
+- Lanes: a load holds an identity checked after the disk read (hit or miss), voided by geometry changes, resets and clears; obsolete answers are never stored; a stored answer is used only if today's route leaves the junction the same way to within 6 m (150 m on), so a shallow fork's other arm never reuses it; OSM with a geometry-derived turn shows no strip (Mapbox only for those steps); the geometry identity covers just the stretch the trace reads, so a match swapped in far ahead does not blank the strip; request gaps use uptime, so a clock set back cannot block lookups.
+- Speed limit: a lookup from the car's position pays a jump's owed re-ask, so a valid one is not cancelled at the end of the cooldown.
+- Tests: future-stamped fix, second jump inside the cooldown, clock-fault recovery expiring on time, reset clearing jump state, a real sparse S-curve, OSM derived turns lighting nothing, shallow fork arms getting different keys.
+
 ## [1.0.0] build 71 - 2026-11-19
 
 /collab round 6 on build 70 (Sol 7.5/7.5/8, Astra 7/7/8, Opus 8/7.5/8, Fable 8/7.5/8).

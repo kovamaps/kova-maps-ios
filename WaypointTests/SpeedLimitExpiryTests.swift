@@ -100,4 +100,27 @@ final class SpeedLimitExpiryTests: XCTestCase {
         // The sign stayed up throughout: a jump is not a reason to clear it.
         XCTAssertEqual(service.speedLimitKph, 60)
     }
+
+    func testClockFaultRecoveryLetsTheSignExpireOnTime() {
+        // A fix stamped 10 minutes ahead is taken while the clock says so, then the clock
+        // steps back. The next good fix recovers, and the sign still expires on time.
+        clock = t0.addingTimeInterval(600)
+        service.expireIfUnconfirmed(at: fix(0, at: 600, speed: 30))
+        service.setLimitForTesting(50)
+        clock = t0
+        XCTAssertTrue(service.expireIfUnconfirmed(at: fix(0, at: 0, speed: 30)))
+        drive(from: 0, seconds: 30, speed: 30, startTime: 1)
+        XCTAssertNil(service.speedLimitKph)
+    }
+
+    func testResetClearsJumpDebt() {
+        clock = t0
+        service.expireIfUnconfirmed(at: fix(0, at: 0, speed: 0))
+        clock = t0.addingTimeInterval(1)
+        service.expireIfUnconfirmed(at: fix(150, at: 1, speed: 0))
+        clock = t0.addingTimeInterval(2)
+        service.expireIfUnconfirmed(at: fix(0, at: 2, speed: 0))
+        service.reset()
+        XCTAssertFalse(service.jumpReaskPendingForTesting)
+    }
 }

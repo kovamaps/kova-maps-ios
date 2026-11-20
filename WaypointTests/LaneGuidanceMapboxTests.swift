@@ -146,13 +146,13 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         XCTAssertFalse(reentered)
     }
 
-    @MainActor func testOSMWithDerivedManeuverLightsOnlyClearPaint() {
-        // A shallow exit reading as "keep": OSM lights nothing (it would light the through lanes).
+    @MainActor func testOSMWithDerivedManeuverLightsNothing() {
+        // OSM's lit lanes would rest on the guessed side alone; those steps take Mapbox only.
         XCTAssertTrue(LaneGuidanceService.parse("through|through|slight_right", for: "KEEP").isEmpty)
-        // A slight bend left: the left-turn-only lane is not lit; a slight-left lane is.
-        XCTAssertTrue(LaneGuidanceService.parse("left|through|through", for: "SLIGHT_LEFT").isEmpty)
-        XCTAssertEqual(LaneGuidanceService.parse("slight_left|through|through", for: "SLIGHT_LEFT").map(\.isRecommended),
-                       [true, false, false])
+        XCTAssertTrue(LaneGuidanceService.parse("through|through|slight_right", for: "SLIGHT_RIGHT").isEmpty)
+        XCTAssertTrue(LaneGuidanceService.parse("through|through|merge_to_left", for: "SLIGHT_LEFT").isEmpty)
+        // A named turn still uses OSM's table.
+        XCTAssertFalse(LaneGuidanceService.parse("left|through|through", for: "TURN_LEFT").isEmpty)
     }
 
     func testFingerprintFollowsGeometry() {
@@ -172,7 +172,7 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         // The ramp leaves right for 80 m, then bends back left; its next vertex is 250 m on,
         // past the bend, so the old next-vertex pick read the side as left.
         let approach: [CLLocationCoordinate2D] = line(from: CLLocationCoordinate2D(latitude: 28.4370, longitude: -81.3080), count: 17, bearing: 0)
-        let firstLeg: [CLLocationCoordinate2D] = line(from: junction, count: 2, bearing: 30, step: 80)
+        let firstLeg: [CLLocationCoordinate2D] = line(from: junction, count: 2, bearing: 30, step: 55)
         let afterBend: [CLLocationCoordinate2D] = line(from: firstLeg[1], count: 2, bearing: 320, step: 250)
         let route = approach + [firstLeg[1], afterBend[1]]
         let trace = LaneGuidanceService.junctionTrace(route, pivot: 16, around: junction)

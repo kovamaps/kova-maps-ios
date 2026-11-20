@@ -399,6 +399,8 @@ final class SpeedLimitService {
             guard moved >= 80 else { return }
         }
         lastFetch = current
+        // A lookup from where the car is now pays any re-ask a jump was owed.
+        jumpReaskPending = false
         lastCoordinate = location.coordinate
 
         inFlight?.cancel()
