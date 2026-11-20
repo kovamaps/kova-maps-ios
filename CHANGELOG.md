@@ -6,6 +6,15 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 70 - 2026-11-19
+
+/collab round 5 on build 69 (Sol 7/7/8, Astra 7/7/8, Opus 7.5/7.5/8, Fable 8/8/8).
+
+### Fixed
+- Lanes: the pass cut-off no longer lets a dense return pass back into the window (regression in 69); no trace means no lanes from any source (no OSM guess from the car's course); the side of an unlabelled exit comes from the road 60 m on, not the 200 m chord, with a 4 degree band, and "keep on" lights only lanes that carry on; OSM understands the derived names; new geometry for a step clears what was worked out for the old line; the in-flight slot is held by a token; a stale marker is cleared only by its own request.
+- Speed limit: fixes over 10 s old or 5 s in the future by the clock are not used; recovery from a future-stamped fix invalidates earlier answers; a jump needs more than 30 m (and both fixes' uncertainty), and re-asks at once at most every 10 s.
+- Car: your speed is converted for the unit on show, so a unit change never shows 60 mph as 60 km/h.
+
 ## [1.0.0] build 69 - 2026-11-19
 
 /collab round 4 on build 68 (Sol 7.5/7.5/8, Astra 7.5/7/7.5, Opus 7/8/7.5, Fable 7.5/8/7.5).

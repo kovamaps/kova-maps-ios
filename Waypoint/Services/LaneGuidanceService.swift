@@ -126,6 +126,7 @@ final class LaneGuidanceService {
     private var staleRetry: Key?
     private var inFlightKey: Key?
     private var loadedGeometry: Int?
+    private var inFlightToken: UUID?
 
     /// Cheap identity for a route's line and the maneuver's place on it.
     nonisolated static func fingerprint(_ route: [CLLocationCoordinate2D], pivot: Int?) -> Int {
@@ -191,6 +192,8 @@ final class LaneGuidanceService {
         retryAfter = [:]
         staleRetry = nil
         traceMemo = nil
+        inFlightKey = nil
+        inFlightToken = nil
         inFlight?.cancel()
         inFlight = nil
         lanes = []
@@ -287,13 +290,15 @@ final class LaneGuidanceService {
                 + "|out:" + (trace.map { String(Int(($0.outBearing / 10).rounded()) * 10 % 360) } ?? "-")
                 + "|" + (maneuver ?? "-")
             // Only an answer from navigation's own index is kept; a guess is redone next fix.
-            if pivotIndex != nil { traceMemo = (key, loadedGeometry ?? 0, trace, cacheKey) }
+            if pivotIndex != nil, trace != nil { traceMemo = (key, loadedGeometry ?? 0, trace, cacheKey) }
             memo = (trace, cacheKey)
         }
         let trace = memo.trace, cacheKey = memo.cacheKey
         // Navigation named the place and the geometry disagrees: no lanes from any source,
         // not a fallback guess from OSM.
-        if pivotIndex != nil, trace == nil { lanes = []; loaded = key; return }
+        // No trace (navigation and the geometry disagree, or too little route): no lanes from
+        // any source. OSM alone, with the car's course from a kilometre out, is a guess.
+        if trace == nil { lanes = []; loaded = key; return }
         let path = trace?.path ?? []
         // Apple's steps only say TURN_* or U-turn; a gentle exit or fork comes with no maneuver
         // at all. Which way the road actually bends here comes from the route itself.
@@ -337,8 +342,11 @@ final class LaneGuidanceService {
         if inFlightKey == key, inFlight != nil { return }
         inFlight?.cancel()
         inFlightKey = key
-        let task = Task { [weak self] in
-            defer { Task { @MainActor in if self?.inFlightKey == key { self?.inFlight = nil; self?.inFlightKey = nil } } }
+        let token = UUID()
+        inFlightToken = token
+        let task = Task { @MainActor [weak self] in
+            // Cleared only by the request that holds the slot, never an older one.
+            defer { if self?.inFlightToken == token { self?.inFlight = nil; self?.inFlightKey = nil } }
             guard let self else { return }
             // Mapbox first: its lanes come with the road network Kova already pays for, and it
             // answered when the free OpenStreetMap server did not (2026-11-19). OSM stays as the
@@ -431,6 +439,9 @@ final class LaneGuidanceService {
         /// Measured to the route ~200 m past the junction, where the two arms of a highway
         /// fork have pulled apart; 50 m on, they rounded to the same bucket.
         let outBearing: Double
+        /// The way out ~60 m on: which side the road leaves to. The 200 m chord can flip on a
+        /// jughandle or an S-curve ramp, so it is kept for the cache key only.
+        let sideBearing: Double
     }
 
     /// The route around the maneuver at `pivot` (its index on the route, from navigation),
@@ -477,15 +488,15 @@ final class LaneGuidanceService {
         }
         var start = nearest, back = 0.0, left = false
         while start > 0, back < 250 {
-            if distance(route[start - 1], coordinate) > 40 { left = true }
-            if left, segmentDistance(route[start - 1], route[start]) < 30, distance(route[start], coordinate) > 40 { break }
+            if distance(route[start], coordinate) > 40 { left = true }
+            if left, segmentDistance(route[start - 1], route[start]) < 30 { break }
             back += distance(route[start - 1], route[start]); start -= 1
         }
         var end = nearest, ahead = 0.0
         left = false
         while end < route.count - 1, ahead < 300 {
-            if distance(route[end + 1], coordinate) > 40 { left = true }
-            if left, segmentDistance(route[end], route[end + 1]) < 30, distance(route[end], coordinate) > 40 { break }
+            if distance(route[end], coordinate) > 40 { left = true }
+            if left, segmentDistance(route[end], route[end + 1]) < 30 { break }
             ahead += distance(route[end], route[end + 1]); end += 1
         }
         var along = [Double](repeating: 0, count: end - start + 1)
@@ -503,9 +514,10 @@ final class LaneGuidanceService {
                 : ((nearest - start)..<along.count).first { along[$0] >= target } ?? (along.count - 1)
             return route[start + i]
         }
-        let before = point(at: -40), after = point(at: 200)
-        guard distance(before, route[nearest]) > 5, distance(route[nearest], after) > 5 else { return nil }
-        return Trace(path: path, inBearing: bearing(before, route[nearest]), outBearing: bearing(route[nearest], after))
+        let before = point(at: -40), after = point(at: 200), near = point(at: 60)
+        guard distance(before, route[nearest]) > 5, distance(route[nearest], after) > 5, distance(route[nearest], near) > 5 else { return nil }
+        return Trace(path: path, inBearing: bearing(before, route[nearest]), outBearing: bearing(route[nearest], after),
+                     sideBearing: bearing(route[nearest], near))
     }
 
     nonisolated static func approachPath(_ route: [CLLocationCoordinate2D], around coordinate: CLLocationCoordinate2D,
@@ -699,10 +711,10 @@ final class LaneGuidanceService {
             return maneuver
         }
         guard let trace else { return maneuver }
-        var bend = trace.outBearing - trace.inBearing
+        var bend = trace.sideBearing - trace.inBearing
         if bend > 180 { bend -= 360 } else if bend < -180 { bend += 360 }
-        if bend < -10 { return "SLIGHT_LEFT" }
-        if bend > 10 { return "SLIGHT_RIGHT" }
+        if bend < -4 { return "SLIGHT_LEFT" }
+        if bend > 4 { return "SLIGHT_RIGHT" }
         return "KEEP"
     }
 
@@ -724,16 +736,16 @@ final class LaneGuidanceService {
             let leftish: Set<Indication> = [.left, .slightLeft, .sharpLeft, .mergeLeft]
             let rightish: Set<Indication> = [.right, .slightRight, .sharpRight, .mergeRight]
             let gentle = wanted.contains("SLIGHT") || wanted.contains("FORK") || wanted.contains("RAMP")
-                || wanted.contains("MERGE") || wanted.contains("KEEP")
+                || wanted.contains("MERGE")
+            let keepOn = wanted == "KEEP"
             // Each lit lane on its own: a lane lit for a movement this maneuver is not making is
             // not lit here. If that leaves none, the strip was for another turn: none at all.
             func serves(_ indication: Indication) -> Bool {
                 if indication.servedManeuvers.contains(wanted) { return true }
                 if wanted.contains("LEFT"), leftish.contains(indication) { return true }
                 if wanted.contains("RIGHT"), rightish.contains(indication) { return true }
-                if (gentle || wanted == "STRAIGHT"), indication == .through || indication == .none { return true }
-                // Keeping on (a fork arm, an exit under 10 degrees): gentle lanes either side.
-                if wanted == "KEEP", [.slightLeft, .slightRight, .mergeLeft, .mergeRight].contains(indication) { return true }
+                if (gentle || keepOn || wanted == "STRAIGHT"), indication == .through || indication == .none { return true }
+                // Keeping on, with no side to go by: only lanes that carry on.
                 return false
             }
             let checked = lanes.map { lane in

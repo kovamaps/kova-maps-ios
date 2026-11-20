@@ -122,9 +122,28 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         XCTAssertEqual(lanes.map(\.isRecommended), [false, false, true])
     }
 
-    @MainActor func testKeepAtForkAcceptsSlightLane() {
-        let lanes = LaneGuidanceService.parse(LaneGuidanceService.mapboxPrefix + "slight left*|slight left*|slight right", for: "KEEP")
-        XCTAssertFalse(lanes.isEmpty)
+    @MainActor func testKeepWithNoSideLightsOnlyLanesThatCarryOn() {
+        // No side to go by: a lit slight-left lane might be the other arm.
+        XCTAssertTrue(LaneGuidanceService.parse(LaneGuidanceService.mapboxPrefix + "slight left*|straight|slight right", for: "KEEP").isEmpty)
+        XCTAssertFalse(LaneGuidanceService.parse(LaneGuidanceService.mapboxPrefix + "straight*|straight*|slight right", for: "KEEP").isEmpty)
+    }
+
+    func testDenseUTurnDoesNotReenterTheJunction() {
+        // North through the junction, U-turn ~100 m on, back south 15 m to the side; a point
+        // every 5 m. The trace must not run back past the junction on the return pass.
+        let north: [CLLocationCoordinate2D] = line(from: CLLocationCoordinate2D(latitude: junction.latitude - 0.0018, longitude: junction.longitude), count: 61, bearing: 0, step: 5)
+        let across: [CLLocationCoordinate2D] = line(from: north.last!, count: 4, bearing: 90, step: 5)
+        let south: [CLLocationCoordinate2D] = line(from: across.last!, count: 60, bearing: 180, step: 5)
+        let route = north + across + south
+        let pivot = route.indices.min { a, b in
+            abs(route[a].latitude - junction.latitude) + abs(route[a].longitude - junction.longitude)
+            < abs(route[b].latitude - junction.latitude) + abs(route[b].longitude - junction.longitude)
+        }!
+        let trace = LaneGuidanceService.junctionTrace(route, pivot: pivot, around: junction)
+        XCTAssertNotNil(trace)
+        // No trace point south of the junction on the return side (east of it).
+        let reentered = trace!.path.contains { $0.longitude > junction.longitude + 0.00005 && $0.latitude < junction.latitude + 0.0002 }
+        XCTAssertFalse(reentered)
     }
 
     @MainActor func testOSMFallbackUnderstandsDerivedManeuvers() {

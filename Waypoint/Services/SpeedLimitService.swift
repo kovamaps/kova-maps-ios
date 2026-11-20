@@ -35,6 +35,7 @@ final class SpeedLimitService {
     @ObservationIgnored private var confirmedTravel: Double = 0
     @ObservationIgnored private var lastFix: CLLocation?
     @ObservationIgnored private var confirmedAt: Date = .distantPast
+    @ObservationIgnored private var lastJumpReask: Date = .distantPast
     /// Bumped whenever a newer answer lands, so a slow lookup cannot overwrite it.
     @ObservationIgnored private var answerGeneration = 0
 
@@ -77,14 +78,18 @@ final class SpeedLimitService {
                 : step > max(location.horizontalAccuracy, lastFix.horizontalAccuracy)
             if pace < 70 {
                 if moving { travelled += step }
-            } else {
+            } else if step > max(30, location.horizontalAccuracy, lastFix.horizontalAccuracy) {
                 // A jump (GPS, or snapping to a new route): the distance is not counted, and
                 // answers asked for before it describe a road the car may not be on.
                 answerGeneration += 1
-                // Ask about the new road at once, not after the dead request runs out.
-                inFlight?.cancel()
-                lastFetch = .distantPast
-                lastCoordinate = nil
+                // Ask about the new road at once, at most once every 10 s: GPS bouncing in a
+                // city canyon must not cancel every lookup before it can answer.
+                if now().timeIntervalSince(lastJumpReask) >= 10 {
+                    lastJumpReask = now()
+                    inFlight?.cancel()
+                    lastFetch = .distantPast
+                    lastCoordinate = nil
+                }
             }
         }
         lastFix = location
