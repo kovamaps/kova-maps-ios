@@ -6,6 +6,14 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 73 - 2026-11-19
+
+/collab round 8 on build 72 (Opus 9/9/8.5, Fable 8.5/9/8.5; Sol and Astra stopped at their usage limit, partial notes taken).
+
+### Fixed
+- Lanes: OSM is not asked for a turn worked out from the geometry, so one Mapbox failure there is retried instead of storing an empty answer that hid the junction for 30 days; the geometry identity covers 400 m back and 500 m on by distance, with the pivot's place in that window, and is safe on an empty route; a load takes its identity first, and clearing voids a disk read still out.
+- Tests: OSM not asked for derived turns, fingerprint ignores changes far from the junction, the sparse S-curve test now fails on the old next-vertex pick.
+
 ## [1.0.0] build 72 - 2026-11-19
 
 /collab round 7 on build 71 (Sol 8/8/8.5, Astra 8/8/8.5, Opus 8.5/8.5/8, Fable 8.5/8/8).

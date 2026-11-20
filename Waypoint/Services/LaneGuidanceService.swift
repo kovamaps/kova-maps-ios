@@ -324,6 +324,11 @@ final class LaneGuidanceService {
         // The turn taken is part of the answer (which lanes are lit), so the key holds the way
         // in and the way out, both from the route at the junction: drive straight once and turn
         // left from the same approach later, and the two must not share an entry.
+        // This load's identity, taken first: geometry changes, resets and clears void it,
+        // and nothing this load does after an await (hit or miss) happens unless it still
+        // holds it. A newer load that returns early still supersedes an older one.
+        let load = UUID()
+        activeLoad = load
         // The line this load is about; anything it publishes later must still match it.
         let geometry = loadedGeometry
         // Arrows for another junction come down first, before any wait or backoff below can
@@ -358,10 +363,6 @@ final class LaneGuidanceService {
             if let until = retryAfter[cacheKey], Self.uptime < until { return }
         }
         var showingStale = staleRetry == key
-        // This load's identity: geometry changes, resets and clears void it, and nothing this
-        // load does after an await (hit or miss) happens unless it still holds it.
-        let load = UUID()
-        activeLoad = load
         let cached = staleRetry != key ? await Self.laneCache.cached(forKey: cacheKey) : nil
         guard activeLoad == load, loadedGeometry == geometry, !Task.isCancelled else { return }
         if let cached, let stored = cached.value.arm, let trace, stored.count == 2,
