@@ -66,6 +66,9 @@ final class SpeedLimitService {
                 answerGeneration += 1
                 lastFetch = .distantPast
                 lastCoordinate = nil
+                lastJumpReask = .distantPast
+                // Dates set under the faulty clock must not hold the sign up past its time.
+                confirmedAt = min(confirmedAt, now())
                 return true
             }
             // Not newer, or too close in time to judge (a raw and a matched copy of one fix,

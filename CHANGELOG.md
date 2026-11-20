@@ -6,6 +6,14 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 71 - 2026-11-19
+
+/collab round 6 on build 70 (Sol 7.5/7.5/8, Astra 7/7/8, Opus 8/7.5/8, Fable 8/7.5/8).
+
+### Fixed
+- Lanes: a request still out when the route's line changes is cancelled, and only the request that owns the slot, for the line still on show, can publish; the geometry identity covers every point; the cache key holds the way out near and far and the turn as worked out (v3), so fork arms that run side by side stay apart; the side and approach points are interpolated at exact distances; OSM with a geometry-derived turn lights only unmistakable paint ("keep on" lights nothing, a slight bend only slight or merge lanes on that side).
+- Speed limit: a jump owes a fresh lookup that is paid when the 10 s cooldown ends; recovery from a clock fault reopens lookups and clamps dates set under the bad clock; reset clears jump state.
+
 ## [1.0.0] build 70 - 2026-11-19
 
 /collab round 5 on build 69 (Sol 7/7/8, Astra 7/7/8, Opus 7.5/7.5/8, Fable 8/8/8).

@@ -146,10 +146,13 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         XCTAssertFalse(reentered)
     }
 
-    @MainActor func testOSMFallbackUnderstandsDerivedManeuvers() {
-        // OSM's own turn:lanes string, with the geometry-derived names.
-        XCTAssertFalse(LaneGuidanceService.parse("left|through|through", for: "KEEP").isEmpty)
-        XCTAssertFalse(LaneGuidanceService.parse("through|through|slight_right", for: "SLIGHT_RIGHT").isEmpty)
+    @MainActor func testOSMWithDerivedManeuverLightsOnlyClearPaint() {
+        // A shallow exit reading as "keep": OSM lights nothing (it would light the through lanes).
+        XCTAssertTrue(LaneGuidanceService.parse("through|through|slight_right", for: "KEEP").isEmpty)
+        // A slight bend left: the left-turn-only lane is not lit; a slight-left lane is.
+        XCTAssertTrue(LaneGuidanceService.parse("left|through|through", for: "SLIGHT_LEFT").isEmpty)
+        XCTAssertEqual(LaneGuidanceService.parse("slight_left|through|through", for: "SLIGHT_LEFT").map(\.isRecommended),
+                       [true, false, false])
     }
 
     func testFingerprintFollowsGeometry() {

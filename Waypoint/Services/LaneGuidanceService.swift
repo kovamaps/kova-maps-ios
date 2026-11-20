@@ -138,8 +138,8 @@ final class LaneGuidanceService {
         for point in route { hasher.combine(point.latitude); hasher.combine(point.longitude) }
         return hasher.finalize()
     }
-    /// Keyed by the route's point count too, so new geometry for the same trip is re-traced.
-    private var traceMemo: (key: Key, count: Int, trace: Trace?, cacheKey: String)?
+    /// Keyed by the geometry fingerprint too, so new geometry for the same trip is re-traced.
+    private var traceMemo: (key: Key, geometry: Int, trace: Trace?, cacheKey: String)?
     private var inFlight: Task<Void, Never>?
 
     /// Lane paint is as static as a speed limit sign — the arrows on the tarmac at a junction are
@@ -286,7 +286,7 @@ final class LaneGuidanceService {
         // Worked out once per maneuver: through a backoff or the 4 s gap, later fixes reuse it
         // instead of walking the route again.
         let memo: (trace: Trace?, cacheKey: String)
-        if let held = traceMemo, held.key == key, held.count == loadedGeometry {
+        if let held = traceMemo, held.key == key, held.geometry == loadedGeometry {
             memo = (held.trace, held.cacheKey)
         } else {
             let trace = Self.junctionTrace(route, pivot: pivotIndex, around: coordinate)
@@ -720,7 +720,7 @@ final class LaneGuidanceService {
     /// Turns OSM's `left|through|through;right` into lanes, marking the ones that get you through
     /// the upcoming maneuver.
     /// The step's maneuver when it names a real turn; otherwise one from the route's bend at
-    /// the junction: SLIGHT_LEFT / SLIGHT_RIGHT past 10 degrees, KEEP under that.
+    /// the junction, 60 m on: SLIGHT_LEFT / SLIGHT_RIGHT past 4 degrees, KEEP under that.
     nonisolated static func effectiveManeuver(_ maneuver: String?, trace: Trace?) -> String? {
         if let maneuver, maneuver.hasPrefix("TURN_") || maneuver.hasPrefix("UTURN") || maneuver.hasPrefix("ROUNDABOUT") {
             return maneuver
@@ -734,12 +734,20 @@ final class LaneGuidanceService {
     }
 
     static func parse(_ raw: String, for maneuver: String?) -> [Lane] {
-        // The geometry-derived names mean the same as the step names OSM's table uses.
-        let maneuver: String? = switch maneuver {
-        case "SLIGHT_LEFT" where !raw.hasPrefix(mapboxPrefix): "TURN_SLIGHT_LEFT"
-        case "SLIGHT_RIGHT" where !raw.hasPrefix(mapboxPrefix): "TURN_SLIGHT_RIGHT"
-        case "KEEP" where !raw.hasPrefix(mapboxPrefix): "STRAIGHT"
-        default: maneuver
+        // OSM with a name worked out from the geometry (Apple named no maneuver): OSM's lit
+        // lanes come from the name alone, and a few degrees of bend is within the noise, so
+        // only paint that unmistakably matches lights. "Keep on" lights nothing (a shallow
+        // exit reads as keep); a slight bend lights only slight or merge lanes on that side.
+        if !raw.hasPrefix(mapboxPrefix), let derived = maneuver, ["KEEP", "SLIGHT_LEFT", "SLIGHT_RIGHT"].contains(derived) {
+            guard derived != "KEEP" else { return [] }
+            let side: Set<Indication> = derived == "SLIGHT_LEFT" ? [.slightLeft, .mergeLeft] : [.slightRight, .mergeRight]
+            let parsed = raw.components(separatedBy: "|").map { $0.components(separatedBy: ";").compactMap(Indication.init(osm:)) }
+            guard (2...12).contains(parsed.count) else { return [] }
+            let lanes = parsed.enumerated().map { index, indications in
+                Lane(id: index, indications: indications.isEmpty ? [.none] : indications,
+                     isRecommended: indications.contains(where: side.contains))
+            }
+            return lanes.contains(where: \.isRecommended) ? lanes : []
         }
         if raw.hasPrefix(mapboxPrefix) {
             let lanes = parseMapbox(raw)
