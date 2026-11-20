@@ -179,6 +179,17 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         XCTAssertEqual(LaneGuidanceService.effectiveManeuver(nil, trace: trace), "SLIGHT_RIGHT")
     }
 
+    func testShallowParallelForkArmsGetDifferentStoreKeys() {
+        // Arms leaving at -3 and +3 degrees, which round to the same bearing buckets.
+        let approach: [CLLocationCoordinate2D] = line(from: CLLocationCoordinate2D(latitude: 28.4370, longitude: -81.3080), count: 17, bearing: 0)
+        let left: [CLLocationCoordinate2D] = Array(line(from: junction, count: 16, bearing: 357).dropFirst())
+        let right: [CLLocationCoordinate2D] = Array(line(from: junction, count: 16, bearing: 3).dropFirst())
+        let a = LaneGuidanceService.junctionTrace(approach + left, pivot: 16, around: junction)
+        let b = LaneGuidanceService.junctionTrace(approach + right, pivot: 16, around: junction)
+        XCTAssertNotEqual(LaneGuidanceService.storeKey(at: junction, bearing: 0, maneuver: nil, trace: a),
+                          LaneGuidanceService.storeKey(at: junction, bearing: 0, maneuver: nil, trace: b))
+    }
+
     @MainActor func testRampAcceptsSameSideLane() {
         let raw = LaneGuidanceService.mapboxPrefix + "straight|straight|slight right*"
         XCTAssertFalse(LaneGuidanceService.parse(raw, for: "RAMP_RIGHT").isEmpty)

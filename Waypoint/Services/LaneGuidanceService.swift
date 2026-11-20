@@ -127,6 +127,7 @@ final class LaneGuidanceService {
     private var inFlightKey: Key?
     private var loadedGeometry: Int?
     private var inFlightToken: UUID?
+    private var activeLoad: UUID?
 
     /// Cheap identity for a route's line and the maneuver's place on it.
     nonisolated static func fingerprint(_ route: [CLLocationCoordinate2D], pivot: Int?) -> Int {
@@ -148,7 +149,7 @@ final class LaneGuidanceService {
     /// Fresh for 30 days, kept for 90, so an expired junction's arrows can go up immediately
     /// while the current markings are fetched underneath them.
     private static let laneCache = DiskCache<CachedLanes>(
-        name: "lane-guidance-mapbox-v3",
+        name: "lane-guidance-mapbox-v4",
         ttl: 30 * 24 * 3600,
         retention: 90 * 24 * 3600
     )
@@ -167,7 +168,18 @@ final class LaneGuidanceService {
     /// ~11m of latitude, and 15° of approach. Fine enough that the two directions through a
     /// junction stay separate answers, coarse enough that arriving a few metres off the last
     /// drive's line still hits.
-    private static func cacheKey(at coordinate: CLLocationCoordinate2D, bearing: CLLocationDirection?) -> String {
+    /// The stored-answer key: the junction, the way in, the way out near and far, where the
+    /// way out is 150 m on, and the turn as worked out — so two turns there never share one.
+    nonisolated static func storeKey(at coordinate: CLLocationCoordinate2D, bearing: CLLocationDirection?,
+                                     maneuver: String?, trace: Trace?) -> String {
+        cacheKey(at: coordinate, bearing: trace?.inBearing ?? bearing)
+            + "|out:" + (trace.map { String(Int(($0.outBearing / 10).rounded()) * 10 % 360) } ?? "-")
+            + "|near:" + (trace.map { String(Int(($0.sideBearing / 10).rounded()) * 10 % 360) } ?? "-")
+            + "|arm:" + (trace?.armSignature ?? "-")
+            + "|" + (effectiveManeuver(maneuver, trace: trace) ?? "-")
+    }
+
+    nonisolated private static func cacheKey(at coordinate: CLLocationCoordinate2D, bearing: CLLocationDirection?) -> String {
         let latitude = (coordinate.latitude * 10_000).rounded() / 10_000
         let longitude = (coordinate.longitude * 10_000).rounded() / 10_000
         let heading = bearing.map { Int(($0 / 15).rounded()) * 15 % 360 } ?? -1
@@ -194,6 +206,8 @@ final class LaneGuidanceService {
         traceMemo = nil
         inFlightKey = nil
         inFlightToken = nil
+        activeLoad = nil
+        loadedGeometry = nil
         inFlight?.cancel()
         inFlight = nil
         lanes = []
@@ -231,7 +245,7 @@ final class LaneGuidanceService {
         if loadedGeometry != geometry, loaded == key || inFlightKey == key {
             // Whatever was asked about the old line is void: its answer must not land.
             lanes = []; loaded = nil; staleRetry = nil; traceMemo = nil
-            inFlight?.cancel(); inFlight = nil; inFlightKey = nil; inFlightToken = nil
+            inFlight?.cancel(); inFlight = nil; inFlightKey = nil; inFlightToken = nil; activeLoad = nil
         }
         loadedGeometry = geometry
         // A shown stale strip whose refresh failed may try again once its wait is over.
@@ -263,6 +277,7 @@ final class LaneGuidanceService {
         lanes = []
         loaded = nil
         staleRetry = nil
+        activeLoad = nil
     }
 
     private func load(
@@ -292,10 +307,7 @@ final class LaneGuidanceService {
             let trace = Self.junctionTrace(route, pivot: pivotIndex, around: coordinate)
             // The way out both near (60 m) and far (200 m), and the turn as worked out, so two
             // fork arms that run side by side further on still get separate entries.
-            let cacheKey = Self.cacheKey(at: coordinate, bearing: trace?.inBearing ?? bearing)
-                + "|out:" + (trace.map { String(Int(($0.outBearing / 10).rounded()) * 10 % 360) } ?? "-")
-                + "|near:" + (trace.map { String(Int(($0.sideBearing / 10).rounded()) * 10 % 360) } ?? "-")
-                + "|" + (Self.effectiveManeuver(maneuver, trace: trace) ?? "-")
+            let cacheKey = Self.storeKey(at: coordinate, bearing: bearing, maneuver: maneuver, trace: trace)
             // Only an answer from navigation's own index is kept; a guess is redone next fix.
             if pivotIndex != nil, trace != nil { traceMemo = (key, loadedGeometry ?? 0, trace, cacheKey) }
             memo = (trace, cacheKey)
@@ -314,12 +326,14 @@ final class LaneGuidanceService {
             // Only the refresh is due; the stale strip is already up.
             if let until = retryAfter[cacheKey], Date() < until { return }
         }
-        // Without the turn's geometry the key cannot tell this route's turn from another's, so
-        // an answer is shown but never written down.
         var showingStale = staleRetry == key
-        if staleRetry != key, let cached = await Self.laneCache.cached(forKey: cacheKey) {
-            // The line may have changed while the disk was read.
-            guard loadedGeometry == geometry else { return }
+        // This load's identity: geometry changes, resets and clears void it, and nothing this
+        // load does after an await (hit or miss) happens unless it still holds it.
+        let load = UUID()
+        activeLoad = load
+        let cached = staleRetry != key ? await Self.laneCache.cached(forKey: cacheKey) : nil
+        guard activeLoad == load, loadedGeometry == geometry, !Task.isCancelled else { return }
+        if let cached {
             loaded = key
             lanes = cached.value.raw.map { Self.parse($0, for: maneuver) } ?? []
             // Fresh is the whole answer. An expired entry still goes up straight away — junctions
@@ -453,6 +467,9 @@ final class LaneGuidanceService {
         /// The way out ~60 m on: which side the road leaves to. The 200 m chord can flip on a
         /// jughandle or an S-curve ramp, so it is kept for the cache key only.
         let sideBearing: Double
+        /// Where the way out is 150 m on, to ~11 m: two arms of a shallow fork that point the
+        /// same way by then are still metres apart, so they never share a stored answer.
+        let armSignature: String
     }
 
     /// The route around the maneuver at `pivot` (its index on the route, from navigation),
@@ -531,8 +548,10 @@ final class LaneGuidanceService {
         }
         let before = point(at: -40), after = point(at: 200), near = point(at: 60)
         guard distance(before, route[nearest]) > 5, distance(route[nearest], after) > 5, distance(route[nearest], near) > 5 else { return nil }
+        let arm = point(at: 150)
         return Trace(path: path, inBearing: bearing(before, route[nearest]), outBearing: bearing(route[nearest], after),
-                     sideBearing: bearing(route[nearest], near))
+                     sideBearing: bearing(route[nearest], near),
+                     armSignature: String(format: "%.4f,%.4f", arm.latitude, arm.longitude))
     }
 
     nonisolated static func approachPath(_ route: [CLLocationCoordinate2D], around coordinate: CLLocationCoordinate2D,
