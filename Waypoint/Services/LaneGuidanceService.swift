@@ -408,7 +408,8 @@ final class LaneGuidanceService {
             // Only the request that still owns the slot, for the line still on show, publishes.
             let owns = !Task.isCancelled && self.inFlightToken == token && self.loadedGeometry == geometry
             if owns, staleRetry == key, loaded == key { staleRetry = nil }
-            if trace != nil { await Self.laneCache.store(CachedLanes(raw: raw), forKey: cacheKey) }
+            // An answer for a line no longer on show is not written down either.
+            if owns, trace != nil { await Self.laneCache.store(CachedLanes(raw: raw), forKey: cacheKey) }
             guard owns, !Task.isCancelled, self.inFlightToken == token, loaded == key else { return }
             lanes = raw.map { Self.parse($0, for: maneuver) } ?? []
         }

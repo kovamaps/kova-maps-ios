@@ -116,6 +116,8 @@ final class SpeedLimitService {
     }
 
     #if DEBUG
+    var jumpReaskPendingForTesting: Bool { jumpReaskPending }
+
     /// Puts a limit up as confirmed now, for tests.
     func setLimitForTesting(_ kph: Int) {
         accept(kph, askedAt: travelled, askedTime: now(), generation: answerGeneration)

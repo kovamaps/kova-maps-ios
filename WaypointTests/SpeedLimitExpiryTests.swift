@@ -79,4 +79,25 @@ final class SpeedLimitExpiryTests: XCTestCase {
         service.expireIfUnconfirmed(at: fix(2_000, at: 1, speed: 20))
         XCTAssertEqual(service.speedLimitKph, 60)
     }
+
+    func testFutureStampedFixIsRejected() {
+        clock = t0
+        XCTAssertFalse(service.expireIfUnconfirmed(at: fix(0, at: 60, speed: 20)))
+    }
+
+    func testSecondJumpInCooldownStillOwesALookup() {
+        service.setLimitForTesting(60)
+        clock = t0
+        service.expireIfUnconfirmed(at: fix(0, at: 0, speed: 0))
+        clock = t0.addingTimeInterval(1)
+        service.expireIfUnconfirmed(at: fix(120, at: 1, speed: 0))    // jump, re-ask now
+        clock = t0.addingTimeInterval(2)
+        service.expireIfUnconfirmed(at: fix(0, at: 2, speed: 0))      // jump back, in cooldown
+        XCTAssertTrue(service.jumpReaskPendingForTesting)
+        clock = t0.addingTimeInterval(13)
+        service.expireIfUnconfirmed(at: fix(0, at: 13, speed: 0))     // cooldown over: paid
+        XCTAssertFalse(service.jumpReaskPendingForTesting)
+        // The sign stayed up throughout: a jump is not a reason to clear it.
+        XCTAssertEqual(service.speedLimitKph, 60)
+    }
 }
