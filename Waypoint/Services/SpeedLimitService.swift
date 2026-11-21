@@ -118,6 +118,11 @@ final class SpeedLimitService {
     #if DEBUG
     var jumpReaskPendingForTesting: Bool { jumpReaskPending }
 
+    func localLimitForTesting(table: [RoadSegment], at coordinate: CLLocationCoordinate2D) -> Int? {
+        self.table = table
+        return localLimit(at: coordinate)
+    }
+
     /// Puts a limit up as confirmed now, for tests.
     func setLimitForTesting(_ kph: Int) {
         accept(kph, askedAt: travelled, askedTime: now(), generation: answerGeneration)
@@ -606,6 +611,9 @@ final class SpeedLimitService {
 
     /// The posted limit for the road the driver is on, from the prefetched table, or nil when the
     /// table has nothing near enough to be about this road.
+    /// Two table lines this close in distance from the car are taken to be the same road.
+    nonisolated static let sameRoadMetres: Double = 6
+
     private func localLimit(at coordinate: CLLocationCoordinate2D) -> Int? {
         guard !table.isEmpty else { return nil }
         let point = MKMapPoint(coordinate)
@@ -622,9 +630,12 @@ final class SpeedLimitService {
             guard segment.bounds.intersects(search) else { continue }
             let distance = Self.distance(from: coordinate, to: segment.coordinates)
             guard distance <= 25 else { continue }
-            // City data wins ties outright; otherwise the nearer road is the one being driven.
+            // City data wins when both lines are the same road (within a few metres of each
+            // other); a road clearly farther away is a different road, however good its data, so
+            // a highway beside a frontage road never lends the frontage road its limit.
             let beatsCurrent = best.map { current in
-                segment.tier != current.tier ? segment.tier > current.tier : distance < current.distance
+                let sameRoad = abs(distance - current.distance) <= Self.sameRoadMetres
+                return sameRoad && segment.tier != current.tier ? segment.tier > current.tier : distance < current.distance
             } ?? true
             if beatsCurrent { best = (distance, segment.tier, segment.kph) }
         }
@@ -1121,11 +1132,18 @@ final class SpeedLimitService {
         }
     }
 
+    /// The road under the car among nearby tagged ways: the nearest one, and only where two are
+    /// equally near (an intersection, or one road drawn twice) the higher-class road.
+    nonisolated static func pickLiveRoad(_ candidates: [(distance: Double, rank: Int, kph: Int)]) -> (distance: Double, rank: Int, kph: Int)? {
+        guard let nearest = candidates.map(\.distance).min() else { return nil }
+        return candidates.filter { $0.distance - nearest <= sameRoadMetres }.max { $0.rank < $1.rank }
+    }
+
     private func openStreetMapSpeedLimit(around coordinate: CLLocationCoordinate2D) async -> Lookup {
         // 25m radius keeps this to the road actually being driven rather than pulling in the
         // cross street at an intersection.
         let query = """
-        [out:json][timeout:10];way(around:25,\(coordinate.latitude),\(coordinate.longitude))["maxspeed"];out tags 5;
+        [out:json][timeout:10];way(around:25,\(coordinate.latitude),\(coordinate.longitude))["maxspeed"];out tags geom 10;
         """
         guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return .failed }
         var request = URLRequest(url: url)
@@ -1145,15 +1163,13 @@ final class SpeedLimitService {
             guard !Task.isCancelled else { return .failed }
             let decoded = try JSONDecoder().decode(OverpassResponse.self, from: data)
 
-            // Prefer the highest-classification road nearby: at an intersection the driver is far
-            // more likely to be on the arterial than the side street.
-            let best = decoded.elements
-                .compactMap { element -> (rank: Int, kph: Int)? in
-                    guard let raw = element.tags?["maxspeed"],
-                          let kph = Self.parseMaxspeed(raw) else { return nil }
-                    return (Self.roadRank(element.tags?["highway"]), kph)
-                }
-                .max { $0.rank < $1.rank }
+            let candidates = decoded.elements.compactMap { element -> (distance: Double, rank: Int, kph: Int)? in
+                guard let raw = element.tags?["maxspeed"], let kph = Self.parseMaxspeed(raw),
+                      let geometry = element.geometry, !geometry.isEmpty else { return nil }
+                let line = geometry.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+                return (Self.distance(from: coordinate, to: line), Self.roadRank(element.tags?["highway"]), kph)
+            }
+            let best = Self.pickLiveRoad(candidates)
 
             return best.map { .found($0.kph) } ?? .noData
         } catch {
@@ -1161,13 +1177,13 @@ final class SpeedLimitService {
         }
     }
 
-    /// NYC DOT posts limits per street centreline segment. A 60m circle is wide enough to catch
-    /// the segment when GPS puts you slightly off the centreline, narrow enough not to reach the
-    /// next street over.
+    /// NYC DOT posts limits per street centreline segment. A 20 m circle reaches the centreline
+    /// from a matched position on the road without taking in the next street over (60 m did,
+    /// and the lowest limit among them could be another street's).
     private func nycSpeedLimit(around coordinate: CLLocationCoordinate2D) async -> Lookup {
         var components = URLComponents(string: "https://data.cityofnewyork.us/resource/5mad-ntua.json")
         components?.queryItems = [
-            URLQueryItem(name: "$where", value: "within_circle(the_geom, \(coordinate.latitude), \(coordinate.longitude), 60)"),
+            URLQueryItem(name: "$where", value: "within_circle(the_geom, \(coordinate.latitude), \(coordinate.longitude), 20)"),
             URLQueryItem(name: "$select", value: "postvz_sl"),
             URLQueryItem(name: "$limit", value: "5")
         ]
@@ -1231,6 +1247,8 @@ final class SpeedLimitService {
         let elements: [Element]
         struct Element: Decodable {
             let tags: [String: String]?
+            let geometry: [Point]?
+            struct Point: Decodable { let lat: Double; let lon: Double }
         }
     }
 }

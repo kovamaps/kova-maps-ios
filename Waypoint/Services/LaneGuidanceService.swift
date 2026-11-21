@@ -648,6 +648,9 @@ final class LaneGuidanceService {
 
     /// The lanes Mapbox gives for the intersection at the junction, encoded for the cache as
     /// `mapbox:left|straight*|straight;right*` (a star marks a lane that serves the route).
+    /// Farthest apart the entry node and the junction node of one divided junction can be.
+    nonisolated static let entryNodeMetres: Double = 15
+
     nonisolated static func mapboxRaw(from data: Data, at coordinate: CLLocationCoordinate2D) throws -> String? {
         let decoded = try JSONDecoder().decode(MapboxMatching.self, from: data)
         // NoMatch / NoSegment say the trace could not be matched, not that there are no lanes.
@@ -656,13 +659,13 @@ final class LaneGuidanceService {
         // The intersection at the junction itself, chosen before looking at lanes: picking the
         // nearest one *with* lanes let a junction 20 m on lend its arrows to this turn.
         // In trace order, so "before the junction" means something.
-        var all: [(distance: Double, lanes: [MapboxMatching.LaneInfo]?)] = []
+        var all: [(distance: Double, location: CLLocation, lanes: [MapboxMatching.LaneInfo]?)] = []
         for matching in decoded.matchings ?? [] {
             for leg in matching.legs {
                 for step in leg.steps {
                     for intersection in step.intersections ?? [] where intersection.location.count == 2 {
-                        let d = CLLocation(latitude: intersection.location[1], longitude: intersection.location[0]).distance(from: target)
-                        all.append((d, intersection.lanes))
+                        let here = CLLocation(latitude: intersection.location[1], longitude: intersection.location[0])
+                        all.append((here.distance(from: target), here, intersection.lanes))
                     }
                 }
             }
@@ -672,8 +675,18 @@ final class LaneGuidanceService {
         }
         // A divided junction has several nodes: the lanes sit on the entry node, which can be
         // a little before the nearest one. Never one after it.
-        let chosen = all[k].lanes != nil ? k
-            : (all[..<k].indices.reversed().first { all[$0].lanes != nil && all[$0].distance <= 30 } ?? k)
+        // Only the node just before it, and only as close as the two halves of one divided road
+        // (`entryNodeMetres`): a junction 20 m back is a separate junction whose lanes were lit
+        // for going through it, not for this turn.
+        let chosen: Int
+        if all[k].lanes != nil {
+            chosen = k
+        } else if k > 0, all[k - 1].lanes != nil, all[k - 1].distance <= 30,
+                  all[k - 1].location.distance(from: all[k].location) <= entryNodeMetres {
+            chosen = k - 1
+        } else {
+            chosen = k
+        }
         guard let lanes = all[chosen].lanes, lanes.count >= 2 else { return nil }
         // Mapbox's preferred lanes (`active`) when it names them, else every lane that works.
         let preferred = lanes.contains { $0.active == true }
@@ -736,6 +749,9 @@ final class LaneGuidanceService {
             guard let nearest = points.indices.min(by: {
                 junction.distance(to: points[$0]) < junction.distance(to: points[$1])
             }) else { continue }
+            // The approach meets the junction: a road that only passes within the query radius
+            // (a frontage road alongside) has its own lanes, not these.
+            guard junction.distance(to: points[nearest]) <= 8 else { continue }
             let ahead = min(nearest + 1, points.count - 1)
             let behind = max(nearest - 1, 0)
             guard ahead != behind else { continue }
@@ -767,6 +783,9 @@ final class LaneGuidanceService {
             // The approach ends at the junction; the road out of it starts there and runs away.
             let terminal = runsForward ? points[points.count - 1] : points[0]
             let score = junction.distance(to: terminal)
+            // A way that ends well away from the junction is the road out of it (or another
+            // road), and its markings are for the next junction, not this one.
+            guard score <= 25 else { continue }
             if best == nil || score < best!.score {
                 best = (score, value)
             }

@@ -123,4 +123,36 @@ final class SpeedLimitExpiryTests: XCTestCase {
         service.reset()
         XCTAssertFalse(service.jumpReaskPendingForTesting)
     }
+
+    // MARK: Parallel roads
+
+    private func northSouthLine(metresEast: Double) -> [CLLocationCoordinate2D] {
+        let lon = -81.3 + metresEast / (111_320 * cos(28.4 * .pi / 180))
+        return [CLLocationCoordinate2D(latitude: 28.399, longitude: lon), CLLocationCoordinate2D(latitude: 28.401, longitude: lon)]
+    }
+
+    func testAuthoritativeHighwayBesideDoesNotOverrideFrontageRoad() {
+        let car = CLLocationCoordinate2D(latitude: 28.4, longitude: -81.3)
+        let table = [
+            SpeedLimitService.RoadSegment(coordinates: northSouthLine(metresEast: 0), kph: 40, isAuthoritative: false),
+            SpeedLimitService.RoadSegment(coordinates: northSouthLine(metresEast: 20), kph: 100, isAuthoritative: true),
+        ]
+        XCTAssertEqual(service.localLimitForTesting(table: table, at: car), 40)
+    }
+
+    func testAuthoritativeWinsForTheSameRoad() {
+        let car = CLLocationCoordinate2D(latitude: 28.4, longitude: -81.3)
+        let table = [
+            SpeedLimitService.RoadSegment(coordinates: northSouthLine(metresEast: 1), kph: 40, isAuthoritative: false),
+            SpeedLimitService.RoadSegment(coordinates: northSouthLine(metresEast: 4), kph: 45, isAuthoritative: true),
+        ]
+        XCTAssertEqual(service.localLimitForTesting(table: table, at: car), 45)
+    }
+
+    func testLiveLookupTakesTheRoadUnderTheCar() {
+        // Residential road under the car, motorway 20 m away.
+        XCTAssertEqual(SpeedLimitService.pickLiveRoad([(1, 1, 40), (20, 6, 105)])?.kph, 40)
+        // At a junction both are under the car: the bigger road.
+        XCTAssertEqual(SpeedLimitService.pickLiveRoad([(1, 1, 40), (3, 6, 105)])?.kph, 105)
+    }
 }

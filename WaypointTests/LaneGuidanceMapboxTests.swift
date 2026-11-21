@@ -21,6 +21,24 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         XCTAssertNil(try LaneGuidanceService.mapboxRaw(from: data, at: junction))
     }
 
+    func testSeparateJunctionBeforeDoesNotLendLanes() throws {
+        // Junction A ~22 m before B (the turn), lit for going straight at A; B has none.
+        let data = response([
+            #"{"location":[-81.3080,28.4398],"lanes":[{"valid":true,"indications":["straight"]},{"valid":true,"indications":["straight","right"]}]}"#,
+            #"{"location":[-81.3080,28.4400]}"#,
+        ])
+        XCTAssertNil(try LaneGuidanceService.mapboxRaw(from: data, at: junction))
+    }
+
+    func testEntryNodeOfDividedJunctionLendsLanes() throws {
+        // The entry node ~11 m before the junction node: one divided junction.
+        let data = response([
+            #"{"location":[-81.3080,28.4399],"lanes":[{"valid":false,"indications":["straight"]},{"valid":true,"indications":["right"]}]}"#,
+            #"{"location":[-81.3080,28.4400]}"#,
+        ])
+        XCTAssertEqual(try LaneGuidanceService.mapboxRaw(from: data, at: junction), "mapbox:straight|right*")
+    }
+
     func testNoLitLaneIsInconclusive() {
         // Not "no lanes here": it must not be cached as an answer.
         let data = response([
