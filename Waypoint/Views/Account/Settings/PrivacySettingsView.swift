@@ -45,7 +45,7 @@ struct PrivacySettingsView: View {
             }
 
             Section {
-                LabeledContent("Cached Data", value: cacheBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "…")
+                LabeledContent("Place Data & Photos", value: cacheBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "…")
                 Button(role: .destructive) { isConfirmingClearCache = true } label: {
                     HStack {
                         Text("Clear Cache")
@@ -62,9 +62,8 @@ struct PrivacySettingsView: View {
             } header: {
                 Text("Storage")
             } footer: {
-                Text(NavigationViewModel.shared.isActive
-                     ? "Clear Cache is available once the trip ends. Offline maps are managed in Settings → Map → Offline Maps."
-                     : "Offline maps are managed in Settings → Map → Offline Maps.")
+                Text((NavigationViewModel.shared.isActive ? "Clear Cache is available once the trip ends. " : "")
+                     + "Clear Cache also empties the map tiles Mapbox keeps for areas you've browsed. Offline maps are managed in Settings → Map → Offline Maps.")
             }
 
             Section {
