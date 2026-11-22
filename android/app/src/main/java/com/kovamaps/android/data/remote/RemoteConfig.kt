@@ -528,7 +528,7 @@ data class RemoteMessage(
          * and the place of the last row that has one (usable as a message or not), which is
          * where the next page starts.
          */
-        data class Page(val messages: List<RemoteMessage>, val rows: Int, val last: MessageCursor? = null)
+        data class Page(val messages: List<RemoteMessage>, val rows: Int, val last: MessageCursor? = null, val first: MessageCursor? = null)
 
         /** Usable rows, oldest first. Anything that is not a list of rows gives no messages. */
         fun parse(text: String): List<RemoteMessage> = parsePage(text)?.messages.orEmpty()
@@ -547,11 +547,11 @@ data class RemoteMessage(
                     createdAt = obj["created_at"].string()?.let(RemoteConfig::date) ?: Instant.EPOCH,
                 )
             }.distinctBy { it.id }.sortedBy { it.createdAt }
-            val last = rows.asReversed().firstNotNullOfOrNull { row ->
-                val obj = row as? JsonObject ?: return@firstNotNullOfOrNull null
-                MessageCursor.of(obj["created_at"].string(), obj["id"].string())
+            fun place(row: JsonElement): MessageCursor? {
+                val obj = row as? JsonObject ?: return null
+                return MessageCursor.of(obj["created_at"].string(), obj["id"].string())
             }
-            return Page(messages, rows.size, last)
+            return Page(messages, rows.size, last = rows.asReversed().firstNotNullOfOrNull(::place), first = rows.firstNotNullOfOrNull(::place))
         }
 
         /** The messages not yet shown on this device, in the order given (oldest first). */
@@ -576,6 +576,17 @@ data class RemoteMessage(
  * way; it has been checked to be a date and [id] to be a UUID, so neither can break the filter.
  */
 data class MessageCursor(val createdAt: String, val id: String) {
+    /**
+     * Whether this place comes strictly after [other] in the list's order: a later instant, or
+     * the same instant and a greater id. Instants are compared, not their text, since the
+     * server may write the same moment with another offset or fewer digits.
+     */
+    fun isAfter(other: MessageCursor): Boolean {
+        val mine = RemoteConfig.date(createdAt) ?: return false
+        val theirs = RemoteConfig.date(other.createdAt) ?: return false
+        return mine > theirs || (mine == theirs && id > other.id)
+    }
+
     companion object {
         fun of(createdAt: String?, id: String?): MessageCursor? {
             val at = createdAt?.trim() ?: return null

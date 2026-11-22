@@ -5,6 +5,8 @@ import com.kovamaps.android.data.net.HttpException
 import com.kovamaps.android.data.net.HttpFetcher
 import com.kovamaps.android.data.remote.ClientReport
 import com.kovamaps.android.data.remote.MessageCursor
+import com.kovamaps.android.data.remote.RemoteConfigService
+import com.kovamaps.android.data.remote.RemoteStorage
 import com.kovamaps.android.data.remote.SupabaseRemoteTransport
 import com.kovamaps.android.data.sync.Account
 import com.kovamaps.android.data.sync.SupabaseBackend
@@ -133,6 +135,87 @@ class RemoteTransportTests {
         http.answer = { throw HttpException(401, "") }
         try { transport.config(); fail("expected the 401") } catch (e: HttpException) { assertEquals(401, e.code) }
         assertEquals(1, http.requests.size)
+    }
+
+    private class MemoryStorage : RemoteStorage {
+        val values = mutableMapOf<String, String>()
+        override fun get(key: String): String? = values[key]
+        override fun put(key: String, value: String?) { if (value == null) values.remove(key) else values[key] = value }
+    }
+
+    private fun kotlinx.coroutines.test.TestScope.service() =
+        RemoteConfigService(transport, MemoryStorage(), this, appVersion = "1.0.0", build = "7", osVersion = "Android 15", channel = "test", elapsedMillis = { 0L })
+
+    private fun rowId(n: Int) = "0e1c2b3a-0000-4000-9000-${n.toString().padStart(12, '0')}"
+    private fun at(n: Int) = java.time.Instant.parse("2026-11-01T00:00:00Z").plusSeconds(n * 60L).toString()
+    /** A row the app cannot show (no title) that still has its place in the server's order. */
+    private fun unusable(n: Int) = """{"id":"${rowId(n)}","body":"y","created_at":"${at(n)}"}"""
+    private fun message(n: Int) = """{"id":"${rowId(n)}","title":"M$n","body":"b","created_at":"${at(n)}"}"""
+    private fun rows(range: IntRange) = range.joinToString(",", "[", "]") { unusable(it) }
+    private val messageRequests get() = http.requests.filter { "/app_messages?" in it.url }
+
+    @Test fun theMessagesReplySaysHowManyRequestsItTook() = runTest {
+        signIn()
+        assertEquals(1, transport.messages(null).attempts)
+        http.answer = { if (it.headers["Authorization"] == "Bearer user-token") throw HttpException(401, "") else "[]" }
+        http.requests.clear()
+        assertEquals(2, transport.messages(null).attempts)
+        assertEquals(2, http.requests.size)
+
+        // With one request left there is no second attempt: the rejection is the answer.
+        http.requests.clear()
+        try { transport.messages(null, maxAttempts = 1); fail("expected the 401") } catch (e: HttpException) { assertEquals(401, e.code) }
+        assertEquals(1, http.requests.size)
+    }
+
+    @Test fun aWalkWhoseEveryPageIsRetriedAsAnonSendsNoMoreThanTheBudget() = runTest {
+        signIn()
+        // The session is rejected every time. The anon key gets a long run of rows the app
+        // cannot show, each page following the last, so the walk has no reason to stop early.
+        var page = 0
+        http.answer = { request ->
+            when {
+                "/app_messages?" !in request.url -> "[]"
+                request.headers["Authorization"] == "Bearer user-token" -> throw HttpException(401, "")
+                else -> rows(page * 20 + 1..page * 20 + 20).also { page++ }
+            }
+        }
+        val service = service()
+        service.refresh()
+        testScheduler.advanceUntilIdle()
+        val budget = RemoteConfigService.MAX_PAGES_PER_FETCH
+        assertEquals("every HTTP request counts, the anon retries included", budget, messageRequests.size)
+        assertEquals(budget / 2, messageRequests.count { it.headers["Authorization"] == "Bearer anon-key" })
+        // Each anon page was asked for after the last row of the one before.
+        assertTrue(messageRequests.last().url, messageRequests.last().url.contains("id.gt.%22${rowId((budget / 2 - 1) * 20)}%22"))
+    }
+
+    @Test fun aServerThatIgnoresTheCursorIsNotPublishedFrom() = runTest {
+        // Whatever is asked after, the same oldest rows come back, an unread message among them.
+        http.answer = { request ->
+            when {
+                "/app_messages?" !in request.url -> "[]"
+                "&or=" !in request.url -> rows(1..20)
+                else -> "[" + (1..19).joinToString(",") { unusable(it) } + "," + message(20) + "]"
+            }
+        }
+        val service = service()
+        service.refresh()
+        testScheduler.advanceUntilIdle()
+        assertEquals("the walk stops at the page that did not move on", 2, messageRequests.size)
+        assertTrue(service.state.value.pendingMessages.isEmpty())
+
+        // The same server with a page that does follow the cursor is shown.
+        http.answer = { request ->
+            when {
+                "/app_messages?" !in request.url -> "[]"
+                "&or=" !in request.url -> rows(1..20)
+                else -> "[${message(21)}]"
+            }
+        }
+        service.refresh(force = true)
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("M21"), service.state.value.pendingMessages.map { it.title })
     }
 
     @Test fun theCheckInFallsBackToTheDocumentedFieldsOnA404() = runTest {

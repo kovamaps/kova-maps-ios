@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.coroutineContext
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -45,6 +47,41 @@ class SyncCoordinator(
 
     val isConfigured: Boolean get() = backend.isConfigured
 
+    /**
+     * Who is signed in, and which sign-in this is. The number goes up every time the person
+     * changes (in, out, or someone else), so the same person signing out and back in is a new
+     * sign-in too: a pass belongs to the sign-in it started under, not to an account id.
+     */
+    private class SignIn(val account: Account?, val generation: Long)
+
+    /** Written only with [accountLock] held; read from anywhere. */
+    @Volatile private var signIn = SignIn(null, 0)
+
+    /**
+     * Held to change who is signed in, and by a pass from its last check of the sign-in to the
+     * end of its writes (the lists, the push, the base). So a pass either commits whole for the
+     * sign-in it started under, or sees that the sign-in changed and writes nothing. The pull
+     * is made outside it: a sign-out is heard at once however long a pull hangs.
+     */
+    private val accountLock = Mutex()
+
+    /**
+     * Makes [next] the signed-in account. Call with [accountLock] held. A different person (or
+     * nobody) is a new generation, which also ends the retry the old one was waiting on.
+     * Returns whether a new person is now signed in.
+     */
+    private fun changeAccount(next: Account?): Boolean {
+        val changed = next?.id != signIn.account?.id
+        if (changed) {
+            signIn = SignIn(next, signIn.generation + 1)
+            synchronized(retryLock) { retry?.cancel(); retry = null }
+        } else {
+            signIn = SignIn(next, signIn.generation)
+        }
+        _account.value = next
+        return changed && next != null
+    }
+
     private val passMutex = Mutex()
     /** A pass was asked for and has not started. Atomic: asked from any thread, taken by the pass loop. */
     private val passRequested = AtomicBoolean(false)
@@ -56,14 +93,14 @@ class SyncCoordinator(
             backend.sessionStatus.collect { status ->
                 when (status) {
                     is SessionStatus.Authenticated -> {
-                        val previous = _account.value?.id
-                        _account.value = backend.currentAccount()
+                        val next = backend.currentAccount()
+                        val isNewSignIn = accountLock.withLock { changeAccount(next) }
                         // Asked for, never waited for: this collector has to stay free to hear
                         // the next sign-in or sign-out while a pull hangs, or the pass in the
                         // air would go on believing in an account that has already left.
-                        if (_account.value?.id != previous) requestSync()
+                        if (isNewSignIn) requestSync()
                     }
-                    is SessionStatus.NotAuthenticated -> _account.value = null
+                    is SessionStatus.NotAuthenticated -> accountLock.withLock { changeAccount(null) }
                     else -> Unit
                 }
             }
@@ -112,18 +149,25 @@ class SyncCoordinator(
     }
 
     suspend fun signOut() {
-        _account.value?.let { store.clearSyncBase(it.id) }
+        // Under the lock, so a pass in the middle of its writes finishes them first and none
+        // starts them after: the base cleared here is not saved back by a pass still in the air.
+        accountLock.withLock {
+            val leaving = signIn.account
+            changeAccount(null)
+            leaving?.let { store.clearSyncBase(it.id) }
+        }
         runCatching { backend.signOut() }
-        _account.value = null
         _status.value = Status.Idle
     }
 
     /** Throws, and leaves the user signed in, if the server could not delete the account. */
     suspend fun deleteAccount() {
-        val account = _account.value ?: return
+        val account = signIn.account ?: return
         backend.deleteAccount()
-        store.clearSyncBase(account.id)
-        _account.value = null
+        accountLock.withLock {
+            if (signIn.account?.id == account.id) changeAccount(null)
+            store.clearSyncBase(account.id)
+        }
         _status.value = Status.Idle
     }
 
@@ -133,7 +177,7 @@ class SyncCoordinator(
      * stops because the account changed under it must still leave the new account synced.
      */
     suspend fun sync() {
-        if (_account.value == null) return
+        if (signIn.account == null) return
         if (!backend.isConfigured) return
         // Tower's switch (or maintenance): no pull and no push. Local edits wait for the next pass.
         if (!allowed) return
@@ -143,87 +187,106 @@ class SyncCoordinator(
         // up here. Whoever holds the lock does the same, so no request is ever left behind.
         while (passRequested.get()) {
             if (!passMutex.tryLock()) return
+            var cancelled = false
             try {
                 while (passRequested.getAndSet(false)) {
                     // Read now, not when the request was made: this may be the next account's pass.
-                    val account = _account.value ?: break
+                    val current = signIn
+                    if (current.account == null) break
                     if (!allowed) break
-                    if (pass(account) == PassEnd.FAILED && _account.value?.id == account.id) {
-                        // The same account would only fail the same way again straight away,
+                    if (pass(current) == PassEnd.FAILED && signIn.generation == current.generation) {
+                        // The same sign-in would only fail the same way again straight away,
                         // so this loop stops. But a request that arrived during the failed
                         // pass (an edit, most likely) was never answered: it gets one more
                         // pass after a short wait, instead of being dropped until the next
                         // edit or return to the app.
-                        if (passRequested.getAndSet(false)) retryLater(account.id)
+                        if (passRequested.getAndSet(false) && !retryLater(current.generation)) {
+                            // Someone else signed in between the check above and here, so the
+                            // request just taken may be theirs. It goes back, for their pass.
+                            passRequested.set(true)
+                            continue
+                        }
                         break
                     }
                 }
             } catch (e: CancellationException) {
-                // Whoever called this was cancelled while holding the lock. A request queued
-                // behind it found the lock held and left, counting on this loop: it is handed
-                // to the coordinator's own scope instead of being left with nobody to run it.
-                if (passRequested.get()) requestSync()
+                cancelled = true
                 throw e
             } finally {
                 passMutex.unlock()
+                // Whoever called this was cancelled while holding the lock. A request queued
+                // behind it found the lock held and left, counting on this loop: it is handed
+                // to the coordinator's own scope instead of being left with nobody to run it.
+                // Only once the lock is free: a worker started while it was still held could
+                // find it held, leave as well, and the request would be lost for good.
+                if (cancelled && passRequested.get()) requestSync()
             }
         }
     }
 
+    private val retryLock = Any()
+    /** Guarded by [retryLock]. Belongs to one sign-in: [changeAccount] cancels it for the next. */
     private var retry: Job? = null
 
     /**
-     * One retry, [RETRY_BACKOFF_MILLIS] from now, for the account whose pass failed with a
-     * request waiting. Only ever called with the pass lock held, so one at a time; a retry
-     * already waiting covers the new request too. A retry that fails with nothing new asked
-     * during it schedules nothing, so this cannot loop on a server that is down.
+     * One retry, [RETRY_BACKOFF_MILLIS] from now, for the sign-in whose pass failed with a
+     * request waiting; a retry already waiting covers the new request too. A new sign-in ends
+     * the old one's retry, so the timer found waiting here is always this sign-in's own, and
+     * one account's wait never stands in for another's. A retry that fails with nothing new
+     * asked during it schedules nothing, so this cannot loop on a server that is down.
+     *
+     * Returns false, scheduling nothing, when [generation] is no longer the sign-in.
      */
-    private fun retryLater(accountId: String) {
-        if (retry?.isActive == true) return
+    private fun retryLater(generation: Long): Boolean = synchronized(retryLock) {
+        if (signIn.generation != generation) return false
+        if (retry?.isActive == true) return true
         retry = scope.launch {
             delay(RETRY_BACKOFF_MILLIS)
-            retry = null
-            if (_account.value?.id == accountId) sync()
+            val me = coroutineContext[Job]
+            synchronized(retryLock) { if (retry === me) retry = null }
+            if (signIn.generation == generation) sync()
         }
+        true
     }
 
     private enum class PassEnd { DONE, STOPPED, FAILED }
 
-    /** Whether [account] is still the one signed in. Asked after every wait and before every write. */
-    private fun stillSignedIn(account: Account): Boolean = _account.value?.id == account.id
+    /** Whether [started] is still the sign-in. Asked after every wait and before every write. */
+    private fun isCurrent(started: SignIn): Boolean = signIn.generation == started.generation
 
-    private suspend fun pass(account: Account): PassEnd {
+    private suspend fun pass(started: SignIn): PassEnd {
+        val account = started.account ?: return PassEnd.STOPPED
         _status.value = Status.Syncing
         try {
             if (!store.loaded.value) store.loaded.first { it }
             // Asked again after every wait: the switch can go off (or maintenance come
             // on) while a step is suspended, and a pass that started allowed must not
-            // then start a request. The same for the account: whoever was signed in when
+            // then start a request. The same for the sign-in: whoever was signed in when
             // the step began may have signed out, or someone else in, by the time it ends.
-            if (!stillSignedIn(account)) return paused()
+            if (!isCurrent(started)) return paused()
             if (!allowed) return paused()
             val remote = backend.pull(account.id)
-            if (!stillSignedIn(account)) return paused()
+            if (!isCurrent(started)) return paused()
             // A pull that was already in the air is let finish; nothing is done with it.
             if (!allowed) return paused()
             val base = store.syncBase(account.id)
-            if (!stillSignedIn(account)) return paused()
-            // Read after the last wait, so the merge is of the lists as they are now, and
-            // nothing suspends between here and the write below.
-            val local = SyncSnapshot(store.favorites.value, store.recents.value, LocalStore.isoNow())
-            val merged = SyncSnapshot.merged(local, remote, base, LocalStore.isoNow())
-            // One account's places must never be written into the lists of the next.
-            if (!stillSignedIn(account)) return paused()
-            if (!merged.hasSameContent(local)) store.applySynced(merged.favorites, merged.recents)
-            if (!merged.hasSameContent(remote)) {
-                // The base is left as it was, so the next allowed pass merges and pushes this again.
+            // Everything written from here on is written with the sign-in held still: nobody
+            // can sign out, or in, between the check below and the last write.
+            accountLock.withLock {
+                // One account's places must never be written into the lists of the next.
+                if (!isCurrent(started)) return paused()
+                // The switch may have gone off while the base was being read. Nothing has
+                // been written yet, so the pass stops whole: no merge into the lists either.
                 if (!allowed) return paused()
-                if (!stillSignedIn(account)) return paused()
-                backend.push(merged, account.id)
+                // Read after the last wait, so the merge is of the lists as they are now.
+                val local = SyncSnapshot(store.favorites.value, store.recents.value, LocalStore.isoNow())
+                val merged = SyncSnapshot.merged(local, remote, base, LocalStore.isoNow())
+                if (!merged.hasSameContent(local)) store.applySynced(merged.favorites, merged.recents)
+                if (!merged.hasSameContent(remote)) backend.push(merged, account.id)
+                // Still this sign-in, the lock having been held through the push: a sign-out
+                // made meanwhile clears the base after this save, never before it.
+                store.saveSyncBase(account.id, merged)
             }
-            // Keyed by account, and true of that account's server row whoever is here now.
-            store.saveSyncBase(account.id, merged)
-            if (!stillSignedIn(account)) return paused()
             _status.value = Status.Idle
             return PassEnd.DONE
         } catch (e: CancellationException) {

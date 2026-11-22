@@ -517,7 +517,11 @@ class RemoteConfigTests {
         val reads = mutableListOf<String>()
         val readsBy = mutableListOf<Pair<String, String>>()
         override suspend fun config(): String { configCalls++; return config.invoke() }
-        override suspend fun messages(after: MessageCursor?): MessagesReply {
+        /** How many HTTP requests each call is said to have taken. */
+        var attemptsPerCall = 1
+        val allowed = mutableListOf<Int>()
+        override suspend fun messages(after: MessageCursor?, maxAttempts: Int): MessagesReply {
+            allowed += maxAttempts
             beforeRequest(messageCalls)
             messageCalls++
             cursors += after
@@ -525,7 +529,7 @@ class RemoteConfigTests {
             val rows = server
             if (rows == null) {
                 offsets += if (after == null) 0 else -1
-                return MessagesReply(messages.invoke(), asked)
+                return MessagesReply(messages.invoke(), asked, attemptsPerCall)
             }
             // The keyset filter as the database applies it: (created_at, id) greater than the cursor's.
             val later = rows.filter { row ->
@@ -535,7 +539,7 @@ class RemoteConfigTests {
                 place.first > cursor.first || (place.first == cursor.first && place.second > cursor.second)
             }
             offsets += rows.size - later.size
-            return MessagesReply(later.take(RemoteMessage.PAGE_SIZE).joinToString(",", "[", "]"), asked)
+            return MessagesReply(later.take(RemoteMessage.PAGE_SIZE).joinToString(",", "[", "]"), asked, attemptsPerCall)
         }
         private fun place(row: String): Pair<Instant, String> {
             val obj = kotlinx.serialization.json.Json.parseToJsonElement(row) as kotlinx.serialization.json.JsonObject
@@ -1251,6 +1255,76 @@ class RemoteConfigTests {
         advanceUntilIdle()
         assertEquals(2, transport.messageCalls)
         assertEquals(3, service.state.value.pendingMessages.size)
+    }
+
+    @Test fun aPageThatDoesNotLieAfterThePlaceAskedForIsNotShown() = runTest {
+        // The second request asks for the rows after the 20th. A server that ignores that and
+        // answers from the start again sends a full page that happens to hold an unread row.
+        val transport = FakeTransport().apply {
+            messages = { if (cursors.last() == null) (1..20).joinToString(",", "[", "]") { unusable(it) } else ((1..19).map(::unusable) + row(20, "Not after")).joinToString(",", "[", "]") }
+        }
+        val service = service(transport)
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals(2, transport.messageCalls)
+        assertTrue("nothing is shown from a page the cursor did not move past", service.state.value.pendingMessages.isEmpty())
+
+        // The same for a page that starts after the place but ends before it (out of order).
+        transport.messages = { if (transport.cursors.last() == null) (1..20).joinToString(",", "[", "]") { unusable(it) } else (listOf(row(30, "After")) + (1..19).map(::unusable)).joinToString(",", "[", "]") }
+        transport.messageCalls = 0
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(2, transport.messageCalls)
+        assertTrue(service.state.value.pendingMessages.isEmpty())
+
+        // A page that does lie after it is shown as before.
+        transport.messages = { if (transport.cursors.last() == null) (1..20).joinToString(",", "[", "]") { unusable(it) } else "[${row(30, "After")}]" }
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(listOf("After"), service.state.value.pendingMessages.map { it.title })
+    }
+
+    @Test fun aCarriedOnWalkRejectsAPageThatIsNotAfterThePlaceItKept() = runTest {
+        val budget = RemoteConfigService.MAX_PAGES_PER_FETCH
+        val transport = FakeTransport().apply { server = (1..1_030).map(::unusable) + row(2_000) }
+        val service = service(transport)
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals(budget, transport.messageCalls)
+
+        // The next fetch asks from the kept place and is answered with a short page from before it.
+        transport.server = null
+        transport.messages = { "[${row(3, "From before")}]" }
+        transport.messageCalls = 0
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(1, transport.messageCalls)
+        assertNotNull(transport.cursors.last())
+        assertTrue(service.state.value.pendingMessages.isEmpty())
+
+        // The place is still kept: a proper answer from there is carried on from.
+        transport.server = (1..1_030).map(::unusable) + row(2_000)
+        transport.offsets.clear()
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(listOf(budget * 20, budget * 20 + 20), transport.offsets)
+        assertEquals(listOf("M2000"), service.state.value.pendingMessages.map { it.title })
+    }
+
+    @Test fun secondAttemptsCountAgainstTheFetchBudget() = runTest {
+        val budget = RemoteConfigService.MAX_PAGES_PER_FETCH
+        // Every page takes two requests: the session is rejected and the anon key answers.
+        val transport = FakeTransport().apply { attemptsPerCall = 2; server = (1..3_000).map(::unusable) }
+        val service = service(transport)
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals("half as many pages when each costs two requests", budget / 2, transport.messageCalls)
+        assertEquals("each call is told what is left of the budget", (0 until budget / 2).map { budget - 2 * it }, transport.allowed)
+        // And the walk carries on from where it stopped.
+        transport.offsets.clear()
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(budget / 2 * 20, transport.offsets.first())
     }
 
     @Test fun startingOverForAnotherAccountSpendsTheSameBudget() = runTest {

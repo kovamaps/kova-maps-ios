@@ -49,28 +49,31 @@ class SupabaseRemoteTransport(
     /**
      * Runs a request as the signed-in user, and once more with the anon key if that session is
      * rejected (an expired token must not cost the app its config). Returns the reply with the
-     * id of the account it was finally made as, null for the anon key.
+     * id of the account it was finally made as (null for the anon key) and how many requests
+     * were sent. With [maxAttempts] below two there is no second request: the rejection is thrown.
      */
-    private suspend fun <T> asUserOrAnon(request: suspend (Map<String, String>) -> T): Pair<T, String?> {
+    private suspend fun <T> asUserOrAnon(maxAttempts: Int = 2, request: suspend (Map<String, String>) -> T): Attempted<T> {
         val (token, accountId) = session()
         return try {
-            request(headers(token)) to accountId
+            Attempted(request(headers(token)), accountId, attempts = 1)
         } catch (e: HttpException) {
-            if (token == null || e.code != 401) throw e
-            request(headers(null)) to null
+            if (token == null || e.code != 401 || maxAttempts < 2) throw e
+            Attempted(request(headers(null)), null, attempts = 2)
         }
     }
 
-    override suspend fun config(): String =
-        asUserOrAnon { http.get("$base/app_config?select=key,value", it) }.first
+    private class Attempted<T>(val reply: T, val accountId: String?, val attempts: Int)
 
-    override suspend fun messages(after: MessageCursor?): MessagesReply {
+    override suspend fun config(): String =
+        asUserOrAnon { http.get("$base/app_config?select=key,value", it) }.reply
+
+    override suspend fun messages(after: MessageCursor?, maxAttempts: Int): MessagesReply {
         // Ordered, with the id as a tie-break, so "oldest first" and the paging mean the same rows every time.
         // Later pages ask for the rows after the last one seen, by that same order, not for a
         // count of rows in: a count shifts when an earlier row expires between two requests.
         val page = "order=created_at.asc,id.asc&limit=${RemoteMessage.PAGE_SIZE}" + (after?.let { "&or=${afterFilter(it)}" } ?: "")
-        val (body, accountId) = asUserOrAnon { http.get("$base/app_messages?select=id,title,body,level,url,created_at&$page", it) }
-        return MessagesReply(body, accountId)
+        val sent = asUserOrAnon(maxAttempts) { http.get("$base/app_messages?select=id,title,body,level,url,created_at&$page", it) }
+        return MessagesReply(sent.reply, sent.accountId, sent.attempts)
     }
 
     /**
