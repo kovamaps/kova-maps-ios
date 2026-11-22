@@ -261,7 +261,9 @@ class IndoorCellStore(
                 "way[aeroway=terminal]", "way[building=train_station]", "way[building=transportation]",
                 "rel[aeroway=terminal]", "rel[building=train_station]", "rel[building=transportation]",
             )
-            return "[out:json][timeout:25];(" + parts.joinToString("") { "$it$box;" } + ");out tags geom;"
+            // `body`, not `tags`: with `tags` Overpass prints a relation without its members, so a
+            // terminal or station mapped as a multipolygon came back with no outline at all.
+            return "[out:json][timeout:25];(" + parts.joinToString("") { "$it$box;" } + ");out body geom;"
         }
     }
 }

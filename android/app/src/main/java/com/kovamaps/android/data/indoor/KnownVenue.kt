@@ -129,6 +129,14 @@ class VenueArrival {
      * The venue to fly into for this fix, or null when there is nothing new to show.
      * [accuracy] is the fix's horizontal accuracy in metres, negative when unknown.
      */
+    /**
+     * The person has taken the map somewhere of their own choosing inside [venue] (a directory
+     * pick): the arrival flight for this visit is used up, and is not sprung on them afterwards.
+     */
+    fun markPresented(venue: KnownVenue?) {
+        if (venue != null) presented = venue.name
+    }
+
     fun venueToPresent(accuracy: Double, venue: KnownVenue?, cameraIsFree: Boolean): KnownVenue? {
         // A vague fix could be the car park or the highway outside. It never ends a visit either.
         if (accuracy.isNaN() || accuracy < 0 || accuracy > MAXIMUM_ACCURACY) return null

@@ -98,6 +98,10 @@ object IndoorFloors {
         return null
     }
 
+    /** The floors of what is inside a building, leaving its outline out. */
+    fun contentLevels(mapped: List<IndoorFeature>): List<Double> =
+        mapped.filter { it.kind != IndoorFeature.Kind.FOOTPRINT }.flatMap { it.levels }.distinct()
+
     /**
      * The Google level a directory row's floor stands for, or null when it can't be told
      * reliably (and then the floor is left alone). The rule, all of it required:
@@ -108,10 +112,6 @@ object IndoorFloors {
      *    floors our own data has for the venue) has a Google level of the same number. A plan
      *    counted from 0 under signs counted from 1 fails this, because its floor 0 has no twin.
      */
-    /** The floors of what is inside a building, leaving its outline out. */
-    fun contentLevels(mapped: List<IndoorFeature>): List<Double> =
-        mapped.filter { it.kind != IndoorFeature.Kind.FOOTPRINT }.flatMap { it.levels }.distinct()
-
     fun googleIndex(floors: List<Double>, venueLevels: List<Double>, shortNames: List<String?>): Int? {
         val numbers = shortNames.map(::googleNumber)
         if (venueLevels.any { it == floor(it) && it.toInt() !in numbers }) return null
@@ -278,6 +278,7 @@ class IndoorState(
     private var fallbackFor: VenueIdentity? = null
 
     private var following = false
+    private var venueOfLastFix: KnownVenue? = null
     private var followTarget: LatLng? = null
     private var lastFix: LatLng? = null
     private var lastFixInVenue = false
@@ -395,6 +396,9 @@ class IndoorState(
         // The person asked to look at this place: the map stops following them, or the next
         // fix would fly it straight back. The recenter button brings follow back.
         following = false
+        // An arrival flight still owed for the venue they are standing in is used up too: it
+        // would otherwise fire on the next fix and undo the pick just the same.
+        arrival.markPresented(venueOfLastFix)
         val current = selectedLevel
         if (current == null || !poi.floors.contains(current)) {
             poi.floors.firstOrNull { floor -> levels.any { it.value == floor } }?.let { publish(snapshot.copy(selectedLevel = it)) }
@@ -876,6 +880,7 @@ class IndoorState(
         if (good) {
             lastFix = location
             lastFixInVenue = venue != null
+            venueOfLastFix = venue
             // A vague fix never ends a visit, so it never ends follow either.
             if (venue == null) following = false
         }

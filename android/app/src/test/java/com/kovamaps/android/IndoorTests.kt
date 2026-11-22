@@ -42,6 +42,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.Executors
@@ -76,7 +79,7 @@ class IndoorTests {
     @Test fun overpassQueryCoversTheWidenedCell() {
         val query = IndoorCellStore.overpassQuery(IndoorCell(1000, -2000))
         assertTrue(query.startsWith("[out:json][timeout:25];("))
-        assertTrue(query.endsWith(");out tags geom;"))
+        assertTrue(query.endsWith(");out body geom;"))
         val box = Regex("""way\[indoor]\(([^)]+)\)""").find(query)!!.groupValues[1].split(",").map { it.toDouble() }
         assertEquals(5.998, box[0], 1e-9); assertEquals(-12.002, box[1], 1e-9)
         assertEquals(6.008, box[2], 1e-9); assertEquals(-11.992, box[3], 1e-9)
@@ -1332,10 +1335,14 @@ class IndoorTests {
 
     @Test fun anotherVenuesBuildingIsNotShownUnderThisVenuesTitle() {
         // A small listed venue beside Grand Central, outside the terminal's outline but well within reach of it.
-        val terminal = IndoorPlanner.selectVenue(features(cellText("indoor_6792_-12330")), grandCentral, 220.0)!!.footprint
-        val east = terminal.coordinates.maxOf { it.longitude }
-        val beside = LatLng(terminal.centroid.latitude, east + 0.0006)
-        assertFalse(IndoorPlanner.contains(terminal.coordinates, beside))
+        val all = features(cellText("indoor_6792_-12330"))
+        val terminal = IndoorPlanner.selectVenue(all, grandCentral, 220.0)!!.footprint
+        // West of every outline the terminal has: it is mapped both as the head house and as a
+        // far larger multipolygon that takes in the train shed to the north and east.
+        val outlines = all.filter { it.kind == K.FOOTPRINT && (IndoorPlanner.contains(it.coordinates, grandCentral) || IndoorPlanner.boundaryDistance(it.coordinates, grandCentral) < 150) }
+        val west = outlines.minOf { o -> o.coordinates.minOf { it.longitude } }
+        val beside = LatLng(terminal.centroid.latitude, west - 0.0006)
+        assertTrue(outlines.none { IndoorPlanner.contains(it.coordinates, beside) })
         assertTrue(IndoorPlanner.boundaryDistance(terminal.coordinates, beside) < 200)
         assertEquals(IndoorCell.of(grandCentral), IndoorCell.of(beside))
         val h = Harness(venues = "[${row("Kiosk", beside, 40)}]")
@@ -1458,6 +1465,41 @@ class IndoorTests {
         assertEquals(1, IndoorFloors.googleIndex(listOf(2.0), IndoorFloors.contentLevels(mapped), names))
         // With the outline's 0 counted, nothing would ever match here.
         assertNull(IndoorFloors.googleIndex(listOf(2.0), mapped.flatMap { it.levels }.distinct(), names))
+    }
+
+    @Test fun theBundledJfkCellYieldsItsRelationTerminals() {
+        val footprints = features(cellText("indoor_6774_-12298")).filter { it.kind == K.FOOTPRINT }
+        val relations = footprints.filter { it.key.type == IndoorFeature.Type.RELATION }.mapNotNull { it.name }.toSet()
+        assertTrue("got $relations", relations.containsAll(listOf("Terminal 5", "Terminal 7", "Terminal 8")))
+        assertTrue(footprints.filter { it.key.type == IndoorFeature.Type.RELATION }.all { it.coordinates.size >= 4 })
+    }
+
+    @Test fun noBundledRelationIsLeftWithoutItsOutline() {
+        for (file in assets.listFiles { f -> f.extension == "json" }!!) {
+            val elements = kotlinx.serialization.json.Json.parseToJsonElement(file.readText()).jsonObject["elements"]!!.jsonArray
+            for (element in elements) {
+                val o = element.jsonObject
+                if (o["type"]?.jsonPrimitive?.content == "relation") {
+                    assertTrue("${file.name} relation ${o["id"]}", (o["members"]?.jsonArray?.size ?: 0) > 0)
+                }
+            }
+        }
+    }
+
+    @Test fun aDirectoryPickUsesUpAnArrivalStillOwed() {
+        val h = Harness()
+        try {
+            fun north(metres: Double) = LatLng(grandCentral.latitude + metres / 111_320, grandCentral.longitude)
+            // Inside the venue with the map busy (a place card open): the arrival is owed, not flown.
+            assertNull(h.read { locationChanged(grandCentral, 20.0, cameraIsFree = false) })
+            h.look(grandCentral, 18.4f)
+            h.await("Grand Central") { pois.isNotEmpty() }
+            val poi = h.read { pois.first() }
+            assertEquals(poi.coordinate, h.read { select(poi) }.target)
+            // The map is free again and a fix arrives: the owed arrival must not fly it back to the person.
+            assertNull(h.read { locationChanged(north(5.0), 20.0, cameraIsFree = true) })
+            assertNull(h.read { locationChanged(north(40.0), 20.0, cameraIsFree = true) })
+        } finally { h.close() }
     }
 
     @Test fun pickingAPlaceFromTheDirectoryStopsFollowUntilRecentre() {
