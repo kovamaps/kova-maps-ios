@@ -17,6 +17,16 @@ struct OfflineMapBounds: Codable, Equatable, Sendable {
                     north: coordinates.map(\.latitude).max()!, east: longitudes.max()!)
     }
 
+    /// The box around a view's projected corners. Longitudes are unwrapped from the first corner
+    /// (`enclosing`), so a view across the antimeridian gives one box running past ±180, which is
+    /// then put on the west side, where `geometry` splits it in two.
+    static func visible(corners: [CLLocationCoordinate2D]) -> Self? {
+        guard var box = enclosing(corners) else { return nil }
+        if box.east > 180 { box.west -= 360; box.east -= 360 }
+        if box.west < -360 { return nil }
+        return box.isValid ? box : nil
+    }
+
     static func longitude(_ value: Double) -> Double {
         (value + 540).truncatingRemainder(dividingBy: 360) - 180
     }

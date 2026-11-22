@@ -168,6 +168,15 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var onIndoorData: (([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void)? = nil
     @MapboxMaps.MapContentBuilder var content: () -> Content
 
+    /// All four screen corners projected onto the map. Mapbox's `coordinateBounds(for:)` uses
+    /// two, which misses ground on a rotated map; a tilted map's far edge is wider than its near
+    /// one, so every corner counts.
+    private static func visibleBounds(_ map: MapboxMap, size: CGSize) -> OfflineMapBounds? {
+        let corners = [CGPoint.zero, CGPoint(x: size.width, y: 0),
+                       CGPoint(x: 0, y: size.height), CGPoint(x: size.width, y: size.height)]
+        return OfflineMapBounds.visible(corners: corners.map { map.coordinate(for: $0) })
+    }
+
     private func reportCamera(_ map: MapboxMap, size: CGSize) {
         let camera = map.cameraState
         let bounds = map.coordinateBounds(for: CGRect(origin: .zero, size: size))
@@ -182,8 +191,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                               distance: MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
                                                                   height: size.height),
                               heading: camera.bearing, pitch: camera.pitch),
-            visibleBounds: OfflineMapBounds(south: bounds.southwest.latitude, west: bounds.southwest.longitude,
-                                            north: bounds.northeast.latitude, east: bounds.northeast.longitude)))
+            visibleBounds: Self.visibleBounds(map, size: size)))
     }
 
     /// How many place labels the driving map shows, on Standard's 1–5 scale (3 is its default).
