@@ -1363,7 +1363,8 @@ final class NavigationReplayTests: XCTestCase {
     /// along the mainline on it; it asks for a new route.
     func testCloseCollectorAfterAForkStopsEarningProgress() {
         let path = Path([(0, 0), (3_000, 0)])
-        let r = route(path, steps: [("Head east", 0, nil), ("Keep left", 800, "FORK_LEFT"), ("Arrive", 3_000, nil)])
+        // The fork is made at 800 m: the maneuver at a step's start is the step before's.
+let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil), ("Arrive", 3_000, nil)])
         let drive = Path([(0, 0), (800, 0), (1_000, -30), (3_000, -30)])
         let fixes = trace(drive, speed: { _ in 20 }, hz: 1, duration: 100)
         let (outcome, _) = replay(r, fixes)
@@ -1525,7 +1526,8 @@ final class NavigationReplayTests: XCTestCase {
     func testCollectorWithVagueFixesAfterAForkReroutes() {
         for hz in [1.0, 5.0] {
             let path = Path([(0, 0), (3_000, 0)])
-            let r = route(path, steps: [("Head east", 0, nil), ("Keep left", 800, "FORK_LEFT"), ("Arrive", 3_000, nil)])
+            // The fork is made at 800 m: the maneuver at a step's start is the step before's.
+let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil), ("Arrive", 3_000, nil)])
             let drive = Path([(0, 0), (800, 0), (1_000, -30), (3_000, -30)])
             let fixes = trace(drive, speed: { _ in 20 }, hz: hz, duration: 100, faults: Faults(accuracy: { _ in 20 }))
             let (outcome, _) = replay(r, fixes)
@@ -1555,5 +1557,19 @@ final class NavigationReplayTests: XCTestCase {
             }
         }
         XCTAssertLessThan(3_500 - navigation.remainingDistance, 400)
+    }
+
+    // MARK: Review round 6 (Opus, Fable)
+
+    /// Downtown drift: fixes 25-35 m off for five seconds beside an ordinary "Continue onto"
+    /// step on a straight road. Not a fork: no reroute, no hold, every step in order.
+    func testCanyonDriftBesideAnOrdinaryStepDoesNotReroute() {
+        let path = Path([(0, 0), (1_800, 0)])
+        let r = route(path, steps: [("Continue onto Main", 0, nil), ("Turn right", 600, nil), ("Arrive", 1_800, nil)])
+        let fixes = trace(path, speed: { _ in 12 }, hz: 1, duration: 160, faults: Faults(
+            offset: { $0 > 45 && $0 < 51 ? 30 : 0 }, accuracy: { _ in 10 }))
+        let (outcome, _) = replay(r, fixes)
+        XCTAssertEqual(outcome.reroutes, 0)
+        XCTAssertEqual(outcome.steps, [0, 1, 2])
     }
 }

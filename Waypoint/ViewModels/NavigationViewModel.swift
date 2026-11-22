@@ -91,6 +91,8 @@ final class NavigationViewModel {
     /// Since when fixes have sat outside the entry radius (held only by hysteresis).
     @ObservationIgnored private var beyondEntrySince: Date?
     @ObservationIgnored private var beyondEntryAlong: Double = 0
+    @ObservationIgnored private var beyondEntryOffset: Double = 0
+    @ObservationIgnored private var divergedSinceEntry = false
     /// Vague fixes in a row that sat well behind the dead-reckoned position.
     @ObservationIgnored private var vagueBehind = 0
     @ObservationIgnored private var lastFixWasUsable = false
@@ -113,6 +115,8 @@ final class NavigationViewModel {
         isSnapped = false
         matchedCoordinate = nil
         matchedCourse = nil
+        // Back to the trip's own position for the banner's distance.
+        distanceToNextManeuver = distanceAlongRoute(from: geometry.total - trustedAlong, toStepAt: currentStepIndex + 1)
     }
 
     /// Draws the held car on the route at its speed since the hold began. False (and the hold
@@ -124,7 +128,7 @@ final class NavigationViewModel {
         // stop holds the puck where it is rather than pulling it back.
         let dt = max(0, time.timeIntervalSince(heldAt ?? time))
         heldAlong = min(heldAlong + max(currentSpeed ?? 0, 0) * dt, geometry.total)
-        heldAt = time
+        heldAt = max(heldAt ?? time, time)
         let along = heldAlong
         if let next = alongOfStep(currentStepIndex + 1), along >= next - 30 {
             endHold()
@@ -955,7 +959,12 @@ final class NavigationViewModel {
             if let reliable = lastReliableFix, clock().timeIntervalSince(reliable.timestamp) <= 20 { return reliable }
             return nil
         }()
-        if currentLocation != nil, reference == nil { return .stale }
+        if currentLocation != nil, reference == nil {
+            // Only an off-route request waits for a good fix; an added stop or a refresh is
+            // taken (its origin was the trusted, dead-reckoned point already).
+            if allowSame { return .stale }
+            return .adopt
+        }
         // The router put the start on the nearest road it knows (a car park, a campus road, a
         // road missing from the map), well away from where it was asked: the best there is, so
         // taken while the car is still about where it asked from.
@@ -968,8 +977,9 @@ final class NavigationViewModel {
             let course = credibleCourse(of: location)
             let startCourse = fresh.position(atAlong: min(30, fresh.total))?.course
             let facing = course.flatMap { c in startCourse.map { RouteGeometry.angle(c, $0) < 135 } } ?? true
-            if start.distance(from: o) > 40, start.distance(from: o) <= 300, facing,
-               location.distance(from: o) <= max(currentSpeed ?? 0, 5) * (age + 2) + 60 + location.horizontalAccuracy {
+            _ = age
+            if (currentSpeed ?? 0) < 8, start.distance(from: o) > 40, start.distance(from: o) <= 300, facing,
+               location.distance(from: o) <= 60 + location.horizontalAccuracy + max(currentSpeed ?? 0, 0) * 2 {
                 guard allowSame, !geometry.isEmpty else { return .adopt }
                 return sameRouteVerdict(fresh)
             }
@@ -1223,6 +1233,7 @@ final class NavigationViewModel {
             // Too vague to place the car on the route or off it: carried along the trusted
             // route instead, and never a reason to reroute.
             if poorFixesSince == nil { poorFixesSince = location.timestamp }
+            beyondEntrySince = nil
             // A jam in the tunnel: vague fixes that sit more than their own doubt behind the
             // dead-reckoned position twice running stop it running on at the entry speed.
             if hasTrustedFix, coastedSinceFix > 0,
@@ -1278,6 +1289,7 @@ final class NavigationViewModel {
         // After a long gap with nothing to carry the car along (too slow to dead reckon, or past
         // the minute), it may be anywhere ahead: the whole route is searched, from the prior.
         let gap = lastUsableFixAt.map { location.timestamp.timeIntervalSince($0) > Self.outageSeconds } ?? false
+        if let last = lastUsableFixAt, location.timestamp.timeIntervalSince(last) > 3 { beyondEntrySince = nil }
         let afterPoorStretch = poorFixesSince.map { location.timestamp.timeIntervalSince($0) >= 3 } ?? false
         if gap || afterPoorStretch {
             reacquiredAt = location.timestamp
@@ -1345,20 +1357,32 @@ final class NavigationViewModel {
         // is enough to draw the puck but not to trust progress: a collector 30 m off sits inside
         // it. There, progress is trusted only within 20 m; fixes outside that for two seconds
         // stop counting and become evidence of leaving.
-        let nearFork = hasGentleManeuver(between: min(measuredAlong, candidate.along) - 300, and: candidate.along + 100)
+        // Only a fork the car has already passed (within 300 m behind), and only while the gap
+        // keeps growing: steady GPS drift beside an ordinary step is not a collector.
+        // Anchored where a run beside the route began, so the fork stays "near" for the whole run.
+        let anchor = beyondEntrySince != nil ? min(beyondEntryAlong, candidate.along) : candidate.along
+        let nearFork = hasGentleManeuver(between: anchor - 300, and: candidate.along)
         let trustRadius = nearFork ? min(radius, 20) : radius
-        let withinTrust = candidate.offset <= trustRadius
+        // Judged on the middle of the last three seconds' offsets: vague fixes scatter across
+        // the radius, and one landing inside it is not the car coming back.
+        let recent = recentOffsets.filter { location.timestamp.timeIntervalSince($0.time) <= 3 }.map(\.offset).sorted()
+        let typicalOffset = recent.isEmpty ? candidate.offset : recent[recent.count / 2]
+        let withinTrust = typicalOffset <= trustRadius
         if withinTrust {
             beyondEntrySince = nil
+            divergedSinceEntry = false
         } else if beyondEntrySince == nil {
             beyondEntrySince = location.timestamp
             beyondEntryAlong = candidate.along
+            beyondEntryOffset = typicalOffset
         }
-        // Near a fork from where the fixes first left the trust radius, however far the car has
-        // driven beside the route since.
-        let heldOnlyByHysteresis = !withinTrust && (entering || holding)
+        // Latched once seen, until a fix comes back inside the trust radius: noise of a metre
+        // or two around the threshold must not flip it.
+        if !withinTrust, typicalOffset >= beyondEntryOffset + 8 || typicalOffset > radius + accuracy { divergedSinceEntry = true }
+        let diverged = divergedSinceEntry
+        let heldOnlyByHysteresis = !withinTrust && (entering || holding) && diverged
             && (beyondEntrySince.map { location.timestamp.timeIntervalSince($0) >= 2 } ?? false)
-            && hasGentleManeuver(between: min(beyondEntryAlong, candidate.along) - 300, and: candidate.along + 100)
+            && hasGentleManeuver(between: min(beyondEntryAlong, candidate.along) - 300, and: candidate.along)
         var trusted = (entering || holding) && !clear && !heldOnlyByHysteresis
         if trusted {
             evidence = []
@@ -1535,7 +1559,9 @@ final class NavigationViewModel {
     }
 
     private func besideAManeuver(_ first: Evidence, _ last: Evidence) -> Bool {
-        hasManeuver(between: min(first.along - 250, measuredAlong) - 1, and: last.along + 50)
+        // 400 m back: a collector leaving at a few degrees is only clearly apart from the route
+        // some 200-300 m past the fork.
+        hasManeuver(between: min(first.along - 400, measuredAlong) - 1, and: last.along + 50)
     }
 
     /// A fork, ramp, keep or gentle exit is made between these two distances: where a road
@@ -1548,7 +1574,12 @@ final class NavigationViewModel {
             guard geometry.along.indices.contains(index), geometry.along[index] >= from, geometry.along[index] <= to,
                   route.steps.indices.contains(i - 1) else { return false }
             let maneuver = route.steps[i - 1].maneuver ?? ""
-            return maneuver.isEmpty || ["FORK", "RAMP", "KEEP", "SLIGHT", "MERGE"].contains { maneuver.contains($0) }
+            if ["FORK", "RAMP", "KEEP", "SLIGHT", "MERGE"].contains(where: { maneuver.contains($0) }) { return true }
+            // No maneuver named (MapKit names nothing under 15 degrees): a fork only if the
+            // route itself bends there by 8 degrees or more.
+            guard maneuver.isEmpty, let before = geometry.position(atAlong: geometry.along[index] - 30),
+                  let after = geometry.position(atAlong: geometry.along[index] + 30) else { return false }
+            return RouteGeometry.angle(before.course, after.course) >= 8
         }
     }
 
@@ -1623,7 +1654,11 @@ final class NavigationViewModel {
         guard quietEnough(now: now, poorFix: poorFix) else { return }
         // A jam in a tunnel (vague fixes well behind the estimate twice running): no coasting
         // from the fix handler or the timer until a usable fix.
-        guard vagueBehind < 2 else { return }
+        guard vagueBehind < 2 else {
+            // Paused: resuming later counts only the time after the pause.
+            self.trustedAt = now
+            return
+        }
         guard now.timeIntervalSince(lastTrustedFixAt) <= Self.maximumCoastSeconds else { return }
         guard let speed = currentSpeed, speed >= 1 else { return }
         let seconds = now.timeIntervalSince(trustedAt)

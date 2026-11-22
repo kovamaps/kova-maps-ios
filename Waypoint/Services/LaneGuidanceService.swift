@@ -899,9 +899,11 @@ final class LaneGuidanceService {
             // Clipped to 250 m before and 300 m after the junction (a 3 km straight past it is not
             // sent whole), and never more than Mapbox's limit.
             let low = max(0, pivotAlong - 250), high = min(along[along.count - 1], pivotAlong + 300)
-            var marks = Set(stride(from: low, through: high, by: 30))
+            let vertices = along.filter { $0 >= low && $0 <= high }
+            // Probes 30 m apart, none within 5 m of a vertex (duplicate points only add noise).
+            var marks = Set(stride(from: low, through: high, by: 30).filter { probe in !vertices.contains { abs($0 - probe) < 5 } })
             marks.insert(low); marks.insert(high)
-            for value in along where value >= low && value <= high { marks.insert(value) }
+            for value in vertices { marks.insert(value) }
             marks.insert(pivotAlong)
             if marks.count > 90 {
                 // Keep the junction and the probes nearest it.
@@ -1074,6 +1076,7 @@ final class LaneGuidanceService {
             // side) than before it mean Mapbox followed the other arm of a fork. Retried, not
             // written off for a week.
             var before: [Double] = [], after: [Double] = [], early: [(index: Int, value: Double)] = []
+            var earlyAlong: [Int: Double] = [:]
             var sentAfter = 0
             for (index, sent) in trace.path.enumerated() {
                 guard let candidate = geometry.bestCandidate(for: sent) else { continue }
@@ -1089,7 +1092,13 @@ final class LaneGuidanceService {
                     before.append(signed)
                 } else if candidate.along > trace.pivotAlong + 20 {
                     after.append(signed)
-                    if candidate.along <= trace.pivotAlong + 170 { early.append((index, signed)) }
+                    // A sharp turn's corner is cut by the route's line at a wide junction: judged
+                    // from 35 m on there.
+                    let from = angleDifference(trace.inBearing, trace.sideBearing) > 45 ? 35.0 : 20.0
+                    if candidate.along > trace.pivotAlong + from, candidate.along <= trace.pivotAlong + 170 {
+                        early.append((index, signed))
+                        earlyAlong[index] = candidate.along
+                    }
                 }
             }
             // Points dropped where the arms part prove nothing either way; a junction just before
@@ -1100,8 +1109,14 @@ final class LaneGuidanceService {
             let baseline = before.isEmpty ? 0 : before.sorted()[before.count / 2]
             // Two adjacent probes (by their place in the trace, so a dropped one between two
             // outliers does not join them) both off the arm.
+            // A run of probes off the arm, adjacent in the trace (a dropped probe breaks the run),
+            // spanning at least 20 m of road: not one noisy point, nor two a few metres apart.
             let offIndices = Set(early.filter { abs($0.value - baseline) > 10 }.map(\.index))
-            if offIndices.contains(where: { offIndices.contains($0 + 1) }) { throw MapboxLaneError.armMismatch }
+            for start in offIndices.sorted() where !offIndices.contains(start - 1) {
+                var end = start
+                while offIndices.contains(end + 1) { end += 1 }
+                if let a = earlyAlong[start], let b = earlyAlong[end], b - a >= 20 { throw MapboxLaneError.armMismatch }
+            }
         }
         let node = all[k].intersection
         // The ways in and out must be the route's: a node on the other carriageway, or the
@@ -1303,7 +1318,8 @@ final class LaneGuidanceService {
             // painted approach can end at the near carriageway, up to 30 m back; allowed only when
             // the way is checked against the route's own approach below.
             // A way ending short of the junction (a side street 20 m before the turn) has its own
-            // junction's paint: the approach must meet this one.
+            // junction's paint: the approach must meet this one. (A divided road's near
+            // carriageway, 15-30 m back, is left to Mapbox, which can see the crossing.)
             let gap = junction.distance(to: points[nearest])
             guard gap <= 8 else { continue }
             let ahead = min(nearest + 1, points.count - 1)
