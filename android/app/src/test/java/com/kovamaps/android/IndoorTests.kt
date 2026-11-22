@@ -1498,8 +1498,8 @@ class IndoorTests {
                 assertTrue("${file.name} relation $id", rings.all { it.coordinates.size >= 4 })
             }
         }
-        // Counted once per cell a relation appears in: 35 occurrences of 14 relations, plus the three already whole.
-        assertTrue("checked $checked", checked >= 35)
+        // Counted once per cell a relation appears in: 50 occurrences of 18 relations in the bundled cells.
+        assertTrue("checked $checked", checked >= 50)
     }
 
     @Test fun aTerminalMappedAsARelationIsChosenTitledAndSwitchesGooglesFloor() {
@@ -1530,7 +1530,6 @@ class IndoorTests {
             Thread.sleep(300)
             h.read {
                 assertTrue("no fragment is the building", snapshot.identity?.footprint?.let { it.id != 3568744L } ?: true)
-                assertFalse(drawsOwnFloorPlan && snapshot.identity?.footprint?.id == 3568744L)
             }
         } finally { h.close() }
     }
