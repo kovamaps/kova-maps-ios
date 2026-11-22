@@ -5,7 +5,7 @@ release build gets the next build number (the Android versionCode, which never r
 `android-v<version>-b<build>`.
 Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [1.0.0] (build 3) — November 22, 2026
 
 ### Added
 - Speed limits on a driving trip: a road sign with the posted limit and your own speed beside it (red when over), on the phone and on the Android Auto map. Limits come from Kova's database, NYC DOT, OpenStreetMap and Mapbox, never guessed; the road ahead is fetched at the start of the trip and kept on the phone, so the sign survives a tunnel.
