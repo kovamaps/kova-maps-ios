@@ -396,9 +396,11 @@ final class IndoorViewModel {
         var seen = Set<Int64>()
         let unique = all.filter { seen.insert($0.id).inserted }
         let gates = Self.airportGates(in: unique)
-        if gates.map(\.id) != nearbyGates.map(\.id) { nearbyGates = gates }
+        // Compared by what's shown, not just ids: a twin arriving later adds floors to a gate
+        // whose id doesn't change.
+        if gates.map(Self.shownKey) != nearbyGates.map(Self.shownKey) { nearbyGates = gates }
         let ground = Self.groundPlaces(in: unique)
-        if ground.map(\.id) != groundPlaces.map(\.id) { groundPlaces = ground }
+        if ground.map(Self.shownKey) != groundPlaces.map(Self.shownKey) { groundPlaces = ground }
         guard let venue = Self.selectVenue(in: unique, around: center, radius: Self.venueRadius(forCameraDistance: distance)) else {
             // Only clear what an OpenStreetMap venue left behind; resetting on every camera move
             // would cancel the Apple search below before it ever finished.
@@ -456,6 +458,10 @@ final class IndoorViewModel {
     /// floors, applied when the flight there selects that terminal (`apply`). Forgotten after
     /// 15 s, so a later, unrelated arrival doesn't jump floors.
     private var pendingFocus: (coordinate: CLLocationCoordinate2D, floors: [Double], expires: Date)?
+
+    nonisolated static func shownKey(_ poi: IndoorPOI) -> String {
+        "\(poi.id)|\(poi.name)|\(poi.floors)|\(poi.coordinate.latitude),\(poi.coordinate.longitude)"
+    }
 
     /// A place belongs to a terminal when it's inside the outline or within 150 m of its wall:
     /// piers and gates are often drawn just outside (285 of 727 floor-tagged bundled gates).
@@ -661,8 +667,11 @@ final class IndoorViewModel {
         let mapped = features.isEmpty ? looseFeatures : features
         let venueLevels = Set(mapped.flatMap(\.levels)).sorted()
         let isAirport = isAtAirport
-        let osm: [IndoorPOI] = mapped.compactMap { feature in
-            guard feature.kind != .landside, feature.kind != .footprint, let name = feature.name, !name.isEmpty else { return nil }
+        // Gates come one per physical gate (twins merged, floors combined), the same rows the
+        // directory and the plan's gate tags use.
+        let osm: [IndoorPOI] = Self.airportGates(in: mapped) + mapped.compactMap { feature in
+            guard feature.kind != .landside, feature.kind != .footprint, feature.kind != .gate,
+                  let name = feature.name, !name.isEmpty else { return nil }
             // Rooms count when they're what a traveller looks for: "Baggage Claim 4", "TSA
             // Checkpoint", "Delta Sky Club" are mapped as named rooms more often than as tags.
             let roomCategory = IndoorPOI.category(osmKind: feature.kind, subtype: feature.subtype, name: name, isAirport: isAirport)
@@ -683,7 +692,8 @@ final class IndoorViewModel {
         for place in applePlaces {
             let location = CLLocation(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude)
             let twin = osm.first { candidate in
-                Self.sameName(candidate.name, place.name)
+                // "Gate 1 · Terminal 7" is Apple's "Gate 1".
+                Self.sameName(candidate.name.components(separatedBy: " · ").first ?? candidate.name, place.name)
                     && CLLocation(latitude: candidate.coordinate.latitude, longitude: candidate.coordinate.longitude)
                         .distance(from: location) < 60
             }

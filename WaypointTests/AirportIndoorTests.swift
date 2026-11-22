@@ -588,6 +588,40 @@ final class IndoorLandsideLoadingTests: XCTestCase {
         XCTAssertEqual(StubURLProtocol.requests.count, before, "nothing fetched after relaunch")
     }
 
+    /// A standalone landside download (CDN miss) mustn't bring an expired plain copy back to life.
+    func testLandsideDownloadLeavesAnExpiredCopyExpired() async throws {
+        let cell = IndoorMapService.Cell(row: 3, column: 3)
+        func clear() {
+            for flag in [true, false] {
+                if let url = IndoorMapService.cacheURL(for: cell, answersLandside: flag) { try? FileManager.default.removeItem(at: url) }
+            }
+        }
+        clear()
+        defer { clear() }
+        // A plain copy from three weeks ago, with a room that has since gone.
+        let plain = try XCTUnwrap(IndoorMapService.cacheURL(for: cell, answersLandside: false))
+        try FileManager.default.createDirectory(at: plain.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"elements":[{"type":"node","id":8,"lat":0.019,"lon":0.019,"tags":{"shop":"gift","name":"Gone","level":"1"}}]}"#.utf8)
+            .write(to: plain)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-21 * 24 * 3600)], ofItemAtPath: plain.path)
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { request in
+            request.url?.host == "kovamaps.com" ? nil
+                : #"{"elements":[{"type":"node","id":9,"lat":0.02,"lon":0.02,"tags":{"amenity":"taxi","name":"Taxi"}}]}"#
+        }
+        let service = IndoorMapService(session: StubURLProtocol.session())
+        let loaded = await service.load(cell, includesLandside: true)
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(IndoorMapService.stored(cell).map { Set($0.features.map(\.id)) }, [9], "the expired room stays gone")
+    }
+
+    func testAGateGainingFloorsUnderTheSameIdIsShownAgain() {
+        let before = IndoorPOI(id: "gate:1", name: "E12", category: .gate, level: 3, coordinate: .init(latitude: 42.36, longitude: -71.02))
+        var after = before
+        after.additionalLevels = [1, 3]
+        XCTAssertNotEqual(IndoorViewModel.shownKey(before), IndoorViewModel.shownKey(after))
+    }
+
     /// A CDN answer from the indoor-only query can still hold a floor-tagged parking deck; that
     /// doesn't make it the airport answer.
     func testStrayParkingDeckDoesNotMakeACellComplete() async {

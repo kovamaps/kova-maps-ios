@@ -216,11 +216,10 @@ actor IndoorMapService {
             return response
         }
         // The indoor base: a saved copy, else the bundle's.
-        let plain = cacheURL(for: cell, answersLandside: false)
         let landside = read(fresh(cacheURL(for: cell, answersLandside: true)))
-        // While a landside copy is fresh, the plain copy it was laid over stays its base even if
-        // it was saved a little earlier and has just aged out.
-        let base = read(fresh(plain)) ?? (landside != nil ? read(plain) : nil) ?? read(bundled)
+        // The plain copy is re-dated whenever a landside copy is laid over it (`save`), so the
+        // two age together; an expired one stays expired.
+        let base = read(fresh(cacheURL(for: cell, answersLandside: false))) ?? read(bundled)
         // A saved landside answer is laid over the base, as the upgrade was in memory: its
         // features win, and anything only the base had (a CDN-only room) is kept.
         if let landside {
@@ -256,9 +255,15 @@ actor IndoorMapService {
         guard let url = cacheURL(for: cell, answersLandside: answersLandside) else { return }
         // A landside copy is laid over the plain one: they age together, so the plain copy's rooms
         // can't expire from under a landside copy that still counts as complete.
-        if answersLandside, let plain = cacheURL(for: cell, answersLandside: false),
-           FileManager.default.fileExists(atPath: plain.path) {
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: plain.path)
+        // Only a copy that's still fresh (the base the upgrade was laid over): an expired one is
+        // not revived by a standalone landside download. Re-dated after the write succeeds.
+        let plain = answersLandside ? cacheURL(for: cell, answersLandside: false) : nil
+        let plainIsFresh = plain.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
+            .map { Date().timeIntervalSince($0) < 14 * 24 * 3600 } ?? false
+        defer {
+            if plainIsFresh, let plain, FileManager.default.fileExists(atPath: url.path) {
+                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: plain.path)
+            }
         }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
