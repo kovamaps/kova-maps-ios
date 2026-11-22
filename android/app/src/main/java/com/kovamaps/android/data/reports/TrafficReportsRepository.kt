@@ -1,6 +1,9 @@
 package com.kovamaps.android.data.reports
 
 import com.kovamaps.android.data.model.LatLng
+import com.kovamaps.android.data.remote.FeaturePaused
+import com.kovamaps.android.data.remote.RemoteConfig
+import com.kovamaps.android.data.remote.RemoteFlags
 import com.kovamaps.android.data.store.LocalStore
 import com.kovamaps.android.data.sync.SupabaseBackend
 import java.time.Instant
@@ -31,7 +34,7 @@ class TrafficReportsRepository(private val backend: SupabaseBackend) {
     val isAvailable: Boolean get() = backend.isConfigured
 
     suspend fun recent(around: LatLng, radiusDegrees: Double = 0.15): List<ReportedIncident> {
-        if (!backend.isConfigured) return emptyList()
+        if (!backend.isConfigured || !allowed) return emptyList()
         val since = DateTimeFormatter.ISO_INSTANT.format(Instant.now().minusSeconds(2 * 3600))
         val me = backend.currentAccount()?.id
         return backend.trafficReports(
@@ -52,11 +55,26 @@ class TrafficReportsRepository(private val backend: SupabaseBackend) {
     }
 
     suspend fun report(kind: IncidentKind, at: LatLng) {
+        requireAllowed()
         backend.postTrafficReport(kind.rawValue, at.latitude, at.longitude, LocalStore.isoNow())
     }
 
-    suspend fun delete(id: String) = backend.deleteTrafficReport(id)
-    suspend fun flag(id: String) = backend.flagTrafficReport(id)
+    suspend fun delete(id: String) {
+        requireAllowed()
+        backend.deleteTrafficReport(id)
+    }
+
+    suspend fun flag(id: String) {
+        requireAllowed()
+        backend.flagTrafficReport(id)
+    }
+
+    /** Tower's `traffic_reports` switch, checked where each request starts. Maintenance turns it off too. */
+    private val allowed: Boolean get() = RemoteFlags.allows(RemoteConfig.Feature.TRAFFIC_REPORTS)
+
+    private fun requireAllowed() {
+        if (!allowed) throw FeaturePaused("Traffic reports are paused right now")
+    }
 
     @Suppress("unused")
     private val utc = ZoneOffset.UTC

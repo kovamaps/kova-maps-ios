@@ -10,10 +10,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.ui.map.MapScreen
 import com.kovamaps.android.ui.map.MapViewModel
+import com.kovamaps.android.ui.remote.RemoteControlsHost
 import com.kovamaps.android.ui.theme.KovaTheme
 import io.github.jan.supabase.auth.handleDeeplinks
 import kotlinx.coroutines.launch
@@ -35,12 +38,16 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
         setContent {
             KovaTheme {
-                MapScreen(
-                    viewModel = viewModel,
-                    requestLocation = {
-                        locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-                    },
-                )
+                val navigation by viewModel.navigation.collectAsStateWithLifecycle()
+                // Tower's update-required and maintenance screens replace everything inside.
+                RemoteControlsHost(graph.remote, navigating = navigation != null) {
+                    MapScreen(
+                        viewModel = viewModel,
+                        requestLocation = {
+                            locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                        },
+                    )
+                }
             }
         }
         if (!graph.location.hasPermission) {
@@ -61,6 +68,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.onAppVisible(true)
+        (application as KovaApp).graph.remote.onForeground()
     }
 
     override fun onStop() {

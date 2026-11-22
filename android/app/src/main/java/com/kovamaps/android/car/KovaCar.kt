@@ -47,6 +47,8 @@ import com.kovamaps.android.data.model.Route
 import com.kovamaps.android.data.model.TravelMode
 import com.kovamaps.android.data.navigation.NavigationEngine
 import com.kovamaps.android.data.navigation.VoiceGuidance
+import com.kovamaps.android.data.remote.RemoteConfig
+import com.kovamaps.android.data.remote.RemoteFlags
 import com.kovamaps.android.ui.common.Format
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -64,9 +66,23 @@ class KovaCarAppService : CarAppService() {
 class KovaCarSession : Session() {
     lateinit var renderer: CarMapRenderer
     override fun onCreateScreen(intent: Intent): Screen {
+        carContext.graph.remote.onForeground()
+        // Tower's android_auto switch, read as the session starts. A session already running is
+        // left alone: a switch never blanks the car screen in the middle of a drive.
+        if (!RemoteFlags.allows(RemoteConfig.Feature.ANDROID_AUTO)) return CarUnavailableScreen(carContext)
         renderer = CarMapRenderer(carContext)
         carContext.getCarService(AppManager::class.java).setSurfaceCallback(renderer)
         return HomeScreen(carContext, renderer)
+    }
+}
+
+/** Shown instead of the app when Tower has switched Android Auto off. */
+class CarUnavailableScreen(carContext: CarContext) : Screen(carContext) {
+    override fun onGetTemplate(): Template =
+        MessageTemplate.Builder(MESSAGE).setTitle("Kova Maps").setHeaderAction(Action.APP_ICON).build()
+
+    companion object {
+        const val MESSAGE = "Kova is unavailable in the car right now"
     }
 }
 

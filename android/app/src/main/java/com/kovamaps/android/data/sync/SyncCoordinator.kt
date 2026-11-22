@@ -1,5 +1,7 @@
 package com.kovamaps.android.data.sync
 
+import com.kovamaps.android.data.remote.RemoteConfig
+import com.kovamaps.android.data.remote.RemoteFlags
 import com.kovamaps.android.data.store.LocalStore
 import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.CoroutineScope
@@ -101,6 +103,8 @@ class SyncCoordinator(
     suspend fun sync() {
         val account = _account.value ?: return
         if (!backend.isConfigured) return
+        // Tower's switch (or maintenance): no pull and no push. Local edits wait for the next pass.
+        if (!RemoteFlags.allows(RemoteConfig.Feature.SYNC)) return
         if (passMutex.isLocked) {
             needsAnotherPass = true
             return
@@ -108,6 +112,7 @@ class SyncCoordinator(
         passMutex.withLock {
             do {
                 needsAnotherPass = false
+                if (!RemoteFlags.allows(RemoteConfig.Feature.SYNC)) return
                 _status.value = Status.Syncing
                 try {
                     if (!store.loaded.value) store.loaded.first { it }
