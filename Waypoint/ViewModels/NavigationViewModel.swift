@@ -943,6 +943,9 @@ final class NavigationViewModel {
         /// For a place the car has left (it turned again while the answer was worked out): left
         /// alone, and asked again at once from where the car is now.
         case stale
+        /// No good fix to judge it by (a canyon's vague fixes): asked again in five seconds,
+        /// not counted against the answer, so an added stop is not dropped for it.
+        case noFix
     }
 
     func shouldKeepCurrentRoute(over candidate: RouteOption) -> Bool { rerouteVerdict(for: candidate) != .adopt }
@@ -969,7 +972,7 @@ final class NavigationViewModel {
         if currentLocation != nil, reference == nil {
             // Only an off-route request waits for a good fix; an added stop or a refresh is
             // taken (its origin was the trusted, dead-reckoned point already).
-            if offRoute ?? allowSame { return .stale }
+            if offRoute ?? allowSame { return .noFix }
             return .adopt
         }
         // The router put the start on the nearest road it knows (a car park, a campus road, a
@@ -1028,6 +1031,8 @@ final class NavigationViewModel {
     func keptCurrentRoute(_ verdict: RerouteVerdict = .same) {
         let now = clock()
         switch verdict {
+        case .noFix:
+            lastRerouteRequest = now.addingTimeInterval(5 - 15)
         case .stale:
             // Asked again at once the first time, after five seconds the second; after a third
             // the trip keeps its route, says it could not find a new one, and waits the normal
@@ -1244,13 +1249,19 @@ final class NavigationViewModel {
             // dead-reckoned position twice running stop it running on at the entry speed.
             let repeated = previousVague.map { $0.coordinate.latitude == location.coordinate.latitude && $0.coordinate.longitude == location.coordinate.longitude } ?? false
             previousVague = location
+            let behindBy: Double? = {
+                guard hasTrustedFix, coastedSinceFix > 0,
+                      let behind = geometry.bestCandidate(for: location.coordinate,
+                                                          within: max(0, trustedAlong - coastedSinceFix - accuracy)...trustedAlong)
+                else { return nil }
+                return trustedAlong - behind.along
+            }()
             if repeated {
-                // The receiver repeating the tunnel mouth's position: not a measurement, so it
-                // neither brakes nor releases dead reckoning.
-            } else if hasTrustedFix, coastedSinceFix > 0,
-               let behind = geometry.bestCandidate(for: location.coordinate,
-                                                   within: max(0, trustedAlong - coastedSinceFix - accuracy)...trustedAlong),
-               trustedAlong - behind.along > location.horizontalAccuracy {
+                // The receiver repeating one position: a measurement only once the estimate is
+                // well past it (twice its doubt), which a car stopped in a jam soon is; a repeat
+                // of the tunnel mouth at speed is not counted before that.
+                if let behindBy, behindBy > 2 * location.horizontalAccuracy { vagueBehind += 1 }
+            } else if let behindBy, behindBy > location.horizontalAccuracy {
                 vagueBehind += 1
             } else {
                 vagueBehind = 0
@@ -1425,7 +1436,8 @@ final class NavigationViewModel {
                 offRouteStreak = 0
                 return
             }
-            endHold()
+            // showHeld may already have ended it at the maneuver, keeping the held distance.
+            if heldOnRouteSince != nil { endHold() }
         }
         untrustedStreak = trusted ? 0 : untrustedStreak + 1
         if trusted {

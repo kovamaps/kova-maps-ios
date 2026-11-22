@@ -63,6 +63,7 @@ final class TripRerouter {
     @ObservationIgnored private var staleChainTrip = -1
     /// The chain a scheduled stale retry belongs to; any newer request or settled answer ends it.
     @ObservationIgnored private var staleChainToken = UUID()
+    @ObservationIgnored private var noFixRetries = 0
     /// Longest a route request may take before it counts as failed: the car is moving on.
     nonisolated static let fetchTimeout: TimeInterval = 10
     @ObservationIgnored private weak var owner: NavigationViewModel?
@@ -165,7 +166,24 @@ final class TripRerouter {
                     navigation.rerouteVerdict(for: $0, origin: request.origin, askedAt: started, allowSame: mayKeep,
                                               checkCourse: reason != .stopAdded, offRoute: offRoute)
                 } ?? .adopt
-                if route != nil, verdict == .stale, reason == .stopAdded || !mayKeep {
+                if route != nil, verdict == .noFix, reason == .stopAdded || !mayKeep {
+                    // No good fix to judge the answer by: asked again in five seconds, not
+                    // counted, for up to a minute; the stop is not dropped for a canyon.
+                    self.noFixRetries += 1
+                    if self.noFixRetries > 12 {
+                        self.noFixRetries = 0
+                        self.fail(reason, offRoute: offRoute, taking: carried, from: navigation)
+                    } else {
+                        let token = UUID()
+                        self.staleChainToken = token
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(for: .seconds(5))
+                            guard let self, self.staleChainToken == token, let navigation = self.owner,
+                                  navigation.tripGeneration == generation else { return }
+                            self.request(reason, keepIfUnchanged: keepIfUnchanged, retrying: true)
+                        }
+                    }
+                } else if route != nil, verdict == .stale, reason == .stopAdded || !mayKeep {
                     // For a place the car has left: asked again from where it is now, with the
                     // same stops, on the same schedule as any stale answer (at once, then after
                     // five seconds); after the third, the stops come off and it is said.
@@ -196,6 +214,7 @@ final class TripRerouter {
                     SpeedLimitService.diag("reroute kept current route: \(verdict)")
                     navigation.keptCurrentRoute(verdict)
                 } else if let route {
+                    self.noFixRetries = 0
                     self.staleChain = 0
                     self.staleChainToken = UUID()
                     navigation.rerouteAdopted()

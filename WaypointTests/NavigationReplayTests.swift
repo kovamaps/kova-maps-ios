@@ -1587,4 +1587,38 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         XCTAssertEqual(outcome.reroutes, 0)
         XCTAssertEqual(outcome.steps, [0, 1, 2])
     }
+
+    // MARK: Review round 8 (Opus)
+
+    /// Held after a same-route answer with fixes still arriving: at the turn the hold ends and
+    /// the banner keeps the held distance (no jump back to where trust was frozen).
+    func testHoldEndingAtTheTurnWithFixesKeepsTheDistance() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 700, "TURN_RIGHT"), ("Arrive", 1_500, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.rerouter.fetch = { _ in nil }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        navigation.update(with: CLLocation(coordinate: at(300, 0), altitude: 0, horizontalAccuracy: 15, verticalAccuracy: 5,
+                                           course: 90, speed: 15, timestamp: now))
+        for t in 1...6 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(300 + Double(t) * 15, 70), altitude: 0, horizontalAccuracy: 15, verticalAccuracy: 5,
+                                               course: 90, speed: 15, timestamp: now))
+        }
+        navigation.keptCurrentRoute(.same)
+        var lastNearTurn: Double?
+        for t in 7...40 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(390 + Double(t - 6) * 15, 70), altitude: 0, horizontalAccuracy: 15, verticalAccuracy: 5,
+                                               course: 90, speed: 15, timestamp: now))
+            if let d = navigation.distanceToNextManeuver, d <= 60 { lastNearTurn = d }
+            if let d = navigation.distanceToNextManeuver, lastNearTurn != nil, t < 40 {
+                XCTAssertLessThanOrEqual(d, 60, "no jump back up after the hold ended at the turn (t=\(t))")
+            }
+        }
+        XCTAssertNotNil(lastNearTurn)
+    }
 }
