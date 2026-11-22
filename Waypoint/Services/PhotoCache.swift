@@ -92,4 +92,25 @@ actor PhotoCache {
         try? data.write(to: directory.appendingPathComponent(key), options: .atomic)
         return ready
     }
+
+    private var inFlight: [URL: Task<UIImage?, Never>] = [:]
+
+    /// Cache, else network — and one network request per URL however many callers ask at once.
+    /// The shelf thumbnail and the menu detector both want the same photo at the same moment,
+    /// and photos are billed per request.
+    func load(_ url: URL) async -> UIImage? {
+        if let cached = await image(for: url) { return cached }
+        if let running = inFlight[url] { return await running.value }
+        let task = Task<UIImage?, Never> {
+            var request = URLRequest(url: url)
+            GoogleAPIRequest.authorize(&request)
+            guard let (data, _) = try? await URLSession.shared.data(for: request),
+                  let uiImage = UIImage(data: data) else { return nil }
+            return await store(data, image: uiImage, for: url)
+        }
+        inFlight[url] = task
+        let result = await task.value
+        inFlight[url] = nil
+        return result
+    }
 }

@@ -8,6 +8,9 @@ final class PlaceDetailViewModel {
     private(set) var place: DetailedPlace?
     private(set) var isLoading = false
     private(set) var errorMessage: String?
+    /// Photo name → tab, filled in a moment after the card appears. Photos Vision couldn't place
+    /// are simply absent and only show under All.
+    private(set) var photoCategories: [String: PhotoCategory] = [:]
 
     private let googleService = GooglePlacesService()
     private let appleService = ApplePlacesService()
@@ -20,11 +23,13 @@ final class PlaceDetailViewModel {
         isLoading = true
         errorMessage = nil
         place = nil
+        photoCategories = [:]
         defer { isLoading = false }
 
         if googleService.isConfigured {
             do {
                 place = try await googleService.details(name: result.title, coordinate: result.coordinate)
+                await categorizePhotos()
                 return
             } catch {
                 Logger.places.error("Google Places details failed, falling back to MapKit: \(error.localizedDescription)")
@@ -43,5 +48,23 @@ final class PlaceDetailViewModel {
     /// correctly returns nil for them rather than producing a dead URL.
     func photoURL(for photo: DetailedPlace.Photo, maxWidthPx: Int = 800) -> URL? {
         googleService.photoURL(photoName: photo.name, maxWidthPx: maxWidthPx)
+    }
+
+    /// Looks at each photo at the same size the shelf shows, so it comes from the cache the
+    /// thumbnails fill rather than costing a second request.
+    private func categorizePhotos() async {
+        guard let photos = place?.photos else { return }
+        let urls = photos.prefix(10).compactMap { photo in photoURL(for: photo).map { (photo.name, $0) } }
+        await withTaskGroup(of: (String, PhotoCategory?).self) { group in
+            for (name, url) in urls {
+                group.addTask {
+                    guard let image = await PhotoCache.shared.load(url) else { return (name, nil) }
+                    return (name, await PhotoCategorizer.category(of: image))
+                }
+            }
+            for await (name, category) in group {
+                if let category { photoCategories[name] = category }
+            }
+        }
     }
 }

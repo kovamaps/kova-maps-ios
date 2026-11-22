@@ -18,6 +18,7 @@ struct PlaceDetailContent: View {
     @State private var appleMapItem: MKMapItem?
     @State private var isShowingAppleCard = false
     @State private var isResolvingAppleCard = false
+    @State private var photoTab: PhotoCategory?
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -38,6 +39,7 @@ struct PlaceDetailContent: View {
                             .padding(.top, 18)
 
                         if let photos = place.photos, !photos.isEmpty {
+                            menuShelf(photos)
                             photoShowcase(photos)
                                 .padding(.top, 20)
                         }
@@ -365,32 +367,89 @@ struct PlaceDetailContent: View {
             .formatted(.measurement(width: .abbreviated, usage: .road))
     }
 
-    /// Horizontally scrolling photo cards, mirroring Apple's "From the Business / All Photos".
-    private func photoShowcase(_ photos: [DetailedPlace.Photo]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
-                ForEach(Array(photos.prefix(10).enumerated()), id: \.element.id) { index, photo in
-                    Button {
-                        openLightbox(photos, at: index)
-                    } label: {
-                        photoImage(photo, contentMode: .fill)
-                            .frame(width: 200, height: 150)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                            .overlay(alignment: .topLeading) {
-                                if index == 0 {
-                                    Text("All Photos")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .shadow(radius: 3)
-                                        .padding(10)
-                                }
+    private func category(of photo: DetailedPlace.Photo) -> PhotoCategory? {
+        viewModel.photoCategories[photo.name]
+    }
+
+    /// A dedicated Menu section, like Google Maps: photos that read as a menu get tall cards of
+    /// their own instead of being buried in the general strip.
+    @ViewBuilder
+    private func menuShelf(_ photos: [DetailedPlace.Photo]) -> some View {
+        let menus = photos.filter { category(of: $0) == .menu }
+        if !menus.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Menu")
+                    .font(.title3.weight(.bold))
+                    .padding(.horizontal)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(Array(menus.enumerated()), id: \.element.id) { index, photo in
+                            Button {
+                                openLightbox(menus, at: index)
+                            } label: {
+                                photoImage(photo, contentMode: .fill)
+                                    .frame(width: 170, height: 230)
+                                    .clipShape(RoundedRectangle(cornerRadius: 14))
                             }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Menu photo \(index + 1)")
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal)
                 }
             }
-            .padding(.horizontal)
+            .padding(.top, 20)
         }
+    }
+
+    /// Photos with Google-style tabs. Tabs only appear for categories that have photos, so a
+    /// place where nothing could be classified just shows the plain strip.
+    private func photoShowcase(_ photos: [DetailedPlace.Photo]) -> some View {
+        let tabs = PhotoCategory.allCases.filter { tab in photos.contains { category(of: $0) == tab } }
+        let shown = photoTab.map { tab in photos.filter { category(of: $0) == tab } } ?? photos
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Photos")
+                .font(.title3.weight(.bold))
+                .padding(.horizontal)
+            if tabs.count > 0 {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        photoTabChip("All", isSelected: photoTab == nil) { photoTab = nil }
+                        ForEach(tabs) { tab in
+                            photoTabChip(tab.rawValue, isSelected: photoTab == tab) { photoTab = tab }
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(Array(shown.prefix(10).enumerated()), id: \.element.id) { index, photo in
+                        Button {
+                            openLightbox(shown, at: index)
+                        } label: {
+                            photoImage(photo, contentMode: .fill)
+                                .frame(width: 200, height: 150)
+                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+
+    private func photoTabChip(_ title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .background(isSelected ? Color.accentColor : Color(.secondarySystemFill), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     /// Apple's Look Around block, as it appears on their own place cards.

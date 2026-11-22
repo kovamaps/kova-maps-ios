@@ -4,6 +4,10 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Place photos
+- Place cards get a dedicated Menu section and a Photos section with All / Menu / Food & drink / Atmosphere tabs, like Google Maps. Google doesn't label photos, so Waypoint sorts them on-device with Vision text recognition and image classification (menus are photos with many lines and several prices). Nothing is uploaded.
+- One request per photo: the thumbnail and the sorter now share a single in-flight fetch.
+
 ### Category results — October 30, 2026
 
 - Keep hotels, malls and cinemas out of the Restaurants chip and Around Me food results: nearby searches now ask Google for each place's primary type and drop places whose main business isn't the category (cuisine subtypes like French or steak house stay). If that would leave nothing, the unfiltered list is shown.

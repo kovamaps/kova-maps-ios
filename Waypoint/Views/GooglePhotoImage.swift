@@ -41,17 +41,11 @@ struct GooglePhotoImage<Content: View>: View {
                 }
                 fadesIn = true
                 phase = .empty
-                var request = URLRequest(url: url)
-                GoogleAPIRequest.authorize(&request)
-                guard let (data, _) = try? await URLSession.shared.data(for: request),
-                      let uiImage = UIImage(data: data) else {
+                guard let image = await PhotoCache.shared.load(url) else {
                     phase = .failure
                     return
                 }
-                // Render the decoded copy the cache just produced — handing SwiftUI the raw
-                // `UIImage(data:)` would defer the bitmap decode to the main thread at draw time.
-                let ready = await PhotoCache.shared.store(data, image: uiImage, for: url)
-                phase = .success(Image(uiImage: ready))
+                phase = .success(Image(uiImage: image))
             }
     }
 }
