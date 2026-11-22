@@ -210,6 +210,11 @@ struct OverpassIndoorResponse: Decodable {
         let members: [Member]?
     }
     let elements: [Element]
+    /// True in cells built with the airport (landside) query: the bundle script writes it, and
+    /// the app adds it to cells it saves from such a query. Absent in older and raw Overpass data.
+    var landside: Bool? = nil
+    /// Overpass's note when a query ran out of time or memory: the elements are then partial.
+    var remark: String? = nil
 
     var features: [IndoorFeature] {
         elements.flatMap { element -> [IndoorFeature] in
@@ -296,6 +301,9 @@ struct OverpassIndoorResponse: Decodable {
     }
 
     private static func subtype(kind: IndoorFeature.Kind, tags: [String: String]) -> String? {
+        // Which kind of building: an airport terminal, or a station / transport hall (whose
+        // outline mustn't count as "inside the terminal" for a train stop).
+        if kind == .footprint { return tags["aeroway"] == "terminal" ? "terminal" : "station" }
         if kind == .landside || IndoorMapParsing.isIndoorLandside(tags) { return IndoorMapParsing.landside(for: tags)?.rawValue }
         if tags["highway"] == "elevator" { return "elevator" }
         return tags["shop"] ?? tags["amenity"] ?? tags["room"]

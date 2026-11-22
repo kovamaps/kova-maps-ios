@@ -1285,11 +1285,19 @@ struct MapScreen: View {
                 // Only while the camera is close enough for floor tiles; further out an empty list
                 // would read as "Mapbox has nothing here".
                 if (currentCamera?.distance ?? .infinity) <= IndoorViewModel.maxCameraDistance {
-                    let centers = structures.map(\.center)
+                    // Only buildings Mapbox actually draws a floor of right now.
+                    let shownFloors = Set(airportIndoor.visibleFloorIDs)
+                    let drawn = Set(floors.filter { shownFloors.contains($0.id) }.flatMap(\.structureIDs))
+                    // A Mapbox car park isn't a reason to hide our terminal's plan.
+                    let centers = structures.filter { drawn.contains($0.id) && !$0.name.localizedCaseInsensitiveContains("parking") }
+                        .map(\.center)
                     let known = indoor.mapboxStructureCenters
                     if known == nil || centers.map(\.latitude) != known!.map(\.latitude)
                         || centers.map(\.longitude) != known!.map(\.longitude) {
                         indoor.mapboxStructureCenters = centers
+                    }
+                    if let mapCenter, indoor.mapboxReportCenter.map({ $0.latitude != mapCenter.latitude || $0.longitude != mapCenter.longitude }) ?? true {
+                        indoor.mapboxReportCenter = mapCenter
                     }
                 }
                 // Any airport Mapbox maps inside gets a directory and a Browse button, listed
@@ -2702,11 +2710,13 @@ struct MapScreen: View {
                         VStack(spacing: 4) {
                             // Same choice as the narrow layout: Mapbox's airport floors first,
                             // then our own plan. The unfolded Duo used to offer neither at airports.
-                            if airportIndoor.levels.count > 1 {
-                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.selectedLevel)
-                                    .transition(.scale.combined(with: .opacity))
-                            } else if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
+                            // The floors of the plan that's drawn: ours when it draws (a terminal
+                            // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
+                            if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
                                 IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
+                                    .transition(.scale.combined(with: .opacity))
+                            } else if airportIndoor.levels.count > 1 {
+                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.selectedLevel)
                                     .transition(.scale.combined(with: .opacity))
                             }
                             ClearMapButton {
@@ -2782,11 +2792,13 @@ struct MapScreen: View {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
                             // Apple stacks the floor above 3D and Look Around inside a venue.
-                            if airportIndoor.levels.count > 1 {
-                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.selectedLevel)
-                                    .transition(.scale.combined(with: .opacity))
-                            } else if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
+                            // The floors of the plan that's drawn: ours when it draws (a terminal
+                            // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
+                            if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
                                 IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
+                                    .transition(.scale.combined(with: .opacity))
+                            } else if airportIndoor.levels.count > 1 {
+                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.selectedLevel)
                                     .transition(.scale.combined(with: .opacity))
                             }
                             ClearMapButton {

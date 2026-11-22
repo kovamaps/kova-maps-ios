@@ -67,7 +67,7 @@ final class IndoorViewModel {
             // Once the map has said which buildings Mapbox maps here, that decides. Until then
             // ours waits at any airport, so neither JFK nor SFO (listed without a Mapbox plan, but
             // Mapbox has one) flashes our plan before Mapbox's tiles arrive.
-            isShowing && !(mapboxStructureCenters.map { _ in mapboxDrawsPlan } ?? (knownVenue?.isAirport ?? false))
+            isShowing && !(currentMapboxReport.map { _ in mapboxDrawsPlan } ?? (knownVenue?.isAirport ?? false))
         }
     }
 
@@ -75,21 +75,31 @@ final class IndoorViewModel {
     /// each idle; nil until it has reported since the camera came close. An empty list means
     /// Mapbox has nothing here (or its tiles failed), and our plan draws.
     var mapboxStructureCenters: [CLLocationCoordinate2D]? = nil
+    /// Where the camera was when Mapbox last reported. A report from more than a kilometre away
+    /// (a search fly-to from a city block to JFK) says nothing about here: it counts as no report.
+    var mapboxReportCenter: CLLocationCoordinate2D?
+
+    private var currentMapboxReport: [CLLocationCoordinate2D]? {
+        guard let centers = mapboxStructureCenters, let at = mapboxReportCenter, let here = latestCenter else { return nil }
+        let moved = CLLocation(latitude: at.latitude, longitude: at.longitude)
+            .distance(from: CLLocation(latitude: here.latitude, longitude: here.longitude))
+        return moved <= 1_000 ? centers : nil
+    }
 
     /// Whether Mapbox draws a plan of *this* venue. Whatever the venue list says, two plans must
     /// never draw over each other: SFO is listed without a Mapbox plan, yet on 2026-11-22 Mapbox's
     /// tiles had one and ours drew on top of it. Only a Mapbox building on our venue counts, so a
     /// mapped terminal a tile away doesn't switch off the plan of one Mapbox doesn't have.
     var mapboxDrawsPlan: Bool {
-        (mapboxStructureCenters ?? []).contains { Self.mapboxCovers(structureCenter: $0, boundary: venueBoundary, venueCenter: venueCenter) }
+        (currentMapboxReport ?? []).contains { Self.mapboxCovers(structureCenter: $0, boundary: venueBoundary, venueCenter: venueCenter) }
     }
 
+    /// A Mapbox building is ours when its centre is inside our outline, or just outside it (its
+    /// outline may be cut differently, a pier or a hall more or less): within 60 m of the wall.
     nonisolated static func mapboxCovers(structureCenter: CLLocationCoordinate2D, boundary: [CLLocationCoordinate2D],
                                          venueCenter: CLLocationCoordinate2D?) -> Bool {
-        if boundary.count >= 4, contains(boundary, structureCenter) { return true }
-        guard let venueCenter else { return false }
-        return CLLocation(latitude: venueCenter.latitude, longitude: venueCenter.longitude)
-            .distance(from: CLLocation(latitude: structureCenter.latitude, longitude: structureCenter.longitude)) < 300
+        guard boundary.count >= 4 else { return false }
+        return contains(boundary, structureCenter) || boundaryDistance(boundary, to: structureCenter) < 60
     }
 
     /// The listed venue under the camera — what "Browse" offers even where OpenStreetMap has no
@@ -146,8 +156,9 @@ final class IndoorViewModel {
         // Apple's "Terminal 4" (the building) doesn't stand in for the AirTrain stop of that name.
         // Every gate in the loaded cells, not only the selected terminal's: "Browse JFK" from
         // Terminal 4 still finds Gate 508.
-        let ownGates = Set(pois.filter { $0.category == .gate }.map(\.name))
-        let gates = nearbyGates.filter { !ownGates.contains($0.name) }
+        // The selected terminal's own gates are listed already (same feature, "osm:" id).
+        let ownGates = Set(pois.filter { $0.category == .gate }.map { $0.id.replacingOccurrences(of: "osm:", with: "") })
+        let gates = nearbyGates.filter { !ownGates.contains($0.id.replacingOccurrences(of: "gate:", with: "")) }
         // One row per name and kind: two "Taxi" ranks are one entry to look up.
         var listed = Set((pois + gates).map { "\($0.category.rawValue)|\($0.name)" })
         return pois + gates + groundPlaces.filter { listed.insert("\($0.category.rawValue)|\($0.name)").inserted }
@@ -244,7 +255,9 @@ final class IndoorViewModel {
     var airportHint: KnownVenue? {
         didSet {
             guard airportHint != oldValue, let center = latestCenter else { return }
-            updateKnownVenue(center: center, distance: cameraDistance)
+            // Recognising the airport can make the cell want its surroundings: go again now
+            // rather than at the next camera move.
+            cameraChanged(center: center, distance: cameraDistance)
         }
     }
 
@@ -281,27 +294,31 @@ final class IndoorViewModel {
             let generation = loadGeneration
             loadTask?.cancel()
             loadTask = Task { [service] in
-                var loaded = await service.hasLoaded(cell, includesLandside: landside)
-                // The indoor plan shows straight away while the airport's surroundings load.
-                if !loaded, await service.hasLoaded(cell), let currentCenter = self.latestCenter,
-                   generation == self.loadGeneration {
-                    let all = await service.cachedFeatures(in: [cell] + IndoorMapService.neighbours(of: cell))
+                let neighbours = IndoorMapService.neighbours(of: cell)
+                // Whatever's on hand (memory, disk, bundle), for this cell and the ones around it,
+                // shows straight away, while the network or the airport's surroundings load.
+                await service.loadStoredOnly(cell)
+                for neighbour in neighbours { await service.loadStoredOnly(neighbour) }
+                @MainActor func show() async {
+                    guard await service.hasLoaded(cell), !Task.isCancelled, generation == self.loadGeneration,
+                          let currentCenter = self.latestCenter else { return }
+                    let all = await service.cachedFeatures(in: [cell] + neighbours)
                     self.apply(all, around: currentCenter, distance: self.cameraDistance)
                 }
+                var loaded = await service.hasLoaded(cell, includesLandside: landside)
+                if !loaded { await show() }
                 var attempt = 0
                 while !loaded, attempt < 3, !Task.isCancelled {
                     if attempt > 0 { try? await Task.sleep(for: .seconds(Double(attempt) * 3)) }
                     guard !Task.isCancelled else { return }
                     loaded = await service.load(cell, includesLandside: landside)
                     attempt += 1
+                    // A CDN copy arrives before its landside upgrade: draw it meanwhile.
+                    if !loaded { await show() }
                 }
-                let neighbours = IndoorMapService.neighbours(of: cell)
-                for neighbour in neighbours { await service.loadStoredOnly(neighbour) }
-                let all = await service.cachedFeatures(in: [cell] + neighbours)
-                guard !Task.isCancelled, generation == self.loadGeneration,
-                      let currentCenter = self.latestCenter else { return }
+                guard !Task.isCancelled, generation == self.loadGeneration else { return }
                 if !loaded { self.loadTask = nil }
-                self.apply(all, around: currentCenter, distance: self.cameraDistance)
+                await show()
             }
         } else {
             let generation = loadGeneration
@@ -338,7 +355,7 @@ final class IndoorViewModel {
         return feature.coordinates.count == 1 && boundaryDistance(ring, to: point) < 1.5
     }
 
-    private static func boundaryDistance(_ ring: [CLLocationCoordinate2D], to point: CLLocationCoordinate2D) -> Double {
+    nonisolated private static func boundaryDistance(_ ring: [CLLocationCoordinate2D], to point: CLLocationCoordinate2D) -> Double {
         let origin = MKMapPoint(point)
         return zip(ring, ring.dropFirst() + [ring[0]]).map { a, b in
             let start = MKMapPoint(a), end = MKMapPoint(b)
@@ -357,13 +374,7 @@ final class IndoorViewModel {
     private func apply(_ all: [IndoorFeature], around center: CLLocationCoordinate2D, distance: Double) {
         var seen = Set<Int64>()
         let unique = all.filter { seen.insert($0.id).inserted }
-        var gateNames = Set<String>()
-        let gates = unique.compactMap { feature -> IndoorPOI? in
-            guard feature.kind == .gate, let name = feature.name, !name.isEmpty,
-                  gateNames.insert(name).inserted else { return nil }
-            return IndoorPOI(id: "gate:\(feature.id)", name: name, category: .gate,
-                             level: feature.levels.first, coordinate: feature.centroid)
-        }
+        let gates = Self.airportGates(in: unique)
         if gates.map(\.id) != nearbyGates.map(\.id) { nearbyGates = gates }
         let ground = Self.groundPlaces(in: unique)
         if ground.map(\.id) != groundPlaces.map(\.id) { groundPlaces = ground }
@@ -414,16 +425,45 @@ final class IndoorViewModel {
         }
     }
 
+    /// Every gate in the loaded cells, one per gate: the same name twice within 150 m is one
+    /// gate mapped twice, further apart it's two (JFK has a Gate 1 in Terminal 7 and another in
+    /// Terminal 8). Names shared by different gates carry their terminal: "1 · Terminal 7".
+    static func airportGates(in features: [IndoorFeature]) -> [IndoorPOI] {
+        let terminals = features.filter { $0.kind == .footprint && $0.subtype == "terminal" && $0.coordinates.count >= 4 }
+        var kept: [(feature: IndoorFeature, name: String)] = []
+        for feature in features where feature.kind == .gate {
+            guard let name = feature.name, !name.isEmpty else { continue }
+            let here = CLLocation(latitude: feature.centroid.latitude, longitude: feature.centroid.longitude)
+            if kept.contains(where: { $0.name == name && CLLocation(latitude: $0.feature.centroid.latitude,
+                                                                     longitude: $0.feature.centroid.longitude).distance(from: here) < 150 }) {
+                continue
+            }
+            kept.append((feature, name))
+        }
+        let counts = Dictionary(kept.map { ($0.name, 1) }, uniquingKeysWith: +)
+        return kept.map { feature, name in
+            var label = name
+            if counts[name, default: 0] > 1,
+               let terminal = terminals.first(where: { isInside($0.coordinates, feature) })?.name {
+                label = "\(name) · \(terminal)"
+            }
+            return IndoorPOI(id: "gate:\(feature.id)", name: label, category: .gate,
+                             level: feature.levels.first, coordinate: feature.centroid, additionalLevels: feature.levels)
+        }
+    }
+
     /// Named ground places, one per name within a short walk: a garage is often both an outline
     /// and a point, and a station both a node and its building.
     static func groundPlaces(in features: [IndoorFeature]) -> [IndoorPOI] {
         var kept: [IndoorPOI] = []
-        let terminals = features.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
+        let terminals = features.filter { $0.kind == .footprint && $0.subtype == "terminal" && $0.coordinates.count >= 4 }
         // A train station is placed by where it is, not by whether it has a floor tag: one
         // outside every terminal is how you arrive (O'Hare's Blue Line, mapped at level -2, sits
         // beyond the terminal outlines); one inside a terminal is on that terminal's plan.
+        // Whatever it was drawn as (an amenity point, or a room: BOS's "Airport Station" is an
+        // `indoor=yes` way), a station is a station.
         let stations = features.filter { feature in
-            feature.kind == .amenity && ["rail_station", "bus_station"].contains(feature.subtype ?? "")
+            ![.landside, .footprint].contains(feature.kind) && ["rail_station", "bus_station"].contains(feature.subtype ?? "")
                 && !terminals.contains { isInside($0.coordinates, feature) }
         }
         for feature in features.filter({ $0.kind == .landside }) + stations {

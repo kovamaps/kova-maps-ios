@@ -63,7 +63,9 @@ actor IndoorMapService {
     /// Loads a cell only from what's bundled or already on disk — never the network, so
     /// neighbouring cells cost nothing.
     func loadStoredOnly(_ cell: Cell) {
-        if cache[cell] == nil, let stored = Self.stored(cell) { remember(stored, for: cell, askedForLandside: false) }
+        if cache[cell] == nil, let stored = Self.stored(cell) {
+            remember(stored.features, for: cell, askedForLandside: stored.answersLandside)
+        }
     }
 
     /// Loads a cell once. A failed request isn't cached, so the next camera move retries it.
@@ -74,7 +76,7 @@ actor IndoorMapService {
         guard RemoteFlags.allows(.indoorMaps) else { return cache[cell] != nil }
         if hasLoaded(cell, includesLandside: includesLandside) { return true }
         if cache[cell] == nil, let stored = Self.stored(cell) {
-            remember(stored, for: cell, askedForLandside: false)
+            remember(stored.features, for: cell, askedForLandside: stored.answersLandside)
             if hasLoaded(cell, includesLandside: includesLandside) { return true }
         }
         if let running = inFlight[cell] {
@@ -86,7 +88,8 @@ actor IndoorMapService {
         let upgrading = cache[cell] != nil
         let task = Task { () -> Fetched? in
             if upgrading {
-                return await self.fetchFromOverpass(cell, includesLandside: true).map { Fetched(features: $0, hasLandside: true) }
+                return await self.fetchFromOverpass(cell, includesLandside: true)
+                    .map { Fetched(features: $0, hasLandside: true) }
             }
             return await self.fetch(cell, includesLandside: includesLandside)
         }
@@ -97,7 +100,16 @@ actor IndoorMapService {
             if upgrading { landsideFailures[cell, default: 0] += 1 }
             return hasLoaded(cell, includesLandside: includesLandside)
         }
-        remember(result.features, for: cell, askedForLandside: result.hasLandside)
+        // An upgrade adds to what was there: a sparse or partial answer mustn't take away the
+        // indoor plan already on screen.
+        let merged: [IndoorFeature]
+        if upgrading, let existing = cache[cell] {
+            let fresh = Set(result.features.map(\.id))
+            merged = result.features + existing.filter { !fresh.contains($0.id) }
+        } else {
+            merged = result.features
+        }
+        remember(merged, for: cell, askedForLandside: result.hasLandside)
         return hasLoaded(cell, includesLandside: includesLandside)
     }
 
@@ -107,29 +119,26 @@ actor IndoorMapService {
     static let publishedPlansBaseURL = URL(string: "https://kovamaps.com/indoor/")!
 
     private func fetch(_ cell: Cell, includesLandside: Bool) async -> Fetched? {
+        // The CDN copy is returned at once, even at an airport: if it predates the landside query,
+        // the next load upgrades it from Overpass while this one is already on screen.
         if let published = await fetchPublished(cell) {
-            // A CDN cell from the old nightly query has no landside; at an airport, ask Overpass
-            // for the whole thing and keep the CDN copy if Overpass is down.
-            if includesLandside, !published.contains(where: { $0.kind == .landside }),
-               let full = await fetchFromOverpass(cell, includesLandside: true) {
-                return Fetched(features: full, hasLandside: true)
-            }
-            return Fetched(features: published, hasLandside: false)
+            return Fetched(features: published.features, hasLandside: published.answersLandside)
         }
         return await fetchFromOverpass(cell, includesLandside: includesLandside)
             .map { Fetched(features: $0, hasLandside: includesLandside) }
     }
 
-    private func fetchPublished(_ cell: Cell) async -> [IndoorFeature]? {
+    private func fetchPublished(_ cell: Cell) async -> Stored? {
         let url = Self.publishedPlansBaseURL.appendingPathComponent("indoor_\(cell.row)_\(cell.column).json")
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
-              let features = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data).features else { return nil }
+              let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data) else { return nil }
+        let features = response.features
         Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) published features")
-        Self.save(data, for: cell)
-        return features
+        Self.save(data, for: cell, answersLandside: response.landside == true)
+        return Stored(features: features, answersLandside: response.landside == true)
     }
 
     private func fetchFromOverpass(_ cell: Cell, includesLandside: Bool) async -> [IndoorFeature]? {
@@ -143,10 +152,14 @@ actor IndoorMapService {
         let query = Self.overpassQuery(box: box, includesLandside: includesLandside)
         // The main Overpass server times out under load (504s); a second instance answers instead.
         for endpoint in Self.endpoints {
+            // A remark means Overpass ran out of time or memory and the answer is partial: not
+            // something to draw, or to save over a complete copy.
             if let data = await request(query, endpoint: endpoint),
-               let features = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data).features {
+               let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data),
+               response.remark == nil {
+                let features = response.features
                 Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) features")
-                Self.save(data, for: cell)
+                Self.save(data, for: cell, answersLandside: includesLandside)
                 return features
             }
             if Task.isCancelled { return nil }
@@ -179,20 +192,27 @@ actor IndoorMapService {
     /// Major NYC venues ship inside the app (see `scripts/fetch_indoor_venues.py`), so the
     /// terminals people actually open load instantly and don't depend on a busy public server.
     /// Anywhere else is kept on disk after its first successful load.
-    private static func stored(_ cell: Cell) -> [IndoorFeature]? {
+    /// A cell from disk or the bundle, and whether it answers the landside query (so an airport
+    /// with no garages in this cell doesn't ask Overpass again every session).
+    struct Stored { let features: [IndoorFeature]; let answersLandside: Bool }
+
+    static func stored(_ cell: Cell) -> Stored? {
         let name = "indoor_\(cell.row)_\(cell.column)"
         let bundled = Bundle.main.url(forResource: name, withExtension: "json")
-        let cached = cacheURL(for: cell).flatMap { url -> URL? in
-            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+        func fresh(_ url: URL?) -> URL? {
+            guard let url, let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
                   let modified = attributes[.modificationDate] as? Date,
                   Date().timeIntervalSince(modified) < 14 * 24 * 3600 else { return nil }
             return url
         }
-        for url in [cached, bundled].compactMap({ $0 }) {
-            if let data = try? Data(contentsOf: url),
-               let features = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data).features {
-                return features
-            }
+        // A saved landside answer first, then a saved indoor-only one, then the bundle's.
+        let candidates: [(URL?, Bool)] = [(fresh(cacheURL(for: cell, answersLandside: true)), true),
+                                          (fresh(cacheURL(for: cell, answersLandside: false)), false),
+                                          (bundled, false)]
+        for (url, savedWithLandside) in candidates {
+            guard let url, let data = try? Data(contentsOf: url),
+                  let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data) else { continue }
+            return Stored(features: response.features, answersLandside: savedWithLandside || response.landside == true)
         }
         return nil
     }
@@ -209,14 +229,16 @@ actor IndoorMapService {
         UserDefaults.standard.set(build, forKey: key)
     }()
 
-    private static func cacheURL(for cell: Cell) -> URL? {
+    /// Cells saved from a landside query get their own name (`_L`), so the answer is known to be
+    /// complete next time even when the cell has no garage or station in it.
+    static func cacheURL(for cell: Cell, answersLandside: Bool) -> URL? {
         _ = clearedForThisBuild
         guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        return base.appendingPathComponent("IndoorMaps/\(cell.row)_\(cell.column).json")
+        return base.appendingPathComponent("IndoorMaps/\(cell.row)_\(cell.column)\(answersLandside ? "_L" : "").json")
     }
 
-    private static func save(_ data: Data, for cell: Cell) {
-        guard let url = cacheURL(for: cell) else { return }
+    private static func save(_ data: Data, for cell: Cell, answersLandside: Bool) {
+        guard let url = cacheURL(for: cell, answersLandside: answersLandside) else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
     }

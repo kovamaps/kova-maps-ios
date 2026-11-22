@@ -276,7 +276,9 @@ def write(row, col, elements, label):
     box = cell_box(row, col)
     kept = [c for c in (compact(e) for e in elements) if c and touches(c, box)]
     kept.sort(key=lambda c: ({"relation": 0, "way": 1, "node": 2}[c["type"]], c["id"]))
-    data = json.dumps({"version": 0.6, "generator": "Scripts/fetch_indoor_venues.py", "elements": kept},
+    # "landside": the cell answers the airport query too (parking, stations, pick-up), so the app
+    # doesn't ask Overpass for it again when the cell happens to have none.
+    data = json.dumps({"version": 0.6, "generator": "Scripts/fetch_indoor_venues.py", "landside": True, "elements": kept},
                       separators=(",", ":"), ensure_ascii=False).encode()
     (OUT / f"indoor_{row}_{col}.json").write_bytes(data)
     print(f"{row},{col}: {len(kept)} elements, {len(data) // 1024}KB  ({label})")

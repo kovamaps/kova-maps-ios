@@ -22,13 +22,14 @@ A venue is `name`, `shortName` (button text, "JFK"), `center`, `radius` in metre
 - Bundled list: `KnownVenue.bundled` (26 venues: New York, MCO, and ATL, LAX, ORD, MIA, DFW,
   SFO and BOS; SFO and BOS carry `hasMapboxPlan: false`, so our plan may draw there). On
   2026-11-22 the simulator showed Mapbox *does* now have SFO's and BOS's plans (section 1's
-  list is out of date), so a runtime rule now decides: when a building in Mapbox's loaded
-  indoor tiles has its centre inside our selected outline or within 300 m of the venue's centre
-  (`IndoorViewModel.mapboxDrawsPlan`), ours does not draw; it draws only where Mapbox has
+  list is out of date), so a runtime rule now decides: when a building Mapbox is drawing a
+  floor of (one of `visibleFloorIDs`) has its centre inside our selected outline or within 60 m
+  of its wall (`IndoorViewModel.mapboxDrawsPlan`; Mapbox structures named "parking" don't count,
+and a report taken more than 1 km from the camera's centre counts as none), ours does not draw; it draws only where Mapbox has
   nothing for that building. An empty report (Mapbox has no building in the loaded tiles, or its
   tiles failed) lets ours draw; before the first report since the camera came close, ours waits at any airport, so neither
   JFK nor SFO flashes our plan while Mapbox's loads. (`usesMapboxPlan` no longer decides
-  drawing.)
+  drawing.) The floor button follows the plan that's drawn: ours when ours draws, else Mapbox's.
 - A table row can't shrink a bundled airport: when the row's centre is within 500 m of the
   bundled one, the bundled centre and the larger radius are kept (`VenueDirectory.merged`). Airport radii reach
   every terminal outline and gate in the bundled cells (`BundledAirportCoverageTests`).
@@ -137,7 +138,19 @@ keeps the cells it already loaded without landside (and its CDN cells lack it an
 has no ground labels at first. When the camera then counts as at an airport, a cell already
 loaded without landside (indoor-only, or a CDN copy from the old query with no landside
 features) is fetched again from Overpass with it, keeping the indoor plan on screen meanwhile;
-after two failed attempts the cell is left as it is for the session.
+after two failed attempts the cell is left as it is for the session. The upgrade is merged into
+the plan already loaded in memory (a sparse answer can't remove it) and saved as the cell's
+`_L` copy. Recognising an airport from Mapbox's tiles (`airportHint`) starts
+this at once, without waiting for the camera to move. Stored cells (memory, disk, bundle) are
+applied before any network wait.
+
+Landside completeness: a cell answers the airport query when it was built or saved from it,
+even if it holds no garage or station. Bundled cells built by the script carry a top-level
+`"landside": true`; cells the app saves from a landside Overpass query are stored as
+`IndoorMaps/<row>_<col>_L.json` (preferred over the plain copy); CDN cells count when they carry
+the key. Only incomplete cells at an airport are upgraded. A CDN copy is shown at once and
+upgraded on the next attempt; stored cells (the camera's and its eight neighbours) are applied
+before any network wait. An Overpass answer with a `remark` (timed out, partial) is discarded.
 
 Cache: the disk cache of cells (`Caches/IndoorMaps`) is cleared once per build number, so an
 update that rebuilds an airport's cells isn't hidden by a two-week-old copy fetched with the old
@@ -222,8 +235,14 @@ point, on the middle of a curb line, or inside the outline. One per name *and ki
 name and kind.
 Train and bus stations with a floor tag are placed by geometry: outside every terminal outline
 they are ground places too (O'Hare's Blue Line, `level=-2`); inside one they stay on that
-terminal's plan. The directory at an airport also lists every gate in the loaded cells, not just
-the selected terminal's, so "Browse JFK" from Terminal 4 finds Terminal 5's gates.
+terminal's plan. Stations count whatever they are drawn as (BOS's "Airport Station" is an
+`indoor=yes` room), and "inside a terminal" means an `aeroway=terminal` outline, not a station or
+transport hall. The directory at an airport also lists every gate in the loaded cells, not just
+the selected terminal's, so "Browse JFK" from Terminal 4 finds Terminal 5's gates. A gate name
+seen twice within 150 m is one gate; further apart they are different gates and both are
+listed with their terminal ("Gate 1 · Terminal 7", "Gate 1 · Terminal 8").
+Footprints carry subtype `terminal` (`aeroway=terminal`) or `station` (station or transport
+buildings).
 Lots whose names mark them as not for travellers (impound, staff, contractor, closed, cargo,
 driver staging…) are skipped. They are drawn, thinned like other labels, whenever the camera centre is
 within an airport's radius plus 700 m (`IndoorViewModel.groundReach`: EWR's rail station is

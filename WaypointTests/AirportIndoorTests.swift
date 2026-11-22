@@ -252,7 +252,8 @@ final class AirportGroundPlaceTests: XCTestCase {
     func testUnnamedGarageIsOnlyTheAirportsBesideATerminal() {
         let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
             .map { CLLocationCoordinate2D(latitude: 33.94 + $0.0 * 0.002, longitude: -118.41 + $0.1 * 0.002) }
-        let terminal = IndoorFeature(id: 1, kind: .footprint, name: "Terminal 4", levels: [0], coordinates: ring, isArea: true)
+        let terminal = IndoorFeature(id: 1, kind: .footprint, name: "Terminal 4", levels: [0], coordinates: ring, isArea: true,
+                                     subtype: "terminal")
         let places = IndoorViewModel.groundPlaces(in: [
             terminal,
             point(2, nil, .garage, lat: 33.9425, lon: -118.4090),   // ~60 m from the terminal
@@ -275,7 +276,8 @@ final class AirportGroundPlaceTests: XCTestCase {
     func testTrainStationsArePlacedByWhereTheyAre() {
         let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
             .map { CLLocationCoordinate2D(latitude: 41.97 + $0.0 * 0.002, longitude: -87.90 + $0.1 * 0.002) }
-        let terminal = IndoorFeature(id: 1, kind: .footprint, name: "Terminal 2", levels: [0], coordinates: ring, isArea: true)
+        let terminal = IndoorFeature(id: 1, kind: .footprint, name: "Terminal 2", levels: [0], coordinates: ring, isArea: true,
+                                     subtype: "terminal")
         // The Blue Line: a floor tag, but outside every terminal. A people mover stop: inside one.
         let blueLine = IndoorFeature(id: 2, kind: .amenity, name: "O'Hare", levels: [-2],
                                      coordinates: [.init(latitude: 41.975, longitude: -87.899)], isArea: false, subtype: "rail_station")
@@ -296,6 +298,55 @@ final class AirportGroundPlaceTests: XCTestCase {
                                center: .init(latitude: 40.7741, longitude: -73.8721), radius: 2_000, kind: .airport)
         XCTAssertEqual(VenueDirectory.merged([grown]).first { $0.shortName == "LGA" }?.radius, 2_000)
         XCTAssertNotNil(merged.first { $0.shortName == "JFK" }, "bundled venues the table doesn't list stay")
+    }
+
+    /// BOS's "Airport Station" is mapped as an `indoor=yes` way with floors, outside the
+    /// terminals: it's the Blue Line stop, a way in, whatever it's drawn as.
+    func testStationMappedAsARoomIsStillAStation() throws {
+        let json = """
+        {"elements":[
+          {"type":"way","id":1,"tags":{"aeroway":"terminal","name":"Terminal E"},
+           "geometry":[{"lat":42.360,"lon":-71.020},{"lat":42.360,"lon":-71.018},{"lat":42.362,"lon":-71.018},{"lat":42.360,"lon":-71.020}]},
+          {"type":"way","id":95034418,"tags":{"indoor":"yes","level":"0;1","railway":"station","name":"Airport Station"},
+           "geometry":[{"lat":42.3740,"lon":-71.0300},{"lat":42.3740,"lon":-71.0295},{"lat":42.3745,"lon":-71.0295},{"lat":42.3740,"lon":-71.0300}]}
+        ]}
+        """
+        let features = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features
+        let station = try XCTUnwrap(features.first { $0.id == 95034418 })
+        XCTAssertEqual(station.kind, .room)
+        XCTAssertEqual(station.subtype, "rail_station")
+        let places = IndoorViewModel.groundPlaces(in: features)
+        XCTAssertEqual(places.map(\.name), ["Airport Station"])
+        XCTAssertEqual(places.first?.category, .transit)
+    }
+
+    func testGatesWithTheSameNumberInTwoTerminalsBothStay() {
+        func box(_ id: Int64, _ name: String, lon: Double) -> IndoorFeature {
+            let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
+                .map { CLLocationCoordinate2D(latitude: 40.64 + $0.0 * 0.002, longitude: lon + $0.1 * 0.002) }
+            return IndoorFeature(id: id, kind: .footprint, name: name, levels: [0], coordinates: ring, isArea: true, subtype: "terminal")
+        }
+        func gate(_ id: Int64, lon: Double) -> IndoorFeature {
+            IndoorFeature(id: id, kind: .gate, name: "Gate 1", levels: [], coordinates: [.init(latitude: 40.641, longitude: lon)], isArea: false)
+        }
+        let gates = IndoorViewModel.airportGates(in: [
+            box(1, "Terminal 7", lon: -73.790), box(2, "Terminal 8", lon: -73.779),
+            gate(10, lon: -73.789), gate(11, lon: -73.7891),   // one gate mapped twice
+            gate(12, lon: -73.778),                             // Terminal 8's, ~940 m away
+        ])
+        XCTAssertEqual(gates.map(\.name), ["Gate 1 · Terminal 7", "Gate 1 · Terminal 8"])
+        XCTAssertEqual(gates.map(\.id), ["gate:10", "gate:12"])
+    }
+
+    /// O'Hare's people mover stops at Terminals 1 and 2 stand inside their own station halls,
+    /// not inside a terminal: they're how you get between terminals, so they're labelled.
+    func testStopInsideAStationHallIsStillLabelled() {
+        let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
+            .map { CLLocationCoordinate2D(latitude: 41.977 + $0.0 * 0.0005, longitude: -87.905 + $0.1 * 0.0005) }
+        let hall = IndoorFeature(id: 163500140, kind: .footprint, name: nil, levels: [0], coordinates: ring, isArea: true, subtype: "station")
+        let stop = IndoorFeature(id: 5750470911, kind: .amenity, name: "Terminal 1", levels: [2],
+                                 coordinates: [.init(latitude: 41.97725, longitude: -87.90475)], isArea: false, subtype: "rail_station")
+        XCTAssertEqual(IndoorViewModel.groundPlaces(in: [hall, stop]).map(\.name), ["Terminal 1"])
     }
 
     func testNothingAirportShowsAwayFromAnAirport() {
@@ -325,6 +376,12 @@ final class AirportGroundPlaceTests: XCTestCase {
         let centre = CLLocationCoordinate2D(latitude: 37.6115, longitude: -122.3885)
         XCTAssertTrue(IndoorViewModel.mapboxCovers(structureCenter: centre, boundary: ring, venueCenter: centre),
                       "Mapbox maps this terminal: ours steps aside")
+        // Just outside our wall (Mapbox cut the building differently): still ours to step aside for.
+        XCTAssertTrue(IndoorViewModel.mapboxCovers(structureCenter: .init(latitude: 37.6097, longitude: -122.3885),
+                                                   boundary: ring, venueCenter: centre))
+        // A Mapbox terminal next door, 300 m off: ours still draws.
+        XCTAssertFalse(IndoorViewModel.mapboxCovers(structureCenter: .init(latitude: 37.6073, longitude: -122.3885),
+                                                    boundary: ring, venueCenter: centre))
         // A Mapbox terminal a kilometre away, in another loaded tile: ours still draws.
         XCTAssertFalse(IndoorViewModel.mapboxCovers(structureCenter: .init(latitude: 37.62, longitude: -122.38),
                                                     boundary: ring, venueCenter: centre))
@@ -427,4 +484,82 @@ final class BundledAirportCoverageTests: XCTestCase {
         }
         XCTAssertFalse(IndoorMapService.overpassQuery(box: "{b}", includesLandside: false).contains("car_rental"))
     }
+}
+
+/// How the service decides a cell is complete for an airport, and upgrades one that isn't.
+final class IndoorLandsideLoadingTests: XCTestCase {
+    /// A rebuilt JFK cell with gates and terminal walls but no garage or station in it: it
+    /// answers the airport query all the same, so nothing is asked of Overpass.
+    func testBundledCellWithoutGroundPlacesIsComplete() async {
+        StubURLProtocol.reset()
+        let service = IndoorMapService(session: StubURLProtocol.session())
+        let cell = IndoorMapService.Cell(row: 6772, column: -12297)
+        await service.loadStoredOnly(cell)
+        let complete = await service.hasLoaded(cell, includesLandside: true)
+        XCTAssertTrue(complete)
+        XCTAssertTrue(StubURLProtocol.requests.isEmpty)
+    }
+
+    /// An unbundled cell at an airport: the CDN copy (from the older query, no landside) is
+    /// used at once, then upgraded from Overpass once, merged, and never asked for again.
+    func testCDNCopyShowsAtOnceAndIsUpgradedOnce() async throws {
+        let cell = IndoorMapService.Cell(row: 1, column: 1)
+        func clear() {
+            for flag in [true, false] {
+                if let url = IndoorMapService.cacheURL(for: cell, answersLandside: flag) { try? FileManager.default.removeItem(at: url) }
+            }
+        }
+        clear()
+        defer { clear() }
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { request in
+            if request.url?.host == "kovamaps.com" {
+                return #"{"elements":[{"type":"node","id":5,"lat":0.007,"lon":0.007,"tags":{"shop":"gift","name":"Hudson","level":"1"}}]}"#
+            }
+            return #"{"elements":[{"type":"node","id":6,"lat":0.008,"lon":0.008,"tags":{"amenity":"taxi","name":"Taxi"}}]}"#
+        }
+        let service = IndoorMapService(session: StubURLProtocol.session())
+        let first = await service.load(cell, includesLandside: true)
+        XCTAssertFalse(first, "the CDN copy predates the landside query")
+        let shown = await service.hasLoaded(cell)
+        XCTAssertTrue(shown, "but it is on hand to draw meanwhile")
+        let second = await service.load(cell, includesLandside: true)
+        XCTAssertTrue(second)
+        let features = await service.cachedFeatures(in: [cell])
+        XCTAssertEqual(Set(features.map(\.id)), [5, 6], "the upgrade adds to the indoor copy")
+        let asked = StubURLProtocol.requests.count
+        let third = await service.load(cell, includesLandside: true)
+        XCTAssertTrue(third)
+        XCTAssertEqual(StubURLProtocol.requests.count, asked, "complete now: nothing more is fetched")
+        XCTAssertEqual(IndoorMapService.stored(cell)?.answersLandside, true, "saved as a landside answer for next time")
+    }
+}
+
+/// Answers every request from `respond`, and records them.
+final class StubURLProtocol: URLProtocol {
+    nonisolated(unsafe) static var requests: [URLRequest] = []
+    nonisolated(unsafe) static var respond: (URLRequest) -> String? = { _ in nil }
+
+    static func reset() { requests = []; respond = { _ in nil } }
+
+    static func session() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubURLProtocol.self]
+        return URLSession(configuration: configuration)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.requests.append(request)
+        guard let url = request.url, let body = Self.respond(request) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }
