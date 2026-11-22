@@ -1,5 +1,6 @@
 package com.kovamaps.android.data.transit
 
+import com.kovamaps.android.data.geo.Geo
 import com.kovamaps.android.data.model.LatLng
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -8,6 +9,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import java.io.InputStream
 import kotlin.math.max
@@ -89,7 +93,12 @@ object TransitPlanner {
             val radius = max(distance, 1_000.0) * 0.8
             TransitNetwork.nearest(rail!!.bulletIndex.within(radius, center), center, radius, TransitNetwork.MAX_SUBWAY_BULLETS_DRAWN) { it.coordinate }
                 .map { cluster ->
-                    TransitDot("bullets:${cluster.id}", TransitDotKind.BULLETS, cluster.coordinate, "", showsName = false, badges = badges(cluster.lines, rail))
+                    val badges = badges(cluster.lines, rail)
+                    TransitDot(
+                        "bullets:${cluster.id}", TransitDotKind.BULLETS, cluster.coordinate, "", showsName = false, badges = badges,
+                        // A roundel is a picture of a letter; this is what TalkBack and a tap say.
+                        description = badges.joinToString(", ") { it.text } + if (badges.size == 1) " train" else " trains",
+                    )
                 }
         } else emptyList()
 
@@ -136,10 +145,34 @@ object TransitPlanner {
             regionalLines = if (distance <= TransitNetwork.LINE_MAX_CAMERA_DISTANCE) regional.lines else emptyList(),
             lineWidthDp = TransitNetwork.lineWidthDp(distance),
             bullets = bullets,
-            stations = subwayStations + regionalStations,
-            busStops = mtaBusStops + regionalBusStops,
+            // Near New York's edge both sources answer; together they still keep to one cap.
+            stations = merged(subwayStations, regionalStations, center, TransitNetwork.MAX_STATIONS_DRAWN),
+            busStops = merged(mtaBusStops, regionalBusStops, center, busLimit),
         )
     }
+
+    /**
+     * Two sources' dots as one list: nearest first, at most [limit], and a stop both sources
+     * carry (the same key, or the same name within [SAME_STOP_METERS]) drawn once, [first]'s
+     * copy winning. With only one source present its list is returned as it is.
+     */
+    internal fun merged(first: List<TransitDot>, second: List<TransitDot>, center: LatLng, limit: Int): List<TransitDot> {
+        if (second.isEmpty()) return if (first.size <= limit) first else first.take(limit)
+        if (first.isEmpty()) return if (second.size <= limit) second else second.take(limit)
+        val kept = ArrayList<TransitDot>(limit)
+        // The sort is stable, so at equal distances [first]'s dots stay ahead.
+        for (dot in (first + second).sortedBy { Geo.distance(center, it.position) }) {
+            if (kept.size == limit) break
+            val repeat = kept.any {
+                it.key == dot.key || (dot.name.isNotBlank() && it.name.equals(dot.name, ignoreCase = true) && Geo.distance(it.position, dot.position) <= SAME_STOP_METERS)
+            }
+            if (!repeat) kept.add(dot)
+        }
+        return kept
+    }
+
+    /** Two sources' stops with one name this close together are one stop. */
+    const val SAME_STOP_METERS = 30.0
 
     /** Route tags cap at two: a stop served by six routes would draw a chain wider than its street. */
     private fun busDot(key: String, position: LatLng, name: String, routes: List<String>, showsName: Boolean) = TransitDot(
@@ -207,33 +240,57 @@ class MtaTransitStore(private val open: (String) -> InputStream, private val sco
     companion object { const val ASSET_DIR = "transit" }
 }
 
-/** The one thing the map talks to: New York's bundled network and the database's, as a scene. */
+/**
+ * The one thing the map talks to: New York's bundled network and the database's, as a scene.
+ *
+ * The remote switch (given to [TransitDirectory]) stops network requests and nothing else:
+ * New York's bundled network, and squares already in memory or on disk, draw whatever it says.
+ *
+ * @param switchChanges ticks when the remote switch may have changed, so a map standing still
+ *   acts on it at once (asks for what it was not allowed to before). Its values are not read.
+ */
 class TransitRepository(
     private val mta: MtaTransitStore,
     private val directory: TransitDirectory,
-    /** The remote switch. Off hides the whole layer, New York's included, and stops every request. */
-    private val allowed: () -> Boolean = { true },
+    switchChanges: Flow<*> = emptyFlow<Unit>(),
 ) {
-    /** Emits whenever something finished loading, so a map standing still fills in too. */
-    val changes: Flow<Unit> = combine(mta.rail, mta.buses, directory.state) { _, _, _ -> }
+    /**
+     * Emits whenever something finished loading or the switch may have changed, so a map
+     * standing still fills in too. Emits once on collection.
+     */
+    val changes: Flow<Unit> = merge(
+        combine(mta.rail, mta.buses, directory.state) { _, _, _ -> },
+        switchChanges.map { },
+    )
 
     /**
-     * What to draw for this camera, and the side effect iOS's `cameraChanged` has: asks for
-     * whatever this view needs and isn't loaded. Safe to call from any thread, on every frame.
+     * What to draw for this camera, and the side effect iOS's `cameraChanged` has: notes what
+     * this view needs and isn't loaded. Safe to call from any thread, on every frame; the
+     * database is only asked once the camera has settled or stayed put (see [TransitDirectory]).
      *
-     * @param visible `TransitOverlayVisibility.drawsSystemwideTransit`.
+     * @param visible `TransitOverlayVisibility.drawsSystemwideTransit`. False draws nothing and
+     *   cancels whatever was loading.
+     * @param settled whether the camera has come to rest.
      */
-    fun scene(center: LatLng, cameraDistance: Double, visible: Boolean): TransitScene {
-        val enabled = visible && allowed()
-        directory.cameraChanged(center, cameraDistance, enabled)
-        if (!enabled) return TransitScene.EMPTY
+    fun scene(center: LatLng, cameraDistance: Double, visible: Boolean, settled: Boolean = true): TransitScene {
+        directory.cameraChanged(center, cameraDistance, visible, settled)
+        if (!visible) return TransitScene.EMPTY
+        // Bundled files, read from the app itself: no request, so no switch.
         if (TransitPlanner.wantsMtaRail(center, cameraDistance)) mta.requestRail()
         if (TransitPlanner.wantsMtaBuses(center, cameraDistance)) mta.requestBuses()
         return TransitPlanner.scene(center, cameraDistance, mta.rail.value, mta.buses.value, directory.state.value)
     }
 
+    /** The map hid the overlay or went away: cancel every load and timer started for it. */
+    fun release() = directory.release()
+
     companion object {
-        /** Wires the bundled files and the database reader together; `AppGraph` supplies the pieces. */
+        /**
+         * Wires the bundled files and the database reader together; `AppGraph` supplies the pieces.
+         *
+         * @param allowed the remote switch; false stops requests, never what is already held.
+         * @param switchChanges see [TransitRepository].
+         */
         fun create(
             openAsset: (String) -> InputStream,
             fetch: suspend (url: String, headers: Map<String, String>) -> String,
@@ -242,10 +299,11 @@ class TransitRepository(
             cacheDir: java.io.File?,
             scope: CoroutineScope,
             allowed: () -> Boolean = { true },
+            switchChanges: Flow<*> = emptyFlow<Unit>(),
         ) = TransitRepository(
             MtaTransitStore(openAsset, scope),
             TransitDirectory(supabaseUrl, anonKey, fetch, cacheDir, scope, allowed),
-            allowed,
+            switchChanges,
         )
     }
 }

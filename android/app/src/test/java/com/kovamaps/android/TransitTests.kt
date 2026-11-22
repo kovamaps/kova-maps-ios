@@ -18,8 +18,26 @@ import com.kovamaps.android.data.transit.TransitRegion
 import com.kovamaps.android.data.transit.TransitRepository
 import com.kovamaps.android.data.transit.TransitScene
 import com.kovamaps.android.data.transit.TransitStop
+import com.kovamaps.android.ui.map.TransitMarkerIcons
+import com.kovamaps.android.ui.map.TransitOverlayState
+import com.kovamaps.android.ui.map.TransitView
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -39,12 +57,15 @@ class TransitTests {
     private val timesSquare = LatLng(40.7580, -73.9855)
     private val harlem = LatLng(40.8177, -73.9478)
     private val orlando = LatLng(28.5383, -81.3792)
+    private val tampa = LatLng(27.95, -82.45)
+    private val tampaStops = """[{"agency":"hart","stop_id":"s1","name":"Dick Greco Plaza","latitude":27.94,"longitude":-82.45,"mode":"tram"}]"""
 
     companion object {
         /** The real files the app ships, read from the source tree. Parsed once for the class. */
-        private fun asset(name: String): String =
-            listOf(File("src/main/assets/transit/$name"), File("app/src/main/assets/transit/$name"))
-                .first { it.exists() }.readText()
+        private fun assetFile(name: String): File =
+            listOf(File("src/main/assets/transit/$name"), File("app/src/main/assets/transit/$name")).first { it.exists() }
+
+        private fun asset(name: String): String = assetFile(name).readText()
 
         val rail: MtaRail by lazy { MtaTransit.parseRail(asset("MTASubwayLines.json"), asset("MTASubwayStops.json")) }
         val buses: MtaBuses by lazy { MtaBuses(MtaTransit.parseBusStops(asset("MTABusStops.json"))) }
@@ -442,28 +463,66 @@ class TransitTests {
         val urls = ArrayList<String>()
         val headers = ArrayList<Map<String, String>>()
         var online = true
+        /** False fails only the `transit_lines` table. */
+        var linesOnline = true
         var stops = stopsReply
         var lines = linesReply
+        /** Answers a decoded URL itself, or null to fall back to [stops] and [lines]. */
+        var answer: ((String) -> String?)? = null
+        /** While set and incomplete, a request stays in flight. */
+        var hold: CompletableDeferred<Unit>? = null
+        /** A request that ignores cancellation while held, like a socket that has already been written to. */
+        var uncancellable = false
+        var inFlight = 0
+        var mostInFlight = 0
         var allowed = true
         var clock = 1_000_000_000_000L
+        /** Added to [clock]; a virtual-time test points it at its scheduler. */
+        var elapsed: () -> Long = { 0L }
         val cacheDir: File by lazy { temp.newFolder() }
 
-        fun directory(configured: Boolean = true) = TransitDirectory(
+        /** By default unconfined, so a load finishes inside the call that started it. */
+        fun directory(
+            configured: Boolean = true,
+            scope: CoroutineScope = CoroutineScope(Dispatchers.Unconfined),
+            io: CoroutineDispatcher = Dispatchers.Unconfined,
+        ) = TransitDirectory(
             baseUrl = if (configured) "https://example.supabase.co" else null,
             anonKey = "anon-key",
             fetch = { url, requestHeaders ->
-                urls.add(URLDecoder.decode(url, "UTF-8"))
+                val decoded = URLDecoder.decode(url, "UTF-8")
+                urls.add(decoded)
                 headers.add(requestHeaders)
-                if (!online) throw IOException("no signal")
-                if ("/transit_lines?" in url) lines else stops
+                inFlight++
+                mostInFlight = maxOf(mostInFlight, inFlight)
+                try {
+                    hold?.let { held -> if (uncancellable) withContext(NonCancellable) { held.await() } else held.await() }
+                    val isLines = "/transit_lines?" in url
+                    if (!online || (isLines && !linesOnline)) throw IOException("no signal")
+                    answer?.invoke(decoded) ?: if (isLines) lines else stops
+                } finally {
+                    inFlight--
+                }
             },
             cacheDir = cacheDir,
-            // Unconfined, so a load finishes inside the call that started it.
-            scope = CoroutineScope(Dispatchers.Unconfined),
+            scope = scope,
             allowed = { allowed },
-            now = { clock },
-            io = Dispatchers.Unconfined,
+            now = { clock + elapsed() },
+            io = io,
         )
+
+        /** On the test's virtual clock: nothing runs until the test lets it, and timers cost no real time. */
+        fun directory(test: TestScope): TransitDirectory {
+            clock = System.currentTimeMillis()
+            elapsed = { test.testScheduler.currentTime }
+            return directory(scope = test.backgroundScope, io = StandardTestDispatcher(test.testScheduler))
+        }
+    }
+
+    /** Lets [ms] of virtual time go by, running everything due up to and including its end. */
+    private fun TestScope.pass(ms: Long) {
+        advanceTimeBy(ms)
+        runCurrent()
     }
 
     @Test fun aRegionIsAskedForOnceWithTheAnonKeyAndNoSignIn() {
@@ -529,16 +588,41 @@ class TransitTests {
         db.directory(configured = false).cameraChanged(orlando, 1_000.0, enabled = true)
         assertTrue(db.urls.isEmpty())
         assertEquals(RegionalTransit.EMPTY, directory.state.value)
+    }
 
-        // Switched off after something was drawn: it goes, and stays gone until the switch is back.
-        db.allowed = true
+    @Test fun theSwitchStopsRequestsButWhatIsHeldOrOnDiskKeepsDrawing() {
+        val db = FakeDatabase()
+        val directory = db.directory()
         directory.cameraChanged(orlando, 1_000.0, enabled = true)
-        assertEquals(2, directory.state.value.stations.size)
-        val asked = db.urls.size
+        val drawn = directory.state.value
+        assertEquals(2, drawn.stations.size)
+        assertEquals(2, drawn.busStops.size)
+        assertEquals(3, db.urls.size)
+
+        // Switched off (a maintenance window, say): Orlando is in memory and stays on the map.
         db.allowed = false
-        directory.cameraChanged(LatLng(27.95, -82.45), 1_000.0, enabled = true)
-        assertEquals(RegionalTransit.EMPTY, directory.state.value)
-        assertEquals(asked, db.urls.size)
+        directory.cameraChanged(orlando, 1_000.0, enabled = true)
+        assertSame(drawn, directory.state.value)
+        // Somewhere never seen: nothing is sent for it, however often the camera reports.
+        repeat(3) { directory.cameraChanged(tampa, 1_000.0, enabled = true) }
+        directory.cameraChanged(orlando, 1_000.0, enabled = true)
+        assertEquals(drawn, directory.state.value)
+        assertEquals(3, db.urls.size)
+
+        // A new launch with the switch still off draws Orlando from disk, even from an old copy.
+        db.clock = System.currentTimeMillis() + 8L * 24 * 3600 * 1000
+        val nextLaunch = db.directory()
+        nextLaunch.cameraChanged(orlando, 1_000.0, enabled = true)
+        assertEquals(drawn, nextLaunch.state.value)
+        assertEquals(3, db.urls.size)
+
+        // Back on: being off was not a failure, so there is no half-minute wait. The old copy is
+        // refreshed and the square never seen is asked for at once.
+        db.allowed = true
+        nextLaunch.cameraChanged(orlando, 1_000.0, enabled = true)
+        assertEquals(6, db.urls.size)
+        nextLaunch.cameraChanged(tampa, 1_000.0, enabled = true)
+        assertEquals(9, db.urls.size)
     }
 
     @Test fun aFailedSquareLeavesWhatIsDrawnAndIsRetriedAfterHalfAMinute() {
@@ -549,7 +633,6 @@ class TransitTests {
         assertEquals(2, drawn.stations.size)
 
         // Tampa, with no signal: Orlando stays on the map and nothing throws.
-        val tampa = LatLng(27.95, -82.45)
         db.online = false
         directory.cameraChanged(tampa, 20_000.0, enabled = true)
         assertSame(drawn, directory.state.value)
@@ -562,7 +645,7 @@ class TransitTests {
         assertEquals(attempts, db.urls.size)
 
         db.online = true
-        db.stops = """[{"agency":"hart","stop_id":"s1","name":"Dick Greco Plaza","latitude":27.94,"longitude":-82.45,"mode":"tram"}]"""
+        db.stops = tampaStops
         db.clock += 2_000
         directory.cameraChanged(tampa, 20_000.0, enabled = true)
         assertEquals(listOf("hart:s1"), directory.state.value.stations.map { it.key })
@@ -605,7 +688,9 @@ class TransitTests {
         db.stops = """{"message":"Invalid API key"}"""
         val directory = db.directory()
         directory.cameraChanged(orlando, 20_000.0, enabled = true)
-        assertEquals(RegionalTransit.EMPTY, directory.state.value)
+        // The lines came back readable and are drawn; the stops did not and are not held anywhere.
+        assertTrue(directory.state.value.stations.isEmpty())
+        assertEquals(2, directory.state.value.lines.size)
         assertEquals(listOf("v1-lines-1.0_28_-82.json"), db.cacheDir.listFiles()!!.map { it.name })
     }
 
@@ -633,27 +718,408 @@ class TransitTests {
         assertEquals(2, directory.state.value.busStops.size)
     }
 
-    @Test fun theRepositoryDrawsNothingAndOpensNothingWhileSwitchedOff() {
+    @Test fun onlySixRailSquaresAreHeldAndTheirLinesGoWithThem() {
         val db = FakeDatabase()
-        var opened = 0
-        var allowed = false
-        val repository = TransitRepository(
-            MtaTransitStore({ opened++; throw IOException("not in this test") }, CoroutineScope(Dispatchers.Unconfined)),
-            db.directory(),
-            allowed = { allowed },
-        )
-        assertSame(TransitScene.EMPTY, repository.scene(timesSquare, 1_000.0, visible = true))
-        assertSame(TransitScene.EMPTY, repository.scene(orlando, 1_000.0, visible = true))
-        allowed = true
-        assertSame(TransitScene.EMPTY, repository.scene(orlando, 1_000.0, visible = false))
-        assertEquals(0, opened)
-        assertTrue(db.urls.isEmpty())
+        val directory = db.directory()
+        fun square(i: Int) = LatLng(28.5 + i, -81.4)
+        repeat(8) { directory.cameraChanged(square(it), 20_000.0, enabled = true) }
+        assertEquals(16, db.urls.size)
+        // With the disk copies gone, only what is in memory can answer without a request.
+        db.cacheDir.listFiles()!!.forEach { it.delete() }
+        directory.cameraChanged(square(7), 20_000.0, enabled = true)
+        directory.cameraChanged(square(2), 20_000.0, enabled = true)
+        assertEquals(2, directory.state.value.stations.size)
+        assertEquals(16, db.urls.size)
+        directory.cameraChanged(square(0), 20_000.0, enabled = true)
+        assertEquals(18, db.urls.size)
+    }
 
-        val scene = repository.scene(orlando, 1_000.0, visible = true)
-        assertEquals(2, scene.regionalLines.size)
-        assertEquals(2, scene.stations.size)
-        assertEquals(2, scene.busStops.size)
-        assertEquals(0, opened)
-        assertNotNull(scene.stations.first { it.key == "station:sunrail:7" })
+    // MARK: When requests are made
+
+    @Test fun aFlingAsksForNothingAndASquareIsAskedForOnceTheCameraStaysInIt() = runTest {
+        val db = FakeDatabase()
+        val directory = db.directory(this)
+        // 40 bus squares in 800 ms, all inside one rail square.
+        repeat(40) {
+            directory.cameraChanged(LatLng(28.01 + it * 0.02, -81.5), 1_000.0, enabled = true, settled = false)
+            pass(20)
+        }
+        assertTrue(db.urls.none { "mode=eq.bus" in it })
+        // The rail square was under the camera the whole time: asked for once, after 300 ms.
+        assertEquals(2, db.urls.size)
+
+        val rest = LatLng(28.01 + 39 * 0.02, -81.5)
+        directory.cameraChanged(rest, 1_000.0, enabled = true, settled = false)
+        pass(250)
+        assertTrue(db.urls.none { "mode=eq.bus" in it })
+        pass(60)
+        assertEquals(1, db.urls.count { "mode=eq.bus" in it })
+        assertEquals(2, directory.state.value.busStops.size)
+
+        // A camera that has come to rest is served at once.
+        directory.cameraChanged(LatLng(28.01, -81.5), 1_000.0, enabled = true, settled = true)
+        runCurrent()
+        assertEquals(2, db.urls.count { "mode=eq.bus" in it })
+        assertEquals(4, db.urls.size)
+    }
+
+    @Test fun aReplyForASquareTheCameraLeftIsNeverShownAndAQueuedLoadNeverStarts() = runTest {
+        val db = FakeDatabase()
+        db.answer = { url -> tampaStops.takeIf { "latitude=gte.27.0" in url } }
+        val directory = db.directory(this)
+        val orlandoReply = CompletableDeferred<Unit>()
+        db.hold = orlandoReply
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        runCurrent()
+        assertEquals(2, db.inFlight)
+
+        // On to Tampa while Orlando is still in flight. Orlando answers first, and late.
+        val tampaReply = CompletableDeferred<Unit>()
+        db.hold = tampaReply
+        directory.cameraChanged(tampa, 20_000.0, enabled = true)
+        runCurrent()
+        orlandoReply.complete(Unit)
+        runCurrent()
+        assertEquals(RegionalTransit.EMPTY, directory.state.value)
+        assertEquals(2, db.inFlight)
+        tampaReply.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("hart:s1"), directory.state.value.stations.map { it.key })
+        assertEquals(4, db.urls.size)
+
+        // A glance at Orlando and straight back, before its load got to run: nothing is sent.
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        directory.cameraChanged(tampa, 20_000.0, enabled = true)
+        runCurrent()
+        assertEquals(4, db.urls.size)
+        assertEquals(listOf("hart:s1"), directory.state.value.stations.map { it.key })
+    }
+
+    @Test fun noMoreThanThreeRequestsAreEverInFlight() = runTest {
+        val db = FakeDatabase()
+        db.hold = CompletableDeferred()
+        db.uncancellable = true
+        val directory = db.directory(this)
+        // Five squares in a row, each wanting two requests, none of which can be taken back.
+        repeat(5) {
+            directory.cameraChanged(LatLng(28.5 + it, -81.4), 20_000.0, enabled = true)
+            runCurrent()
+        }
+        assertEquals(3, db.urls.size)
+        assertEquals(3, db.inFlight)
+        db.hold!!.complete(Unit)
+        runCurrent()
+        // The three that went out are finished with; only the square still wanted was asked for after them.
+        assertEquals(5, db.urls.size)
+        assertEquals(3, db.mostInFlight)
+        assertTrue(db.urls.takeLast(2).all { "gte.32.0" in it })
+        assertEquals(2, directory.state.value.stations.size)
+    }
+
+    @Test fun hidingTheOverlayCancelsWhatWasLoadingAndWhatWasWaitingToRetry() = runTest {
+        val db = FakeDatabase()
+        val directory = db.directory(this)
+        val reply = CompletableDeferred<Unit>()
+        db.hold = reply
+        directory.cameraChanged(orlando, 1_000.0, enabled = true)
+        runCurrent()
+        assertEquals(3, db.inFlight)
+        directory.cameraChanged(orlando, 1_000.0, enabled = false)
+        runCurrent()
+        assertEquals(0, db.inFlight)
+        reply.complete(Unit)
+        runCurrent()
+        assertEquals(RegionalTransit.EMPTY, directory.state.value)
+
+        // Shown and hidden again before the load got to run: its GET is never sent.
+        db.hold = null
+        directory.cameraChanged(orlando, 1_000.0, enabled = true)
+        directory.cameraChanged(orlando, 1_000.0, enabled = false)
+        runCurrent()
+        assertEquals(3, db.urls.size)
+
+        // A failed square waiting out its half minute is not retried once the overlay is gone.
+        db.online = false
+        directory.cameraChanged(orlando, 1_000.0, enabled = true)
+        runCurrent()
+        assertEquals(6, db.urls.size)
+        directory.release()
+        db.online = true
+        pass(120_000)
+        assertEquals(6, db.urls.size)
+        assertEquals(RegionalTransit.EMPTY, directory.state.value)
+    }
+
+    @Test fun aFailedSquareIsRetriedWhenItsHalfMinuteEndsWithTheMapStandingStill() = runTest {
+        val db = FakeDatabase()
+        db.online = false
+        val directory = db.directory(this)
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        runCurrent()
+        assertEquals(2, db.urls.size)
+        pass(29_000)
+        assertEquals(2, db.urls.size)
+        // Still no signal at the first retry; the one after that gets through. No camera change in between.
+        pass(1_100)
+        assertEquals(4, db.urls.size)
+        assertEquals(RegionalTransit.EMPTY, directory.state.value)
+        db.online = true
+        pass(30_100)
+        assertEquals(6, db.urls.size)
+        assertEquals(2, directory.state.value.stations.size)
+        assertEquals(2, directory.state.value.lines.size)
+        // Loaded: the retrying stops.
+        pass(120_000)
+        assertEquals(6, db.urls.size)
+    }
+
+    @Test fun stationsAndLinesLoadIndependentlySoOneFailingDoesNotWithholdTheOther() = runTest {
+        val db = FakeDatabase()
+        db.linesOnline = false
+        val directory = db.directory(this)
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        runCurrent()
+        assertEquals(2, directory.state.value.stations.size)
+        assertTrue(directory.state.value.lines.isEmpty())
+        assertEquals(2, db.urls.size)
+
+        // Only the half that failed is asked for again.
+        db.linesOnline = true
+        pass(30_100)
+        assertEquals(3, db.urls.size)
+        assertTrue("/transit_lines?" in db.urls.last())
+        assertEquals(2, directory.state.value.lines.size)
+        assertEquals(2, directory.state.value.stations.size)
+    }
+
+    @Test fun anOldCopyIsShownThenReplacedByTheNewGeometryOnceTheNetworkIsBack() = runTest {
+        val db = FakeDatabase()
+        db.directory(this).cameraChanged(orlando, 20_000.0, enabled = true)
+        runCurrent()
+        assertEquals(2, db.urls.size)
+
+        // Eight days later, a new launch with no signal: the copy on disk is past its week.
+        db.cacheDir.listFiles()!!.forEach { it.setLastModified(db.clock - 8L * 24 * 3600 * 1000) }
+        db.online = false
+        val directory = db.directory(this)
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        runCurrent()
+        assertEquals(4, db.urls.size)
+        val old = directory.state.value.lines.first { it.key == "sunrail:SR:0" }
+        assertEquals(TransitColors.forMode("rail"), old.color)
+        assertEquals(LatLng(28.5399, -81.3806), directory.state.value.stations.first { it.key == "sunrail:7" }.coordinate)
+
+        // The agency has since recoloured and extended the line and moved the station.
+        db.online = true
+        db.lines = """[{"agency":"sunrail","line_id":"SR:0","name":"SunRail","color":"00AA00","mode":"rail",
+            "path":[[-81.38,28.54],[-81.37,28.60],[-81.36,28.70]]}]"""
+        db.stops = """[{"agency":"sunrail","agency_name":"SunRail","stop_id":"7","name":"Church Street",
+            "latitude":28.5410,"longitude":-81.3806,"mode":"rail","routes":["SunRail"]}]"""
+        pass(30_100)
+        assertEquals(6, db.urls.size)
+        val fresh = directory.state.value.lines.single()
+        assertEquals("sunrail:SR:0", fresh.key)
+        assertEquals(0xFF00AA00.toInt(), fresh.color)
+        assertEquals(3, fresh.points.size)
+        assertEquals(LatLng(28.5410, -81.3806), directory.state.value.stations.single().coordinate)
+
+        // Fresh now: nothing more is asked, and the next square over draws the same new line object.
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        pass(120_000)
+        assertEquals(6, db.urls.size)
+        directory.cameraChanged(LatLng(29.2, -81.3), 20_000.0, enabled = true)
+        runCurrent()
+        assertSame(fresh, directory.state.value.lines.single())
+    }
+
+    @Test fun aLineHeldByAnotherSquareIsReplacedThereTooWhenItChanges() {
+        val db = FakeDatabase()
+        val directory = db.directory()
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        val first = directory.state.value.lines.first { it.key == "hart:TECO:0" }
+        db.lines = """[{"agency":"hart","line_id":"TECO:0","name":"Streetcar","color":"0000FF","mode":"tram","path":[[-82.45,27.95],[-82.44,27.96]]}]"""
+        directory.cameraChanged(LatLng(29.2, -81.3), 20_000.0, enabled = true)
+        val changed = directory.state.value.lines.single()
+        assertEquals(0xFF0000FF.toInt(), changed.color)
+        // Back in the first square (still in memory, nothing asked): its copy of the line is the new one.
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(4, db.urls.size)
+        assertSame(changed, directory.state.value.lines.first { it.key == "hart:TECO:0" })
+        assertFalse(first == changed)
+    }
+
+    // MARK: Where New York's data meets the database's
+
+    @Test fun nearNewYorksEdgeTheTwoSourcesShareOneCapNearestFirstWithNoStopTwice() {
+        val nearestSubway = rail.stations.minBy { Geo.distance(timesSquare, it.coordinate) }
+        fun stop(i: Int, mode: String) = TransitStop("njt", "NJ Transit", "$mode$i", "Stop $i", timesSquare.latitude + i * 0.0003, timesSquare.longitude, mode, listOf("1"))
+        val both = RegionalTransit(
+            // 30 stations and 30 bus stops marching north from the middle of the map, 33 m apart,
+            // and the database's own row for the subway station nearest it.
+            stations = (0 until 30).map { stop(it, "rail") } +
+                TransitStop("njt", "NJ Transit", "dup", nearestSubway.name.uppercase(), nearestSubway.coordinate.latitude, nearestSubway.coordinate.longitude, "rail"),
+            busStops = (0 until 30).map { stop(it, "bus") },
+        )
+        val scene = TransitPlanner.scene(timesSquare, 800.0, rail, buses, both)
+
+        assertEquals(TransitNetwork.MAX_STATIONS_DRAWN, scene.stations.size)
+        assertTrue(scene.stations.any { it.kind == TransitDotKind.SUBWAY_STATION })
+        assertTrue(scene.stations.any { it.kind == TransitDotKind.REGIONAL_STATION })
+        val stationDistances = scene.stations.map { Geo.distance(timesSquare, it.position) }
+        assertEquals(stationDistances.sorted(), stationDistances)
+        assertEquals(scene.stations.size, scene.stations.map { it.key }.toSet().size)
+        // The station both sources carry is drawn once, as the subway station it is.
+        assertEquals(1, scene.stations.count { it.name.equals(nearestSubway.name, ignoreCase = true) && Geo.distance(it.position, nearestSubway.coordinate) < 30 })
+        assertTrue(scene.stations.none { it.key == "station:njt:dup" })
+
+        assertEquals(TransitNetwork.busStopLimit(800.0), scene.busStops.size)
+        assertTrue(scene.busStops.any { it.key.startsWith("mtabus:") })
+        assertTrue(scene.busStops.any { it.key.startsWith("bus:") })
+        val busDistances = scene.busStops.map { Geo.distance(timesSquare, it.position) }
+        assertEquals(busDistances.sorted(), busDistances)
+
+        // One source on its own is handed through untouched.
+        val dots = scene.stations
+        assertSame(dots, TransitPlanner.merged(dots, emptyList(), timesSquare, 24))
+        assertSame(dots, TransitPlanner.merged(emptyList(), dots, timesSquare, 24))
+        assertEquals(dots.take(5), TransitPlanner.merged(dots, dots, timesSquare, 5))
+    }
+
+    @Test fun roundelsSayWhichTrainsTheyAre() {
+        val bullets = TransitPlanner.scene(timesSquare, 10_000.0, rail, null, RegionalTransit.EMPTY).bullets
+        assertTrue(bullets.isNotEmpty())
+        for (dot in bullets) {
+            val lines = dot.badges.joinToString(", ") { it.text }
+            assertEquals(lines + if (dot.badges.size == 1) " train" else " trains", dot.description)
+        }
+    }
+
+    @Test fun markerTextFollowsTheFontScaleUpToOneAndAHalf() {
+        assertEquals(1f, TransitMarkerIcons.textScale(1f))
+        assertEquals(1.3f, TransitMarkerIcons.textScale(1.3f))
+        assertEquals(1.5f, TransitMarkerIcons.textScale(2f))
+        // Smaller system text does not shrink markers below their designed size.
+        assertEquals(1f, TransitMarkerIcons.textScale(0.85f))
+        assertEquals(1f, TransitMarkerIcons.textScale(Float.NaN))
+    }
+
+    // MARK: The repository and the overlay's state
+
+    @Test fun switchedOffTheRepositoryStillDrawsNewYorkAndWhatIsCachedButSendsNothing() {
+        val db = FakeDatabase()
+        db.directory().cameraChanged(orlando, 1_000.0, enabled = true)
+        assertEquals(3, db.urls.size)
+
+        // A new launch, switched off from the start.
+        db.allowed = false
+        val store = MtaTransitStore({ assetFile(it.removePrefix("transit/")).inputStream() }, CoroutineScope(Dispatchers.Unconfined))
+        val repository = TransitRepository(store, db.directory())
+        assertSame(TransitScene.EMPTY, repository.scene(orlando, 1_000.0, visible = false))
+
+        // New York ships inside the app: it needs no request, so the switch does not touch it.
+        repository.scene(timesSquare, 1_000.0, visible = true)
+        runBlocking { withTimeout(30_000) { store.rail.first { it != null }; store.buses.first { it != null } } }
+        val newYork = repository.scene(timesSquare, 1_000.0, visible = true)
+        assertEquals(29, newYork.subwayLines.size)
+        assertTrue(newYork.stations.isNotEmpty() && newYork.busStops.isNotEmpty() && newYork.bullets.isNotEmpty())
+
+        // Orlando was looked at before: drawn from disk.
+        val cached = repository.scene(orlando, 1_000.0, visible = true)
+        assertEquals(2, cached.regionalLines.size)
+        assertEquals(2, cached.stations.size)
+        assertEquals(2, cached.busStops.size)
+        assertNotNull(cached.stations.first { it.key == "station:sunrail:7" })
+        // Tampa never was: empty, and not asked for.
+        repository.scene(tampa, 1_000.0, visible = true)
+        assertEquals(3, db.urls.size)
+    }
+
+    /** A repository and the overlay's state over [db], following [views], all on the test's clock. */
+    private inner class Overlay(test: TestScope, val db: FakeDatabase, start: TransitView) {
+        val switch = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        val directory = db.directory(test)
+        val repository = TransitRepository(MtaTransitStore({ throw IOException("not in this test") }, test.backgroundScope), directory, switch)
+        val state = TransitOverlayState(repository, StandardTestDispatcher(test.testScheduler))
+        val views = MutableStateFlow(start)
+        val following = test.backgroundScope.launch { state.follow(views) }
+    }
+
+    @Test fun theOverlayFillsInWhenALoadFinishesAndKeepsItsSceneAcrossPans() = runTest {
+        val db = FakeDatabase()
+        val reply = CompletableDeferred<Unit>()
+        db.hold = reply
+        // Zoom 12 on an 800-dp map over Orlando is 32 km up: lines and stations, no bus stops.
+        val overlay = Overlay(this, db, TransitView(orlando, 12f, 800f, visible = true))
+        runCurrent()
+        assertEquals(2, db.inFlight)
+        assertTrue(overlay.state.scene.isEmpty)
+
+        // The reply lands with the map standing still: no new view, and the scene fills in.
+        reply.complete(Unit)
+        runCurrent()
+        val filled = overlay.state.scene
+        assertEquals(2, filled.stations.size)
+        assertEquals(2, filled.regionalLines.size)
+
+        // A pan that brings nothing in or out hands the map the very same scene.
+        overlay.views.value = overlay.views.value.copy(center = LatLng(orlando.latitude + 0.00001, orlando.longitude), settled = false)
+        runCurrent()
+        assertSame(filled, overlay.state.scene)
+        overlay.views.value = overlay.views.value.copy(settled = true)
+        runCurrent()
+        assertSame(filled, overlay.state.scene)
+        // One that changes only the markers keeps the lines' list.
+        overlay.views.value = overlay.views.value.copy(zoom = 10.5f)
+        runCurrent()
+        assertTrue(overlay.state.scene.stations.isEmpty())
+        assertSame(filled.regionalLines, overlay.state.scene.regionalLines)
+        assertEquals(2, db.urls.size)
+
+        // Hidden: emptied at once.
+        overlay.views.value = overlay.views.value.copy(visible = false)
+        runCurrent()
+        assertTrue(overlay.state.scene.isEmpty)
+    }
+
+    @Test fun aSwitchChangeIsActedOnWithTheMapStandingStill() = runTest {
+        val db = FakeDatabase()
+        db.allowed = false
+        val overlay = Overlay(this, db, TransitView(orlando, 12f, 800f, visible = true))
+        runCurrent()
+        pass(60_000)
+        assertTrue(db.urls.isEmpty())
+        assertTrue(overlay.state.scene.isEmpty)
+
+        // Turned on in Tower. The camera does not move; the overlay asks and draws.
+        db.allowed = true
+        overlay.switch.tryEmit(Unit)
+        runCurrent()
+        assertEquals(2, db.urls.size)
+        val drawn = overlay.state.scene
+        assertEquals(2, drawn.stations.size)
+
+        // Turned off again: what is drawn stays, exactly as it was, and nothing is sent.
+        db.allowed = false
+        overlay.switch.tryEmit(Unit)
+        runCurrent()
+        assertSame(drawn, overlay.state.scene)
+        assertEquals(2, db.urls.size)
+    }
+
+    @Test fun disposingTheScreenCancelsItsLoadsAndNothingRunsAfterwards() = runTest {
+        val db = FakeDatabase()
+        val reply = CompletableDeferred<Unit>()
+        db.hold = reply
+        val overlay = Overlay(this, db, TransitView(orlando, 12f, 800f, visible = true))
+        runCurrent()
+        assertEquals(2, db.inFlight)
+
+        overlay.following.cancel()
+        runCurrent()
+        assertEquals(0, db.inFlight)
+        reply.complete(Unit)
+        pass(120_000)
+        assertEquals(RegionalTransit.EMPTY, overlay.directory.state.value)
+        assertEquals(2, db.urls.size)
     }
 }
