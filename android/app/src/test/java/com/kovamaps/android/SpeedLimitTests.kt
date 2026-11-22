@@ -793,9 +793,9 @@ class SpeedLimitTests {
         val read = cache.cached("key")!!
         clock += 5
         cache.store("new", "key") // another trip refreshed it meanwhile
-        cache.remove("key", onlyIfStoredAt = read.storedAt)
+        cache.remove("key", onlyIfId = read.id)
         assertEquals("new", cache.value("key"))
-        cache.remove("key", onlyIfStoredAt = cache.cached("key")!!.storedAt)
+        cache.remove("key", onlyIfId = cache.cached("key")!!.id)
         assertNull(cache.value("key"))
     }
 
@@ -924,5 +924,275 @@ class SpeedLimitTests {
         // Only the tile that failed is asked for again; what the capped one gave is reused.
         assertEquals(listOf("both", "capped", "failing", "failing"), asked)
         assertEquals(size, s.tableSizeForTesting)
+    }
+
+    // MARK: Review round 6
+
+    private val metresEast = 1 / (111_320 * cos(Math.toRadians(28.5421)))
+    private fun northSouthAt(east: Double) = "[[${orlando.longitude + east * metresEast},28.5411],[${orlando.longitude + east * metresEast},28.5431]]"
+
+    @Test fun aFixNotMatchedToTheRouteIsNotGivenTheHighwayBesideItByALiveLookup() = runBlocking {
+        // The state's highway runs 20 m east of the car, which is on a frontage road nobody has a limit for.
+        val http = FakeHttp { url ->
+            if (url.contains("speed_limits_in_box")) 200 to """[{"mph":65,"path":${northSouthAt(20.0)},"authoritative":true}]"""
+            else 200 to """{"elements":[{"tags":{"maxspeed":"65 mph","highway":"motorway"},"geometry":[{"lat":28.5411,"lon":${orlando.longitude + 20 * metresEast}},{"lat":28.5431,"lon":${orlando.longitude + 20 * metresEast}}]}]}"""
+        }
+        val unmatched = service(http, supabase = "https://x.supabase.co")
+        clock = t0
+        unmatched.refreshIfNeeded(Fix(orlando, 5.0, 12.0, t0), matchedToRoute = false)?.join()
+        assertNull(unmatched.speedLimitKph.value)
+        // The same fix matched to the route (the route runs along that highway) keeps the 40 m reach, as on iOS.
+        val matched = service(http, supabase = "https://x.supabase.co")
+        matched.refreshIfNeeded(Fix(orlando, 5.0, 12.0, t0), matchedToRoute = true)?.join()
+        assertEquals(105, matched.speedLimitKph.value)
+    }
+
+    @Test fun anUnmatchedFixTakesTheNearestLineAndTheOwnersRecordOnlyForTheSameRoad() {
+        fun road(east: Double, kph: Int, authoritative: Boolean) =
+            RoadSegment(listOf(LatLng(28.5411, orlando.longitude + east * metresEast), LatLng(28.5431, orlando.longitude + east * metresEast)), kph, authoritative)
+        val frontage = road(3.0, 40, false)
+        val highway = road(11.0, 105, true)
+        // Both inside 12 m, 8 m apart: two roads, and the car is on the nearer one.
+        assertEquals(40, SpeedLimitService.pickKovaRoad(listOf(highway, frontage), orlando, matchedToRoute = false)!!.kph)
+        // Matched to the route, the owner's record wins out to 40 m (the rule kept from iOS).
+        assertEquals(105, SpeedLimitService.pickKovaRoad(listOf(highway, frontage), orlando, matchedToRoute = true)!!.kph)
+        assertEquals(105, SpeedLimitService.pickKovaRoad(listOf(road(35.0, 105, true), frontage), orlando, matchedToRoute = true)!!.kph)
+        // One road drawn twice (4 m apart): the owner's record, though the estimate is a little nearer.
+        assertEquals(72, SpeedLimitService.pickKovaRoad(listOf(road(2.0, 64, false), road(6.0, 72, true)), orlando, matchedToRoute = false)!!.kph)
+        // Nothing within 12 m: no road for an unmatched fix, where a matched one reaches it.
+        assertNull(SpeedLimitService.pickKovaRoad(listOf(road(20.0, 105, true)), orlando, matchedToRoute = false))
+        assertEquals(105, SpeedLimitService.pickKovaRoad(listOf(road(20.0, 105, true)), orlando, matchedToRoute = true)!!.kph)
+    }
+
+    @Test fun emptyOrMalformedLimitEntriesAreNotMapboxSayingNoLimits() = runBlocking {
+        fun reply(entries: String, coordinates: String = "[[-118,34],[-118.001,34]]") =
+            """{"code":"Ok","matchings":[{"geometry":{"coordinates":$coordinates},"legs":[{"annotation":{"maxspeed":[$entries]}}]}]}"""
+        val notAnswers = listOf(
+            reply("{}"), // the count lines up, the entry says nothing
+            reply("""{"unknown":"yes"}"""), reply("""{"unknown":false}"""), reply("""{"speed":35}"""), reply("""{"speed":"35","unit":"mph"}"""),
+            reply("""{"speed":35,"unit":"furlongs"}"""), reply("""{"speed":0,"unit":"mph"}"""), reply("7"),
+            reply("""{"unknown":true}""", "[[-118,34],[999,34]]"), reply("""{"unknown":true}""", "[[-118,34],\"x\"]"),
+        )
+        for (text in notAnswers) {
+            assertFalse(text, SpeedLimitService.mapboxAnsweredNoLimits(text))
+            assertFalse(text, SpeedLimitService.mapboxWellFormed(text))
+            // Fetched as a refresh, it neither erases the kept match nor replaces it.
+            val cache = cache(ttlMs = 0, retentionMs = 3_600_000)
+            cache.store(matchReply, SpeedLimitService.mapboxMatchingCacheKey(road))
+            clock += 1000
+            assertEquals(text, listOf(56), service(FakeHttp { 200 to text }, "pk.test", cache).mapboxSegments(road).map { it.kph })
+            assertEquals(matchReply, cache.value(SpeedLimitService.mapboxMatchingCacheKey(road), allowingStale = true))
+        }
+        assertTrue(SpeedLimitService.mapboxAnsweredNoLimits(reply("""{"none":true}""")))
+        assertTrue(SpeedLimitService.mapboxWellFormed(reply("""{"speed":50,"unit":"km/h"}""")))
+    }
+
+    @Test fun aMatchWithMalformedStretchesBesideGoodOnesIsUsedButNotWrittenDown() = runBlocking {
+        val three = listOf(LatLng(34.0, -118.0), LatLng(34.0, -118.001), LatLng(34.0, -118.002))
+        val mixed = """{"code":"Ok","matchings":[{"geometry":{"coordinates":[[-118,34],[-118.001,34],[-118.002,34]]},"legs":[{"annotation":{"maxspeed":[{"speed":35,"unit":"mph"},{}]}}]}]}"""
+        val http = FakeHttp { 200 to mixed }
+        val cache = cache(ttlMs = 3_600_000)
+        assertEquals(listOf(56), service(http, "pk.test", cache).mapboxSegments(three).map { it.kph }) // the good stretch is used
+        assertNull(cache.value(SpeedLimitService.mapboxMatchingCacheKey(three), allowingStale = true)) // but is not a month's answer
+        assertEquals(listOf(56), service(http, "pk.test", cache).mapboxSegments(three).map { it.kph })
+        assertEquals(2, http.count)
+        // The same reply with every entry in order is written down, and the next trip asks nothing.
+        http.handler = { 200 to mixed.replace(",{}]", """,{"unknown":true}]""") }
+        repeat(2) { assertEquals(listOf(56), service(http, "pk.test", cache).mapboxSegments(three).map { it.kph }) }
+        assertEquals(3, http.count)
+    }
+
+    @Test fun anOpenStreetMapReplyWithAnUnreadableWayIsUsedButNotWrittenDownAsTheWholeTile() = runBlocking {
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        suspend fun settle() = scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        val good = """{"tags":{"maxspeed":"30 mph"},"geometry":[{"lat":28.5411,"lon":-81.3790},{"lat":28.5431,"lon":-81.3790}]}"""
+        val other = """{"tags":{"maxspeed":"45 mph"},"geometry":[{"lat":28.5411,"lon":-81.3760},{"lat":28.5431,"lon":-81.3760}]}"""
+        val http = FakeHttp { url -> if (url.contains("interpreter")) 200 to """{"elements":[$good,$other]}""" else 200 to """{"matchings":[]}""" }
+        val route = listOf(LatLng(28.5412, -81.3790), LatLng(28.5430, -81.3790))
+        fun overpass() = http.urls.count { it.contains("interpreter") }
+        // A first drive writes the whole tile down: two roads.
+        clock = t0
+        service(http, scope = scope).prefetch(route, 20_000.0); settle()
+        assertEquals(1, overpass())
+        // Two months on it is asked again, and the second road comes back with a line that cannot be read.
+        clock = t0 + 60L * 24 * 3600 * 1000
+        val broken = """{"tags":{"maxspeed":"45 mph"},"geometry":[{"lat":28.5411,"lon":-81.3760},{"lat":"x","lon":-81.3760}]}"""
+        http.handler = { url -> if (url.contains("interpreter")) 200 to """{"elements":[$good,$broken]}""" else 200 to """{"matchings":[]}""" }
+        val s = service(http, scope = scope)
+        s.prefetch(route, 20_000.0); settle()
+        // The older whole copy still answers for the road the reply garbled.
+        assertEquals(72, s.localLimit(LatLng(28.5421, -81.3760)))
+        // And it was not replaced on disk: with the server down, the next trip still has both roads.
+        http.handler = { url -> if (url.contains("interpreter")) 503 to "" else 200 to """{"matchings":[]}""" }
+        val later = service(http, scope = scope)
+        later.prefetch(route, 20_000.0); settle()
+        assertEquals(72, later.localLimit(LatLng(28.5421, -81.3760)))
+        assertEquals(48, later.localLimit(LatLng(28.5421, -81.3790)))
+
+        val ways = SpeedLimitService.parseOverpassWays("""{"elements":[$good,$broken,7,{"tags":{"highway":"primary"}},{"tags":{"maxspeed":"signals"}},{"tags":{"maxspeed":"30"},"geometry":[{"lat":28.5,"lon":-81.3}]},{"tags":{"maxspeed":"30"},"geometry":[{"lat":28.5,"lon":-81.3},{"lat":128.5,"lon":-81.3}]}]}""")!!
+        assertEquals(7, ways.rows)
+        assertEquals(1, ways.segments.size)
+        assertEquals(5, ways.faulty) // all but the good way and the one whose tag has no number
+        assertEquals(0, SpeedLimitService.parseOverpassWays("""{"elements":[$good,$other]}""")!!.faulty)
+    }
+
+    @Test fun aCityReplyWithAnUnreadableStreetIsUsedButNotWrittenDownAsTheWholeTile() = runBlocking {
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        suspend fun settle() = scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        fun feature(mph: String, geometry: String) = """{"properties":{"postvz_sl":"$mph"},"geometry":$geometry}"""
+        val good = feature("25", """{"type":"LineString","coordinates":[[-73.9500,40.7001],[-73.9500,40.7015]]}""")
+        val broken = feature("30", """{"type":"LineString","coordinates":[[-73.9510,40.7001],[-73.9510,"x"]]}""")
+        var features = "$good,$broken"
+        val http = FakeHttp { url -> if (url.contains("cityofnewyork")) 200 to """{"features":[$features]}""" else 200 to """{"elements":[],"matchings":[]}""" }
+        val route = listOf(LatLng(40.7002, -73.9500), LatLng(40.7014, -73.9500))
+        fun city() = http.urls.count { it.contains("cityofnewyork") }
+        clock = t0
+        val first = service(http, scope = scope)
+        first.prefetch(route, 20_000.0); settle()
+        assertEquals(40, first.localLimit(LatLng(40.7008, -73.9500))) // used for this trip
+        service(http, scope = scope).prefetch(route, 20_000.0); settle()
+        assertEquals(2, city()) // not written down: asked again
+        // In good order it is written down, and the trip after asks nothing.
+        features = good
+        service(http, scope = scope).prefetch(route, 20_000.0); settle()
+        service(http, scope = scope).prefetch(route, 20_000.0); settle()
+        assertEquals(3, city())
+
+        val parsed = SpeedLimitService.parseNycFeatures("""{"features":[$good,$broken,3,
+            ${feature("25", """{"type":"MultiLineString","coordinates":[[[-73.95,40.70],[-73.95,40.71]],[[-73.96,40.70]]]}""")},
+            ${feature("25", """{"type":"Polygon","coordinates":[]}""")},${feature("25", "null")},${feature("0", "null")},{"properties":{},"geometry":null}]}""")!!
+        assertEquals(8, parsed.rows)
+        assertEquals(2, parsed.segments.size) // the good street, and the readable half of the multi-line
+        assertEquals(5, parsed.faulty) // a street with no posted limit is not a fault; one whose line is unreadable is
+        assertNull(SpeedLimitService.parseNycFeatures("""{"message":"nope"}"""))
+    }
+
+    @Test fun aRowWithABadFlagOrAOnePointPathMakesTheBatchIncomplete() = runBlocking {
+        val good = """{"mph":30,"path":[[-81.3790,28.5411],[-81.3790,28.5431]]}"""
+        assertEquals(0, SpeedLimitService.parseKovaRows("[$good]")!!.faulty)
+        for (bad in listOf(
+            """{"mph":25,"path":[[-81.38,28.5421],[-81.38,28.5431]],"authoritative":"yes"}""",
+            """{"mph":25,"path":[[-81.38,28.5421],[-81.38,28.5431]],"authoritative":null}""",
+            """{"mph":25,"path":[[-81.38,28.5421],[-81.38,28.5431]],"authoritative":1}""",
+            """{"mph":25,"path":[[-81.38,28.5421]]}""",
+            """{"mph":25,"path":[]}""",
+        )) {
+            assertEquals(bad, 1, SpeedLimitService.parseKovaRows("[$good,$bad]")!!.faulty)
+            // Used, not written down: the same stretch is asked for again by the next trip.
+            val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+            val http = FakeHttp { url -> if (url.contains("speed_limits_in_box")) 200 to "[$good,$bad]" else 200 to """{"elements":[],"matchings":[]}""" }
+            repeat(2) {
+                service(http, scope = scope, supabase = "https://x.supabase.co").prefetch(listOf(LatLng(28.5412, -81.3790), LatLng(28.5430, -81.3790)), 5_000.0)
+                scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+            }
+            assertEquals(bad, 2, http.urls.count { it.contains("speed_limits_in_box") })
+            folder.root.listFiles()?.forEach { it.deleteRecursively() }
+        }
+    }
+
+    @Test fun aRetryKeepsTheKeptCopyOfATileThatFilledTheCap() = runBlocking {
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        suspend fun settle() = scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        fun way(lat: Double, lon: Double, maxspeed: String) = """{"tags":{"maxspeed":"$maxspeed"},"geometry":[{"lat":$lat,"lon":$lon},{"lat":${lat + 0.002},"lon":$lon}]}"""
+        // What the cap cuts off: 4,000 ways of another street, none of them the road being driven.
+        val capped = """{"elements":[""" + List(SpeedLimitService.OVERPASS_ELEMENT_CAP) { way(28.5411, -81.3705, "25 mph") }.joinToString(",") + "]}"
+        var later = false
+        val http = object : HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long) = """{"matchings":[]}"""
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String {
+                val query = java.net.URLDecoder.decode(body, "UTF-8")
+                val souths = Regex("way\\(([0-9.]+),").findAll(query).map { it.groupValues[1].toDouble() }.toList()
+                // The first drive: both tiles answer whole, a road in each.
+                if (!later) return """{"elements":[${way(28.5411, -81.3790, "30 mph")},${way(28.5511, -81.3790, "40 mph")}]}"""
+                // Two months on: the southern tile fills the cap, alone or with the other; the northern one fails.
+                return if (souths.size > 1 || souths.single() < 28.545) capped else throw HttpException(503, "")
+            }
+        }
+        val route = listOf(LatLng(28.5412, -81.3790), LatLng(28.5530, -81.3790))
+        clock = t0
+        service(http, scope = scope).prefetch(route, 20_000.0); settle()
+        clock = t0 + 60L * 24 * 3600 * 1000
+        later = true
+        val s = service(http, scope = scope)
+        s.prefetch(route, 20_000.0); settle()
+        val south = LatLng(28.5421, -81.3790)
+        val north = LatLng(28.5521, -81.3790)
+        // Neither tile could be written down, so both kept copies stand in beside the partial reply.
+        assertEquals(48, s.localLimit(south))
+        assertEquals(64, s.localLimit(north))
+        val size = s.tableSizeForTesting
+        // A minute on the failed tile is asked for again (and fails again). The capped tile is not
+        // read again, and its kept copy must not drop out of the rebuilt table.
+        clock += 61_000
+        s.prefetch(route, 19_900.0); settle()
+        assertEquals(48, s.localLimit(south))
+        assertEquals(64, s.localLimit(north))
+        assertEquals(size, s.tableSizeForTesting)
+    }
+
+    @Test fun aRetryThatFillsAWindowThatHadFetchedNothingBooksTheWholeWindow() = runBlocking {
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        suspend fun settle() = scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        val http = FakeHttp { 503 to "" }
+        val s = service(http, "pk.test", scope = scope)
+        val route = listOf(LatLng(28.5412, -81.3790), LatLng(28.5430, -81.3790))
+        fun mapbox() = http.urls.count { it.contains("mapbox") }
+        // The trip starts with no signal: nothing answers, Mapbox included.
+        clock = t0
+        s.prefetch(route, 40_000.0); settle()
+        assertEquals(1, mapbox())
+        assertEquals(0, s.tableSizeForTesting)
+        // A minute and half a kilometre on, OpenStreetMap answers the retry.
+        http.handler = { url ->
+            if (url.contains("interpreter")) 200 to """{"elements":[{"tags":{"maxspeed":"30 mph"},"geometry":[{"lat":28.5411,"lon":-81.3790},{"lat":28.5431,"lon":-81.3790}]}]}"""
+            else 200 to """{"matchings":[]}"""
+        }
+        clock = t0 + 61_000
+        s.prefetch(route, 39_500.0); settle()
+        assertEquals(1, s.tableSizeForTesting)
+        assertEquals(1, mapbox()) // a retry never asks Mapbox
+        // Past the kilometre at which an empty window is asked for whole again: it is no longer
+        // empty, so nothing is asked, and Mapbox is not billed a second match for the same road.
+        val asked = http.count
+        s.prefetch(route, 38_900.0); settle()
+        s.prefetch(route, 30_000.0); settle()
+        assertEquals(1, mapbox())
+        assertEquals(asked, http.count)
+        // The next window is pulled where a full one would be, two kilometres before its end.
+        s.prefetch(route, 26_900.0); settle()
+        assertEquals(2, mapbox())
+    }
+
+    @Test fun twoWritesInTheSameMillisecondAreToldApartAndAVoidedClaimWritesNothing() = runBlocking {
+        val cache = cache(ttlMs = 3_600_000)
+        cache.store("old", "key")
+        val read = cache.cached("key")!!
+        val replacement = cache.store("new", "key") // the clock has not moved
+        assertEquals(read.storedAt, cache.cached("key")!!.storedAt)
+        assertNotEquals(read.id, replacement)
+        cache.remove("key", onlyIfId = read.id)
+        assertEquals("new", cache.value("key")) // the replacement is not the entry that was read
+        cache.remove("key", onlyIfId = replacement)
+        assertNull(cache.value("key"))
+
+        // A writer that lost its claim while its write was on the way leaves the disk alone.
+        val claim = DiskCache.Claim()
+        assertEquals(cache.cached("held")?.id, null)
+        val written = cache.store("mine", "held", claim)
+        assertEquals(written, cache.cached("held")!!.id)
+        claim.void()
+        assertNull(cache.store("late", "held", claim))
+        assertEquals("mine", cache.value("held"))
+        assertNull(cache.store("late", "never", claim))
+        assertNull(cache.value("never"))
+        assertEquals(0, folder.root.walkTopDown().count { it.name.endsWith(".tmp") })
+    }
+
+    @Test fun anOverpassRemarkOfAnyKindIsNoAnswer() {
+        assertNull(SpeedLimitService.overpassElements("""{"elements":[],"remark":""}"""))
+        assertNull(SpeedLimitService.overpassElements("""{"elements":[],"remark":7}"""))
+        assertNull(SpeedLimitService.overpassElements("""{"elements":[],"remark":null}"""))
+        assertNull(SpeedLimitService.overpassElements("""{"elements":[],"remark":{"text":"timed out"}}"""))
+        assertEquals(0, SpeedLimitService.overpassElements("""{"elements":[]}""")!!.size)
     }
 }

@@ -30,10 +30,29 @@ class DiskCache<T>(
     private val now: () -> Long = System::currentTimeMillis,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    data class Hit<T>(val value: T, val isFresh: Boolean, /** When the entry was written, by the cache's clock. */ val storedAt: Long = 0)
+    data class Hit<T>(
+        val value: T,
+        val isFresh: Boolean,
+        /** When the entry was written, by the cache's clock. */
+        val storedAt: Long = 0,
+        /** This very write's own name: two writes in the same millisecond still differ. Empty for an entry from before ids. */
+        val id: String = "",
+    )
+
+    /**
+     * A writer's right to commit, for a write that may be overtaken while it is on its way to
+     * the disk. [void] and the commit exclude each other: once [void] has returned, no write
+     * made under this claim lands.
+     */
+    class Claim {
+        @Volatile var held = true
+            private set
+
+        fun void() = synchronized(this) { held = false }
+    }
 
     @Serializable
-    private data class Entry<V>(val storedAt: Long, val value: V)
+    private data class Entry<V>(val storedAt: Long, val value: V, val id: String = "")
 
     private val json = Json { ignoreUnknownKeys = true }
     private val entrySerializer = Entry.serializer(serializer)
@@ -52,15 +71,22 @@ class DiskCache<T>(
                 file.delete()
                 return@synchronized null
             }
-            Hit(entry.value, age <= ttlMs, entry.storedAt)
+            Hit(entry.value, age <= ttlMs, entry.storedAt, entry.id)
         }
     }
 
     suspend fun value(key: String, allowingStale: Boolean = false): T? =
         cached(key)?.takeIf { it.isFresh || allowingStale }?.value
 
-    suspend fun store(value: T, key: String) = withContext(io) {
-        val text = json.encodeToString(entrySerializer, Entry(now(), value))
+    /**
+     * Writes [value] under [key] and returns the new entry's id, or null when nothing was
+     * written. With a [claim], the entry lands only if the claim is still held at the moment of
+     * the rename: a writer whose answer was overtaken while this was on its way to the disk
+     * leaves what is there alone.
+     */
+    suspend fun store(value: T, key: String, claim: Claim? = null): String? = withContext(io) {
+        val id = UUID.randomUUID().toString()
+        val text = json.encodeToString(entrySerializer, Entry(now(), value, id))
         synchronized(lock) {
             runCatching {
                 directory.mkdirs()
@@ -69,26 +95,31 @@ class DiskCache<T>(
                 val temp = File(directory, UUID.randomUUID().toString() + ".tmp")
                 temp.writeText(text)
                 try {
-                    Files.move(temp.toPath(), file(key).toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                    fun commit() { Files.move(temp.toPath(), file(key).toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE) }
+                    if (claim == null) {
+                        commit(); id
+                    } else synchronized(claim) {
+                        if (claim.held) { commit(); id } else { temp.delete(); null }
+                    }
                 } catch (e: Exception) {
                     temp.delete()
                     throw e
                 }
-            }
+            }.getOrNull()
         }
-        Unit
     }
 
     /**
-     * Forgets [key], so not even a stale read brings it back. With [onlyIfStoredAt], only the
-     * entry that was read then: one another user of the folder has written since is left alone.
+     * Forgets [key], so not even a stale read brings it back. With [onlyIfId], only the entry
+     * that was read (or written) under that id: one another user of the folder has written
+     * since is left alone, even if it was written in the same millisecond.
      */
-    suspend fun remove(key: String, onlyIfStoredAt: Long? = null) = withContext(io) {
+    suspend fun remove(key: String, onlyIfId: String? = null) = withContext(io) {
         synchronized(lock) {
             val file = file(key)
-            if (onlyIfStoredAt != null) {
+            if (onlyIfId != null) {
                 val current = runCatching { json.decodeFromString(entrySerializer, file.readText()) }.getOrNull()
-                if (current != null && current.storedAt != onlyIfStoredAt) return@synchronized
+                if (current != null && current.id != onlyIfId) return@synchronized
             }
             file.delete()
         }

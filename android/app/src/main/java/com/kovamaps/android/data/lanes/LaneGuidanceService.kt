@@ -163,7 +163,8 @@ class LaneGuidanceService(
     private var staleRetry: Key? = null
     private var inFlightKey: Key? = null
     private var loadedGeometry: Int? = null
-    private var inFlightToken: Any? = null
+    /** The request holding the slot. Voided the moment it loses it, which also stops a write of its answer already on its way to the disk. */
+    private var inFlightToken: DiskCache.Claim? = null
     private var activeLoad: Any? = null
     private var inFlight: Job? = null
     private var traceMemo: Memo? = null
@@ -181,17 +182,33 @@ class LaneGuidanceService(
 
     fun reset() {
         retryAfter.clear()
+        routeChanged()
+        lastRequest = Long.MIN_VALUE / 4
+    }
+
+    /**
+     * The trip has a new route. Whatever was loaded, shown or still being asked described a
+     * junction of the old one: the strip comes down and the request out loses its claim, so its
+     * answer is neither shown nor written down. The waits for junctions that failed, and the gap
+     * between requests, stand: they protect the same servers whatever the route.
+     */
+    fun routeChanged() {
         staleRetry = null
         traceMemo = null
-        inFlightKey = null
-        inFlightToken = null
         activeLoad = null
         loadedGeometry = null
-        inFlight?.cancel()
-        inFlight = null
+        dropClaim()
         _lanes.value = emptyList()
         loaded = null
-        lastRequest = Long.MIN_VALUE / 4
+    }
+
+    /** Takes the slot from whichever request holds it: it publishes nothing and stores nothing from here on. */
+    private fun dropClaim() {
+        inFlightToken?.void()
+        inFlightToken = null
+        inFlightKey = null
+        inFlight?.cancel()
+        inFlight = null
     }
 
     /**
@@ -218,7 +235,7 @@ class LaneGuidanceService(
         val geometry = fingerprint(route, pivotIndex)
         if (loadedGeometry != geometry && (loaded == key || inFlightKey == key)) {
             _lanes.value = emptyList(); loaded = null; staleRetry = null; traceMemo = null
-            inFlight?.cancel(); inFlight = null; inFlightKey = null; inFlightToken = null; activeLoad = null
+            dropClaim(); activeLoad = null
         }
         loadedGeometry = geometry
         // A shown stale strip whose refresh failed may try again once its wait is over.
@@ -304,9 +321,9 @@ class LaneGuidanceService(
 
         // One refresh per junction at a time: a slow one is not cancelled and restarted by the next fix.
         if (inFlightKey == key && inFlight != null) return
-        inFlight?.cancel()
+        dropClaim()
         inFlightKey = key
-        val token = Any()
+        val token = DiskCache.Claim()
         inFlightToken = token
         // Started only once it holds the slot: on an immediate dispatcher a lookup that finishes
         // without suspending would otherwise clear the slot before it was registered.
@@ -337,11 +354,18 @@ class LaneGuidanceService(
                     return@launch
                 }
                 // Only the request that still owns the slot, for the line still on show, publishes.
-                val owns = currentCoroutineContext().isActive && inFlightToken === token && loadedGeometry == geometry && loaded == key
-                if (owns && staleRetry == key && loaded == key) staleRetry = null
-                // An answer for a line no longer on show is not written down either.
-                if (owns) cache.store(CachedLanes(lookup.raw, listOf(trace.armPoint.latitude, trace.armPoint.longitude)), cacheKey)
-                if (!owns || inFlightToken !== token || loaded != key) return@launch
+                suspend fun owns() = currentCoroutineContext().isActive && inFlightToken === token && token.held && loadedGeometry == geometry && loaded == key
+                if (!owns()) return@launch
+                if (staleRetry == key) staleRetry = null
+                // An answer for a line no longer on show is not written down either. The write
+                // happens on another thread while fixes keep arriving here: it lands only if
+                // the claim is still held at the moment it would (a new route voids it), and if
+                // this request has lost its place by the time the write is back, it is undone.
+                val written = cache.store(CachedLanes(lookup.raw, listOf(trace.armPoint.latitude, trace.armPoint.longitude)), cacheKey, claim = token)
+                if (!owns()) {
+                    if (written != null) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { cache.remove(cacheKey, onlyIfId = written) }
+                    return@launch
+                }
                 _lanes.value = lookup.raw?.let { parse(it, maneuver) } ?: emptyList()
             } finally {
                 // Cleared only by the request that holds the slot, never an older one.
@@ -373,9 +397,10 @@ class LaneGuidanceService(
             try {
                 val text = http.post(endpoint, "data=" + URLEncoder.encode(query, "UTF-8"), "application/x-www-form-urlencoded", timeoutMs = 12_000)
                 val root = json.parseToJsonElement(text) as? JsonObject ?: continue
-                // Overpass adds a remark only when the query did not run to its end, whatever the
-                // wording: a 200 with one is no answer, and is not kept as "no lanes here".
-                if (!(root["remark"] as? JsonPrimitive)?.content.isNullOrBlank()) continue
+                // Overpass adds a remark only when the query did not run to its end, whatever it
+                // says (even nothing, even not text): a 200 with one is no answer, and is not
+                // kept as "no lanes here".
+                if ("remark" in root) continue
                 val elements = root["elements"] as? JsonArray ?: continue
                 return Lookup.Answered(approachLanes(elements.mapNotNull { OsmWay.from(it) }, coordinate, bearing))
             } catch (e: CancellationException) {

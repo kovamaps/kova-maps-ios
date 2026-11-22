@@ -26,8 +26,8 @@ class NavigationEngine(val route: Route) {
         val offRoute: Boolean,
         val arrived: Boolean,
         val bearing: Double,
-        /** Index of the stop just reached, when a multi-stop trip arrives at an intermediate one. */
-        val reachedStopIndex: Int? = null,
+        /** Every stop this fix reached, in route order: one fix can reach two stops that sit close together. */
+        val reachedStopIndices: List<Int> = emptyList(),
         /** How far the fix itself was from the route line, in metres. */
         val distanceFromRouteMeters: Double = 0.0,
     )
@@ -40,8 +40,12 @@ class NavigationEngine(val route: Route) {
     /** The rider-added stops not reached yet, in order, so a reroute can keep them. */
     fun remainingStops(): List<LatLng> = route.stopIndices.mapIndexedNotNull { i, idx -> if (i in reachedStops) null else route.coordinates.getOrNull(idx) }
 
-    /** [accuracyMeters] is the fix's own error radius, when known. */
-    fun update(location: LatLng, rawBearing: Double?, accuracyMeters: Double? = null): Progress {
+    /**
+     * [accuracyMeters] is the fix's own error radius and [fixAgeMs] how old the fix is by its
+     * own time against the clock, when known. Progress along the route is worked out from any
+     * fix; saying the car is *at* a place (the destination, a stop) takes one that [placesTheCar].
+     */
+    fun update(location: LatLng, rawBearing: Double?, accuracyMeters: Double? = null, fixAgeMs: Long? = null): Progress {
         // Search a window ahead of where we last were, then widen if nothing is close.
         val near = Geo.project(route.coordinates, location, fromIndex = (lastSegment - 3).coerceAtLeast(0), window = 60)
         val projection = if (near == null || near.distanceMeters > OFF_ROUTE_METERS) {
@@ -71,15 +75,18 @@ class NavigationEngine(val route: Route) {
         // fix on another road hundreds of metres to the side projects onto the route's end and
         // reads as "nothing left". And once arrived, the trip stays arrived.
         val nearEnd = route.coordinates.lastOrNull()?.let { Geo.distance(location, it) <= ARRIVAL_FIX_METERS } ?: false
-        // As on iOS, a fix vaguer than 50 m does not say the car is there.
-        val sure = accuracyMeters == null || accuracyMeters <= ARRIVAL_ACCURACY_METERS
+        // As on iOS, a fix vaguer than 50 m, or one that does not say how vague it is, does not
+        // say the car is there; nor does one from ten seconds ago (the provider's cached fix).
+        val sure = placesTheCar(accuracyMeters, fixAgeMs)
         if (remaining < ARRIVAL_METERS && onRoute && nearEnd && sure) hasArrived = true
         val arrived = hasArrived
-        var reachedStop: Int? = null
-        route.stopIndices.forEachIndexed { i, idx ->
+        // The same goes for a stop: ticking one off on a poor fix would drop it from the trip.
+        // Every stop the fix reaches is reported, so the count never drifts from the route.
+        val reachedNow = ArrayList<Int>()
+        if (sure) route.stopIndices.forEachIndexed { i, idx ->
             if (i !in reachedStops && projection.segmentIndex >= idx - 1 && Geo.distance(location, route.coordinates[idx]) < STOP_METERS) {
                 reachedStops += i
-                reachedStop = i
+                reachedNow += i
             }
         }
 
@@ -102,7 +109,7 @@ class NavigationEngine(val route: Route) {
             offRoute = offRouteCount >= OFF_ROUTE_FIXES,
             arrived = arrived,
             bearing = bearing,
-            reachedStopIndex = reachedStop,
+            reachedStopIndices = reachedNow,
             distanceFromRouteMeters = projection.distanceMeters,
         )
     }
@@ -146,5 +153,16 @@ class NavigationEngine(val route: Route) {
         const val ARRIVAL_FIX_METERS = 40.0
         const val ARRIVAL_ACCURACY_METERS = 50.0
         const val STOP_METERS = 40.0
+        /** A fix this old by its own time, or stamped this far ahead of the clock, is not about where the car is now. */
+        const val FRESH_FIX_MS = 10_000L
+        const val FUTURE_FIX_MS = 5_000L
+
+        /**
+         * Whether a fix is fit to say the car is at a place: its error radius known and no more
+         * than 50 m, and its age known and under ten seconds. Unknown is not good enough.
+         */
+        fun placesTheCar(accuracyMeters: Double?, fixAgeMs: Long?): Boolean =
+            accuracyMeters != null && accuracyMeters >= 0 && accuracyMeters <= ARRIVAL_ACCURACY_METERS &&
+                fixAgeMs != null && fixAgeMs < FRESH_FIX_MS && fixAgeMs > -FUTURE_FIX_MS
     }
 }

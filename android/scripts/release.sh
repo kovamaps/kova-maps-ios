@@ -19,11 +19,19 @@ name="${1:-$current_name}"
 build=$((current_build + 1))
 tag="android-v${name}-b${build}"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && { echo "Tag $tag already exists"; exit 1; }
-grep -q "^## \[${name}\] (build ${build})" CHANGELOG.md || {
+# The heading as literal text, not a pattern (the dots in a version would match anything): the
+# whole line, or that followed by " — <date>" as the changelog writes it. Nothing else after it.
+heading="## [${name}] (build ${build})"
+changelog_has_heading() {
+  grep -qxF -- "$heading" "$1" || awk -v h="$heading — " 'index($0, h) == 1 { found = 1 } END { exit !found }' "$1"
+}
+changelog_has_heading CHANGELOG.md || {
   echo "Add a '## [${name}] (build ${build})' section to android/CHANGELOG.md first."; exit 1; }
 # The build must be exactly what the tag points at: nothing uncommitted anywhere in the
 # repository except this release's changelog section (git prints paths from the repository root).
-status=$(git status --porcelain) || { echo "git status failed"; exit 1; }
+# Untracked files are listed whatever `status.showUntrackedFiles` says: a new source file not yet
+# added would be built into the release without being in the tag.
+status=$(git status --porcelain --untracked-files=all) || { echo "git status failed"; exit 1; }
 # Exactly a modified android/CHANGELOG.md and nothing else; a rename that ends at that path is not it.
 dirty=$(printf '%s\n' "$status" | grep -vE '^( M|M |MM) android/CHANGELOG\.md$' | grep -v '^$' || true)
 [[ -z "$dirty" ]] || { echo "Commit or stash these first; a release is built from committed code only:"; echo "$dirty"; exit 1; }
