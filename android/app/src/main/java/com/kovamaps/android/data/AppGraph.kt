@@ -90,7 +90,8 @@ class AppGraph(context: Context) {
             cacheDir = java.io.File(context.cacheDir, "transit"),
             scope = appScope,
             allowed = { RemoteFlags.allows(RemoteConfig.Feature.TRANSIT) },
-            // Also pass `switchChanges = RemoteFlags.changes`, so a switch flipped while the map stands still is acted on at once.
+            // A switch flipped while the map stands still is acted on at once.
+            switchChanges = RemoteFlags.changes,
         )
     }
     // Indoor maps. `allowed` is the remote switch: while it returns false nothing new is fetched.
