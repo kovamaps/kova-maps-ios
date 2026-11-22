@@ -219,6 +219,16 @@ struct PreferencesTests {
                      CLLocationCoordinate2D(latitude: -20, longitude: 100)]
         let greenwich = OfflineMapBounds.visible(corners: world, center: CLLocationCoordinate2D(latitude: 20, longitude: 0))
         #expect(near(greenwich?.west, -100) && near(greenwich?.east, 100))
+
+        // Centred at 95°E, edges at 5°W and 165°W: 200° wide across ±180, kept, not dropped.
+        let wide = [CLLocationCoordinate2D(latitude: 50, longitude: -5),
+                    CLLocationCoordinate2D(latitude: 50, longitude: -165),
+                    CLLocationCoordinate2D(latitude: 0, longitude: -5),
+                    CLLocationCoordinate2D(latitude: 0, longitude: -165)]
+        let pacific = OfflineMapBounds.visible(corners: wide, center: CLLocationCoordinate2D(latitude: 25, longitude: 95))
+        #expect(pacific?.isValid == true)
+        #expect(near((pacific?.east ?? 0) - (pacific?.west ?? 0), 200))
+        #expect(pacific.map { $0.clamped.contains(CLLocationCoordinate2D(latitude: 25, longitude: 95)) } == true)
     }
 
     @Test func clearCacheJudgesLeftoversByContent() throws {
