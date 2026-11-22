@@ -3,6 +3,7 @@ import SwiftUI
 /// A small traffic light or stop sign standing on the map at its junction.
 struct TrafficSignalMarker: View {
     let kind: TrafficSignal.Kind
+    var isAllWay = false
 
     var body: some View {
         switch kind {
@@ -20,20 +21,34 @@ struct TrafficSignalMarker: View {
             .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
             .accessibilityLabel("Traffic light")
         case .stop:
-            // A real octagon with STOP on it: the plain red shape read as a red dot at map size.
-            ZStack {
-                Image(systemName: "octagon.fill")
-                    .font(.system(size: 22))
-                    .foregroundStyle(Color(red: 0.85, green: 0.12, blue: 0.12))
-                Image(systemName: "octagon")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white)
-                Text("STOP")
-                    .font(.system(size: 6.5, weight: .heavy))
-                    .foregroundStyle(.white)
+            // Drawn like Apple Maps' stop sign: a white-edged red octagon with STOP on it, and the
+            // ALL WAY plate underneath at an all-way stop. The bare red shape read as a red dot.
+            VStack(spacing: 1.5) {
+                ZStack {
+                    Image(systemName: "octagon.fill")
+                        .font(.system(size: 24))
+                        .foregroundStyle(Color(red: 0.8, green: 0.1, blue: 0.12))
+                    Image(systemName: "octagon")
+                        .font(.system(size: 24, weight: .bold))
+                        .foregroundStyle(.white)
+                    Text("STOP")
+                        .font(.system(size: 7, weight: .black))
+                        .tracking(-0.2)
+                        .foregroundStyle(.white)
+                }
+                if isAllWay {
+                    Text("ALL WAY")
+                        .font(.system(size: 5.5, weight: .heavy))
+                        .foregroundStyle(Color(red: 0.8, green: 0.1, blue: 0.12))
+                        .padding(.horizontal, 2.5)
+                        .padding(.vertical, 1)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 1.5))
+                        .overlay { RoundedRectangle(cornerRadius: 1.5).stroke(Color(red: 0.8, green: 0.1, blue: 0.12), lineWidth: 0.6) }
+                }
             }
-                .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                .accessibilityLabel("Stop sign")
+            .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(isAllWay ? "All-way stop" : "Stop sign")
         }
     }
 }

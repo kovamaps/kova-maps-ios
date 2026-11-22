@@ -10,6 +10,9 @@ struct TrafficSignal: Identifiable, Codable, Equatable {
     let latitude: Double
     let longitude: Double
     let kind: Kind
+    /// An all-way stop (OSM `stop=all`), shown with the ALL WAY plate. Optional so signals cached
+    /// before this existed still decode.
+    var isAllWay: Bool? = nil
     var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: latitude, longitude: longitude) }
 }
 
@@ -167,7 +170,8 @@ final class TrafficSignalService {
         return reply.elements.compactMap { node in
             guard let lat = node.lat, let lon = node.lon else { return nil }
             let kind: TrafficSignal.Kind = node.tags?["highway"] == "stop" ? .stop : .light
-            return TrafficSignal(id: node.id, latitude: lat, longitude: lon, kind: kind)
+            return TrafficSignal(id: node.id, latitude: lat, longitude: lon, kind: kind,
+                                 isAllWay: kind == .stop && node.tags?["stop"] == "all" ? true : nil)
         }
     }
 }

@@ -1477,7 +1477,7 @@ struct MapScreen: View {
            let here = viewModel.currentLocation?.coordinate {
             ForEvery(TrafficSignalService.nearest(trafficSignals.onRoute, to: here)) { signal in
                 MapViewAnnotation(coordinate: signal.coordinate) {
-                    TrafficSignalMarker(kind: signal.kind)
+                    TrafficSignalMarker(kind: signal.kind, isAllWay: signal.isAllWay == true)
                 }
                 .allowOverlap(true)
             }
