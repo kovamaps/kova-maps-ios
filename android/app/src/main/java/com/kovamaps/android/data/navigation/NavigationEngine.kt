@@ -35,6 +35,10 @@ class NavigationEngine(val route: Route) {
     private var lastSegment = 0
     private var offRouteCount = 0
     private var reachedStops = HashSet<Int>()
+    private var hasArrived = false
+
+    /** The rider-added stops not reached yet, in order, so a reroute can keep them. */
+    fun remainingStops(): List<LatLng> = route.stopIndices.mapIndexedNotNull { i, idx -> if (i in reachedStops) null else route.coordinates.getOrNull(idx) }
 
     fun update(location: LatLng, rawBearing: Double?): Progress {
         // Search a window ahead of where we last were, then widen if nothing is close.
@@ -62,7 +66,12 @@ class NavigationEngine(val route: Route) {
         val nextStart = next?.let { cumulative.getOrNull(it.startIndex) } ?: totalMeters
         val toManeuver = (nextStart - along).coerceAtLeast(0.0)
 
-        val arrived = remaining < ARRIVAL_METERS
+        // Arrival is judged from the fix itself, not only from where it lands on the line: a
+        // fix on another road hundreds of metres to the side projects onto the route's end and
+        // reads as "nothing left". And once arrived, the trip stays arrived.
+        val nearEnd = route.coordinates.lastOrNull()?.let { Geo.distance(location, it) <= ARRIVAL_FIX_METERS } ?: false
+        if (remaining < ARRIVAL_METERS && onRoute && nearEnd) hasArrived = true
+        val arrived = hasArrived
         var reachedStop: Int? = null
         route.stopIndices.forEachIndexed { i, idx ->
             if (i !in reachedStops && projection.segmentIndex >= idx - 1 && Geo.distance(location, route.coordinates[idx]) < STOP_METERS) {
@@ -130,6 +139,8 @@ class NavigationEngine(val route: Route) {
         const val OFF_ROUTE_METERS = 45.0
         const val OFF_ROUTE_FIXES = 4
         const val ARRIVAL_METERS = 25.0
+        /** How near the destination the fix itself must be: the route's own tolerance plus the arrival distance. */
+        const val ARRIVAL_FIX_METERS = 70.0
         const val STOP_METERS = 40.0
     }
 }

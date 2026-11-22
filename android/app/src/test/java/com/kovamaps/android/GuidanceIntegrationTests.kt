@@ -148,4 +148,53 @@ class GuidanceIntegrationTests {
         assertEquals(50, guidance.speedLimitKph.value) // still the limit for the road under the car
         assertNull(speed.localLimit(north[5])) // but the table for the old route is gone
     }
+
+    // MARK: Review round 2
+
+    @Test fun passingNearTheEndOnAnotherRoadIsNotArrivalAndArrivalIsFinal() {
+        val route = route()
+        val engine = NavigationEngine(route)
+        // 300 m beyond the end of the route, in line with its last stretch: it projects onto the end.
+        val beyond = LatLng(east.last().latitude, east.last().longitude + 0.003)
+        val past = engine.update(beyond, 90.0)
+        assertEquals(0.0, past.remainingMeters, 1.0)
+        assertTrue(!past.arrived)
+        assertTrue(engine.update(east.last(), 90.0).arrived)
+        // A stray fix afterwards does not un-arrive the trip.
+        assertTrue(engine.update(north[2], 0.0).arrived)
+    }
+
+    @Test fun aFrontageRoadInsideTheTablesReachIsStillNotGivenTheRoutesLimit() {
+        val route = route()
+        val (guidance, speed) = guidance()
+        guidance.onFix(fix(north[3]), TravelMode.DRIVE, route, NavigationEngine(route).update(north[3], 0.0))
+        onRoadTable(speed, 100)
+        // 20 m east of the route: inside the table's 25 m, outside a good fix's 12 m match.
+        val frontage = LatLng(north[4].latitude, north[4].longitude + 20 / (111_320 * Math.cos(Math.toRadians(28.44))))
+        guidance.onFix(fix(frontage), TravelMode.DRIVE, route, NavigationEngine(route).update(frontage, 0.0))
+        assertNull(guidance.speedLimitKph.value)
+    }
+
+    @Test fun aRouteInstalledMidTripDropsTheOldTableAtOnceAndItsStripIsNotTheNewRoutes() {
+        val route = route()
+        val (guidance, speed) = guidance()
+        guidance.onFix(fix(north[3]), TravelMode.DRIVE, route, NavigationEngine(route).update(north[3], 0.0))
+        onRoadTable(speed, 50)
+        val replacement = route.copy(id = "replacement")
+        guidance.routeReplaced(replacement) // before any fix on the new route
+        assertNull(speed.localLimit(north[4]))
+        val strip = DriveGuidance.LaneStrip(route.id, route.steps[1].startIndex, emptyList())
+        assertTrue(strip.isFor(route, route.steps[1]))
+        assertTrue(!strip.isFor(replacement, replacement.steps[1])) // same index, another route
+    }
+
+    @Test fun stopsStillAheadAreKnownForAReroute() {
+        val route = route()
+        assertTrue(NavigationEngine(route).remainingStops().isEmpty())
+        val withStop = route.copy(legs = listOf(route.legs[0].copy(endIndex = 10), route.legs[0].copy(endIndex = 20)))
+        val engine = NavigationEngine(withStop)
+        assertEquals(listOf(withStop.coordinates[10]), engine.remainingStops())
+        engine.update(withStop.coordinates[10], 0.0) // reached
+        assertTrue(engine.remainingStops().isEmpty())
+    }
 }

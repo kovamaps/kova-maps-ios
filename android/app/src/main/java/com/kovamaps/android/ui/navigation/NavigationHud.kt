@@ -50,7 +50,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.platform.LocalDensity
 import com.kovamaps.android.data.lanes.LaneGuidanceService
 import com.kovamaps.android.data.navigation.DriveGuidance
@@ -112,7 +112,7 @@ fun NavigationHud(
                 }
             }
             // Only the strip for the turn in the banner: one still up from the junction just passed is not shown.
-            val strip = lanes?.takeIf { it.stepStartIndex == progress?.nextStep?.startIndex }?.lanes.orEmpty()
+            val strip = lanes?.takeIf { it.isFor(state.route, progress?.nextStep) }?.lanes.orEmpty()
             if (strip.isNotEmpty() && !state.rerouting && !state.arrived) LaneStrip(strip)
             }
         }
@@ -163,46 +163,57 @@ fun NavigationHud(
 /** The lanes across the road at the next maneuver, left to right; the ones to be in are bright. */
 @Composable
 private fun LaneStrip(lanes: List<LaneGuidanceService.Lane>) {
-    Row(
+    BoxWithConstraints(
         Modifier.fillMaxWidth().background(Color(0xFF0A5C2B)).padding(horizontal = 10.dp, vertical = 8.dp)
             .semantics(mergeDescendants = true) { contentDescription = laneDescription(lanes) },
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Every lane gets an equal share of the banner, however many there are, so a wide
-        // junction never pushes the lane to be in off the edge.
-        val icon = when {
-            lanes.size > 8 -> 16.dp
-            lanes.size > 6 -> 20.dp
-            else -> 26.dp
-        }
-        lanes.forEachIndexed { index, lane ->
-            if (index > 0) Box(Modifier.width(1.dp).height(30.dp).background(Color.White.copy(alpha = 0.3f)))
-            Row(
-                Modifier.weight(1f, fill = false).widthIn(max = 72.dp).padding(horizontal = 2.dp)
-                    .background(if (lane.isRecommended) Color.White.copy(alpha = 0.16f) else Color.Transparent, RoundedCornerShape(8.dp)).padding(horizontal = 2.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                laneArrows(lane).forEach { (indication, bright) ->
-                    Icon(laneIcon(indication), null, modifier = Modifier.size(icon), tint = Color.White.copy(alpha = if (bright) 1f else 0.38f))
+        // Every lane gets an equal share of the banner. What fits in a share decides the rest:
+        // two arrows where there is room, one (the one that serves the turn) where there is not,
+        // so on a narrow phone at a twelve-lane junction the lane to be in is still drawn.
+        val layout = laneLayout(maxWidth.value, lanes.size)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            lanes.forEachIndexed { index, lane ->
+                if (index > 0) Box(Modifier.width(1.dp).height(30.dp).background(Color.White.copy(alpha = 0.3f)))
+                Row(
+                    Modifier.width(layout.cellDp.dp).padding(horizontal = 1.dp)
+                        .background(if (lane.isRecommended) Color.White.copy(alpha = 0.16f) else Color.Transparent, RoundedCornerShape(8.dp)).padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    laneArrows(lane, layout.arrowsPerLane).forEach { (indication, bright) ->
+                        Icon(laneIcon(indication), null, modifier = Modifier.size(layout.iconDp.dp), tint = Color.White.copy(alpha = if (bright) 1f else 0.38f))
+                    }
                 }
             }
         }
     }
 }
 
+internal class LaneLayout(val cellDp: Float, val iconDp: Float, val arrowsPerLane: Int)
+
+/** How wide each lane's cell is, how big its arrows are and how many fit, for a strip [widthDp] wide. */
+internal fun laneLayout(widthDp: Float, lanes: Int): LaneLayout {
+    val count = lanes.coerceAtLeast(1)
+    val cell = ((widthDp - (count - 1)) / count).coerceAtMost(72f)
+    val room = cell - 4 // the cell's own padding
+    // Two arrows only if each can be at least 16 dp; otherwise one, as large as the cell allows.
+    val two = room / 2 >= 16f
+    val icon = (if (two) room / 2 else room).coerceIn(10f, 26f)
+    return LaneLayout(cell, icon, if (two) 2 else 1)
+}
+
 /**
- * The arrows to draw in one lane, and which are bright. Room for two: the markings that take the
- * route through this turn come first, so the one that matters is never the one left out, and in
- * a lit lane only those are bright (a through-and-right lane lit for a right turn dims its
+ * The arrows to draw in one lane, and which are bright. Room for [limit]: the markings that take
+ * the route through this turn come first, so the one that matters is never the one left out, and
+ * in a lit lane only those are bright (a through-and-right lane lit for a right turn dims its
  * through arrow).
  */
-internal fun laneArrows(lane: LaneGuidanceService.Lane): List<Pair<LaneGuidanceService.Indication, Boolean>> {
+internal fun laneArrows(lane: LaneGuidanceService.Lane, limit: Int = 2): List<Pair<LaneGuidanceService.Indication, Boolean>> {
     val serving = lane.serving.toSet()
-    val shown = (lane.indications.filter { it in serving } + lane.indications.filter { it !in serving }).take(2)
+    val painted = lane.indications.distinct()
+    val shown = (painted.filter { it in serving } + painted.filter { it !in serving }).take(limit.coerceAtLeast(1))
     // Kept in painted order, left to right.
-    return lane.indications.filter { it in shown }.distinct().map { it to (lane.isRecommended && (serving.isEmpty() || it in serving)) }
+    return painted.filter { it in shown }.map { it to (lane.isRecommended && (serving.isEmpty() || it in serving)) }
 }
 
 /** What a screen reader says for the strip: which lanes, counted from the left. */
@@ -269,7 +280,9 @@ private fun SpeedReadout(speedometer: Speedometer, modifier: Modifier = Modifier
         if (speed != null) {
             val over = limit != null && speed > limit
             Column(
-                Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp)
+                // Over the limit is shown by a red outline as well as red digits, not by colour of text alone.
+                Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+                    .then(if (over) Modifier.border(2.dp, KovaRed, RoundedCornerShape(12.dp)) else Modifier).padding(horizontal = 10.dp, vertical = 5.dp)
                     .semantics(mergeDescendants = true) { contentDescription = "Your speed $speed $unitWords" + if (over) ", over the limit" else "" },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {

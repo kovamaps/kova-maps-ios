@@ -98,6 +98,8 @@ class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
     var heading = 0.0
     /** The posted limit and its unit ("mph" or "km/h"), drawn as a road sign in the corner. */
     var speedLimit: Pair<Int, String>? = null; set(v) { if (field != v) { field = v; draw() } }
+    /** The sign's shape follows the road, not the units: a rectangle in the United States, a red ring elsewhere. */
+    var usSign = true
 
     override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) { container = surfaceContainer; draw() }
     override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) { container = null }
@@ -146,7 +148,7 @@ class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
         val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textAlign = Paint.Align.CENTER; typeface = android.graphics.Typeface.DEFAULT_BOLD }
         val left = area.left + unit * 0.4f
         val bottom = area.bottom - unit * 0.4f
-        if (limit.second == "mph") {
+        if (usSign) {
             val sign = android.graphics.RectF(left, bottom - unit * 2.1f, left + unit * 1.6f, bottom)
             paint.color = Color.WHITE; paint.style = Paint.Style.FILL
             canvas.drawRoundRect(sign, unit * 0.2f, unit * 0.2f, paint)
@@ -323,8 +325,12 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         lifecycle.addObserver(this)
         // Redrawn when the limit changes and when the units setting does.
         lifecycleScope.launch {
-            kotlinx.coroutines.flow.combine(guidance.speedLimitKph, carContext.graph.settings.settings) { limit, _ -> limit }
-                .collect { renderer.speedLimit = if (arrived) null else guidance.speed.display(!Format.usesMetric(), it) }
+            kotlinx.coroutines.flow.combine(guidance.speedLimitKph, carContext.graph.settings.settings) { limit, settings ->
+                // The car may be running without the phone's screen ever having opened: the
+                // units choice is taken from the settings here, not from what that screen set.
+                com.kovamaps.android.data.store.SettingsRepository.units = settings.units
+                limit
+            }.collect { renderer.speedLimit = if (arrived) null else guidance.speed.display(!Format.usesMetric(), it) }
         }
         // Lanes land between fixes; the template is rebuilt when they do.
         lifecycleScope.launch { guidance.lanes.collect { invalidate() } }
@@ -342,6 +348,7 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         progress = p
         renderer.traveledIndex = p.segmentIndex
         renderer.position = p.snapped
+        renderer.usSign = com.kovamaps.android.data.geo.ServiceRegion.isWithinUnitedStates(loc.toLatLng())
         guidance.onFix(loc, TravelMode.DRIVE, route, p)
         engine.announcement(p, spoken)?.let { voice.speak(it) }
         if (p.arrived && !arrived) {
@@ -352,8 +359,14 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
             rerouting = true
             lifecycleScope.launch {
                 val dest = destination.coordinate ?: return@launch
-                runCatching { carContext.graph.routes.compute(loc.toLatLng(), dest, TravelMode.DRIVE, alternatives = false) }.getOrNull()?.firstOrNull()?.let {
-                    route = it; engine = NavigationEngine(it); spoken.clear(); renderer.route = it.coordinates
+                val fresh = runCatching { carContext.graph.routes.compute(loc.toLatLng(), dest, TravelMode.DRIVE, alternatives = false) }.getOrNull()?.firstOrNull()
+                if (arrived) return@launch
+                if (fresh != null) {
+                    route = fresh; engine = NavigationEngine(fresh); spoken.clear(); renderer.route = fresh.coordinates
+                    guidance.routeReplaced(fresh)
+                } else {
+                    // Still "rerouting" through the wait, so the next off-route fix does not ask again at once.
+                    kotlinx.coroutines.delay(10_000)
                 }
                 rerouting = false
                 invalidate()
@@ -372,10 +385,14 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
             builder.setNavigationInfo(RoutingInfo.Builder().setLoading(true).build())
         } else {
             val next = p.nextStep ?: p.currentStep
-            if (next != null) {
+            if (p.nextStep == null) {
+                // Past the last turn: the destination, not the turn already made.
+                val arrive = Step.Builder("Arrive at ${destination.name}").setManeuver(Maneuver.Builder(Maneuver.TYPE_DESTINATION).setIcon(maneuverIcon(null)).build()).build()
+                builder.setNavigationInfo(RoutingInfo.Builder().setCurrentStep(arrive, distance(p.remainingMeters)).build())
+            } else if (next != null) {
                 val step = Step.Builder(next.instruction).setManeuver(Maneuver.Builder(maneuverType(next.maneuver)).setIcon(maneuverIcon(next.maneuver)).build())
                 // Lanes belong to the next maneuver only; the host requires the picture with them.
-                val lanes = guidance.lanes.value?.takeIf { next === p.nextStep && it.stepStartIndex == next.startIndex }?.lanes.orEmpty()
+                val lanes = guidance.lanes.value?.takeIf { it.isFor(route, p.nextStep) }?.lanes.orEmpty()
                 if (lanes.isNotEmpty()) {
                     lanes.forEach { lane ->
                         val built = androidx.car.app.navigation.model.Lane.Builder()

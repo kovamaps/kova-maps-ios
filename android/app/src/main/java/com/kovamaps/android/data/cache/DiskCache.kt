@@ -30,7 +30,7 @@ class DiskCache<T>(
     private val now: () -> Long = System::currentTimeMillis,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
-    data class Hit<T>(val value: T, val isFresh: Boolean)
+    data class Hit<T>(val value: T, val isFresh: Boolean, /** When the entry was written, by the cache's clock. */ val storedAt: Long = 0)
 
     @Serializable
     private data class Entry<V>(val storedAt: Long, val value: V)
@@ -38,7 +38,7 @@ class DiskCache<T>(
     private val json = Json { ignoreUnknownKeys = true }
     private val entrySerializer = Entry.serializer(serializer)
     private val lock: Any = locks.getOrPut(directory.absoluteFile.normalize().path) { Any() }
-    private var pruned = false
+    private var prunedAt = Long.MIN_VALUE / 4
 
     /** The stored value and whether it is still fresh, or null when there is none worth keeping. */
     suspend fun cached(key: String): Hit<T>? = withContext(io) {
@@ -52,7 +52,7 @@ class DiskCache<T>(
                 file.delete()
                 return@synchronized null
             }
-            Hit(entry.value, age <= ttlMs)
+            Hit(entry.value, age <= ttlMs, entry.storedAt)
         }
     }
 
@@ -79,19 +79,31 @@ class DiskCache<T>(
         Unit
     }
 
-    /** Forgets [key], so not even a stale read brings it back. */
-    suspend fun remove(key: String) = withContext(io) {
-        synchronized(lock) { file(key).delete() }
+    /**
+     * Forgets [key], so not even a stale read brings it back. With [onlyIfStoredAt], only the
+     * entry that was read then: one another user of the folder has written since is left alone.
+     */
+    suspend fun remove(key: String, onlyIfStoredAt: Long? = null) = withContext(io) {
+        synchronized(lock) {
+            val file = file(key)
+            if (onlyIfStoredAt != null) {
+                val current = runCatching { json.decodeFromString(entrySerializer, file.readText()) }.getOrNull()
+                if (current != null && current.storedAt != onlyIfStoredAt) return@synchronized
+            }
+            file.delete()
+        }
         Unit
     }
 
     /**
-     * Once per instance: files past retention, and temp files a killed write left behind, go.
+     * About once an hour: files past retention, and temp files a killed write left behind, go.
      * Entries for places never revisited would otherwise stay on disk for good.
      */
     private fun pruneOnce() {
-        if (pruned) return
-        pruned = true
+        // At most hourly, by a clock that cannot be set back.
+        val uptime = System.nanoTime() / 1_000_000
+        if (uptime - prunedAt < 3_600_000) return
+        prunedAt = uptime
         val cutoff = now() - maxOf(ttlMs, retentionMs)
         directory.listFiles()?.forEach { file ->
             val abandonedTemp = file.name.endsWith(".tmp") && file.lastModified() < now() - 3_600_000

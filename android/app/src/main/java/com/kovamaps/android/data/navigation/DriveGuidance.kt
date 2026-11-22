@@ -30,15 +30,18 @@ class DriveGuidance(
     val speedLimitKph: StateFlow<Int?> get() = speed.speedLimitKph
 
     /** The lanes for one maneuver: [stepStartIndex] is that step's place on the route, so a screen can check the strip is for the turn it is showing. */
-    data class LaneStrip(val stepStartIndex: Int, val lanes: List<LaneGuidanceService.Lane>)
+    data class LaneStrip(val routeId: String, val stepStartIndex: Int, val lanes: List<LaneGuidanceService.Lane>) {
+        /** Whether this strip is for [step] of [route]: a start index alone can recur on a replacement route. */
+        fun isFor(route: Route, step: com.kovamaps.android.data.model.RouteStep?) = step != null && route.id == routeId && step.startIndex == stepStartIndex
+    }
 
-    private data class Approach(val trip: String, val step: Int, val stepStartIndex: Int, val visible: Boolean)
+    private data class Approach(val trip: String, val step: Int, val routeId: String, val stepStartIndex: Int, val visible: Boolean)
 
     private val approach = MutableStateFlow<Approach?>(null)
 
     /** The lane strip to draw now: null until the junction is close and its lanes are known. */
     val lanes: StateFlow<LaneStrip?> = combine(laneService.lanes, approach) { _, a ->
-        if (a == null || !a.visible) null else laneService.lanes(a.trip, a.step)?.let { LaneStrip(a.stepStartIndex, it) }
+        if (a == null || !a.visible) null else laneService.lanes(a.trip, a.step)?.let { LaneStrip(a.routeId, a.stepStartIndex, it) }
     }.stateIn(scope, SharingStarted.Eagerly, null)
 
     private var trip: String? = null
@@ -48,22 +51,16 @@ class DriveGuidance(
     fun onFix(location: Location, mode: TravelMode, route: Route, progress: NavigationEngine.Progress) {
         // Arrived, or not driving: the sign and the arrows come down and nothing more is asked.
         if (mode != TravelMode.DRIVE || progress.arrived) return end()
-        if (tripRoute !== route) {
-            // A new route (a new trip, a reroute, an added stop): the road table and anything
-            // still being asked described the old one. The sign stays up; it is still the limit
-            // for the road under the car.
-            if (tripRoute != null) speed.invalidatePrefetch()
-            tripRoute = route
-            trip = UUID.randomUUID().toString()
-            approach.value = null
-        }
+        if (tripRoute !== route) routeReplaced(route)
         val accuracy = if (location.hasAccuracy()) location.accuracy.toDouble() else -1.0
         val metresPerSecond = if (location.hasSpeed()) location.speed.toDouble() else -1.0
         // Navigation follows the route out to 45 m before it calls the car off it. That is too
         // generous to say which road the car is on: a fix on a frontage road 25 m from the
         // planned motorway would be given the motorway's limit and lanes. As on iOS, the route
         // is believed only inside the fix's own error radius (12 m at least, 60 at most).
-        val onRoute = !progress.offRoute && progress.distanceFromRouteMeters <= matchTolerance(accuracy)
+        // Never beyond navigation's own limit, past which `snapped` is the raw fix, not a point on the line.
+        val onRoute = !progress.offRoute &&
+            progress.distanceFromRouteMeters <= minOf(matchTolerance(accuracy), NavigationEngine.OFF_ROUTE_METERS)
         val fix = SpeedLimitService.Fix(
             coordinate = if (onRoute) progress.snapped else LatLng(location.latitude, location.longitude),
             accuracy = accuracy,
@@ -74,7 +71,7 @@ class DriveGuidance(
             val from = progress.segmentIndex.coerceIn(0, (route.coordinates.size - 1).coerceAtLeast(0))
             speed.prefetch(listOf(progress.snapped) + route.coordinates.subList((from + 1).coerceAtMost(route.coordinates.size), route.coordinates.size), progress.remainingMeters)
         }
-        speed.refreshIfNeeded(fix)
+        speed.refreshIfNeeded(fix, matchedToRoute = onRoute)
 
         val next = progress.nextStep
         val stepIndex = if (next == null) -1 else route.steps.indexOfFirst { it === next }
@@ -83,7 +80,7 @@ class DriveGuidance(
         val distance = if (junction == null || !onRoute) null else progress.distanceToNextManeuverMeters
         val trip = trip
         approach.value = if (trip == null || distance == null || pivot == null) null else
-            Approach(trip, stepIndex, pivot, LaneGuidanceService.isVisible(distance, metresPerSecond.takeIf { it >= 0 }))
+            Approach(trip, stepIndex, route.id, pivot, LaneGuidanceService.isVisible(distance, metresPerSecond.takeIf { it >= 0 }))
         scope.launch {
             laneService.refreshIfNeeded(
                 tripId = trip,
@@ -96,6 +93,20 @@ class DriveGuidance(
                 pivotIndex = pivot,
             )
         }
+    }
+
+    /**
+     * The trip has a new route (a reroute, an added stop). Call it the moment the route is
+     * installed, not at the next fix: the road table and anything still being asked described
+     * the old one and must not land in between. The sign stays up; it is still the limit for the
+     * road under the car.
+     */
+    fun routeReplaced(route: Route) {
+        if (tripRoute === route) return
+        if (tripRoute != null) speed.invalidatePrefetch()
+        tripRoute = route
+        trip = UUID.randomUUID().toString()
+        approach.value = null
     }
 
     /** The trip is over: the sign and the arrows come down and nothing more is asked. */

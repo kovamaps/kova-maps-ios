@@ -160,6 +160,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     val lanes: StateFlow<com.kovamaps.android.data.navigation.DriveGuidance.LaneStrip?> get() = guidance.lanes
     /** Changes with every trip that starts or ends, so a route reply for an old trip is not applied to a new one. */
     private var tripToken = 0
+    /** Changes every time the trip's route is replaced, so of two route replies only the one asked last is applied. */
+    private var routeRevision = 0
     private val _speedometer = MutableStateFlow<Speedometer?>(null)
     /** The car's speed and the posted limit in the rider's units, during a driving trip. */
     val speedometer: StateFlow<Speedometer?> = _speedometer.asStateFlow()
@@ -606,7 +608,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (progress.arrived) {
             voice?.speak("You have arrived at ${state.destination.name}.")
-            viewModelScope.launch { delay(4_000); if (_navigation.value?.arrived == true) endNavigation() }
+            // Only this trip: one started inside the four seconds is not ended by it.
+            val token = tripToken
+            viewModelScope.launch { delay(4_000); if (token == tripToken && _navigation.value?.arrived == true) endNavigation() }
         } else if (progress.offRoute && !state.rerouting) {
             reroute(next, location)
         }
@@ -622,21 +626,36 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         _speedometer.value = Speedometer(current, limit?.first, if (miles) "mph" else "km/h", usSign)
     }
 
+    /** Installs a new route for the running trip, and tells guidance at once. */
+    private fun installRoute(current: NavigationState, fresh: Route, stopsRemaining: Int = current.stopsRemaining) {
+        routeRevision++
+        engine = NavigationEngine(fresh)
+        spoken = HashSet()
+        guidance.routeReplaced(fresh)
+        _navigation.value = current.copy(route = fresh, rerouting = false, progress = null, stopsRemaining = stopsRemaining)
+    }
+
     private fun reroute(state: NavigationState, location: Location) {
         _navigation.value = state.copy(rerouting = true)
         voice?.speak("Rerouting")
         val token = tripToken
+        val revision = routeRevision
+        // The stops still ahead stay on the trip: a reroute straight to the destination would drop them.
+        val stops = engine?.remainingStops().orEmpty()
         viewModelScope.launch {
             val destination = state.destination.coordinate ?: return@launch
-            val found = runCatching { routes.compute(location.toLatLng(), destination, state.mode, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrDefault(emptyList())
+            val found = runCatching { routes.compute(location.toLatLng(), destination, state.mode, intermediates = stops, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrDefault(emptyList())
             val fresh = found.firstOrNull()
             // The trip this was asked for has ended (or another has started): not its route.
             if (token != tripToken) return@launch
             val current = _navigation.value ?: return@launch
-            if (fresh != null) {
-                engine = NavigationEngine(fresh)
-                spoken = HashSet()
-                _navigation.value = current.copy(route = fresh, rerouting = false, progress = null)
+            if (current.arrived) return@launch
+            // Another route was installed while this one was being worked out (a stop was added):
+            // that one is newer, and this reply would undo it.
+            if (fresh != null && revision == routeRevision) {
+                installRoute(current, fresh)
+            } else if (fresh != null) {
+                _navigation.update { it?.copy(rerouting = false) }
             } else {
                 // Still "rerouting" through the wait, so the next off-route fix does not ask again at once.
                 delay(10_000)
@@ -685,15 +704,20 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val dest = nav.destination.coordinate ?: return
         _alongRoute.value = emptyList()
         val token = tripToken
+        val revision = routeRevision
+        // The new stop comes first; the stops already ahead stay on the trip after it.
+        val stops = listOf(stopC) + engine?.remainingStops().orEmpty()
         viewModelScope.launch {
-            val fresh = runCatching { routes.compute(here, dest, nav.mode, intermediates = listOf(stopC), alternatives = false) }.getOrDefault(emptyList()).firstOrNull()
+            val fresh = runCatching { routes.compute(here, dest, nav.mode, intermediates = stops, alternatives = false) }.getOrDefault(emptyList()).firstOrNull()
             // Ended while the route was being worked out: the trip is not brought back.
             if (token != tripToken) return@launch
             val current = _navigation.value ?: return@launch
+            if (current.arrived) return@launch
             if (fresh == null) { _toast.tryEmit("Couldn't add that stop"); return@launch }
-            engine = NavigationEngine(fresh)
-            spoken = HashSet()
-            _navigation.value = current.copy(route = fresh, progress = null, stopsRemaining = current.stopsRemaining + 1)
+            // The route changed underneath (a reroute, another stop): this reply was worked out
+            // from the old one and would lose what the newer one added.
+            if (revision != routeRevision) { _toast.tryEmit("The route changed. Add the stop again."); return@launch }
+            installRoute(current, fresh, stopsRemaining = stops.size)
             voice?.speak("Adding ${stop.name} as a stop.")
         }
     }

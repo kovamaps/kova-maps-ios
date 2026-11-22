@@ -48,12 +48,28 @@ object CarLanes {
             val left = index * cell.toFloat()
             if (index > 0) canvas.drawLine(left, cell * 0.15f, left, cell * 0.85f, divider)
             // The same two arrows the phone shows, the ones that serve the turn first.
-            for ((indication, bright) in com.kovamaps.android.ui.navigation.laneArrows(lane)) {
+            // Dim arrows first, so a bright one is never drawn over.
+            for ((indication, bright) in com.kovamaps.android.ui.navigation.laneArrows(lane).sortedBy { it.second }) {
                 stroke.color = if (bright) Color.WHITE else Color.argb(110, 255, 255, 255)
-                arrow(canvas, left + cell / 2f, cell.toFloat(), lean(indication), stroke)
+                if (indication == Indication.REVERSE) uTurn(canvas, left + cell / 2f, cell.toFloat(), stroke)
+                else arrow(canvas, left + cell / 2f, cell.toFloat(), lean(indication), stroke)
             }
         }
         return bitmap
+    }
+
+    /** A hook: up the right of the cell, over, and back down the left to an arrowhead. Not the stem the other arrows share. */
+    private fun uTurn(canvas: Canvas, cx: Float, cell: Float, paint: Paint) {
+        val right = cx + cell * 0.14f
+        val left = cx - cell * 0.14f
+        val top = cell * 0.3f
+        val path = Path()
+        path.moveTo(right, cell * 0.88f)
+        path.lineTo(right, top)
+        path.arcTo(left, top - cell * 0.14f, right, top + cell * 0.14f, 0f, -180f, false)
+        path.lineTo(left, cell * 0.66f)
+        path.moveTo(left - cell * 0.1f, cell * 0.54f); path.lineTo(left, cell * 0.66f); path.lineTo(left + cell * 0.1f, cell * 0.54f)
+        canvas.drawPath(path, paint)
     }
 
     private fun arrow(canvas: Canvas, cx: Float, cell: Float, lean: Float, paint: Paint) {

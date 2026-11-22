@@ -23,7 +23,9 @@ grep -q "^## \[${name}\] (build ${build})" CHANGELOG.md || {
   echo "Add a '## [${name}] (build ${build})' section to android/CHANGELOG.md first."; exit 1; }
 # The build must be exactly what the tag points at: nothing uncommitted anywhere in the
 # repository except this release's changelog section (git prints paths from the repository root).
-dirty=$(git status --porcelain | grep -v ' android/CHANGELOG\.md$' || true)
+status=$(git status --porcelain) || { echo "git status failed"; exit 1; }
+# Exactly a modified android/CHANGELOG.md and nothing else; a rename that ends at that path is not it.
+dirty=$(printf '%s\n' "$status" | grep -vE '^( M|M |MM) android/CHANGELOG\.md$' | grep -v '^$' || true)
 [[ -z "$dirty" ]] || { echo "Commit or stash these first; a release is built from committed code only:"; echo "$dirty"; exit 1; }
 [[ -f "${KOVA_KEYSTORE_PROPERTIES:-$HOME/.kova/keystore.properties}" ]] || { echo "Release keystore not found"; exit 1; }
 
@@ -40,5 +42,8 @@ git add version.properties CHANGELOG.md
 # Only these two files, whatever else is staged; and a commit that fails gives the number back too.
 git commit -m "Android ${name} (build ${build})" -- version.properties CHANGELOG.md
 trap - ERR
-git tag -a "$tag" -m "Kova Maps for Android ${name} (build ${build})"
+# A tag that cannot be made undoes the version commit (the changelog edit stays in the working tree).
+git tag -a "$tag" -m "Kova Maps for Android ${name} (build ${build})" || {
+  git reset -q --mixed HEAD~1 && git checkout HEAD -- version.properties
+  echo "Tagging failed; the version commit was undone. release/kova-${name}-b${build}.* were built and can be deleted."; exit 1; }
 echo "Built release/kova-${name}-b${build}.aab and tagged $tag"

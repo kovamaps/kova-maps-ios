@@ -457,4 +457,22 @@ class LaneGuidanceTests {
         assertTrue(s.lanes.value.isEmpty())
         assertNull(s.lanes("trip-1", 3))
     }
+
+    // MARK: Review round 2
+
+    @Test fun onANarrowScreenTheArrowThatServesTheTurnIsTheOneDrawn() {
+        // Twelve lanes on a 300 dp banner: 24 dp a lane, room for one arrow each.
+        val layout = com.kovamaps.android.ui.navigation.laneLayout(300f, 12)
+        assertEquals(1, layout.arrowsPerLane)
+        assertTrue(layout.iconDp >= 10f && layout.iconDp <= layout.cellDp)
+        val lane = LaneGuidanceService.parse(mb + "left|straight;right*", "TURN_RIGHT")[1]
+        assertEquals(listOf(Indication.RIGHT to true), com.kovamaps.android.ui.navigation.laneArrows(lane, layout.arrowsPerLane))
+        // Three lanes on the same banner: two arrows each, at full size.
+        val wide = com.kovamaps.android.ui.navigation.laneLayout(300f, 3)
+        assertEquals(2, wide.arrowsPerLane)
+        assertEquals(26f, wide.iconDp, 0f)
+        // A marking painted twice takes one place, not both.
+        val doubled = LaneGuidanceService.Lane(0, listOf(Indication.THROUGH, Indication.THROUGH, Indication.RIGHT), true, listOf(Indication.RIGHT))
+        assertEquals(listOf(Indication.THROUGH to false, Indication.RIGHT to true), com.kovamaps.android.ui.navigation.laneArrows(doubled))
+    }
 }
