@@ -472,9 +472,11 @@ final class IndoorViewModel {
         if newLevels != levels { levels = newLevels }
         // A pending row's floor applies in its own building; one with no outline to go by, when
         // the camera has landed on it.
+        // Landing on the place settles it too: the venue chosen with the camera on it is the one
+        // the traveller sees (SFO's C gates sit on the wall Terminal 1 shares with Boarding Area C).
         let pendingHere = pendingFocus.map { pending in
-            pending.owner.map({ $0 == venue.footprint.id })
-                ?? (Self.belongs(pending.coordinate, to: venue.footprint.coordinates) || isCameraAt(pending.coordinate))
+            isCameraAt(pending.coordinate)
+                || (pending.owner.map({ $0 == venue.footprint.id }) ?? Self.belongs(pending.coordinate, to: venue.footprint.coordinates))
         } ?? false
         if pendingHere, let pending = pendingFocus, Date() < pending.expires,
            let floor = pending.floors.first(where: { values.contains($0) }) {
@@ -503,9 +505,16 @@ final class IndoorViewModel {
         let containing = outlines.filter { contains($0.coordinates, coordinate) }
         if let smallest = containing.min(by: { area(of: $0.coordinates) < area(of: $1.coordinates) }) { return smallest.id }
         var best: (id: Int64, distance: Double)?
+        // Nearest wall; on a shared wall (a tie), the smaller building, as venue selection does.
+        var bestArea = Double.infinity
         for outline in outlines {
             let distance = boundaryDistance(outline.coordinates, to: coordinate)
-            if distance < 150, distance < (best?.distance ?? .infinity) { best = (outline.id, distance) }
+            guard distance < 150 else { continue }
+            let outlineArea = area(of: outline.coordinates)
+            if distance < (best?.distance ?? .infinity) || (distance == best?.distance && outlineArea < bestArea) {
+                best = (outline.id, distance)
+                bestArea = outlineArea
+            }
         }
         return best?.id
     }
