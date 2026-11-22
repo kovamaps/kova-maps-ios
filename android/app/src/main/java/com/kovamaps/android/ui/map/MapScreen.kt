@@ -654,6 +654,8 @@ private const val DARK_MAP_STYLE = """
   {"elementType":"labels.text.fill","stylers":[{"color":"#9aa4b5"}]},
   {"elementType":"labels.text.stroke","stylers":[{"color":"#1c2230"}]},
   {"featureType":"administrative","elementType":"geometry","stylers":[{"color":"#3a4457"}]},
+  {"featureType":"landscape.man_made","elementType":"geometry.fill","stylers":[{"color":"#2a3448"}]},
+  {"featureType":"landscape.man_made","elementType":"geometry.stroke","stylers":[{"color":"#8090ae"}]},
   {"featureType":"poi","elementType":"labels.text.fill","stylers":[{"color":"#8e98a9"}]},
   {"featureType":"poi.park","elementType":"geometry","stylers":[{"color":"#1f3327"}]},
   {"featureType":"road","elementType":"geometry.fill","stylers":[{"color":"#2b3447"}]},
