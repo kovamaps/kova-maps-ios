@@ -65,6 +65,13 @@ actor PhotoCache {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Settings' Clear Cache: every photo, decoded and on disk.
+    func removeAll() {
+        memory.removeAllObjects()
+        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        try? FileManager.default.removeItem(at: base.appendingPathComponent("waypoint-photos", isDirectory: true))
+    }
+
     func image(for url: URL) async -> UIImage? {
         let key = filename(for: url)
         // A memory hit is already decoded, so it can go straight back without another pass.

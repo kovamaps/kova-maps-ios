@@ -31,6 +31,49 @@ enum TemperatureUnit: String, CaseIterable, Identifiable {
     }
 }
 
+/// How loud spoken guidance is, relative to the phone's volume: Google Maps' Softer / Normal /
+/// Louder. Applied as the utterance volume, so it changes the prompts without touching music.
+enum VoiceVolume: String, CaseIterable, Identifiable {
+    case softer, normal, louder
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .softer: "Softer"
+        case .normal: "Normal"
+        case .louder: "Louder"
+        }
+    }
+
+    /// `AVSpeechUtterance.volume`, 0...1. Normal leaves headroom so Louder is a real step up.
+    var utteranceVolume: Float {
+        switch self {
+        case .softer: 0.5
+        case .normal: 0.8
+        case .louder: 1
+        }
+    }
+}
+
+/// The groups the camera alerts are switched on and off by. Each `CameraType` belongs to one.
+enum CameraAlertGroup: CaseIterable {
+    /// Speed and red-light enforcement, and speed traps drivers report.
+    case enforcement
+    /// Toll gantries and plazas.
+    case tolls
+    /// DOT traffic-watch cameras: shown on the map with their live picture, never spoken.
+    case trafficCameras
+
+    init(_ type: SpeedCamera.CameraType) {
+        switch type {
+        case .speedTrap, .redLight, .averageSpeed, .fixedRadar: self = .enforcement
+        case .tollGantry, .tollBooth: self = .tolls
+        case .trafficCamera: self = .trafficCameras
+        }
+    }
+}
+
 /// The settings a person can change from the Profile sheet, and the one place that reads them.
 ///
 /// Stored in `UserDefaults`, not iCloud key-value storage like favorites: units and route options
@@ -54,7 +97,33 @@ enum Preferences {
     /// Live congestion colours on the roads in Driving mode and during a drive.
     static let showsTrafficKey = "waypoint.showsTraffic"
     static let prefers3DMapKey = "waypoint.prefers3DMap"
+    /// Speed, red-light and average-speed cameras and reported speed traps. The key predates the
+    /// toll alerts, so it keeps its name and everyone's earlier choice.
     static let speedCameraAlertsKey = "waypoint.speedCameraAlerts"
+    static let tollAlertsKey = "waypoint.tollAlerts"
+    static let showsTrafficCamerasKey = "waypoint.showsTrafficCameras"
+    static let voiceVolumeKey = "waypoint.voiceVolume"
+    /// `AVSpeechSynthesisVoice.identifier`, or empty for the phone's own voice for its language.
+    static let voiceIdentifierKey = "waypoint.voiceIdentifier"
+    /// Pause podcasts and audiobooks while a prompt speaks (music is ducked either way).
+    static let pausesSpokenAudioKey = "waypoint.pausesSpokenAudio"
+    static let laneGuidanceKey = "waypoint.laneGuidance"
+    /// Pull the driving camera back with speed and in for a turn; off holds one distance.
+    static let autoZoomKey = "waypoint.autoZoom"
+    static let shows3DBuildingsKey = "waypoint.shows3DBuildings"
+    static let showsTreesKey = "waypoint.showsTrees"
+    /// The car's own speed beside the limit on the CarPlay map.
+    static let carShowsSpeedKey = "waypoint.carShowsSpeed"
+    static let hapticsKey = "waypoint.haptics"
+    /// The next turn as a notification while the app is in the background.
+    static let turnNotificationsKey = "waypoint.turnNotifications"
+    /// The once-a-launch install count sent to Kova Tower (`report_client`).
+    static let sharesUsageCountKey = "waypoint.sharesUsageCount"
+    /// The map type the app opens in, also written whenever the layers card changes it.
+    static let mapModeKey = "waypoint.mapMode"
+    /// Mapbox's own telemetry switch, the one its (i) attribution menu flips. The SDK observes
+    /// this key, so writing it is all it takes.
+    static let mapboxTelemetryKey = "MGLMapboxMetricsEnabled"
 
     /// Toggles that default to on read `true` when nothing was ever stored.
     static func bool(_ key: String, default fallback: Bool, _ defaults: UserDefaults = .standard) -> Bool {
@@ -74,6 +143,45 @@ enum Preferences {
     static func keepsScreenAwake(_ defaults: UserDefaults = .standard) -> Bool { bool(keepsScreenAwakeKey, default: true, defaults) }
     static func showsTraffic(_ defaults: UserDefaults = .standard) -> Bool { bool(showsTrafficKey, default: true, defaults) }
     static func speedCameraAlerts(_ defaults: UserDefaults = .standard) -> Bool { bool(speedCameraAlertsKey, default: true, defaults) }
+    static func tollAlerts(_ defaults: UserDefaults = .standard) -> Bool { bool(tollAlertsKey, default: true, defaults) }
+    static func showsTrafficCameras(_ defaults: UserDefaults = .standard) -> Bool { bool(showsTrafficCamerasKey, default: true, defaults) }
+    static func pausesSpokenAudio(_ defaults: UserDefaults = .standard) -> Bool { bool(pausesSpokenAudioKey, default: true, defaults) }
+    static func laneGuidance(_ defaults: UserDefaults = .standard) -> Bool { bool(laneGuidanceKey, default: true, defaults) }
+    static func autoZoom(_ defaults: UserDefaults = .standard) -> Bool { bool(autoZoomKey, default: true, defaults) }
+    static func shows3DBuildings(_ defaults: UserDefaults = .standard) -> Bool { bool(shows3DBuildingsKey, default: true, defaults) }
+    static func showsTrees(_ defaults: UserDefaults = .standard) -> Bool { bool(showsTreesKey, default: true, defaults) }
+    static func carShowsSpeed(_ defaults: UserDefaults = .standard) -> Bool { bool(carShowsSpeedKey, default: true, defaults) }
+    static func haptics(_ defaults: UserDefaults = .standard) -> Bool { bool(hapticsKey, default: true, defaults) }
+    static func turnNotifications(_ defaults: UserDefaults = .standard) -> Bool { bool(turnNotificationsKey, default: true, defaults) }
+    static func sharesUsageCount(_ defaults: UserDefaults = .standard) -> Bool { bool(sharesUsageCountKey, default: true, defaults) }
+
+    static func voiceVolume(_ defaults: UserDefaults = .standard) -> VoiceVolume {
+        VoiceVolume(rawValue: defaults.string(forKey: voiceVolumeKey) ?? "") ?? .normal
+    }
+
+    /// The chosen voice's identifier, nil for the phone's default.
+    static func voiceIdentifier(_ defaults: UserDefaults = .standard) -> String? {
+        guard let id = defaults.string(forKey: voiceIdentifierKey), !id.isEmpty else { return nil }
+        return id
+    }
+
+    static func mapMode(_ defaults: UserDefaults = .standard) -> MapMode {
+        MapMode(rawValue: defaults.string(forKey: mapModeKey) ?? "") ?? .explore
+    }
+
+    /// Whether a camera of this type is warned about (enforcement, tolls) or drawn at all.
+    static func alerts(for type: SpeedCamera.CameraType, _ defaults: UserDefaults = .standard) -> Bool {
+        switch CameraAlertGroup(type) {
+        case .enforcement: speedCameraAlerts(defaults)
+        case .tolls: tollAlerts(defaults)
+        case .trafficCameras: showsTrafficCameras(defaults)
+        }
+    }
+
+    /// Any camera alert is on, so the cameras along the drive are worth fetching.
+    static func anyCameraAlerts(_ defaults: UserDefaults = .standard) -> Bool {
+        speedCameraAlerts(defaults) || tollAlerts(defaults) || showsTrafficCameras(defaults)
+    }
 
     static func distanceUnit(_ defaults: UserDefaults = .standard) -> DistanceUnit {
         DistanceUnit(rawValue: defaults.string(forKey: distanceUnitKey) ?? "") ?? .automatic

@@ -326,7 +326,8 @@ final class MapViewModel {
     ) -> MapCamera {
         let course = heading >= 0 ? heading : 0
         let distance = navigationUsesRoadCamera
-            ? Self.followDistance(forSpeed: speed, distanceToManeuver: distanceToManeuver)
+            ? (Preferences.autoZoom() ? Self.followDistance(forSpeed: speed, distanceToManeuver: distanceToManeuver)
+                                      : Self.fixedFollowDistance)
             : (navigationIsWalking ? 300 : 700)
         return MapCamera(
             centerCoordinate: Self.coordinate(
@@ -401,6 +402,10 @@ final class MapViewModel {
     /// arrival bar, which is worse than centring it. This sits it clear of that bar with the road
     /// ahead filling the rest, which is where Apple keeps it.
     static let lookAheadFraction = 0.18
+
+    /// The one distance the road camera holds with Auto-Zoom off: about a town block's worth of
+    /// junction detail ahead, the middle of the range `followDistance` moves through.
+    static let fixedFollowDistance: Double = 600
 
     /// Apple pulls the camera back as you speed up — at 70mph the next turn is half a mile away
     /// and a 400m camera shows you nothing but tarmac, while in town that same camera is exactly

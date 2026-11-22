@@ -2,9 +2,10 @@ import AuthenticationServices
 import GoogleSignInSwift
 import SwiftUI
 
-/// The account sheet: sign in with Apple, see who's signed in and whether sync is working, or
-/// sign out. Diagnostics share this sheet because there's nowhere else in the app a user would
-/// think to look for either one.
+/// The account and settings sheet: sign in, see whether sync is working, then Home and Work and
+/// one row per settings page (Navigation & Voice, Map, CarPlay, Notifications, Privacy & Data,
+/// Accessibility), help, and About. Laid out like Apple Maps' settings: short top level, detail
+/// one tap in.
 struct ProfileSheet: View {
     @Environment(\.dismiss) private var dismiss
     var coordinator: SyncCoordinator
@@ -21,12 +22,17 @@ struct ProfileSheet: View {
             List {
                 accountSection
                 SettingsSection(favorites: favorites, recents: recents)
-                feedbackSection
-                diagnosticsSection
-                legalSection
-                DataSourcesSection()
-
-                aboutSection
+                helpSection
+                Section {
+                    NavigationLink { AboutSettingsView(isSignedIn: coordinator.account != nil) } label: {
+                        SettingsIconLabel("About Kova Maps", symbol: "info", tint: .gray)
+                    }
+                    .accessibilityIdentifier("settingsAboutRow")
+                } footer: {
+                    Text("Version \(AppVersion.current.version) (\(AppVersion.current.build))")
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("profileVersionFooter")
+                }
             }
             .navigationTitle("Profile")
             .navigationBarTitleDisplayMode(.inline)
@@ -37,25 +43,6 @@ struct ProfileSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-    }
-
-    /// The numbers a tester reads back when something goes wrong: the version every Kova app
-    /// shares, and this upload's build.
-    private var aboutSection: some View {
-        Section("About") {
-            LabeledContent("Version", value: AppVersion.current.version)
-                .accessibilityIdentifier("aboutVersion")
-            LabeledContent("Build", value: AppVersion.current.build)
-                .accessibilityIdentifier("aboutBuild")
-        }
-    }
-
-    /// App Review wants the policy reachable in the app, not only on the store page.
-    private var legalSection: some View {
-        Section("Legal") {
-            Link(destination: Self.privacyPolicyURL) { Label("Privacy Policy", systemImage: "hand.raised") }
-            Link(destination: Self.termsURL) { Label("Terms of Use", systemImage: "doc.text") }
-        }
     }
 
     static let privacyPolicyURL = URL(string: "https://kovamaps.com/privacy")!
@@ -185,16 +172,26 @@ struct ProfileSheet: View {
         }
     }
 
-    private var feedbackSection: some View {
+    private var helpSection: some View {
         Section {
             NavigationLink {
                 FeedbackForm(isSignedIn: coordinator.account != nil)
             } label: {
-                Label("Send Feedback", systemImage: "bubble.left.and.exclamationmark.bubble.right")
+                SettingsIconLabel("Send Feedback", symbol: "bubble.left.and.exclamationmark.bubble.right.fill", tint: .orange)
             }
             .accessibilityIdentifier("sendFeedbackRow")
+            NavigationLink {
+                List { diagnosticsSection }
+                    .navigationTitle("Diagnostics")
+                    .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                SettingsIconLabel("Diagnostics", symbol: "stethoscope", tint: .pink)
+            }
+            .accessibilityIdentifier("diagnosticsRow")
+        } header: {
+            Text("Help")
         } footer: {
-            Text("Report a bug, wrong map or transit data, or share an idea. Shaking your phone opens this too.")
+            Text("Report a bug, wrong map or transit data, or share an idea. Shaking your phone opens the form too.")
         }
     }
 
@@ -238,7 +235,7 @@ struct ProfileSheet: View {
                     .foregroundStyle(.tertiary)
             }
         } header: {
-            Text("Diagnostics")
+            Text("Crash & Hang Reports")
         } footer: {
             Text("Collected on-device via MetricKit — nothing is sent off this phone.")
         }

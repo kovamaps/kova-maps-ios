@@ -81,7 +81,7 @@ struct MapScreen: View {
     /// see `MapMode`.
     /// Remembered across launches, like Apple Maps' own mode.
     @State private var mapLook: MapLook = MapLook.stored
-    @State private var mapMode: MapMode = MapMode(rawValue: UserDefaults.standard.string(forKey: "waypoint.mapMode") ?? "") ?? .explore
+    @State private var mapMode: MapMode = Preferences.mapMode()
     @State private var isImageryUnavailable = false
     /// Shown for a few seconds when a stop could not be added: it is also spoken, but with the
     /// voice muted that was no word at all.
@@ -177,6 +177,11 @@ struct MapScreen: View {
     /// on the next tap of the location button rather than persisting across the trip.
     @State private var isNavigationNorthUp = false
     @AppStorage(Preferences.prefers3DMapKey) private var prefers3DMap = false
+    // Observed so a change in Settings redraws the map underneath the sheet straight away.
+    @AppStorage(Preferences.showsTrafficKey) private var showsTrafficSetting = true
+    @AppStorage(Preferences.showsTreesKey) private var showsTreesSetting = true
+    @AppStorage(Preferences.shows3DBuildingsKey) private var shows3DBuildings = true
+    @AppStorage(Preferences.mapModeKey) private var storedMapMode = MapMode.explore.rawValue
     @State private var commandedPitch: CGFloat?
     @State private var commandedPitchUntil = Date.distantPast
     /// Bumped by every map gesture, so only the last one's timer brings the route camera back.
@@ -505,17 +510,20 @@ struct MapScreen: View {
                     if navigationViewModel.travelMode == .automobile {
                         currentRoad.refresh(at: navigationViewModel.matchedCoordinate ?? location.coordinate)
                     }
-                    if showsTrees, !isCameraUserControlled {
-                        treeCover.refresh(around: navigationViewModel.matchedCoordinate ?? location.coordinate)
-                        greenCover.refresh(around: navigationViewModel.matchedCoordinate ?? location.coordinate)
-                        buildingFootprints.refresh(around: navigationViewModel.matchedCoordinate ?? location.coordinate)
+                    if !isCameraUserControlled {
+                        let here = navigationViewModel.matchedCoordinate ?? location.coordinate
+                        if drawsTrees {
+                            treeCover.refresh(around: here)
+                            greenCover.refresh(around: here)
+                        }
+                        if drawsExtraBuildings { buildingFootprints.refresh(around: here) }
                     }
                     if navigationViewModel.travelMode == .automobile {
                         trafficSignals.setRoute(id: navigationViewModel.route?.id,
                                                 coordinates: navigationViewModel.route?.coordinates ?? [])
                         trafficSignals.refresh(around: location.coordinate)
                     }
-                    if navigationViewModel.travelMode == .automobile, Preferences.speedCameraAlerts() {
+                    if navigationViewModel.travelMode == .automobile, Preferences.anyCameraAlerts() {
                         cameraAlerts.update(with: location)
                     } else if cameraAlerts.current != nil {
                         cameraAlerts.clear()
@@ -904,8 +912,12 @@ struct MapScreen: View {
             transit.cameraChanged(center: center, distance: distance, enabled: enabled)
         }
         .onChange(of: mapMode) { _, mode in
-            UserDefaults.standard.set(mode.rawValue, forKey: "waypoint.mapMode")
+            if storedMapMode != mode.rawValue { storedMapMode = mode.rawValue }
             isImageryUnavailable = false
+        }
+        // Map Type picked in Settings.
+        .onChange(of: storedMapMode) { _, raw in
+            if let mode = MapMode(rawValue: raw), mode != mapMode { mapMode = mode }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isImageryUnavailable)
         .onChange(of: isSearching) { _, searching in
@@ -1134,6 +1146,11 @@ struct MapScreen: View {
             && RemoteFlags.allows(.mapTrees)
     }
 
+    /// Our trees and the green ground under them, unless switched off in Settings → Map.
+    private var drawsTrees: Bool { showsTrees && showsTreesSetting }
+    /// The buildings Mapbox lacks stand with its own 3D buildings, and go when they're off.
+    private var drawsExtraBuildings: Bool { showsTrees && shows3DBuildings }
+
     /// Ends the trip from the phone, whichever screen the button was on.
     private func endRoute() {
         ParkedCarStore.shared.tripEnded(mode: directionsViewModel.mode, at: viewModel.currentLocation)
@@ -1247,10 +1264,12 @@ struct MapScreen: View {
             glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion,
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
-            showsTraffic: Preferences.showsTraffic() && RemoteFlags.allows(.trafficColoring),
-            trees: showsTrees ? treeCover.cover : nil,
-            greenery: showsTrees ? greenCover.cover : nil,
-            extraBuildings: showsTrees ? buildingFootprints.buildings : nil,
+            showsTraffic: showsTrafficSetting && RemoteFlags.allows(.trafficColoring),
+            trees: drawsTrees ? treeCover.cover : nil,
+            greenery: drawsTrees ? greenCover.cover : nil,
+            extraBuildings: drawsExtraBuildings ? buildingFootprints.buildings : nil,
+            shows3DBuildings: shows3DBuildings,
+            showsStyleTrees: showsTreesSetting,
             widensRoads: navigationViewModel.isActive && directionsViewModel.mode == .automobile,
             topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 8,
             ornamentBottomInset: isSearchSheetPresented
@@ -1445,8 +1464,9 @@ struct MapScreen: View {
         // the last couple of hours.
         // Cameras near the drive, as small sign-like tiles (`CameraMarker`).
         // Only while driving a route, so the map at rest stays as clean as it was.
-        if navigationViewModel.isActive, directionsViewModel.mode == .automobile, Preferences.speedCameraAlerts() {
-            ForEvery(speedCameras.cameras) { camera in
+        // Each kind only while its switch in Settings is on.
+        if navigationViewModel.isActive, directionsViewModel.mode == .automobile, Preferences.anyCameraAlerts() {
+            ForEvery(speedCameras.cameras.filter { Preferences.alerts(for: $0.type) }) { camera in
                 MapViewAnnotation(coordinate: camera.coordinate) {
                     CameraMarker(camera: camera, usesMiles: Preferences.usesMiles())
                         // A traffic camera opens its live picture; the rest are just markers.
@@ -1697,19 +1717,19 @@ struct MapScreen: View {
         // On a drive the map never settles, so the trees follow the car instead (see the
         // location handler); here they follow the map being looked at.
         if !navigationViewModel.isActive || isCameraUserControlled {
-            if showsTrees, context.camera.distance <= GreenCoverService.maxCameraDistance {
+            if drawsTrees, context.camera.distance <= GreenCoverService.maxCameraDistance {
                 greenCover.refresh(around: context.region.center)
             } else {
                 greenCover.clear()
             }
             // Fetched from close in, dropped only from well out: with one line for both, a
             // pinch back and forth across it tore down and rebuilt 12,000 houses each way.
-            if showsTrees, context.camera.distance <= BuildingFootprintService.maxCameraDistance {
+            if drawsExtraBuildings, context.camera.distance <= BuildingFootprintService.maxCameraDistance {
                 buildingFootprints.refresh(around: context.region.center)
-            } else if !showsTrees || context.camera.distance > BuildingFootprintService.maxCameraDistance * 1.35 {
+            } else if !drawsExtraBuildings || context.camera.distance > BuildingFootprintService.maxCameraDistance * 1.35 {
                 buildingFootprints.clear()
             }
-            if showsTrees, TreeCoverService.isWorthDrawing(cameraDistance: context.camera.distance, pitch: context.camera.pitch) {
+            if drawsTrees, TreeCoverService.isWorthDrawing(cameraDistance: context.camera.distance, pitch: context.camera.pitch) {
                 treeCover.refresh(around: context.region.center)
             } else {
                 treeCover.clear()

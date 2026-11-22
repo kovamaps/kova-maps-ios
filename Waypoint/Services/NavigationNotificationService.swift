@@ -21,7 +21,8 @@ final class NavigationNotificationService {
     /// Only actually posts when backgrounded — the on-screen banner and spoken guidance already
     /// cover the foreground case, so duplicating it there would just be noise.
     func postNextTurn(_ text: String) {
-        guard isAuthorized, UIApplication.shared.applicationState != .active else { return }
+        guard isAuthorized, Preferences.turnNotifications(),
+              UIApplication.shared.applicationState != .active else { return }
         let content = UNMutableNotificationContent()
         content.title = "Kova Maps"
         content.body = text

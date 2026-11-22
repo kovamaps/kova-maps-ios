@@ -472,6 +472,8 @@ final class CarPlayMapViewController: UIViewController {
     /// map. Wider than the phone's: a car screen is short and glanced at, and at 500 m a
     /// country road filled it with nothing.
     static let followDistance: CLLocationDistance = 1_100
+    /// What the car's camera holds with Auto-Zoom off: between the town and highway views.
+    static let fixedFollowDistance: CLLocationDistance = 800
 
     /// Closer in town, wider at speed, as Apple's and Google's car maps both do. In town the
     /// next turn is a block away and the buildings are worth seeing, which Mapbox only draws
@@ -548,7 +550,8 @@ final class CarPlayMapViewController: UIViewController {
         // A speed is shown only while fixes are coming. This is called again for the same fix
         // (recentre, back from the whole route), and brought an expired speed back.
         if Date().timeIntervalSince(fixReceivedAt) > 3 { metresPerSecond = -1 }
-        let speed = Self.shownSpeed(metresPerSecond: metresPerSecond,
+        // Settings → CarPlay can take the car's own speed off; the limit stays.
+        let speed = !Preferences.carShowsSpeed() ? nil : Self.shownSpeed(metresPerSecond: metresPerSecond,
                                     miles: CarScreen.shared.speedLimit == nil ? Preferences.usesMiles() : CarScreen.shared.speedLimitUnit == "mph")
         if speed != shownSpeed { shownSpeed = speed; syncSpeedLimit() }
         plantTrees(around: location.coordinate)
@@ -570,7 +573,9 @@ final class CarPlayMapViewController: UIViewController {
             turnHoldUntil = nil
         }
         lastToTurn = distanceToTurn
-        let wanted = Self.followDistance(metresPerSecond: max(lastSpeed, 0), toTurn: toTurn)
+        let wanted = Preferences.autoZoom()
+            ? Self.followDistance(metresPerSecond: max(lastSpeed, 0), toTurn: toTurn)
+            : Self.fixedFollowDistance
         if abs(wanted - heldFollowDistance) > heldFollowDistance * 0.1 { heldFollowDistance = wanted }
         let zoom = MapboxCameraBridge.zoom(distance: heldFollowDistance,
                                            latitude: location.coordinate.latitude,
