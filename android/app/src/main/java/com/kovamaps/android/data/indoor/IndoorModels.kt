@@ -193,7 +193,10 @@ data class OverpassIndoorResponse(
         private fun footprints(element: Element): List<IndoorFeature> {
             val tags = element.tags ?: return emptyList()
             if (!IndoorParsing.isVenueBuilding(tags)) return emptyList()
-            val outers = element.members.orEmpty().filter { (it.role ?: "outer") == "outer" }.mapNotNull { it.geometry }
+            // A member with no role, or a blank one, is part of the outline: a station mapped as a
+            // `site` relation (Penn Station) lists its buildings that way. Only "inner" and other
+            // named roles are left out.
+            val outers = element.members.orEmpty().filter { it.role.isNullOrEmpty() || it.role == "outer" }.mapNotNull { it.geometry }
             return stitch(outers).mapIndexed { index, ring ->
                 IndoorFeature(
                     id = element.id,

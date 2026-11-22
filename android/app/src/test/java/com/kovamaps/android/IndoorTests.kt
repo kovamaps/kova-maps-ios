@@ -1424,7 +1424,7 @@ class IndoorTests {
     }
 
     /** Picks a directory row with a whole floor at [spot] and checks that a Google building numbered to match is switched to exactly that floor. */
-    private fun assertDirectoryRowSwitchesGooglesFloor(spot: LatLng, what: String) {
+    private fun assertDirectoryRowSwitchesGooglesFloor(spot: LatLng, what: String, alsoNumbered: List<Int> = emptyList()) {
         val h = Harness()
         val google = FakeGoogle(listOf(GoogleLevel("G", "Ground"), GoogleLevel("M", "Mezzanine")), active = 0)
         try {
@@ -1439,8 +1439,8 @@ class IndoorTests {
             // The flight brings a building into focus whose levels carry every floor number the
             // places inside have, plus one floor above them all, which is the one showing.
             val inside = h.read { pois.flatMap { it.floors } }.filter { it == kotlin.math.floor(it) }.map { it.toInt() }
-            val top = inside.max() + 1
-            val numbered = (inside + top).distinct().sortedDescending()
+            val top = (inside + alsoNumbered).max() + 1
+            val numbered = (inside + alsoNumbered + top).distinct().sortedDescending()
             google.building = numbered.map { GoogleLevel(it.toString(), "Level $it") }
             google.active = numbered.indexOf(top)
             h.read { refreshGoogleBuilding() }
@@ -1474,16 +1474,64 @@ class IndoorTests {
         assertTrue(footprints.filter { it.key.type == IndoorFeature.Type.RELATION }.all { it.coordinates.size >= 4 })
     }
 
-    @Test fun noBundledRelationIsLeftWithoutItsOutline() {
+    @Test fun everyBundledTerminalOrStationRelationYieldsAnOutline() {
+        var checked = 0
         for (file in assets.listFiles { f -> f.extension == "json" }!!) {
-            val elements = kotlinx.serialization.json.Json.parseToJsonElement(file.readText()).jsonObject["elements"]!!.jsonArray
-            for (element in elements) {
-                val o = element.jsonObject
-                if (o["type"]?.jsonPrimitive?.content == "relation") {
-                    assertTrue("${file.name} relation ${o["id"]}", (o["members"]?.jsonArray?.size ?: 0) > 0)
-                }
+            val text = file.readText()
+            val relations = kotlinx.serialization.json.Json.parseToJsonElement(text).jsonObject["elements"]!!.jsonArray
+                .map { it.jsonObject }.filter { it["type"]?.jsonPrimitive?.content == "relation" }
+            if (relations.isEmpty()) continue
+            val outlined = features(text).filter { it.kind == K.FOOTPRINT && it.key.type == IndoorFeature.Type.RELATION }
+            for (relation in relations) {
+                val id = relation["id"]!!.jsonPrimitive.content.toLong()
+                val tags = relation["tags"]?.jsonObject
+                val building = tags?.get("aeroway")?.jsonPrimitive?.content == "terminal" ||
+                    tags?.get("building")?.jsonPrimitive?.content in setOf("train_station", "transportation")
+                if (!building || tags?.containsKey("indoor") == true) continue
+                checked++
+                val rings = outlined.filter { it.key.id == id }
+                assertTrue("${file.name} relation $id (${tags?.get("name")}) has no outline", rings.isNotEmpty())
+                assertTrue("${file.name} relation $id", rings.all { it.coordinates.size >= 4 })
             }
         }
+        assertTrue("checked $checked", checked >= 14)
+    }
+
+    @Test fun aTerminalMappedAsARelationIsChosenTitledAndSwitchesGooglesFloor() {
+        // JFK's Terminal 5, 7 and 8 are multipolygon relations. One with places on whole floors inside it.
+        val all = features(cellText("indoor_6774_-12298"))
+        val relations = all.filter { it.kind == K.FOOTPRINT && it.key.type == IndoorFeature.Type.RELATION }
+        fun inside(r: IndoorFeature) = all.filter { f ->
+            f.kind != K.FOOTPRINT && f.name != null && f.levels.isNotEmpty() && f.levels.all { it == kotlin.math.floor(it) } && IndoorPlanner.contains(r.coordinates, f.centroid)
+        }
+        val terminal = relations.firstOrNull { inside(it).isNotEmpty() }
+        if (terminal == null) {
+            // The bundled data has no named place on a whole floor inside any relation terminal:
+            // the building choice is still checked, and the floor switch is covered at Terminal 4
+            // and, for the outline's floor, by `anOutlinesOwnFloorDoesNotVetoTheMatch`.
+            val any = relations.first { it.name?.startsWith("Terminal") == true }
+            val chosen = IndoorPlanner.selectVenue(all, any.centroid.takeIf { IndoorPlanner.contains(any.coordinates, it) } ?: any.coordinates.first(), 220.0)
+            assertNotNull("a relation terminal can be chosen by its outline", chosen)
+            return
+        }
+        val spot = inside(terminal).first().centroid
+        // Chosen by its own outline when it holds enough to be a venue (the spec asks for 8
+        // features); with less mapped inside, it is not a floor plan of ours, and the airport's
+        // listing and Google's plan carry it, which is what the rest of this test drives.
+        val chosen = IndoorPlanner.selectVenue(all, spot, 220.0)
+        val held = all.count { it.kind != K.FOOTPRINT && IndoorPlanner.contains(terminal.coordinates, it.centroid) }
+        if (chosen != null) assertEquals(terminal.key, chosen.footprint.key) else assertTrue("holds $held", held < 8)
+        // Google's building carries every whole floor the cell's data has, as a real terminal's does
+        // (the rule refuses to switch when our numbering has a floor Google's lacks).
+        // The neighbouring cells count too, so the stand-in building simply has every floor from B5 to 8.
+        assertDirectoryRowSwitchesGooglesFloor(spot, terminal.name ?: "relation terminal", alsoNumbered = (-5..8).toList())
+        val h = Harness()
+        try {
+            h.read { attachSource(FakeGoogle(listOf(GoogleLevel("1", "Level 1"), GoogleLevel("2", "Level 2")), active = 0)) }
+            h.look(spot, 18f)
+            h.await("JFK") { browseTitle != null }
+            assertEquals("Browse belongs to the airport", "JFK", h.read { browseTitle })
+        } finally { h.close() }
     }
 
     @Test fun aDirectoryPickUsesUpAnArrivalStillOwed() {
