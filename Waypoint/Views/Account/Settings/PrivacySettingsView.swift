@@ -52,7 +52,8 @@ struct PrivacySettingsView: View {
                         if isClearingCache { Spacer(); ProgressView() }
                     }
                 }
-                .disabled(isClearingCache)
+                // Not mid-trip: the live map would have to fetch every tile around the car again.
+                .disabled(isClearingCache || NavigationViewModel.shared.isActive)
                 .confirmationDialog("Clear cached data?", isPresented: $isConfirmingClearCache, titleVisibility: .visible) {
                     Button("Clear Cache", role: .destructive) { clearCache() }
                 } message: {
@@ -61,16 +62,18 @@ struct PrivacySettingsView: View {
             } header: {
                 Text("Storage")
             } footer: {
-                Text("Offline maps are managed in Settings → Map → Offline Maps.")
+                Text(NavigationViewModel.shared.isActive
+                     ? "Clear Cache is available once the trip ends. Offline maps are managed in Settings → Map → Offline Maps."
+                     : "Offline maps are managed in Settings → Map → Offline Maps.")
             }
 
             Section {
-                Toggle("Count This Install", isOn: $sharesUsageCount)
+                Toggle("Share Install Count", isOn: $sharesUsageCount)
                 Toggle("Help Improve Mapbox Maps", isOn: $mapboxTelemetry)
             } header: {
                 Text("Sharing")
             } footer: {
-                Text("Count This Install sends a random ID with the app and iOS version once a launch, so Kova can see how many people run each version. It isn't linked to you or your account. Mapbox, which draws the map, collects anonymous usage data to improve its maps unless this is off. Crash reports never leave the phone.")
+                Text("Share Install Count sends a random ID with the app and iOS version once a launch, so Kova can see how many people run each version. It isn't linked to you or your account. Mapbox, which draws the map, collects anonymous usage data to improve its maps unless this is off. Crash reports never leave the phone.")
             }
 
             Section {

@@ -257,7 +257,8 @@ final class LaneGuidanceService {
         route: [CLLocationCoordinate2D],
         pivotIndex: Int?
     ) async {
-        guard let tripID, let maneuverCoordinate, let distanceToManeuver else {
+        // Lane Guidance off in Settings: nothing fetched, nothing shown.
+        guard Preferences.laneGuidance(), let tripID, let maneuverCoordinate, let distanceToManeuver else {
             clearIfShowing()
             return
         }
