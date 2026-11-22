@@ -58,8 +58,10 @@ class TransitTests {
 
     private val timesSquare = LatLng(40.7580, -73.9855)
     private val harlem = LatLng(40.8177, -73.9478)
-    private val orlando = LatLng(28.5383, -81.3792)
-    private val tampa = LatLng(27.95, -82.45)
+    // Both sit in the middle of their bus square and well inside their rail square, so at the
+    // zooms these tests use what is drawn reaches no neighbouring square.
+    private val orlando = LatLng(28.53, -81.37)
+    private val tampa = LatLng(27.55, -82.45)
     private val tampaStops = """[{"agency":"hart","stop_id":"s1","name":"Dick Greco Plaza","latitude":27.94,"longitude":-82.45,"mode":"tram"}]"""
 
     companion object {
@@ -162,10 +164,10 @@ class TransitTests {
 
     private val stopsReply = """
         [{"agency":"sunrail","agency_name":"SunRail","stop_id":"7","name":"Church Street",
-          "latitude":28.5399,"longitude":-81.3806,"mode":"rail","routes":["SunRail"],"id":991,"updated_at":"2026-11-11"},
+          "latitude":28.5316,"longitude":-81.3714,"mode":"rail","routes":["SunRail"],"id":991,"updated_at":"2026-11-11"},
          {"agency":"sunrail","agency_name":"SunRail","stop_id":"7","name":"Church Street again",
-          "latitude":28.5399,"longitude":-81.3806,"mode":"rail","routes":["SunRail"]},
-         {"agency":"lynx","agency_name":"LYNX","stop_id":"12","name":"Orange Av","latitude":28.54,"longitude":-81.379,"mode":"bus","routes":null},
+          "latitude":28.5316,"longitude":-81.3714,"mode":"rail","routes":["SunRail"]},
+         {"agency":"lynx","agency_name":"LYNX","stop_id":"12","name":"Orange Av","latitude":28.5317,"longitude":-81.3698,"mode":"bus","routes":null},
          {"agency":"broken","stop_id":"1","name":"No position"}]
     """.trimIndent()
 
@@ -183,7 +185,7 @@ class TransitTests {
         assertEquals("Church Street", stops[0].name)
         assertEquals("SunRail", stops[0].agencyName)
         assertFalse(stops[0].isBus)
-        assertEquals(LatLng(28.5399, -81.3806), stops[0].coordinate)
+        assertEquals(LatLng(28.5316, -81.3714), stops[0].coordinate)
         assertTrue(stops[1].isBus)
         assertEquals(emptyList<String>(), stops[1].routes)
         assertEquals(emptyList<TransitStop>(), TransitNetwork.parseStops("[]"))
@@ -551,10 +553,10 @@ class TransitTests {
         assertTrue(directory.state.value.busStops.isEmpty())
 
         // Panning around inside the square, or coming back to it, asks for nothing more.
-        directory.cameraChanged(LatLng(28.9, -81.1), 20_000.0, enabled = true)
+        directory.cameraChanged(LatLng(28.6, -81.5), 20_000.0, enabled = true)
         directory.cameraChanged(orlando, 300_000.0, enabled = true)
         assertTrue(directory.state.value.stations.isEmpty() && directory.state.value.lines.isEmpty())
-        directory.cameraChanged(orlando, 250_000.0, enabled = true)
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
         assertEquals(2, directory.state.value.stations.size)
         assertEquals(2, db.urls.size)
     }
@@ -566,7 +568,11 @@ class TransitTests {
         assertTrue(db.urls.none { "mode=eq.bus" in it })
 
         directory.cameraChanged(orlando, 1_800.0, enabled = true)
-        val busUrl = db.urls.single { "mode=eq.bus" in it }
+        // From this high the stops drawn reach past the square's edges, so its neighbours are
+        // asked for too; the square under the camera goes first.
+        val busUrl = db.urls.first { "mode=eq.bus" in it }
+        val asked = db.urls.count { "mode=eq.bus" in it }
+        assertTrue(asked > 1)
         for (part in listOf("latitude=gte.28.52", "latitude=lt.28.54", "longitude=gte.-81.38", "longitude=lt.-81.36", "limit=1000")) {
             assertTrue(part, "&$part" in busUrl)
         }
@@ -577,7 +583,7 @@ class TransitTests {
         assertEquals(2, directory.state.value.stations.size)
         directory.cameraChanged(orlando, 900.0, enabled = true)
         assertEquals(2, directory.state.value.busStops.size)
-        assertEquals(1, db.urls.count { "mode=eq.bus" in it })
+        assertEquals(asked, db.urls.count { "mode=eq.bus" in it })
     }
 
     @Test fun nothingIsFetchedInNewYorkWhenHiddenWhenSwitchedOffOrUnconfigured() {
@@ -693,7 +699,7 @@ class TransitTests {
         // The lines came back readable and are drawn; the stops did not and are not held anywhere.
         assertTrue(directory.state.value.stations.isEmpty())
         assertEquals(2, directory.state.value.lines.size)
-        assertEquals(listOf("v1-lines-1.0_28_-82.json"), db.cacheDir.listFiles()!!.map { it.name })
+        assertEquals(listOf("v2-lines-1.0_28_-82.json"), db.cacheDir.listFiles()!!.map { it.name })
     }
 
     @Test fun aLineCrossingTwoSquaresIsOneObjectByAgencyAndLineId() {
@@ -711,29 +717,234 @@ class TransitTests {
     @Test fun onlyTwentyFourBusSquaresAreHeld() {
         val db = FakeDatabase()
         val directory = db.directory()
-        repeat(26) { directory.cameraChanged(LatLng(28.01 + it * 0.02, -81.5), 1_000.0, enabled = true) }
+        repeat(26) { directory.cameraChanged(LatLng(28.01 + it * 0.02, -81.51), 1_000.0, enabled = true) }
         assertEquals(26, db.urls.count { "mode=eq.bus" in it })
         // The newest are still held; the first was let go and is read again (from disk, so still no request).
-        directory.cameraChanged(LatLng(28.01 + 25 * 0.02, -81.5), 1_000.0, enabled = true)
-        directory.cameraChanged(LatLng(28.01, -81.5), 1_000.0, enabled = true)
+        directory.cameraChanged(LatLng(28.01 + 25 * 0.02, -81.51), 1_000.0, enabled = true)
+        directory.cameraChanged(LatLng(28.01, -81.51), 1_000.0, enabled = true)
         assertEquals(26, db.urls.count { "mode=eq.bus" in it })
         assertEquals(2, directory.state.value.busStops.size)
     }
 
-    @Test fun onlySixRailSquaresAreHeldAndTheirLinesGoWithThem() {
+    @Test fun onlyTwelveRailSquaresAreHeldAndTheirLinesGoWithThem() {
         val db = FakeDatabase()
         val directory = db.directory()
         fun square(i: Int) = LatLng(28.5 + i, -81.4)
-        repeat(8) { directory.cameraChanged(square(it), 20_000.0, enabled = true) }
-        assertEquals(16, db.urls.size)
+        repeat(14) { directory.cameraChanged(square(it), 20_000.0, enabled = true) }
+        assertEquals(28, db.urls.size)
         // With the disk copies gone, only what is in memory can answer without a request.
         db.cacheDir.listFiles()!!.forEach { it.delete() }
-        directory.cameraChanged(square(7), 20_000.0, enabled = true)
+        directory.cameraChanged(square(13), 20_000.0, enabled = true)
         directory.cameraChanged(square(2), 20_000.0, enabled = true)
         assertEquals(2, directory.state.value.stations.size)
-        assertEquals(16, db.urls.size)
+        assertEquals(28, db.urls.size)
         directory.cameraChanged(square(0), 20_000.0, enabled = true)
-        assertEquals(18, db.urls.size)
+        assertEquals(30, db.urls.size)
+    }
+
+    // MARK: Squares across an edge, and squares too big for one reply
+
+    @Test fun coveringNamesEverySquareTheDrawRadiusReachesTheOneUnderTheCameraFirst() {
+        val size = TransitNetwork.BUS_CELL_SIZE
+        val centre = TransitNetwork.Cell.of(orlando, size)
+        // The middle of a square, reaching no edge: that square alone.
+        assertEquals(listOf(centre), TransitNetwork.Cell.covering(orlando, 700.0, size, 24))
+        // 600 m short of the north and east edges with a 700 m reach: both neighbours, but not
+        // the square across the corner, whose nearest point is 850 m off.
+        val nearCorner = LatLng(28.53461, -81.366135)
+        val reached = TransitNetwork.Cell.covering(nearCorner, 700.0, size, 24)
+        assertEquals(centre, reached.first())
+        assertEquals(setOf(centre, centre.copy(row = centre.row + 1), centre.copy(column = centre.column + 1)), reached.toSet())
+        assertEquals(3, reached.size)
+        // Washington, just west of 77 degrees west: the rail square to the east is in reach.
+        assertEquals(
+            listOf(TransitNetwork.Cell(38, -78, 1.0), TransitNetwork.Cell(38, -77, 1.0)),
+            TransitNetwork.Cell.covering(LatLng(38.91, -77.0005), 1_500.0, 1.0, 12),
+        )
+        // Never more than the cap, and the nearest are the ones kept.
+        val capped = TransitNetwork.Cell.covering(orlando, 20_000.0, size, 24)
+        assertEquals(24, capped.size)
+        assertEquals(centre, capped.first())
+        assertTrue(capped.all { it.distance(orlando) < 6_000.0 })
+        // The radii are the ones the scene draws within.
+        assertEquals(1_500.0, TransitNetwork.stationRadius(1_000.0), 0.0)
+        assertEquals(16_000.0, TransitNetwork.stationRadius(20_000.0), 0.0)
+        assertEquals(450.0, TransitNetwork.busStopRadius(500.0), 0.0)
+        assertEquals(700.0, TransitNetwork.busStopRadius(1_000.0), 1e-9)
+    }
+
+    private fun washingtonRow(id: String, longitude: Double, mode: String) =
+        """[{"agency":"wmata","agency_name":"Metro","stop_id":"$id","name":"$id","latitude":38.91,"longitude":$longitude,"mode":"$mode"}]"""
+
+    /** Washington straddles 77 degrees west, an edge of both grids; each side has its own stops. */
+    private fun washington() = FakeDatabase().apply {
+        answer = { url ->
+            val east = "longitude=gte.-77.0&" in url
+            when {
+                "/transit_lines?" in url -> null
+                "mode=eq.bus" in url -> if (east) washingtonRow("bus-east", -76.999, "bus") else washingtonRow("bus-west", -77.001, "bus")
+                else -> if (east) washingtonRow("rail-east", -76.998, "metro") else washingtonRow("rail-west", -77.002, "metro")
+            }
+        }
+    }
+
+    @Test fun stopsJustAcrossASquaresEdgeAreLoadedAndDrawnWithTheSquareUnderTheCamera() {
+        val db = washington()
+        val directory = db.directory()
+        // 43 m west of the edge, at street zoom: stations draw within 1.5 km and bus stops within 700 m.
+        val west = LatLng(38.91, -77.0005)
+        directory.cameraChanged(west, 1_000.0, enabled = true)
+        // Two squares of each kind, each asked for once.
+        assertEquals(6, db.urls.size)
+        assertEquals(6, db.urls.toSet().size)
+        assertEquals(listOf("wmata:rail-west", "wmata:rail-east"), directory.state.value.stations.map { it.key })
+        assertEquals(listOf("wmata:bus-west", "wmata:bus-east"), directory.state.value.busStops.map { it.key })
+        // Both squares answered with the same two lines: each is on the map once.
+        assertEquals(listOf("sunrail:SR:0", "hart:TECO:0"), directory.state.value.lines.map { it.key })
+        val scene = TransitPlanner.scene(west, 1_000.0, null, null, directory.state.value)
+        assertEquals(setOf("station:wmata:rail-west", "station:wmata:rail-east"), scene.stations.map { it.key }.toSet())
+        assertEquals(setOf("bus:wmata:bus-west", "bus:wmata:bus-east"), scene.busStops.map { it.key }.toSet())
+
+        // Across the edge: the same squares, now held, are put together again with nothing asked.
+        directory.cameraChanged(LatLng(38.91, -76.9995), 1_000.0, enabled = true)
+        assertEquals(6, db.urls.size)
+        assertEquals(listOf("wmata:rail-east", "wmata:rail-west"), directory.state.value.stations.map { it.key })
+        assertEquals(listOf("wmata:bus-east", "wmata:bus-west"), directory.state.value.busStops.map { it.key })
+        // Deep in the eastern bus square the western one is out of reach and off the map.
+        directory.cameraChanged(LatLng(38.91, -76.99), 1_000.0, enabled = true)
+        assertEquals(listOf("wmata:bus-east"), directory.state.value.busStops.map { it.key })
+        assertEquals(6, db.urls.size)
+    }
+
+    @Test fun theSwitchStopsEveryNeighbouringSquaresRequestAndTheirDiskCopiesStillMerge() {
+        val db = washington()
+        val west = LatLng(38.91, -77.0005)
+        db.allowed = false
+        val off = db.directory()
+        repeat(3) { off.cameraChanged(west, 1_000.0, enabled = true) }
+        assertTrue(db.urls.isEmpty())
+        assertEquals(RegionalTransit.EMPTY, off.state.value)
+
+        db.allowed = true
+        db.directory().cameraChanged(west, 1_000.0, enabled = true)
+        assertEquals(6, db.urls.size)
+        // Switched off on the next launch: both sides of the edge are drawn from disk.
+        db.allowed = false
+        val nextLaunch = db.directory()
+        nextLaunch.cameraChanged(west, 1_000.0, enabled = true)
+        assertEquals(6, db.urls.size)
+        assertEquals(listOf("wmata:rail-west", "wmata:rail-east"), nextLaunch.state.value.stations.map { it.key })
+        assertEquals(listOf("wmata:bus-west", "wmata:bus-east"), nextLaunch.state.value.busStops.map { it.key })
+    }
+
+    @Test fun oneNeighbourFailingDoesNotWithholdTheOtherAndOnlyItIsRetried() = runTest {
+        val db = washington()
+        val inner = db.answer!!
+        var eastDown = true
+        db.answer = { url -> if (eastDown && "longitude=gte.-77.0&" in url && "mode=eq.bus" in url) throw IOException("no signal") else inner(url) }
+        val directory = db.directory(this)
+        directory.cameraChanged(LatLng(38.91, -77.0005), 1_000.0, enabled = true)
+        runCurrent()
+        assertEquals(listOf("wmata:bus-west"), directory.state.value.busStops.map { it.key })
+        assertEquals(6, db.urls.size)
+        // Half a minute on, with the map standing still, the square that failed is asked for again; no other is.
+        eastDown = false
+        pass(TransitDirectory.RETRY_AFTER_MS)
+        assertEquals(7, db.urls.size)
+        assertTrue("mode=eq.bus" in db.urls.last() && "longitude=gte.-77.0&" in db.urls.last())
+        assertEquals(listOf("wmata:bus-west", "wmata:bus-east"), directory.state.value.busStops.map { it.key })
+    }
+
+    @Test fun queriesAreOrderedByTheRowsLastingIdentity() {
+        val cell = TransitNetwork.Cell.of(orlando, 1.0)
+        assertTrue(("order" to "agency.asc,stop_id.asc") in TransitNetwork.stopsQuery(cell, buses = false))
+        assertTrue(("order" to "agency.asc,stop_id.asc") in TransitNetwork.stopsQuery(cell, buses = true))
+        assertTrue(("order" to "agency.asc,line_id.asc") in TransitNetwork.linesQuery(cell))
+    }
+
+    /** [count] stations numbered from [from], as one reply. */
+    private fun stationsPage(from: Int, count: Int) = (from until from + count).joinToString(",", "[", "]") {
+        """{"agency":"big","stop_id":"$it","name":"S$it","latitude":28.53,"longitude":-81.37,"mode":"tram"}"""
+    }
+
+    private fun offsetOf(url: String) = Regex("offset=(\\d+)").find(url)?.groupValues?.get(1)?.toInt() ?: 0
+
+    @Test fun aFullReplyIsNotTakenForTheWholeSquareTheNextPageIsReadUntilAShortOne() {
+        val db = FakeDatabase()
+        db.clock = System.currentTimeMillis()
+        // 2,003 stations in the square: two full pages and a short one.
+        db.answer = { url ->
+            if ("mode=neq.bus" in url) offsetOf(url).let { stationsPage(it, minOf(TransitNetwork.STOPS_LIMIT, 2_003 - it)) } else null
+        }
+        val directory = db.directory()
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        val asked = db.urls.filter { "mode=neq.bus" in it }
+        assertEquals(listOf(0, 1_000, 2_000), asked.map(::offsetOf))
+        assertTrue(asked.all { "order=agency.asc,stop_id.asc" in it && "limit=1000" in it })
+        assertFalse("offset=" in asked[0])
+        assertEquals(2_003, directory.state.value.stations.size)
+        assertEquals((0 until 2_003).map { "big:$it" }, directory.state.value.stations.map { it.key })
+        // The lines fitted in one reply and were asked for once.
+        assertEquals(1, db.urls.count { "/transit_lines?" in it })
+
+        // All of it is on disk as one reply: the next launch draws every station and asks for nothing.
+        val nextLaunch = db.directory()
+        nextLaunch.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(2_003, nextLaunch.state.value.stations.size)
+        assertEquals(4, db.urls.size)
+        // Read in full, it is kept for the week like any other square.
+        db.clock += 6L * 24 * 3600 * 1000
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(4, db.urls.size)
+    }
+
+    @Test fun aSquareExactlyOnePageLongIsCompleteOnceTheNextPageComesBackEmpty() {
+        val db = FakeDatabase()
+        db.clock = System.currentTimeMillis()
+        db.answer = { url -> if ("mode=neq.bus" in url) stationsPage(offsetOf(url), if (offsetOf(url) == 0) 1_000 else 0) else null }
+        val directory = db.directory()
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(listOf(0, 1_000), db.urls.filter { "mode=neq.bus" in it }.map(::offsetOf))
+        assertEquals(1_000, directory.state.value.stations.size)
+        db.clock += 2L * 3600 * 1000
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(3, db.urls.size)
+    }
+
+    @Test fun aSquareStillCutOffAfterTheLastPageIsAskedForAgainWithinHoursNotKeptAWeek() {
+        val db = FakeDatabase()
+        db.clock = System.currentTimeMillis()
+        // More stations than are ever read: every page comes back full.
+        db.answer = { url -> if ("mode=neq.bus" in url) stationsPage(offsetOf(url), TransitNetwork.STOPS_LIMIT) else null }
+        val directory = db.directory()
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        fun stationRequests() = db.urls.count { "mode=neq.bus" in it }
+        assertEquals(TransitNetwork.MAX_PAGES, stationRequests())
+        assertEquals(5_000, directory.state.value.stations.size)
+
+        // What was read is drawn, and for the next hour nothing more is asked.
+        db.clock += 30L * 60 * 1000
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(TransitNetwork.MAX_PAGES, stationRequests())
+        // A launch inside that hour draws the copy on disk without asking.
+        val soon = db.directory()
+        soon.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(5_000, soon.state.value.stations.size)
+        assertEquals(TransitNetwork.MAX_PAGES, stationRequests())
+
+        // Past the hour it is not taken for the whole square: asked for again, in memory and from disk.
+        db.clock += 31L * 60 * 1000
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(2 * TransitNetwork.MAX_PAGES, stationRequests())
+        db.clock += 61L * 60 * 1000
+        db.online = false
+        val later = db.directory()
+        later.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(2 * TransitNetwork.MAX_PAGES + 1, stationRequests())
+        // No signal: the cut-off copy is still better than an empty map.
+        assertEquals(5_000, later.state.value.stations.size)
+        // The lines were whole all along and were asked for once.
+        assertEquals(1, db.urls.count { "/transit_lines?" in it })
     }
 
     // MARK: When requests are made
@@ -743,14 +954,14 @@ class TransitTests {
         val directory = db.directory(this)
         // 40 bus squares in 800 ms, all inside one rail square.
         repeat(40) {
-            directory.cameraChanged(LatLng(28.01 + it * 0.02, -81.5), 1_000.0, enabled = true, settled = false)
+            directory.cameraChanged(LatLng(28.01 + it * 0.02, -81.51), 1_000.0, enabled = true, settled = false)
             pass(20)
         }
         assertTrue(db.urls.none { "mode=eq.bus" in it })
         // The rail square was under the camera the whole time: asked for once, after 300 ms.
         assertEquals(2, db.urls.size)
 
-        val rest = LatLng(28.01 + 39 * 0.02, -81.5)
+        val rest = LatLng(28.01 + 39 * 0.02, -81.51)
         directory.cameraChanged(rest, 1_000.0, enabled = true, settled = false)
         pass(250)
         assertTrue(db.urls.none { "mode=eq.bus" in it })
@@ -759,7 +970,7 @@ class TransitTests {
         assertEquals(2, directory.state.value.busStops.size)
 
         // A camera that has come to rest is served at once.
-        directory.cameraChanged(LatLng(28.01, -81.5), 1_000.0, enabled = true, settled = true)
+        directory.cameraChanged(LatLng(28.03, -81.51), 1_000.0, enabled = true, settled = true)
         runCurrent()
         assertEquals(2, db.urls.count { "mode=eq.bus" in it })
         assertEquals(4, db.urls.size)
@@ -909,7 +1120,7 @@ class TransitTests {
         assertEquals(4, db.urls.size)
         val old = directory.state.value.lines.first { it.key == "sunrail:SR:0" }
         assertEquals(TransitColors.forMode("rail"), old.color)
-        assertEquals(LatLng(28.5399, -81.3806), directory.state.value.stations.first { it.key == "sunrail:7" }.coordinate)
+        assertEquals(LatLng(28.5316, -81.3714), directory.state.value.stations.first { it.key == "sunrail:7" }.coordinate)
 
         // The agency has since recoloured and extended the line and moved the station.
         db.online = true
@@ -960,7 +1171,7 @@ class TransitTests {
             it.cameraChanged(north, 20_000.0, enabled = true)
         }
         val day = 24L * 3600 * 1000
-        val files = db.cacheDir.listFiles()!!.filter { it.name.startsWith("v1-lines-") }
+        val files = db.cacheDir.listFiles()!!.filter { it.name.startsWith("v2-lines-") }
         assertEquals(2, files.size)
         // Orlando's copy is past its week; the square to the north has three days left on its own.
         files.first { "_28_" in it.name }.setLastModified(db.clock - 8 * day)
@@ -1515,7 +1726,9 @@ class TransitTests {
         runCurrent()
         assertTrue(overlay.state.scene.stations.isEmpty())
         assertSame(filled.regionalLines, overlay.state.scene.regionalLines)
-        assertEquals(2, db.urls.size)
+        // From that high the reach of what is drawn crosses into the square to the east, which
+        // is asked for; it carries the same lines, so the list on the map is the one it had.
+        assertEquals(4, db.urls.size)
 
         // Hidden: emptied at once.
         overlay.views.value = overlay.views.value.copy(visible = false)

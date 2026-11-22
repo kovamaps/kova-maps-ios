@@ -120,7 +120,7 @@ object TransitPlanner {
         } else emptyList()
 
         val regionalStations = if (distance <= TransitNetwork.STATION_MAX_CAMERA_DISTANCE) {
-            candidates(regional.stations, center, max(1_500.0, distance * 0.8), { "station:${it.key}" }, { it.name }, { it.coordinate }) { stop, key ->
+            candidates(regional.stations, center, TransitNetwork.stationRadius(distance), { "station:${it.key}" }, { it.name }, { it.coordinate }) { stop, key ->
                 TransitDot(
                     key, TransitDotKind.REGIONAL_STATION, stop.coordinate, stop.name,
                     showsName = distance < TransitNetwork.STATION_NAME_MAX_CAMERA_DISTANCE, mode = stop.mode,
@@ -130,7 +130,7 @@ object TransitPlanner {
         } else emptyList()
 
         val showsBusNames = distance < TransitNetwork.BUS_STOP_NAME_MAX_CAMERA_DISTANCE
-        val busRadius = max(450.0, distance * 0.7)
+        val busRadius = TransitNetwork.busStopRadius(distance)
         val busLimit = TransitNetwork.busStopLimit(distance)
         val closeEnoughForBuses = distance < TransitNetwork.BUS_STOP_MAX_CAMERA_DISTANCE
         val mtaBusStops = if (buses != null && closeEnoughForBuses) {

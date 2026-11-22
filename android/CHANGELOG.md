@@ -18,6 +18,9 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Turn instructions counted down to the first point after each turn instead of the turn itself, so a turn could be announced and cleared a few metres late.
 - A reroute or added stop that answered after the trip had ended could bring the trip back, and a failed reroute was retried at once instead of after its wait.
 - Sync failed for every signed-in account with "Field 'user_id' is required": the read asked for three columns and decoded four. Favorites and recents now sync with iOS and web.
+- Transit map: stations and bus stops just across the edge of a map square from the middle of the screen were missing (in Washington, everything east of 77°W while the camera sat west of it). Every square the drawn area reaches is now loaded and shown together, each stop and line once.
+- Transit map: a square with more stops or lines than one request returns was cut off at the first 1,000 stops (200 lines), in no fixed order, and kept that way for a week. Requests are now ordered and read page by page, up to five pages; a square still cut off after that is asked for again within the hour.
+- Indoor maps: a floor plan downloaded more than 14 days ago was not shown at all with no signal or when the download failed. The old copy is now drawn and replaced when a new one arrives.
 
 ### Changed
 - `scripts/release.sh` refuses to build with uncommitted changes and gives the build number back if the build fails.

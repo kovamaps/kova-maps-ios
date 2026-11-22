@@ -14,6 +14,7 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.tan
@@ -127,8 +128,35 @@ object TransitNetwork {
         companion object {
             fun of(c: LatLng, size: Double) =
                 Cell(floor(c.latitude / size).toInt(), floor(c.longitude / size).toInt(), size)
+
+            /**
+             * Every square any part of which lies within [radius] metres of [c]: the one [c] is in
+             * first, then the rest nearest first, [limit] at most. What is drawn reaches [radius]
+             * from the middle of the map, so a stop just across a square's edge is wanted as much
+             * as one on this side of it.
+             */
+            fun covering(c: LatLng, radius: Double, size: Double, limit: Int): List<Cell> {
+                val centre = of(c, size)
+                val latitude = radius / METRES_PER_DEGREE
+                val longitude = latitude / cos(Math.toRadians(min(abs(c.latitude), 85.0)))
+                val rows = floor((c.latitude - latitude) / size).toInt()..floor((c.latitude + latitude) / size).toInt()
+                val columns = floor((c.longitude - longitude) / size).toInt()..floor((c.longitude + longitude) / size).toInt()
+                return rows.flatMap { row -> columns.map { column -> Cell(row, column, size) } }
+                    .map { it to if (it == centre) -1.0 else it.distance(c) }
+                    .filter { it.second <= radius }
+                    .sortedBy { it.second }
+                    .take(limit.coerceAtLeast(1))
+                    .map { it.first }
+            }
         }
+
+        /** Metres from [point] to the nearest part of this square; 0 inside it. */
+        fun distance(point: LatLng): Double =
+            Geo.distance(point, LatLng(point.latitude.coerceIn(south, north), point.longitude.coerceIn(west, east)))
     }
+
+    /** A degree of latitude, in metres. */
+    private const val METRES_PER_DEGREE = 111_320.0
 
     /** Stations and lines: a degree a side, one request covers a metro area. */
     const val RAIL_CELL_SIZE = 1.0
@@ -142,8 +170,11 @@ object TransitNetwork {
     const val STATION_MAX_CAMERA_DISTANCE = 60_000.0
     const val STATION_NAME_MAX_CAMERA_DISTANCE = 30_000.0
     const val LINE_MAX_CAMERA_DISTANCE = 250_000.0
+    /** Rows per request. A reply this long may not be everything, so the next page is asked for. */
     const val STOPS_LIMIT = 1000
     const val LINES_LIMIT = 200
+    /** Pages read for one square before giving up on having all of it. */
+    const val MAX_PAGES = 5
     const val MAX_STATIONS_DRAWN = 24
 
     /** New York's bundled network: lines, their roundels, stations (bus stops share the 1.8 km rule). */
@@ -157,7 +188,15 @@ object TransitNetwork {
     fun busStopLimit(cameraDistance: Double): Int =
         if (cameraDistance < BUS_STOP_NAME_MAX_CAMERA_DISTANCE) 20 else 14
 
-    /** PostgREST query for the stops inside a cell. Rail cells ask for everything but buses. */
+    /** How far from the middle of the map a regional station is drawn. */
+    fun stationRadius(cameraDistance: Double): Double = max(1_500.0, cameraDistance * 0.8)
+
+    /** How far from the middle of the map a bus stop is drawn. */
+    fun busStopRadius(cameraDistance: Double): Double = max(450.0, cameraDistance * 0.7)
+
+    /**
+     * PostgREST query for the stops inside a cell. Ordered by the row's lasting identity, so a
+     * second page continues where the first stopped and the same rows come back every time. Rail cells ask for everything but buses. */
     fun stopsQuery(cell: Cell, buses: Boolean): List<Pair<String, String>> = listOf(
         "select" to "agency,agency_name,stop_id,name,latitude,longitude,mode,routes",
         "mode" to if (buses) "eq.bus" else "neq.bus",
@@ -165,6 +204,7 @@ object TransitNetwork {
         "latitude" to "lt.${cell.north}",
         "longitude" to "gte.${cell.west}",
         "longitude" to "lt.${cell.east}",
+        "order" to "agency.asc,stop_id.asc",
         "limit" to STOPS_LIMIT.toString(),
     )
 
@@ -175,6 +215,7 @@ object TransitNetwork {
         "north" to "gte.${cell.south}",
         "west" to "lte.${cell.east}",
         "east" to "gte.${cell.west}",
+        "order" to "agency.asc,line_id.asc",
         "limit" to LINES_LIMIT.toString(),
     )
 
@@ -240,21 +281,33 @@ object TransitNetwork {
      * whole square, and a row whose position is not on Earth ([isUsable]) is malformed like any
      * other. Rows repeating a unique pair keep the first.
      */
-    fun parseStops(text: String): List<TransitStop> {
+    fun parseStops(text: String): List<TransitStop> = stopsPage(text).rows
+
+    /**
+     * One reply: the rows that could be used, and every element it held. The count of elements,
+     * not of usable rows, is what says whether the reply was cut off at the limit.
+     */
+    class Page<R>(val rows: List<R>, val elements: List<JsonElement>)
+
+    /** [parseStops], keeping the reply's elements. */
+    fun stopsPage(text: String): Page<TransitStop> {
         val rows = json.parseToJsonElement(text) as JsonArray
         val stops = rows.mapNotNull { runCatching { json.decodeFromJsonElement<TransitStop>(it) }.getOrNull() }
             .filter { it.hasUsablePosition }
         if (stops.isEmpty() && rows.isNotEmpty()) throw UnusableReply(rows.size)
-        return stops.distinctBy { it.key }
+        return Page(stops.distinctBy { it.key }, rows)
     }
 
     /** As [parseStops]; a line without two usable points in a row cannot be drawn and counts as unusable. */
-    fun parseLines(text: String): List<TransitLine> {
+    fun parseLines(text: String): List<TransitLine> = linesPage(text).rows
+
+    /** [parseLines], keeping the reply's elements. */
+    fun linesPage(text: String): Page<TransitLine> {
         val rows = json.parseToJsonElement(text) as JsonArray
         val lines = rows.mapNotNull { runCatching { json.decodeFromJsonElement<TransitLine>(it) }.getOrNull() }
             .filter { it.runs.isNotEmpty() }
         if (lines.isEmpty() && rows.isNotEmpty()) throw UnusableReply(rows.size)
-        return lines.distinctBy { it.key }
+        return Page(lines.distinctBy { it.key }, rows)
     }
 }
 

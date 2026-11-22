@@ -995,7 +995,8 @@ class IndoorState(
             storedJob?.join()
             var failures = 0
             while (generation == loadGeneration) {
-                if (cells.hasLoaded(cell) || !worthFetching(cell)) return@launch
+                // A cell drawn from an expired copy is loaded, and still worth asking for.
+                if (cells.isFresh(cell) || !worthFetching(cell)) return@launch
                 when (cells.fetch(cell)) {
                     IndoorCellStore.Fetch.LOADED -> {
                         if (generation == loadGeneration) apply(cell, generation)

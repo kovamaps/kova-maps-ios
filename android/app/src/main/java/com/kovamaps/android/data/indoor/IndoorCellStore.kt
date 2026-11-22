@@ -55,6 +55,11 @@ interface IndoorCellNetwork {
  * Order: memory, disk cache younger than 14 days, the copy bundled in the app, the CDN, and
  * the public Overpass servers as a last resort. A failed load is not cached.
  *
+ * A disk copy older than 14 days is still a floor plan. When nothing fresher is stored it is
+ * loaded as a stale copy: drawn at once, so the plan is there with no signal or with the
+ * network failing, and still asked for from the network ([fetch], [isFresh]) until a new copy
+ * replaces it.
+ *
  * Two things differ from iOS on purpose:
  * - The remote switch stops the network only. Memory, disk and bundled cells need no network
  *   and keep loading while it is off ("do not fetch new indoor plans").
@@ -95,8 +100,14 @@ class IndoorCellStore(
      * disk or in the bundle and loads again from there.
      */
     private val cache = object : LinkedHashMap<IndoorCell, List<IndoorFeature>>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<IndoorCell, List<IndoorFeature>>?) = size > maxCellsInMemory
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<IndoorCell, List<IndoorFeature>>?): Boolean {
+            val drop = size > maxCellsInMemory
+            if (drop && eldest != null) stale.remove(eldest.key)
+            return drop
+        }
     }
+    /** Cells held in [cache] from a disk copy past [MAX_CACHE_AGE_MS]: shown, and still due a refresh. */
+    private val stale = HashSet<IndoorCell>()
     private val inFlight = HashMap<IndoorCell, CompletableDeferred<Fetch>>()
     /** Cells that failed, oldest failure first; see [trimFailures]. */
     private val failures = LinkedHashMap<IndoorCell, Failure>()
@@ -112,14 +123,18 @@ class IndoorCellStore(
     /** How many cells are held decoded, and how many failures are remembered. For tests. */
     internal suspend fun heldCounts(): Pair<Int, Int> = mutex.withLock { cache.size to failures.size }
 
+    /** True when [cell] is in memory and not from an expired disk copy: there is nothing to refresh. */
+    suspend fun isFresh(cell: IndoorCell): Boolean = mutex.withLock { cache[cell] != null && cell !in stale }
+
     /**
      * Loads a cell from memory, disk or the bundle, never the network, so it costs nothing and
-     * works with the remote switch off. True when the cell is in memory afterwards.
+     * works with the remote switch off. True when the cell is in memory afterwards. An expired
+     * disk copy is loaded when there is nothing fresher; [isFresh] then answers false.
      */
     suspend fun loadStored(cell: IndoorCell): Boolean {
         if (hasLoaded(cell)) return true
-        val stored = stored(cell) ?: return false
-        mutex.withLock { cache.putIfAbsent(cell, stored) }
+        val (features, expired) = stored(cell) ?: return false
+        mutex.withLock { if (cache.putIfAbsent(cell, features) == null && expired) stale.add(cell) }
         return true
     }
 
@@ -133,17 +148,20 @@ class IndoorCellStore(
     }
 
     /**
-     * Loads a cell, from the network when it is stored nowhere. A failure isn't cached, and
-     * starts a pause during which further calls return [Fetch.COOLING] without asking anyone.
+     * Loads a cell, from the network when it is stored nowhere or only as an expired copy. A
+     * failure isn't cached, and starts a pause during which further calls return
+     * [Fetch.COOLING] without asking anyone. An expired copy is in memory before the network
+     * is asked and stays there when the network fails (or is switched off), so the result can
+     * be [Fetch.FAILED] with the cell drawn all the same; a later call asks again.
      */
     suspend fun fetch(cell: IndoorCell): Fetch {
-        if (loadStored(cell)) return Fetch.LOADED
+        if (loadStored(cell) && isFresh(cell)) return Fetch.LOADED
         if (network == null) return Fetch.FAILED
         // Switched off remotely: nothing is fetched, and it does not count as a failure.
         if (!allowed()) return Fetch.OFF
         var owner = false
         val running = mutex.withLock {
-            if (cache.containsKey(cell)) return Fetch.LOADED
+            if (cache.containsKey(cell) && cell !in stale) return Fetch.LOADED
             failures[cell]?.let { if (now() < it.retryAt) return Fetch.COOLING }
             inFlight[cell] ?: CompletableDeferred<Fetch>().also { inFlight[cell] = it; owner = true }
         }
@@ -167,7 +185,7 @@ class IndoorCellStore(
             // Also on cancellation, so a second caller waiting on this fetch is never left hanging.
             withContext(NonCancellable) {
                 mutex.withLock {
-                    features?.let { cache[cell] = it; failures.remove(cell) }
+                    features?.let { cache[cell] = it; stale.remove(cell); failures.remove(cell) }
                     // A cancelled load says nothing about the cell, so it starts no pause.
                     if (finished && outcome == Fetch.FAILED) {
                         val time = now()
@@ -235,11 +253,17 @@ class IndoorCellStore(
 
     // region Stored floor plans
 
-    /** The disk copy if it is fresh, else the bundled copy. Read and parsed off the main thread. */
-    private suspend fun stored(cell: IndoorCell): List<IndoorFeature>? = withContext(Dispatchers.IO) {
-        val cached = cacheFile(cell)?.takeIf { it.isFile && now() - it.lastModified() < MAX_CACHE_AGE_MS }
-        cached?.let { file -> runCatching { file.readText() }.getOrNull()?.let { OverpassIndoorResponse.featuresOrNull(it) } }?.let { return@withContext it }
-        runCatching { bundled(cell.fileName) }.getOrNull()?.let { OverpassIndoorResponse.featuresOrNull(it) }
+    /**
+     * The disk copy if it is fresh, else the bundled copy, else the disk copy however old (the
+     * second value is then true). Read and parsed off the main thread.
+     */
+    private suspend fun stored(cell: IndoorCell): Pair<List<IndoorFeature>, Boolean>? = withContext(Dispatchers.IO) {
+        val file = cacheFile(cell)?.takeIf { it.isFile }
+        val expired = file != null && now() - file.lastModified() >= MAX_CACHE_AGE_MS
+        fun disk() = file?.let { runCatching { it.readText() }.getOrNull() }?.let { OverpassIndoorResponse.featuresOrNull(it) }
+        if (!expired) disk()?.let { return@withContext it to false }
+        runCatching { bundled(cell.fileName) }.getOrNull()?.let { OverpassIndoorResponse.featuresOrNull(it) }?.let { return@withContext it to false }
+        if (expired) disk()?.let { it to true } else null
     }
 
     private fun cacheFile(cell: IndoorCell): File? = cacheDir?.let { File(it, "IndoorMaps/${cell.row}_${cell.column}.json") }

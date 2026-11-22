@@ -164,6 +164,77 @@ class IndoorTests {
         assertEquals(listOf(IndoorCellStore.OVERPASS_ENDPOINTS[0]), last.overpassCalls)
     }
 
+    @Test fun anExpiredDiskCopyIsDrawnWhenTheNetworkFailsAndReplacedOnceItAnswers() = runBlocking {
+        val dir = Files.createTempDirectory("indoor").toFile()
+        val cell = IndoorCell(1, 2)
+        var clock = 1_000_000_000_000L
+        // Downloaded once, then not opened again for more than 14 days.
+        assertTrue(IndoorCellStore(dir, { null }, FakeNetwork(published = oneRoom), now = { clock }).load(cell))
+        clock += IndoorCellStore.MAX_CACHE_AGE_MS + 1
+
+        // No signal: every source is asked and fails, and the old plan is in memory all the same.
+        val network = FakeNetwork()
+        val store = IndoorCellStore(dir, { null }, network, now = { clock })
+        assertTrue(store.hasExpiredCopy(cell))
+        assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(cell))
+        assertEquals(1 + IndoorCellStore.OVERPASS_ENDPOINTS.size, network.calls)
+        assertTrue(store.hasLoaded(cell))
+        assertFalse("an expired copy is still due a refresh", store.isFresh(cell))
+        assertEquals(1, store.cachedFeatures(listOf(cell)).size)
+        // The failure starts the usual pause; nothing is asked during it.
+        assertEquals(IndoorCellStore.Fetch.COOLING, store.fetch(cell))
+        assertEquals(1 + IndoorCellStore.OVERPASS_ENDPOINTS.size, network.calls)
+
+        // Online again once the pause is over: the new plan replaces the old one.
+        network.published = twoRooms
+        clock += 3_000
+        assertEquals(IndoorCellStore.Fetch.LOADED, store.fetch(cell))
+        assertTrue(store.isFresh(cell))
+        assertEquals(2, store.cachedFeatures(listOf(cell)).size)
+        val asked = network.calls
+        assertEquals(IndoorCellStore.Fetch.LOADED, store.fetch(cell))
+        assertEquals(asked, network.calls)
+        // And it is the fresh copy on disk for the next launch.
+        val next = IndoorCellStore(dir, { null }, FakeNetwork(), now = { clock })
+        assertFalse(next.hasExpiredCopy(cell))
+        assertTrue(next.load(cell))
+        assertEquals(2, next.cachedFeatures(listOf(cell)).size)
+    }
+
+    @Test fun anExpiredDiskCopyLoadsWithoutTheNetworkForNeighboursAndWithTheSwitchOff() = runBlocking {
+        val dir = Files.createTempDirectory("indoor").toFile()
+        val cell = IndoorCell(1, 2)
+        var clock = 1_000_000_000_000L
+        assertTrue(IndoorCellStore(dir, { null }, FakeNetwork(published = twoRooms), now = { clock }).load(cell))
+        clock += IndoorCellStore.MAX_CACHE_AGE_MS + 1
+
+        // Switched off: nothing is asked, it is not a failure, and the old plan is drawn.
+        val network = FakeNetwork(published = oneRoom)
+        val off = IndoorCellStore(dir, { null }, network, allowed = { false }, now = { clock })
+        assertEquals(IndoorCellStore.Fetch.OFF, off.fetch(cell))
+        assertEquals(0, network.calls)
+        assertEquals(2, off.cachedFeatures(listOf(cell)).size)
+        assertEquals(0L, off.retryDelay(cell))
+        // A neighbour is only ever read from storage: its old copy counts there too.
+        val stored = IndoorCellStore(dir, { null }, null, now = { clock })
+        assertTrue(stored.loadStored(cell))
+        assertFalse(stored.isFresh(cell))
+        assertFalse(stored.loadStored(IndoorCell(7, 7)))
+        // A bundled copy is preferred to an expired download, and is not refreshed.
+        val bundled = IndoorCellStore(dir, { oneRoom }, network, now = { clock })
+        assertEquals(IndoorCellStore.Fetch.LOADED, bundled.fetch(cell))
+        assertEquals(1, bundled.cachedFeatures(listOf(cell)).size)
+        assertTrue(bundled.isFresh(cell))
+        assertEquals(0, network.calls)
+        // A stale cell pushed out of memory takes its mark with it and loads as stale again.
+        val small = IndoorCellStore(dir, { name -> if (name == "indoor_9_9") oneRoom else null }, null, now = { clock }, maxCellsInMemory = 1)
+        assertTrue(small.loadStored(cell))
+        assertTrue(small.loadStored(IndoorCell(9, 9)))
+        assertFalse(small.hasLoaded(cell))
+        assertTrue(small.loadStored(cell))
+        assertFalse(small.isFresh(cell))
+    }
+
     @Test fun failedLoadsAreRetriedAndNeighboursNeverUseTheNetwork() = runBlocking {
         val dir = Files.createTempDirectory("indoor").toFile()
         val network = FakeNetwork()
