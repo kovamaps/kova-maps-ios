@@ -101,6 +101,7 @@ enum Preferences {
     /// toll alerts, so it keeps its name and everyone's earlier choice.
     static let speedCameraAlertsKey = "waypoint.speedCameraAlerts"
     static let tollAlertsKey = "waypoint.tollAlerts"
+    static let cameraSwitchesMigratedKey = "waypoint.cameraSwitchesMigrated"
     static let showsTrafficCamerasKey = "waypoint.showsTrafficCameras"
     static let voiceVolumeKey = "waypoint.voiceVolume"
     /// `AVSpeechSynthesisVoice.identifier`, or empty for the phone's own voice for its language.
@@ -150,6 +151,10 @@ enum Preferences {
     /// Alerts covered every camera. Someone who turned that off gets the two new switches stored
     /// off too, once, so they don't start hearing toll alerts; from then on each switch is its own.
     static func migrate(_ defaults: UserDefaults = .standard) {
+        // Recorded on the first launch with these switches, fresh install or not: run again, a
+        // new user who later turned speed cameras off would lose tolls they never touched.
+        guard !defaults.bool(forKey: cameraSwitchesMigratedKey) else { return }
+        defaults.set(true, forKey: cameraSwitchesMigratedKey)
         guard defaults.object(forKey: speedCameraAlertsKey) != nil else { return }
         let old = speedCameraAlerts(defaults)
         for key in [tollAlertsKey, showsTrafficCamerasKey] where defaults.object(forKey: key) == nil {
