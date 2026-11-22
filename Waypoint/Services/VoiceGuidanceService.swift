@@ -24,7 +24,10 @@ final class VoiceGuidanceService {
     /// Every audio-session call goes through this one queue: `setActive` can block (so it stays
     /// off the main thread), and a serial queue keeps "activate for the next prompt" strictly
     /// after "deactivate for the last one" when prompts come back to back.
-    @ObservationIgnored private let sessionQueue = DispatchQueue(label: "app.kova.voice-session", qos: .userInitiated)
+    @ObservationIgnored private let sessionQueue = VoiceGuidanceService.audioSessionQueue
+    /// The one queue for every audio-session call in the app, trip voice and Settings' sample
+    /// alike, so a sample's hand-back can never land after a trip prompt's activation.
+    nonisolated static let audioSessionQueue = DispatchQueue(label: "app.kova.voice-session", qos: .userInitiated)
     var alertsOnly = false
 
     init() {
