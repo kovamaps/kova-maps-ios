@@ -516,6 +516,11 @@ final class LaneGuidanceService {
                 await Self.rowFailsTurnCache.store(true, forKey: junction.cacheKey)
             case .noLanes:
                 lookup = .answered(nil)
+            case .armMismatch:
+                // Mapbox followed the fork's other arm: OSM is asked, and Mapbox is left alone
+                // here for a day.
+                mapboxRowWrong = true
+                await Self.rowFailsTurnCache.store(true, forKey: junction.cacheKey)
             case .notMatched:
                 mapboxUnmatched = true
             case .failed:
@@ -891,9 +896,25 @@ final class LaneGuidanceService {
         // Probes every 30 m along the window as well as the vertices, so a long straight segment
         // past the junction still gives Mapbox (and the arm check) points to match.
         do {
-            var marks = Set(stride(from: 0.0, through: along[along.count - 1], by: 30))
-            for i in path.indices { if let j = (0..<along.count).first(where: { route[start + $0].latitude == path[i].latitude && route[start + $0].longitude == path[i].longitude }) { marks.insert(along[j]) } }
+            // Clipped to 250 m before and 300 m after the junction (a 3 km straight past it is not
+            // sent whole), and never more than Mapbox's limit.
+            let low = max(0, pivotAlong - 250), high = min(along[along.count - 1], pivotAlong + 300)
+            // Vertices thinned to 10 m apart (a curvy ramp drawn every metre or two would
+            // otherwise fill the 90-point budget around the junction alone).
+            var vertices: [Double] = []
+            for value in along where value >= low && value <= high {
+                if let last = vertices.last, value - last < 10 { continue }
+                vertices.append(value)
+            }
+            // Probes 30 m apart, none within 5 m of a vertex (duplicate points only add noise).
+            var marks = Set(stride(from: low, through: high, by: 30).filter { probe in !vertices.contains { abs($0 - probe) < 5 } })
+            marks.insert(low); marks.insert(high)
+            for value in vertices { marks.insert(value) }
             marks.insert(pivotAlong)
+            if marks.count > 90 {
+                // Keep the junction and the probes nearest it.
+                marks = Set(marks.sorted { abs($0 - pivotAlong) < abs($1 - pivotAlong) }.prefix(90))
+            }
             path = marks.sorted().map { metres in
                 let target = min(max(metres, 0), along[along.count - 1])
                 guard let j = (1..<along.count).first(where: { along[$0] >= target }) else { return route[end] }
@@ -985,6 +1006,9 @@ final class LaneGuidanceService {
         /// Something is there but not usable now (no lit lane, lanes on a node nearby but not on
         /// this one): retried later, never stored as "no lanes".
         case inconclusive
+        /// The match past the junction moved away from the route's arm: Mapbox followed the
+        /// other arm of a fork. Not asked again for a day (it would follow it again).
+        case armMismatch
     }
 
     /// The lanes Mapbox gives for the intersection at the junction, encoded for the cache as
@@ -994,7 +1018,7 @@ final class LaneGuidanceService {
     nonisolated static let entryNodeMetres: Double = 15
     /// How far back along the same approach an entry node may lend its lanes, when the bearings
     /// show it is the same divided junction.
-    nonisolated static let entryLookBackMetres: Double = 40
+    nonisolated static let entryLookBackMetres: Double = 25
 
     nonisolated static func mapboxRaw(from data: Data, at coordinate: CLLocationCoordinate2D) throws -> String? {
         try mapboxRaw(from: data, at: coordinate, trace: nil)
@@ -1057,7 +1081,8 @@ final class LaneGuidanceService {
             // signed: past the junction, points moved more than 10 m further (or to the other
             // side) than before it mean Mapbox followed the other arm of a fork. Retried, not
             // written off for a week.
-            var before: [Double] = [], after: [Double] = []
+            var before: [Double] = [], after: [Double] = [], early: [(index: Int, value: Double)] = []
+            var earlyAlong: [Int: Double] = [:]
             var sentAfter = 0
             for (index, sent) in trace.path.enumerated() {
                 guard let candidate = geometry.bestCandidate(for: sent) else { continue }
@@ -1069,13 +1094,35 @@ final class LaneGuidanceService {
                 // Positive to the right of the route's direction there.
                 let side = angleDifference(RouteGeometry.bearing(sent, snapped), (candidate.course + 90).truncatingRemainder(dividingBy: 360)) < 90 ? 1.0 : -1.0
                 let signed = moved < 0.5 ? 0 : moved * side
-                if candidate.along < trace.pivotAlong - 10 { before.append(signed) } else if candidate.along > trace.pivotAlong + 20 { after.append(signed) }
+                if candidate.along < trace.pivotAlong - 10 {
+                    before.append(signed)
+                } else if candidate.along > trace.pivotAlong + 20 {
+                    after.append(signed)
+                    // A sharp turn's corner is cut by the route's line at a wide junction: judged
+                    // from 35 m on there.
+                    let from = angleDifference(trace.inBearing, trace.sideBearing) > 45 ? 35.0 : 20.0
+                    if candidate.along > trace.pivotAlong + from, candidate.along <= trace.pivotAlong + 170 {
+                        early.append((index, signed))
+                        earlyAlong[index] = candidate.along
+                    }
+                }
             }
             // Points dropped where the arms part prove nothing either way; a junction just before
             // the route ends (fewer than two points sent past it) is judged on the node alone.
             if sentAfter >= 2, after.count < 2 { throw MapboxLaneError.inconclusive }
+            // Judged over the first 150 m past the junction, where the arms part, and only on two
+            // points in a row: one noisy match on a curve is not the other arm.
             let baseline = before.isEmpty ? 0 : before.sorted()[before.count / 2]
-            if after.contains(where: { abs($0 - baseline) > 10 }) { throw MapboxLaneError.inconclusive }
+            // Two adjacent probes (by their place in the trace, so a dropped one between two
+            // outliers does not join them) both off the arm.
+            // A run of probes off the arm, adjacent in the trace (a dropped probe breaks the run),
+            // spanning at least 20 m of road: not one noisy point, nor two a few metres apart.
+            let offIndices = Set(early.filter { abs($0.value - baseline) > 10 }.map(\.index))
+            for start in offIndices.sorted() where !offIndices.contains(start - 1) {
+                var end = start
+                while offIndices.contains(end + 1) { end += 1 }
+                if let a = earlyAlong[start], let b = earlyAlong[end], b - a >= 20 { throw MapboxLaneError.armMismatch }
+            }
         }
         let node = all[k].intersection
         // The ways in and out must be the route's: a node on the other carriageway, or the
@@ -1178,6 +1225,16 @@ final class LaneGuidanceService {
                   let out = entry.outgoing, entryBearings.indices.contains(out),
                   angleDifference(entryBearings[out], arriving) <= 30 else { continue }
             guard crossesTheSameRoad(entry) else { continue }
+            // A borrowed row must point only the turn's way where it is lit: a shared lane lit
+            // for going straight through is the earlier street's own row.
+            let preferred = lanes.contains { $0.active == true }
+            let lit = lanes.filter { preferred ? $0.active == true : $0.valid }
+            guard let turnBearing = turn.intersection.outgoing.flatMap({ bearings.indices.contains($0) ? bearings[$0] : nil }) else { continue }
+            let turnSide = (turnBearing - arriving + 360).truncatingRemainder(dividingBy: 360) < 180 ? "right" : "left"
+            // Every lit lane only the turn's way: a shared left-or-straight lane lit there is as
+            // likely the earlier street's own row for going straight through it, and a wrong
+            // strip is worse than none.
+            guard lit.allSatisfy({ $0.indications.allSatisfy { $0.contains(turnSide) || $0 == "uturn" } }) else { continue }
             if best == nil || lanes.count > best!.lanes { best = (j, lanes.count) }
         }
         return best?.index
@@ -1216,6 +1273,7 @@ final class LaneGuidanceService {
         case lanes(String)
         case noLanes
         case notMatched
+        case armMismatch
         case failed
     }
 
@@ -1230,6 +1288,8 @@ final class LaneGuidanceService {
             return try mapboxRaw(from: data, at: coordinate, trace: trace).map { .lanes($0) } ?? .noLanes
         } catch MapboxLaneError.notMatched {
             return .notMatched
+        } catch MapboxLaneError.armMismatch {
+            return .armMismatch
         } catch {
             return .failed
         }
@@ -1262,12 +1322,11 @@ final class LaneGuidanceService {
             guard let nearest = points.indices.min(by: {
                 junction.distance(to: points[$0]) < junction.distance(to: points[$1])
             }) else { continue }
-            // The approach meets the junction: a road that only passes within the query radius
-            // (a frontage road alongside) has its own lanes, not these. At a divided crossing the
-            // painted approach can end at the near carriageway, up to 30 m back; allowed only when
-            // the way is checked against the route's own approach below.
-            // A way ending short of the junction (a side street 20 m before the turn) has its own
-            // junction's paint: the approach must meet this one.
+            // The approach meets the junction (a node within 8 m): a road that only passes within
+            // the query radius (a frontage road alongside) has its own lanes, and a way ending
+            // short of it (a side street 20 m before the turn) has its own junction's paint. A
+            // divided road's near carriageway, 15-30 m back, is left to Mapbox, which can see the
+            // crossing.
             let gap = junction.distance(to: points[nearest])
             guard gap <= 8 else { continue }
             let ahead = min(nearest + 1, points.count - 1)
@@ -1317,7 +1376,7 @@ final class LaneGuidanceService {
             let score = junction.distance(to: directed[directed.count - 1])
             // A way that ends well away from the junction is the road out of it (or another
             // road), and its markings are for the next junction, not this one.
-            guard score <= (gap > 8 ? 30 : 25) else { continue }
+            guard score <= 25 else { continue }
             // A short link across a divided road's median (a few metres between the two
             // carriageways) carries its own arrows for the second half of the turn: not the
             // approach.
@@ -1407,10 +1466,12 @@ final class LaneGuidanceService {
             // to check against that is surer than Mapbox's own active lanes, now taken only
             // from the node verified to be the route's junction, on the route's arm.
             let wanted = maneuver ?? "STRAIGHT"
-            guard wanted.hasPrefix("TURN_") else { return lanes }
+            // MapKit names a slight turn from the route's own bend, so it is no surer than
+            // Mapbox's active lanes from the verified arm: only plain and sharp turns are checked.
+            guard wanted.hasPrefix("TURN_"), !wanted.contains("SLIGHT") else { return lanes }
             let leftish: Set<Indication> = [.left, .slightLeft, .sharpLeft, .mergeLeft]
             let rightish: Set<Indication> = [.right, .slightRight, .sharpRight, .mergeRight]
-            let gentle = wanted.contains("SLIGHT") || wanted.contains("FORK") || wanted.contains("RAMP")
+            let gentle = wanted.contains("FORK") || wanted.contains("RAMP")
                 || wanted.contains("MERGE")
             let keepOn = wanted == "KEEP"
             // Each lit lane on its own: a lane lit for a movement this maneuver is not making is

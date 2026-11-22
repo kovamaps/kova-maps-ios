@@ -163,7 +163,7 @@ final class TripRerouter {
             } else if live, navigation.tripGeneration == generation {
                 let verdict = route.map {
                     navigation.rerouteVerdict(for: $0, origin: request.origin, askedAt: started, allowSame: mayKeep,
-                                              checkCourse: reason != .stopAdded)
+                                              checkCourse: reason != .stopAdded, offRoute: offRoute)
                 } ?? .adopt
                 if route != nil, verdict == .stale, reason == .stopAdded || !mayKeep {
                     // For a place the car has left: asked again from where it is now, with the
@@ -203,6 +203,8 @@ final class TripRerouter {
                     self.lastApplied = reason
                     if let adopt = self.adopt { adopt(route) } else { navigation.reroute(to: route) }
                 } else {
+                    self.staleChain = 0
+                    self.staleChainToken = UUID()
                     self.fail(reason, offRoute: offRoute, taking: carried, from: navigation)
                 }
             }

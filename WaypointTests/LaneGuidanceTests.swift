@@ -73,20 +73,24 @@ final class LaneGuidanceTests: XCTestCase {
         XCTAssertEqual(value, "left|through")
     }
 
-    /// Two-way street, tagged per direction: driving south has to read the backward lanes.
+    /// Two-way street, tagged per direction. OSM's `turn:lanes:forward` apply where the way ends
+    /// and `:backward` where it starts, so each direction reads its own set only on the stretch
+    /// that leads into the junction.
     func testReadsTheLanesForTheDirectionOfTravel() {
         let junction = CLLocationCoordinate2D(latitude: 40.7000, longitude: -73.9500)
-        let street = way(
-            tags: ["turn:lanes:forward": "through|right", "turn:lanes:backward": "left|through"],
-            from: CLLocationCoordinate2D(latitude: 40.6980, longitude: -73.9500),
-            to: CLLocationCoordinate2D(latitude: 40.7020, longitude: -73.9500)
-        )
+        let tags = ["turn:lanes:forward": "through|right", "turn:lanes:backward": "left|through"]
+        // Drawn from the south up to the junction: driving north it ends here (forward lanes).
+        let south = way(tags: tags, from: CLLocationCoordinate2D(latitude: 40.6980, longitude: -73.9500), to: junction)
+        // Drawn from the junction north: driving south it starts here (backward lanes).
+        let north = way(tags: tags, from: junction, to: CLLocationCoordinate2D(latitude: 40.7020, longitude: -73.9500))
 
-        let southbound = LaneGuidanceService.approachLanes(in: [street], at: junction, travelling: 180)
-        let northbound = LaneGuidanceService.approachLanes(in: [street], at: junction, travelling: 0)
-
-        XCTAssertEqual(southbound, "left|through")
-        XCTAssertEqual(northbound, "through|right")
+        XCTAssertEqual(LaneGuidanceService.approachLanes(in: [north], at: junction, travelling: 180), "left|through")
+        XCTAssertEqual(LaneGuidanceService.approachLanes(in: [south], at: junction, travelling: 0), "through|right")
+        // Both held: each direction still finds its own approach.
+        XCTAssertEqual(LaneGuidanceService.approachLanes(in: [south, north], at: junction, travelling: 180), "left|through")
+        XCTAssertEqual(LaneGuidanceService.approachLanes(in: [south, north], at: junction, travelling: 0), "through|right")
+        // Leaving the junction on a way: its lanes are for the next junction.
+        XCTAssertNil(LaneGuidanceService.approachLanes(in: [north], at: junction, travelling: 0))
     }
 
     /// Without a heading there's no way to tell which side of a two-way street's paint applies,

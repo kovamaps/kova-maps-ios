@@ -60,16 +60,17 @@ final class SpeedLimitService {
     /// this and then to `refreshIfNeeded`).
     @discardableResult
     func expireIfUnconfirmed(at location: CLLocation) -> Bool {
-        lastJudgedAt = now()
         // A fix not fit to judge by still counts the clock: a stream of poor or oddly stamped
         // fixes (a long tunnel, a simulated route) otherwise held the first limit up for the
         // whole drive, since nothing ever confirmed or expired it.
         func reject() -> Bool {
             Self.diag("reject acc=\(location.horizontalAccuracy) age=\(now().timeIntervalSince(location.timestamp)) lim=\(speedLimitKph ?? -1)")
-            if speedLimitKph != nil, now().timeIntervalSince(confirmedAt) > Self.unjudgedFixExpiry { expire() }
+            if speedLimitKph != nil, now().timeIntervalSince(max(lastJudgedAt, confirmedAt)) > Self.unjudgedFixExpiry { expire() }
             return false
         }
-        guard location.horizontalAccuracy >= 0, location.horizontalAccuracy < 100 else { return reject() }
+        // Vague fixes (a tunnel's cell fixes) neither confirm nor keep the sign up: their clock is
+        // the last fix fit to judge by.
+        guard location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 65 else { return reject() }
         // Over 10 s old or 5 s in the future by the clock: not about where the car is now.
         let age = now().timeIntervalSince(location.timestamp)
         guard age < 10, age > -5 else { return reject() }
@@ -120,6 +121,7 @@ final class SpeedLimitService {
             lastCoordinate = nil
         }
         lastFix = location
+        lastJudgedAt = now()
         if speedLimitKph != nil, isStale(askedAt: confirmedTravel, at: confirmedAt) { expire() }
         return true
     }

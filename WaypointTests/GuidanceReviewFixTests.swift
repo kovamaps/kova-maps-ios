@@ -77,7 +77,7 @@ final class LaneVerificationTests: XCTestCase {
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
         let leftLanes = #"[{"valid":true,"indications":["left"]},{"valid":false,"indications":["straight"]}]"#
         let data = response([
-            node(at(0, 275), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: leftLanes, entry: [true, true, false, false]),
+            node(at(0, 280), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: leftLanes, entry: [true, true, false, false]),
             node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [false, false, false, true]),
         ])
         XCTAssertEqual(try LaneGuidanceService.mapboxRaw(from: data, at: junction, trace: trace), "mapbox:left*|straight")
@@ -160,7 +160,7 @@ final class LaneVerificationTests: XCTestCase {
         }.joined(separator: ",")
         let data = Data(#"{"code":"Ok","tracepoints":[\#(snapped)],"matchings":[{"legs":[{"steps":[{"intersections":[\#(node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes))]}]}]}]}"#.utf8)
         XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace)) {
-            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive, "retried, not written off for a week")
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .armMismatch, "remembered for a day, not a week")
         }
     }
 
@@ -173,7 +173,7 @@ final class LaneVerificationTests: XCTestCase {
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
         let leftLanes = #"[{"valid":true,"indications":["left"]},{"valid":false,"indications":["straight"]}]"#
         let data = response([
-            node(at(0, 275), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: leftLanes, entry: [true, true, false, false]),
+            node(at(0, 280), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: leftLanes, entry: [true, true, false, false]),
             node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [true, false, false, true]),
         ])
         XCTAssertEqual(try LaneGuidanceService.mapboxRaw(from: data, at: junction, trace: trace), "mapbox:left*|straight")
@@ -234,6 +234,38 @@ final class LaneVerificationTests: XCTestCase {
         }.joined(separator: ",")
         let data = Data(#"{"code":"Ok","tracepoints":[\#(snapped)],"matchings":[{"legs":[{"steps":[{"intersections":[\#(node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes))]}]}]}]}"#.utf8)
         XCTAssertEqual(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace), "mapbox:straight|right*")
+    }
+
+    /// One-way streets 25 m apart in opposite directions look like a divided road; a row whose
+    /// lit lane is shared with going straight is the earlier street's own, not borrowed.
+    func testSharedThroughLeftRowIsNotBorrowed() throws {
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let exit = (1...15).map { at(-Double($0) * 20, 300) }
+        let junction = at(0, 300)
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
+        let shared = #"[{"valid":true,"active":true,"indications":["straight","left"]},{"valid":true,"indications":["straight"]}]"#
+        let data = response([
+            node(at(0, 280), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: shared, entry: [true, true, false, false]),
+            node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [false, false, false, true]),
+        ])
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: junction, trace: trace))
+    }
+
+    /// A junction at the start of a 3 km straight: the trace stays within Mapbox's limit.
+    func testTraceStaysWithinMapboxLimit() throws {
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + [at(3_000, 300)], pivot: 15, around: at(0, 300)))
+        XCTAssertLessThanOrEqual(trace.path.count, 90)
+        XCTAssertLessThan(trace.path.last.map { CLLocation(latitude: $0.latitude, longitude: $0.longitude)
+            .distance(from: CLLocation(latitude: 40.0, longitude: 0)) } ?? 0, .infinity)
+        let lastEast = (trace.path.last!.longitude - at(0, 300).longitude) * 111_320 * cos(28.44 * .pi / 180)
+        XCTAssertLessThan(lastEast, 320, "clipped to 300 m past the junction")
+    }
+
+    /// A gentle turn MapKit named from geometry does not override Mapbox's active lanes.
+    @MainActor func testSlightTurnKeepsMapboxActiveLanes() {
+        let raw = LaneGuidanceService.mapboxPrefix + "straight|straight*|straight;merge right"
+        XCTAssertFalse(LaneGuidanceService.parse(raw, for: "TURN_SLIGHT_RIGHT").isEmpty)
     }
 
     /// A row with a blank or unknown lit lane is not drawn or stored.
