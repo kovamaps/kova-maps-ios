@@ -182,8 +182,8 @@ struct MapScreen: View {
     @AppStorage(Preferences.showsTreesKey) private var showsTreesSetting = true
     @AppStorage(Preferences.shows3DBuildingsKey) private var shows3DBuildings = true
     @AppStorage(Preferences.mapModeKey) private var storedMapMode = MapMode.explore.rawValue
-    // Observed only so the camera markers redraw the moment a switch changes; the values are read
-    // through `Preferences`, which knows the toll and traffic-camera fallbacks.
+    // Observed only so the camera markers redraw the moment a switch changes; the filter itself
+    // reads them through `Preferences.alerts(for:)`.
     @AppStorage(Preferences.speedCameraAlertsKey) private var observedSpeedCameraAlerts = true
     @AppStorage(Preferences.tollAlertsKey) private var observedTollAlerts = true
     @AppStorage(Preferences.showsTrafficCamerasKey) private var observedTrafficCameras = true
