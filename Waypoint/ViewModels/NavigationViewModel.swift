@@ -988,10 +988,13 @@ final class NavigationViewModel {
         // from before (the car has turned again since) would approve the road it has just left.
         let judgingOffRoute = offRoute ?? allowSame
         let notBefore = judgingOffRoute ? askedAt?.addingTimeInterval(-2) : nil
+        // And no more than five seconds old, whichever fix it is: one from just after asking,
+        // followed by a turn under vague fixes, is no better than one from before.
+        let maximumAge: TimeInterval = judgingOffRoute ? 5 : 20
         let reference: CLLocation? = {
             if let location = currentLocation, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= Self.poorAccuracy,
                clock().timeIntervalSince(location.timestamp) <= 5, notBefore.map({ location.timestamp >= $0 }) ?? true { return location }
-            if let reliable = lastReliableFix, clock().timeIntervalSince(reliable.timestamp) <= 20,
+            if let reliable = lastReliableFix, clock().timeIntervalSince(reliable.timestamp) <= maximumAge,
                notBefore.map({ reliable.timestamp >= $0 }) ?? true { return reliable }
             return nil
         }()
@@ -1737,6 +1740,10 @@ final class NavigationViewModel {
             // Paused: resuming later counts only the time after the pause, and a late first fix
             // after the jam is not pushed on at the speed the car had going in.
             self.trustedAt = now
+            // The entry speed is let go: a stopped car must not show it, nor run on at it (or
+            // a decayed share of it) once the pause ends. Speed comes back from a reading of
+            // its own or measured movement.
+            if !coastPausedForJam { currentSpeed = nil }
             coastPausedForJam = true
             return
         }

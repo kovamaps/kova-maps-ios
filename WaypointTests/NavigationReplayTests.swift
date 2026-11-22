@@ -1680,6 +1680,12 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         }
         XCTAssertNotEqual(navigation.vehicle?.speed ?? -1, 20, "not the entry speed")
         XCTAssertEqual(navigation.vehicle?.speedWithheld, true, "CarPlay works none out from the raw fixes either")
+        // A good fix without a speed of its own, a second later and where the car stopped: the
+        // entry speed (or a decayed share of it) does not come back.
+        now = base.addingTimeInterval(31)
+        navigation.update(with: CLLocation(coordinate: at(561, 0), altitude: 0, horizontalAccuracy: 8, verticalAccuracy: 5,
+                                           course: -1, speed: -1, timestamp: now))
+        XCTAssertLessThan(navigation.vehicle?.speed ?? -1, 1, "no speed carried out of the jam")
     }
 
     /// The receiver stuck on the tunnel mouth's coordinate (no speed reading) while the car
@@ -1732,6 +1738,16 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         XCTAssertEqual(navigation.rerouteVerdict(for: answer, askedAt: base.addingTimeInterval(9), allowSame: false, offRoute: true), .noFix)
         // An added stop is still taken (its origin was the trusted point).
         XCTAssertEqual(navigation.rerouteVerdict(for: answer, askedAt: base.addingTimeInterval(9), allowSame: false, checkCourse: false, offRoute: false), .adopt)
+        // A good fix just after asking, then vague ones for eight seconds: too old to judge by.
+        now = base.addingTimeInterval(13)
+        navigation.update(with: CLLocation(coordinate: at(700, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 15, timestamp: now))
+        for t in 14...21 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(700 + Double(t - 13) * 15, 0), altitude: 0, horizontalAccuracy: 120, verticalAccuracy: 50,
+                                               course: -1, speed: -1, timestamp: now))
+        }
+        XCTAssertEqual(navigation.rerouteVerdict(for: answer, askedAt: base.addingTimeInterval(12), allowSame: false, offRoute: true), .noFix)
     }
 
     /// The first fix past a missed ramp (one rejected match, still on the route for the lane

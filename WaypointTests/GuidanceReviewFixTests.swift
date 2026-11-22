@@ -245,10 +245,10 @@ final class LaneVerificationTests: XCTestCase {
         let junction = at(0, 300)
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
         let slightLanes = #"[{"valid":false,"indications":["straight"]},{"valid":true,"indications":["slight right"]}]"#
-        func body(lateShift: Double) -> Data {
+        func body(lateShift: Double, from: Double = 175) -> Data {
             let snapped = trace.path.map { point -> String in
                 let north = (point.latitude - junction.latitude) * 111_320
-                let shift = north > 175 ? lateShift / (111_320 * cos(point.latitude * .pi / 180)) : 0
+                let shift = north > from ? lateShift / (111_320 * cos(point.latitude * .pi / 180)) : 0
                 return #"{"location":[\#(point.longitude - shift),\#(point.latitude)]}"#
             }.joined(separator: ",")
             return Data(#"{"code":"Ok","tracepoints":[\#(snapped)],"matchings":[{"legs":[{"steps":[{"intersections":[\#(node(junction, bearings: [3, 180, 355], into: 1, out: 0, lanes: slightLanes))]}]}]}]}"#.utf8)
@@ -257,6 +257,10 @@ final class LaneVerificationTests: XCTestCase {
             XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .armMismatch)
         }
         XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: body(lateShift: 0), at: junction, trace: trace), "on its own arm all along")
+        // Off the arm from 140 m: one run across the 170 m cutoff, not two short ones.
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: body(lateShift: 14, from: 140), at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .armMismatch)
+        }
     }
 
     /// One-way streets 25 m apart in opposite directions look like a divided road; a row whose

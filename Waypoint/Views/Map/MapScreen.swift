@@ -500,7 +500,9 @@ struct MapScreen: View {
                         // Looked up where the car is on the route, not at the raw fix: the limits
                         // are stored along the road's centreline, and a fix two lanes over on a
                         // wide road fell outside the match distance and blanked the sign.
-                        let onRoad = (navigationViewModel.measuredRouteCoordinate ?? navigationViewModel.matchedCoordinate).map {
+                        // Only a trusted fix's own place on the route: an untrusted match (down
+                        // a missed exit) would renew the old road's limit; the raw fix then.
+                        let onRoad = navigationViewModel.measuredRouteCoordinate.map {
                             CLLocation(coordinate: $0, altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp)
                         } ?? location
                         let trusted = navigationViewModel.isMeasuredOnRoute

@@ -140,7 +140,8 @@ final class LaneGuidanceService {
     /// Steps already looked at for prefetching (duplicates included).
     private var prefetchQueued: Set<Int> = []
     /// The distinct junctions queued for this step: only these count toward the two.
-    private var prefetchJunctions: [CLLocationCoordinate2D] = []
+    /// (Metres left to the end of the route at each.)
+    private var prefetchJunctions: [Double] = []
     private var prefetchQueue: [Junction] = []
     private var prefetchToken: UUID?
     /// Mapbox requests under way, by junction, each with the token of the call that owns it.
@@ -384,11 +385,10 @@ final class LaneGuidanceService {
             // A new step, route or line: what was queued for the old one is moot.
             prefetchSignature = signature
             prefetchQueued = []
-        prefetchJunctions = []
+            prefetchJunctions = []
             prefetchQueue = []
         }
         guard prefetchJunctions.count < 2 else { return }
-        let next = navigation.nextStep?.startCoordinate
         var j = navigation.currentStepIndex + 2
         // Junctions further than 1,200 m now are looked at again on later fixes as they close.
         while prefetchJunctions.count < 2, route.steps.indices.contains(j) {
@@ -400,13 +400,18 @@ final class LaneGuidanceService {
                   let pivot = navigation.routeIndex(ofStep: j) else { continue }
             // Distinct junctions only: two steps at one node are one row.
             // A duplicate step (of the junction being looked up, or of one already queued) is
-            // marked seen without using up one of the two.
-            let seen = ([next].compactMap { $0 } + prefetchJunctions)
-            if seen.contains(where: { Self.metres([$0.latitude, $0.longitude], coordinate) < 20 }) { prefetchQueued.insert(j); continue }
+            // marked seen without using up one of the two. Duplicate by place along the route
+            // (within 5 m), not distance alone: a slip-lane fork 15 m on is a junction of its own.
+            // Kept as metres left to the end of the route at each junction, which do not change
+            // as the car drives on.
+            let leftAt = navigation.remainingDistance - distance
+            let lookedUp = navigation.distanceToStep(navigation.currentStepIndex + 1).map { navigation.remainingDistance - $0 }
+            let seen = [lookedUp].compactMap { $0 } + prefetchJunctions
+            if seen.contains(where: { abs($0 - leftAt) < 5 }) { prefetchQueued.insert(j); continue }
             guard let junction = Self.junction(route: route.coordinates, pivot: pivot, at: coordinate,
                                                maneuver: route.steps[j - 1].maneuver, bearing: nil) else { continue }
             prefetchQueued.insert(j)
-            prefetchJunctions.append(coordinate)
+            prefetchJunctions.append(leftAt)
             prefetchQueue.append(junction)
         }
         guard !prefetchQueue.isEmpty, prefetchTask == nil else { return }
@@ -1134,18 +1139,16 @@ final class LaneGuidanceService {
             // outliers does not join them) both off the arm.
             // A run of probes off the arm, adjacent in the trace (a dropped probe breaks the run),
             // spanning at least 20 m of road: not one noisy point, nor two a few metres apart.
+            // Past a shallow fork the run may go on beyond 170 m: one run across the cutoff. A
+            // run that starts within the first 170 m needs 20 m; one wholly further on, 40 m.
             let offIndices = Set(early.filter { abs($0.value - baseline) > 10 }.map(\.index))
-            for start in offIndices.sorted() where !offIndices.contains(start - 1) {
-                var end = start
-                while offIndices.contains(end + 1) { end += 1 }
-                if let a = earlyAlong[start], let b = earlyAlong[end], b - a >= 20 { throw MapboxLaneError.armMismatch }
-            }
-            // Further on, past a shallow fork: a sustained run (40 m or more) off the arm.
             let lateOff = Set(late.filter { abs($0.value - baseline) > 10 }.map(\.index))
-            for start in lateOff.sorted() where !lateOff.contains(start - 1) && !offIndices.contains(start - 1) {
+            let anyOff = offIndices.union(lateOff)
+            for start in anyOff.sorted() where !anyOff.contains(start - 1) {
                 var end = start
-                while lateOff.contains(end + 1) { end += 1 }
-                if let a = earlyAlong[start], let b = earlyAlong[end], b - a >= 40 { throw MapboxLaneError.armMismatch }
+                while anyOff.contains(end + 1) { end += 1 }
+                let needed = offIndices.contains(start) ? 20.0 : 40.0
+                if let a = earlyAlong[start], let b = earlyAlong[end], b - a >= needed { throw MapboxLaneError.armMismatch }
             }
         }
         let node = all[k].intersection

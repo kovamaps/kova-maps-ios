@@ -442,9 +442,10 @@ final class CarPlayController: NSObject {
                                  metresRemaining: navigation.remainingDistance)
         }
         // Where the car is on the route, not the raw fix: limits are stored along the road's
-        // centreline.
+        // centreline. Only where a trusted fix measured it, though: an untrusted match (the
+        // first fix down a missed exit) would renew the old road's limit; the raw fix then.
         // The fix's accuracy, speed and time kept: the speed-limit expiry needs them.
-        let onRoad = (navigation.measuredRouteCoordinate ?? navigation.matchedCoordinate).map { CLLocation(coordinate: $0, altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp) } ?? location
+        let onRoad = navigation.measuredRouteCoordinate.map { CLLocation(coordinate: $0, altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp) } ?? location
         // Every fix, even while a lookup hangs: an unconfirmed limit comes down on time.
         let trusted = navigation.isMeasuredOnRoute
         speedLimits.confirmFromTable(at: onRoad, onTrustedRoad: trusted)
