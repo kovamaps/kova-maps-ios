@@ -40,7 +40,18 @@ actor DiskCache<Value: Codable> {
         self.name = name
         self.ttl = ttl
         self.retention = max(ttl, retention)
-        DiskCacheRegistry.register { [weak self] in await self?.flush() }
+        DiskCacheRegistry.register(flush: { [weak self] in await self?.flush() },
+                                   clear: { [weak self] in await self?.removeAll() })
+    }
+
+    /// Settings' Clear Cache: forgets every entry here and on disk. A write still pending is
+    /// cancelled so it can't put the old entries back.
+    func removeAll() {
+        pendingWrite?.cancel()
+        pendingWrite = nil
+        memory = [:]
+        loaded = true
+        if let fileURL { try? FileManager.default.removeItem(at: fileURL) }
     }
 
     /// `allowingStale` is for the offline case, and only for it.
@@ -151,9 +162,19 @@ actor DiskCache<Value: Codable> {
 enum DiskCacheRegistry {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var flushers: [@Sendable () async -> Void] = []
+    nonisolated(unsafe) private static var clearers: [@Sendable () async -> Void] = []
 
-    static func register(_ flush: @escaping @Sendable () async -> Void) {
-        lock.withLock { flushers.append(flush) }
+    static func register(flush: @escaping @Sendable () async -> Void, clear: @escaping @Sendable () async -> Void) {
+        lock.withLock {
+            flushers.append(flush)
+            clearers.append(clear)
+        }
+    }
+
+    /// Empties every cache, in memory and on disk.
+    static func clearAll() async {
+        let all = lock.withLock { clearers }
+        for clear in all { await clear() }
     }
 
     static func flushAll() async {

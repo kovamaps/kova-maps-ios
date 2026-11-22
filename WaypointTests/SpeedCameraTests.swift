@@ -130,6 +130,16 @@ final class SpeedCameraAlertTests: XCTestCase {
         )
     }
 
+    /// Settings' Tolls switch off: a toll gantry ahead says nothing, a speed camera still does.
+    func testSwitchedOffGroupIsNeverAlerted() {
+        let toll = southFacingCamera(type: .tollGantry)
+        let speed = southFacingCamera(type: .fixedRadar)
+        let noTolls: (SpeedCamera.CameraType) -> Bool = { CameraAlertGroup($0) != .tolls }
+        XCTAssertNil(SpeedCameraAlertEvaluator.evaluate(location: car(metresSouthOfPole: 150), cameras: [toll], alerting: noTolls))
+        XCTAssertNotNil(SpeedCameraAlertEvaluator.evaluate(location: car(metresSouthOfPole: 150), cameras: [speed], alerting: noTolls))
+        XCTAssertNotNil(SpeedCameraAlertEvaluator.evaluate(location: car(metresSouthOfPole: 150), cameras: [toll]))
+    }
+
     func testLookaheadScalesWithSpeedWithinBounds() {
         XCTAssertEqual(SpeedCameraAlertEvaluator.lookaheadMeters(speedMetersPerSecond: 0), 250)
         XCTAssertEqual(SpeedCameraAlertEvaluator.lookaheadMeters(speedMetersPerSecond: 20), 400)

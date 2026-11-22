@@ -49,7 +49,8 @@ enum SpeedCameraAlertEvaluator {
 
     static func evaluate(
         location: CLLocation,
-        cameras: [SpeedCamera]
+        cameras: [SpeedCamera],
+        alerting: (SpeedCamera.CameraType) -> Bool = { _ in true }
     ) -> SpeedCameraAlert? {
         let position = location.coordinate
         let speed = max(location.speed, 0)
@@ -57,7 +58,7 @@ enum SpeedCameraAlertEvaluator {
         let lookahead = lookaheadMeters(speedMetersPerSecond: speed)
 
         var best: SpeedCameraAlert?
-        for camera in cameras where camera.type.alertsDriver {
+        for camera in cameras where camera.type.alertsDriver && alerting(camera.type) {
             let toPole = RadarGeometry.distance(from: position, to: camera.coordinate)
             // Nothing past the lookahead plus the cone's own reach can be entered in time.
             guard toPole <= lookahead + camera.rangeMeters else { continue }

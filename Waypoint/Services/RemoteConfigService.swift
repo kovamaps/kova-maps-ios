@@ -120,7 +120,8 @@ final class RemoteConfigService {
         } catch {
             Logger.remoteConfig.notice("Remote config fetch failed, keeping cached: \(error.localizedDescription, privacy: .public)")
         }
-        if !reportedThisLaunch {
+        // Settings → Privacy can turn the install count off; config and messages still load.
+        if !reportedThisLaunch, Preferences.sharesUsageCount(defaults) {
             reportedThisLaunch = true
             let id = installID, version = appVersion
             let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String

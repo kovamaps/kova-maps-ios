@@ -17,7 +17,7 @@ struct GoogleMapsAttribution: View {
     }
 }
 
-/// Credits for every outside data source, shown in the Profile sheet. OpenStreetMap's ODbL and
+/// Credits for every outside data source, shown in Profile → About. OpenStreetMap's ODbL and
 /// Open-Meteo's CC BY 4.0 both require visible credit; Apple Weather requires its mark and a link
 /// to its legal page.
 struct DataSourcesSection: View {
@@ -31,11 +31,13 @@ struct DataSourcesSection: View {
     private let sources = [
         Source(name: "Google Maps", detail: "Places, photos, reviews, transit and bike routes", url: "https://cloud.google.com/maps-platform/terms"),
         Source(name: "© Mapbox", detail: "Map rendering and traffic layer", url: "https://www.mapbox.com/about/maps/"),
-        Source(name: "© OpenStreetMap contributors", detail: "Speed limits and lane guidance (ODbL)", url: "https://www.openstreetmap.org/copyright"),
+        Source(name: "© OpenStreetMap contributors", detail: "Speed limits, lane guidance, speed and toll cameras, traffic signals (ODbL)", url: "https://www.openstreetmap.org/copyright"),
         Source(name: "© ESA WorldCover project 2021", detail: "Where trees stand on the 3D map. Contains modified Copernicus Sentinel data (CC BY 4.0)", url: "https://esa-worldcover.org"),
         Source(name: "Meta and World Resources Institute", detail: "Single trees and their heights, from High Resolution Canopy Height Maps (CC BY 4.0)", url: "https://registry.opendata.aws/dataforgood-fb-forests/"),
         Source(name: "Overture Maps Foundation", detail: "Roads, buildings and water the trees keep clear of (ODbL, CDLA)", url: "https://overturemaps.org"),
         Source(name: "NYC Open Data", detail: "New York City speed limits", url: "https://opendata.cityofnewyork.us"),
+        Source(name: "NYC DOT", detail: "New York City traffic cameras and their live pictures", url: "https://webcams.nyctmc.org"),
+        Source(name: "State DOT work zone feeds", detail: "Roadworks and closures (WZDx)", url: "https://www.transportation.gov/av/data/wzdx"),
         Source(name: "MTA", detail: "New York City subway and bus data and live arrivals", url: "https://new.mta.info/developers"),
         Source(name: "Apple Weather", detail: "Weather conditions", url: "https://weatherkit.apple.com/legal-attribution.html"),
         Source(name: "Open-Meteo", detail: "Backup weather and air quality (CC BY 4.0)", url: "https://open-meteo.com"),

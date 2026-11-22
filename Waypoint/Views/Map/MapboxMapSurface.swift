@@ -139,6 +139,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var greenery: GreenCover?
     /// The buildings Mapbox lacks, standing among its own; nil where there are none.
     var extraBuildings: ExtraBuildings?
+    /// Mapbox's 3D buildings and landmarks (Settings → Map). Off leaves flat footprints.
+    var shows3DBuildings = true
+    /// Mapbox's own 3D trees in its parks (Settings → Map); ours come through `trees`.
+    var showsStyleTrees = true
     /// Roads drawn wider, for a drive (see `MapboxWideRoadLayers`).
     var widensRoads = false
     var topCoverage: CGFloat = 0
@@ -241,10 +245,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                       // Night roads a step brighter than Standard's 0.4, so
                                       // the street grid reads at a glance after dark.
                                       roadsBrightness: 0.6,
-                                      show3dBuildings: true,
+                                      show3dBuildings: shows3DBuildings,
                                       show3dFacades: fineDetail,
-                                      show3dLandmarks: true,
-                                      show3dTrees: true,
+                                      show3dLandmarks: shows3DBuildings,
+                                      show3dTrees: showsStyleTrees,
                                       showLandmarkIcons: fineDetail)
                           // Transit takes the faded theme (Apple's muted transit base) and keeps
                           // whatever light you picked — it no longer snaps to day.
@@ -256,7 +260,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                       // Windows and doors on the buildings and the drawn
                                       // landmark icons, where Mapbox has them: the difference
                                       // between blank blocks and a street you recognise.
+                                      show3dBuildings: shows3DBuildings,
                                       show3dFacades: fineDetail,
+                                      show3dLandmarks: shows3DBuildings,
+                                      show3dTrees: showsStyleTrees,
                                       showLandmarkIcons: fineDetail))
                 // Ask for the display's full rate; the system picks what it can give. Everything
                 // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone

@@ -66,4 +66,89 @@ struct PreferencesTests {
         #expect(Units.speedValue(metersPerSecond: -1, usesMiles: true) == nil)
         #expect(Units.speedValue(metersPerSecond: .nan, usesMiles: false) == nil)
     }
+
+    /// Nothing stored: every new setting starts where the app behaved before Settings had it.
+    @Test func newSettingsDefaultToTheOldBehaviour() {
+        let defaults = makeDefaults()
+        #expect(Preferences.tollAlerts(defaults))
+        #expect(Preferences.showsTrafficCameras(defaults))
+        #expect(Preferences.pausesSpokenAudio(defaults))
+        #expect(Preferences.laneGuidance(defaults))
+        #expect(Preferences.autoZoom(defaults))
+        #expect(Preferences.shows3DBuildings(defaults))
+        #expect(Preferences.showsTrees(defaults))
+        #expect(Preferences.carShowsSpeed(defaults))
+        #expect(Preferences.haptics(defaults))
+        #expect(Preferences.turnNotifications(defaults))
+        #expect(Preferences.sharesUsageCount(defaults))
+        #expect(Preferences.voiceVolume(defaults) == .normal)
+        #expect(Preferences.voiceIdentifier(defaults) == nil)
+        #expect(Preferences.mapMode(defaults) == .explore)
+    }
+
+    @Test func storedChoicesAreRead() {
+        let defaults = makeDefaults()
+        for key in [Preferences.tollAlertsKey, Preferences.laneGuidanceKey, Preferences.autoZoomKey,
+                    Preferences.showsTreesKey, Preferences.hapticsKey, Preferences.sharesUsageCountKey] {
+            defaults.set(false, forKey: key)
+        }
+        #expect(!Preferences.tollAlerts(defaults))
+        #expect(!Preferences.laneGuidance(defaults))
+        #expect(!Preferences.autoZoom(defaults))
+        #expect(!Preferences.showsTrees(defaults))
+        #expect(!Preferences.haptics(defaults))
+        #expect(!Preferences.sharesUsageCount(defaults))
+        defaults.set(VoiceVolume.louder.rawValue, forKey: Preferences.voiceVolumeKey)
+        #expect(Preferences.voiceVolume(defaults) == .louder)
+        defaults.set("", forKey: Preferences.voiceIdentifierKey)
+        #expect(Preferences.voiceIdentifier(defaults) == nil)
+        defaults.set("com.apple.voice.compact.en-US.Samantha", forKey: Preferences.voiceIdentifierKey)
+        #expect(Preferences.voiceIdentifier(defaults) == "com.apple.voice.compact.en-US.Samantha")
+        defaults.set(MapMode.satellite.rawValue, forKey: Preferences.mapModeKey)
+        #expect(Preferences.mapMode(defaults) == .satellite)
+        defaults.set("loudest", forKey: Preferences.voiceVolumeKey)
+        #expect(Preferences.voiceVolume(defaults) == .normal)
+    }
+
+    /// The keys people already have choices stored under must never change.
+    @Test func existingKeysKeepTheirNames() {
+        #expect(Preferences.speedCameraAlertsKey == "waypoint.speedCameraAlerts")
+        #expect(Preferences.voiceMutedKey == "waypoint.voiceMuted")
+        #expect(Preferences.showsTrafficKey == "waypoint.showsTraffic")
+        #expect(Preferences.mapModeKey == "waypoint.mapMode")
+        #expect(Preferences.navigationNorthUpKey == "waypoint.navigationNorthUp")
+        #expect(MapLook.storageKey == "waypoint.mapLook")
+        #expect(CarScreenDetail.key == "waypoint.carScreenDetail")
+    }
+
+    @Test func eachCameraTypeFollowsItsGroupsSwitch() {
+        let defaults = makeDefaults()
+        #expect(SpeedCamera.CameraType.allCases.allSatisfy { Preferences.alerts(for: $0, defaults) })
+        defaults.set(false, forKey: Preferences.tollAlertsKey)
+        #expect(!Preferences.alerts(for: .tollGantry, defaults))
+        #expect(!Preferences.alerts(for: .tollBooth, defaults))
+        #expect(Preferences.alerts(for: .redLight, defaults))
+        defaults.set(false, forKey: Preferences.speedCameraAlertsKey)
+        #expect(!Preferences.alerts(for: .speedTrap, defaults))
+        #expect(!Preferences.alerts(for: .averageSpeed, defaults))
+        #expect(Preferences.anyCameraAlerts(defaults), "traffic cameras still on")
+        defaults.set(false, forKey: Preferences.showsTrafficCamerasKey)
+        #expect(!Preferences.anyCameraAlerts(defaults))
+    }
+
+    @Test func voiceVolumeStepsUpAndAudioPausingIsOptional() {
+        #expect(VoiceVolume.softer.utteranceVolume < VoiceVolume.normal.utteranceVolume)
+        #expect(VoiceVolume.normal.utteranceVolume < VoiceVolume.louder.utteranceVolume)
+        #expect(VoiceVolume.louder.utteranceVolume == 1)
+        #expect(VoiceGuidanceService.sessionOptions(pausesSpokenAudio: true).contains(.interruptSpokenAudioAndMixWithOthers))
+        #expect(!VoiceGuidanceService.sessionOptions(pausesSpokenAudio: false).contains(.interruptSpokenAudioAndMixWithOthers))
+        #expect(VoiceGuidanceService.sessionOptions(pausesSpokenAudio: false).contains(.duckOthers))
+    }
+
+    @Test func clearCacheTouchesOnlyTheAppsOwnCaches() {
+        #expect(CacheMaintenance.isOwnCache("waypoint-cache-places.json"))
+        #expect(CacheMaintenance.isOwnCache("waypoint-photos"))
+        #expect(!CacheMaintenance.isOwnCache("com.mapbox.offline"))
+        #expect(!CacheMaintenance.isOwnCache("waypoint-cache-notes.txt"))
+    }
 }

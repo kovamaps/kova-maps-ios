@@ -176,14 +176,20 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Sign in to sync"].waitForExistence(timeout: 5))
         // Real diagnostics (CrashReportingService), not a placeholder — every fresh launch should
         // at least show the Diagnostics section with a last-session status row.
-        XCTAssertTrue(app.staticTexts["Diagnostics"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Last Session"].exists)
         attachScreenshot("05-profile-sheet")
+        let diagnostics = app.buttons["diagnosticsRow"]
+        for _ in 0..<4 where !diagnostics.isHittable { app.swipeUp() }
+        diagnostics.tap()
+        XCTAssertTrue(app.staticTexts["Last Session"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // Licensing credits for Google, OpenStreetMap (ODbL), Apple Weather and Open-Meteo.
+        // Licensing credits for Google, OpenStreetMap (ODbL), Apple Weather and Open-Meteo, in About.
+        let about = app.buttons["settingsAboutRow"]
+        for _ in 0..<4 where !about.isHittable { app.swipeUp() }
+        about.tap()
         let credit = app.links.matching(NSPredicate(format: "label CONTAINS[c] 'OpenStreetMap contributors'")).firstMatch
         for _ in 0..<4 where !credit.exists { app.swipeUp() }
-        XCTAssertTrue(credit.waitForExistence(timeout: 5), "Profile should credit OpenStreetMap")
+        XCTAssertTrue(credit.waitForExistence(timeout: 5), "About should credit OpenStreetMap")
         XCTAssertTrue(app.links.matching(NSPredicate(format: "label CONTAINS[c] 'Google Maps'")).firstMatch.exists)
         attachScreenshot("05b-data-sources")
         app.buttons["Done"].tap()
