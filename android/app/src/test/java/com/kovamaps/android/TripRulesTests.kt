@@ -1,5 +1,11 @@
 package com.kovamaps.android
 
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
+import com.kovamaps.android.data.navigation.TripResume
 import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.data.model.Route
 import com.kovamaps.android.data.model.RouteLeg
@@ -183,8 +189,90 @@ class TripRulesTests {
         assertFalse(headingAccepted("1.0.0", 2, "## [1.0.0] (build 1)\n"))
     }
 
+    @Test fun onlyADateMayFollowTheChangelogHeading() {
+        assumeTrue(File("/bin/bash").exists() || File("/usr/bin/bash").exists())
+        fun accepted(line: String) = headingAccepted("1.0.0", 2, "## [Unreleased]\n\n$line\n- x\n")
+        assertTrue(accepted("## [1.0.0] (build 2) — November 9, 2026"))
+        assertTrue(accepted("## [1.0.0] (build 2) — May 31, 2027"))
+        // The dash with nothing after it, or with only spaces.
+        assertFalse(accepted("## [1.0.0] (build 2) — "))
+        assertFalse(accepted("## [1.0.0] (build 2) —"))
+        assertFalse(accepted("## [1.0.0] (build 2) —  "))
+        // Anything that is not a date in the changelog's own form.
+        assertFalse(accepted("## [1.0.0] (build 2) — draft"))
+        assertFalse(accepted("## [1.0.0] (build 2) — (build 3)"))
+        assertFalse(accepted("## [1.0.0] (build 2) — 2026-11-09"))
+        assertFalse(accepted("## [1.0.0] (build 2) — Nov 9, 2026"))
+        assertFalse(accepted("## [1.0.0] (build 2) — November 0, 2026"))
+        assertFalse(accepted("## [1.0.0] (build 2) — November 32, 2026"))
+        assertFalse(accepted("## [1.0.0] (build 2) — November 9, 2026 and more"))
+        assertFalse(accepted("## [1.0.0] (build 2) - November 9, 2026")) // a hyphen is not the dash
+    }
+
     @Test fun theDirtyCheckListsUntrackedFilesWhateverGitIsConfiguredToShow() {
         val script = listOf(File("../scripts/release.sh"), File("scripts/release.sh")).first { it.exists() }.readText()
         assertTrue(script.contains("git status --porcelain --untracked-files=all"))
+    }
+
+    // MARK: Resuming from a fresh fix, and End while a resume is pending
+
+    /** A fix as the resume sees it: where, and whether it is about now. */
+    private data class Seen(val where: String, val fresh: Boolean)
+
+    @Test fun aResumeWaitsForAFreshFixAndRoutesFromIt() = runBlocking {
+        val trips = TripLedger()
+        // The app opens with the provider's cached fix, minutes old and from somewhere else.
+        val locations = MutableStateFlow<Seen?>(Seen("where the phone was", fresh = false))
+        val routedFrom = ArrayList<String>()
+        val resume = async(Dispatchers.Unconfined) {
+            TripResume.route(trips, trips.trip, locations, isFresh = { it.fresh }) { routedFrom += it.where; "route from ${it.where}" }
+        }
+        assertTrue(routedFrom.isEmpty()) // not from the stale one
+        locations.value = Seen("still old", fresh = false)
+        assertTrue(routedFrom.isEmpty())
+        locations.value = Seen("here", fresh = true)
+        assertEquals("route from here", resume.await())
+        assertEquals(listOf("here"), routedFrom)
+    }
+
+    @Test fun aResumeWithNoFreshFixInTimeResumesNothing() = runBlocking {
+        val trips = TripLedger()
+        var asked = 0
+        val resumed = TripResume.route(trips, trips.trip, MutableStateFlow<Seen?>(Seen("old", fresh = false)), isFresh = { it.fresh }, timeoutMs = 50) { asked++; "route" }
+        assertEquals(null, resumed)
+        assertEquals(0, asked)
+        assertEquals(15_000L, TripResume.FIX_TIMEOUT_MS) // the wait the app has always given a resume
+    }
+
+    @Test fun endInTheNotificationCancelsAResumeStillWaitingForItsFix() = runBlocking {
+        val trips = TripLedger()
+        val locations = MutableStateFlow<Seen?>(null)
+        var asked = 0
+        val resume = async(Dispatchers.Unconfined) { TripResume.route(trips, trips.trip, locations, isFresh = { it.fresh }) { asked++; "route" } }
+        // No trip is running yet, so there is nothing to end: the pending resume is what End stops.
+        trips.endRequested()
+        locations.value = Seen("here", fresh = true)
+        assertEquals(null, resume.await())
+        assertEquals(0, asked) // not even routed
+    }
+
+    @Test fun endInTheNotificationCancelsAResumeStillWaitingForItsRoute() = runBlocking {
+        val trips = TripLedger()
+        val reply = CompletableDeferred<String>()
+        val resume = async(Dispatchers.Unconfined) {
+            TripResume.route(trips, trips.trip, MutableStateFlow<Seen?>(Seen("here", fresh = true)), isFresh = { it.fresh }) { reply.await() }
+        }
+        trips.endRequested()
+        reply.complete("route")
+        assertEquals(null, resume.await())
+        // Left alone, the same resume goes through; and one decided on after End is its own request.
+        val again = TripLedger()
+        assertEquals("route", TripResume.route(again, again.trip, MutableStateFlow<Seen?>(Seen("here", fresh = true)), isFresh = { it.fresh }) { "route" })
+        assertEquals("route", TripResume.route(trips, trips.trip, MutableStateFlow<Seen?>(Seen("here", fresh = true)), isFresh = { it.fresh }) { "route" })
+    }
+
+    @Test fun aRouteThatCannotBeWorkedOutResumesNothing() = runBlocking {
+        val trips = TripLedger()
+        assertEquals(null, TripResume.route<Seen, String>(trips, trips.trip, MutableStateFlow<Seen?>(Seen("here", fresh = true)), isFresh = { it.fresh }) { null })
     }
 }

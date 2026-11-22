@@ -254,14 +254,15 @@ private fun SpeedReadout(speedometer: Speedometer, modifier: Modifier = Modifier
     // which would push three digits out of the ring.
     val density = LocalDensity.current
     fun fixed(dp: Int) = with(density) { dp.dp.toSp() }
-    val unitWords = if (speedometer.unit == "mph") "miles per hour" else "kilometres per hour"
+    // The sign's number is in the local sign's units, which it does not show: they are spoken.
+    val limitWords = speedometer.limitUnitWords
     Row(modifier, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (limit != null) {
             if (speedometer.usSign) {
                 // The US sign: black on white, in a rounded rectangle.
                 Column(
                     Modifier.background(Color.White, RoundedCornerShape(8.dp)).border(2.dp, Color.Black, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp)
-                        .semantics(mergeDescendants = true) { contentDescription = "Speed limit $limit $unitWords" },
+                        .semantics(mergeDescendants = true) { contentDescription = "Speed limit $limit $limitWords" },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text("SPEED", color = Color.Black, fontSize = fixed(9), lineHeight = fixed(10), fontWeight = FontWeight.Bold)
@@ -272,18 +273,19 @@ private fun SpeedReadout(speedometer: Speedometer, modifier: Modifier = Modifier
                 // Everywhere else: a number in a red ring.
                 Box(
                     Modifier.size(56.dp).background(Color.White, CircleShape).border(5.dp, Color(0xFFD32F2F), CircleShape)
-                        .semantics(mergeDescendants = true) { contentDescription = "Speed limit $limit $unitWords" },
+                        .semantics(mergeDescendants = true) { contentDescription = "Speed limit $limit $limitWords" },
                     contentAlignment = Alignment.Center,
                 ) { Text("$limit", color = Color.Black, fontSize = fixed(if (limit >= 100) 17 else 20), fontWeight = FontWeight.Bold) }
             }
         }
         if (speed != null) {
-            val over = limit != null && speed > limit
+            // Judged in the rider's units, not against the sign's number, which may be in the other.
+            val over = speedometer.over
             Column(
                 // Over the limit is shown by a red outline as well as red digits, not by colour of text alone.
                 Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
                     .then(if (over) Modifier.border(2.dp, KovaRed, RoundedCornerShape(12.dp)) else Modifier).padding(horizontal = 10.dp, vertical = 5.dp)
-                    .semantics(mergeDescendants = true) { contentDescription = "Your speed $speed $unitWords" + if (over) ", over the limit" else "" },
+                    .semantics(mergeDescendants = true) { contentDescription = "Your speed $speed ${speedometer.speedUnitWords}" + if (over) ", over the limit" else "" },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text("$speed", color = if (over) KovaRed else MaterialTheme.colorScheme.onSurface, fontSize = 22.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)

@@ -121,9 +121,13 @@ class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
     var traveledIndex = 0; set(v) { field = v; draw() }
     var position: LatLng? = null; set(v) { field = v; draw() }
     var heading = 0.0
-    /** The posted limit and its unit ("mph" or "km/h"), drawn as a road sign in the corner. */
+    /**
+     * The posted limit and its unit ("mph" or "km/h"), drawn as a road sign in the corner. The
+     * sign carries no unit, so the number is the one the local sign shows: miles an hour on the
+     * US rectangle, kilometres an hour in the ring, whatever the display units ([signLimit]).
+     */
     var speedLimit: Pair<Int, String>? = null; set(v) { if (field != v) { field = v; draw() } }
-    /** The sign's shape follows the road, not the units: a rectangle in the United States, a red ring elsewhere. */
+    /** The sign follows the road, not the units, in shape and in number: a rectangle in the United States, a red ring elsewhere. */
     var usSign = true
 
     override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) { container = surfaceContainer; draw() }
@@ -166,7 +170,7 @@ class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
         }
     }
 
-    /** A road sign in the bottom-left of the visible area: the US rectangle for mph, a red ring otherwise. */
+    /** A road sign in the bottom-left of the visible area: the US rectangle in the United States, a red ring otherwise. */
     private fun drawSpeedLimit(canvas: android.graphics.Canvas, area: Rect, limit: Pair<Int, String>) {
         val unit = minOf(area.width(), area.height()) / 10f
         val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -344,6 +348,8 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
     private var rerouting = false
     private var rerouteRequest = 0
     private var arrived = false
+    private var finished = false
+    private var locationJob: Job? = null
     // The car runs its own trip, so it takes its own speed limit and lane lookups.
     private val guidance = carContext.graph.driveGuidance(lifecycleScope)
 
@@ -356,7 +362,7 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
                 // units choice is taken from the settings here, not from what that screen set.
                 com.kovamaps.android.data.store.SettingsRepository.units = settings.units
                 limit
-            }.collect { renderer.speedLimit = if (arrived) null else guidance.speed.display(!Format.usesMetric(), it) }
+            }.collect { showLimit(it) }
         }
         // Lanes land between fixes; the template is rebuilt when they do.
         lifecycleScope.launch { guidance.lanes.collect { invalidate() } }
@@ -366,12 +372,19 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         navManager.navigationStarted()
         renderer.route = route.coordinates
         voice.speak("Starting route to ${destination.name}")
-        lifecycleScope.launch { carContext.graph.location.updates(navigation = true).collect { onLocation(it) } }
+        locationJob = lifecycleScope.launch { carContext.graph.location.updates(navigation = true).collect { onLocation(it) } }
+    }
+
+    /** The sign shows the posted number in the local sign's units, not the display units. */
+    private fun showLimit(kph: Int?) {
+        renderer.speedLimit = if (arrived) null else signLimit(guidance.speed, kph, renderer.usSign)
     }
 
     private fun onLocation(loc: Location) {
-        // Arrival is terminal for the car: the screen says "Arrived" until the driver ends the
-        // trip, and no later fix (pulling into a car park off the line) moves the trip again.
+        // Arrival is terminal for the car: the screen says "Arrived" until the trip is closed
+        // (by the driver, or on its own ten seconds on), and no later fix (pulling into a car
+        // park off the line) moves the trip again.
+        if (finished) return
         if (arrived) { renderer.position = loc.toLatLng(); return }
         val p = engine.update(
             loc.toLatLng(), loc.bearing.toDouble().takeIf { loc.hasBearing() },
@@ -382,12 +395,21 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         renderer.position = p.snapped
         renderer.usSign = com.kovamaps.android.data.geo.ServiceRegion.isWithinUnitedStates(loc.toLatLng())
         guidance.onFix(loc, TravelMode.DRIVE, route, p)
+        // Crossing the border changes the sign's number with its shape.
+        showLimit(guidance.speedLimitKph.value)
         // Arrival is spoken once, below, with the destination's name.
         if (!p.arrived) engine.announcement(p, spoken)?.let { voice.speak(it) }
         if (p.arrived && !arrived) {
             arrived = true
+            // A route still being worked out is not this trip's any more, and its reply must
+            // not touch the arrival: it is dropped by number as well as by `arrived`.
+            rerouteRequest++
             renderer.speedLimit = null
             voice.speak("You have arrived at ${destination.name}")
+            // As on iOS: "Arrived" stays up for ten seconds, then the car's trip closes by
+            // itself. Left open, the host kept a navigation session (and this app its 1 Hz
+            // fixes) until the driver thought to press End.
+            lifecycleScope.launch { kotlinx.coroutines.delay(ARRIVED_CARD_MS); finishTrip(byDriver = false) }
         } else if (p.offRoute && !rerouting) {
             rerouting = true
             val asked = ++rerouteRequest
@@ -406,6 +428,8 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
                 } else {
                     // Still "rerouting" through the wait, so the next off-route fix does not ask again at once.
                     kotlinx.coroutines.delay(10_000)
+                    // Arrived (or ended) during the wait: "rerouting" is no longer this request's to clear.
+                    if (arrived || finished || asked != rerouteRequest) return@launch
                 }
                 rerouting = false
                 invalidate()
@@ -488,20 +512,45 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         return CarIcon.Builder(IconCompat.createWithResource(carContext, res)).build()
     }
 
-    private fun finishTrip() {
-        guidance.end()
-        renderer.speedLimit = null
-        navManager.navigationEnded()
-        voice.shutdown()
-        renderer.route = emptyList()
-        CarToast.makeText(carContext, "Trip ended", CarToast.LENGTH_SHORT).show()
-        screenManager.popToRoot()
-    }
-
-    override fun onDestroy(owner: LifecycleOwner) {
+    /** Closes the car's trip, once: End, the host stopping navigation, and the arrival timer can all ask. */
+    private fun finishTrip(byDriver: Boolean = true) {
+        if (finished) return
+        finished = true
+        rerouteRequest++
+        locationJob?.cancel(); locationJob = null
         guidance.end()
         renderer.speedLimit = null
         runCatching { navManager.navigationEnded() }
         voice.shutdown()
+        renderer.route = emptyList()
+        // Arriving is not news ten seconds after the card said so.
+        if (byDriver) CarToast.makeText(carContext, "Trip ended", CarToast.LENGTH_SHORT).show()
+        screenManager.popToRoot()
+    }
+
+    internal val finishedForTesting get() = finished
+    internal fun locationForTesting(location: Location) = onLocation(location)
+
+    override fun onDestroy(owner: LifecycleOwner) {
+        locationJob?.cancel(); locationJob = null
+        guidance.end()
+        renderer.speedLimit = null
+        if (!finished) runCatching { navManager.navigationEnded() }
+        finished = true
+        voice.shutdown()
+    }
+
+    companion object {
+        /** How long "Arrived" stays on the car screen before the trip closes itself. */
+        const val ARRIVED_CARD_MS = 10_000L
     }
 }
+
+/**
+ * What the car's speed limit sign shows: the posted number in the units the local sign uses
+ * (miles an hour on the US rectangle, kilometres an hour in the ring), whatever the display
+ * units. A sign carries no unit, so a number converted to the rider's units would read as the
+ * posted one. Null when there is no limit to show or the feature is switched off.
+ */
+internal fun signLimit(speed: com.kovamaps.android.data.speed.SpeedLimitService, kph: Int?, usSign: Boolean): Pair<Int, String>? =
+    speed.display(usesMiles = usSign, kph)
