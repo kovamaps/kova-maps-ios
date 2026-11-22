@@ -12,6 +12,8 @@ import com.kovamaps.android.data.remote.PrefsRemoteStorage
 import com.kovamaps.android.data.remote.RemoteConfigService
 import com.kovamaps.android.data.remote.SupabaseRemoteTransport
 import com.kovamaps.android.data.reports.TrafficReportsRepository
+import com.kovamaps.android.data.remote.RemoteConfig
+import com.kovamaps.android.data.remote.RemoteFlags
 import com.kovamaps.android.data.routes.RoutesService
 import com.kovamaps.android.data.store.LocalStore
 import com.kovamaps.android.data.sync.SupabaseBackend
@@ -61,9 +63,6 @@ class AppGraph(context: Context) {
     val gemini by lazy { GeminiClient(http, config.geminiApiKey) }
     val assistant by lazy { KovaAssistant(gemini, places, routes, store) }
 
-    /** Kova Tower's switch for the speed limit sign; connected when remote config is in place. */
-    @Volatile var speedLimitsAllowed: () -> Boolean = { true }
-
     /**
      * Speed limits and lane guidance for one trip surface. The phone and the car each take their
      * own, on their own main-thread scope; what they learn is shared through the disk caches.
@@ -74,9 +73,23 @@ class AppGraph(context: Context) {
             scope,
             com.kovamaps.android.data.speed.SpeedLimitService(
                 scope, http, cache, BuildConfig.MAPBOX_ACCESS_TOKEN,
-                SupabaseBackend.projectUrl(config.supabaseUrl), config.supabaseAnonKey, allowed = { speedLimitsAllowed() },
+                SupabaseBackend.projectUrl(config.supabaseUrl), config.supabaseAnonKey,
+                allowed = { RemoteFlags.allows(RemoteConfig.Feature.SPEED_LIMITS) },
             ),
             com.kovamaps.android.data.lanes.LaneGuidanceService(scope, http, cache, BuildConfig.MAPBOX_ACCESS_TOKEN),
+        )
+    }
+
+    /** The Transit map's network overlay. Kova Tower's switch off: nothing is fetched, nothing drawn. */
+    val transit by lazy {
+        com.kovamaps.android.data.transit.TransitRepository.create(
+            openAsset = { context.assets.open(it) },
+            fetch = { url, headers -> http.get(url, headers) },
+            supabaseUrl = SupabaseBackend.projectUrl(config.supabaseUrl),
+            anonKey = config.supabaseAnonKey,
+            cacheDir = java.io.File(context.cacheDir, "transit"),
+            scope = appScope,
+            allowed = { RemoteFlags.allows(RemoteConfig.Feature.TRANSIT) },
         )
     }
 }
