@@ -7,6 +7,10 @@ struct NavigationMotionPredictor {
     private(set) var fix: MapboxPuckState?
     private var velocity = (lat: 0.0, lon: 0.0)
     private(set) var speed = 0.0
+    /// The gap between the last two fixes. On the route, the dot is carried along it for up
+    /// to a little more than that (six seconds at most), so slow fix rates still glide; off the
+    /// route, never past 1.6 s, where a straight-line guess turns into a wrong one.
+    private var interval = 1.0
 
     /// Returns true when a discontinuity needs an immediate visual reset.
     mutating func ingest(_ state: MapboxPuckState) -> Bool {
@@ -17,6 +21,7 @@ struct NavigationMotionPredictor {
         }
         let interval = state.timestamp.timeIntervalSince(previous.timestamp)
         guard interval >= 0 else { return false }
+        if interval > 0 { self.interval = interval }
         // Compass and accuracy updates may change artwork, but aren't new position samples.
         guard interval > 0 else {
             fix = state
@@ -53,7 +58,7 @@ struct NavigationMotionPredictor {
     func coordinate(at time: Date) -> CLLocationCoordinate2D? {
         guard let fix else { return nil }
         // A delayed/out-of-order fix never starts a fresh prediction window.
-        let age = min(1.6, max(0, time.timeIntervalSince(fix.timestamp)))
+        let age = min(horizon(for: fix), max(0, time.timeIntervalSince(fix.timestamp)))
         if fix.predictionPath.count > 1 {
             var remaining = speed * age
             var start = fix.coordinate
@@ -74,10 +79,14 @@ struct NavigationMotionPredictor {
                                       longitude: fix.coordinate.longitude + velocity.lon * age)
     }
 
+    private func horizon(for fix: MapboxPuckState) -> Double {
+        fix.predictionPath.count > 1 ? min(6, max(1.6, interval * 1.2)) : 1.6
+    }
+
     func bearing(at time: Date) -> Double? {
         guard let fix else { return nil }
         guard speed > 1.5, fix.predictionPath.count > 1 else { return fix.bearing }
-        var remaining = speed * min(1.6, max(0, time.timeIntervalSince(fix.timestamp)))
+        var remaining = speed * min(horizon(for: fix), max(0, time.timeIntervalSince(fix.timestamp)))
         var start = fix.coordinate
         for end in fix.predictionPath.dropFirst() {
             let length = CLLocation(latitude: start.latitude, longitude: start.longitude)
@@ -107,7 +116,7 @@ struct NavigationMotionPredictor {
     func cameraBearing(at time: Date) -> Double? {
         guard let fix else { return nil }
         guard speed > 1.5, fix.predictionPath.count > 1 else { return fix.bearing }
-        let travelled = speed * min(1.6, max(0, time.timeIntervalSince(fix.timestamp)))
+        let travelled = speed * min(horizon(for: fix), max(0, time.timeIntervalSince(fix.timestamp)))
         guard let from = point(along: fix, metres: travelled),
               let to = point(along: fix, metres: travelled + Self.cameraLookAhead(speed: speed))
         else { return bearing(at: time) }

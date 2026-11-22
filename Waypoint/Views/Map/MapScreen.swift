@@ -653,6 +653,11 @@ struct MapScreen: View {
             navigationViewModel.estimateHandlers[phoneRerouteHandler] = {
                 guard navigationViewModel.isActive, let location = viewModel.currentLocation else { return }
                 followTrip(location)
+                // The junction ahead keeps its lane row through a tunnel, as the banner does.
+                if navigationViewModel.travelMode == .automobile {
+                    laneGuidance.updateVisibility(for: navigationViewModel)
+                    Task { await laneGuidance.refresh(for: navigationViewModel, course: nil) }
+                }
             }
             navigationViewModel.rerouter.failureHandlers[phoneRerouteHandler] = { failure in
                 // A stop that could not be added is said as that, whenever it happens: arrived

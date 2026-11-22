@@ -150,11 +150,14 @@ final class TripRerouter {
                 self.isQueued = true
                 self.queuedTrip = generation
             } else if live, navigation.tripGeneration == generation {
-                if let route, mayKeep, navigation.shouldKeepCurrentRoute(over: route) {
-                    // The car was never really off it, or the answer is for where it was.
-                    SpeedLimitService.diag("reroute kept current route")
-                    navigation.keptCurrentRoute()
+                let verdict = route.map { mayKeep ? navigation.rerouteVerdict(for: $0) : .adopt } ?? .adopt
+                if route != nil, verdict != .adopt {
+                    // The car was never really off it (the same route), or the answer is for
+                    // where it was (stale; asked again at once).
+                    SpeedLimitService.diag("reroute kept current route: \(verdict)")
+                    navigation.keptCurrentRoute(verdict)
                 } else if let route {
+                    navigation.rerouteAdopted()
                     navigation.confirm(stops: carried)
                     self.lastApplied = reason
                     if let adopt = self.adopt { adopt(route) } else { navigation.reroute(to: route) }

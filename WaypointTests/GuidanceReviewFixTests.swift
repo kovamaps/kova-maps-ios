@@ -118,9 +118,18 @@ final class LaneVerificationTests: XCTestCase {
     /// A row with a blank or unknown lit lane is not drawn or stored.
     func testUnrenderableMapboxRowsAreRejected() {
         XCTAssertTrue(LaneGuidanceService.isRenderable("mapbox:straight|straight*|right"))
-        XCTAssertFalse(LaneGuidanceService.isRenderable("mapbox:straight|none*|right"), "only a blank lane lit")
+        XCTAssertTrue(LaneGuidanceService.isRenderable("mapbox:straight|none*|right"), "Mapbox's own none is an unmarked lane")
+        XCTAssertFalse(LaneGuidanceService.isRenderable("mapbox:straight|straight|right"), "nothing lit")
         XCTAssertFalse(LaneGuidanceService.isRenderable("mapbox:straight|*|right"), "an empty indication")
         XCTAssertFalse(LaneGuidanceService.isRenderable("mapbox:straight|hovercraft*|right"), "an unknown one")
+    }
+
+    /// An unmarked lane lit for a named turn counts on the turn's side of the painted lanes.
+    @MainActor func testUnmarkedLitLaneOnTheTurnSideServesTheTurn() {
+        XCTAssertEqual(LaneGuidanceService.parse("mapbox:none*|straight|straight", for: "TURN_LEFT").map(\.isRecommended),
+                       [true, false, false])
+        XCTAssertTrue(LaneGuidanceService.parse("mapbox:straight|none*|right", for: "TURN_LEFT").isEmpty,
+                      "a through lane on its left: not the left-turn lane")
     }
 
     /// OSM's slight turns light slight-turn lanes, or the through lanes when none is painted;
@@ -128,10 +137,17 @@ final class LaneVerificationTests: XCTestCase {
     @MainActor func testSlightTurnNeverLightsAPlainTurnLane() {
         XCTAssertEqual(LaneGuidanceService.parse("left|slight_left;through|through", for: "TURN_SLIGHT_LEFT").map(\.isRecommended),
                        [false, true, false])
-        XCTAssertEqual(LaneGuidanceService.parse("left|through|through", for: "TURN_SLIGHT_LEFT").map(\.isRecommended),
+        // None painted: the route's own bend decides. Gentle, the road carries on.
+        XCTAssertEqual(LaneGuidanceService.parse("left|through|through", for: "TURN_SLIGHT_LEFT", bend: -5).map(\.isRecommended),
                        [false, true, true])
-        XCTAssertEqual(LaneGuidanceService.parse("through|through|right", for: "TURN_SLIGHT_RIGHT").map(\.isRecommended),
+        XCTAssertEqual(LaneGuidanceService.parse("through|through|right", for: "TURN_SLIGHT_RIGHT", bend: 3).map(\.isRecommended),
                        [true, true, false])
+        // A real bear-right onto a diagonal street, tagged with a plain right arrow.
+        XCTAssertEqual(LaneGuidanceService.parse("left|through|through|right", for: "TURN_SLIGHT_RIGHT", bend: 32).map(\.isRecommended),
+                       [false, false, false, true])
+        // Unclear, or no bend known: no strip rather than a guess.
+        XCTAssertTrue(LaneGuidanceService.parse("left|through|through|right", for: "TURN_SLIGHT_RIGHT", bend: 15).isEmpty)
+        XCTAssertTrue(LaneGuidanceService.parse("left|through|through|right", for: "TURN_SLIGHT_RIGHT").isEmpty)
         // A plain left still serves a left.
         XCTAssertEqual(LaneGuidanceService.parse("left|through", for: "TURN_LEFT").map(\.isRecommended), [true, false])
     }
@@ -422,14 +438,14 @@ final class OrnamentAndFixScreeningTests: XCTestCase {
             CLLocation(coordinate: .init(latitude: 40.7 + metresNorth / 111_320, longitude: -73.9), altitude: 0,
                        horizontalAccuracy: accuracy, verticalAccuracy: 5, timestamp: now.addingTimeInterval(-age))
         }
-        XCTAssertEqual(LocationManager.screen(fix(0, age: 120), previous: nil, now: now, rejectedInARow: 0), .stale,
+        XCTAssertEqual(LocationManager.screen(fix(0, age: 120), previous: nil, now: now, lastRejected: nil), .stale,
                        "a cached first fix minutes old is not the first thing believed")
-        XCTAssertEqual(LocationManager.screen(fix(0, age: 1), previous: nil, now: now, rejectedInARow: 0), .accept)
-        XCTAssertEqual(LocationManager.screen(fix(10, age: 2), previous: fix(0, age: 1), now: now, rejectedInARow: 0), .outOfOrder)
-        XCTAssertEqual(LocationManager.screen(fix(500, age: 0), previous: fix(0, age: 1), now: now, rejectedInARow: 0), .jump)
-        XCTAssertEqual(LocationManager.screen(fix(500, age: 0), previous: fix(0, age: 1), now: now, rejectedInARow: 2), .accept,
-                       "the third in a row is believed")
-        XCTAssertEqual(LocationManager.screen(fix(300, age: 0, accuracy: 300), previous: fix(0, age: 1), now: now, rejectedInARow: 0),
+        XCTAssertEqual(LocationManager.screen(fix(0, age: 1), previous: nil, now: now, lastRejected: nil), .accept)
+        XCTAssertEqual(LocationManager.screen(fix(10, age: 2), previous: fix(0, age: 1), now: now, lastRejected: nil), .outOfOrder)
+        XCTAssertEqual(LocationManager.screen(fix(500, age: 0), previous: fix(0, age: 2), now: now, lastRejected: nil), .jump)
+        XCTAssertEqual(LocationManager.screen(fix(500, age: 0), previous: fix(0, age: 2), now: now, lastRejected: fix(490, age: 1)), .accept,
+                       "a jump that agrees with the fix refused before it is believed")
+        XCTAssertEqual(LocationManager.screen(fix(300, age: 0, accuracy: 300), previous: fix(0, age: 1), now: now, lastRejected: nil),
                        .accept, "within the two fixes' own doubt")
     }
 }

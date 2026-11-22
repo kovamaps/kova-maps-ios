@@ -148,32 +148,35 @@ final class LocationManager: NSObject {
     /// uncertain fix is shown as an uncertain fix (a wide halo), not hidden or smoothed into
     /// a position the phone never actually reported.
     private func accept(_ location: CLLocation) -> Bool {
-        let verdict = Self.screen(location, previous: currentLocation, now: Date(), rejectedInARow: rejectedJumps)
-        rejectedJumps = verdict == .jump ? rejectedJumps + 1 : 0
+        let verdict = Self.screen(location, previous: currentLocation, now: Date(), lastRejected: lastRejected)
+        lastRejected = verdict == .jump ? location : nil
         return verdict == .accept
     }
 
-    private var rejectedJumps = 0
+    /// The last fix refused as a jump.
+    private var lastRejected: CLLocation?
 
     enum Verdict: Equatable { case accept, invalid, stale, outOfOrder, jump }
 
     /// The rules a fix has to pass. Stale: over ten seconds old (the cached fix iOS hands out
     /// first after a cold start is often minutes old and miles away, and must not be the first
     /// thing the map believes). Out of order: no newer than the last one taken. A jump: further
-    /// than 70 m/s could have carried the car, plus both fixes' own doubt; believed anyway on
-    /// the third in a row or after a ten-second outage, so one bad fix can never lock the real
-    /// position out.
-    nonisolated static func screen(_ location: CLLocation, previous: CLLocation?, now: Date, rejectedInARow: Int) -> Verdict {
+    /// than 70 m/s could have carried the car, plus both fixes' own doubt; believed anyway when
+    /// it agrees with the fix refused just before it (two fixes saying the same thing are the
+    /// real position) or after a ten-second outage, so one bad fix can never lock it out.
+    nonisolated static func screen(_ location: CLLocation, previous: CLLocation?, now: Date, lastRejected: CLLocation?) -> Verdict {
         guard location.horizontalAccuracy >= 0 else { return .invalid }
         let age = now.timeIntervalSince(location.timestamp)
         guard age <= 10, age >= -5 else { return .stale }
         guard let previous else { return .accept }
         let elapsed = location.timestamp.timeIntervalSince(previous.timestamp)
         guard elapsed > 0 else { return .outOfOrder }
-        let moved = location.distance(from: previous)
-        let doubt = max(location.horizontalAccuracy, 0) + max(previous.horizontalAccuracy, 0) + 25
-        if moved > 70 * elapsed + doubt, elapsed < 10, rejectedInARow < 2 { return .jump }
-        return .accept
+        guard elapsed < 10, NavigationViewModel.isJump(location, from: previous, seconds: elapsed) else { return .accept }
+        if let lastRejected, !NavigationViewModel.isJump(location, from: lastRejected,
+                                                         seconds: location.timestamp.timeIntervalSince(lastRejected.timestamp)) {
+            return .accept
+        }
+        return .jump
     }
 }
 

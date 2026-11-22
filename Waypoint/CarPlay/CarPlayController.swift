@@ -163,6 +163,8 @@ final class CarPlayController: NSObject {
             guard let self, !self.isTornDown, self.navigationSession != nil,
                   let location = self.navigation.currentLocation else { return }
             self.follow(location)
+            // The junction ahead keeps its lane row through a tunnel, as the turn card does.
+            self.refreshLanes(course: nil)
             self.refreshGuidance()
         }
         // The sign comes down on the service's clock too, with no fix to prompt it.
@@ -1106,6 +1108,9 @@ final class CarPlayController: NSObject {
         ParkedCarStore.shared.tripEnded(mode: .automobile, at: locationManager.currentLocation)
         clearTrip(forPreview: forPreview)
         navigation.end()
+        // Shared with the phone: reset only when the trip itself ends.
+        laneGuidance.reset()
+        CameraAlertCenter.shared.clear()
     }
 
     /// Puts the car screen back to the plain map. Leaves the shared trip alone.
@@ -1113,10 +1118,14 @@ final class CarPlayController: NSObject {
     /// framing, so neither is set here first.
     private func clearTrip(forPreview: Bool = false) {
         maneuvers = [:]
-        laneGuidance.reset()
+        // The lane service and the camera warnings are shared with the phone: only the car's
+        // own row and banner go here; they are reset when the trip ends.
         shownLanes = nil
         laneRow = nil
-        CameraAlertCenter.shared.clear()
+        if !navigation.isActive {
+            laneGuidance.reset()
+            CameraAlertCenter.shared.clear()
+        }
         if mapTemplate.currentNavigationAlert != nil { mapTemplate.dismissNavigationAlert(animated: false) { _ in } }
         navigationSession = nil
         setTripTracking(false)
