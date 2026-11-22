@@ -72,6 +72,12 @@ class LocationRepository(private val context: Context) {
 fun Location.toLatLng() = LatLng(latitude, longitude)
 
 /**
+ * When this fix was taken by the monotonic clock ([android.os.SystemClock.elapsedRealtime]), in
+ * milliseconds, or null when it carries no such stamp.
+ */
+fun Location.elapsedMsOrNull(): Long? = elapsedRealtimeNanos.takeIf { it > 0 }?.let { it / 1_000_000 }
+
+/**
  * How old this fix is, by the monotonic clock the fix was stamped with
  * ([Location.getElapsedRealtimeNanos]), so a device clock set wrong cannot make every fix look
  * stale. Falls back to the fix's wall-clock time only when it carries no elapsed-realtime stamp.

@@ -163,11 +163,22 @@ class LaneGuidanceService(
     private var staleRetry: Key? = null
     private var inFlightKey: Key? = null
     private var loadedGeometry: Int? = null
-    /** The request holding the slot. Voided the moment it loses it, which also stops a write of its answer already on its way to the disk. */
-    private var inFlightToken: DiskCache.Claim? = null
+    /**
+     * The request holding the slot. When what it asked about is gone (a new route, new geometry)
+     * its claim is voided the moment it loses the slot, which also stops a write of its answer
+     * already on its way to the disk. A request that only lost the slot (the trip ended, the next
+     * junction came up) publishes nothing more, but its answer was good and what it writes stays.
+     */
+    private var inFlightToken: Hold? = null
     private var activeLoad: Any? = null
     private var inFlight: Job? = null
     private var traceMemo: Memo? = null
+
+    /** One request's hold on the slot: its claim on the disk write, and whether the line it asked about has been replaced. */
+    private class Hold {
+        val claim = DiskCache.Claim()
+        var replaced = false
+    }
 
     private class Memo(val key: Key, val geometry: Int, val trace: Trace?, val cacheKey: String)
 
@@ -180,9 +191,14 @@ class LaneGuidanceService(
         return _lanes.value
     }
 
+    /**
+     * The trip is over (ended, or arrived). The strip comes down and the request out is
+     * cancelled, but nothing it asked about has changed: an answer of its already written, or
+     * on its way to the disk, was good and is kept for the next drive.
+     */
     fun reset() {
         retryAfter.clear()
-        routeChanged()
+        clear(replaced = false)
         lastRequest = Long.MIN_VALUE / 4
     }
 
@@ -192,19 +208,25 @@ class LaneGuidanceService(
      * answer is neither shown nor written down. The waits for junctions that failed, and the gap
      * between requests, stand: they protect the same servers whatever the route.
      */
-    fun routeChanged() {
+    fun routeChanged() = clear(replaced = true)
+
+    private fun clear(replaced: Boolean) {
         staleRetry = null
         traceMemo = null
         activeLoad = null
         loadedGeometry = null
-        dropClaim()
+        dropClaim(replaced)
         _lanes.value = emptyList()
         loaded = null
     }
 
-    /** Takes the slot from whichever request holds it: it publishes nothing and stores nothing from here on. */
-    private fun dropClaim() {
-        inFlightToken?.void()
+    /**
+     * Takes the slot from whichever request holds it: it publishes nothing from here on. With
+     * [replaced], the line it asked about is gone (a new route, new geometry): it stores
+     * nothing either, and what it has just stored is taken back.
+     */
+    private fun dropClaim(replaced: Boolean) {
+        inFlightToken?.let { if (replaced) { it.replaced = true; it.claim.void() } }
         inFlightToken = null
         inFlightKey = null
         inFlight?.cancel()
@@ -235,7 +257,7 @@ class LaneGuidanceService(
         val geometry = fingerprint(route, pivotIndex)
         if (loadedGeometry != geometry && (loaded == key || inFlightKey == key)) {
             _lanes.value = emptyList(); loaded = null; staleRetry = null; traceMemo = null
-            dropClaim(); activeLoad = null
+            dropClaim(replaced = true); activeLoad = null
         }
         loadedGeometry = geometry
         // A shown stale strip whose refresh failed may try again once its wait is over.
@@ -321,12 +343,14 @@ class LaneGuidanceService(
 
         // One refresh per junction at a time: a slow one is not cancelled and restarted by the next fix.
         if (inFlightKey == key && inFlight != null) return
-        dropClaim()
+        // A request still out for another junction of the same line gives up the slot; what it
+        // asked about has not changed.
+        dropClaim(replaced = false)
         inFlightKey = key
-        val token = DiskCache.Claim()
+        val token = Hold()
         inFlightToken = token
         /** Whether this request still holds the slot, for the line and junction still on show. */
-        fun holdsPlace() = inFlightToken === token && token.held && loadedGeometry == geometry && loaded == key
+        fun holdsPlace() = inFlightToken === token && token.claim.held && loadedGeometry == geometry && loaded == key
         // Started only once it holds the slot: on an immediate dispatcher a lookup that finishes
         // without suspending would otherwise clear the slot before it was registered.
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
@@ -362,24 +386,24 @@ class LaneGuidanceService(
                 // An answer for a line no longer on show is not written down either. The write
                 // happens on another thread while fixes keep arriving here: it lands only if
                 // the claim is still held at the moment it would (a new route voids it), and if
-                // this request has lost its place by the time the write is back, it is undone
+                // the line has been replaced by the time the write is back, it is undone
                 // (below, in `finally`: losing its place cancels this request, and a cancelled
                 // one never gets to see what the write returned).
-                cache.store(CachedLanes(lookup.raw, listOf(trace.armPoint.latitude, trace.armPoint.longitude)), cacheKey, claim = token)
+                cache.store(CachedLanes(lookup.raw, listOf(trace.armPoint.latitude, trace.armPoint.longitude)), cacheKey, claim = token.claim)
                 if (!owns()) return@launch
                 _lanes.value = lookup.raw?.let { parse(it, maneuver) } ?: emptyList()
             } finally {
-                val lostItsPlace = !holdsPlace()
                 // Cleared only by the request that holds the slot, never an older one.
                 if (inFlightToken === token) { inFlight = null; inFlightKey = null }
-                // A write that landed for a request that then lost its place (a new route, new
-                // geometry) is taken back, by the id the claim recorded at the rename: that
+                // A write that landed for a request whose line was then replaced (a new route,
+                // new geometry) is taken back, by the id the claim recorded at the rename: that
                 // very entry, not one another trip has written since. Here, and not cancellable,
                 // because the usual way to lose the place is to be cancelled while the write is
-                // on its way back from the disk. A request merely cancelled with its trip
-                // surface keeps what it wrote: the answer was good.
-                val committed = token.committedId
-                if (lostItsPlace && committed != null) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { cache.remove(cacheKey, onlyIfId = committed) }
+                // on its way back from the disk. Only for that: a request that lost its place
+                // because the trip ended or arrived, or was cancelled with its trip surface,
+                // keeps what it wrote. The answer was good, and was paid for.
+                val committed = token.claim.committedId
+                if (token.replaced && committed != null) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { cache.remove(cacheKey, onlyIfId = committed) }
             }
         }
         inFlight = job
@@ -611,21 +635,39 @@ class LaneGuidanceService(
         }
 
         /** [malformed]: the intersection carries a `lanes` value that cannot be read in full, which says nothing about its lanes either way. */
+        private const val ENCODING_CHARACTERS = "|;*"
+
         private class Node(val distance: Double, val location: LatLng, val lanes: List<JsonObject>?, val malformed: Boolean = false)
 
-        /** One lane as Mapbox writes it: an object whose `indications` are all text and whose flags, when present, are true or false. */
+        /**
+         * One lane as Mapbox writes it: an object whose `indications` are all text and whose
+         * flags, when present, are true or false. An indication holding one of the characters
+         * the cache encoding is built from (`|` between lanes, `;` between indications, `*` for
+         * a lit lane) is no indication Mapbox writes, and stored it would read back as other lanes.
+         */
         private fun laneWellFormed(e: JsonElement): Boolean {
             val lane = e as? JsonObject ?: return false
             val indications = lane["indications"] as? JsonArray ?: return false
-            if (indications.any { (it as? JsonPrimitive)?.isString != true }) return false
+            if (indications.any { i -> (i as? JsonPrimitive)?.takeIf { it.isString }?.content?.none { it in ENCODING_CHARACTERS } != true }) return false
             return listOf("valid", "active").all { name -> lane[name]?.let { (it as? JsonPrimitive)?.takeIf { p -> !p.isString }?.booleanOrNull != null } ?: true }
+        }
+
+        /** `[longitude, latitude]` as a coordinate, or null unless it is exactly two numbers on the globe. */
+        private fun readLocation(e: JsonElement?): LatLng? {
+            val location = e as? JsonArray ?: return null
+            if (location.size != 2) return null
+            val lon = (location[0] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: return null
+            val lat = (location[1] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: return null
+            if (!lat.isFinite() || !lon.isFinite() || lat < -90 || lat > 90 || lon < -180 || lon > 180) return null
+            return LatLng(lat, lon)
         }
 
         /**
          * The lanes Mapbox gives for the intersection at the junction, encoded for the cache as
          * `mapbox:left|straight*|straight;right*` (a star marks a lane that serves the route).
          * Null means the junction has no lanes. Throws [NoAnswerException] when the reply is no
-         * answer at all, which must not be cached as one.
+         * answer at all, which must not be cached as one: that includes an intersection that
+         * lists lanes but whose `location` cannot be read, since it may be this very junction.
          */
         fun mapboxRaw(text: String, coordinate: LatLng): String? {
             val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: throw NoAnswerException("not JSON")
@@ -638,12 +680,13 @@ class LaneGuidanceService(
                     for (step in ((leg as? JsonObject)?.get("steps") as? JsonArray).orEmpty()) {
                         for (i in ((step as? JsonObject)?.get("intersections") as? JsonArray).orEmpty()) {
                             val intersection = i as? JsonObject ?: continue
-                            val location = intersection["location"] as? JsonArray ?: continue
-                            if (location.size != 2) continue
-                            val here = LatLng(
-                                (location[1] as? JsonPrimitive)?.doubleOrNull ?: continue,
-                                (location[0] as? JsonPrimitive)?.doubleOrNull ?: continue,
-                            )
+                            val here = readLocation(intersection["location"])
+                            if (here == null) {
+                                // Lanes with no place to put them may be this junction's: the
+                                // reply cannot say "no lanes here", nor which lanes are here.
+                                if (intersection["lanes"]?.takeUnless { it is kotlinx.serialization.json.JsonNull } != null) throw NoAnswerException("lanes at an unreadable location")
+                                continue
+                            }
                             // A lanes list with any lane that cannot be read is not a shorter
                             // list: the count and the order are the answer, and one lane short
                             // puts every arrow over the wrong lane.

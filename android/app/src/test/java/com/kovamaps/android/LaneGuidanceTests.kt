@@ -578,6 +578,23 @@ class LaneGuidanceTests {
     }
 
     @Test fun aWriteThatLandsAsItsRequestIsCancelledIsStillTakenBack() = runBlocking {
+        assertEquals(0, entriesLeftWhenTheRequestLosesItsPlaceAsItsWriteLands("lanes-window") { it.routeChanged() })
+    }
+
+    @Test fun aWriteThatLandsAsTheTripEndsIsKept() = runBlocking {
+        // The trip ended or arrived (`DriveGuidance.end` resets the service) in the same
+        // window. Nothing about the junction changed: the answer is good, and the next drive
+        // reads it from disk instead of paying Mapbox for it again.
+        assertEquals(1, entriesLeftWhenTheRequestLosesItsPlaceAsItsWriteLands("lanes-trip-end") { it.reset() })
+        val http = FakeHttp { 200 to lanesReply }
+        val next = service(http, DiskCache(java.io.File(folder.root, "lanes-trip-end"), LaneGuidanceService.CachedLanes.serializer(), 3_600_000))
+        next.approach("trip-2", 900.0)
+        assertTrue(http.urls.isEmpty())
+        assertEquals(2, next.lanes("trip-2", 3)!!.size)
+    }
+
+    /** Runs one lookup, calls [overtake] between its write landing on disk and that write's return, and says how many entries are left. */
+    private suspend fun entriesLeftWhenTheRequestLosesItsPlaceAsItsWriteLands(name: String, overtake: (LaneGuidanceService) -> Unit): Int {
         // The window: the entry has been renamed into place on the disk thread, and the new
         // route arrives (voiding the claim and cancelling the request) before the write's
         // result is back on the main thread. The request then never sees the id `store` returned.
@@ -585,7 +602,7 @@ class LaneGuidanceTests {
         val diskThread = java.util.concurrent.Executors.newSingleThreadExecutor()
         val main = mainThread.asCoroutineDispatcher()
         try {
-            val directory = folder.newFolder("lanes-window")
+            val directory = folder.newFolder(name)
             fun entries() = directory.listFiles().orEmpty().filter { it.name.endsWith(".json") }
             val armed = java.util.concurrent.atomic.AtomicBoolean(false)
             var landedBeforeTheNewRoute: Boolean? = null
@@ -600,7 +617,7 @@ class LaneGuidanceTests {
                         mainThread.execute {
                             renamed.await(5, java.util.concurrent.TimeUnit.SECONDS)
                             landedBeforeTheNewRoute = entries().isNotEmpty()
-                            s.routeChanged()
+                            overtake(s)
                         }
                         block.run()
                         renamed.countDown()
@@ -613,11 +630,59 @@ class LaneGuidanceTests {
             s = LaneGuidanceService(CoroutineScope(main), http, folder.root, "pk.test", uptime = { uptime }, cache = cache)
             kotlinx.coroutines.withTimeout(10_000) { kotlinx.coroutines.withContext(main) { s.approach("trip-1", 900.0) } }
             assertEquals(true, landedBeforeTheNewRoute) // the window was really hit: written, then overtaken
-            assertTrue(entries().isEmpty()) // and taken back, though the request was cancelled on the write's return
+            // Taken back (or not) though the request was cancelled on the write's return; either way nothing is shown.
             kotlinx.coroutines.withContext(main) { assertTrue(s.lanes.value.isEmpty()) }
+            return entries().size
         } finally {
             mainThread.shutdownNow(); diskThread.shutdownNow()
         }
+    }
+
+    // MARK: Review round 8
+
+    @Test fun lanesAtAnIntersectionThatCannotBePlacedMakeTheReplyInconclusive() = runBlocking {
+        val lanes = """[{"valid":true,"indications":["left"]},{"valid":false,"indications":["straight"]}]"""
+        val here = """{"location":[-81.3080,28.4400]}"""
+        val unplaced = listOf("\"somewhere\"", "[-81.3080]", "[-81.3080,28.4400,3]", "[\"-81.3080\",\"28.4400\"]", "[-81.3080,null]", "[-81.3080,128.44]", "null", "{}")
+        for (location in unplaced) {
+            // They may be this junction's lanes: the junction beside them, with none, is not "no lanes here".
+            assertThrows(location, LaneGuidanceService.NoAnswerException::class.java) {
+                LaneGuidanceService.mapboxRaw(response(here, """{"location":$location,"lanes":$lanes}"""), junction)
+            }
+            // With no lanes on it there is nothing to misplace, and it is passed over as before.
+            assertNull(location, LaneGuidanceService.mapboxRaw(response(here, """{"location":$location}"""), junction))
+            assertNull(location, LaneGuidanceService.mapboxRaw(response(here, """{"location":$location,"lanes":null}"""), junction))
+        }
+        assertThrows(LaneGuidanceService.NoAnswerException::class.java) { LaneGuidanceService.mapboxRaw(response(here, """{"lanes":$lanes}"""), junction) }
+
+        // Through the service: nothing shown, nothing written down, so the next drive asks again.
+        val http = FakeHttp { url -> if (url.contains("mapbox")) 200 to response(here, """{"location":"somewhere","lanes":$lanes}""") else 200 to """{"elements":[]}""" }
+        val first = service(http)
+        first.approach("trip-1", 900.0)
+        assertTrue(first.lanes.value.isEmpty())
+        val asked = http.urls.count { it.contains("mapbox") }
+        service(http).approach("trip-2", 900.0)
+        assertEquals(asked + 1, http.urls.count { it.contains("mapbox") })
+    }
+
+    @Test fun anIndicationHoldingACharacterOfTheCacheEncodingIsNotALane() = runBlocking {
+        val through = """{"valid":false,"indications":["straight"]}"""
+        for (indication in listOf("left|straight", "left;right", "left*", "*", "|")) {
+            // Stored, `left|straight` would read back as two lanes and `left*` as a lit one.
+            assertThrows(indication, LaneGuidanceService.NoAnswerException::class.java) {
+                LaneGuidanceService.mapboxRaw(response("""{"location":[-81.3080,28.4400],"lanes":[{"valid":true,"indications":["$indication"]},$through]}"""), junction)
+            }
+        }
+        // An indication we do not know, in plain letters, is still a lane.
+        assertEquals("mapbox:uturn;left*|straight", LaneGuidanceService.mapboxRaw(response("""{"location":[-81.3080,28.4400],"lanes":[{"valid":true,"indications":["uturn","left"]},$through]}"""), junction))
+        // Through the service it is neither shown nor kept.
+        val http = FakeHttp { url -> if (url.contains("mapbox")) 200 to response("""{"location":[-81.3080,28.4400],"lanes":[{"valid":true,"indications":["left|straight*"]},$through]}""") else 200 to """{"elements":[]}""" }
+        val first = service(http)
+        first.approach("trip-1", 900.0)
+        assertTrue(first.lanes.value.isEmpty())
+        val asked = http.urls.count { it.contains("mapbox") }
+        service(http).approach("trip-2", 900.0)
+        assertEquals(asked + 1, http.urls.count { it.contains("mapbox") })
     }
 
     @Test fun aClaimRecordsTheWriteThatLandedAndOnlyThat() = runBlocking {
