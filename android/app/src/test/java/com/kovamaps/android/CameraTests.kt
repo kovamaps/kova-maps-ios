@@ -645,7 +645,7 @@ class CameraTests {
         val inPlace = Dispatchers.Unconfined
         return TrafficSignalService(
             CoroutineScope(Job() + inPlace), http, folder.root, clock, inPlace,
-            DiskCache(File(folder.root, "traffic-signals"), ListSerializer(TrafficSignal.serializer()), 3_600_000, now = clock, io = inPlace),
+            DiskCache(File(folder.root, TrafficSignalService.CACHE_NAME), ListSerializer(TrafficSignal.serializer()), 3_600_000, now = clock, io = inPlace),
             elementCap = cap,
         )
     }
@@ -688,6 +688,73 @@ class CameraTests {
         val holed = signals(FakeHttp { calls++; if (calls == 1) lights(1, 2) else throw HttpException(504, "") }, cap = 2)
         holed.onFix(LatLng(10.0, 10.0), northward, 0)
         assertEquals(emptyList<TrafficSignal>(), holed.nearby.value)
+    }
+
+    @Test fun answersFiledBeforeTheCapWasNoticedAreDroppedNotRead() = runBlocking {
+        // The first version kept a reply cut off at the cap as the block's lights for a month.
+        val inPlace = Dispatchers.Unconfined
+        val old = File(folder.root, TrafficSignalService.LEGACY_CACHE_NAME)
+        assertTrue(TrafficSignalService.CACHE_NAME != TrafficSignalService.LEGACY_CACHE_NAME)
+        DiskCache(old, ListSerializer(TrafficSignal.serializer()), 3_600_000, now = { 1_000_000L }, io = inPlace)
+            .store(TrafficSignalService.parseOverpass(lights(1))!!, TrafficSignalService.tileKey(here))
+        assertTrue(old.exists())
+        var asked = 0
+        val service = signals(FakeHttp { asked++; lights(1, 2, 3) }, cap = 10)
+        service.onFix(here, northward, 0)
+        assertEquals("the clipped answer is not taken for the block's", 1, asked)
+        assertEquals(listOf(1L, 2L, 3L), service.nearby.value.map { it.id })
+        assertFalse("and is off the disk", old.exists())
+    }
+
+    @Test fun aGantryAnnouncedUnderOneLaneIsNotSaidAgainUnderAnother() {
+        // Lane 900 is announced; then a second area brings lane 50 of the same gantry, 100 m
+        // on, and the merged toll takes the lower id.
+        val phone = ArrayList<String>()
+        val banners = ArrayList<String>()
+        val source = FakeCameras(camera(CameraType.TOLL_GANTRY, metresAhead = 400.0, id = "osm:900"))
+        val center = CameraAlertCenter(source)
+        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = said(phone), onBanner = { banners += it.title })
+        drive(center, fixes = 3)
+        assertEquals(1, phone.size)
+        source.cameras.value = listOf(camera(CameraType.TOLL_GANTRY, metresAhead = 500.0, id = "osm:50"))
+        drive(center, fixes = 30, from = 3)
+        assertEquals("one gantry, one warning", 1, phone.size)
+        assertEquals("one approach banner, one zone banner", 2, banners.size)
+
+        // A plaza at the same spot is another kind of toll, and one further on another toll.
+        val other = ArrayList<String>()
+        val second = CameraAlertCenter(source)
+        second.attach("phone", CameraAlertCenter.Surface.PHONE, speak = said(other))
+        source.cameras.value = listOf(camera(CameraType.TOLL_GANTRY, metresAhead = 400.0, id = "osm:900"))
+        drive(second, fixes = 2)
+        source.cameras.value = listOf(camera(CameraType.TOLL_BOOTH, metresAhead = 400.0, id = "osm:901"))
+        drive(second, fixes = 1, from = 2)
+        source.cameras.value = listOf(camera(CameraType.TOLL_GANTRY, metresAhead = 400.0 + 2 * SpeedCameraService.TOLL_MERGE_METERS, id = "osm:902"))
+        drive(second, fixes = 1, from = 15)
+        assertEquals(3, other.size)
+    }
+
+    @Test fun aWarningTheVoiceGaveUpOnIsNewsAgainTheNextTimeItComesUp() {
+        // Every attempt is swept away: asked three times and then left alone while it is up.
+        val voice = QueuedVoice()
+        val center = CameraAlertCenter(FakeCameras(camera(CameraType.TOLL_GANTRY, metresAhead = 400.0)))
+        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = { text, heard -> voice.texts += text; heard(false) })
+        drive(center, fixes = 10)
+        assertEquals(CameraAlertCenter.MAX_ATTEMPTS, voice.texts.size)
+        // A bend takes it out of the warning, well inside the ten minutes; back on the road it is said.
+        center.update(SpeedCameraAlertEvaluator.Fix(RadarGeometry.destination(here, 0.0, 200.0), 90.0, 20.0, 10_000))
+        assertNull(center.current.value)
+        drive(center, fixes = 1, from = 11)
+        assertEquals(CameraAlertCenter.MAX_ATTEMPTS + 1, voice.texts.size)
+
+        // One that was heard stays said through the same bend.
+        val heard = ArrayList<String>()
+        val second = CameraAlertCenter(FakeCameras(camera(CameraType.TOLL_GANTRY, metresAhead = 400.0)))
+        second.attach("phone", CameraAlertCenter.Surface.PHONE, speak = said(heard))
+        drive(second, fixes = 10)
+        second.update(SpeedCameraAlertEvaluator.Fix(RadarGeometry.destination(here, 0.0, 200.0), 90.0, 20.0, 10_000))
+        drive(second, fixes = 1, from = 11)
+        assertEquals(1, heard.size)
     }
 
     /** A server whose every reply waits to be let go, so a fetch can be caught in flight. */

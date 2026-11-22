@@ -114,5 +114,7 @@ class VoiceGuidance(context: Context) {
         outcomes.abandonAll()
         pendingOutcome = null
         audioManager.abandonAudioFocusRequest(focusRequest)
+        // Lets go of the engine's service: without it every trip leaks a binding.
+        tts.shutdown()
     }
 }

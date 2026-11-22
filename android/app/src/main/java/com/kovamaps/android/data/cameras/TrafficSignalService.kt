@@ -47,8 +47,9 @@ class TrafficSignalService(
     cacheDir: File,
     private val now: () -> Long = System::currentTimeMillis,
     private val working: CoroutineDispatcher = Dispatchers.Default,
+    /** v2: the first version filed replies cut off at the cap as a block's whole answer, for a month. */
     private val cache: DiskCache<List<TrafficSignal>> =
-        DiskCache(File(cacheDir, "traffic-signals"), ListSerializer(TrafficSignal.serializer()), 30 * DAY_MS),
+        DiskCache(File(cacheDir, CACHE_NAME), ListSerializer(TrafficSignal.serializer()), 30 * DAY_MS),
     /** The most elements one question may bring back. A reply with this many was cut off. */
     private val elementCap: Int = ELEMENT_CAP,
 ) {
@@ -68,6 +69,11 @@ class TrafficSignalService(
     private var pickedRoute: List<LatLng>? = null
     private var pickedVersion = -1
     private var version = 0
+
+    init {
+        // The old answers are never read again: off the disk with them.
+        scope.launch(working) { runCatching { File(cacheDir, LEGACY_CACHE_NAME).deleteRecursively() } }
+    }
 
     /**
      * Call on every fix of a driving trip. [route] is the line being driven and [segmentIndex]
@@ -163,6 +169,8 @@ class TrafficSignalService(
 
     companion object {
         private const val DAY_MS = 24L * 3600 * 1000
+        const val CACHE_NAME = "traffic-signals-v2"
+        const val LEGACY_CACHE_NAME = "traffic-signals"
         const val TILE_DEGREES = 0.03
         private const val MAX_REMEMBERED_AREAS = 3
         const val ELEMENT_CAP = 6_000

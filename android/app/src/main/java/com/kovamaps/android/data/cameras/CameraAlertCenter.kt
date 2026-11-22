@@ -1,5 +1,6 @@
 package com.kovamaps.android.data.cameras
 
+import com.kovamaps.android.data.geo.Geo
 import com.kovamaps.android.data.model.LatLng
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,7 +24,10 @@ interface CameraSource {
  * A warning waits its turn behind the turn being spoken, and whatever is said next can sweep
  * the queue before it is reached. So the voice reports back: a warning swept away unheard is
  * said again at the next fix (a few times at most), and one that never got said before the
- * camera was passed is not held to have been announced. Main thread only.
+ * camera was passed is not held to have been announced.
+ *
+ * A toll is known by where it is, not only by its id: the lanes of one gantry are merged under
+ * one of their ids, and which one can change when another area's lanes arrive. Main thread only.
  */
 class CameraAlertCenter(
     private val cameras: CameraSource,
@@ -52,6 +56,10 @@ class CameraAlertCenter(
     private val unsaid = HashSet<String>()
     /** How many times each camera's warning has been handed to a voice since it was announced. */
     private val attempts = HashMap<String, Int>()
+    /** Cameras the voice was asked for [MAX_ATTEMPTS] times and never said: left alone while they are up, then forgotten. */
+    private val gaveUp = HashSet<String>()
+    /** Each announced toll as it was when announced, by the id it was announced under. */
+    private val announcedTolls = HashMap<String, SpeedCamera>()
     /** Bumped by [clear]: a voice reporting on a trip that is over is not listened to. */
     private var generation = 0
     private var lastFixMs: Long? = null
@@ -83,10 +91,10 @@ class CameraAlertCenter(
 
         val alert = SpeedCameraAlertEvaluator.evaluate(fix, cameras.cameras.value)
         _current.value = alert
-        val id = alert?.camera?.id
+        val id = alert?.camera?.let(::identity)
         // A camera gone from the warning with its words still unheard was never announced: it
-        // is news again the next time it comes up.
-        unsaid.filter { it != id }.forEach { unsaid -= it; announced -= it }
+        // is news again the next time it comes up. So is one the voice gave up on.
+        (unsaid + gaveUp).filter { it != id }.forEach(::forget)
         if (alert == null || id == null) return
         val time = now()
         val last = announced[id]
@@ -96,13 +104,15 @@ class CameraAlertCenter(
             overLimitAnnounced.remove(id)
             unsaid.remove(id)
             attempts.remove(id)
+            gaveUp.remove(id)
+            if (alert.camera.type.isToll) announcedTolls[id] = alert.camera
             // A first fix already inside the zone gets the zone's banner, once.
             if (inZone) zoneShown.add(id) else zoneShown.remove(id)
-            say(alert)
+            say(alert, id)
             listeners.values.toList().forEach { it.onBanner(alert) }
             return
         }
-        if (unsaid.remove(id)) say(alert)
+        if (unsaid.remove(id)) say(alert, id)
         // The approach banner told the car what is coming; this one says it is here, with the
         // toll's name or how it bills.
         if (inZone && zoneShown.add(id)) listeners.values.toList().forEach { it.onBanner(alert) }
@@ -110,16 +120,32 @@ class CameraAlertCenter(
     }
 
     /** Hands the warning to the voice, and hears back whether it was said. */
-    private fun say(alert: SpeedCameraAlert) {
+    private fun say(alert: SpeedCameraAlert, id: String) {
         val voice = speaker() ?: return
-        val id = alert.camera.id
         val attempt = (attempts[id] ?: 0) + 1
         attempts[id] = attempt
         val asked = generation
         voice.speak(alert.spokenWarning(usesMiles())) { heard ->
-            // A voice that keeps losing it (or cannot speak at all) is not asked for ever.
-            if (!heard && asked == generation && attempt < MAX_ATTEMPTS && id in announced) unsaid += id
+            // A voice that keeps losing it (or cannot speak at all) is not asked for ever: after
+            // the last try the camera is left alone while it is up, and is news again after that.
+            if (!heard && asked == generation && id in announced) (if (attempt < MAX_ATTEMPTS) unsaid else gaveUp) += id
         }
+    }
+
+    /**
+     * The id a camera's warning is kept under. A toll within a gantry's width of one already
+     * announced is that toll, whichever lane's id it carries now.
+     */
+    private fun identity(camera: SpeedCamera): String {
+        if (!camera.type.isToll || camera.id in announced) return camera.id
+        return announcedTolls.entries.firstOrNull { (_, known) ->
+            known.type == camera.type && Geo.distance(known.coordinate, camera.coordinate) <= SpeedCameraService.TOLL_MERGE_METERS
+        }?.key ?: camera.id
+    }
+
+    /** The camera was never heard: nothing is held against saying it the next time it comes up. */
+    private fun forget(id: String) {
+        unsaid -= id; gaveUp -= id; announced -= id; attempts -= id; announcedTolls -= id
     }
 
     /** End of every trip, or the setting switched off. */
@@ -131,6 +157,8 @@ class CameraAlertCenter(
         zoneShown.clear()
         unsaid.clear()
         attempts.clear()
+        gaveUp.clear()
+        announcedTolls.clear()
         lastFixMs = null
     }
 
