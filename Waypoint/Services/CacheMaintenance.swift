@@ -18,8 +18,10 @@ enum CacheMaintenance {
         }.value
     }
 
-    @MainActor
-    static func clear() async {
+    /// Returns what went wrong, if anything: Mapbox's tiles are the one part that can fail, and
+    /// Settings says so rather than finishing as if all were cleared.
+    @MainActor @discardableResult
+    static func clear() async -> String? {
         // Caches already open this launch forget their entries too, not just their files.
         await DiskCacheRegistry.clearAll()
         await PhotoCache.shared.removeAll()
@@ -34,9 +36,10 @@ enum CacheMaintenance {
                 try? files.removeItem(at: caches.appendingPathComponent(name))
             }
         }.value
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            MapboxMap.clearData { _ in done.resume() }
+        let mapboxError = await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
+            MapboxMap.clearData { error in done.resume(returning: error?.localizedDescription) }
         }
+        return mapboxError.map { "Place data and photos were cleared, but Mapbox's map tiles couldn't be: \($0)" }
     }
 
     /// The files and folders in Caches that are this app's own re-fetchable data.

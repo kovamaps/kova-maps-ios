@@ -10,6 +10,9 @@ import SwiftUI
 struct MapboxCameraContext {
     let region: MKCoordinateRegion
     let camera: MapCamera
+    /// Everything on screen, corner to corner. Not centred on the camera target: tilted, the
+    /// view reaches much farther ahead than behind, which `region` (centred) can't say.
+    var visibleBounds: OfflineMapBounds? = nil
 }
 
 enum MapboxCameraBridge {
@@ -178,7 +181,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             camera: MapCamera(centerCoordinate: camera.center,
                               distance: MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
                                                                   height: size.height),
-                              heading: camera.bearing, pitch: camera.pitch)))
+                              heading: camera.bearing, pitch: camera.pitch),
+            visibleBounds: OfflineMapBounds(south: bounds.southwest.latitude, west: bounds.southwest.longitude,
+                                            north: bounds.northeast.latitude, east: bounds.northeast.longitude)))
     }
 
     /// How many place labels the driving map shows, on Standard's 1–5 scale (3 is its default).
