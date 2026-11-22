@@ -136,7 +136,7 @@ struct NavigationSettingsView: View {
 final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
     /// Session calls can block, so they stay off the main thread, in order.
-    private let sessionQueue = DispatchQueue(label: "app.kova.voice-preview-session", qos: .userInitiated)
+    private let sessionQueue = VoiceGuidanceService.audioSessionQueue
     private var holdsSession = false
     /// Bumped by each tap and by `stop()`, so a sample asked for and then abandoned never plays.
     private var generation = 0
