@@ -58,4 +58,46 @@ class CarScreensTest {
         val screen = NavigationScreen(car, renderer, Place.bare("Barclays Center", null, pts.last()), route)
         assertTrue(screen.onGetTemplate() is NavigationTemplate)
     }
+
+    private fun fix(at: LatLng) = android.location.Location("test").apply {
+        latitude = at.latitude; longitude = at.longitude; accuracy = 5f; speed = 8f; bearing = 90f
+        time = System.currentTimeMillis(); elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos()
+    }
+
+    @Test fun arrivedStaysUpForTenSecondsThenTheTripClosesItselfOnce() {
+        val pts = (0..10).map { LatLng(40.68, -73.98 + it * 0.001) }
+        val steps = listOf(
+            RouteStep("Head east", "DEPART", 400, 60, pts, TravelMode.DRIVE, 0),
+            RouteStep("Turn left onto Flatbush Ave", "TURN_LEFT", 400, 60, pts, TravelMode.DRIVE, 5),
+        )
+        val route = Route("r", TravelMode.DRIVE, pts, 120, 120, 800, "Atlantic Ave", steps, emptyList(), emptyList())
+        val screens = car.getCarService(androidx.car.app.ScreenManager::class.java)
+        val home = HomeScreen(car, renderer)
+        val screen = NavigationScreen(car, renderer, Place.bare("Barclays Center", null, pts.last()), route)
+        screens.push(home)
+        screens.push(screen)
+        val looper = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        looper.idle()
+        // Well off the line: a reroute is asked for (and fails here, so it sits in its ten-second wait).
+        screen.locationForTesting(fix(LatLng(40.69, -73.975)))
+        looper.idle()
+        // Then the destination.
+        screen.locationForTesting(fix(pts.last()))
+        looper.idle()
+        assertTrue(screen.onGetTemplate() is NavigationTemplate) // the "Arrived" card
+        assertTrue(!screen.finishedForTesting)
+        assertTrue(screens.top === screen)
+        looper.idleFor(java.time.Duration.ofSeconds(9))
+        assertTrue(!screen.finishedForTesting) // still up nine seconds on, whatever the reroute's wait did
+        assertTrue(screens.top === screen)
+        looper.idleFor(java.time.Duration.ofSeconds(2))
+        assertTrue(screen.finishedForTesting)
+        assertTrue(screens.top === home) // popped to the root
+        assertTrue(renderer.route.isEmpty())
+        // Nothing left over closes it a second time, or moves the trip: later fixes and the reroute's wait are ignored.
+        screen.locationForTesting(fix(pts[3]))
+        looper.idleFor(java.time.Duration.ofSeconds(30))
+        assertTrue(screens.top === home)
+        assertTrue(renderer.route.isEmpty())
+    }
 }

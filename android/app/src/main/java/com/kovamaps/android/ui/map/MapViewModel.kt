@@ -72,8 +72,37 @@ sealed interface Sheet {
     data object Navigating : Sheet
 }
 
-/** Shown beside the map on a driving trip. [limit] is null when no posted limit is known for this road. */
-data class Speedometer(val speed: Int?, val limit: Int?, val unit: String, val usSign: Boolean = unit == "mph")
+/**
+ * Shown beside the map on a driving trip.
+ *
+ * [limit] is the number on the sign, and the sign is the local one: miles an hour inside the
+ * United States' rectangle ([usSign]), kilometres an hour in the red ring everywhere else,
+ * whatever units the rider chose. A sign carries no unit, so a converted number on it (105 on a
+ * US rectangle for a posted 65) would read as the posted one. Null when no posted limit is known
+ * for this road.
+ *
+ * [speed] is the rider's own speed in the units they chose, labelled with [unit]. [over] is
+ * judged in those units too, so it does not depend on which sign is drawn.
+ */
+data class Speedometer(val speed: Int?, val limit: Int?, val unit: String, val usSign: Boolean = unit == "mph", val over: Boolean = false) {
+    /** The units the sign's number is in, spoken out for a screen reader, since the sign does not show them. */
+    val limitUnitWords: String get() = if (usSign) "miles per hour" else "kilometres per hour"
+    val speedUnitWords: String get() = if (unit == "mph") "miles per hour" else "kilometres per hour"
+
+    companion object {
+        /**
+         * [metresPerSecond] is the car's speed, [limitKph] the posted limit, [usesMiles] the
+         * rider's choice of units and [usSign] whether the road is in the United States.
+         */
+        fun of(metresPerSecond: Float?, limitKph: Int?, usesMiles: Boolean, usSign: Boolean): Speedometer {
+            val speed = metresPerSecond?.let { Math.round(it * if (usesMiles) 2.23694f else 3.6f) }
+            val limit = limitKph?.let { com.kovamaps.android.data.speed.SpeedLimitService.inUnits(it, miles = usSign) }
+            // Compared as the two numbers the rider would compare: both in their own units.
+            val limitInRidersUnits = limitKph?.let { com.kovamaps.android.data.speed.SpeedLimitService.inUnits(it, miles = usesMiles) }
+            return Speedometer(speed, limit, if (usesMiles) "mph" else "km/h", usSign, over = speed != null && limitInRidersUnits != null && speed > limitInRidersUnits)
+        }
+    }
+}
 
 data class NavigationState(
     val destination: Place,
@@ -165,7 +194,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     /** Which route reply may still act on the trip: see [TripLedger]. */
     private val trips = TripLedger()
     private val _speedometer = MutableStateFlow<Speedometer?>(null)
-    /** The car's speed and the posted limit in the rider's units, during a driving trip. */
+    /** The car's speed in the rider's units and the posted limit as the local sign writes it, during a driving trip. */
     val speedometer: StateFlow<Speedometer?> = _speedometer.asStateFlow()
     private var discoverCenter: LatLng? = null
     private var hasCenteredOnUser = false
@@ -193,8 +222,16 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { assistant.actions.collect(::handleAssistantAction) }
         observeQuery()
         if (locationRepo.hasPermission) startLocation()
-        // "End" in the trip's notification goes through the trip's own teardown.
-        viewModelScope.launch { NavigationService.endRequests.collect { if (_navigation.value != null) endNavigation() } }
+        // "End" in the trip's notification goes through the trip's own teardown. With no trip
+        // running there can still be one on its way: a saved trip waiting for a fix or a route
+        // to resume with. End is the driver's last word on that one too, so it loses its place
+        // (and the saved trip goes) rather than starting a moment after being told to stop.
+        viewModelScope.launch {
+            NavigationService.endRequests.collect {
+                trips.endRequested()
+                if (_navigation.value != null) endNavigation() else clearTrip()
+            }
+        }
         resumeSavedTrip()
     }
 
@@ -595,11 +632,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val mode = TravelMode.entries.firstOrNull { it.name == saved.mode } ?: TravelMode.DRIVE
         val token = trips.trip
         viewModelScope.launch {
-            val here = kotlinx.coroutines.withTimeoutOrNull(15_000) { _location.first { it != null } }?.toLatLng() ?: return@launch
-            // The driver has started (or started and ended) a trip while this waited: theirs stands.
-            if (!trips.isCurrent(token)) return@launch
-            val route = runCatching { routes.compute(here, saved.destination, mode, intermediates = saved.stops, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrNull()?.firstOrNull() ?: return@launch
-            if (!trips.isCurrent(token)) return@launch
+            // From a fresh fix only: what `_location` holds as the app opens is the provider's
+            // cached fix, which may be minutes old and from somewhere else. And not once the
+            // driver has started a trip, ended one, or pressed End while this waited: see [TripResume].
+            val route = com.kovamaps.android.data.navigation.TripResume.route(trips, token, _location, isFresh = { it.isFresh() }) { here ->
+                runCatching { routes.compute(here.toLatLng(), saved.destination, mode, intermediates = saved.stops, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrNull()?.firstOrNull()
+            } ?: return@launch
             _toast.tryEmit("Resuming your trip to ${dest.name}")
             begin(dest, mode, route, saved.stops.size)
         }
@@ -668,11 +706,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     private fun updateSpeedometer(mode: TravelMode, location: Location?, limitKph: Int?) {
         if (mode != TravelMode.DRIVE) { _speedometer.value = null; return }
         val miles = !Format.usesMetric()
-        val limit = guidance.speed.display(miles, limitKph)
-        val current = location?.takeIf { it.hasSpeed() }?.let { Math.round(it.speed * if (miles) 2.23694f else 3.6f) }
-        // The sign's shape follows the road, not the units: a rectangle in the United States, a red ring elsewhere.
+        // Null when the feature is switched off, whatever the service still holds.
+        val limit = guidance.speed.display(usesMiles = false, limitKph)?.first
+        // The sign follows the road, not the units, in its shape and in its number: a rectangle
+        // in miles an hour in the United States, a red ring in kilometres an hour elsewhere.
         val usSign = location?.let { com.kovamaps.android.data.geo.ServiceRegion.isWithinUnitedStates(it.toLatLng()) } ?: miles
-        _speedometer.value = Speedometer(current, limit?.first, if (miles) "mph" else "km/h", usSign)
+        _speedometer.value = Speedometer.of(location?.takeIf { it.hasSpeed() }?.speed, limit, miles, usSign)
     }
 
     /** Installs a new route for the running trip, and tells guidance at once. */

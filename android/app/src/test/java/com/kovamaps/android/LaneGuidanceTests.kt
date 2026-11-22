@@ -1,5 +1,6 @@
 package com.kovamaps.android
 
+import kotlinx.coroutines.asCoroutineDispatcher
 import com.kovamaps.android.data.cache.DiskCache
 import com.kovamaps.android.data.geo.Geo
 import com.kovamaps.android.data.lanes.LaneGuidanceService
@@ -537,5 +538,98 @@ class LaneGuidanceTests {
             service(http).approach("trip-2", 900.0)
             assertTrue(remark, http.urls.size > asked)
         }
+    }
+
+    // MARK: Review round 7
+
+    @Test fun aLanesListWithALaneThatCannotBeReadIsNoAnswerNotAShorterList() = runBlocking {
+        val left = """{"valid":true,"indications":["left"]}"""
+        val through = """{"valid":false,"indications":["straight"]}"""
+        val malformed = listOf(
+            "[$left,7,$through]", // dropped, this would be a two-lane road with the arrows over the wrong lanes
+            "[$left,null,$through]",
+            """[$left,{"valid":false}]""", // a lane with no markings field
+            """[$left,{"valid":false,"indications":"straight"}]""",
+            """[$left,{"valid":false,"indications":["straight",3]}]""",
+            """[{"valid":"yes","indications":["left"]},$through]""",
+            "\"left|straight\"",
+        )
+        for (lanes in malformed) {
+            assertThrows(lanes, LaneGuidanceService.NoAnswerException::class.java) {
+                LaneGuidanceService.mapboxRaw(response("""{"location":[-81.3080,28.4400],"lanes":$lanes}"""), junction)
+            }
+        }
+        // The entry node of a divided junction, when it is the one that cannot be read, lends nothing either.
+        assertThrows(LaneGuidanceService.NoAnswerException::class.java) {
+            LaneGuidanceService.mapboxRaw(response("""{"location":[-81.3080,28.43992],"lanes":[$left,7]}""", """{"location":[-81.3080,28.4400]}"""), junction)
+        }
+        // In good order it reads as before, and a junction with no lanes field (or a null one) is still "no lanes here".
+        assertEquals("mapbox:left*|straight", LaneGuidanceService.mapboxRaw(response("""{"location":[-81.3080,28.4400],"lanes":[$left,$through]}"""), junction))
+        assertNull(LaneGuidanceService.mapboxRaw(response("""{"location":[-81.3080,28.4400],"lanes":null}"""), junction))
+
+        // Through the service: nothing is shown and nothing is written down, so the next drive asks again.
+        val http = FakeHttp { url -> if (url.contains("mapbox")) 200 to response("""{"location":[-81.3080,28.4400],"lanes":[$left,7,$through]}""") else 200 to """{"elements":[]}""" }
+        val first = service(http)
+        first.approach("trip-1", 900.0)
+        assertTrue(first.lanes.value.isEmpty())
+        val asked = http.urls.count { it.contains("mapbox") }
+        service(http).approach("trip-2", 900.0)
+        assertEquals(asked + 1, http.urls.count { it.contains("mapbox") })
+    }
+
+    @Test fun aWriteThatLandsAsItsRequestIsCancelledIsStillTakenBack() = runBlocking {
+        // The window: the entry has been renamed into place on the disk thread, and the new
+        // route arrives (voiding the claim and cancelling the request) before the write's
+        // result is back on the main thread. The request then never sees the id `store` returned.
+        val mainThread = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val diskThread = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val main = mainThread.asCoroutineDispatcher()
+        try {
+            val directory = folder.newFolder("lanes-window")
+            fun entries() = directory.listFiles().orEmpty().filter { it.name.endsWith(".json") }
+            val armed = java.util.concurrent.atomic.AtomicBoolean(false)
+            var landedBeforeTheNewRoute: Boolean? = null
+            lateinit var s: LaneGuidanceService
+            val disk = object : kotlinx.coroutines.CoroutineDispatcher() {
+                override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                    diskThread.execute {
+                        if (!armed.compareAndSet(true, false)) return@execute block.run()
+                        // Queued on the main thread ahead of the write's own return, which is
+                        // only queued when the write (the whole of `block`) is done.
+                        val renamed = java.util.concurrent.CountDownLatch(1)
+                        mainThread.execute {
+                            renamed.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                            landedBeforeTheNewRoute = entries().isNotEmpty()
+                            s.routeChanged()
+                        }
+                        block.run()
+                        renamed.countDown()
+                    }
+                }
+            }
+            val cache = DiskCache(directory, LaneGuidanceService.CachedLanes.serializer(), 3_600_000, io = disk)
+            // The answer is in hand: the next thing to reach the disk thread is the write.
+            val http = FakeHttp { armed.set(true); 200 to lanesReply }
+            s = LaneGuidanceService(CoroutineScope(main), http, folder.root, "pk.test", uptime = { uptime }, cache = cache)
+            kotlinx.coroutines.withTimeout(10_000) { kotlinx.coroutines.withContext(main) { s.approach("trip-1", 900.0) } }
+            assertEquals(true, landedBeforeTheNewRoute) // the window was really hit: written, then overtaken
+            assertTrue(entries().isEmpty()) // and taken back, though the request was cancelled on the write's return
+            kotlinx.coroutines.withContext(main) { assertTrue(s.lanes.value.isEmpty()) }
+        } finally {
+            mainThread.shutdownNow(); diskThread.shutdownNow()
+        }
+    }
+
+    @Test fun aClaimRecordsTheWriteThatLandedAndOnlyThat() = runBlocking {
+        val cache = DiskCache(folder.newFolder("claims"), LaneGuidanceService.CachedLanes.serializer(), 3_600_000)
+        val claim = DiskCache.Claim()
+        assertNull(claim.committedId)
+        val id = cache.store(LaneGuidanceService.CachedLanes("left|through"), "junction", claim = claim)
+        assertNotNull(id)
+        assertEquals(id, claim.committedId)
+        val voided = DiskCache.Claim().also { it.void() }
+        assertNull(cache.store(LaneGuidanceService.CachedLanes(null), "junction", claim = voided))
+        assertNull(voided.committedId)
+        assertEquals(id, cache.cached("junction")!!.id)
     }
 }

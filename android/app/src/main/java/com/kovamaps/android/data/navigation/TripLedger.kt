@@ -30,6 +30,14 @@ class TripLedger {
         rerouteSlot = null
     }
 
+    /**
+     * The driver asked for the trip to end (End in its notification). Whatever is still on its
+     * way to starting or changing a trip may no longer do so: a route being worked out, and a
+     * saved trip waiting to be resumed, which has no running trip to end and would otherwise
+     * start one a moment after the driver said to stop.
+     */
+    fun endRequested() = tripChanged()
+
     /** Whether [token] (the value of [trip] when something was asked) is still this trip, with none started or ended since. */
     fun isCurrent(token: Int) = token == trip
 

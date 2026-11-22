@@ -43,10 +43,19 @@ class DiskCache<T>(
      * A writer's right to commit, for a write that may be overtaken while it is on its way to
      * the disk. [void] and the commit exclude each other: once [void] has returned, no write
      * made under this claim lands.
+     *
+     * A write that did land leaves its id in [committedId], set under the same lock as the
+     * rename. The writer's coroutine can be cancelled while the write is on its way back, and
+     * then never sees what `store` returned: this is how its cleanup still knows which entry
+     * to take back.
      */
     class Claim {
         @Volatile var held = true
             private set
+
+        /** The id of the entry written under this claim, once one has landed. */
+        @Volatile var committedId: String? = null
+            internal set
 
         fun void() = synchronized(this) { held = false }
     }
@@ -99,7 +108,7 @@ class DiskCache<T>(
                     if (claim == null) {
                         commit(); id
                     } else synchronized(claim) {
-                        if (claim.held) { commit(); id } else { temp.delete(); null }
+                        if (claim.held) { commit(); claim.committedId = id; id } else { temp.delete(); null }
                     }
                 } catch (e: Exception) {
                     temp.delete()

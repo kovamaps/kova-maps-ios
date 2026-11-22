@@ -325,6 +325,8 @@ class LaneGuidanceService(
         inFlightKey = key
         val token = DiskCache.Claim()
         inFlightToken = token
+        /** Whether this request still holds the slot, for the line and junction still on show. */
+        fun holdsPlace() = inFlightToken === token && token.held && loadedGeometry == geometry && loaded == key
         // Started only once it holds the slot: on an immediate dispatcher a lookup that finishes
         // without suspending would otherwise clear the slot before it was registered.
         val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
@@ -354,22 +356,30 @@ class LaneGuidanceService(
                     return@launch
                 }
                 // Only the request that still owns the slot, for the line still on show, publishes.
-                suspend fun owns() = currentCoroutineContext().isActive && inFlightToken === token && token.held && loadedGeometry == geometry && loaded == key
+                suspend fun owns() = currentCoroutineContext().isActive && holdsPlace()
                 if (!owns()) return@launch
                 if (staleRetry == key) staleRetry = null
                 // An answer for a line no longer on show is not written down either. The write
                 // happens on another thread while fixes keep arriving here: it lands only if
                 // the claim is still held at the moment it would (a new route voids it), and if
-                // this request has lost its place by the time the write is back, it is undone.
-                val written = cache.store(CachedLanes(lookup.raw, listOf(trace.armPoint.latitude, trace.armPoint.longitude)), cacheKey, claim = token)
-                if (!owns()) {
-                    if (written != null) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { cache.remove(cacheKey, onlyIfId = written) }
-                    return@launch
-                }
+                // this request has lost its place by the time the write is back, it is undone
+                // (below, in `finally`: losing its place cancels this request, and a cancelled
+                // one never gets to see what the write returned).
+                cache.store(CachedLanes(lookup.raw, listOf(trace.armPoint.latitude, trace.armPoint.longitude)), cacheKey, claim = token)
+                if (!owns()) return@launch
                 _lanes.value = lookup.raw?.let { parse(it, maneuver) } ?: emptyList()
             } finally {
+                val lostItsPlace = !holdsPlace()
                 // Cleared only by the request that holds the slot, never an older one.
                 if (inFlightToken === token) { inFlight = null; inFlightKey = null }
+                // A write that landed for a request that then lost its place (a new route, new
+                // geometry) is taken back, by the id the claim recorded at the rename: that
+                // very entry, not one another trip has written since. Here, and not cancellable,
+                // because the usual way to lose the place is to be cancelled while the write is
+                // on its way back from the disk. A request merely cancelled with its trip
+                // surface keeps what it wrote: the answer was good.
+                val committed = token.committedId
+                if (lostItsPlace && committed != null) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { cache.remove(cacheKey, onlyIfId = committed) }
             }
         }
         inFlight = job
@@ -600,7 +610,16 @@ class LaneGuidanceService(
                 "&radiuses=${path.joinToString(";") { "20" }}&waypoints=0;${path.size - 1}&access_token=$token"
         }
 
-        private class Node(val distance: Double, val location: LatLng, val lanes: List<JsonObject>?)
+        /** [malformed]: the intersection carries a `lanes` value that cannot be read in full, which says nothing about its lanes either way. */
+        private class Node(val distance: Double, val location: LatLng, val lanes: List<JsonObject>?, val malformed: Boolean = false)
+
+        /** One lane as Mapbox writes it: an object whose `indications` are all text and whose flags, when present, are true or false. */
+        private fun laneWellFormed(e: JsonElement): Boolean {
+            val lane = e as? JsonObject ?: return false
+            val indications = lane["indications"] as? JsonArray ?: return false
+            if (indications.any { (it as? JsonPrimitive)?.isString != true }) return false
+            return listOf("valid", "active").all { name -> lane[name]?.let { (it as? JsonPrimitive)?.takeIf { p -> !p.isString }?.booleanOrNull != null } ?: true }
+        }
 
         /**
          * The lanes Mapbox gives for the intersection at the junction, encoded for the cache as
@@ -625,8 +644,12 @@ class LaneGuidanceService(
                                 (location[1] as? JsonPrimitive)?.doubleOrNull ?: continue,
                                 (location[0] as? JsonPrimitive)?.doubleOrNull ?: continue,
                             )
-                            val lanes = (intersection["lanes"] as? JsonArray)?.mapNotNull { it as? JsonObject }
-                            all += Node(Geo.distance(here, coordinate), here, lanes)
+                            // A lanes list with any lane that cannot be read is not a shorter
+                            // list: the count and the order are the answer, and one lane short
+                            // puts every arrow over the wrong lane.
+                            val listed = intersection["lanes"]?.takeUnless { it is kotlinx.serialization.json.JsonNull }
+                            val lanes = (listed as? JsonArray)?.takeIf { it.all(::laneWellFormed) }?.map { it as JsonObject }
+                            all += Node(Geo.distance(here, coordinate), here, lanes, malformed = listed != null && lanes == null)
                         }
                     }
                 }
@@ -639,9 +662,11 @@ class LaneGuidanceService(
             // a little before the nearest one. Only the node just before it, and only as close as
             // the two halves of one divided road: a junction 20 m back is a separate junction
             // whose lanes were lit for going through it, not for this turn. Never one after it.
-            val chosen = if (all[k].lanes == null && k > 0 && all[k - 1].lanes != null && all[k - 1].distance <= 30 &&
+            val chosen = if (all[k].lanes == null && !all[k].malformed && k > 0 && (all[k - 1].lanes != null || all[k - 1].malformed) && all[k - 1].distance <= 30 &&
                 Geo.distance(all[k - 1].location, all[k].location) <= ENTRY_NODE_METRES
             ) k - 1 else k
+            // Lanes that could not be read are no answer: not shown, and not kept as "no lanes here".
+            if (all[chosen].malformed) throw NoAnswerException("unreadable lanes")
             val lanes = all[chosen].lanes ?: return null
             if (lanes.size < 2) return null
             fun JsonObject.flag(name: String) = (this[name] as? JsonPrimitive)?.booleanOrNull

@@ -1195,4 +1195,217 @@ class SpeedLimitTests {
         assertNull(SpeedLimitService.overpassElements("""{"elements":[],"remark":{"text":"timed out"}}"""))
         assertEquals(0, SpeedLimitService.overpassElements("""{"elements":[]}""")!!.size)
     }
+
+    // MARK: Review round 7
+
+    @Test fun aMatchedLookupStillOutIsVoidedWhenTheCarLeavesTheRoute() = runBlocking {
+        // The state's highway runs 20 m east of the car. Matched to the route, a live lookup takes it.
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var database = 0
+        val http = object : HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String = "[]"
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String {
+                if (!url.contains("speed_limits_in_box")) return """{"elements":[]}"""
+                database++
+                gate.await()
+                return """[{"mph":65,"path":${northSouthAt(20.0)},"authoritative":true}]"""
+            }
+        }
+        val s = service(http, supabase = "https://x.supabase.co")
+        s.setLimitForTesting(40)
+        clock = t0
+        val matched = s.refreshIfNeeded(Fix(orlando, 5.0, 12.0, t0))!!
+        // A second later the car is no longer on the route's line: an accepted fix, not matched.
+        clock = t0 + 1_000
+        val unmatched = s.refreshIfNeeded(Fix(LatLng(orlando.latitude + 0.0001, orlando.longitude), 5.0, 12.0, clock), matchedToRoute = false)
+        assertTrue(matched.isCancelled)
+        // The fix in hand asks for itself, at once, by the unmatched rule.
+        assertTrue(unmatched != null)
+        assertEquals(2, database)
+        gate.complete(Unit)
+        joinAll(matched, unmatched!!)
+        // The highway 20 m away is not this road's limit, and the old lookup's 65 never landed.
+        assertNull(s.speedLimitKph.value)
+    }
+
+    @Test fun anUnmatchedLookupIsNotVoidedByAnotherUnmatchedFix() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val http = object : HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String = "[]"
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String {
+                gate.await()
+                return if (url.contains("speed_limits_in_box")) """[{"mph":30,"path":${northSouthAt(2.0)},"authoritative":true}]""" else """{"elements":[]}"""
+            }
+        }
+        val s = service(http, supabase = "https://x.supabase.co")
+        clock = t0
+        val first = s.refreshIfNeeded(Fix(orlando, 5.0, 12.0, t0), matchedToRoute = false)!!
+        clock = t0 + 1_000
+        assertNull(s.refreshIfNeeded(Fix(LatLng(orlando.latitude + 0.0001, orlando.longitude), 5.0, 12.0, clock), matchedToRoute = false))
+        gate.complete(Unit)
+        first.join()
+        assertEquals(48, s.speedLimitKph.value)
+    }
+
+    private val brooklyn = LatLng(40.7008, -73.9500)
+    private val brooklynMetresEast = 1 / (111_320 * cos(Math.toRadians(40.7008)))
+    private fun cityRow(limit: String, east: Double) =
+        """{"postvz_sl":$limit,"the_geom":{"type":"MultiLineString","coordinates":[[[${brooklyn.longitude + east * brooklynMetresEast},40.7001],[${brooklyn.longitude + east * brooklynMetresEast},40.7015]]]}}"""
+
+    @Test fun theCitysLiveAnswerIsTheStreetUnderTheCarNotTheLowestLimitNearby() = runBlocking {
+        assertTrue(ServiceRegion.isWithinNYC(brooklyn))
+        // The car's street, 3 m away, is posted 30. The service road 15 m away is posted 15.
+        var rows = "[${cityRow("\"15\"", 15.0)},${cityRow("\"30\"", 3.0)}]"
+        val http = FakeHttp { url -> if (url.contains("cityofnewyork")) 200 to rows else 503 to "" }
+        val s = service(http)
+        clock = t0
+        s.refreshIfNeeded(Fix(brooklyn, 5.0, 8.0, t0))?.join()
+        assertEquals(48, s.speedLimitKph.value) // 30 mph: the nearest street, not the lowest number in the circle
+        // The lines are asked for, or there would be nothing to measure to.
+        val asked = java.net.URLDecoder.decode(http.urls.first { it.contains("cityofnewyork") }, "UTF-8")
+        assertTrue(asked, asked.contains("\$select=postvz_sl,the_geom"))
+
+        // Two segments of the same street, overlapping: the lower limit is the safe one.
+        assertEquals(24, SpeedLimitService.pickNycRoad(listOf(LiveRoad(3.0, 0, 48), LiveRoad(5.0, 0, 24), LiveRoad(15.0, 0, 16)), matchedToRoute = true)!!.kph)
+
+        // Not matched to the route, only a street the fix is practically on (12 m) is its street.
+        rows = "[${cityRow("\"15\"", 15.0)}]"
+        val unmatched = service(http)
+        unmatched.setLimitForTesting(50)
+        unmatched.refreshIfNeeded(Fix(brooklyn, 5.0, 8.0, t0), matchedToRoute = false)?.join()
+        assertNull(unmatched.speedLimitKph.value) // the city answered: nothing posted on this street
+        val matched = service(http)
+        matched.refreshIfNeeded(Fix(brooklyn, 5.0, 8.0, t0))?.join()
+        assertEquals(24, matched.speedLimitKph.value)
+    }
+
+    @Test fun aCityReplyWhoseLimitsCannotBeReadDoesNotClearTheSign() = runBlocking {
+        val line = """{"type":"LineString","coordinates":[[-73.9500,40.7001],[-73.9500,40.7015]]}"""
+        val malformed = listOf(
+            """[{"postvz_sl":{"mph":25},"the_geom":$line}]""", // an object where the number goes
+            """[{"postvz_sl":"twenty-five","the_geom":$line}]""",
+            """[{"postvz_sl":[25],"the_geom":$line}]""",
+            """[7]""",
+            """[{"postvz_sl":"25","the_geom":"somewhere"}]""", // a limit with no line to place it by
+            """{"message":"nope"}""",
+        )
+        for (reply in malformed) {
+            val s = service(FakeHttp { url -> if (url.contains("cityofnewyork")) 200 to reply else 503 to "" })
+            s.setLimitForTesting(50)
+            clock = t0
+            s.refreshIfNeeded(Fix(brooklyn, 5.0, 8.0, t0))?.join()
+            assertEquals(reply, 50, s.speedLimitKph.value)
+        }
+        // A street with no posted limit, said in good order, is an answer and does clear it.
+        for (reply in listOf("[]", """[{"the_geom":$line}]""", """[{"postvz_sl":null,"the_geom":$line}]""", """[{"postvz_sl":"0","the_geom":$line}]""")) {
+            val s = service(FakeHttp { url -> if (url.contains("cityofnewyork")) 200 to reply else 503 to "" })
+            s.setLimitForTesting(50)
+            s.refreshIfNeeded(Fix(brooklyn, 5.0, 8.0, t0))?.join()
+            assertNull(reply, s.speedLimitKph.value)
+        }
+        // Good rows beside a bad one still give the street its limit.
+        val rows = SpeedLimitService.parseNycRows("""[{"postvz_sl":25,"the_geom":$line},{"postvz_sl":{},"the_geom":$line}]""", brooklyn)!!
+        assertEquals(listOf(40), rows.roads.map { it.kph })
+        assertEquals(1, rows.faulty)
+    }
+
+    @Test fun aCityTileWithALimitThatIsNotANumberIsNotTheWholeTile() {
+        val line = """{"type":"LineString","coordinates":[[-73.9500,40.7001],[-73.9500,40.7015]]}"""
+        fun feature(limit: String) = """{"properties":{"postvz_sl":$limit},"geometry":$line}"""
+        val parsed = SpeedLimitService.parseNycFeatures(
+            """{"features":[${feature("\"25\"")},${feature("30")},${feature("{\"mph\":25}")},${feature("\"fast\"")},${feature("[25]")},${feature("true")},${feature("null")},${feature("\"0\"")},{"properties":{},"geometry":$line},{"geometry":$line}]}""",
+        )!!
+        assertEquals(listOf(40, 48), parsed.segments.map { it.kph })
+        // The object, the word, the list and the flag are faults, and so is a street with no properties at all; no limit posted is not.
+        assertEquals(5, parsed.faulty)
+    }
+
+    @Test fun anOverpassReplyWhoseWaysCannotBeReadDoesNotClearTheSign() = runBlocking {
+        val way = """{"type":"way","tags":{"maxspeed":"30 mph","highway":"residential"},"geometry":[{"lat":28.5411,"lon":-81.3790},{"lat":28.5431,"lon":-81.3790}]}"""
+        val malformed = listOf(
+            """{"elements":[{}]}""",
+            """{"elements":[3]}""",
+            """{"elements":[{"type":"way","tags":{"highway":"residential"}}]}""", // no maxspeed, though only ways with one were asked for
+            """{"elements":[{"type":"way","tags":{"maxspeed":"30 mph"},"geometry":[{"lat":"x","lon":-81.3790}]}]}""",
+            """{"elements":[{"type":"way","tags":{"maxspeed":"30 mph"}}]}""",
+        )
+        for (reply in malformed) {
+            val s = service(FakeHttp { 200 to reply })
+            s.setLimitForTesting(50)
+            clock = t0
+            s.refreshIfNeeded(Fix(orlando, 5.0, 12.0, t0))?.join()
+            assertEquals(reply, 50, s.speedLimitKph.value)
+        }
+        // In good order: no tagged way, or a tag we do not use, is "nothing posted here".
+        for (reply in listOf("""{"elements":[]}""", """{"elements":[{"type":"way","tags":{"maxspeed":"signals"},"geometry":[{"lat":28.5411,"lon":-81.3790},{"lat":28.5431,"lon":-81.3790}]}]}""")) {
+            val s = service(FakeHttp { 200 to reply })
+            s.setLimitForTesting(50)
+            s.refreshIfNeeded(Fix(orlando, 5.0, 12.0, t0))?.join()
+            assertNull(reply, s.speedLimitKph.value)
+        }
+        // A good way beside an unreadable one is still the road.
+        val s = service(FakeHttp { 200 to """{"elements":[{},$way]}""" })
+        s.refreshIfNeeded(Fix(orlando, 5.0, 12.0, t0))?.join()
+        assertEquals(48, s.speedLimitKph.value)
+    }
+
+    @Test fun aWindowMapboxAnswersWithNoLimitsDoesNotCarryTheLastWindowsMatches() = runBlocking {
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        suspend fun settle() = scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        val match = """{"code":"Ok","matchings":[{"geometry":{"coordinates":[[-81.3790,28.5411],[-81.3790,28.5431]]},"legs":[{"annotation":{"maxspeed":[{"speed":35,"unit":"mph"}]}}]}]}"""
+        // Matched, in good order, every stretch unknown: how a withdrawn limit looks.
+        val withdrawn = """{"code":"Ok","matchings":[{"geometry":{"coordinates":[[-81.3790,28.5411],[-81.3790,28.5600]]},"legs":[{"annotation":{"maxspeed":[{"unknown":true}]}}]}]}"""
+        var mapbox = 200 to match
+        val http = FakeHttp { url -> if (url.contains("mapbox")) mapbox else if (url.contains("speed_limits_in_box")) 200 to "[]" else 200 to """{"elements":[]}""" }
+        val s = service(http, "pk.test", scope = scope, supabase = "https://x.supabase.co")
+        clock = t0
+        s.prefetch(listOf(LatLng(28.5412, -81.3790), LatLng(28.5430, -81.3790)), 40_000.0); settle() // a road only Mapbox knows
+        assertEquals(56, s.localLimit(orlando))
+        // The next window, over the same road: Mapbox matches it and has no limit for it any more.
+        mapbox = 200 to withdrawn
+        val next = listOf(LatLng(28.5416, -81.3790), LatLng(28.5600, -81.3790))
+        s.prefetch(next, 26_000.0); settle()
+        assertEquals(0, s.tableSizeForTesting)
+        assertNull(s.localLimit(orlando))
+        // And a retry of the window does not bring it back from the window's own copy.
+        assertTrue(SpeedLimitService.mapboxAnsweredNoLimits(withdrawn))
+
+        // A match that merely failed keeps them, as before: that is a dead zone, not a withdrawal.
+        val other = service(http, "pk.test", scope = scope, supabase = "https://x.supabase.co")
+        mapbox = 200 to match
+        other.prefetch(listOf(LatLng(28.5412, -81.3790), LatLng(28.5430, -81.3790)), 40_000.0); settle()
+        mapbox = 200 to """{"matchings":[{}]}""" // malformed: not an answer
+        other.prefetch(next, 26_000.0); settle()
+        assertEquals(56, other.localLimit(orlando))
+    }
+
+    @Test fun theSignShowsThePostedNumberInTheLocalSignsUnitsWhateverTheDisplayUnits() {
+        val mph65 = 29.0576f // metres a second
+        // In the United States with metric units: the rectangle says 65, as the roadside one does,
+        // and the rider's own speed stays in km/h with its label.
+        val metricInUs = com.kovamaps.android.ui.map.Speedometer.of(mph65, limitKph = 105, usesMiles = false, usSign = true)
+        assertEquals(65, metricInUs.limit)
+        assertEquals("miles per hour", metricInUs.limitUnitWords)
+        assertEquals(105, metricInUs.speed)
+        assertEquals("km/h", metricInUs.unit)
+        assertEquals("kilometres per hour", metricInUs.speedUnitWords)
+        assertFalse(metricInUs.over) // at the limit, in either units
+        assertTrue(com.kovamaps.android.ui.map.Speedometer.of(31.3f, 105, usesMiles = false, usSign = true).over) // 113 km/h against a posted 65 mph
+        // Abroad with miles: the ring says 100, and the rider's speed stays in mph.
+        val milesAbroad = com.kovamaps.android.ui.map.Speedometer.of(mph65, limitKph = 100, usesMiles = true, usSign = false)
+        assertEquals(100, milesAbroad.limit)
+        assertEquals("kilometres per hour", milesAbroad.limitUnitWords)
+        assertEquals(65, milesAbroad.speed)
+        assertEquals("mph", milesAbroad.unit)
+        assertTrue(milesAbroad.over) // 65 mph is over 100 km/h (62 mph), though 65 is not over 100
+        assertFalse(com.kovamaps.android.ui.map.Speedometer.of(26.8f, 100, usesMiles = true, usSign = false).over) // 60 mph
+        // Units that agree with the sign are as they were.
+        assertEquals(65, com.kovamaps.android.ui.map.Speedometer.of(mph65, 105, usesMiles = true, usSign = true).limit)
+        assertNull(com.kovamaps.android.ui.map.Speedometer.of(null, null, usesMiles = true, usSign = true).limit)
+        // The car's sign follows the same rule.
+        val s = service()
+        assertEquals(65 to "mph", com.kovamaps.android.car.signLimit(s, 105, usSign = true))
+        assertEquals(105 to "km/h", com.kovamaps.android.car.signLimit(s, 105, usSign = false))
+        assertNull(com.kovamaps.android.car.signLimit(s, null, usSign = true))
+    }
 }

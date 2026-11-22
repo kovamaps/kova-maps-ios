@@ -20,10 +20,17 @@ build=$((current_build + 1))
 tag="android-v${name}-b${build}"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && { echo "Tag $tag already exists"; exit 1; }
 # The heading as literal text, not a pattern (the dots in a version would match anything): the
-# whole line, or that followed by " — <date>" as the changelog writes it. Nothing else after it.
+# whole line, or that followed by " — " and a date as the changelog writes it ("November 9, 2026").
+# Nothing else after it: not an empty date, and not some other text.
 heading="## [${name}] (build ${build})"
 changelog_has_heading() {
-  grep -qxF -- "$heading" "$1" || awk -v h="$heading — " 'index($0, h) == 1 { found = 1 } END { exit !found }' "$1"
+  awk -v h="$heading" '
+    $0 == h { found = 1 }
+    index($0, h " — ") == 1 {
+      date = substr($0, length(h " — ") + 1)
+      if (date ~ /^(January|February|March|April|May|June|July|August|September|October|November|December) ([1-9]|[12][0-9]|3[01]), [0-9][0-9][0-9][0-9]$/) found = 1
+    }
+    END { exit !found }' "$1"
 }
 changelog_has_heading CHANGELOG.md || {
   echo "Add a '## [${name}] (build ${build})' section to android/CHANGELOG.md first."; exit 1; }
