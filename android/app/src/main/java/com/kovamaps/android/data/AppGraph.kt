@@ -43,6 +43,20 @@ class AppGraph(context: Context) {
     val reports by lazy { TrafficReportsRepository(backend) }
     val gemini by lazy { GeminiClient(http, config.geminiApiKey) }
     val assistant by lazy { KovaAssistant(gemini, places, routes, store) }
+
+    /** The remote switch for the Transit map's network overlay. Off: nothing is fetched, nothing drawn. */
+    @Volatile var transitAllowed: () -> Boolean = { true }
+    val transit by lazy {
+        com.kovamaps.android.data.transit.TransitRepository.create(
+            openAsset = { context.assets.open(it) },
+            fetch = { url, headers -> http.get(url, headers) },
+            supabaseUrl = SupabaseBackend.projectUrl(config.supabaseUrl),
+            anonKey = config.supabaseAnonKey,
+            cacheDir = java.io.File(context.cacheDir, "transit"),
+            scope = appScope,
+            allowed = { transitAllowed() },
+        )
+    }
 }
 
 data class AppConfig(
