@@ -899,7 +899,13 @@ final class LaneGuidanceService {
             // Clipped to 250 m before and 300 m after the junction (a 3 km straight past it is not
             // sent whole), and never more than Mapbox's limit.
             let low = max(0, pivotAlong - 250), high = min(along[along.count - 1], pivotAlong + 300)
-            let vertices = along.filter { $0 >= low && $0 <= high }
+            // Vertices thinned to 10 m apart (a curvy ramp drawn every metre or two would
+            // otherwise fill the 90-point budget around the junction alone).
+            var vertices: [Double] = []
+            for value in along where value >= low && value <= high {
+                if let last = vertices.last, value - last < 10 { continue }
+                vertices.append(value)
+            }
             // Probes 30 m apart, none within 5 m of a vertex (duplicate points only add noise).
             var marks = Set(stride(from: low, through: high, by: 30).filter { probe in !vertices.contains { abs($0 - probe) < 5 } })
             marks.insert(low); marks.insert(high)
@@ -1225,6 +1231,9 @@ final class LaneGuidanceService {
             let lit = lanes.filter { preferred ? $0.active == true : $0.valid }
             guard let turnBearing = turn.intersection.outgoing.flatMap({ bearings.indices.contains($0) ? bearings[$0] : nil }) else { continue }
             let turnSide = (turnBearing - arriving + 360).truncatingRemainder(dividingBy: 360) < 180 ? "right" : "left"
+            // Every lit lane only the turn's way: a shared left-or-straight lane lit there is as
+            // likely the earlier street's own row for going straight through it, and a wrong
+            // strip is worse than none.
             guard lit.allSatisfy({ $0.indications.allSatisfy { $0.contains(turnSide) || $0 == "uturn" } }) else { continue }
             if best == nil || lanes.count > best!.lanes { best = (j, lanes.count) }
         }

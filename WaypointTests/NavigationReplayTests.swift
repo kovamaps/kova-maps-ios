@@ -1521,15 +1521,16 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
 
     // MARK: Review round 6 (Sol)
 
-    /// A missed fork onto a collector 30 m off with 20 m fixes (inside the 40 m snap radius):
-    /// around the fork progress needs fixes within 20 m, so it reroutes. At 1 and 5 Hz.
+    /// A missed fork onto a collector 40 m off with 10 m fixes: around the fork progress needs
+    /// fixes within 20 m, and the gap grows past the fixes' own scatter, so it reroutes. At 1
+    /// and 5 Hz. (A gap within the fixes' own error is not judged.)
     func testCollectorWithVagueFixesAfterAForkReroutes() {
         for hz in [1.0, 5.0] {
             let path = Path([(0, 0), (3_000, 0)])
             // The fork is made at 800 m: the maneuver at a step's start is the step before's.
 let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil), ("Arrive", 3_000, nil)])
-            let drive = Path([(0, 0), (800, 0), (1_000, -30), (3_000, -30)])
-            let fixes = trace(drive, speed: { _ in 20 }, hz: hz, duration: 100, faults: Faults(accuracy: { _ in 20 }))
+            let drive = Path([(0, 0), (800, 0), (1_000, -40), (3_000, -40)])
+            let fixes = trace(drive, speed: { _ in 20 }, hz: hz, duration: 100, faults: Faults(accuracy: { _ in 10 }))
             let (outcome, _) = replay(r, fixes)
             XCTAssertGreaterThanOrEqual(outcome.reroutes, 1, "\(hz) Hz")
         }
@@ -1568,6 +1569,20 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         let r = route(path, steps: [("Continue onto Main", 0, nil), ("Turn right", 600, nil), ("Arrive", 1_800, nil)])
         let fixes = trace(path, speed: { _ in 12 }, hz: 1, duration: 160, faults: Faults(
             offset: { $0 > 45 && $0 < 51 ? 30 : 0 }, accuracy: { _ in 10 }))
+        let (outcome, _) = replay(r, fixes)
+        XCTAssertEqual(outcome.reroutes, 0)
+        XCTAssertEqual(outcome.steps, [0, 1, 2])
+    }
+
+    // MARK: Review round 7 (Opus)
+
+    /// 12-20 m fixes scattering 20-30 m off after a slight step under an interchange: noise,
+    /// not a collector. No reroute.
+    func testBiasedFixesAfterASlightStepDoNotReroute() {
+        let path = Path([(0, 0), (2_000, 0)])
+        let r = route(path, steps: [("Bear right", 0, "TURN_SLIGHT_RIGHT"), ("Continue", 600, nil), ("Arrive", 2_000, nil)])
+        let fixes = trace(path, speed: { _ in 15 }, hz: 1, duration: 150, faults: Faults(
+            offset: { $0 > 42 && $0 < 60 ? 24 : 0 }, accuracy: { $0 > 42 && $0 < 60 ? 16 : 6 }))
         let (outcome, _) = replay(r, fixes)
         XCTAssertEqual(outcome.reroutes, 0)
         XCTAssertEqual(outcome.steps, [0, 1, 2])
