@@ -153,15 +153,27 @@ final class IndoorViewModel {
     /// The directory: the terminal's places, plus how to get in and out at an airport.
     var directoryPOIs: [IndoorPOI] {
         guard isAtAirport else { return pois }
-        // Apple's "Terminal 4" (the building) doesn't stand in for the AirTrain stop of that name.
-        // Every gate in the loaded cells, not only the selected terminal's: "Browse JFK" from
-        // Terminal 4 still finds Gate 508.
-        // The selected terminal's own gates are listed already (same feature, "osm:" id).
-        let ownGates = Set(pois.filter { $0.category == .gate }.map { $0.id.replacingOccurrences(of: "osm:", with: "") })
-        let gates = nearbyGates.filter { !ownGates.contains($0.id.replacingOccurrences(of: "gate:", with: "")) }
+        return Self.directoryRows(pois: pois, gates: nearbyGates, ground: groundPlaces)
+    }
+
+    /// An airport's directory: one row per physical gate, from every gate in the loaded cells
+    /// (`airportGates`, terminal-qualified where a name repeats), the terminal's other places,
+    /// then the ways in and out, one row per name and kind. A gate row from the terminal's own
+    /// places (OSM, or Apple's twin of one) gives way to the canonical row for the same gate:
+    /// same name, within 150 m. An Apple gate with no mapped twin stays.
+    static func directoryRows(pois: [IndoorPOI], gates: [IndoorPOI], ground: [IndoorPOI]) -> [IndoorPOI] {
+        func base(_ name: String) -> String { name.components(separatedBy: " · ").first ?? name }
+        let others = pois.filter { poi in
+            guard poi.category == .gate else { return true }
+            let here = CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude)
+            return !gates.contains { gate in
+                sameName(base(gate.name), base(poi.name))
+                    && CLLocation(latitude: gate.coordinate.latitude, longitude: gate.coordinate.longitude).distance(from: here) < 150
+            }
+        }
         // One row per name and kind: two "Taxi" ranks are one entry to look up.
-        var listed = Set((pois + gates).map { "\($0.category.rawValue)|\($0.name)" })
-        return pois + gates + groundPlaces.filter { listed.insert("\($0.category.rawValue)|\($0.name)").inserted }
+        var listed = Set((others + gates).map { "\($0.category.rawValue)|\($0.name)" })
+        return gates + others + ground.filter { listed.insert("\($0.category.rawValue)|\($0.name)").inserted }
     }
 
     var visibleFeatures: [IndoorFeature] {
@@ -283,6 +295,7 @@ final class IndoorViewModel {
             reset()
             if !groundPlaces.isEmpty { groundPlaces = [] }
             if mapboxStructureCenters != nil { mapboxStructureCenters = nil }
+            if mapboxReportCenter != nil { mapboxReportCenter = nil }
             return
         }
         let cell = IndoorMapService.Cell(center)
@@ -299,10 +312,13 @@ final class IndoorViewModel {
                 // shows straight away, while the network or the airport's surroundings load.
                 await service.loadStoredOnly(cell)
                 for neighbour in neighbours { await service.loadStoredOnly(neighbour) }
+                // Draws whatever is on hand for the cell and its neighbours: over an airport road
+                // whose own cell has nothing (or failed), the bundled terminal next door still shows.
                 @MainActor func show() async {
-                    guard await service.hasLoaded(cell), !Task.isCancelled, generation == self.loadGeneration,
+                    guard !Task.isCancelled, generation == self.loadGeneration,
                           let currentCenter = self.latestCenter else { return }
                     let all = await service.cachedFeatures(in: [cell] + neighbours)
+                    guard !all.isEmpty else { return }
                     self.apply(all, around: currentCenter, distance: self.cameraDistance)
                 }
                 var loaded = await service.hasLoaded(cell, includesLandside: landside)
@@ -680,7 +696,7 @@ final class IndoorViewModel {
         return abs(sum) / 2
     }
 
-    private static func sameName(_ a: String, _ b: String) -> Bool {
+    static func sameName(_ a: String, _ b: String) -> Bool {
         // "Gate B22" (Apple) and "B22" (the sign, as the map labels it) are one gate.
         func key(_ text: String) -> String {
             let lower = text.lowercased()

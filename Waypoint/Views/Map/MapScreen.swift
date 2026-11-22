@@ -167,6 +167,8 @@ struct MapScreen: View {
     @State private var transit = TransitDirectory()
     @State private var streetPlaces = StreetPlacesViewModel()
     @State private var airportIndoor = MapboxIndoorViewModel()
+    /// The buildings in Mapbox's last indoor report (see `reportMapboxCoverage`).
+    @State private var mapboxStructures: [MapboxIndoorStructure] = []
     @State private var venueArrival = VenueArrival()
     @State private var airportFloorFollower = DeviceFloorFollower()
     @State private var venueFloorFollower = DeviceFloorFollower()
@@ -1282,20 +1284,11 @@ struct MapScreen: View {
             onSelectPlace: { searchViewModel.selectMapItem($0) },
             onIndoorData: { floors, structures in
                 airportIndoor.update(floors: floors, structures: structures, center: mapCenter)
+                mapboxStructures = structures
                 // Only while the camera is close enough for floor tiles; further out an empty list
                 // would read as "Mapbox has nothing here".
                 if (currentCamera?.distance ?? .infinity) <= IndoorViewModel.maxCameraDistance {
-                    // Only buildings Mapbox actually draws a floor of right now.
-                    let shownFloors = Set(airportIndoor.visibleFloorIDs)
-                    let drawn = Set(floors.filter { shownFloors.contains($0.id) }.flatMap(\.structureIDs))
-                    // A Mapbox car park isn't a reason to hide our terminal's plan.
-                    let centers = structures.filter { drawn.contains($0.id) && !$0.name.localizedCaseInsensitiveContains("parking") }
-                        .map(\.center)
-                    let known = indoor.mapboxStructureCenters
-                    if known == nil || centers.map(\.latitude) != known!.map(\.latitude)
-                        || centers.map(\.longitude) != known!.map(\.longitude) {
-                        indoor.mapboxStructureCenters = centers
-                    }
+                    reportMapboxCoverage()
                     if let mapCenter, indoor.mapboxReportCenter.map({ $0.latitude != mapCenter.latitude || $0.longitude != mapCenter.longitude }) ?? true {
                         indoor.mapboxReportCenter = mapCenter
                     }
@@ -1323,6 +1316,9 @@ struct MapScreen: View {
         // root is where SwiftUI reads this from; the sheet carries its own copy below.
         .horizontalStatusBarOnDuo(wantsHorizontalStatusBar)
         .task { await VenueDirectory.shared.refreshIfNeeded() }
+        .onChange(of: airportIndoor.visibleFloorIDs) { _, _ in
+            if indoor.mapboxStructureCenters != nil { reportMapboxCoverage() }
+        }
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { trafficSignals.setRoute(id: nil, coordinates: []) } }
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { currentRoad.reset() } }
         // A notice belongs to the trip it happened on. Left set, the next trip opened with
@@ -1819,6 +1815,22 @@ struct MapScreen: View {
             && !navigationViewModel.isActive && !directionsViewModel.isActive
             // The Transit map is for stops and lines; a mall's shops come back with Explore.
             && mapMode != .transit
+    }
+
+    /// Tells the indoor model which buildings Mapbox draws a floor of right now. Run on each
+    /// indoor report and whenever the chosen Mapbox floor changes, since that changes which
+    /// buildings' floors are on screen.
+    private func reportMapboxCoverage() {
+        let shownFloors = Set(airportIndoor.visibleFloorIDs)
+        let drawn = Set(airportIndoor.floors.filter { shownFloors.contains($0.id) }.flatMap(\.structureIDs))
+        // A Mapbox car park isn't a reason to hide our terminal's plan.
+        let centers = mapboxStructures.filter { drawn.contains($0.id) && !$0.name.localizedCaseInsensitiveContains("parking") }
+            .map(\.center)
+        let known = indoor.mapboxStructureCenters
+        if known == nil || centers.map(\.latitude) != known!.map(\.latitude)
+            || centers.map(\.longitude) != known!.map(\.longitude) {
+            indoor.mapboxStructureCenters = centers
+        }
     }
 
     /// An airport's garages, stations and pick-up points: not over a route or a trip, and not on

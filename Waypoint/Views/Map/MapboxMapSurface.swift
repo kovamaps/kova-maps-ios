@@ -426,8 +426,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     }
 
     /// Indoor tiles only exist from zoom 14; below that there's nothing to read.
+    @MainActor
     private static func readIndoor(from map: MapboxMap, zoom: Double,
                                    report: @escaping ([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void) {
+        IndoorReadGeneration.current += 1
+        let generation = IndoorReadGeneration.current
         guard zoom >= 14 else { report([], []); return }
         func query(_ layer: String, _ done: @escaping ([[String: Any]]) -> Void) {
             map.querySourceFeatures(for: MapboxIndoor.sourceID,
@@ -443,7 +446,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 var seenFloors = Set<String>(), seenStructures = Set<String>()
                 let floors = floorRows.compactMap(MapboxIndoor.floor(from:)).filter { seenFloors.insert($0.id).inserted }
                 let structures = structureRows.compactMap(MapboxIndoor.structure(from:)).filter { seenStructures.insert($0.id).inserted }
-                DispatchQueue.main.async { report(floors, structures) }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard generation == IndoorReadGeneration.current else { return }
+                        report(floors, structures)
+                    }
+                }
             }
         }
     }
@@ -1250,4 +1258,11 @@ final class MapboxCameraReports {
         reportedBearing = bearing
         return true
     }
+}
+
+/// Bumped by every read of Mapbox's indoor metadata; a reply that comes back after a later read
+/// started is dropped, so metadata for where the camera was can't be reported as where it is now.
+@MainActor
+private enum IndoorReadGeneration {
+    static var current = 0
 }

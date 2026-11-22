@@ -85,6 +85,10 @@ NOISE_AMENITIES = {
 }
 
 
+# Cells whose OSM-API fallback couldn't complete a relation: written without the complete flag.
+INCOMPLETE = set()
+
+
 def cell(lat, lon):
     return math.floor(lat / CELL), math.floor(lon / CELL)
 
@@ -199,7 +203,8 @@ def overpass(q, timeout=180):
             try:
                 req = urllib.request.Request(endpoint, data=body, headers={"User-Agent": USER_AGENT})
                 data = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
-                if "elements" not in data or "remark" in data and "error" in data["remark"].lower():
+                # Any remark means Overpass stopped early (time or memory): the answer is partial.
+                if "elements" not in data or "remark" in data:
                     raise ValueError(data.get("remark", "no elements"))
                 return data["elements"]
             except Exception as error:
@@ -237,6 +242,9 @@ def fetch_osm_api(row, col):
             try:
                 roots.append(get(f"relation/{rel.get('id')}/full"))
             except Exception as error:
+                # The cell is still written, but without the "landside" (complete) flag, so the
+                # app tops it up from Overpass instead of trusting it.
+                INCOMPLETE.add((row, col))
                 print(f"  relation {rel.get('id')} incomplete: {error}", file=sys.stderr)
     nodes, ways, elements, seen = {}, {}, [], set()
     for root in roots:
@@ -278,7 +286,10 @@ def write(row, col, elements, label):
     kept.sort(key=lambda c: ({"relation": 0, "way": 1, "node": 2}[c["type"]], c["id"]))
     # "landside": the cell answers the airport query too (parking, stations, pick-up), so the app
     # doesn't ask Overpass for it again when the cell happens to have none.
-    data = json.dumps({"version": 0.6, "generator": "Scripts/fetch_indoor_venues.py", "landside": True, "elements": kept},
+    header = {"version": 0.6, "generator": "Scripts/fetch_indoor_venues.py"}
+    if (row, col) not in INCOMPLETE:
+        header["landside"] = True
+    data = json.dumps({**header, "elements": kept},
                       separators=(",", ":"), ensure_ascii=False).encode()
     (OUT / f"indoor_{row}_{col}.json").write_bytes(data)
     print(f"{row},{col}: {len(kept)} elements, {len(data) // 1024}KB  ({label})")

@@ -25,7 +25,9 @@ A venue is `name`, `shortName` (button text, "JFK"), `center`, `radius` in metre
   list is out of date), so a runtime rule now decides: when a building Mapbox is drawing a
   floor of (one of `visibleFloorIDs`) has its centre inside our selected outline or within 60 m
   of its wall (`IndoorViewModel.mapboxDrawsPlan`; Mapbox structures named "parking" don't count,
-and a report taken more than 1 km from the camera's centre counts as none), ours does not draw; it draws only where Mapbox has
+a report taken more than 1 km from the camera's centre counts as none, a Mapbox reply that
+arrives after a later read started is dropped, and the decision is redone when Mapbox's chosen
+floor changes), ours does not draw; it draws only where Mapbox has
   nothing for that building. An empty report (Mapbox has no building in the loaded tiles, or its
   tiles failed) lets ours draw; before the first report since the camera came close, ours waits at any airport, so neither
   JFK nor SFO flashes our plan while Mapbox's loads. (`usesMapboxPlan` no longer decides
@@ -139,8 +141,12 @@ has no ground labels at first. When the camera then counts as at an airport, a c
 loaded without landside (indoor-only, or a CDN copy from the old query with no landside
 features) is fetched again from Overpass with it, keeping the indoor plan on screen meanwhile;
 after two failed attempts the cell is left as it is for the session. The upgrade is merged into
-the plan already loaded in memory (a sparse answer can't remove it) and saved as the cell's
-`_L` copy. Recognising an airport from Mapbox's tiles (`airportHint`) starts
+the plan already loaded in memory for the session, and Overpass's (complete, remark-free) answer
+is saved as the cell's `_L` copy; on the next launch the `_L` copy is laid over the plain saved
+copy or the bundle's the same way (its features win, the rest are kept). Completeness is by
+provenance only: a stray parking deck in an indoor-only answer doesn't count. Answers with a
+`remark` are rejected from the CDN, from disk and in the bundle script; a cell whose OSM-API
+relation fetch failed is bundled without the `landside` flag. Recognising an airport from Mapbox's tiles (`airportHint`) starts
 this at once, without waiting for the camera to move. Stored cells (memory, disk, bundle) are
 applied before any network wait.
 
@@ -240,7 +246,10 @@ terminal's plan. Stations count whatever they are drawn as (BOS's "Airport Stati
 transport hall. The directory at an airport also lists every gate in the loaded cells, not just
 the selected terminal's, so "Browse JFK" from Terminal 4 finds Terminal 5's gates. A gate name
 seen twice within 150 m is one gate; further apart they are different gates and both are
-listed with their terminal ("Gate 1 · Terminal 7", "Gate 1 · Terminal 8").
+listed with their terminal ("Gate 1 · Terminal 7", "Gate 1 · Terminal 8"). The directory
+has one row per physical gate: the terminal's own gate rows (OSM, or Apple's twin) give way to
+the canonical row for the same name within 150 m; an Apple gate with no mapped twin stays
+(`IndoorViewModel.directoryRows`).
 Footprints carry subtype `terminal` (`aeroway=terminal`) or `station` (station or transport
 buildings).
 Lots whose names mark them as not for travellers (impound, staff, contractor, closed, cargo,

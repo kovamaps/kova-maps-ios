@@ -349,6 +349,30 @@ final class AirportGroundPlaceTests: XCTestCase {
         XCTAssertEqual(IndoorViewModel.groundPlaces(in: [hall, stop]).map(\.name), ["Terminal 1"])
     }
 
+    /// "Browse JFK" at Terminal 7: its own Gate 1 (from OSM, and Apple's twin of it) gives way to
+    /// the terminal-qualified row, and Terminal 8's Gate 1 is listed too.
+    func testDirectoryHasOneRowPerGate() {
+        let t7 = CLLocationCoordinate2D(latitude: 40.641, longitude: -73.789)
+        let t8 = CLLocationCoordinate2D(latitude: 40.641, longitude: -73.778)
+        let pois = [
+            IndoorPOI(id: "osm:10", name: "Gate 1", category: .gate, level: 1, coordinate: t7),
+            IndoorPOI(id: "apple:x", name: "Gate 1", category: .gate, level: 1, coordinate: t7),
+            IndoorPOI(id: "apple:y", name: "Gate 99", category: .gate, level: nil, coordinate: t7),
+            IndoorPOI(id: "osm:20", name: "Shake Shack", category: .food, level: 1, coordinate: t7),
+        ]
+        let gates = [
+            IndoorPOI(id: "gate:10", name: "Gate 1 · Terminal 7", category: .gate, level: 1, coordinate: t7),
+            IndoorPOI(id: "gate:12", name: "Gate 1 · Terminal 8", category: .gate, level: nil, coordinate: t8),
+        ]
+        let ground = [IndoorPOI(id: "ground:1", name: "Taxi", category: .ground, level: nil, coordinate: t7),
+                      IndoorPOI(id: "ground:2", name: "Taxi", category: .ground, level: nil, coordinate: t8)]
+        let rows = IndoorViewModel.directoryRows(pois: pois, gates: gates, ground: ground)
+        XCTAssertEqual(rows.filter { $0.category == .gate }.map(\.name), ["Gate 1 · Terminal 7", "Gate 1 · Terminal 8", "Gate 99"],
+                       "an Apple-only gate stays")
+        XCTAssertEqual(rows.filter { $0.category == .ground }.count, 1)
+        XCTAssertTrue(rows.contains { $0.name == "Shake Shack" })
+    }
+
     func testNothingAirportShowsAwayFromAnAirport() {
         let model = IndoorViewModel()
         XCTAssertFalse(model.isAtAirport)
@@ -532,6 +556,38 @@ final class IndoorLandsideLoadingTests: XCTestCase {
         XCTAssertTrue(third)
         XCTAssertEqual(StubURLProtocol.requests.count, asked, "complete now: nothing more is fetched")
         XCTAssertEqual(IndoorMapService.stored(cell)?.answersLandside, true, "saved as a landside answer for next time")
+        // Next launch: a fresh service reads both saved copies, so the CDN-only shop survives.
+        let relaunched = IndoorMapService(session: StubURLProtocol.session())
+        let before = StubURLProtocol.requests.count
+        let reloaded = await relaunched.load(cell, includesLandside: true)
+        XCTAssertTrue(reloaded)
+        let afterRelaunch = await relaunched.cachedFeatures(in: [cell])
+        XCTAssertEqual(Set(afterRelaunch.map(\.id)), [5, 6])
+        XCTAssertEqual(StubURLProtocol.requests.count, before, "nothing fetched after relaunch")
+    }
+
+    /// A CDN answer from the indoor-only query can still hold a floor-tagged parking deck; that
+    /// doesn't make it the airport answer.
+    func testStrayParkingDeckDoesNotMakeACellComplete() async {
+        let cell = IndoorMapService.Cell(row: 2, column: 2)
+        func clear() {
+            for flag in [true, false] {
+                if let url = IndoorMapService.cacheURL(for: cell, answersLandside: flag) { try? FileManager.default.removeItem(at: url) }
+            }
+        }
+        clear()
+        defer { clear() }
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { request in
+            request.url?.host == "kovamaps.com"
+                ? #"{"elements":[{"type":"node","id":7,"lat":0.013,"lon":0.013,"tags":{"amenity":"parking","parking":"multi-storey","name":"Deck","level":"2"}}]}"#
+                : nil
+        }
+        let service = IndoorMapService(session: StubURLProtocol.session())
+        let loaded = await service.load(cell, includesLandside: true)
+        XCTAssertFalse(loaded, "still owed the airport answer")
+        let onHand = await service.hasLoaded(cell)
+        XCTAssertTrue(onHand)
     }
 }
 

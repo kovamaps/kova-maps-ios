@@ -50,7 +50,9 @@ actor IndoorMapService {
 
     private func remember(_ features: [IndoorFeature], for cell: Cell, askedForLandside: Bool) {
         cache[cell] = features
-        if askedForLandside || features.contains(where: { $0.kind == .landside }) { landsideCells.insert(cell) }
+        // Only provenance counts: a stray parking deck in an indoor-only answer doesn't make the
+        // cell complete for an airport.
+        if askedForLandside { landsideCells.insert(cell) }
     }
 
     /// The eight cells around `cell` — a terminal often spills over a cell edge.
@@ -100,8 +102,9 @@ actor IndoorMapService {
             if upgrading { landsideFailures[cell, default: 0] += 1 }
             return hasLoaded(cell, includesLandside: includesLandside)
         }
-        // An upgrade adds to what was there: a sparse or partial answer mustn't take away the
-        // indoor plan already on screen.
+        // An upgrade adds to what was there for this session. The `_L` copy saved for next time
+        // is Overpass's own answer, which is complete (partial answers, with a remark, are never
+        // returned here).
         let merged: [IndoorFeature]
         if upgrading, let existing = cache[cell] {
             let fresh = Set(result.features.map(\.id))
@@ -134,7 +137,8 @@ actor IndoorMapService {
         request.timeoutInterval = 10
         guard let (data, response) = try? await session.data(for: request),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
-              let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data) else { return nil }
+              let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data),
+              response.remark == nil else { return nil }
         let features = response.features
         Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) published features")
         Self.save(data, for: cell, answersLandside: response.landside == true)
@@ -205,16 +209,23 @@ actor IndoorMapService {
                   Date().timeIntervalSince(modified) < 14 * 24 * 3600 else { return nil }
             return url
         }
-        // A saved landside answer first, then a saved indoor-only one, then the bundle's.
-        let candidates: [(URL?, Bool)] = [(fresh(cacheURL(for: cell, answersLandside: true)), true),
-                                          (fresh(cacheURL(for: cell, answersLandside: false)), false),
-                                          (bundled, false)]
-        for (url, savedWithLandside) in candidates {
+        func read(_ url: URL?) -> OverpassIndoorResponse? {
             guard let url, let data = try? Data(contentsOf: url),
-                  let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data) else { continue }
-            return Stored(features: response.features, answersLandside: savedWithLandside || response.landside == true)
+                  let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data),
+                  response.remark == nil else { return nil }
+            return response
         }
-        return nil
+        // The indoor base: a saved copy, else the bundle's.
+        let base = read(fresh(cacheURL(for: cell, answersLandside: false))) ?? read(bundled)
+        // A saved landside answer is laid over the base, as the upgrade was in memory: its
+        // features win, and anything only the base had (a CDN-only room) is kept.
+        if let landside = read(fresh(cacheURL(for: cell, answersLandside: true))) {
+            let fresh = landside.features
+            let ids = Set(fresh.map(\.id))
+            return Stored(features: fresh + (base?.features ?? []).filter { !ids.contains($0.id) }, answersLandside: true)
+        }
+        guard let base else { return nil }
+        return Stored(features: base.features, answersLandside: base.landside == true)
     }
 
     /// Cells saved by an earlier build were fetched with its query; an update that rebuilt an
