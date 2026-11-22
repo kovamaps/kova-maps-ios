@@ -80,7 +80,7 @@ class AppGraph(context: Context) {
         )
     }
 
-    /** The Transit map's network overlay. Kova Tower's switch off: nothing is fetched, nothing drawn. */
+    /** The Transit map's network overlay. Kova Tower's switch off: nothing is fetched; bundled and cached data still draw. */
     val transit by lazy {
         com.kovamaps.android.data.transit.TransitRepository.create(
             openAsset = { context.assets.open(it) },
@@ -90,6 +90,7 @@ class AppGraph(context: Context) {
             cacheDir = java.io.File(context.cacheDir, "transit"),
             scope = appScope,
             allowed = { RemoteFlags.allows(RemoteConfig.Feature.TRANSIT) },
+            // Also pass `switchChanges = RemoteFlags.changes`, so a switch flipped while the map stands still is acted on at once.
         )
     }
     // Indoor maps. `allowed` is the remote switch: while it returns false nothing new is fetched.

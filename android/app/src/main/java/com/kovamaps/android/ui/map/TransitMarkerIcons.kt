@@ -42,11 +42,27 @@ object TransitMarkerIcons {
 
     private const val MAX_NAME_LENGTH = 30
 
-    fun render(look: Look, density: Float): Rendered = when (look.kind) {
-        TransitDotKind.BULLETS -> bullets(look, density)
-        TransitDotKind.SUBWAY_STATION -> row(look, density, glyph = 9f, glyphHeight = 6f, nameSize = 12f, badgeSize = 17f, badgeGap = 2f)
-        TransitDotKind.REGIONAL_STATION -> row(look, density, glyph = 18f, glyphHeight = 18f, nameSize = 12f, badgeSize = 0f, badgeGap = 0f)
-        TransitDotKind.BUS_STOP -> row(look, density, glyph = 14f, glyphHeight = 14f, nameSize = 11f, badgeSize = 14f, badgeGap = 3f)
+    /**
+     * Marker text grows with the system font size up to this and no further: at 1.5 a station's
+     * name is 18 sp and a roundel 24 dp across, beyond which a street of them hides the map.
+     */
+    const val MAX_TEXT_SCALE = 1.5f
+
+    /** The system font scale as it is applied to markers: never below 1, never above [MAX_TEXT_SCALE]. */
+    fun textScale(fontScale: Float): Float = if (fontScale.isNaN()) 1f else fontScale.coerceIn(1f, MAX_TEXT_SCALE)
+
+    /**
+     * @param textScale from [textScale]. Names, roundels and route tags (text with the shape
+     *   around it) grow by it; the stop's own glyph keeps its size.
+     */
+    fun render(look: Look, density: Float, textScale: Float = 1f): Rendered {
+        val t = density * textScale
+        return when (look.kind) {
+            TransitDotKind.BULLETS -> bullets(look, t)
+            TransitDotKind.SUBWAY_STATION -> row(look, density, t, glyph = 9f, glyphHeight = 6f, nameSize = 12f, badgeSize = 17f, badgeGap = 2f)
+            TransitDotKind.REGIONAL_STATION -> row(look, density, t, glyph = 18f, glyphHeight = 18f, nameSize = 12f, badgeSize = 0f, badgeGap = 0f)
+            TransitDotKind.BUS_STOP -> row(look, density, t, glyph = 14f, glyphHeight = 14f, nameSize = 11f, badgeSize = 14f, badgeGap = 3f)
+        }
     }
 
     /** The line roundels for one spot, stacked the way a shared corridor is signed. */
@@ -68,8 +84,11 @@ object TransitMarkerIcons {
         return Rendered(bitmap, 0.5f)
     }
 
-    /** Glyph, then the name, then the badges, on one line. The glyph is the stop; the rest hangs off it. */
-    private fun row(look: Look, d: Float, glyph: Float, glyphHeight: Float, nameSize: Float, badgeSize: Float, badgeGap: Float): Rendered {
+    /**
+     * Glyph, then the name, then the badges, on one line. The glyph is the stop; the rest hangs
+     * off it. [d] is the density; [t] is the density times the text scale, for text and badges.
+     */
+    private fun row(look: Look, d: Float, t: Float, glyph: Float, glyphHeight: Float, nameSize: Float, badgeSize: Float, badgeGap: Float): Rendered {
         val pad = 2.5f * d
         val spacing = 3f * d
         val glyphW = glyph * d
@@ -77,20 +96,20 @@ object TransitMarkerIcons {
         val name = look.name?.let { if (it.length > MAX_NAME_LENGTH) it.take(MAX_NAME_LENGTH - 1).trimEnd() + "…" else it }
         val namePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             typeface = Typeface.DEFAULT_BOLD
-            textSize = nameSize * d
+            textSize = nameSize * t
         }
         val nameWidth = name?.let { namePaint.measureText(it) } ?: 0f
-        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD; textSize = (if (look.kind == TransitDotKind.BUS_STOP) 8.5f else 9.5f) * d }
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD; textSize = (if (look.kind == TransitDotKind.BUS_STOP) 8.5f else 9.5f) * t }
         val isBus = look.kind == TransitDotKind.BUS_STOP
         // A roundel is a circle; a bus route tag is as wide as its text.
-        val badgeWidths = if (badgeSize == 0f) emptyList() else look.badges.map { if (isBus) badgePaint.measureText(it.text) + 6f * d else badgeSize * d }
+        val badgeWidths = if (badgeSize == 0f) emptyList() else look.badges.map { if (isBus) badgePaint.measureText(it.text) + 6f * d else badgeSize * t }
         val badgesWidth = badgeWidths.sum() + max(badgeWidths.size - 1, 0) * badgeGap * d
 
         var width = pad + glyphW
         if (name != null) width += spacing + nameWidth
         if (badgeWidths.isNotEmpty()) width += spacing + badgesWidth
         width += pad
-        val contentHeight = maxOf(glyphH, badgeSize * d, if (name != null) namePaint.fontSpacing else 0f)
+        val contentHeight = maxOf(glyphH, badgeSize * t, if (name != null) namePaint.fontSpacing else 0f)
         val height = contentHeight + pad * 2
         val bitmap = Bitmap.createBitmap(ceil(width).toInt(), ceil(height).toInt(), Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -120,7 +139,7 @@ object TransitMarkerIcons {
             x += spacing
             look.badges.forEachIndexed { i, badge ->
                 val w = badgeWidths[i]
-                if (isBus) tag(canvas, x, cy, w, badgeSize * d, badge, badgePaint, d)
+                if (isBus) tag(canvas, x, cy, w, badgeSize * t, badge, badgePaint, d)
                 else roundel(canvas, x + w / 2, cy, w, badge, badgePaint.textSize)
                 x += w + badgeGap * d
             }
