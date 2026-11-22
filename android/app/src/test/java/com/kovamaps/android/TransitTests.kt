@@ -192,9 +192,9 @@ class TransitTests {
     @Test fun decodesLinesWithLongitudeFirst() {
         val lines = TransitNetwork.parseLines(linesReply)
         assertEquals(listOf("sunrail:SR:0", "hart:TECO:0"), lines.map { it.key })
-        assertEquals(2, lines[0].coordinates.size)
-        assertEquals(28.54, lines[0].coordinates[0].latitude, 0.0)
-        assertEquals(-81.38, lines[0].coordinates[0].longitude, 0.0)
+        assertEquals(2, lines[0].runs.single().size)
+        assertEquals(28.54, lines[0].runs.single()[0].latitude, 0.0)
+        assertEquals(-81.38, lines[0].runs.single()[0].longitude, 0.0)
         assertNull(lines[0].color)
     }
 
@@ -361,7 +361,7 @@ class TransitTests {
         return RegionalTransit(
             stations = (39 downTo 0).map { stop(it, "rail") },
             busStops = (39 downTo 0).map { stop(it, "bus") },
-            lines = listOf(TransitPolyline("sunrail:SR:0", TransitColors.forMode("rail"), listOf(orlando, LatLng(28.6, -81.37)))),
+            lines = listOf(TransitPolyline("sunrail:SR:0", TransitColors.forMode("rail"), listOf(listOf(orlando, LatLng(28.6, -81.37))))),
         )
     }
 
@@ -922,7 +922,7 @@ class TransitTests {
         val fresh = directory.state.value.lines.single()
         assertEquals("sunrail:SR:0", fresh.key)
         assertEquals(0xFF00AA00.toInt(), fresh.color)
-        assertEquals(3, fresh.points.size)
+        assertEquals(3, fresh.runs.single().size)
         assertEquals(LatLng(28.5410, -81.3806), directory.state.value.stations.single().coordinate)
 
         // Fresh now: nothing more is asked, and the next square over draws the same new line object.
@@ -984,7 +984,7 @@ class TransitTests {
         assertTrue(directory.state.value.lines.any { it.key == "sunrail:SR:0" })
         directory.cameraChanged(orlando, 20_000.0, enabled = true)
         assertSame(refreshed, directory.state.value.lines.single())
-        assertEquals(3, directory.state.value.lines.single().points.size)
+        assertEquals(3, directory.state.value.lines.single().runs.single().size)
     }
 
     @Test fun aReplyWithRowsButNoneUsableIsAFailureNotAnEmptySquare() {
@@ -1068,10 +1068,24 @@ class TransitTests {
         assertTrue(runCatching { TransitNetwork.parseStops(offEarth) }.exceptionOrNull() is TransitNetwork.UnusableReply)
 
         fun line(id: String, path: String) = """{"agency":"hart","line_id":"$id","name":"L","mode":"tram","path":$path}"""
-        // A bad point is dropped from its line; a line left with fewer than two cannot be drawn.
-        val lines = TransitNetwork.parseLines("[${line("a", "[[-82.45,27.95],[-82.45,279.5],[-182.44,27.96],[-82.43,27.97]]")},${line("b", "[[-82.45,27.95],[27.95,-182.45]]")}]")
+        // A bad point at an end is dropped from its line; a line left without two good points
+        // in a row cannot be drawn.
+        val lines = TransitNetwork.parseLines("[${line("a", "[[-82.45,279.5],[-82.45,27.95],[-82.43,27.97],[-182.44,27.96]]")},${line("b", "[[-82.45,27.95],[27.95,-182.45]]")}]")
         assertEquals(listOf("hart:a"), lines.map { it.key })
-        assertEquals(listOf(LatLng(27.95, -82.45), LatLng(27.97, -82.43)), lines.single().coordinates)
+        assertEquals(listOf(listOf(LatLng(27.95, -82.45), LatLng(27.97, -82.43))), lines.single().runs)
+        // A bad point in the middle cuts the line there. The points either side of it are never
+        // joined: here each is left alone, so nothing of the line can be drawn.
+        val holed = "[${line("a", "[[-82.45,27.95],[-82.45,279.5],[-182.44,27.96],[-82.43,27.97]]")}]"
+        assertTrue(runCatching { TransitNetwork.parseLines(holed) }.exceptionOrNull() is TransitNetwork.UnusableReply)
+        // With enough left either side it is two stretches; a pair that is not a pair cuts it too.
+        val twoRuns = TransitNetwork.parseLines("[${line("a", "[[-82.45,27.95],[-82.44,27.96],[-82.43],[-82.42,27.98],[-82.41,27.99],[-82.40,28.00],[-82.39,95.0],[-82.38,28.02]]")}]")
+        assertEquals(
+            listOf(
+                listOf(LatLng(27.95, -82.45), LatLng(27.96, -82.44)),
+                listOf(LatLng(27.98, -82.42), LatLng(27.99, -82.41), LatLng(28.00, -82.40)),
+            ),
+            twoRuns.single().runs,
+        )
         // Latitude and longitude the wrong way round, for every point: nothing to draw.
         val swapped = "[${line("a", "[[27.95,-182.45],[27.96,-182.44]]")},${line("b", "[[27.95,95.0],[27.96,96.0]]")}]"
         assertTrue(runCatching { TransitNetwork.parseLines(swapped) }.exceptionOrNull() is TransitNetwork.UnusableReply)
@@ -1227,6 +1241,60 @@ class TransitTests {
         // The same key in both is the same stop, whatever it is called.
         val sameKey = TransitPlanner.merged(listOf(dot("k", "Ours", at(500.0))), listOf(dot("k", "Theirs", at(10.0))), center, 5)
         assertEquals(listOf("Ours"), sameKey.map { it.name })
+    }
+
+    @Test fun aLineWithABadPointInItsMiddleIsDrawnAsTwoStretchesWithNoSegmentAcrossTheGap() = runTest {
+        val db = FakeDatabase()
+        // Six points up SunRail's line; the third is not a place on Earth.
+        db.lines = """[{"agency":"sunrail","line_id":"SR:0","name":"SunRail","mode":"rail",
+            "path":[[-81.38,28.54],[-81.38,28.55],[-81.38,2856.0],[-81.38,28.57],[-81.38,28.58],[-81.38,28.59]]}]"""
+        val directory = db.directory(this)
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        runCurrent()
+        val scene = TransitPlanner.scene(orlando, 20_000.0, null, null, directory.state.value)
+        val line = scene.regionalLines.single()
+        assertEquals("sunrail:SR:0", line.key)
+        assertEquals(
+            listOf(
+                listOf(LatLng(28.54, -81.38), LatLng(28.55, -81.38)),
+                listOf(LatLng(28.57, -81.38), LatLng(28.58, -81.38), LatLng(28.59, -81.38)),
+            ),
+            line.runs,
+        )
+        // Every segment drawn joins two points that were neighbours in the path: none spans
+        // the 2.2 km the bad point left open.
+        val segments = line.runs.flatMap { it.zipWithNext() }
+        assertEquals(3, segments.size)
+        assertTrue(segments.all { (a, b) -> Geo.distance(a, b) < 1_200.0 })
+        assertTrue(segments.none { (a, b) -> a == LatLng(28.55, -81.38) && b == LatLng(28.57, -81.38) })
+    }
+
+    @Test fun aStationBothSourcesCarryIsStillDrawnWhenTheSubwaysOwnCapLeavesItsSubwayRecordOut() {
+        val cap = TransitNetwork.MAX_SUBWAY_STATIONS_DRAWN
+        // One more subway station than New York's own cap allows, marching north 30 m apart...
+        val stations = (1..cap + 1).map { com.kovamaps.android.data.transit.SubwayStation("s$it", "Station $it", north(it * 30.0), listOf("1")) }
+        val crowded = MtaRail(emptyList(), stations, emptyList())
+        fun twin(i: Int) = TransitStop("njt", "NJ Transit", "twin$i", "STATION $i", north(i * 30.0 + 5.0).latitude, north(i * 30.0 + 5.0).longitude, "rail")
+        // ...and the database's own rows for the nearest of them and for the one past the cap.
+        val regional = RegionalTransit(stations = listOf(twin(1), twin(cap + 1)))
+        val scene = TransitPlanner.scene(timesSquare, 800.0, crowded, null, regional)
+
+        assertEquals((1..cap).map { "subway:s$it" }, scene.stations.filter { it.kind == TransitDotKind.SUBWAY_STATION }.map { it.key })
+        // The farthest station's subway record lost its place to the cap. Its other record
+        // must not go with it: the station is on the map, once.
+        assertEquals(listOf("station:njt:twin${cap + 1}"), scene.stations.filter { it.kind == TransitDotKind.REGIONAL_STATION }.map { it.key })
+        assertEquals(1, scene.stations.count { it.name.equals("Station ${cap + 1}", ignoreCase = true) })
+        // A station whose subway record is drawn is still drawn once, as that record.
+        assertEquals(1, scene.stations.count { it.name.equals("Station 1", ignoreCase = true) })
+        assertEquals(cap + 1, scene.stations.size)
+        val distances = scene.stations.map { Geo.distance(timesSquare, it.position) }
+        assertEquals(distances.sorted(), distances)
+
+        // The shared cap still holds: with it full of nearer stops the twin gets no place either.
+        val fillers = (1..TransitNetwork.MAX_STATIONS_DRAWN).map { TransitStop("njt", "NJ Transit", "f$it", "Filler $it", north(it * 2.0, 40.0).latitude, north(it * 2.0, 40.0).longitude, "rail") }
+        val full = TransitPlanner.scene(timesSquare, 800.0, crowded, null, RegionalTransit(stations = fillers + twin(cap + 1)))
+        assertEquals(TransitNetwork.MAX_STATIONS_DRAWN, full.stations.size)
+        assertTrue(full.stations.none { it.key == "station:njt:twin${cap + 1}" })
     }
 
     @Test fun nearNewYorksEdgeTheTwoSourcesShareOneCapNearestFirstWithNoStopTwice() {

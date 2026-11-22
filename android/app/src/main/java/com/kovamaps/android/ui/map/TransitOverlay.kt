@@ -176,18 +176,23 @@ fun TransitOverlay(state: TransitOverlayState, darkMap: Boolean = isSystemInDark
 private fun TransitLines(lines: List<TransitPolyline>, widthPx: Float, darkMap: Boolean) {
     lines.forEach { line ->
         key(line.key) {
-            // The points are converted once per line, not on every pass.
-            val points = remember(line.points) { line.points.map { GLatLng(it.latitude, it.longitude) } }
             val color = remember(line.color, darkMap) { Color(TransitColors.legible(line.color, darkMap)) }
-            Polyline(
-                points = points,
-                color = color,
-                width = widthPx,
-                zIndex = LINE_Z_INDEX,
-                jointType = JointType.ROUND,
-                startCap = remember { RoundCap() },
-                endCap = remember { RoundCap() },
-            )
+            // One polyline per stretch: a gap in the path stays a gap on the map.
+            line.runs.forEachIndexed { index, run ->
+                key(index) {
+                    // The points are converted once per stretch, not on every pass.
+                    val points = remember(run) { run.map { GLatLng(it.latitude, it.longitude) } }
+                    Polyline(
+                        points = points,
+                        color = color,
+                        width = widthPx,
+                        zIndex = LINE_Z_INDEX,
+                        jointType = JointType.ROUND,
+                        startCap = remember { RoundCap() },
+                        endCap = remember { RoundCap() },
+                    )
+                }
+            }
         }
     }
 }

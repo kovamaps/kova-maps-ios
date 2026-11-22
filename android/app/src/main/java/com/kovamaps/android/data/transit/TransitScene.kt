@@ -180,56 +180,66 @@ object TransitPlanner {
      * carry are found first, among all of them, and each is counted once, as [first]'s record;
      * only then is the cap applied, so a repeat never costs a nearer stop its place.
      *
-     * Which stops are one stop is decided one to one. The same key is the same stop. Failing
-     * that, a pair with the same name within [SAME_STOP_METERS] of each other is, and each stop
-     * can be in one pair only: the closest pairs are made first, so one of [first]'s stops stands
-     * for the single nearest of [second]'s that shares its name and no more. Two platforms of
-     * [second] that sit either side of one stop of [first] are two stops, and the farther is
-     * drawn. Only a pair from different sources is ever taken for one stop: two stops in one
-     * feed that share a name are the two sides of a street or two bays of a terminal.
+     * Which stops are one stop is decided one to one, by name and place: a pair with the same
+     * name within [SAME_STOP_METERS] of each other is one stop, and each stop can be in one
+     * pair only. The closest pairs are made first, so one of [first]'s stops stands for the
+     * single nearest of [second]'s that shares its name and no more. Two platforms of [second]
+     * that sit either side of one stop of [first] are two stops, and the farther is drawn. Only
+     * a pair from different sources is ever taken for one stop: two stops in one feed that
+     * share a name are the two sides of a street or two bays of a terminal.
+     *
+     * There is no id to match on instead. New York's bundled stops carry the MTA's own GTFS
+     * ids; the database's carry another agency's, as "agency:stop_id", and it holds no MTA
+     * feed, so the same station never has the same id in both. (Their marker keys could not
+     * meet either: each source's are under its own prefix.) Two candidates that do arrive with
+     * one key are still drawn once, as [first]'s, because a key is one marker on the map.
+     *
+     * A stop of [first] left out by [firstLimit] stands for nothing: its twin in [second] is
+     * then an ordinary stop of [second] and takes a place by its distance like any other, so a
+     * station both sources carry is never lost to both.
      */
     internal fun unique(first: List<Candidate>, second: List<Candidate>, limit: Int, firstLimit: Int = limit): List<Candidate> {
         if (second.isEmpty()) return first.take(minOf(limit, firstLimit))
         if (first.isEmpty()) return second.take(limit)
-        val firstKeys = first.mapTo(HashSet()) { it.key }
-        val sharedKeys = HashSet<String>()
-        val open = second.filter { dot -> (dot.key !in firstKeys).also { if (!it) sharedKeys += dot.key } }
+        // For each of [second]'s stops, the stop of [first] it repeats, or -1.
+        val repeats = IntArray(second.size) { -1 }
+        val firstByKey = HashMap<String, Int>()
+        first.forEachIndexed { index, dot -> firstByKey.putIfAbsent(dot.key, index) }
+        val keyed = BooleanArray(first.size)
+        second.forEachIndexed { index, dot -> firstByKey[dot.key]?.let { repeats[index] = it; keyed[it] = true } }
 
         val openByName = HashMap<String, MutableList<Int>>()
-        open.forEachIndexed { index, dot -> if (dot.name.isNotBlank()) openByName.getOrPut(dot.name.lowercase()) { ArrayList() } += index }
+        second.forEachIndexed { index, dot ->
+            if (repeats[index] < 0 && dot.name.isNotBlank()) openByName.getOrPut(dot.name.lowercase()) { ArrayList() } += index
+        }
         class Twin(val ours: Int, val theirs: Int, val metres: Double)
         val twins = ArrayList<Twin>()
         first.forEachIndexed { index, dot ->
-            if (dot.name.isBlank() || dot.key in sharedKeys) return@forEachIndexed
+            if (dot.name.isBlank() || keyed[index]) return@forEachIndexed
             for (other in openByName[dot.name.lowercase()].orEmpty()) {
-                val metres = Geo.distance(dot.position, open[other].position)
+                val metres = Geo.distance(dot.position, second[other].position)
                 if (metres <= SAME_STOP_METERS) twins += Twin(index, other, metres)
             }
         }
         // Closest pairs first; the sort is stable, so equal distances go by the lists' own order.
         twins.sortBy { it.metres }
         val paired = BooleanArray(first.size)
-        val repeat = BooleanArray(open.size)
         for (twin in twins) {
-            if (paired[twin.ours] || repeat[twin.theirs]) continue
+            if (paired[twin.ours] || repeats[twin.theirs] >= 0) continue
             paired[twin.ours] = true
-            repeat[twin.theirs] = true
+            repeats[twin.theirs] = twin.ours
         }
-        val others = open.filterIndexed { index, _ -> !repeat[index] }
+        // [first] is nearest first, so its cap keeps exactly its first [firstLimit]. A repeat
+        // of one of those is not drawn; a repeat of one past the cap is, in its place.
+        val ours = if (first.size > firstLimit) first.subList(0, firstLimit) else first
+        val others = second.filterIndexed { index, _ -> repeats[index] < 0 || repeats[index] >= firstLimit }
 
         // Both are nearest first already; at equal distances [first]'s stop stays ahead.
-        val out = ArrayList<Candidate>(minOf(limit, first.size + others.size))
+        val out = ArrayList<Candidate>(minOf(limit, ours.size + others.size))
         var a = 0
         var b = 0
-        var fromFirst = 0
-        while (out.size < limit && (a < first.size || b < others.size)) {
-            if (b >= others.size || (a < first.size && first[a].distance <= others[b].distance)) {
-                // Past its own cap a stop of [first] is not drawn, and neither is its repeat.
-                if (fromFirst < firstLimit) { out += first[a]; fromFirst++ }
-                a++
-            } else {
-                out += others[b++]
-            }
+        while (out.size < limit && (a < ours.size || b < others.size)) {
+            out += if (b >= others.size || (a < ours.size && ours[a].distance <= others[b].distance)) ours[a++] else others[b++]
         }
         return out
     }

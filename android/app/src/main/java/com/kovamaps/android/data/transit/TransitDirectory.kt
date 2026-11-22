@@ -20,8 +20,13 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URLEncoder
 
-/** A line ready to draw: who it is, its colour and where it runs. Built once per line. */
-data class TransitPolyline(val key: String, val color: Int, val points: List<LatLng>)
+/**
+ * A line ready to draw: who it is, its colour and where it runs. Built once per line.
+ *
+ * [runs] are its stretches, each drawn as its own polyline and never joined to the next: a path
+ * with a point missing from its middle is two stretches with a gap, not one with a made-up segment.
+ */
+data class TransitPolyline(val key: String, val color: Int, val runs: List<List<LatLng>>)
 
 /** What the database has given us for the part of the world the map is looking at. */
 data class RegionalTransit(
@@ -152,7 +157,7 @@ class TransitDirectory(
     private fun intern(lines: List<TransitLine>, asOf: Long): List<TransitPolyline> {
         val replaced = HashMap<String, TransitPolyline>()
         val result = lines.map { line ->
-            val made = TransitPolyline(line.key, TransitColors.line(line.color, line.mode), line.coordinates)
+            val made = TransitPolyline(line.key, TransitColors.line(line.color, line.mode), line.runs)
             val held = linesByKey[line.key]
             val heldAsOf = lineAsOf[line.key]
             when {

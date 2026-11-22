@@ -55,12 +55,26 @@ data class TransitLine(
     val key: String get() = "$agency:$lineId"
 
     /**
-     * Built once; a pair with fewer than two numbers is dropped, as on iOS, and so is one that
-     * is not a place on Earth (a latitude of 2,854, the two numbers swapped the wrong way for
-     * the western hemisphere): one such point would send the line off across the map.
+     * The path as the stretches that can be drawn, built once. A pair with fewer than two
+     * numbers is not a point, and neither is one that is not a place on Earth (a latitude of
+     * 2,854, the two numbers swapped the wrong way for the western hemisphere): drawn, it would
+     * send the line off across the map. The line is cut there, never closed up: the points
+     * either side of a bad one were not neighbours, and joining them would draw track where
+     * there is none. A stretch needs two points, so a good point alone between two bad ones is
+     * not drawn at all.
      */
     @Transient
-    val coordinates: List<LatLng> = path.mapNotNull { if (it.size >= 2 && TransitNetwork.isUsable(it[1], it[0])) LatLng(it[1], it[0]) else null }
+    val runs: List<List<LatLng>> = buildList {
+        var run = ArrayList<LatLng>()
+        fun close() {
+            if (run.size >= 2) add(run)
+            run = ArrayList()
+        }
+        for (pair in path) {
+            if (pair.size >= 2 && TransitNetwork.isUsable(pair[1], pair[0])) run.add(LatLng(pair[1], pair[0])) else close()
+        }
+        close()
+    }
 }
 
 /** Where a feature is backed by data that only exists for one area. */
@@ -220,11 +234,11 @@ object TransitNetwork {
         return stops.distinctBy { it.key }
     }
 
-    /** As [parseStops]; a line with fewer than two usable points cannot be drawn and counts as unusable. */
+    /** As [parseStops]; a line without two usable points in a row cannot be drawn and counts as unusable. */
     fun parseLines(text: String): List<TransitLine> {
         val rows = json.parseToJsonElement(text) as JsonArray
         val lines = rows.mapNotNull { runCatching { json.decodeFromJsonElement<TransitLine>(it) }.getOrNull() }
-            .filter { it.coordinates.size >= 2 }
+            .filter { it.runs.isNotEmpty() }
         if (lines.isEmpty() && rows.isNotEmpty()) throw UnusableReply(rows.size)
         return lines.distinctBy { it.key }
     }
