@@ -493,7 +493,7 @@ struct MapScreen: View {
             }
             viewModel.onLocationUpdate = { location in
                 if navigationViewModel.isActive {
-                    navigationViewModel.update(with: location)
+                    navigationViewModel.update(with: location, prescreened: true)
                     if navigationViewModel.travelMode == .automobile {
                         // Looked up where the car is on the route, not at the raw fix: the limits
                         // are stored along the road's centreline, and a fix two lanes over on a
@@ -2286,7 +2286,7 @@ struct MapScreen: View {
         }
         viewModel.beginBackgroundTracking(driving: mode == .automobile)
         if let location = viewModel.currentLocation {
-            navigationViewModel.update(with: location)
+            navigationViewModel.update(with: location, prescreened: true)
         }
         if mode == .automobile {
             // A saved route may predate matching onto the map's roads (build 53), and its

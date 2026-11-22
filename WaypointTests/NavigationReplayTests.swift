@@ -751,9 +751,9 @@ final class NavigationReplayTests: XCTestCase {
         XCTAssertEqual(outcome.reroutes, 0)
     }
 
-    /// The router answers twice with the route already driven: the second time it is taken, so
-    /// the trip is not left unsnapped and waiting. A stale answer asks again at once.
-    func testRepeatedSameRouteAnswersAreAdoptedTheSecondTime() {
+    /// The router answers with the route already driven: never adopted (no "Rerouting" onto an
+    /// identical line), and the car is held on the route. A stale answer is told apart.
+    func testSameRouteAnswersHoldTheCarAndAreNeverAdopted() {
         let path = straight
         let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
         let navigation = NavigationViewModel()
@@ -766,7 +766,8 @@ final class NavigationReplayTests: XCTestCase {
         let same = RouteOption(coordinates: [at(500, 3), at(3_000, 3)], travelTime: 100, distanceMeters: 2_500, summary: "", transitSteps: [])
         XCTAssertEqual(navigation.rerouteVerdict(for: same), .same)
         navigation.keptCurrentRoute(.same)
-        XCTAssertEqual(navigation.rerouteVerdict(for: same), .adopt, "the second time running")
+        XCTAssertEqual(navigation.rerouteVerdict(for: same), .same, "the second time too")
+        XCTAssertTrue(navigation.isSnapped)
         let elsewhere = RouteOption(coordinates: [at(500, 400), at(1_500, 400)], travelTime: 100, distanceMeters: 1_000, summary: "", transitSteps: [])
         XCTAssertEqual(navigation.rerouteVerdict(for: elsewhere), .stale)
     }
@@ -783,7 +784,8 @@ final class NavigationReplayTests: XCTestCase {
         navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
                                            course: 90, speed: 20, timestamp: now))
         let origin = try XCTUnwrap(navigation.rerouteOrigin(latency: 2))
-        let expected = at(540, 0)
+        // Advanced along the car's course, 30 m at most.
+        let expected = at(530, 0)
         XCTAssertLessThan(CLLocation(latitude: origin.coordinate.latitude, longitude: origin.coordinate.longitude)
             .distance(from: CLLocation(latitude: expected.latitude, longitude: expected.longitude)), 5)
     }
@@ -888,5 +890,135 @@ final class NavigationReplayTests: XCTestCase {
         navigation.rerouter.request(.offRoute)
         try? await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(spoken.filter { $0.hasPrefix("Couldn't find") || $0.hasPrefix("You're offline") }.count, 1, "not again within a minute")
+    }
+
+    // MARK: Review round 2 (Opus, Fable)
+
+    /// The router keeps answering from a road the car is not on (it is crossing a car park):
+    /// every answer stale. The trip asks again at once once, then no more than every five
+    /// seconds, not on every fix.
+    func testStaleAnswersDoNotLoop() async {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        var asked = 0
+        navigation.rerouter.fetch = { request in
+            asked += 1
+            // Starts where asked, heading back the way the car came: an answer for where it was.
+            let o = request.origin
+            return RouteOption(coordinates: [o, CLLocationCoordinate2D(latitude: o.latitude, longitude: o.longitude - 0.01)],
+                               travelTime: 100, distanceMeters: 800, summary: "", transitSteps: [])
+        }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 10, timestamp: now))
+        // Driving north-east, away from the route, for 30 s.
+        for t in 1...30 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(500 + Double(t) * 7, Double(t) * 7), altitude: 0, horizontalAccuracy: 5,
+                                               verticalAccuracy: 5, course: 45, speed: 10, timestamp: now))
+            await Task.yield(); await Task.yield()
+        }
+        XCTAssertGreaterThanOrEqual(asked, 2)
+        XCTAssertLessThanOrEqual(asked, 7, "not a request on every fix")
+    }
+
+    /// GPS bias with no outage (city multipath, 70 m off at 15 m accuracy): the trip asks once,
+    /// the router answers with the route already driven, and the car is then held on it as a
+    /// parallel offset. No "Rerouting" onto an identical line, and it keeps moving along.
+    func testSameRouteAnswerHoldsTheCarOnTheRoute() async {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        var spoken: [String] = []
+        navigation.onAnnouncement = { spoken.append($0) }
+        navigation.rerouter.fetch = { [self] request in
+            // The router puts the car on its road: the route from abreast of the car onwards.
+            let east = (request.origin.longitude - self.origin.longitude) * 111_320 * cos(self.origin.latitude * .pi / 180)
+            return RouteOption(coordinates: stride(from: east, through: 3_000, by: 20).map { self.at($0, 0) },
+                               travelTime: 100, distanceMeters: 3_000 - east, summary: "", transitSteps: [])
+        }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        let fixes = trace(path, speed: { _ in 15 }, hz: 1, duration: 90, faults: Faults(offset: { $0 < 10 ? 0 : 70 }, accuracy: { _ in 15 }))
+        var remainingAt80 = 0.0
+        for fix in fixes {
+            now = base.addingTimeInterval(fix.time)
+            navigation.update(with: fix.location)
+            for _ in 0..<3 { await Task.yield() }
+            if abs(fix.time - 80) < 0.01 { remainingAt80 = navigation.remainingDistance }
+        }
+        XCTAssertFalse(spoken.contains("Rerouting"), "never onto an identical line: \(spoken)")
+        XCTAssertTrue(navigation.isSnapped)
+        XCTAssertEqual(remainingAt80, 3_000 - 15 * 80, accuracy: 80, "kept moving along the route")
+    }
+
+    /// Dead reckoning alone never arrives: traffic stopped in a tunnel 300 m before the end.
+    func testDeadReckoningAloneNeverArrives() {
+        let path = Path([(0, 0), (1_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 1_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(1_000, 0))
+        navigation.update(with: CLLocation(coordinate: at(700, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 15, timestamp: now))
+        for t in stride(from: 0.5, through: 60, by: 0.5) { now = base.addingTimeInterval(t); navigation.coast(at: now) }
+        XCTAssertLessThan(navigation.remainingDistance, 30, "dead reckoned to the end")
+        XCTAssertFalse(navigation.hasAnnouncedArrival, "but not arrived on that alone")
+    }
+
+    /// A relocation believed by the phone's filter, from a fix with no speed of its own: the
+    /// distance jumped is not the car's speed.
+    func testBelievedJumpDoesNotBecomeSpeed() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: now), prescreened: true)
+        now = now.addingTimeInterval(2)
+        navigation.update(with: CLLocation(coordinate: at(1_500, 0), altitude: 0, horizontalAccuracy: 20, verticalAccuracy: 5,
+                                           course: -1, speed: -1, timestamp: now), prescreened: true)
+        XCTAssertLessThan(navigation.currentSpeed ?? 0, 30)
+    }
+
+    /// GPS bias on a bridge after the approach tunnel, then a crawl in traffic: the offset is
+    /// held through the crawl (no course to judge by is not a reason to end it).
+    func testParallelOffsetHoldsThroughACrawl() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let speed: (Double) -> Double = { $0 > 45 && $0 < 70 ? 1 : 20 }
+        let fixes = trace(path, speed: speed, hz: 1, duration: 100, faults: Faults(
+            offset: { $0 > 30 ? 150 : 0 }, dropped: { $0 > 16 && $0 < 30 }))
+        let (outcome, navigation) = replay(r, fixes)
+        XCTAssertEqual(outcome.reroutes, 0)
+        XCTAssertTrue(navigation.isSnapped)
+        XCTAssertLessThanOrEqual(outcome.snapToggles, 1)
+    }
+
+    /// A wrong turn at city speed: rerouted by direction within about four seconds, not after
+    /// the car is 45 m down the wrong street.
+    func testWrongTurnAtCitySpeedReroutesQuickly() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let drive = Path([(0, 0), (500, 0), (500, 500)])
+        let fixes = trace(drive, speed: { _ in 10 }, hz: 1, duration: 70)
+        var firstReroute: Double?
+        _ = replay(r, fixes) { t, navigation in
+            if firstReroute == nil, navigation.offRouteRerouteCount > 0 { firstReroute = t }
+        }
+        XCTAssertNotNil(firstReroute)
+        // The first fix beyond the snap radius facing off the route, then three seconds of them.
+        XCTAssertLessThanOrEqual((firstReroute ?? 99) - 50, 6, "within a few seconds of the turn at 50 s")
     }
 }

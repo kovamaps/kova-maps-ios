@@ -200,6 +200,14 @@ final class LaneGuidanceService {
     /// Arms Mapbox could not match to the route's junction (the trace matched elsewhere, or the
     /// junction's ways disagreed with the route's): not asked again for a week, so an unmatched
     /// arm is not billed on every drive, but not written off for a month either.
+    /// A Mapbox row that lights nothing this turn uses: not asked again for a day (keyed on the
+    /// junction, the arms and the turn), so a junction whose row never fits is not billed on
+    /// every drive past it.
+    private static let rowFailsTurnCache = DiskCache<Bool>(
+        name: "lane-guidance-row-fails-turn-v1",
+        ttl: 24 * 3600,
+        retention: 24 * 3600
+    )
     private static let notMatchedCache = DiskCache<Bool>(
         name: "lane-guidance-unmatched-v1",
         ttl: 7 * 24 * 3600,
@@ -405,6 +413,7 @@ final class LaneGuidanceService {
     private func warm(_ junction: Junction) async {
         if let cached = await Self.laneCache.cached(forKey: junction.cacheKey), cached.isFresh { return }
         if await Self.notMatchedCache.cached(forKey: junction.cacheKey)?.isFresh == true { return }
+        if await Self.rowFailsTurnCache.cached(forKey: junction.cacheKey)?.isFresh == true { return }
         // Mapbox only: OpenStreetMap's four-second slot is kept for the junction being
         // approached, which asks it itself if Mapbox has nothing. Only a usable row is stored:
         // Mapbox's "no lanes" alone is not the final answer for a turn OSM may paint.
@@ -423,8 +432,14 @@ final class LaneGuidanceService {
         let maneuver: String?
         let bearing: CLLocationDirection?
         let cacheKey: String
-        /// Degrees the route bends at the junction, 60 m on: negative left, positive right.
-        var bend: Double { Self.signedBend(from: trace.inBearing, to: trace.sideBearing) }
+        /// Degrees the route bends at the junction: negative left, positive right. The larger of
+        /// the bend 60 m on and 200 m on, so a tapered exit (a few degrees at first) reads as
+        /// the turn it becomes.
+        var bend: Double {
+            let near = Self.signedBend(from: trace.inBearing, to: trace.sideBearing)
+            let far = Self.signedBend(from: trace.inBearing, to: trace.outBearing)
+            return abs(far) > abs(near) ? far : near
+        }
 
         static func signedBend(from a: Double, to b: Double) -> Double {
             var bend = b - a
@@ -473,6 +488,8 @@ final class LaneGuidanceService {
         var mapboxRowWrong = false
         if await Self.notMatchedCache.cached(forKey: junction.cacheKey)?.isFresh == true {
             mapboxUnmatched = true
+        } else if await Self.rowFailsTurnCache.cached(forKey: junction.cacheKey)?.isFresh == true {
+            mapboxRowWrong = true
         } else {
             switch await mapboxShared(junction) {
             case .lanes(let raw) where Self.isRenderable(raw) && !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty:
@@ -482,6 +499,7 @@ final class LaneGuidanceService {
                 // on the short backoff rather than written off for a week.
                 SpeedLimitService.diag("lanes mapbox row fails the turn \(junction.maneuver ?? "-"): \(raw)")
                 mapboxRowWrong = true
+                await Self.rowFailsTurnCache.store(true, forKey: junction.cacheKey)
             case .noLanes:
                 lookup = .answered(nil)
             case .notMatched:
@@ -1354,6 +1372,10 @@ final class LaneGuidanceService {
         let anySlightPainted = slight.map { kind in parsed.contains { $0.contains(kind) } } ?? false
         if slight != nil, !anySlightPainted {
             guard let bend, abs(bend) < 10 else { return [] }
+            // A lane painted only for the turn's side (an exit-only lane) says the slight turn
+            // is that lane's, not the through lanes': no strip rather than the wrong lanes lit.
+            let sideOnly: Set<Indication> = wanted == "TURN_SLIGHT_LEFT" ? [.left, .slightLeft, .sharpLeft] : [.right, .slightRight, .sharpRight]
+            if parsed.contains(where: { !$0.isEmpty && $0.allSatisfy(sideOnly.contains) }) { return [] }
         }
         let lanes = parsed.enumerated().map { index, indications in
             let filled = indications.isEmpty ? [Indication.none] : indications

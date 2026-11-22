@@ -153,7 +153,7 @@ final class TripRerouter {
                 self.isQueued = true
                 self.queuedTrip = generation
             } else if live, navigation.tripGeneration == generation {
-                let verdict = route.map { mayKeep ? navigation.rerouteVerdict(for: $0) : .adopt } ?? .adopt
+                let verdict = route.map { mayKeep ? navigation.rerouteVerdict(for: $0, origin: request.origin) : .adopt } ?? .adopt
                 if route != nil, verdict != .adopt {
                     // The car was never really off it (the same route), or the answer is for
                     // where it was (stale; asked again at once).

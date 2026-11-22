@@ -8,7 +8,7 @@ struct NavigationMotionPredictor {
     private var velocity = (lat: 0.0, lon: 0.0)
     private(set) var speed = 0.0
     /// The gap between the last two fixes. On the route, the dot is carried along it for up
-    /// to a little more than that (six seconds at most), so slow fix rates still glide; off the
+    /// to a little more than that (2.5 seconds at most), so slow fix rates still glide; off the
     /// route, never past 1.6 s, where a straight-line guess turns into a wrong one.
     private var interval = 1.0
 
@@ -80,7 +80,10 @@ struct NavigationMotionPredictor {
     }
 
     private func horizon(for fix: MapboxPuckState) -> Double {
-        fix.predictionPath.count > 1 ? min(6, max(1.6, interval * 1.2)) : 1.6
+        // 2.5 s at most: further, a car that stopped at a light between slow fixes is drawn
+        // well past the stop line and snaps back. Through a tunnel the trip itself moves the
+        // dot on (dead reckoning), so this need not.
+        fix.predictionPath.count > 1 ? min(2.5, max(1.6, interval * 1.2)) : 1.6
     }
 
     func bearing(at time: Date) -> Double? {
