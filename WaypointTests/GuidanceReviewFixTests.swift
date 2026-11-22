@@ -164,6 +164,40 @@ final class LaneVerificationTests: XCTestCase {
         }
     }
 
+    /// A normal four-leg divided crossing: at the far carriageway straight on is open too. The
+    /// entry node's row is still this turn's.
+    func testFourLegDividedCrossingLendsItsRow() throws {
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let exit = (1...15).map { at(-Double($0) * 20, 300) }
+        let junction = at(0, 300)
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
+        let leftLanes = #"[{"valid":true,"indications":["left"]},{"valid":false,"indications":["straight"]}]"#
+        let data = response([
+            node(at(0, 275), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: leftLanes, entry: [true, true, false, false]),
+            node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [true, false, false, true]),
+        ])
+        XCTAssertEqual(try LaneGuidanceService.mapboxRaw(from: data, at: junction, trace: trace), "mapbox:left*|straight")
+    }
+
+    /// Tracepoints dropped where the arms part prove nothing: inconclusive, not this arm's row.
+    func testDroppedTracepointsPastTheJunctionAreInconclusive() throws {
+        let turn = rightTurn
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
+        let snapped = trace.path.enumerated().map { index, point -> String in
+            index > trace.path.count / 2 ? "null" : #"{"location":[\#(point.longitude),\#(point.latitude)]}"#
+        }.joined(separator: ",")
+        let data = Data(#"{"code":"Ok","tracepoints":[\#(snapped)],"matchings":[{"legs":[{"steps":[{"intersections":[\#(node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes))]}]}]}]}"#.utf8)
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive)
+        }
+    }
+
+    /// At a divided crossing the painted approach may end at the near carriageway, 20 m back.
+    @MainActor func testApproachEndingAtTheNearCarriagewayIsTheApproach() {
+        let approach = way(["turn:lanes": "left|through", "oneway": "yes"], [at(0, 100), at(0, 280)])
+        XCTAssertEqual(LaneGuidanceService.approachLanes(in: [approach], at: at(0, 300), travelling: 0, approach: approachIn), "left|through")
+    }
+
     /// A row with a blank or unknown lit lane is not drawn or stored.
     func testUnrenderableMapboxRowsAreRejected() {
         XCTAssertTrue(LaneGuidanceService.isRenderable("mapbox:straight|straight*|right"))

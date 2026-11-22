@@ -947,17 +947,23 @@ final class NavigationReplayTests: XCTestCase {
                                travelTime: 100, distanceMeters: 3_000 - east, summary: "", transitSteps: [])
         }
         navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
-        let fixes = trace(path, speed: { _ in 15 }, hz: 1, duration: 90, faults: Faults(offset: { $0 < 10 ? 0 : 70 }, accuracy: { _ in 15 }))
-        var remainingAt80 = 0.0
+        let fixes = trace(path, speed: { _ in 15 }, hz: 1, duration: 50, faults: Faults(offset: { $0 < 10 ? 0 : 70 }, accuracy: { _ in 15 }))
+        var heldError: Double?
+        var guidanceWhileHeld = true
         for fix in fixes {
             now = base.addingTimeInterval(fix.time)
             navigation.update(with: fix.location)
             for _ in 0..<3 { await Task.yield() }
-            if abs(fix.time - 80) < 0.01 { remainingAt80 = navigation.remainingDistance }
+            if abs(fix.time - 45) < 0.01, let vehicle = navigation.vehicle {
+                heldError = CLLocation(latitude: vehicle.coordinate.latitude, longitude: vehicle.coordinate.longitude)
+                    .distance(from: CLLocation(latitude: fix.truth.latitude, longitude: fix.truth.longitude))
+                guidanceWhileHeld = navigation.isOnRouteForGuidance
+            }
         }
         XCTAssertFalse(spoken.contains("Rerouting"), "never onto an identical line: \(spoken)")
-        XCTAssertTrue(navigation.isSnapped)
-        XCTAssertEqual(remainingAt80, 3_000 - 15 * 80, accuracy: 80, "kept moving along the route")
+        XCTAssertTrue(navigation.isSnapped, "the puck is held on the route")
+        XCTAssertLessThan(heldError ?? .infinity, 60, "drawn where the car is along the route")
+        XCTAssertFalse(guidanceWhileHeld, "but lanes and the table speed limit wait for fixes that match")
     }
 
     /// Dead reckoning alone never arrives: traffic stopped in a tunnel 300 m before the end.
@@ -1164,5 +1170,82 @@ final class NavigationReplayTests: XCTestCase {
         }
         XCTAssertNotNil(keptAt)
         XCTAssertFalse(navigation.isSnapped, "facing back along the route: not held on it")
+    }
+
+    // MARK: Review round 4 (Sol)
+
+    /// Three answers in a row with no way in from where the car is: the trip keeps its route
+    /// and says so. It never takes an answer that starts behind the car.
+    func testThirdStaleAnswerKeepsTheTrip() async {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        var spoken: [String] = []
+        navigation.onAnnouncement = { spoken.append($0) }
+        navigation.rerouter.fetch = { request in
+            // Starting where asked and heading straight back the way the car came (south-west).
+            let o = request.origin
+            return RouteOption(coordinates: [o, CLLocationCoordinate2D(latitude: o.latitude - 0.006, longitude: o.longitude - 0.008)],
+                               travelTime: 100, distanceMeters: 800, summary: "", transitSteps: [])
+        }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        let tripRoute = navigation.route?.id
+        navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 10, timestamp: now))
+        for t in 1...40 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(500 + Double(t) * 7, Double(t) * 7), altitude: 0, horizontalAccuracy: 5,
+                                               verticalAccuracy: 5, course: 45, speed: 10, timestamp: now))
+            for _ in 0..<3 { await Task.yield() }
+        }
+        XCTAssertEqual(navigation.route?.id, tripRoute, "never took an answer pointing back the way the car came")
+        XCTAssertTrue(spoken.contains { $0.hasPrefix("Couldn't find") || $0.hasPrefix("You're offline") })
+    }
+
+    /// Up a garage ramp on speedless Wi-Fi fixes, still moving: the fixes wander more than half
+    /// their doubt, so no arrival.
+    func testSpeedlessFixesStillMovingDoNotArrive() {
+        let path = Path([(0, 0), (500, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 500, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "Garage", destinationCoordinate: at(500, 60))
+        navigation.update(with: CLLocation(coordinate: at(480, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 3, timestamp: now))
+        for t in 1...25 {
+            now = base.addingTimeInterval(Double(t))
+            // Climbing: 4 m a second, with 70 m fixes.
+            navigation.update(with: CLLocation(coordinate: at(480, 60 + Double(t) * 4 * (t % 2 == 0 ? 10 : -10)), altitude: 0,
+                                               horizontalAccuracy: 70, verticalAccuracy: 50, course: -1, speed: -1, timestamp: now))
+        }
+        XCTAssertFalse(navigation.hasAnnouncedArrival)
+    }
+
+    /// Dead reckoning crossed a turn; GPS comes back with the car stopped 20 m short of it. The
+    /// turn is back on the banner (the same 15 m threshold it advances at), and not said twice.
+    func testRecoveredFixJustShortOfATurnBringsItBack() {
+        let path = Path([(0, 0), (2_000, 0)])
+        let r = route(path, steps: [("Turn right", 0, "TURN_RIGHT"), ("Head south", 1_000, nil), ("Arrive", 2_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        var spoken: [String] = []
+        navigation.onAnnouncement = { spoken.append($0) }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(2_000, 0))
+        navigation.update(with: CLLocation(coordinate: at(900, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: now))
+        for t in stride(from: 0.5, through: 8, by: 0.5) { now = base.addingTimeInterval(t); navigation.coast(at: now) }
+        XCTAssertEqual(navigation.currentStepIndex, 1, "dead reckoning passed the turn")
+        now = base.addingTimeInterval(9)
+        navigation.update(with: CLLocation(coordinate: at(980, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 0, timestamp: now))
+        XCTAssertEqual(navigation.currentStepIndex, 0, "20 m short of the turn: it is the turn ahead again")
+        XCTAssertLessThanOrEqual(spoken.filter { $0 == "Turn right" }.count, 1)
     }
 }

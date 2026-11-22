@@ -158,16 +158,21 @@ final class TripRerouter {
                 } ?? .adopt
                 if route != nil, verdict == .stale, reason == .stopAdded || !mayKeep {
                     // For a place the car has left: asked again from where it is now, with the
-                    // same stops (they are still waiting for a route).
+                    // same stops, on the same schedule as any stale answer (at once, then after
+                    // five seconds); after the third, the stops come off and it is said.
                     SpeedLimitService.diag("reroute answer stale (\(reason)), asking again")
+                    let attempt = navigation.staleAnswers + 1
                     navigation.keptCurrentRoute(.stale)
-                    if !self.isQueued || self.queuedTrip != generation {
-                        self.queuedReason = reason
-                        self.queuedOffRoute = offRoute
-                        self.queuedKeep = keepIfUnchanged
+                    if attempt >= 3 {
+                        self.fail(reason, offRoute: offRoute, taking: carried, from: navigation)
+                    } else {
+                        let delay: TimeInterval = attempt == 1 ? 0 : 5
+                        Task { @MainActor [weak self] in
+                            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                            guard let self, let navigation = self.owner, navigation.tripGeneration == generation else { return }
+                            self.request(reason, keepIfUnchanged: keepIfUnchanged)
+                        }
                     }
-                    self.isQueued = true
-                    self.queuedTrip = generation
                 } else if route != nil, verdict != .adopt {
                     // The car was never really off it (the same route), or the answer is for
                     // where it was (stale; asked again at once).

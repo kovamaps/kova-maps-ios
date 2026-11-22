@@ -92,10 +92,31 @@ final class NavigationViewModel {
     @ObservationIgnored private var previousFixCourse: CLLocationDirection?
     @ObservationIgnored private var courseChange: Double = 0
     /// Stale reroute answers in a row; the second waits instead of asking at once.
-    @ObservationIgnored private var staleAnswers = 0
+    @ObservationIgnored private(set) var staleAnswers = 0
     /// Held on the route after a same-route answer: since when, and the gap then.
     @ObservationIgnored private var heldOnRouteSince: Date?
     @ObservationIgnored private var heldBaseline: Double = 0
+    @ObservationIgnored private var heldStartAlong: Double = 0
+
+    /// Draws the held car on the route at its speed since the hold began. False (and the hold
+    /// ends) once that would reach the next maneuver.
+    @discardableResult
+    private func showHeld(at time: Date) -> Bool {
+        guard let held = heldOnRouteSince else { return false }
+        let along = min(heldStartAlong + max(currentSpeed ?? 0, 0) * max(0, time.timeIntervalSince(held)), geometry.total)
+        if let next = alongOfStep(currentStepIndex + 1), along >= next - 30 {
+            heldOnRouteSince = nil
+            return false
+        }
+        guard let position = geometry.position(atAlong: along) else { return false }
+        isSnapped = true
+        displayAlong = along
+        matchedCoordinate = position.point.coordinate
+        matchedCourse = position.course
+        estimateTimestamp = time
+        redrawIfMoved(to: position.point, newPoint: false)
+        return true
+    }
     @ObservationIgnored private var lastRerouteFailureSaid = Date.distantPast
     @ObservationIgnored private var muteStepSpeech = false
     /// Same-route answers in a row; each waits longer before the trip asks again.
@@ -113,6 +134,8 @@ final class NavigationViewModel {
     @ObservationIgnored private var slowNearEndLast: Date?
     /// The last time a fix showed the car moving (its own credible speed of 1 m/s or more).
     @ObservationIgnored private var lastMovementAt: Date?
+    /// Vague, speedless fixes near the end, for the garage dwell.
+    @ObservationIgnored private var garageSamples: [CLLocation] = []
     @ObservationIgnored private var coastTask: Task<Void, Never>?
     /// Called when dead reckoning moves the car between fixes, so the screens can move their
     /// cameras without waiting for a fix that is not coming (a tunnel).
@@ -382,8 +405,9 @@ final class NavigationViewModel {
 
     /// Whether guidance tied to the route (lane arrows, the next junction) applies right now:
     /// the car is drawn on the route and no fix says it has left it.
-    /// One outlier fix does not take the lane row down (that blinked it); two in a row do.
-    var isOnRouteForGuidance: Bool { isActive && isSnapped && offRouteStreak < 2 && untrustedStreak < 2 }
+    /// One outlier fix does not take the lane row down (that blinked it); two in a row do. Held
+    /// on the route after a same-route answer is not on it for guidance.
+    var isOnRouteForGuidance: Bool { isActive && isSnapped && offRouteStreak < 2 && untrustedStreak < 2 && heldOnRouteSince == nil }
 
     /// Lookups for the junction ahead wait for a clean fix: a single doubtful one pauses them
     /// without taking down what is shown.
@@ -540,6 +564,7 @@ final class NavigationViewModel {
         slowNearEndSince = nil
         slowNearEndLast = nil
         lastMovementAt = nil
+        garageSamples = []
         estimateTimestamp = nil
         rejectedJumps = 0
         untrustedStreak = 0
@@ -879,7 +904,7 @@ final class NavigationViewModel {
         // Every answer, a stop's included, must start near where the car is now (within what it
         // can have driven since asking), facing its way. The third stale answer in a row is
         // taken anyway: the router has nothing nearer (a car park, a road missing from the map).
-        if staleAnswers < 2, let location = currentLocation, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= Self.poorAccuracy {
+        if let location = currentLocation, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= Self.poorAccuracy {
             // The car must be near the start of the answer: within what it can have driven
             // since asking (the fetch takes ten seconds at most), facing the way it runs there.
             // A later leg that loops back near the car is no entry to it.
@@ -913,11 +938,18 @@ final class NavigationViewModel {
         let now = clock()
         switch verdict {
         case .stale:
-            // Asked again at once the first time; a second stale answer in a row waits five
-            // seconds, so a car moving where no road starts (a car park) is not a request loop;
-            // the third is taken.
+            // Asked again at once the first time, after five seconds the second; after a third
+            // the trip keeps its route, says it could not find a new one, and waits the normal
+            // fifteen seconds. An answer with no plausible way in is never taken.
             staleAnswers += 1
-            lastRerouteRequest = staleAnswers >= 2 ? now.addingTimeInterval(5 - 15) : .distantPast
+            switch staleAnswers {
+            case 1: lastRerouteRequest = .distantPast
+            case 2: lastRerouteRequest = now.addingTimeInterval(5 - 15)
+            default:
+                lastRerouteRequest = now
+                staleAnswers = 0
+                sayRerouteFailed()
+            }
         case .same, .adopt:
             staleAnswers = 0
             // The router puts the car on this route. That is not evidence enough to trust the
@@ -934,16 +966,15 @@ final class NavigationViewModel {
             // (which takes no heading) answers with the same route; the car stays off it.
             guard let last = evidence.last, (last.angle ?? 0) < 35, !judgesWrongWay(), let route else { return }
             heldOnRouteSince = last.time
+            heldStartAlong = max(trustedAlong, last.along)
             heldBaseline = evidence.map(\.offset).max() ?? last.offset
             evidence = []
             offRouteStreak = 0
-            untrustedStreak = 0
             isSnapped = true
-            // Drawn where the car is along the route now, not where trust was last frozen
-            // (seconds of evidence and a fetch behind it).
-            let ahead = max(currentSpeed ?? 0, 0) * max(0, now.timeIntervalSince(last.time))
-            setProgress(along: max(trustedAlong, min(last.along + ahead, geometry.total)), at: now, provisional: true,
-                        route: route, estimated: true)
+            _ = route
+            // Drawn where the car is along the route now, not where trust was last frozen; the
+            // trip itself (steps, speech, stops, lanes) waits for fixes that match on their own.
+            showHeld(at: now)
         }
     }
 
@@ -1117,9 +1148,21 @@ final class NavigationViewModel {
                         slowNearEndSince = nil
                         slowNearEndLast = nil
                     }
-                } else if let moving = lastMovementAt, location.timestamp.timeIntervalSince(moving) >= 10 || speed < 1 {
-                    if slowNearEndSince == nil { slowNearEndSince = max(moving, location.timestamp.addingTimeInterval(-10)) }
-                    slowNearEndLast = location.timestamp
+                } else {
+                    // No speed reading: stopped only on the evidence of the fixes themselves,
+                    // several over ten seconds, none more than half its doubt from the first,
+                    // with no gap between them and no reading of movement since the first.
+                    if let last = garageSamples.last, location.timestamp.timeIntervalSince(last.timestamp) > 5 { garageSamples = [] }
+                    garageSamples.append(location)
+                    let first = garageSamples[0]
+                    let still = garageSamples.allSatisfy { $0.distance(from: first) <= 0.5 * min($0.horizontalAccuracy, first.horizontalAccuracy) }
+                    let movedSince = lastMovementAt.map { $0 > first.timestamp } ?? false
+                    if !still || movedSince { garageSamples = [location] }
+                    if garageSamples.count >= 3, let start = garageSamples.first?.timestamp {
+                        if slowNearEndSince == nil { slowNearEndSince = start }
+                        slowNearEndLast = location.timestamp
+                    }
+                    _ = speed
                 }
             }
             checkArrival(of: route, at: location.timestamp, measuring: false)
@@ -1198,15 +1241,14 @@ final class NavigationViewModel {
 
         if trusted { heldOnRouteSince = nil }
         if !trusted, let held = heldOnRouteSince {
-            // Held after a same-route answer: moved on as an estimate while the gap holds and
-            // the course agrees; released when it grows, the course parts, or a minute passes.
+            // Held after a same-route answer: the puck is drawn on the route, moved on at the
+            // car's speed, while the gap holds and the course agrees, for up to a minute and
+            // never past the next maneuver (an unverified fork or turn). Progress, steps, speech,
+            // stops and lanes stay where they were: route guidance needs fixes that match.
             let steady = candidate.offset <= heldBaseline + max(20, 0.2 * heldBaseline) && (angle ?? 0) < 35
-            if steady, location.timestamp.timeIntervalSince(held) <= Self.maximumCoastSeconds, let trustedAt {
-                let ahead = min(max(speed, 0) * max(0, location.timestamp.timeIntervalSince(trustedAt)), geometry.total - trustedAlong)
-                untrustedStreak = 0
+            if steady, location.timestamp.timeIntervalSince(held) <= Self.maximumCoastSeconds, showHeld(at: location.timestamp) {
+                untrustedStreak += 1
                 offRouteStreak = 0
-                isSnapped = true
-                setProgress(along: trustedAlong + ahead, at: location.timestamp, provisional: true, route: route, estimated: true)
                 return
             }
             heldOnRouteSince = nil
@@ -1508,9 +1550,13 @@ final class NavigationViewModel {
     /// on to (the car slowed in the tunnel): the banner goes back to the turn still ahead, and
     /// that turn will be said again when it is reached.
     private func rollBackSteps(to along: Double) {
-        while currentStepIndex > 0, let start = alongOfStep(currentStepIndex), along < start - 25 {
+        // The same 15 m the step advances at, so a fix just short of a turn dead reckoning
+        // passed always brings the turn back. Said again only if the car was set back a long
+        // way (the instruction then came early, in a tunnel); a few metres is no reason to
+        // repeat it.
+        while currentStepIndex > 0, let start = alongOfStep(currentStepIndex), along <= start - 15 {
             currentStepIndex -= 1
-            announcedImmediateForStep = min(announcedImmediateForStep, currentStepIndex - 1)
+            if start - along > 100 { announcedImmediateForStep = min(announcedImmediateForStep, currentStepIndex - 1) }
         }
     }
 

@@ -195,7 +195,7 @@ final class LaneGuidanceService {
     /// Fresh for 30 days, kept for 90, so an expired junction's arrows can go up immediately
     /// while the current markings are fetched underneath them.
     private static let laneCache = DiskCache<CachedLanes>(
-        name: "lane-guidance-mapbox-v5",
+        name: "lane-guidance-mapbox-v6",
         ttl: 30 * 24 * 3600,
         retention: 90 * 24 * 3600
     )
@@ -1030,16 +1030,22 @@ final class LaneGuidanceService {
         // Past the junction, every trace point must have been matched onto the route's own arm:
         // at a shallow fork both arms fit the bearing check, and a point snapped more than 12 m
         // from where it was sent means Mapbox followed the other one (whose lanes these are).
-        if let trace, let points = decoded.tracepoints, points.count == trace.path.count {
+        if let trace, let points = decoded.tracepoints {
+            guard points.count == trace.path.count else { throw MapboxLaneError.inconclusive }
             let geometry = RouteGeometry(trace.path)
+            var usable = 0
             for (index, sent) in trace.path.enumerated() {
-                guard let matched = points[index], matched.location.count == 2,
-                      let along = geometry.bestCandidate(for: sent)?.along, along > trace.pivotAlong + 20 else { continue }
+                guard let along = geometry.bestCandidate(for: sent)?.along, along > trace.pivotAlong + 20 else { continue }
+                guard let matched = points[index], matched.location.count == 2 else { continue }
+                usable += 1
                 let snapped = CLLocation(latitude: matched.location[1], longitude: matched.location[0])
                 if snapped.distance(from: CLLocation(latitude: sent.latitude, longitude: sent.longitude)) > 12 {
                     throw MapboxLaneError.notMatched
                 }
             }
+            // Points dropped where the arms part prove nothing either way: not this arm's lanes
+            // until shown (two matched points past the junction at least).
+            if usable < 2 { throw MapboxLaneError.inconclusive }
         }
         let node = all[k].intersection
         // The ways in and out must be the route's: a node on the other carriageway, or the
@@ -1113,8 +1119,12 @@ final class LaneGuidanceService {
             // The turn node's cross road must be one-way too: the way out is its only enterable
             // direction (besides the way in), and the opposite direction is there but closed. A
             // two-way street after a one-way one is two separate junctions.
-            let enterable = bearings.indices.filter { $0 != incoming && entry[$0] }
-            let closedOpposite = bearings.indices.contains { $0 != incoming && !entry[$0] && angleDifference(bearings[$0], bearings[outgoing] + 180) <= 30 }
+            // Straight on (across the far carriageway, a normal four-leg divided crossing) is the
+            // continuation of the way in, not a cross-road leg.
+            let arriving = (bearings[incoming] + 180).truncatingRemainder(dividingBy: 360)
+            let crossLegs = bearings.indices.filter { $0 != incoming && angleDifference(bearings[$0], arriving) > 30 }
+            let enterable = crossLegs.filter { entry[$0] }
+            let closedOpposite = crossLegs.contains { !entry[$0] && angleDifference(bearings[$0], bearings[outgoing] + 180) <= 30 }
             guard enterable == [outgoing], closedOpposite else { return nil }
             return [bearings[outgoing]]
         }()
@@ -1223,8 +1233,11 @@ final class LaneGuidanceService {
                 junction.distance(to: points[$0]) < junction.distance(to: points[$1])
             }) else { continue }
             // The approach meets the junction: a road that only passes within the query radius
-            // (a frontage road alongside) has its own lanes, not these.
-            guard junction.distance(to: points[nearest]) <= 8 else { continue }
+            // (a frontage road alongside) has its own lanes, not these. At a divided crossing the
+            // painted approach can end at the near carriageway, up to 30 m back; allowed only when
+            // the way is checked against the route's own approach below.
+            let gap = junction.distance(to: points[nearest])
+            guard gap <= 8 || (gap <= 30 && approach.count >= 2) else { continue }
             let ahead = min(nearest + 1, points.count - 1)
             let behind = max(nearest - 1, 0)
             guard ahead != behind else { continue }
@@ -1272,7 +1285,7 @@ final class LaneGuidanceService {
             let score = junction.distance(to: directed[directed.count - 1])
             // A way that ends well away from the junction is the road out of it (or another
             // road), and its markings are for the next junction, not this one.
-            guard score <= 25 else { continue }
+            guard score <= (gap > 8 ? 30 : 25) else { continue }
             // A short link across a divided road's median (a few metres between the two
             // carriageways) carries its own arrows for the second half of the turn: not the
             // approach.
