@@ -50,7 +50,8 @@ struct DataSourcesSection: View {
                     Link(destination: url) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(source.name).font(.subheadline.weight(.medium))
-                            Text(source.detail).font(.caption).foregroundStyle(.secondary)
+                            // A fixed grey: `.secondary` inside a Link took the link tint, a faint blue.
+                            Text(source.detail).font(.caption).foregroundStyle(Color.secondary)
                         }
                     }
                 }

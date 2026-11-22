@@ -265,8 +265,8 @@ struct VoicePickerView: View {
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).foregroundStyle(.primary)
-                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                    Text(title).foregroundStyle(Color.primary)
+                    Text(detail).font(.caption).foregroundStyle(Color.secondary)
                 }
                 Spacer()
                 if isSelected {
@@ -275,6 +275,8 @@ struct VoicePickerView: View {
             }
             .contentShape(Rectangle())
         }
+        // Names in the label colour, as Settings' own voice lists draw them, not the link tint.
+        .foregroundStyle(Color.primary)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 

@@ -7,12 +7,14 @@ import MapboxMaps
 /// Offline map downloads live in Mapbox's tile store, which `MapboxMap.clearData` leaves alone;
 /// favorites, recents and settings are not caches at all.
 enum CacheMaintenance {
-    /// What Clear Cache would remove: the app's own cache files, the shared URL cache and the
-    /// building tiles' cache, and Mapbox's temporary map data. Other files in Caches (venue and
-    /// feed lists, indoor maps) are small and stay, so they aren't counted.
+    /// The app's own cached place data and photos, which Clear Cache deletes outright, so the
+    /// number falls to zero after it. Mapbox's temporary tiles and the URL caches are emptied
+    /// too, but they are SQLite stores that keep their file size once emptied (measured on the
+    /// simulator: 30 MB of `map_data.db` before and after), so counting them would show a clear
+    /// that looked like it failed. The Storage footer says they are emptied as well.
     static func size() async -> Int64 {
         await Task.detached(priority: .utility) {
-            clearedLocations().reduce(Int64(0)) { $0 + directorySize($1) }
+            deletedLocations().reduce(Int64(0)) { $0 + directorySize($1) }
         }.value
     }
 
@@ -47,22 +49,10 @@ enum CacheMaintenance {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
     }
 
-    private static func clearedLocations() -> [URL] {
-        let files = FileManager.default
-        var urls: [URL] = []
-        if let caches = cachesDirectory {
-            let names = (try? files.contentsOfDirectory(atPath: caches.path)) ?? []
-            urls += names.filter(isOwnCache).map { caches.appendingPathComponent($0) }
-            urls.append(caches.appendingPathComponent("building-tiles"))
-            // `URLCache.shared` keeps its files in a folder named after the bundle.
-            if let bundle = Bundle.main.bundleIdentifier { urls.append(caches.appendingPathComponent(bundle)) }
-        }
-        // Mapbox's ambient tile cache (`MapboxMap.clearData`); offline downloads are in
-        // `tile_store` beside it and are not touched or counted.
-        if let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            urls.append(support.appendingPathComponent(".mapbox/map_data"))
-        }
-        return urls
+    private static func deletedLocations() -> [URL] {
+        guard let caches = cachesDirectory else { return [] }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: caches.path)) ?? []
+        return names.filter(isOwnCache).map { caches.appendingPathComponent($0) }
     }
 
     static func directorySize(_ url: URL) -> Int64 {

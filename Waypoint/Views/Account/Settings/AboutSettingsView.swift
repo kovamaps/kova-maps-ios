@@ -95,8 +95,8 @@ struct AcknowledgementsView: View {
                     if let url = URL(string: package.url) {
                         Link(destination: url) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(package.name).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
-                                Text(package.license).font(.caption).foregroundStyle(.secondary)
+                                Text(package.name).font(.subheadline.weight(.medium)).foregroundStyle(Color.primary)
+                                Text(package.license).font(.caption).foregroundStyle(Color.secondary)
                             }
                         }
                     }

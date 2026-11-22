@@ -24,7 +24,7 @@ struct SettingsSection: View {
             }
             .accessibilityIdentifier("settingsMapRow")
             NavigationLink { CarPlaySettingsView() } label: {
-                SettingsIconLabel("CarPlay", symbol: "carplay", tint: .teal)
+                SettingsIconLabel("CarPlay", symbol: "car.fill", tint: .teal)
             }
             .accessibilityIdentifier("settingsCarPlayRow")
             NavigationLink { NotificationSettingsView() } label: {
