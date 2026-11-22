@@ -29,6 +29,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -60,21 +61,36 @@ class RemoteGateTests {
     /** A signed-in server that counts what reaches it and can hold a request in the air. */
     private class FakeBackend : SupabaseBackend(AppConfig("", "", "", "")) {
         override val isConfigured: Boolean get() = true
-        override val sessionStatus: Flow<SessionStatus> =
-            MutableStateFlow(SessionStatus.Authenticated(UserSession(accessToken = "t", refreshToken = "r", expiresIn = 3600, tokenType = "bearer", user = null)))
-        override fun currentAccount(): Account? = Account("user-1", null, null, null)
+        val session = MutableStateFlow<SessionStatus>(signedIn("t"))
+        override val sessionStatus: Flow<SessionStatus> = session
+        @Volatile var account = Account("user-1", null, null, null)
+        override fun currentAccount(): Account? = account
 
-        var pulls = 0
-        var pushes = 0
+        /** Another person signs in on the same phone. */
+        fun signIn(id: String) {
+            account = Account(id, null, null, null)
+            session.value = signedIn("token-$id")
+        }
+
+        @Volatile var pulls = 0
+        @Volatile var pushes = 0
+        val pulledFor = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val pushedFor = java.util.concurrent.CopyOnWriteArrayList<String>()
         var pullStarted = CompletableDeferred<Unit>()
-        var pullGate: CompletableDeferred<Unit>? = null
+        @Volatile var pullGate: CompletableDeferred<Unit>? = null
         override suspend fun pull(accountId: String): SyncSnapshot {
             pulls++
+            pulledFor += accountId
             pullStarted.complete(Unit)
             pullGate?.await()
             return SyncSnapshot.empty
         }
-        override suspend fun push(snapshot: SyncSnapshot, accountId: String) { pushes++ }
+        override suspend fun push(snapshot: SyncSnapshot, accountId: String) { pushes++; pushedFor += accountId }
+
+        companion object {
+            fun signedIn(token: String) =
+                SessionStatus.Authenticated(UserSession(accessToken = token, refreshToken = "r", expiresIn = 3600, tokenType = "bearer", user = null))
+        }
 
         val calls = mutableListOf<String>()
         var fetchGate: CompletableDeferred<Unit>? = null
@@ -123,6 +139,72 @@ class RemoteGateTests {
         passWith(backend) { }
         assertEquals(1, backend.pulls)
         assertEquals(1, backend.pushes)
+    }
+
+    /** Waits in real time, with a limit, for work that runs on its own. */
+    private suspend fun eventually(what: String, condition: () -> Boolean) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            try {
+                kotlinx.coroutines.withTimeout(10_000) { while (!condition()) kotlinx.coroutines.delay(10) }
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                fail("Timed out waiting for: $what")
+            }
+        }
+    }
+
+    @Test fun aPassQueuedForANewAccountRunsWhenTheOldAccountsPassStops() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        // The pass sign-in starts runs to its end.
+        eventually("the first account's pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals(listOf("user-1"), backend.pushedFor.toList())
+
+        // A second pass for the same account, as a return to the app starts one, held at its pull.
+        val gate = CompletableDeferred<Unit>()
+        backend.pullGate = gate
+        backend.pullStarted = CompletableDeferred()
+        backgroundScope.launch { sync.sync() }
+        backend.pullStarted.await()
+        assertEquals(listOf("user-1", "user-1"), backend.pulledFor.toList())
+
+        // Someone else signs in while that pull is in the air. Their sync finds a pass running
+        // and is queued.
+        backend.signIn("user-2")
+        sync.account.first { it?.id == "user-2" }
+        runCurrent()
+        assertEquals("nothing new starts while the pass holds the lock", 2, backend.pulls)
+
+        // The old pass comes back, sees it is no longer its account, and stops without pushing.
+        // The queued request must not go with it: the new account gets its own pass.
+        backend.pullGate = null
+        gate.complete(Unit)
+        eventually("the new account's pass") { backend.pushedFor.contains("user-2") }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals(listOf("user-1", "user-1", "user-2"), backend.pulledFor.toList())
+        assertEquals("nothing of the first account's stopped pass was pushed", listOf("user-1", "user-2"), backend.pushedFor.toList())
+    }
+
+    @Test fun aRequestMadeDuringAPassGetsExactlyOneMorePass() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        val gate = CompletableDeferred<Unit>()
+        backend.pullGate = gate
+        sync.start()
+        backend.pullStarted.await()
+        // Asked three times while the pass is out, from other threads as an edit or a return to the app would.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            kotlinx.coroutines.coroutineScope { repeat(3) { launch { sync.sync() } } }
+        }
+        assertEquals(1, backend.pulls)
+        backend.pullGate = null
+        gate.complete(Unit)
+        eventually("the queued pass") { backend.pulls >= 2 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        runCurrent()
+        assertEquals("the three requests are one more pass, not three", 2, backend.pulls)
+        assertEquals(listOf("user-1", "user-1"), backend.pulledFor.toList())
     }
 
     @Test fun syncSwitchedOffWhileThePullIsOutNeverPushes() = runTest {

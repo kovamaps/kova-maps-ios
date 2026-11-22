@@ -145,6 +145,9 @@ data class RemoteConfig(
     fun withoutMaintenance(): RemoteConfig =
         copy(globalMaintenance = Maintenance(), platformOverride = platformOverride?.copy(maintenance = Maintenance()))
 
+    /** This config with no minimum version: what an unconfirmed minimum amounts to. */
+    fun withoutMinimum(): RemoteConfig = copy(minimumVersion = MinimumVersion())
+
     fun allows(feature: Feature, maintenanceConfirmed: Boolean = true): Boolean {
         if (maintenanceConfirmed && feature.pausesInMaintenance && maintenance.enabled) return false
         if (feature.key in disabledFeatures) return false
@@ -186,6 +189,13 @@ data class RemoteConfig(
              * good value was kept in its place. A kept value is as unconfirmed as the cache it came from.
              */
             val maintenanceRead: Boolean = true,
+            /**
+             * Whether this reply carries Tower's own `min_version` row, read whole. False when the
+             * row did not parse and the last good minimum was kept, and false when there is no
+             * such row (then there is no minimum to act on either). A minimum only blocks once
+             * this has been true during the launch: another row parsing does not vouch for it.
+             */
+            val minimumRead: Boolean = false,
         )
 
         /** [parseReply] with nothing to fall back on: a key that does not parse takes its default. */
@@ -264,19 +274,26 @@ data class RemoteConfig(
                 readWhole[key] = whole
                 if (key == "maintenance" && !whole) maintenanceKept = true
             }
-            return Reply(config, readWhole.count { it.value }, maintenanceRead = !maintenanceKept)
+            return Reply(
+                config,
+                readWhole.count { it.value },
+                maintenanceRead = !maintenanceKept,
+                minimumRead = readWhole["min_version"] == true,
+            )
         }
 
         private fun minimumVersion(value: JsonObject): MinimumVersion? {
             val version = version(value[PLATFORM]) ?: return null
-            return MinimumVersion(android = version.value, message = value["message"].string().orEmpty())
+            val message = text(value["message"]) ?: return null
+            return MinimumVersion(android = version.value, message = message)
         }
 
         private fun latestVersion(value: JsonObject): LatestVersion? {
             val version = version(value[PLATFORM]) ?: return null
+            val message = text(value["message"]) ?: return null
             return LatestVersion(
                 android = version.value,
-                message = value["message"].string().orEmpty(),
+                message = message,
                 storeUrl = (value["store_urls"] as? JsonObject)?.get(PLATFORM).string()?.let(::webUrl),
             )
         }
@@ -323,22 +340,33 @@ data class RemoteConfig(
             }
         }.toString()
 
-        /** Null when `enabled` is there and is not a JSON boolean; a missing one is off. */
+        /**
+         * Null when `enabled` is there and is not a JSON boolean, or `message` is there and is
+         * not a string; a missing one is off, with no message.
+         */
         private fun maintenance(value: JsonObject): Maintenance? {
             val enabled = flag(value["enabled"]) ?: return null
-            return Maintenance(enabled = enabled, message = value["message"].string().orEmpty())
+            val message = text(value["message"]) ?: return null
+            return Maintenance(enabled = enabled, message = message)
         }
 
-        /** Null when `enabled` is not a JSON boolean or a bound is there and is not a date. */
+        /**
+         * Null when `enabled` is not a JSON boolean, a bound is there and is not a date, a text
+         * is there and is not a string, or the level is there and is not one this build knows.
+         * A banner drawn at the wrong level, or with its text gone, is not what Tower wrote.
+         */
         private fun announcement(value: JsonObject): Announcement? {
             val enabled = flag(value["enabled"]) ?: return null
             val startsAt = bound(value["starts_at"]) ?: return null
             val endsAt = bound(value["ends_at"]) ?: return null
+            val title = text(value["title"]) ?: return null
+            val body = text(value["body"]) ?: return null
+            val level = knownLevel(value["level"]) ?: return null
             return Announcement(
                 enabled = enabled,
-                title = value["title"].string().orEmpty(),
-                body = value["body"].string().orEmpty(),
-                level = level(value["level"].string()),
+                title = title,
+                body = body,
+                level = level,
                 url = value["url"].string()?.let(::webUrl),
                 startsAt = startsAt.value,
                 endsAt = endsAt.value,
@@ -386,6 +414,22 @@ data class RemoteConfig(
             return Switches(off, whole)
         }
 
+        /** A missing or null text is empty; anything but a JSON string does not parse. */
+        private fun text(raw: JsonElement?): String? =
+            if (raw == null || raw is JsonNull) "" else raw.string()
+
+        /** A missing or null level is the default; otherwise it must be one of the three names. */
+        private fun knownLevel(raw: JsonElement?): Level? {
+            if (raw == null || raw is JsonNull) return Level.INFO
+            return when (raw.string()) {
+                "info" -> Level.INFO
+                "warning" -> Level.WARNING
+                "critical" -> Level.CRITICAL
+                else -> null
+            }
+        }
+
+        /** The lenient reading, for a message card: an unknown level is shown as plain information. */
         fun level(raw: String?): Level = when (raw) {
             "warning" -> Level.WARNING
             "critical" -> Level.CRITICAL

@@ -189,20 +189,33 @@ object TransitNetwork {
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; isLenient = true }
 
     /**
-     * Rows as PostgREST sends them. A reply that is not a list throws (so it is never cached); a
-     * single malformed row is skipped rather than costing the whole square. Rows repeating a
-     * unique pair keep the first.
+     * A reply that had rows, none of which could be used. It is not "nothing here": the square
+     * would be kept for a week as empty when really the reply was broken (a renamed column, a
+     * half-written import). Thrown so it is handled as a failed request and never cached.
      */
-    fun parseStops(text: String): List<TransitStop> =
-        (json.parseToJsonElement(text) as JsonArray)
-            .mapNotNull { runCatching { json.decodeFromJsonElement<TransitStop>(it) }.getOrNull() }
-            .distinctBy { it.key }
+    class UnusableReply(rows: Int) : Exception("None of the $rows rows in the reply could be read")
 
-    fun parseLines(text: String): List<TransitLine> =
-        (json.parseToJsonElement(text) as JsonArray)
-            .mapNotNull { runCatching { json.decodeFromJsonElement<TransitLine>(it) }.getOrNull() }
+    /**
+     * Rows as PostgREST sends them. A reply that is not a list throws (so it is never cached),
+     * and so does one with rows but not a single usable one ([UnusableReply]); `[]` is a real
+     * answer and gives an empty list. A single malformed row is skipped rather than costing the
+     * whole square. Rows repeating a unique pair keep the first.
+     */
+    fun parseStops(text: String): List<TransitStop> {
+        val rows = json.parseToJsonElement(text) as JsonArray
+        val stops = rows.mapNotNull { runCatching { json.decodeFromJsonElement<TransitStop>(it) }.getOrNull() }
+        if (stops.isEmpty() && rows.isNotEmpty()) throw UnusableReply(rows.size)
+        return stops.distinctBy { it.key }
+    }
+
+    /** As [parseStops]; a line with fewer than two points cannot be drawn and counts as unusable. */
+    fun parseLines(text: String): List<TransitLine> {
+        val rows = json.parseToJsonElement(text) as JsonArray
+        val lines = rows.mapNotNull { runCatching { json.decodeFromJsonElement<TransitLine>(it) }.getOrNull() }
             .filter { it.coordinates.size >= 2 }
-            .distinctBy { it.key }
+        if (lines.isEmpty() && rows.isNotEmpty()) throw UnusableReply(rows.size)
+        return lines.distinctBy { it.key }
+    }
 }
 
 /** Colours as opaque 0xAARRGGBB ints, so this layer stays free of Compose and testable on the JVM. */

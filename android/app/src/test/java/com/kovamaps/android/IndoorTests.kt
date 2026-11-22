@@ -1,5 +1,6 @@
 package com.kovamaps.android
 
+import com.kovamaps.android.data.geo.Geo
 import com.kovamaps.android.data.indoor.GoogleIndoorPlaces
 import com.kovamaps.android.data.indoor.IndoorCamera
 import com.kovamaps.android.data.indoor.IndoorCell
@@ -290,6 +291,53 @@ class IndoorTests {
         clock += 1_000
         assertEquals(IndoorCellStore.Fetch.LOADED, store.fetch(cell))
         assertEquals(0L, store.retryDelay(cell))
+    }
+
+    @Test fun decodedCellsAreCappedLeastRecentlyUsedFirst() = runBlocking {
+        val network = FakeNetwork(published = oneRoom)
+        val store = IndoorCellStore(null, { null }, network)
+        val cap = IndoorCellStore.MAX_CELLS_IN_MEMORY
+        for (i in 0 until cap) assertTrue(store.load(IndoorCell(i, 0)))
+        assertEquals(cap, store.heldCounts().first)
+        // The first cell is looked at again (the map is over it), then one more cell arrives.
+        assertEquals(1, store.cachedFeatures(listOf(IndoorCell(0, 0))).size)
+        assertTrue(store.load(IndoorCell(cap, 0)))
+        assertEquals("never more than the cap", cap, store.heldCounts().first)
+        assertTrue("the one just used is kept", store.hasLoaded(IndoorCell(0, 0)))
+        assertFalse("the one used longest ago went", store.hasLoaded(IndoorCell(1, 0)))
+        // A long drive: the count stays put, and the cells behind are simply loaded again when wanted.
+        for (i in cap + 1 until cap + 60) assertTrue(store.load(IndoorCell(i, 0)))
+        assertEquals(cap, store.heldCounts().first)
+        val asked = network.publishedCalls.size
+        assertTrue(store.load(IndoorCell(1, 0)))
+        assertEquals(asked + 1, network.publishedCalls.size)
+    }
+
+    @Test fun failureHistoryIsCappedAndForgetsWhatIsLongOver() = runBlocking {
+        var clock = 1_000_000_000_000L
+        val network = FakeNetwork()
+        val store = IndoorCellStore(null, { null }, network, now = { clock })
+        val cap = IndoorCellStore.MAX_FAILURES_REMEMBERED
+        for (i in 0 until cap + 20) {
+            assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(IndoorCell(i, 5)))
+            clock += 10
+        }
+        assertEquals("the oldest failures go first", cap, store.heldCounts().second)
+        assertEquals(0L, store.retryDelay(IndoorCell(0, 5)))
+        assertTrue(store.retryDelay(IndoorCell(cap + 19, 5)) > 0)
+
+        // A cell that keeps failing still climbs the ladder: its count is not dropped the moment its pause ends.
+        val stubborn = IndoorCell(cap + 19, 5)
+        clock += 3_000
+        assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(stubborn))
+        assertEquals(6_000L, store.retryDelay(stubborn))
+
+        // An hour after the pauses ended nothing of them is kept: the next failure finds an empty history.
+        clock += 6_000 + IndoorCellStore.FAILURE_MEMORY_MS
+        assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(IndoorCell(500, 5)))
+        assertEquals(1, store.heldCounts().second)
+        assertEquals("and the stubborn cell starts afresh", IndoorCellStore.Fetch.FAILED, store.fetch(stubborn))
+        assertEquals(3_000L, store.retryDelay(stubborn))
     }
 
     @Test fun onlyCellsAVenueReachesAreWorthTheNetwork() {
@@ -926,7 +974,7 @@ class IndoorTests {
         }
 
         fun <T> read(block: IndoorState.() -> T): T = runBlocking(main) { state.block() }
-        fun look(at: LatLng, zoom: Float) = runBlocking(main) { state.cameraChanged(at, zoom) }
+        fun look(at: LatLng, zoom: Float, heightDp: Double = IndoorCamera.DEFAULT_MAP_HEIGHT_DP) = runBlocking(main) { state.cameraChanged(at, zoom, heightDp) }
         fun await(what: String, condition: IndoorState.() -> Boolean) = runBlocking {
             try {
                 withTimeout(20_000) { while (!withContext(main) { state.condition() }) delay(20) }
@@ -1383,7 +1431,7 @@ class IndoorTests {
             h.await("our own plan at JFK") { drawsOwnFloorPlan }
             h.read {
                 assertEquals("JFK", browseTitle)
-                assertFalse(googleIndoorEnabled)
+                assertTrue("Google stays on under our plan, so a building that was only slow is noticed", googleIndoorEnabled)
                 assertNotNull(floorControl)
                 assertTrue(flattenBuildings)
             }
@@ -1445,16 +1493,256 @@ class IndoorTests {
             val inside = h.read { IndoorFloors.contentLevels(features) + pois.flatMap { it.floors } }.filter { it == kotlin.math.floor(it) }.map { it.toInt() }
             val top = inside.max() + 1
             val numbered = (inside + top).distinct().sortedDescending()
+            h.look(flight.target, flight.zoom)
             google.building = numbered.map { GoogleLevel(it.toString(), "Level $it") }
             google.active = numbered.indexOf(top)
-            h.read { refreshGoogleBuilding() }
+            h.read { googleBuildingFocused() }
             assertEquals("$what: exactly one switch", 1, google.activated.size)
             assertTrue("$what: to the row's floor", numbered[google.activated.single()].toDouble() in poi.floors)
+            // Given once: the building coming into focus again at its own default is left alone.
+            google.active = numbered.indexOf(top)
+            h.read { googleBuildingFocused() }
+            Thread.sleep(500)
+            assertEquals("$what: the pick is used up", 1, google.activated.size)
         } finally { h.close() }
     }
 
     @Test fun aDirectoryRowSwitchesGooglesFloorWhenTheNumbersAgree() =
         assertDirectoryRowSwitchesGooglesFloor(insideTerminal4(), "Terminal 4", title = "JFK")
+
+    /** A row with whole floors, the floors Google would number the building with, and the top one it would open on. */
+    private class Numbered(val poi: IndoorPoi, val levels: List<GoogleLevel>, val top: Int, val numbers: List<Int>)
+
+    private fun numberedLikeTheVenue(h: Harness, pick: (List<IndoorPoi>) -> IndoorPoi): Numbered {
+        h.await("places with floors") { pois.any { p -> p.floors.isNotEmpty() && p.floors.all { it == kotlin.math.floor(it) } } }
+        val poi = pick(h.read { pois.filter { p -> p.floors.isNotEmpty() && p.floors.all { it == kotlin.math.floor(it) } } })
+        val inside = h.read { IndoorFloors.contentLevels(features) + pois.flatMap { it.floors } }.filter { it == kotlin.math.floor(it) }.map { it.toInt() }
+        val top = inside.max() + 1
+        val numbers = (inside + top).distinct().sortedDescending()
+        return Numbered(poi, numbers.map { GoogleLevel(it.toString(), "Level $it") }, numbers.indexOf(top), numbers)
+    }
+
+    @Test fun aDirectoryPickNeverChangesTheFloorOfTheBuildingTheCameraIsStillOver() {
+        val h = Harness()
+        val google = FakeGoogle()
+        try {
+            h.read { attachSource(google) }
+            val spot = insideTerminal4()
+            h.look(spot, 18f)
+            // The row furthest from where the camera is: another part of the airport.
+            val n = numberedLikeTheVenue(h) { rows -> rows.maxBy { Geo.distance(spot, it.coordinate) } }
+            val far = Geo.distance(spot, n.poi.coordinate)
+            assertTrue("the row is somewhere else ($far m)", far > 2 * IndoorState.PENDING_FLOOR_REACH)
+            // The building in focus here is numbered just like the venue, so the row's floor could be matched to it.
+            google.building = n.levels
+            google.active = n.top
+            h.read { googleBuildingFocused() }
+            val flight = h.read { select(n.poi) }
+            assertTrue("the building the camera is over is not the row's: its floor stays", google.activated.isEmpty())
+
+            // The person pans the other way before the flight gets anywhere: the pick is over.
+            val away = LatLng(spot.latitude + (spot.latitude - flight.target.latitude) / far * 150, spot.longitude + (spot.longitude - flight.target.longitude) / far * 150)
+            h.look(away, 18f)
+            h.read { googleBuildingFocused() }
+            // Even going to the place by hand afterwards switches nothing.
+            h.look(flight.target, flight.zoom)
+            h.read { googleBuildingFocused() }
+            Thread.sleep(600)
+            assertTrue("a pick that was panned away from is not applied later", google.activated.isEmpty())
+
+            // Picked again from here, where the camera now is, the floor is the row's at once.
+            h.await("the venue again") { pois.contains(n.poi) }
+            h.read { select(n.poi) }
+            assertEquals(1, google.activated.size)
+            assertTrue(n.numbers[google.activated.single()].toDouble() in n.poi.floors)
+        } finally { h.close() }
+    }
+
+    @Test fun aPickIsGivenWhenTheFlightArrivesWithTheSameBuildingStillInFocus() {
+        val h = Harness()
+        val google = FakeGoogle()
+        try {
+            h.read { attachSource(google) }
+            val spot = insideTerminal4()
+            h.look(spot, 18f)
+            val n = numberedLikeTheVenue(h) { rows -> rows.maxBy { Geo.distance(spot, it.coordinate) } }
+            google.building = n.levels
+            google.active = n.top
+            h.read { googleBuildingFocused() }
+            val flight = h.read { select(n.poi) }
+            assertTrue(google.activated.isEmpty())
+            // The terminal is one Google building: no focus event comes, only the camera arriving.
+            val halfway = LatLng((spot.latitude + flight.target.latitude) / 2, (spot.longitude + flight.target.longitude) / 2)
+            h.look(halfway, flight.zoom)
+            h.look(flight.target, flight.zoom)
+            h.await("the row's floor, once the camera is at the row") { google.activated.size == 1 }
+            assertTrue(n.numbers[google.activated.single()].toDouble() in n.poi.floors)
+            Thread.sleep(500)
+            assertEquals(1, google.activated.size)
+        } finally { h.close() }
+    }
+
+    @Test fun twoBuildingsWithTheSameFloorLabelsInOneVenueKeepTheirOwnFloors() {
+        // An airport in the list with nothing of ours mapped: both terminals are the same venue
+        // to us, and Google numbers both 3, 2, 1.
+        val h = Harness(venues = "[${row("AAA", nowhereA, 1500, kind = "airport")}]")
+        val floors = listOf(GoogleLevel("3", "Level 3"), GoogleLevel("2", "Level 2"), GoogleLevel("1", "Level 1"))
+        val google = FakeGoogle(floors, active = 2)
+        try {
+            h.read { attachSource(google) }
+            h.look(nowhereA, 18f)
+            h.await("the airport") { knownVenue?.shortName == "AAA" && floorControl != null }
+            val venue = h.read { identityKey }
+            // Terminal A: the top floor, chosen by hand.
+            h.read { selectFloor("0") }
+            assertEquals(listOf(0), google.activated.toList())
+
+            // Terminal B, 490 m east, comes into focus on its own default floor.
+            h.look(nowhereB, 18f)
+            google.active = 2
+            h.read { googleBuildingFocused() }
+            Thread.sleep(500)
+            assertEquals("still one venue to us", venue, h.read { identityKey })
+            assertEquals("the other terminal's floor was never chosen: it is left alone", listOf(0), google.activated.toList())
+            assertEquals("2", h.read { floorControl!!.selectedKey })
+            // Its own choice is its own.
+            h.read { selectFloor("1") }
+            assertEquals(listOf(0, 1), google.activated.toList())
+
+            // Back at terminal A, a little way from where it first gained focus: its floor is put back.
+            h.look(LatLng(nowhereA.latitude + 0.0003, nowhereA.longitude), 18f)
+            google.active = 2
+            h.read { googleBuildingFocused() }
+            h.await("terminal A's floor") { floorControl?.selectedKey == "0" }
+            assertEquals(listOf(0, 1, 0), google.activated.toList())
+            // And terminal B's when the map goes back there.
+            h.look(nowhereB, 18f)
+            google.active = 2
+            h.read { googleBuildingFocused() }
+            h.await("terminal B's floor") { floorControl?.selectedKey == "1" }
+            assertEquals(listOf(0, 1, 0, 1), google.activated.toList())
+        } finally { h.close() }
+    }
+
+    @Test fun aPickThatRunsOutUnusedLetsTheRememberedFloorBePutBack() {
+        val h = Harness()
+        val google = FakeGoogle()
+        try {
+            h.read { attachSource(google) }
+            val spot = insideTerminal4()
+            h.look(spot, 18f)
+            val n = numberedLikeTheVenue(h) { rows -> rows.minBy { Geo.distance(spot, it.coordinate) } }
+            // Google's signs here carry no numbers, so no row's floor can be matched to them.
+            val signs = listOf(GoogleLevel("UL", "Upper"), GoogleLevel("G", "Ground"), GoogleLevel("LL", "Lower"))
+            google.building = signs
+            google.active = 1
+            h.read { googleBuildingFocused() }
+            h.read { selectFloor("0") }
+            assertEquals(listOf(0), google.activated.toList())
+
+            // The building loses focus and regains it at Google's default, with a pick pending
+            // that cannot be given. The remembered floor waits for the pick, then is put back.
+            val flight = h.read { select(n.poi) }
+            h.look(flight.target, flight.zoom)
+            google.building = emptyList()
+            h.read { googleBuildingFocused() }
+            google.building = signs
+            google.active = 1
+            h.read { googleBuildingFocused() }
+            Thread.sleep(400)
+            assertEquals("the pick comes first while it is live", listOf(0), google.activated.toList())
+            h.await("the remembered floor, once the pick has run out") { google.activated.size == 2 }
+            assertEquals(listOf(0, 0), google.activated.toList())
+        } finally { h.close() }
+    }
+
+    @Test fun aSlowGoogleBuildingTakesThePlanBackFromOurs() {
+        val h = Harness(googleWaitMs = 250)
+        val google = FakeGoogle()
+        val floors = listOf(GoogleLevel("3", "Level 3"), GoogleLevel("2", "Level 2"), GoogleLevel("1", "Level 1"))
+        try {
+            h.read { attachSource(google) }
+            val spot = insideTerminal4()
+            h.look(spot, 18f)
+            // Google says nothing in time: ours stands in.
+            h.await("our own plan at JFK") { drawsOwnFloorPlan }
+            assertTrue(h.read { googleIndoorEnabled })
+            // Its building arrives late. The plan is Google's again, and so are the floors.
+            google.building = floors
+            google.active = 2
+            h.read { googleBuildingFocused() }
+            h.read {
+                assertFalse("Google has a building after all", drawsOwnFloorPlan)
+                assertFalse(snapshot.ownPlanFallback)
+                assertTrue(googleIndoorEnabled)
+                assertEquals(listOf("3", "2", "1"), floorControl!!.options.map { it.label })
+            }
+            // The session no longer remembers the airport as one Google does not draw: on the
+            // way back it is Google's again, with no plan of ours flashing up first.
+            google.building = emptyList()
+            h.read { googleBuildingFocused() }
+            h.look(grandCentral, 18f)
+            h.await("Grand Central") { browseTitle == "Grand Central" }
+            google.building = floors
+            h.look(spot, 18f)
+            h.read { googleBuildingFocused() }
+            h.await("Terminal 4 again") { browseTitle == "JFK" && isShowing }
+            Thread.sleep(600)
+            h.read { assertFalse(drawsOwnFloorPlan); assertNotNull(floorControl) }
+
+            // A building in focus next door, with the camera off the terminal's outline, proves nothing about the terminal.
+            google.building = emptyList()
+            h.read { googleBuildingFocused() }
+            h.await("ours again, after the wait") { drawsOwnFloorPlan }
+            val outside = LatLng(spot.latitude + 0.02, spot.longitude)
+            h.read { assertTrue(snapshot.ownPlanFallback) }
+            h.look(outside, 18f)
+            google.building = floors
+            h.read { googleBuildingFocused() }
+            Thread.sleep(300)
+            google.building = emptyList()
+            h.read { googleBuildingFocused() }
+            h.look(spot, 16.6f)
+            h.await("Terminal 4, still marked") { browseTitle == "JFK" && isShowing }
+            assertTrue("the mark stands until Google shows a building over the terminal itself", h.read { drawsOwnFloorPlan })
+        } finally { h.close() }
+    }
+
+    @Test fun theMapHeightThatShowsIsTheOneTheCameraMathsUses() {
+        // What shows above the sheet, kept between a floor and the screen.
+        assertEquals(520f, IndoorCamera.viewportHeightDp(520f, 800f), 0f)
+        assertEquals(800f, IndoorCamera.viewportHeightDp(900f, 800f), 0f)
+        assertEquals(IndoorCamera.MINIMUM_VIEWPORT_HEIGHT_DP, IndoorCamera.viewportHeightDp(40f, 800f), 0f)
+        assertEquals(800f, IndoorCamera.viewportHeightDp(Float.NaN, 800f), 0f)
+        assertEquals(200f, IndoorCamera.viewportHeightDp(40f, 200f), 0f)
+
+        val h = Harness()
+        try {
+            val spot = insideTerminal4()
+            // A zoom at which a 760 dp map is 1,500 m away, past where floor plans show…
+            val zoom = IndoorCamera.zoom(1_500.0, spot.latitude)
+            h.look(spot, zoom)
+            Thread.sleep(400)
+            assertFalse(h.read { isShowing })
+            // …and 400 dp of map, with the sheet up, is 790 m away: the same zoom is close enough.
+            val short = 400.0
+            assertEquals(789.5, IndoorCamera.distance(zoom, spot.latitude, short), 1.0)
+            h.look(spot, zoom, short)
+            h.await("Terminal 4 on the shorter map") { isShowing }
+            assertEquals(IndoorCamera.zoomStep(IndoorCamera.distance(zoom, spot.latitude, short)), h.read { zoomStep })
+
+            // Flights are framed for the same height: 220 m of ground in the map that shows.
+            h.await("a place") { pois.isNotEmpty() }
+            val poi = h.read { pois.first() }
+            val flight = h.read { select(poi) }
+            assertEquals(IndoorCamera.zoom(IndoorState.DIRECTORY_DISTANCE, poi.coordinate.latitude, short), flight.zoom, 0.001f)
+            assertEquals(220.0, IndoorCamera.distance(flight.zoom, poi.coordinate.latitude, short), 1.0)
+            assertTrue("not the zoom a full-height map would get", IndoorCamera.zoom(IndoorState.DIRECTORY_DISTANCE, poi.coordinate.latitude) - flight.zoom > 0.9f)
+            // Arrival too.
+            val arrival = h.read { locationChanged(spot, 10.0, cameraIsFree = true) }!!
+            assertEquals(IndoorCamera.zoom(VenueArrival.CAMERA_DISTANCE, spot.latitude, short), arrival.zoom, 0.001f)
+        } finally { h.close() }
+    }
 
     @Test fun anOutlinesOwnFloorDoesNotVetoTheMatch() {
         // A relation outline carries floor 0 for want of a tag. Google numbers this terminal 1 to 3:
