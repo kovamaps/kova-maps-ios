@@ -365,19 +365,23 @@ class LaneGuidanceService(
         // Every way within 30 m of the junction carrying any flavour of turn:lanes, with its
         // geometry, which is what says whether it's the road being driven or the one crossing it.
         val query = "[out:json][timeout:10];way(around:30,${coordinate.latitude},${coordinate.longitude})[~\"^turn:lanes\"~\".\"];out geom 12;"
-        return try {
-            val text = http.post("https://overpass-api.de/api/interpreter", "data=" + URLEncoder.encode(query, "UTF-8"), "application/x-www-form-urlencoded", timeoutMs = 12_000)
-            val root = json.parseToJsonElement(text) as? JsonObject ?: return Lookup.Failed
-            // A 200 that says the query ran out of time or memory is no answer.
-            val remark = (root["remark"] as? JsonPrimitive)?.content?.lowercase()
-            if (remark != null && (remark.contains("error") || remark.contains("timed out") || remark.contains("runtime"))) return Lookup.Failed
-            val elements = root["elements"] as? JsonArray ?: return Lookup.Failed
-            Lookup.Answered(approachLanes(elements.mapNotNull { OsmWay.from(it) }, coordinate, bearing))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            Lookup.Failed
+        // The main server refuses or times out under load, so a second instance gets a turn.
+        for (endpoint in OVERPASS_ENDPOINTS) {
+            try {
+                val text = http.post(endpoint, "data=" + URLEncoder.encode(query, "UTF-8"), "application/x-www-form-urlencoded", timeoutMs = 12_000)
+                val root = json.parseToJsonElement(text) as? JsonObject ?: continue
+                // A 200 that says the query ran out of time or memory is no answer.
+                val remark = (root["remark"] as? JsonPrimitive)?.content?.lowercase()
+                if (remark != null && (remark.contains("error") || remark.contains("timed out") || remark.contains("runtime"))) continue
+                val elements = root["elements"] as? JsonArray ?: continue
+                return Lookup.Answered(approachLanes(elements.mapNotNull { OsmWay.from(it) }, coordinate, bearing))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                continue
+            }
         }
+        return Lookup.Failed
     }
 
     /** One tagged way from an Overpass reply. */
@@ -403,6 +407,7 @@ class LaneGuidanceService(
 
         /** Far enough out to have an answer before it's needed, close enough not to ask about a junction three minutes away. */
         const val FETCH_WITHIN_METRES = 1200.0
+        private val OVERPASS_ENDPOINTS = listOf("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter")
         const val MAPBOX_PREFIX = "mapbox:"
         /** Farthest apart the entry node and the junction node of one divided junction can be. */
         const val ENTRY_NODE_METRES = 15.0

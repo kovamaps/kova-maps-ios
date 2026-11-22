@@ -339,8 +339,8 @@ class LaneGuidanceTests {
         val s = service(http)
         s.approach("trip-1", 900.0)
         assertTrue(s.lanes.value.isEmpty())
-        val asked = http.urls.size // Mapbox, then OSM for a named turn
-        assertEquals(2, asked)
+        val asked = http.urls.size // Mapbox, then both OpenStreetMap servers for a named turn
+        assertEquals(3, asked)
         uptime += 10_000
         s.approach("trip-1", 800.0) // inside the 30 s wait
         assertEquals(asked, http.urls.size)

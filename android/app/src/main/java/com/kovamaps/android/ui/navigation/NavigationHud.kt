@@ -82,8 +82,11 @@ fun NavigationHud(
         ) {
             Column {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                val step = progress?.nextStep ?: progress?.currentStep ?: state.route.steps.firstOrNull()
-                if (step != null) Icon(maneuverIcon(step), null, modifier = Modifier.size(44.dp))
+                // Past the last turn there is no next step: the banner counts down to the destination.
+                val finalStretch = progress != null && progress.nextStep == null
+                val step = progress?.nextStep ?: state.route.steps.firstOrNull()
+                if (finalStretch || state.arrived) Icon(Icons.Default.Flag, null, modifier = Modifier.size(44.dp))
+                else if (step != null) Icon(maneuverIcon(step), null, modifier = Modifier.size(44.dp))
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -99,6 +102,7 @@ fun NavigationHud(
                     Text(
                         when {
                             state.arrived -> state.destination.name
+                            progress != null && progress.nextStep == null -> "Arrive at ${state.destination.name}"
                             else -> (progress?.nextStep ?: state.route.steps.firstOrNull())?.instruction ?: "Arrive at ${state.destination.name}"
                         },
                         style = MaterialTheme.typography.titleMedium,
