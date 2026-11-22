@@ -790,6 +790,40 @@ final class IndoorOfflineNeighbourTests: XCTestCase {
         model.cameraChanged(center: gate, distance: 5_000)
     }
 
+    /// ORD's B22 is drawn 55 m outside Concourse B: it's on Concourse B's plan, and a directory
+    /// tap lands on its floor with its tag showing, once.
+    func testPierGateIsOnItsTerminalsPlan() async throws {
+        StubURLProtocol.reset()
+        let cell = #"{"elements": [{"type": "way", "id": 300, "tags": {"aeroway": "terminal", "name": "Concourse B"}, "geometry": [{"lat": 0.037, "lon": 0.037}, {"lat": 0.037, "lon": 0.038}, {"lat": 0.038, "lon": 0.038}, {"lat": 0.038, "lon": 0.037}, {"lat": 0.037, "lon": 0.037}]}, {"type": "node", "id": 3001, "lat": 0.0373, "lon": 0.0375, "tags": {"shop": "gift", "name": "S0", "level": "0"}}, {"type": "node", "id": 3002, "lat": 0.0374, "lon": 0.0375, "tags": {"shop": "gift", "name": "S1", "level": "0"}}, {"type": "node", "id": 3003, "lat": 0.0375, "lon": 0.0375, "tags": {"shop": "gift", "name": "S2", "level": "0"}}, {"type": "node", "id": 3004, "lat": 0.0376, "lon": 0.0375, "tags": {"shop": "gift", "name": "S3", "level": "0"}}, {"type": "node", "id": 3005, "lat": 0.0377, "lon": 0.0375, "tags": {"shop": "gift", "name": "S4", "level": "0"}}, {"type": "node", "id": 3006, "lat": 0.0378, "lon": 0.0375, "tags": {"shop": "gift", "name": "S5", "level": "0"}}, {"type": "node", "id": 3007, "lat": 0.0379, "lon": 0.0375, "tags": {"shop": "gift", "name": "S6", "level": "1"}}, {"type": "node", "id": 3008, "lat": 0.038, "lon": 0.0375, "tags": {"shop": "gift", "name": "S7", "level": "1"}}, {"type": "node", "id": 3999, "lat": 0.03836, "lon": 0.0375, "tags": {"aeroway": "gate", "ref": "B22", "level": "1"}}]}"#
+        StubURLProtocol.respond = { request in request.url?.lastPathComponent == "indoor_6_6.json" ? cell : nil }
+        for flag in [true, false] {
+            if let url = IndoorMapService.cacheURL(for: IndoorMapService.Cell(row: 6, column: 6), answersLandside: flag) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        let deadline = Date().addingTimeInterval(5)
+        model.cameraChanged(center: .init(latitude: 0.0375, longitude: 0.0375), distance: 150)
+        while model.selectedLevel == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(model.selectedLevel, 0)
+        let gate = try XCTUnwrap(model.pois.first { $0.category == .gate && $0.name == "B22" }, "the pier gate is the terminal's")
+        model.focus(on: gate)
+        XCTAssertEqual(model.selectedLevel, 1)
+        XCTAssertEqual(model.visibleLabels.badges.filter { $0.name == "B22" }.count, 1)
+        model.cameraChanged(center: .init(latitude: 0.0375, longitude: 0.0375), distance: 5_000)
+    }
+
+    func testMergedCellKeepsBothAnswers() throws {
+        let new = Data(#"{"generator":"overpass","elements":[{"type":"node","id":6,"lat":0,"lon":0},{"type":"node","id":5,"lat":1,"lon":1}]}"#.utf8)
+        let base = Data(#"{"elements":[{"type":"node","id":5,"lat":9,"lon":9},{"type":"way","id":5},{"type":"node","id":7,"lat":0,"lon":0}]}"#.utf8)
+        let merged = try XCTUnwrap(IndoorMapService.mergeElements(new: new, base: base))
+        let top = try XCTUnwrap(JSONSerialization.jsonObject(with: merged) as? [String: Any])
+        let elements = try XCTUnwrap(top["elements"] as? [[String: Any]])
+        XCTAssertEqual(elements.map { "\($0["type"]!)/\($0["id"]!)" }, ["node/6", "node/5", "way/5", "node/7"])
+        XCTAssertEqual(elements[1]["lat"] as? Int, 1, "the new answer wins")
+        XCTAssertEqual(top["generator"] as? String, "overpass")
+    }
+
     func testOwnerIsTheBuildingAPlaceIsIn() {
         func square(_ id: Int64, lon: Double) -> IndoorFeature {
             let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]

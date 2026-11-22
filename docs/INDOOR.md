@@ -140,10 +140,11 @@ keeps the cells it already loaded without landside (and its CDN cells lack it an
 has no ground labels at first. When the camera then counts as at an airport, a cell already
 loaded without landside (indoor-only, or a CDN copy from the old query with no landside
 features) is fetched again from Overpass with it, keeping the indoor plan on screen meanwhile;
-after two failed attempts the cell is left as it is for the session. The upgrade is merged into
-the plan already loaded in memory for the session, and Overpass's (complete, remark-free) answer
-is saved as the cell's `_L` copy; on the next launch the `_L` copy is laid over the plain saved
-copy or the bundle's the same way (its features win, the rest are kept). Completeness is by
+after two failed attempts the cell is left as it is for the session. The upgrade is merged with the
+copy on hand at the JSON level (`IndoorMapService.mergeElements`: Overpass's elements win by
+type and id, elements only the old copy had are kept), and that merged cell is both what's drawn
+and what's saved as the cell's `_L` copy, in one write. On the next launch a fresh `_L` copy is
+used on its own (it is complete); otherwise a fresh plain copy, otherwise the bundle's. Completeness is by
 provenance only: a stray parking deck in an indoor-only answer doesn't count. Answers with a
 `remark` are rejected from the CDN, from disk and in the bundle script; a cell whose OSM-API
 relation fetch failed is bundled without the `landside` flag. Recognising an airport from Mapbox's tiles (`airportHint`) starts
@@ -249,7 +250,9 @@ seen twice within 150 m is one gate; further apart they are different gates and 
 listed with their terminal ("Gate 1 · Terminal 7", "Gate 1 · Terminal 8"). The directory
 has one row per physical gate: the terminal's own gate rows (OSM, or Apple's twin) give way to
 the canonical row for the same name within 150 m; an Apple gate with no mapped twin stays
-(`IndoorViewModel.directoryRows`). Our own plan's gate tags use the same one-per-gate rows,
+(`IndoorViewModel.directoryRows`). Gates drawn outside a terminal's outline whose nearest building (`owner`) is the selected
+terminal (piers: ORD B22 is 55 m out) are part of its plan and floor list. Our own plan's gate
+tags use the same one-per-gate rows,
 and rows are republished when a gate's floors or label change under the same id. A directory
 tap works out the building the place is in (`IndoorViewModel.owner`: the smallest outline
 containing it, else the outline whose wall is nearest within 150 m, for piers and gates drawn

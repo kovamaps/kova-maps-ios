@@ -33,7 +33,9 @@ actor IndoorMapService {
 
     /// A fetched cell, and whether it answers the landside query (Overpass asked with it) rather
     /// than coming from a CDN copy that may predate it.
-    private struct Fetched { let features: [IndoorFeature]; let hasLandside: Bool }
+    private struct Fetched { let features: [IndoorFeature]; let hasLandside: Bool; let data: Data }
+    /// The raw JSON each cached cell came from, so an upgrade can be saved as one complete copy.
+    private var raw: [Cell: Data] = [:]
     private let session: URLSession
 
     init(session: URLSession = .shared) {
@@ -48,8 +50,9 @@ actor IndoorMapService {
         cache[cell] != nil && (!includesLandside || landsideCells.contains(cell) || landsideFailures[cell, default: 0] >= 2)
     }
 
-    private func remember(_ features: [IndoorFeature], for cell: Cell, askedForLandside: Bool) {
+    private func remember(_ features: [IndoorFeature], data: Data, for cell: Cell, askedForLandside: Bool) {
         cache[cell] = features
+        raw[cell] = data
         // Only provenance counts: a stray parking deck in an indoor-only answer doesn't make the
         // cell complete for an airport.
         if askedForLandside { landsideCells.insert(cell) }
@@ -66,7 +69,7 @@ actor IndoorMapService {
     /// neighbouring cells cost nothing.
     func loadStoredOnly(_ cell: Cell) {
         if cache[cell] == nil, let stored = Self.stored(cell) {
-            remember(stored.features, for: cell, askedForLandside: stored.answersLandside)
+            remember(stored.features, data: stored.data, for: cell, askedForLandside: stored.answersLandside)
         }
     }
 
@@ -78,7 +81,7 @@ actor IndoorMapService {
         guard RemoteFlags.allows(.indoorMaps) else { return cache[cell] != nil }
         if hasLoaded(cell, includesLandside: includesLandside) { return true }
         if cache[cell] == nil, let stored = Self.stored(cell) {
-            remember(stored.features, for: cell, askedForLandside: stored.answersLandside)
+            remember(stored.features, data: stored.data, for: cell, askedForLandside: stored.answersLandside)
             if hasLoaded(cell, includesLandside: includesLandside) { return true }
         }
         if let running = inFlight[cell] {
@@ -91,7 +94,7 @@ actor IndoorMapService {
         let task = Task { () -> Fetched? in
             if upgrading {
                 return await self.fetchFromOverpass(cell, includesLandside: true)
-                    .map { Fetched(features: $0, hasLandside: true) }
+                    .map { Fetched(features: $0.features, hasLandside: true, data: $0.data) }
             }
             return await self.fetch(cell, includesLandside: includesLandside)
         }
@@ -102,17 +105,16 @@ actor IndoorMapService {
             if upgrading { landsideFailures[cell, default: 0] += 1 }
             return hasLoaded(cell, includesLandside: includesLandside)
         }
-        // An upgrade adds to what was there for this session. The `_L` copy saved for next time
-        // is Overpass's own answer, which is complete (partial answers, with a remark, are never
-        // returned here).
-        let merged: [IndoorFeature]
-        if upgrading, let existing = cache[cell] {
-            let fresh = Set(result.features.map(\.id))
-            merged = result.features + existing.filter { !fresh.contains($0.id) }
+        // An upgrade adds to what was there: Overpass's elements win, and anything only the copy on
+        // hand had (a CDN-only room) is kept. The merged cell is what's drawn now and what's saved
+        // as the `_L` copy, in one write, so the next launch sees exactly this.
+        if upgrading, let base = raw[cell], let mergedData = Self.mergeElements(new: result.data, base: base),
+           let merged = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: mergedData) {
+            Self.save(mergedData, for: cell, answersLandside: true)
+            remember(merged.features, data: mergedData, for: cell, askedForLandside: true)
         } else {
-            merged = result.features
+            remember(result.features, data: result.data, for: cell, askedForLandside: result.hasLandside)
         }
-        remember(merged, for: cell, askedForLandside: result.hasLandside)
         return hasLoaded(cell, includesLandside: includesLandside)
     }
 
@@ -125,10 +127,10 @@ actor IndoorMapService {
         // The CDN copy is returned at once, even at an airport: if it predates the landside query,
         // the next load upgrades it from Overpass while this one is already on screen.
         if let published = await fetchPublished(cell) {
-            return Fetched(features: published.features, hasLandside: published.answersLandside)
+            return Fetched(features: published.features, hasLandside: published.answersLandside, data: published.data)
         }
         return await fetchFromOverpass(cell, includesLandside: includesLandside)
-            .map { Fetched(features: $0, hasLandside: includesLandside) }
+            .map { Fetched(features: $0.features, hasLandside: includesLandside, data: $0.data) }
     }
 
     private func fetchPublished(_ cell: Cell) async -> Stored? {
@@ -142,10 +144,10 @@ actor IndoorMapService {
         let features = response.features
         Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) published features")
         Self.save(data, for: cell, answersLandside: response.landside == true)
-        return Stored(features: features, answersLandside: response.landside == true)
+        return Stored(features: features, answersLandside: response.landside == true, data: data)
     }
 
-    private func fetchFromOverpass(_ cell: Cell, includesLandside: Bool) async -> [IndoorFeature]? {
+    private func fetchFromOverpass(_ cell: Cell, includesLandside: Bool) async -> (features: [IndoorFeature], data: Data)? {
         // Wide enough that a terminal straddling a cell edge still comes back whole in one request.
         let margin = 0.002
         let south = Double(cell.row) * Self.cellSize - margin
@@ -164,7 +166,7 @@ actor IndoorMapService {
                 let features = response.features
                 Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) features")
                 Self.save(data, for: cell, answersLandside: includesLandside)
-                return features
+                return (features, data)
             }
             if Task.isCancelled { return nil }
         }
@@ -198,7 +200,20 @@ actor IndoorMapService {
     /// Anywhere else is kept on disk after its first successful load.
     /// A cell from disk or the bundle, and whether it answers the landside query (so an airport
     /// with no garages in this cell doesn't ask Overpass again every session).
-    struct Stored { let features: [IndoorFeature]; let answersLandside: Bool }
+    struct Stored { let features: [IndoorFeature]; let answersLandside: Bool; let data: Data }
+
+    /// Overpass JSON with `new`'s elements plus those only `base` had (same type and id: `new`
+    /// wins), keeping `new`'s other keys.
+    static func mergeElements(new: Data, base: Data) -> Data? {
+        guard var top = (try? JSONSerialization.jsonObject(with: new)) as? [String: Any],
+              let fresh = top["elements"] as? [[String: Any]],
+              let old = ((try? JSONSerialization.jsonObject(with: base)) as? [String: Any])?["elements"] as? [[String: Any]]
+        else { return nil }
+        func key(_ element: [String: Any]) -> String { "\(element["type"] ?? "")/\(element["id"] ?? "")" }
+        let have = Set(fresh.map(key))
+        top["elements"] = fresh + old.filter { !have.contains(key($0)) }
+        return try? JSONSerialization.data(withJSONObject: top)
+    }
 
     static func stored(_ cell: Cell) -> Stored? {
         let name = "indoor_\(cell.row)_\(cell.column)"
@@ -209,26 +224,19 @@ actor IndoorMapService {
                   Date().timeIntervalSince(modified) < 14 * 24 * 3600 else { return nil }
             return url
         }
-        func read(_ url: URL?) -> OverpassIndoorResponse? {
+        func read(_ url: URL?) -> (OverpassIndoorResponse, Data)? {
             guard let url, let data = try? Data(contentsOf: url),
                   let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data),
                   response.remark == nil else { return nil }
-            return response
+            return (response, data)
         }
-        // The indoor base: a saved copy, else the bundle's.
-        let landside = read(fresh(cacheURL(for: cell, answersLandside: true)))
-        // The plain copy is re-dated whenever a landside copy is laid over it (`save`), so the
-        // two age together; an expired one stays expired.
-        let base = read(fresh(cacheURL(for: cell, answersLandside: false))) ?? read(bundled)
-        // A saved landside answer is laid over the base, as the upgrade was in memory: its
-        // features win, and anything only the base had (a CDN-only room) is kept.
-        if let landside {
-            let fresh = landside.features
-            let ids = Set(fresh.map(\.id))
-            return Stored(features: fresh + (base?.features ?? []).filter { !ids.contains($0.id) }, answersLandside: true)
+        // A saved landside copy is complete on its own (an upgrade is saved merged, in one
+        // write); then a saved indoor-only copy; then the bundle's.
+        if let (response, data) = read(fresh(cacheURL(for: cell, answersLandside: true))) {
+            return Stored(features: response.features, answersLandside: true, data: data)
         }
-        guard let base else { return nil }
-        return Stored(features: base.features, answersLandside: base.landside == true)
+        guard let (response, data) = read(fresh(cacheURL(for: cell, answersLandside: false))) ?? read(bundled) else { return nil }
+        return Stored(features: response.features, answersLandside: response.landside == true, data: data)
     }
 
     /// Cells saved by an earlier build were fetched with its query; an update that rebuilt an
@@ -253,18 +261,8 @@ actor IndoorMapService {
 
     private static func save(_ data: Data, for cell: Cell, answersLandside: Bool) {
         guard let url = cacheURL(for: cell, answersLandside: answersLandside) else { return }
-        // A landside copy is laid over the plain one: they age together, so the plain copy's rooms
-        // can't expire from under a landside copy that still counts as complete.
-        // Only a copy that's still fresh (the base the upgrade was laid over): an expired one is
-        // not revived by a standalone landside download. Re-dated after the write succeeds.
-        let plain = answersLandside ? cacheURL(for: cell, answersLandside: false) : nil
-        let plainIsFresh = plain.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
-            .map { Date().timeIntervalSince($0) < 14 * 24 * 3600 } ?? false
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let written = (try? data.write(to: url, options: .atomic)) != nil
-        if written, plainIsFresh, let plain {
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: plain.path)
-        }
+        try? data.write(to: url, options: .atomic)
     }
 
     private static let endpoints = [

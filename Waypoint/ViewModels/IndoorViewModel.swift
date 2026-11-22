@@ -431,8 +431,22 @@ final class IndoorViewModel {
         if venueID != venue.footprint.id { reset() }
         venueID = venue.footprint.id
         venueBoundary = venue.footprint.coordinates
-        let scoped = [venue.footprint] + venue.contents
-        let values = Set(venue.contents.flatMap(\.levels)).sorted()
+        // Gates on the terminal's piers, drawn outside its outline but nearest its wall (ORD B22,
+        // 55 m out), are its gates too: on its plan and its floor list.
+        let contentIDs = Set(venue.contents.map(\.id))
+        // Cheap box test first (150 m ≈ 0.0014° of latitude, wider in longitude away from the
+        // equator), so the wall distances run only for gates near this terminal.
+        let lats = venue.footprint.coordinates.map(\.latitude), lons = venue.footprint.coordinates.map(\.longitude)
+        let pad = 0.0014, lonPad = pad / max(0.2, cos((lats.first ?? 0) * .pi / 180))
+        let pierGates = unique.filter { feature in
+            guard feature.kind == .gate, !contentIDs.contains(feature.id), feature.coordinates.count == 1 else { return false }
+            let point = feature.centroid
+            guard point.latitude > (lats.min() ?? 0) - pad, point.latitude < (lats.max() ?? 0) + pad,
+                  point.longitude > (lons.min() ?? 0) - lonPad, point.longitude < (lons.max() ?? 0) + lonPad else { return false }
+            return Self.owner(of: point, among: outlines) == venue.footprint.id
+        }
+        let scoped = [venue.footprint] + venue.contents + pierGates
+        let values = Set((venue.contents + pierGates).flatMap(\.levels)).sorted()
         let newLevels = values.map(IndoorLevel.init(value:))
         let previous = selectedLevel
         features = scoped
