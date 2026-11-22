@@ -171,7 +171,11 @@ class IndoorCellStore(
                     // A cancelled load says nothing about the cell, so it starts no pause.
                     if (finished && outcome == Fetch.FAILED) {
                         val time = now()
-                        val count = (failures.remove(cell)?.count ?: 0) + 1
+                        // A history whose pause ended more than [FAILURE_MEMORY_MS] ago is over:
+                        // read before the trim below would have dropped it, its count would
+                        // carry a cell nobody has asked about for an hour straight to a long pause.
+                        val before = failures.remove(cell)?.takeIf { time - it.retryAt < FAILURE_MEMORY_MS }
+                        val count = (before?.count ?: 0) + 1
                         failures[cell] = Failure(count, time + pauseAfter(count))
                         trimFailures(time)
                     }

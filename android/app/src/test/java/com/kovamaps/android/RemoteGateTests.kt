@@ -83,8 +83,15 @@ class RemoteGateTests {
             pulledFor += accountId
             pullStarted.complete(Unit)
             pullGate?.await()
-            return SyncSnapshot.empty
+            pullError?.let { throw it }
+            return pullResult
         }
+        /** What the server holds, and a failure to answer with instead. */
+        @Volatile var pullResult = SyncSnapshot.empty
+        @Volatile var pullError: Exception? = null
+
+        /** Signs out: the session ends and nobody is named any more. */
+        fun endSession() { session.value = SessionStatus.NotAuthenticated(isSignOut = true) }
         override suspend fun push(snapshot: SyncSnapshot, accountId: String) { pushes++; pushedFor += accountId }
 
         companion object {
@@ -119,8 +126,12 @@ class RemoteGateTests {
         store.loaded.first { it }
         // A place no earlier test (the store's file outlives a test) has ever synced.
         store.toggleFavorite("Home ${java.util.UUID.randomUUID()}", "1 Main St", LatLng(40.7, -74.0))
+        this@RemoteGateTests.store = store
         return SyncCoordinator(store, backend, backgroundScope)
     }
+
+    /** The store behind the last [coordinator]. */
+    private lateinit var store: LocalStore
 
     /** Runs the pass that sign-in starts, flipping [during] while the pull is in the air, and waits for it to end. */
     private suspend fun TestScope.passWith(backend: FakeBackend, during: () -> Unit) {
@@ -184,6 +195,155 @@ class RemoteGateTests {
         sync.status.first { it is SyncCoordinator.Status.Idle }
         assertEquals(listOf("user-1", "user-1", "user-2"), backend.pulledFor.toList())
         assertEquals("nothing of the first account's stopped pass was pushed", listOf("user-1", "user-2"), backend.pushedFor.toList())
+    }
+
+    private val theirPlace = com.kovamaps.android.data.model.FavoritePlace("theirs", "Their home", "9 Elm St", 41.0, -73.0)
+
+    @Test fun aSignOutIsHeardWhileTheSignInPassIsStillWaitingOnItsPull() = runTest {
+        val backend = FakeBackend().apply { pullResult = SyncSnapshot(listOf(theirPlace), emptyList(), "2026-11-22T12:00:00.000Z") }
+        val sync = coordinator(backend)
+        val mine = store.favorites.value
+        // The pass that sign-in itself starts (the session collector's own), held at its pull.
+        val gate = CompletableDeferred<Unit>()
+        backend.pullGate = gate
+        sync.start()
+        backend.pullStarted.await()
+        assertEquals("user-1", sync.account.value?.id)
+
+        // The pull is still out. The collector is not waiting for it: it hears the sign-out now.
+        backend.endSession()
+        eventually("the sign-out to be heard while the pull hangs") { sync.account.value == null }
+        assertEquals(1, backend.pulls)
+
+        // The pull comes back with the first account's places. Nobody is signed in: nothing of
+        // it reaches this phone's lists and nothing is pushed.
+        backend.pullGate = null
+        gate.complete(Unit)
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        runCurrent()
+        assertEquals(mine, store.favorites.value)
+        assertEquals(0, backend.pushes)
+    }
+
+    @Test fun anotherAccountSigningInDuringThePullGetsItsOwnPassAndNoneOfTheFirstOnesData() = runTest {
+        val first = SyncSnapshot(listOf(theirPlace), emptyList(), "2026-11-22T12:00:00.000Z")
+        val backend = FakeBackend().apply { pullResult = first }
+        val sync = coordinator(backend)
+        val mine = store.favorites.value
+        val gate = CompletableDeferred<Unit>()
+        backend.pullGate = gate
+        sync.start()
+        backend.pullStarted.await()
+
+        // Someone else signs in while the collector-started pass is at its pull; then signs
+        // out and in again as a third person. Every one of those is heard as it happens.
+        backend.signIn("user-2")
+        eventually("the second sign-in to be heard") { sync.account.value?.id == "user-2" }
+        backend.signIn("user-3")
+        eventually("the third sign-in to be heard") { sync.account.value?.id == "user-3" }
+        assertEquals("nothing new starts while the pass holds the lock", 1, backend.pulls)
+
+        // The first account's pull lands. It is dropped whole; the pass queued behind it is user-3's.
+        backend.pullResult = SyncSnapshot.empty
+        backend.pullGate = null
+        gate.complete(Unit)
+        eventually("the newest account's pass") { backend.pushedFor.contains("user-3") }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals(listOf("user-1", "user-3"), backend.pulledFor.toList())
+        assertEquals(listOf("user-3"), backend.pushedFor.toList())
+        assertEquals("the first account's places never reached the lists", mine, store.favorites.value)
+    }
+
+    @Test fun aRequestMadeDuringAFailedPassGetsOneRetryAfterAWait() = runTest {
+        val backend = FakeBackend().apply { pullError = java.io.IOException("offline") }
+        val sync = coordinator(backend)
+        val gate = CompletableDeferred<Unit>()
+        backend.pullGate = gate
+        sync.start()
+        backend.pullStarted.await()
+        // An edit asks for a pass while this one is out; then this one fails.
+        sync.requestSync()
+        runCurrent()
+        backend.pullGate = null
+        gate.complete(Unit)
+        sync.status.first { it is SyncCoordinator.Status.Error }
+        runCurrent()
+        assertEquals("not tried again straight away", 1, backend.pulls)
+        testScheduler.advanceTimeBy(SyncCoordinator.RETRY_BACKOFF_MILLIS - 1)
+        runCurrent()
+        assertEquals(1, backend.pulls)
+
+        // After the wait the request is answered, once. The server is back by then.
+        backend.pullError = null
+        testScheduler.advanceTimeBy(2)
+        eventually("the retry") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals(2, backend.pulls)
+    }
+
+    @Test fun aFailedPassWithNothingAskedDuringItIsNotRetried() = runTest {
+        val backend = FakeBackend().apply { pullError = java.io.IOException("offline") }
+        val sync = coordinator(backend)
+        sync.start()
+        backend.pullStarted.await()
+        sync.status.first { it is SyncCoordinator.Status.Error }
+        // A retry that fails with nothing new asked schedules nothing either: no loop on a dead server.
+        testScheduler.advanceTimeBy(10 * SyncCoordinator.RETRY_BACKOFF_MILLIS)
+        runCurrent()
+        assertEquals(1, backend.pulls)
+        // The next trigger still gets its pass.
+        backend.pullError = null
+        sync.sync()
+        assertEquals(2, backend.pulls)
+        assertEquals(1, backend.pushes)
+    }
+
+    @Test fun aQueuedRequestSurvivesTheScreenThatHeldThePassClosing() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+
+        // A pass run in a screen's own scope, held at its pull, with another request queued behind it.
+        val gate = CompletableDeferred<Unit>()
+        backend.pullGate = gate
+        backend.pullStarted = CompletableDeferred()
+        val screen = launch { sync.sync() }
+        backend.pullStarted.await()
+        sync.requestSync()
+        runCurrent()
+        assertEquals(2, backend.pulls)
+
+        // The screen closes. Its pass dies; the queued request must not die with it.
+        backend.pullGate = null
+        screen.cancel()
+        screen.join()
+        eventually("the queued pass, on the coordinator's own scope") { backend.pulls >= 3 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals(3, backend.pulls)
+    }
+
+    @Test fun syncNowDoesNotBelongToTheScreenThatAskedForIt() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        sync.start()
+        eventually("the sign-in pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        val gate = CompletableDeferred<Unit>()
+        backend.pullGate = gate
+        backend.pullStarted = CompletableDeferred()
+        // The button, pressed in a screen that then closes while the pull is out.
+        val screen = launch { sync.requestSync(); kotlinx.coroutines.awaitCancellation() }
+        backend.pullStarted.await()
+        screen.cancel()
+        screen.join()
+        backend.pullGate = null
+        gate.complete(Unit)
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        runCurrent()
+        assertEquals("the pass ran to its end", SyncCoordinator.Status.Idle, sync.status.value)
+        assertEquals(2, backend.pulls)
     }
 
     @Test fun aRequestMadeDuringAPassGetsExactlyOneMorePass() = runTest {

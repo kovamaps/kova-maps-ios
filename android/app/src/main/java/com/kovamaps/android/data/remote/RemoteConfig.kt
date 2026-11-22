@@ -291,11 +291,29 @@ data class RemoteConfig(
         private fun latestVersion(value: JsonObject): LatestVersion? {
             val version = version(value[PLATFORM]) ?: return null
             val message = text(value["message"]) ?: return null
-            return LatestVersion(
-                android = version.value,
-                message = message,
-                storeUrl = (value["store_urls"] as? JsonObject)?.get(PLATFORM).string()?.let(::webUrl),
-            )
+            val storeUrl = storeUrl(value["store_urls"]) ?: return null
+            return LatestVersion(android = version.value, message = message, storeUrl = storeUrl.value)
+        }
+
+        /**
+         * No `store_urls`, or none for Android, is "use the known listing". One that is there
+         * and is not an object holding an `http(s)` string does not parse: the update button
+         * keeps the last good link instead of quietly falling back to another page.
+         */
+        private fun storeUrl(raw: JsonElement?): Read<String?>? {
+            if (raw == null || raw is JsonNull) return Read(null)
+            return link((raw as? JsonObject ?: return null)[PLATFORM])
+        }
+
+        /**
+         * A missing, null or empty link is "none", which is how Tower clears one. Anything else
+         * must be a string holding a well-formed `http` or `https` URL, or it does not parse.
+         */
+        private fun link(raw: JsonElement?): Read<String?>? {
+            if (raw == null || raw is JsonNull) return Read(null)
+            val text = raw.string() ?: return null
+            if (text.isBlank()) return Read(null)
+            return webUrl(text)?.let { Read(it) }
         }
 
         /**
@@ -352,8 +370,9 @@ data class RemoteConfig(
 
         /**
          * Null when `enabled` is not a JSON boolean, a bound is there and is not a date, a text
-         * is there and is not a string, or the level is there and is not one this build knows.
-         * A banner drawn at the wrong level, or with its text gone, is not what Tower wrote.
+         * is there and is not a string, the level is there and is not one this build knows, or
+         * the link is there and is not an `http(s)` string. A banner drawn at the wrong level,
+         * or with its text or its link gone, is not what Tower wrote.
          */
         private fun announcement(value: JsonObject): Announcement? {
             val enabled = flag(value["enabled"]) ?: return null
@@ -362,12 +381,13 @@ data class RemoteConfig(
             val title = text(value["title"]) ?: return null
             val body = text(value["body"]) ?: return null
             val level = knownLevel(value["level"]) ?: return null
+            val url = link(value["url"]) ?: return null
             return Announcement(
                 enabled = enabled,
                 title = title,
                 body = body,
                 level = level,
-                url = value["url"].string()?.let(::webUrl),
+                url = url.value,
                 startsAt = startsAt.value,
                 endsAt = endsAt.value,
             )
@@ -503,8 +523,12 @@ data class RemoteMessage(
         /** The id in canonical lower-case form, or null when it is not a UUID. */
         fun uuid(raw: String): String? = raw.trim().lowercase().takeIf { UUID_PATTERN.matches(it) }
 
-        /** One page of the messages request: the usable rows, and how many rows came back at all. */
-        data class Page(val messages: List<RemoteMessage>, val rows: Int)
+        /**
+         * One page of the messages request: the usable rows, how many rows came back at all,
+         * and the place of the last row that has one (usable as a message or not), which is
+         * where the next page starts.
+         */
+        data class Page(val messages: List<RemoteMessage>, val rows: Int, val last: MessageCursor? = null)
 
         /** Usable rows, oldest first. Anything that is not a list of rows gives no messages. */
         fun parse(text: String): List<RemoteMessage> = parsePage(text)?.messages.orEmpty()
@@ -523,7 +547,11 @@ data class RemoteMessage(
                     createdAt = obj["created_at"].string()?.let(RemoteConfig::date) ?: Instant.EPOCH,
                 )
             }.distinctBy { it.id }.sortedBy { it.createdAt }
-            return Page(messages, rows.size)
+            val last = rows.asReversed().firstNotNullOfOrNull { row ->
+                val obj = row as? JsonObject ?: return@firstNotNullOfOrNull null
+                MessageCursor.of(obj["created_at"].string(), obj["id"].string())
+            }
+            return Page(messages, rows.size, last)
         }
 
         /** The messages not yet shown on this device, in the order given (oldest first). */
@@ -535,6 +563,25 @@ data class RemoteMessage(
         /** [shown] with [id] as the newest entry, keeping only the last [cap]. */
         fun remember(shown: List<String>, id: String, cap: Int = SHOWN_CAP): List<String> =
             (shown.filter { it != id } + id).takeLast(cap)
+    }
+}
+
+/**
+ * A place in the messages list, which is ordered by `(created_at, id)`: the row a page ended on.
+ * The next page asks for the rows after it. Counting rows from the start instead (an offset)
+ * skips a message whenever an earlier row expires between two requests, because every later
+ * row then moves up one.
+ *
+ * [createdAt] is the server's own text, sent back as it came, so no precision is lost on the
+ * way; it has been checked to be a date and [id] to be a UUID, so neither can break the filter.
+ */
+data class MessageCursor(val createdAt: String, val id: String) {
+    companion object {
+        fun of(createdAt: String?, id: String?): MessageCursor? {
+            val at = createdAt?.trim() ?: return null
+            if (RemoteConfig.date(at) == null) return null
+            return MessageCursor(at, id?.let(RemoteMessage::uuid) ?: return null)
+        }
     }
 }
 

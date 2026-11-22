@@ -3,6 +3,7 @@ package com.kovamaps.android
 import com.kovamaps.android.data.net.HttpException
 import com.kovamaps.android.data.remote.ClientCheckIn
 import com.kovamaps.android.data.remote.ClientReport
+import com.kovamaps.android.data.remote.MessageCursor
 import com.kovamaps.android.data.remote.MessagesReply
 import com.kovamaps.android.data.remote.RemoteConfig
 import com.kovamaps.android.data.remote.RemoteConfig.Feature
@@ -90,11 +91,15 @@ class RemoteConfigTests {
         for (feature in Feature.entries) assertTrue(c.allows(feature))
         assertFalse(c.requiresUpdate("0.0.1"))
         assertFalse(c.updateAvailable("0.0.1"))
-        // A link that is not http(s) is dropped, without losing the rest; a level left out is "info".
-        val a = config("""[{"key":"announcement","value":{"enabled":true,"title":"T","url":"javascript:alert(1)"}}]""").announcement(now)
-        assertTrue(a.enabled)
-        assertEquals(RemoteConfig.Level.INFO, a.level)
-        assertNull("only http(s) links are accepted", a.url)
+        // A level left out is "info", and a link left out, null or empty is no link.
+        for (none in listOf("", ""","url":null""", ""","url":"" """)) {
+            val a = config("""[{"key":"announcement","value":{"enabled":true,"title":"T"$none}}]""").announcement(now)
+            assertTrue(a.enabled)
+            assertEquals(RemoteConfig.Level.INFO, a.level)
+            assertNull(a.url)
+        }
+        // A link that is not http(s) is not what Tower wrote: with nothing to fall back on the banner is not shown.
+        assertFalse(config("""[{"key":"announcement","value":{"enabled":true,"title":"T","url":"javascript:alert(1)"}}]""").announcement(now).enabled)
         // A level this build does not know is not read as "info": with nothing to fall back on the banner is not shown.
         assertFalse(config("""[{"key":"announcement","value":{"enabled":true,"title":"T","level":"loud"}}]""").announcement(now).enabled)
     }
@@ -155,6 +160,56 @@ class RemoteConfigTests {
         assertFalse("a typo in Tower must not lock anyone out", c.requiresUpdate("0.1"))
         assertFalse(RemoteConfig().requiresUpdate("0.1"))
         assertNull("an empty minimum is no minimum", config("""[{"key":"min_version","value":{"android":""}}]""").minimumVersion.android)
+    }
+
+    @Test fun aWronglyTypedLinkKeepsTheLastGoodRow() {
+        val good = config(
+            """
+            [{"key":"latest_version","value":{"android":"1.2.0","message":"New!","store_urls":{"android":"https://play.google.com/store/apps/details?id=good"}}},
+             {"key":"announcement","value":{"enabled":true,"title":"Old","body":"B","url":"https://kovamaps.com/old"}},
+             {"key":"platform_overrides","value":{"android":{"announcement":{"enabled":true,"title":"Ours","url":"https://kovamaps.com/ours"}}}}]
+            """,
+        )
+        fun latest(storeUrls: String) = RemoteConfig.parseReply("""[{"key":"latest_version","value":{"android":"1.3.0","message":"Newer"$storeUrls}}]""", good)!!
+        fun banner(url: String) = RemoteConfig.parseReply("""[{"key":"announcement","value":{"enabled":true,"title":"New","body":"B"$url}}]""", good)!!
+
+        // Present and wrong (a number, an object, a list, another scheme, no host): the whole row stays as it was.
+        for (bad in listOf("7", "true", """{"href":"https://x.com"}""", """["https://x.com"]""", "\"market://details?id=x\"", "\"javascript:alert(1)\"", "\"https://\"", "\"not a link\"")) {
+            val l = latest(""","store_urls":{"android":$bad}""")
+            assertEquals("store url $bad", good.latestVersion, l.config.latestVersion)
+            assertEquals("https://play.google.com/store/apps/details?id=good", l.config.storeUrl)
+            assertEquals("the row was not read whole", 0, l.parsedKeys)
+            val b = banner(""","url":$bad""")
+            assertEquals("announcement url $bad", good.globalAnnouncement, b.config.globalAnnouncement)
+            assertEquals(0, b.parsedKeys)
+            // The Android banner the same, and the row it sits in is not whole either.
+            val own = RemoteConfig.parseReply("""[{"key":"platform_overrides","value":{"android":{"announcement":{"enabled":true,"title":"New","url":$bad}}}}]""", good)!!
+            assertEquals(good.platformOverride!!.announcement, own.config.platformOverride!!.announcement)
+            assertEquals(0, own.parsedKeys)
+        }
+        // `store_urls` itself of the wrong type is no different.
+        for (bad in listOf("7", "\"https://x.com\"", "[]")) {
+            assertEquals(good.latestVersion, latest(""","store_urls":$bad""").config.latestVersion)
+        }
+
+        // Left out, or an explicit null: that is Tower clearing the link, and the rest of the row is new.
+        for (cleared in listOf("", ""","store_urls":null""", ""","store_urls":{}""", ""","store_urls":{"android":null}""", ""","store_urls":{"ios":"https://apps.apple.com/app/id42"}""")) {
+            val l = latest(cleared)
+            assertEquals(RemoteConfig.LatestVersion(android = "1.3.0", message = "Newer", storeUrl = null), l.config.latestVersion)
+            assertEquals(RemoteConfig.DEFAULT_STORE_URL, l.config.storeUrl)
+            assertEquals(1, l.parsedKeys)
+        }
+        for (cleared in listOf("", ""","url":null""")) {
+            val b = banner(cleared)
+            assertEquals("New", b.config.globalAnnouncement.title)
+            assertNull(b.config.globalAnnouncement.url)
+            assertEquals(1, b.parsedKeys)
+        }
+        // A good new link replaces the old one.
+        assertEquals("https://kovamaps.com/new", banner(""","url":"https://kovamaps.com/new"""").config.globalAnnouncement.url)
+        assertEquals("https://x.com/app", latest(""","store_urls":{"android":"https://x.com/app"}""").config.storeUrl)
+        // What is cached is what is in force, and it reads back the same.
+        assertEquals(good, config(RemoteConfig.encode(good)))
     }
 
     @Test fun latestVersionNudge() {
@@ -443,26 +498,49 @@ class RemoteConfigTests {
     private class FakeTransport : RemoteTransport {
         override var isConfigured = true
         var config: suspend () -> String = { "[]" }
-        /** The whole reply, whatever the offset; [server] answers page by page instead when set. */
+        /** The whole reply, whatever is asked for; [server] answers page by page instead when set. */
         var messages: suspend () -> String = { "[]" }
+        /** The live rows in the server's order. A page is the 20 that follow the row asked after, as they are at that moment. */
         var server: List<String>? = null
+        /** Runs before each request is answered, with how many came before it: a row can expire between two pages. */
+        var beforeRequest: (Int) -> Unit = {}
         var report: (ClientReport) -> Unit = {}
         /** Who is signed in; null is signed out. */
         var account: String? = "user-1"
         override var accountChanges: Flow<String?> = emptyFlow()
         var configCalls = 0
         var messageCalls = 0
+        /** Where each request started: how many of the server's rows lie at or before the row it asked after. */
         val offsets = mutableListOf<Int>()
+        val cursors = mutableListOf<MessageCursor?>()
         val reports = mutableListOf<ClientReport>()
         val reads = mutableListOf<String>()
         val readsBy = mutableListOf<Pair<String, String>>()
         override suspend fun config(): String { configCalls++; return config.invoke() }
-        override suspend fun messages(offset: Int): MessagesReply {
+        override suspend fun messages(after: MessageCursor?): MessagesReply {
+            beforeRequest(messageCalls)
             messageCalls++
-            offsets += offset
+            cursors += after
             val asked = account
-            val body = server?.let { rows -> rows.drop(offset).take(RemoteMessage.PAGE_SIZE).joinToString(",", "[", "]") } ?: messages.invoke()
-            return MessagesReply(body, asked)
+            val rows = server
+            if (rows == null) {
+                offsets += if (after == null) 0 else -1
+                return MessagesReply(messages.invoke(), asked)
+            }
+            // The keyset filter as the database applies it: (created_at, id) greater than the cursor's.
+            val later = rows.filter { row ->
+                if (after == null) return@filter true
+                val place = place(row)
+                val cursor = RemoteConfig.date(after.createdAt)!! to after.id
+                place.first > cursor.first || (place.first == cursor.first && place.second > cursor.second)
+            }
+            offsets += rows.size - later.size
+            return MessagesReply(later.take(RemoteMessage.PAGE_SIZE).joinToString(",", "[", "]"), asked)
+        }
+        private fun place(row: String): Pair<Instant, String> {
+            val obj = kotlinx.serialization.json.Json.parseToJsonElement(row) as kotlinx.serialization.json.JsonObject
+            fun text(key: String) = (obj[key] as kotlinx.serialization.json.JsonPrimitive).content
+            return RemoteConfig.date(text("created_at"))!! to text("id")
         }
         override suspend fun report(report: ClientReport) { reports += report; this.report.invoke(report) }
         override fun accountId(): String? = account
@@ -1020,8 +1098,7 @@ class RemoteConfigTests {
 
     @Test fun aWalkLongerThanOneFetchCarriesOnWhereItStopped() = runTest {
         // Rows the app cannot use still take up the server's pages: 1,030 of them, then one real message.
-        val unusable = """{"id":"not-a-uuid","title":"x","body":"y"}"""
-        val transport = FakeTransport().apply { server = List(1_030) { unusable } + row(1) }
+        val transport = FakeTransport().apply { server = (1..1_030).map(::unusable) + row(2_000) }
         val service = service(transport)
         service.refresh()
         advanceUntilIdle()
@@ -1035,7 +1112,7 @@ class RemoteConfigTests {
         service.refresh(force = true)
         advanceUntilIdle()
         assertEquals(listOf(budget * 20, budget * 20 + 20), transport.offsets)
-        assertEquals(listOf("M1"), service.state.value.pendingMessages.map { it.title })
+        assertEquals(listOf("M2000"), service.state.value.pendingMessages.map { it.title })
 
         // Found: the place is not kept, so rows that have since expired cannot hide a message.
         transport.offsets.clear()
@@ -1047,8 +1124,7 @@ class RemoteConfigTests {
     }
 
     @Test fun aPlaceKeptForOneAccountIsNotUsedForAnother() = runTest {
-        val unusable = """{"id":"not-a-uuid","title":"x","body":"y"}"""
-        val transport = FakeTransport().apply { account = "alice"; server = List(1_030) { unusable } + row(1) }
+        val transport = FakeTransport().apply { account = "alice"; server = (1..1_030).map(::unusable) + row(2_000) }
         val service = service(transport)
         service.refresh()
         advanceUntilIdle()
@@ -1123,6 +1199,82 @@ class RemoteConfigTests {
     }
 
     private fun rowId(n: Int) = "0e1c2b3a-0000-4000-9000-${n.toString().padStart(12, '0')}"
+
+    /** A row the app cannot show (no title) that still has its place in the server's order. */
+    private fun unusable(n: Int) =
+        """{"id":"${rowId(n)}","body":"y","created_at":"${Instant.parse("2026-11-01T00:00:00Z").plusSeconds(n * 60L)}"}"""
+
+    @Test fun aRowThatExpiresBetweenTwoPagesHidesNoMessage() = runTest {
+        // 20 rows already shown here, then the unread one. While the second page is being asked
+        // for, the oldest row expires: counted from the start, every row has moved up one and
+        // the 21st would be stepped over.
+        val rows = (1..21).map { row(it) }
+        val transport = FakeTransport().apply { server = rows }
+        transport.beforeRequest = { before -> if (before == 1) transport.server = rows.drop(1) }
+        val service = service(transport, FakeStorage(RemoteConfigService.KEY_SHOWN_MESSAGES to (1..20).joinToString(",", transform = ::rowId)))
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("M21"), service.state.value.pendingMessages.map { it.title })
+        assertEquals("the second page asks for what follows the last row seen", listOf(null, rowId(20)), transport.cursors.map { it?.id })
+        assertEquals(Instant.parse("2026-11-01T00:20:00Z"), Instant.parse(transport.cursors[1]!!.createdAt))
+    }
+
+    @Test fun rowsCreatedInTheSameInstantArePagedByTheirId() = runTest {
+        val at = "2026-11-01T00:00:00.123456+00:00"
+        fun same(n: Int) = """{"id":"${rowId(n)}","title":"M$n","body":"b","created_at":"$at"}"""
+        val transport = FakeTransport().apply { server = (1..45).map(::same) }
+        val service = service(transport, FakeStorage(RemoteConfigService.KEY_SHOWN_MESSAGES to (1..40).joinToString(",", transform = ::rowId)))
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals((41..45).map { "M$it" }, service.state.value.pendingMessages.map { it.title })
+        assertEquals(listOf(0, 20, 40), transport.offsets)
+        assertEquals("the server's own text goes back as it came", at, transport.cursors[1]!!.createdAt)
+    }
+
+    @Test fun aFullPageWithNoPlaceToCarryOnFromIsNotAnAnswer() = runTest {
+        val transport = FakeTransport().apply { messages = { messagesJson } }
+        val service = service(transport)
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals(3, service.state.value.pendingMessages.size)
+        // Twenty rows with neither a usable id nor a date: nothing to ask after, so no second request and no change.
+        transport.messages = { List(20) { """{"id":"not-a-uuid","title":"x","body":"y"}""" }.joinToString(",", "[", "]") }
+        transport.messageCalls = 0
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(1, transport.messageCalls)
+        assertEquals(3, service.state.value.pendingMessages.size)
+        // The same page again and again (a server that ignores the filter) is not walked for ever either.
+        transport.messages = { (1..20).joinToString(",", "[", "]") { unusable(it) } }
+        transport.messageCalls = 0
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(2, transport.messageCalls)
+        assertEquals(3, service.state.value.pendingMessages.size)
+    }
+
+    @Test fun startingOverForAnotherAccountSpendsTheSameBudget() = runTest {
+        val budget = RemoteConfigService.MAX_PAGES_PER_FETCH
+        val transport = FakeTransport().apply { account = "alice"; server = (1..3_000).map(::unusable) }
+        val service = service(transport)
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals(budget, transport.messageCalls)
+        // Bob signs in. The first request, made from Alice's place, comes back as his: the walk
+        // starts over from his oldest row, and that first request is one of the fetch's fifty.
+        transport.account = "bob"
+        transport.messageCalls = 0
+        transport.offsets.clear()
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals("one budget for the fetch, the start-over included", budget, transport.messageCalls)
+        assertEquals(listOf(budget * 20) + (0 until budget - 1).map { it * 20 }, transport.offsets)
+        // And the place kept is Bob's, from where his walk stopped.
+        transport.offsets.clear()
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals((budget - 1) * 20, transport.offsets.first())
+    }
 
     private fun row(n: Int, title: String = "M$n") =
         """{"id":"${rowId(n)}","title":"$title","body":"b","created_at":"${Instant.parse("2026-11-01T00:00:00Z").plusSeconds(n * 60L)}"}"""

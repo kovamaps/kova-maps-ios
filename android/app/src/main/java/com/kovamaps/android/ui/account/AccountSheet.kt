@@ -73,7 +73,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
                     color = if (status is SyncCoordinator.Status.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(onClick = { scope.launch { sync.sync() } }) { Text("Sync now") }
+                TextButton(onClick = { sync.requestSync() }) { Text("Sync now") }
             }
             Spacer(Modifier.height(12.dp))
             OutlinedButton(onClick = { scope.launch { sync.signOut(); onDone() } }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("Sign out") }

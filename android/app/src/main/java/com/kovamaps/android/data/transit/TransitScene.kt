@@ -102,29 +102,31 @@ object TransitPlanner {
                 }
         } else emptyList()
 
+        // Each source's stops in reach, every one of them: nothing is cut until the two
+        // sources have been put together and the stops both carry are down to one. Cutting
+        // each to the cap first let a repeat take a place and push a nearer stop off the map.
+
         // Stations come in later than the lines: at the zoom where you're reading street names,
         // not the one where you're seeing the system.
         val subwayStations = if (rail != null && distance < TransitNetwork.SUBWAY_STATION_MAX_CAMERA_DISTANCE) {
             val radius = max(700.0, distance * 0.65)
-            TransitNetwork.nearest(rail.stationIndex.within(radius, center), center, radius, TransitNetwork.MAX_SUBWAY_STATIONS_DRAWN) { it.coordinate }
-                .map { station ->
-                    TransitDot(
-                        "subway:${station.id}", TransitDotKind.SUBWAY_STATION, station.coordinate, station.name, showsName = true,
-                        badges = badges(station.lines, rail),
-                        description = "${station.name} station, ${station.lines.joinToString(", ")} trains",
-                    )
-                }
+            candidates(rail.stationIndex.within(radius, center), center, radius, { "subway:${it.id}" }, { it.name }, { it.coordinate }) { station, key ->
+                TransitDot(
+                    key, TransitDotKind.SUBWAY_STATION, station.coordinate, station.name, showsName = true,
+                    badges = badges(station.lines, rail),
+                    description = "${station.name} station, ${station.lines.joinToString(", ")} trains",
+                )
+            }
         } else emptyList()
 
         val regionalStations = if (distance <= TransitNetwork.STATION_MAX_CAMERA_DISTANCE) {
-            TransitNetwork.nearest(regional.stations, center, max(1_500.0, distance * 0.8), TransitNetwork.MAX_STATIONS_DRAWN) { it.coordinate }
-                .map { stop ->
-                    TransitDot(
-                        "station:${stop.key}", TransitDotKind.REGIONAL_STATION, stop.coordinate, stop.name,
-                        showsName = distance < TransitNetwork.STATION_NAME_MAX_CAMERA_DISTANCE, mode = stop.mode,
-                        description = listOf("${stop.name} station", stop.agencyName, stop.routes.joinToString(", ")).filter { it.isNotBlank() }.joinToString(", "),
-                    )
-                }
+            candidates(regional.stations, center, max(1_500.0, distance * 0.8), { "station:${it.key}" }, { it.name }, { it.coordinate }) { stop, key ->
+                TransitDot(
+                    key, TransitDotKind.REGIONAL_STATION, stop.coordinate, stop.name,
+                    showsName = distance < TransitNetwork.STATION_NAME_MAX_CAMERA_DISTANCE, mode = stop.mode,
+                    description = listOf("${stop.name} station", stop.agencyName, stop.routes.joinToString(", ")).filter { it.isNotBlank() }.joinToString(", "),
+                )
+            }
         } else emptyList()
 
         val showsBusNames = distance < TransitNetwork.BUS_STOP_NAME_MAX_CAMERA_DISTANCE
@@ -132,12 +134,14 @@ object TransitPlanner {
         val busLimit = TransitNetwork.busStopLimit(distance)
         val closeEnoughForBuses = distance < TransitNetwork.BUS_STOP_MAX_CAMERA_DISTANCE
         val mtaBusStops = if (buses != null && closeEnoughForBuses) {
-            TransitNetwork.nearest(buses.index.within(busRadius, center), center, busRadius, busLimit) { it.coordinate }
-                .map { busDot("mtabus:${it.id}", it.coordinate, it.name, it.routes, showsBusNames) }
+            candidates(buses.index.within(busRadius, center), center, busRadius, { "mtabus:${it.id}" }, { it.name }, { it.coordinate }) { stop, key ->
+                busDot(key, stop.coordinate, stop.name, stop.routes, showsBusNames)
+            }
         } else emptyList()
         val regionalBusStops = if (closeEnoughForBuses) {
-            TransitNetwork.nearest(regional.busStops, center, busRadius, busLimit) { it.coordinate }
-                .map { busDot("bus:${it.key}", it.coordinate, it.name, it.routes, showsBusNames) }
+            candidates(regional.busStops, center, busRadius, { "bus:${it.key}" }, { it.name }, { it.coordinate }) { stop, key ->
+                busDot(key, stop.coordinate, stop.name, stop.routes, showsBusNames)
+            }
         } else emptyList()
 
         return TransitScene(
@@ -145,32 +149,101 @@ object TransitPlanner {
             regionalLines = if (distance <= TransitNetwork.LINE_MAX_CAMERA_DISTANCE) regional.lines else emptyList(),
             lineWidthDp = TransitNetwork.lineWidthDp(distance),
             bullets = bullets,
-            // Near New York's edge both sources answer; together they still keep to one cap.
-            stations = merged(subwayStations, regionalStations, center, TransitNetwork.MAX_STATIONS_DRAWN),
-            busStops = merged(mtaBusStops, regionalBusStops, center, busLimit),
+            // Near New York's edge both sources answer; together they still keep to one cap,
+            // and New York's stations to their own smaller one within it.
+            stations = unique(subwayStations, regionalStations, TransitNetwork.MAX_STATIONS_DRAWN, TransitNetwork.MAX_SUBWAY_STATIONS_DRAWN).map { it.dot() },
+            busStops = unique(mtaBusStops, regionalBusStops, busLimit).map { it.dot() },
         )
     }
 
     /**
-     * Two sources' dots as one list: nearest first, at most [limit]. A stop both sources carry
-     * (the same key, or the same name within [SAME_STOP_METERS]) is drawn once, as [first]'s
-     * record, wherever the two copies fall in the order. Only a pair from different sources is
-     * ever taken for one stop: two stops in one feed that share a name are the two sides of a
-     * street or two bays of a terminal, and both are drawn. With only one source present its
-     * list is returned as it is.
+     * A stop that may be drawn: what telling two sources' stops apart needs, and the dot itself
+     * only once it has a place under the cap, so nothing is built for the hundreds that do not.
+     */
+    internal class Candidate(val key: String, val name: String, val position: LatLng, val distance: Double, val dot: () -> TransitDot)
+
+    /** Everything of one source within [radius] of the middle of the map, nearest first, uncapped. */
+    private fun <T> candidates(
+        items: Collection<T>, center: LatLng, radius: Double,
+        key: (T) -> String, name: (T) -> String, coordinate: (T) -> LatLng, dot: (T, String) -> TransitDot,
+    ): List<Candidate> = items.mapNotNull { item ->
+        val position = coordinate(item)
+        val metres = Geo.distance(center, position)
+        if (metres > radius) return@mapNotNull null
+        val itemKey = key(item)
+        Candidate(itemKey, name(item), position, metres) { dot(item, itemKey) }
+    }.sortedBy { it.distance }
+
+    /**
+     * Two sources' stops in reach as one list: nearest first, at most [limit], of which at most
+     * [firstLimit] from [first]. Both lists come nearest first and uncut. The stops both sources
+     * carry are found first, among all of them, and each is counted once, as [first]'s record;
+     * only then is the cap applied, so a repeat never costs a nearer stop its place.
+     *
+     * Which stops are one stop is decided one to one. The same key is the same stop. Failing
+     * that, a pair with the same name within [SAME_STOP_METERS] of each other is, and each stop
+     * can be in one pair only: the closest pairs are made first, so one of [first]'s stops stands
+     * for the single nearest of [second]'s that shares its name and no more. Two platforms of
+     * [second] that sit either side of one stop of [first] are two stops, and the farther is
+     * drawn. Only a pair from different sources is ever taken for one stop: two stops in one
+     * feed that share a name are the two sides of a street or two bays of a terminal.
+     */
+    internal fun unique(first: List<Candidate>, second: List<Candidate>, limit: Int, firstLimit: Int = limit): List<Candidate> {
+        if (second.isEmpty()) return first.take(minOf(limit, firstLimit))
+        if (first.isEmpty()) return second.take(limit)
+        val firstKeys = first.mapTo(HashSet()) { it.key }
+        val sharedKeys = HashSet<String>()
+        val open = second.filter { dot -> (dot.key !in firstKeys).also { if (!it) sharedKeys += dot.key } }
+
+        val openByName = HashMap<String, MutableList<Int>>()
+        open.forEachIndexed { index, dot -> if (dot.name.isNotBlank()) openByName.getOrPut(dot.name.lowercase()) { ArrayList() } += index }
+        class Twin(val ours: Int, val theirs: Int, val metres: Double)
+        val twins = ArrayList<Twin>()
+        first.forEachIndexed { index, dot ->
+            if (dot.name.isBlank() || dot.key in sharedKeys) return@forEachIndexed
+            for (other in openByName[dot.name.lowercase()].orEmpty()) {
+                val metres = Geo.distance(dot.position, open[other].position)
+                if (metres <= SAME_STOP_METERS) twins += Twin(index, other, metres)
+            }
+        }
+        // Closest pairs first; the sort is stable, so equal distances go by the lists' own order.
+        twins.sortBy { it.metres }
+        val paired = BooleanArray(first.size)
+        val repeat = BooleanArray(open.size)
+        for (twin in twins) {
+            if (paired[twin.ours] || repeat[twin.theirs]) continue
+            paired[twin.ours] = true
+            repeat[twin.theirs] = true
+        }
+        val others = open.filterIndexed { index, _ -> !repeat[index] }
+
+        // Both are nearest first already; at equal distances [first]'s stop stays ahead.
+        val out = ArrayList<Candidate>(minOf(limit, first.size + others.size))
+        var a = 0
+        var b = 0
+        var fromFirst = 0
+        while (out.size < limit && (a < first.size || b < others.size)) {
+            if (b >= others.size || (a < first.size && first[a].distance <= others[b].distance)) {
+                // Past its own cap a stop of [first] is not drawn, and neither is its repeat.
+                if (fromFirst < firstLimit) { out += first[a]; fromFirst++ }
+                a++
+            } else {
+                out += others[b++]
+            }
+        }
+        return out
+    }
+
+    /**
+     * [unique] for dots already made: nearest first, at most [limit]. With only one source
+     * present its list is returned as it is.
      */
     internal fun merged(first: List<TransitDot>, second: List<TransitDot>, center: LatLng, limit: Int): List<TransitDot> {
         if (second.isEmpty()) return if (first.size <= limit) first else first.take(limit)
         if (first.isEmpty()) return if (second.size <= limit) second else second.take(limit)
-        val firstKeys = first.mapTo(HashSet()) { it.key }
-        val named = first.filter { it.name.isNotBlank() }
-        val others = second.filter { dot ->
-            dot.key !in firstKeys && (dot.name.isBlank() || named.none {
-                it.name.equals(dot.name, ignoreCase = true) && Geo.distance(it.position, dot.position) <= SAME_STOP_METERS
-            })
-        }
-        // The sort is stable, so at equal distances [first]'s dots stay ahead.
-        return (first + others).sortedBy { Geo.distance(center, it.position) }.take(limit)
+        fun List<TransitDot>.asCandidates() =
+            map { dot -> Candidate(dot.key, dot.name, dot.position, Geo.distance(center, dot.position)) { dot } }.sortedBy { it.distance }
+        return unique(first.asCandidates(), second.asCandidates(), limit).map { it.dot() }
     }
 
     /** Two sources' stops with one name this close together are one stop. */
