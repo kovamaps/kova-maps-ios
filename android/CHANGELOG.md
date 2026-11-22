@@ -7,6 +7,16 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- Speed limits on a driving trip: a road sign with the posted limit and your own speed beside it (red when over), on the phone and on the Android Auto map. Limits come from Kova's database, NYC DOT, OpenStreetMap and Mapbox, never guessed; the road ahead is fetched at the start of the trip and kept on the phone, so the sign survives a tunnel.
+- Lane guidance: the lanes at the next turn, with the ones to be in highlighted, under the turn banner and on Android Auto.
+
+### Fixed
+- Sync failed for every signed-in account with "Field 'user_id' is required": the read asked for three columns and decoded four. Favorites and recents now sync with iOS and web.
+
+### Changed
+- `scripts/release.sh` refuses to build with uncommitted changes and gives the build number back if the build fails.
+
 ## [1.0.0] (build 2) — November 9, 2026
 
 ### Added

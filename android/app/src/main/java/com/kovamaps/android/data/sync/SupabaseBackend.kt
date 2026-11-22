@@ -97,7 +97,7 @@ class SupabaseBackend(config: AppConfig) {
     suspend fun pull(accountId: String): SyncSnapshot {
         val client = client ?: throw SyncNotConfigured()
         val rows = client.from("sync_snapshots")
-            .select(Columns.list("favorites", "recents", "updated_at")) { filter { eq("user_id", accountId) }; limit(1) }
+            .select(Columns.list("user_id", "favorites", "recents", "updated_at")) { filter { eq("user_id", accountId) }; limit(1) }
             .decodeList<SyncRow>()
         val row = rows.firstOrNull() ?: return SyncSnapshot.empty
         return SyncSnapshot(row.favorites, row.recents, row.updatedAt)
