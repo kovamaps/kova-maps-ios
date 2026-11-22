@@ -266,13 +266,51 @@ class IndoorState(
     private val foundAirports = LinkedHashMap<IndoorFeature.Key, KnownVenue>()
     private var google: GoogleIndoorSource? = null
     private var googleLevels: List<GoogleLevel> = emptyList()
+    /** Where the camera was when the Google building in focus gained it; null with none in focus. */
+    private var googleAnchor: LatLng? = null
     /** The floor chosen by hand in each Google building this session; see [googleBuildingKey]. */
-    private val googleChoices = HashMap<String, Int>()
-    private var restoredKey: String? = null
+    private val googleChoices = ArrayList<FloorChoice>()
+    /** The building whose remembered floor has been dealt with for this spell of focus. */
+    private var restoredKey: GoogleBuilding? = null
     private var restoreJob: Job? = null
-    private class PendingFloor(val floors: List<Double>, val venueLevels: List<Double>, val until: Long)
+    private var restoreFor: GoogleBuilding? = null
+
+    /** A Google building as far as it can be told apart from another; see [googleBuildingKey]. */
+    private data class GoogleBuilding(val where: String, val names: String, val anchor: LatLng) {
+        fun isSameAs(other: GoogleBuilding): Boolean =
+            where == other.where && names == other.names && Geo.distance(anchor, other.anchor) <= GOOGLE_BUILDING_REACH
+    }
+
+    private class FloorChoice(val building: GoogleBuilding, var index: Int)
+
+    /**
+     * The floor a directory pick is owed, and the one place it is owed at: the venue the row
+     * was picked in and the row's own coordinate. It is only ever given to a Google building
+     * in focus with the camera at that coordinate, and it does not outlive the pick: applied
+     * once, or dropped when the camera turns away from the place, the venue changes, another
+     * row is picked, a floor is chosen by hand, or [until] passes.
+     */
+    private class PendingFloor(
+        val floors: List<Double>,
+        val venueLevels: List<Double>,
+        val until: Long,
+        /** The listed (or found) venue the row belongs to; null where the building is in no list. */
+        val venue: String?,
+        /** The building the row belongs to, which stands for the venue when [venue] is null. */
+        val footprint: IndoorFeature.Key?,
+        val target: LatLng,
+        /** The nearest the camera has come to [target] since the pick. */
+        var closest: Double,
+    ) {
+        fun isFor(identity: VenueIdentity?): Boolean =
+            identity != null && if (venue != null) identity.venue == venue else identity.venue == null && identity.footprint == footprint
+    }
     private var pendingFloor: PendingFloor? = null
-    /** Airports meant for Google's plan where Google had no building once the map had settled. */
+    private var pendingJob: Job? = null
+    /**
+     * Airports meant for Google's plan where Google had no building once the map had settled.
+     * A mark is taken back as soon as Google shows a building there; see [scheduleGoogleFallback].
+     */
     private val googleAbsent = HashSet<VenueIdentity>()
     private var fallbackJob: Job? = null
     private var fallbackFor: VenueIdentity? = null
@@ -317,11 +355,15 @@ class IndoorState(
 
     /**
      * Pass to `MapProperties.isIndoorEnabled`. Google's plan is switched off while ours draws,
-     * so a station is never drawn twice. The one exception is a terminal that is not in the
-     * venue list: Google stays on there, because its building coming into focus is the only way
-     * to learn that Google maps that airport inside (see [detectAirport]).
+     * so a station is never drawn twice. There are two exceptions, both places where Google's
+     * building coming into focus is the only way to learn something. One is a terminal that is
+     * not in the venue list: that is how an airport Google maps inside is found (see
+     * [detectAirport]). The other is an airport where our plan is standing in because Google
+     * showed no building: Google stays on so that a building which was only slow to arrive is
+     * noticed, and the plan handed back to it (see [scheduleGoogleFallback]).
      */
-    val googleIndoorEnabled: Boolean get() = !drawsOwnFloorPlan || (snapshot.listedVenue == null && snapshot.venueIsTerminal)
+    val googleIndoorEnabled: Boolean
+        get() = !drawsOwnFloorPlan || snapshot.ownPlanFallback || (snapshot.listedVenue == null && snapshot.venueIsTerminal)
 
     private val googleShowing: Boolean get() = googleIndoorEnabled && googleFloors.isNotEmpty()
 
@@ -375,22 +417,31 @@ class IndoorState(
         }
         val index = key.toIntOrNull() ?: return
         if (index !in googleLevels.indices) return
-        pendingFloor = null
+        dropPendingFloor()
         activateGoogle(index, remember = true)
     }
 
-    private fun activateGoogle(index: Int, remember: Boolean) {
-        val source = google ?: return
-        runCatching { source.activate(index) }.onFailure { return }
+    private fun activateGoogle(index: Int, remember: Boolean): Boolean {
+        val source = google ?: return false
+        runCatching { source.activate(index) }.onFailure { return false }
         googleActiveKey = index.toString()
-        if (remember) googleBuildingKey()?.let { googleChoices[it] = index }
+        if (remember) googleBuildingKey()?.let { building ->
+            val choice = googleChoices.firstOrNull { it.building.isSameAs(building) }
+            if (choice != null) choice.index = index else {
+                googleChoices.add(FloorChoice(building, index))
+                if (googleChoices.size > MAX_FLOOR_CHOICES) googleChoices.removeAt(0)
+            }
+        }
+        return true
     }
 
     /**
      * A directory row was picked: switch to its floor and return where to fly, at the 220 m
      * the spec gives. Our own plan switches to the row's floor. Google's plan switches only
-     * when the floor can be matched to one of its levels by number ([IndoorFloors.googleIndex]);
-     * the flight may bring another building into focus, so the match is tried again there.
+     * when the floor can be matched to one of its levels by number ([IndoorFloors.googleIndex]),
+     * and only the building in focus where the row is: the flight may bring another building
+     * into focus, so the floor is owed to the place ([PendingFloor]) and given once the camera
+     * is there, never to whichever building happens to be in focus when the row is tapped.
      */
     fun select(poi: IndoorPoi): IndoorFlight {
         // The person asked to look at this place: the map stops following them, or the next
@@ -408,21 +459,76 @@ class IndoorState(
             // is given floor 0 for want of anything better, and that 0 has no twin among
             // Google's levels, which would veto every match at such a terminal.
             val venueLevels = IndoorFloors.contentLevels(context?.mapped.orEmpty())
-            pendingFloor = PendingFloor(poi.floors, venueLevels, clock() + PENDING_FLOOR_MS)
+            val identity = snapshot.identity
+            // Another pick replaces the last one's floor outright.
+            dropPendingFloor()
+            pendingFloor = PendingFloor(
+                poi.floors, venueLevels, clock() + PENDING_FLOOR_MS,
+                venue = identity?.venue, footprint = identity?.footprint, target = poi.coordinate,
+                closest = latestCenter?.let { Geo.distance(it, poi.coordinate) } ?: Double.MAX_VALUE,
+            )
+            // Already looking at the place: the building in focus is the one it is in.
             applyPendingFloor()
+        } else {
+            dropPendingFloor()
         }
         return IndoorFlight(poi.coordinate, IndoorCamera.zoom(DIRECTORY_DISTANCE, poi.coordinate.latitude, mapHeightDp))
     }
 
+    private fun dropPendingFloor() {
+        pendingFloor = null
+        pendingJob?.cancel()
+        pendingJob = null
+    }
+
+    /** The pick still owed its floor, or null; one that has run out of time is dropped here. */
+    private fun livePendingFloor(): PendingFloor? {
+        val pending = pendingFloor ?: return null
+        if (clock() > pending.until) { dropPendingFloor(); return null }
+        return pending
+    }
+
+    /**
+     * Gives the picked row's floor to Google's building, when that building is the one at the
+     * row: the venue is still the one the row was picked in and the camera is within
+     * [PENDING_FLOOR_REACH] of the row's coordinate. Google's building has no position of its
+     * own; it is in focus because it is under the middle of the map, so the camera being at the
+     * place is what says the building is the place's.
+     */
     private fun applyPendingFloor() {
-        val pending = pendingFloor ?: return
-        if (clock() > pending.until) { pendingFloor = null; return }
-        if (!googleIndoorEnabled || googleLevels.isEmpty()) return
+        val pending = livePendingFloor() ?: return
+        if (!pending.isFor(snapshot.identity)) return
+        val center = latestCenter ?: return
+        if (Geo.distance(center, pending.target) > PENDING_FLOOR_REACH) return
+        if (!googleIndoorEnabled || snapshot.ownPlanFallback || googleLevels.isEmpty()) return
         val names = googleLevels.map { it.shortName }
         val index = IndoorFloors.googleIndex(pending.floors, pending.venueLevels, names) ?: return
-        if (googleActiveKey == index.toString()) return
         // Not remembered as the building's chosen floor: the person picked a place, not a floor.
-        activateGoogle(index, remember = false)
+        if (googleActiveKey != index.toString() && !activateGoogle(index, remember = false)) return
+        // Given, once. The floor remembered for this building must not now be put back over it.
+        dropPendingFloor()
+        restoreJob?.cancel(); restoreJob = null; restoreFor = null
+        restoredKey = googleBuildingKey()
+    }
+
+    /**
+     * The camera moved while a pick is owed its floor. Turning away from the place (further
+     * from it, by more than [PENDING_FLOOR_REACH], than the camera has already been) ends the
+     * pick: the person is looking somewhere else now. Arriving gives the floor after a short
+     * wait, so that a building just coming into focus there has taken it; a focus event at the
+     * place gives it at once (see [refreshGoogleBuilding]).
+     */
+    private fun pendingFloorCameraMoved(center: LatLng) {
+        val pending = livePendingFloor() ?: return
+        val distance = Geo.distance(center, pending.target)
+        if (distance < pending.closest) pending.closest = distance
+        if (distance > pending.closest + PENDING_FLOOR_REACH) { dropPendingFloor(); return }
+        if (distance > PENDING_FLOOR_REACH || pendingJob?.isActive == true) return
+        pendingJob = scope.launch {
+            delay(PENDING_FLOOR_FOCUS_MS)
+            pendingJob = null
+            applyPendingFloor()
+        }
     }
 
     // endregion
@@ -431,7 +537,7 @@ class IndoorState(
 
     /** Pass to `GoogleMap(indoorStateChangeListener = …)`. */
     val googleListener: IndoorStateChangeListener = object : IndoorStateChangeListener {
-        override fun onIndoorBuildingFocused() = refreshGoogleBuilding()
+        override fun onIndoorBuildingFocused() = googleBuildingFocused()
         override fun onIndoorLevelActivated(building: IndoorBuilding) = refreshGoogleBuilding()
     }
 
@@ -443,9 +549,21 @@ class IndoorState(
         refreshGoogleBuilding()
     }
 
-    fun refreshGoogleBuilding() {
+    /**
+     * Google says the building in focus changed. Two buildings can carry the very same list of
+     * level names (two terminals of one airport), so the event itself, not a change in the
+     * names, is what marks a new building; see [googleBuildingKey].
+     */
+    fun googleBuildingFocused() = refreshGoogleBuilding(focusChanged = true)
+
+    fun refreshGoogleBuilding(focusChanged: Boolean = false) {
         val found = runCatching { google?.levels() }.getOrNull().orEmpty()
         val hadNone = googleLevels.isEmpty()
+        googleAnchor = when {
+            found.isEmpty() -> null
+            focusChanged || hadNone || found != googleLevels || googleAnchor == null -> latestCenter
+            else -> googleAnchor
+        }
         googleLevels = found
         val floors = found.mapIndexed { index, level -> FloorOption(index.toString(), IndoorFloors.googleLabel(level.shortName, level.name)) }
         if (floors != googleFloors) googleFloors = floors
@@ -461,34 +579,60 @@ class IndoorState(
 
     /**
      * What the chosen Google floor is remembered under for the session. Google's building has
-     * no id and no name, so the key is ours: the venue identity (the listed venue's short name
-     * and centre plus the OpenStreetMap outline's type and id), or the grid cell where there is
-     * no venue, followed by the building's own list of level names, which keeps a choice from
-     * being applied to a building with different floors.
+     * no id, no name and no position, so the key is ours, in three parts:
+     *
+     * - the venue identity (the listed venue's short name and centre plus the OpenStreetMap
+     *   outline's type and id), where there is one;
+     * - the building's own list of level names, which keeps a choice from being applied to a
+     *   building with different floors;
+     * - where the camera was when the building gained focus. A building is in focus because it
+     *   is under the middle of the map, so that point is inside it. Two terminals of one airport
+     *   can share both of the other parts; they do not share this. Two keys are the same
+     *   building when the points are within [GOOGLE_BUILDING_REACH] of each other. Coming back
+     *   to a large building from its far side is then taken for a new one, and its floor is not
+     *   put back: losing a remembered floor is the cheap mistake, changing the floor of a
+     *   building the person never touched is not.
      */
-    private fun googleBuildingKey(): String? {
+    private fun googleBuildingKey(): GoogleBuilding? {
         if (googleLevels.isEmpty()) return null
-        val where = snapshot.identity?.key ?: latestCenter?.let { "cell:" + IndoorCell.of(it).fileName } ?: return null
-        return where + "#" + googleLevels.joinToString(",") { it.shortName ?: it.name ?: "?" }
+        val anchor = googleAnchor ?: latestCenter ?: return null
+        return GoogleBuilding(snapshot.identity?.key ?: "-", googleLevels.joinToString(",") { it.shortName ?: it.name ?: "?" }, anchor)
     }
 
     /**
      * Coming back to a building whose floor was chosen by hand puts that floor back. Waits a
      * moment first: the venue and Google's building change one after the other on a pan, and
      * the key is only right once both have.
+     *
+     * A building counts as dealt with ([restoredKey]) only once this has actually looked up
+     * its floor. While a directory pick is still owed its floor the pick comes first, and this
+     * waits for it instead of giving up: a pick that runs out without being given leaves the
+     * remembered floor to be put back.
      */
     private fun scheduleGoogleRestore() {
         val key = googleBuildingKey()
         if (key == restoredKey) return
+        if (key == null) {
+            restoreJob?.cancel(); restoreJob = null; restoreFor = null
+            restoredKey = null
+            return
+        }
+        if (key == restoreFor && restoreJob?.isActive == true) return
         restoreJob?.cancel()
-        restoreJob = null
-        if (key == null) { restoredKey = null; return }
+        restoreFor = key
         restoreJob = scope.launch {
             delay(settleMs.coerceAtMost(400))
+            while (true) {
+                val pending = livePendingFloor() ?: break
+                delay((pending.until - clock()).coerceAtLeast(0) + 20)
+            }
+            restoreFor = null
             val current = googleBuildingKey() ?: return@launch
+            // Our own plan is drawing: Google's floors are not on screen to be changed.
+            if (!googleIndoorEnabled || snapshot.ownPlanFallback) return@launch
             restoredKey = current
-            if (pendingFloor != null || !googleIndoorEnabled) return@launch
-            val index = googleChoices[current] ?: return@launch
+            val index = googleChoices.filter { it.building.isSameAs(current) }
+                .minByOrNull { Geo.distance(it.building.anchor, current.anchor) }?.index ?: return@launch
             if (index in googleLevels.indices && googleActiveKey != index.toString()) activateGoogle(index, remember = false)
         }
     }
@@ -497,18 +641,27 @@ class IndoorState(
      * An airport meant for Google's plan (its row lists `mapbox`, or lists nothing) where
      * Google has no indoor building: without this it would show no plan at all. Once the map
      * has settled close in over the terminal's outline and Google still reports no building
-     * after [googleWaitMs], our own plan draws there for the rest of the session. Google's
-     * plan is switched off under ours, so there is no way back within a session.
+     * after [googleWaitMs], our own plan draws there, and at once on a later visit.
+     *
+     * That is a guess from one silence, and Google can simply be slow (a cold start, a weak
+     * signal), so it is not final. Google's indoor layer is left on under our plan
+     * ([googleIndoorEnabled]), and the moment it reports a building with the camera over the
+     * same outline the mark is taken back and the plan is Google's again.
      */
     private fun scheduleGoogleFallback() {
-        val current = snapshot
-        val identity = current.identity
+        val identity = snapshot.identity
         val ctx = context
         val center = latestCenter
-        val due = identity != null && ctx != null && ctx.hasFootprint && current.levels.isNotEmpty() &&
+        val over = ctx != null && ctx.hasFootprint && center != null && IndoorPlanner.contains(ctx.boundary, center)
+        if (identity != null && snapshot.ownPlanFallback && over && googleLevels.isNotEmpty()) {
+            googleAbsent.remove(identity)
+            publish(snapshot.copy(ownPlanFallback = false))
+        }
+        val current = snapshot
+        val due = identity != null && over && current.levels.isNotEmpty() &&
             current.knownVenue?.usesBuiltInPlan == true && !current.ownPlanFallback &&
             google != null && googleLevels.isEmpty() && settled &&
-            (latestZoom ?: 0f) >= GOOGLE_FOCUS_ZOOM && center != null && IndoorPlanner.contains(ctx.boundary, center)
+            (latestZoom ?: 0f) >= GOOGLE_FOCUS_ZOOM
         if (!due) {
             fallbackJob?.cancel(); fallbackJob = null; fallbackFor = null
             return
@@ -574,6 +727,9 @@ class IndoorState(
         if (step != zoomStep) zoomStep = step
         val anchor = markerAnchor
         if (anchor == null || Geo.distance(anchor, center) > max(15.0, distance * 0.12)) markerAnchor = center
+        // A building already in focus before the first camera position arrived is pinned here.
+        if (googleAnchor == null && googleLevels.isNotEmpty()) googleAnchor = center
+        pendingFloorCameraMoved(center)
         scheduleGoogleFallback()
         if (distance > KnownVenue.MAX_CAMERA_DISTANCE) {
             loadGeneration += 1
@@ -728,6 +884,8 @@ class IndoorState(
         val old = snapshot
         val previous = context
         val changed = identity != old.identity
+        // A floor owed to a place in another venue is not this venue's to take.
+        if (pendingFloor?.isFor(identity) == false) dropPendingFloor()
         // Another venue: its places are its own. Nothing of the last venue's list survives.
         if (changed) resetPlaces(identity)
         val features = if (venue == null) emptyList() else (listOf(venue.footprint) + venue.contents).let {
@@ -789,6 +947,7 @@ class IndoorState(
 
     /** No venue under the camera: everything goes, together. */
     private fun clear() {
+        dropPendingFloor()
         resetPlaces(null)
         context = null
         publish(IndoorSnapshot.EMPTY)
@@ -935,6 +1094,14 @@ class IndoorState(
         const val PLACES_RETRY_MS = 60_000L
         /** How long after a directory pick a newly focused building still takes the row's floor. */
         const val PENDING_FLOOR_MS = 4_000L
+        /** How near the row's coordinate the camera must be for the building in focus to be the row's. */
+        const val PENDING_FLOOR_REACH = 40.0
+        /** How long an arriving camera waits for the building there to take focus before the floor is given. */
+        const val PENDING_FLOOR_FOCUS_MS = 300L
+        /** Two focus points this close, with the same venue and level names, are one Google building. */
+        const val GOOGLE_BUILDING_REACH = 120.0
+        /** Hand-chosen floors remembered for the session. */
+        const val MAX_FLOOR_CHOICES = 64
         /** Metres the person must move before a followed map moves with them. */
         const val FOLLOW_STEP = 3.0
         const val ARRIVAL_HOLD_MS = 1_500L

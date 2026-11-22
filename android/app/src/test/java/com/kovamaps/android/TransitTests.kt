@@ -9,6 +9,7 @@ import com.kovamaps.android.data.transit.MtaTransitStore
 import com.kovamaps.android.data.transit.RegionalTransit
 import com.kovamaps.android.data.transit.TransitColors
 import com.kovamaps.android.data.transit.TransitDirectory
+import com.kovamaps.android.data.transit.TransitDot
 import com.kovamaps.android.data.transit.TransitDotKind
 import com.kovamaps.android.data.transit.TransitNetwork
 import com.kovamaps.android.data.transit.TransitOverlayVisibility
@@ -948,7 +949,159 @@ class TransitTests {
         assertFalse(first == changed)
     }
 
+    @Test fun anOlderCopyOnDiskNeverRollsBackALineRefreshedSince() {
+        val db = FakeDatabase()
+        db.clock = System.currentTimeMillis()
+        val north = LatLng(29.2, -81.3)
+        // Both squares are loaded once and their replies are on disk.
+        db.directory().let {
+            it.cameraChanged(orlando, 20_000.0, enabled = true)
+            it.cameraChanged(north, 20_000.0, enabled = true)
+        }
+        val day = 24L * 3600 * 1000
+        val files = db.cacheDir.listFiles()!!.filter { it.name.startsWith("v1-lines-") }
+        assertEquals(2, files.size)
+        // Orlando's copy is past its week; the square to the north has three days left on its own.
+        files.first { "_28_" in it.name }.setLastModified(db.clock - 8 * day)
+        files.first { "_29_" in it.name }.setLastModified(db.clock - 3 * day)
+
+        // A new launch. The agency has recoloured the streetcar since, and Orlando is asked for again.
+        db.lines = """[{"agency":"hart","line_id":"TECO:0","name":"Streetcar","color":"0000FF","mode":"tram","path":[[-82.45,27.95],[-82.44,27.96],[-82.43,27.97]]}]"""
+        val directory = db.directory()
+        val asked = db.urls.size
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals("only the stale lines square went to the network", asked + 1, db.urls.size)
+        val refreshed = directory.state.value.lines.single { it.key == "hart:TECO:0" }
+        assertEquals(0xFF0000FF.toInt(), refreshed.color)
+
+        // The northern square comes from its three-day-old copy, which still has the old colour
+        // and the old path. It must not undo the line Orlando has just been given.
+        directory.cameraChanged(north, 20_000.0, enabled = true)
+        assertEquals("drawn from disk, nothing asked", asked + 1, db.urls.size)
+        assertSame(refreshed, directory.state.value.lines.first { it.key == "hart:TECO:0" })
+        // A line only the old copy has is still drawn from it.
+        assertTrue(directory.state.value.lines.any { it.key == "sunrail:SR:0" })
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertSame(refreshed, directory.state.value.lines.single())
+        assertEquals(3, directory.state.value.lines.single().points.size)
+    }
+
+    @Test fun aReplyWithRowsButNoneUsableIsAFailureNotAnEmptySquare() {
+        // The parsers: a real empty list is an answer, rows that all fail to read are not.
+        assertTrue(TransitNetwork.parseStops("[]").isEmpty())
+        assertTrue(TransitNetwork.parseLines("[]").isEmpty())
+        val brokenStops = """[{"agency":"lynx","name":"No id or position"},{"stop":7},"row"]"""
+        val brokenLines = """[{"agency":"hart","line_id":"stub:0","path":[[-82.45,27.95]]},{"agency":"hart","line_id":"none:0"},{"line":1}]"""
+        assertTrue(runCatching { TransitNetwork.parseStops(brokenStops) }.exceptionOrNull() is TransitNetwork.UnusableReply)
+        assertTrue("lines with fewer than two points cannot be drawn", runCatching { TransitNetwork.parseLines(brokenLines) }.exceptionOrNull() is TransitNetwork.UnusableReply)
+        // One good row among bad ones is still a square.
+        assertEquals(2, TransitNetwork.parseStops(stopsReply).size)
+
+        val db = FakeDatabase()
+        db.clock = System.currentTimeMillis()
+        db.stops = brokenStops
+        db.lines = brokenLines
+        val directory = db.directory()
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(RegionalTransit.EMPTY, directory.state.value)
+        assertEquals("nothing unreadable is kept as a square", 0, db.cacheDir.listFiles()!!.size)
+        // It is a failed square: left alone for half a minute, then asked for again.
+        val attempts = db.urls.size
+        assertEquals(2, attempts)
+        db.clock += 29_000
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(attempts, db.urls.size)
+        db.stops = stopsReply
+        db.lines = linesReply
+        db.clock += 2_000
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(attempts + 2, db.urls.size)
+        assertEquals(2, directory.state.value.stations.size)
+        assertEquals(2, directory.state.value.lines.size)
+
+        // With a good copy on disk past its week, a broken reply leaves that copy shown and untouched.
+        val day = 24L * 3600 * 1000
+        val copies = db.cacheDir.listFiles()!!.associate { it.name to it.readText() }
+        assertEquals(2, copies.size)
+        db.cacheDir.listFiles()!!.forEach { it.setLastModified(db.clock - 8 * day) }
+        db.stops = brokenStops
+        db.lines = brokenLines
+        val nextLaunch = db.directory()
+        nextLaunch.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(attempts + 4, db.urls.size)
+        assertEquals(2, nextLaunch.state.value.stations.size)
+        assertEquals(2, nextLaunch.state.value.lines.size)
+        assertEquals(copies, db.cacheDir.listFiles()!!.associate { it.name to it.readText() })
+        nextLaunch.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals("and the square is cooling down, not asked for on every frame", attempts + 4, db.urls.size)
+    }
+
+    @Test fun aRealEmptyReplyIsKeptAsAnEmptySquare() {
+        val db = FakeDatabase()
+        db.clock = System.currentTimeMillis()
+        db.stops = "[]"
+        db.lines = " [ ] "
+        val directory = db.directory()
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(RegionalTransit.EMPTY, directory.state.value)
+        assertEquals(2, db.cacheDir.listFiles()!!.size)
+        // Nothing here, and that is known: no retry, this launch or the next.
+        db.clock += 60_000
+        directory.cameraChanged(orlando, 20_000.0, enabled = true)
+        db.directory().cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(2, db.urls.size)
+    }
+
     // MARK: Where New York's data meets the database's
+
+    @Test fun onlyAStopBothSourcesCarryIsDrawnOnceAndTheFirstSourcesRecordWins() {
+        val center = timesSquare
+        fun at(metresNorth: Double, metresEast: Double = 0.0) =
+            LatLng(center.latitude + metresNorth / 111_320.0, center.longitude + metresEast / (111_320.0 * Math.cos(Math.toRadians(center.latitude))))
+        fun dot(key: String, name: String, position: LatLng) = TransitDot(key, TransitDotKind.BUS_STOP, position, name, showsName = true)
+
+        // One feed's own stops: the two sides of one street share a name 20 m apart, and so do
+        // two unnamed stops. Neither pair is a repeat.
+        val mta = listOf(
+            dot("mtabus:1", "W 42 St/7 Av", at(100.0)),
+            dot("mtabus:2", "W 42 St/7 Av", at(100.0, 20.0)),
+            dot("mtabus:3", "Broadway/W 44 St", at(300.0)),
+            dot("mtabus:4", "", at(400.0)),
+            dot("mtabus:5", "", at(400.0, 10.0)),
+        )
+        val regional = listOf(
+            // The database's own row for mtabus:3, a little nearer the middle of the map.
+            dot("bus:njt:9", "BROADWAY/W 44 ST", at(285.0)),
+            // The same name as an MTA stop, but a block away: another stop.
+            dot("bus:njt:10", "W 42 St/7 Av", at(100.0, 200.0)),
+            // Two of the database's own, same name, 15 m apart.
+            dot("bus:njt:11", "Port Authority", at(50.0)),
+            dot("bus:njt:12", "Port Authority", at(50.0, 15.0)),
+            dot("bus:njt:13", "", at(400.0, 5.0)),
+        )
+        val all = TransitPlanner.merged(mta, regional, center, 20)
+        assertEquals(
+            "every stop but the one both feeds carry",
+            setOf("mtabus:1", "mtabus:2", "mtabus:3", "mtabus:4", "mtabus:5", "bus:njt:10", "bus:njt:11", "bus:njt:12", "bus:njt:13"),
+            all.map { it.key }.toSet(),
+        )
+        assertEquals(9, all.size)
+        val distances = all.map { Geo.distance(center, it.position) }
+        assertEquals("nearest first", distances.sorted(), distances)
+        // The shared stop is the first source's record, though the second's copy sat nearer.
+        assertTrue(all.none { it.key == "bus:njt:9" })
+        assertEquals("Broadway/W 44 St", all.single { it.key == "mtabus:3" }.name)
+
+        // The cap is filled nearest-first from what is left after the repeat is gone.
+        val capped = TransitPlanner.merged(mta, regional, center, 5)
+        assertEquals(listOf("bus:njt:11", "bus:njt:12", "mtabus:1", "mtabus:2", "bus:njt:10"), capped.map { it.key })
+        // A repeat that would have been inside the cap does not cost a place in it.
+        val four = TransitPlanner.merged(mta.drop(2), regional.take(1) + regional.drop(4), center, 3)
+        assertEquals(listOf("mtabus:3", "mtabus:4", "bus:njt:13"), four.map { it.key })
+        // The same key in both is the same stop, whatever it is called.
+        val sameKey = TransitPlanner.merged(listOf(dot("k", "Ours", at(500.0))), listOf(dot("k", "Theirs", at(10.0))), center, 5)
+        assertEquals(listOf("Ours"), sameKey.map { it.name })
+    }
 
     @Test fun nearNewYorksEdgeTheTwoSourcesShareOneCapNearestFirstWithNoStopTwice() {
         val nearestSubway = rail.stations.minBy { Geo.distance(timesSquare, it.coordinate) }

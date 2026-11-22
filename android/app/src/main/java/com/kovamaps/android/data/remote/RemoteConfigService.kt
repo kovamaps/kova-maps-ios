@@ -62,6 +62,12 @@ data class RemoteState(
     val confirmedThisLaunch: Boolean = false,
     /** Tower has said, this launch, what maintenance is. Until then a maintenance flag pauses and gates nothing. */
     val maintenanceConfirmed: Boolean = false,
+    /**
+     * Tower's `min_version` row has been read whole this launch. Until then a minimum (from the
+     * copy on disk, or one kept because the row would not parse) blocks nobody: some other row
+     * parsing confirms that Tower answered, not what the minimum is.
+     */
+    val minimumConfirmed: Boolean = false,
     /** Messages not yet shown on this device, oldest first. */
     val pendingMessages: List<RemoteMessage> = emptyList(),
     /**
@@ -76,11 +82,15 @@ data class RemoteState(
     enum class Gate { UPDATE, MAINTENANCE }
 
     fun gate(appVersion: String, navigating: Boolean): Gate? =
-        gate(if (maintenanceConfirmed) config else config.withoutMaintenance(), appVersion, confirmedThisLaunch, navigating)
+        gate(
+            (if (maintenanceConfirmed) config else config.withoutMaintenance()).let { if (minimumConfirmed) it else it.withoutMinimum() },
+            appVersion, confirmedThisLaunch, navigating,
+        )
 
     /** The "update available" nudge, until dismissed for this particular latest version. */
     fun showsUpdateNudge(appVersion: String, navigating: Boolean): Boolean =
-        !navigating && config.updateAvailable(appVersion) && config.latestVersion.android != dismissedUpdate
+        !navigating && (if (minimumConfirmed) config else config.withoutMinimum()).updateAvailable(appVersion) &&
+            config.latestVersion.android != dismissedUpdate
 
     fun liveAnnouncement(now: Instant, navigating: Boolean): RemoteConfig.Announcement? {
         if (navigating) return null
@@ -155,7 +165,15 @@ class RemoteConfigService(
     private var fetchedAs: FetchedAs? = null
     private val watchingAccount = AtomicBoolean(false)
 
+    /**
+     * Where the next messages fetch picks up, when the last one used its whole page budget
+     * without reaching an unread row or the end; null to start from the oldest row. Only read
+     * and written inside [messageFetch].
+     */
+    private var resumeAt: Resume? = null
+
     private class FetchedAs(val accountId: String?)
+    private class Resume(val offset: Int, val accountId: String?)
     private class Fetched(val messages: List<RemoteMessage>, val accountId: String?, val more: Boolean)
 
     init {
@@ -215,8 +233,13 @@ class RemoteConfigService(
         // maintenance row was unreadable kept the cached value, and another row parsing does not
         // vouch for it. Once confirmed this launch it stays so through a later broken row.
         val maintenanceConfirmed = _state.value.maintenanceConfirmed || (reply.parsedKeys > 0 && reply.maintenanceRead)
+        // The same for the minimum version, which locks the whole app: only Tower's own
+        // `min_version` row, read whole this launch, lets a minimum block.
+        val minimumConfirmed = _state.value.minimumConfirmed || reply.minimumRead
         RemoteFlags.set(reply.config, maintenanceConfirmed)
-        _state.update { it.copy(config = reply.config, confirmedThisLaunch = confirmed, maintenanceConfirmed = maintenanceConfirmed) }
+        _state.update {
+            it.copy(config = reply.config, confirmedThisLaunch = confirmed, maintenanceConfirmed = maintenanceConfirmed, minimumConfirmed = minimumConfirmed)
+        }
         // The config in force, not the raw text: a broken row must not replace a good one on disk.
         val text = RemoteConfig.encode(reply.config)
         if (text.length <= MAX_CACHED_CHARS) storage.put(KEY_CONFIG, text)
@@ -246,20 +269,43 @@ class RemoteConfigService(
      * Pages through the live messages, oldest first, until a page holds one this device has not
      * shown, or the rows run out. The server's page is 20 rows whatever has been shown here, so
      * once the first 20 are dismissed the 21st is only reachable by asking further in.
+     *
+     * There is no fixed depth at which the search gives up: the oldest live rows can all be ones
+     * already shown here, however many that is, with the unread one right behind them. One fetch
+     * asks for at most [MAX_PAGES_PER_FETCH] pages; when that is not enough, the next fetch
+     * carries on from where this one stopped instead of walking the same rows again.
      */
     private suspend fun unreadFromServer(): Fetched? {
-        var offset = 0
+        val resume = resumeAt
+        var offset = resume?.offset ?: 0
         var accountId: String? = null
-        repeat(MAX_MESSAGE_PAGES) { index ->
+        repeat(MAX_PAGES_PER_FETCH) { index ->
             val reply = transport.messages(offset)
-            if (index == 0) accountId = reply.accountId else if (reply.accountId != accountId) return null
+            if (index == 0) {
+                accountId = reply.accountId
+                // The place was kept for another account's rows: these start from the oldest.
+                if (resume != null && resume.accountId != accountId) {
+                    resumeAt = null
+                    if (offset != 0) return unreadFromServer()
+                }
+            } else if (reply.accountId != accountId) {
+                return null
+            }
             val page = RemoteMessage.parsePage(reply.body) ?: return null
             val unread = RemoteMessage.unread(page.messages, synchronized(messageLock) { shown })
+            // Counted in rows as the server sent them, usable or not: that is what its offset counts.
             val full = page.rows >= RemoteMessage.PAGE_SIZE
-            if (unread.isNotEmpty() || !full) return Fetched(unread, accountId, more = full)
+            if (unread.isNotEmpty() || !full) {
+                // Found, or the end. Either way the next fetch starts over from the oldest row:
+                // rows expire, which moves every later one up, so a kept place is only ever
+                // trusted for the one walk it belongs to.
+                resumeAt = null
+                return Fetched(unread, accountId, more = full)
+            }
             offset += page.rows
         }
-        return Fetched(emptyList(), accountId, more = false)
+        resumeAt = Resume(offset, accountId)
+        return Fetched(emptyList(), accountId, more = true)
     }
 
     /** Starts following sign-in and sign-out, once, at the first refresh (not at app start). */
@@ -359,8 +405,11 @@ class RemoteConfigService(
         const val THROTTLE_MILLIS = 30_000L
         /** A real config is a few hundred bytes; anything huge is not worth keeping. */
         private const val MAX_CACHED_CHARS = 256 * 1024
-        /** Past the 500 shown ids the device remembers there is nothing left to skip. */
-        private const val MAX_MESSAGE_PAGES = RemoteMessage.SHOWN_CAP / RemoteMessage.PAGE_SIZE
+        /**
+         * The most pages one fetch asks for: twice what the remembered shown ids can fill, so the
+         * usual backlog is walked in one go and a longer one over the next fetches.
+         */
+        const val MAX_PAGES_PER_FETCH = 2 * RemoteMessage.SHOWN_CAP / RemoteMessage.PAGE_SIZE
 
         const val KEY_CONFIG = "config.v1"
         const val KEY_SHOWN_MESSAGES = "shownMessages"

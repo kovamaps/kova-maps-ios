@@ -152,23 +152,25 @@ object TransitPlanner {
     }
 
     /**
-     * Two sources' dots as one list: nearest first, at most [limit], and a stop both sources
-     * carry (the same key, or the same name within [SAME_STOP_METERS]) drawn once, [first]'s
-     * copy winning. With only one source present its list is returned as it is.
+     * Two sources' dots as one list: nearest first, at most [limit]. A stop both sources carry
+     * (the same key, or the same name within [SAME_STOP_METERS]) is drawn once, as [first]'s
+     * record, wherever the two copies fall in the order. Only a pair from different sources is
+     * ever taken for one stop: two stops in one feed that share a name are the two sides of a
+     * street or two bays of a terminal, and both are drawn. With only one source present its
+     * list is returned as it is.
      */
     internal fun merged(first: List<TransitDot>, second: List<TransitDot>, center: LatLng, limit: Int): List<TransitDot> {
         if (second.isEmpty()) return if (first.size <= limit) first else first.take(limit)
         if (first.isEmpty()) return if (second.size <= limit) second else second.take(limit)
-        val kept = ArrayList<TransitDot>(limit)
-        // The sort is stable, so at equal distances [first]'s dots stay ahead.
-        for (dot in (first + second).sortedBy { Geo.distance(center, it.position) }) {
-            if (kept.size == limit) break
-            val repeat = kept.any {
-                it.key == dot.key || (dot.name.isNotBlank() && it.name.equals(dot.name, ignoreCase = true) && Geo.distance(it.position, dot.position) <= SAME_STOP_METERS)
-            }
-            if (!repeat) kept.add(dot)
+        val firstKeys = first.mapTo(HashSet()) { it.key }
+        val named = first.filter { it.name.isNotBlank() }
+        val others = second.filter { dot ->
+            dot.key !in firstKeys && (dot.name.isBlank() || named.none {
+                it.name.equals(dot.name, ignoreCase = true) && Geo.distance(it.position, dot.position) <= SAME_STOP_METERS
+            })
         }
-        return kept
+        // The sort is stable, so at equal distances [first]'s dots stay ahead.
+        return (first + others).sortedBy { Geo.distance(center, it.position) }.take(limit)
     }
 
     /** Two sources' stops with one name this close together are one stop. */

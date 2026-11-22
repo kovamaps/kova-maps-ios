@@ -90,11 +90,13 @@ class RemoteConfigTests {
         for (feature in Feature.entries) assertTrue(c.allows(feature))
         assertFalse(c.requiresUpdate("0.0.1"))
         assertFalse(c.updateAvailable("0.0.1"))
-        // An unknown level is "info", and a link that is not http(s) is dropped, without losing the rest.
-        val a = config("""[{"key":"announcement","value":{"enabled":true,"title":"T","level":"loud","url":"javascript:alert(1)"}}]""").announcement(now)
+        // A link that is not http(s) is dropped, without losing the rest; a level left out is "info".
+        val a = config("""[{"key":"announcement","value":{"enabled":true,"title":"T","url":"javascript:alert(1)"}}]""").announcement(now)
         assertTrue(a.enabled)
         assertEquals(RemoteConfig.Level.INFO, a.level)
         assertNull("only http(s) links are accepted", a.url)
+        // A level this build does not know is not read as "info": with nothing to fall back on the banner is not shown.
+        assertFalse(config("""[{"key":"announcement","value":{"enabled":true,"title":"T","level":"loud"}}]""").announcement(now).enabled)
     }
 
     @Test fun oneBadKeyDoesNotSpoilTheOthers() {
@@ -888,13 +890,177 @@ class RemoteConfigTests {
         assertEquals("9.0", relaunched.state.value.config.minimumVersion.android)
         assertFalse(RemoteFlags.allows(Feature.SYNC))
 
-        // One key that parses is Tower's word; what was kept beside it now counts too.
+        // One key that parses is Tower's word, but not on the minimum: that row is still
+        // broken, so the minimum kept from the cache locks nobody out.
         transport.config = { """[{"key":"min_version","value":[]},{"key":"announcement","value":{"enabled":false}}]""" }
         service.refresh(force = true)
         advanceUntilIdle()
         assertTrue(service.state.value.confirmedThisLaunch)
-        assertEquals(Gate.UPDATE, service.state.value.gate("1.0.0", navigating = false))
+        assertEquals("the minimum is still kept", "9.0", service.state.value.config.minimumVersion.android)
+        assertFalse(service.state.value.minimumConfirmed)
+        assertNull(service.state.value.gate("1.0.0", navigating = false))
         assertTrue("sync was not in this reply: back to its default", RemoteFlags.allows(Feature.SYNC))
+    }
+
+    @Test fun aCachedMinimumBlocksOnlyOnceTowersOwnMinVersionRowIsRead() = runTest {
+        val cached = """[{"key":"min_version","value":{"android":"9.0","message":"Update"}},{"key":"latest_version","value":{"android":"9.5"}}]"""
+        val transport = FakeTransport()
+        val service = service(transport, FakeStorage(RemoteConfigService.KEY_CONFIG to cached))
+        assertNull("the copy on disk alone gates nothing", service.state.value.gate("1.0.0", navigating = false))
+
+        // Tower answers, and every row but the minimum's is fine. An unrelated valid row does
+        // not vouch for a minimum this launch has not read.
+        transport.config = { """[{"key":"min_version","value":{"android":"nine"}},{"key":"latest_version","value":{"android":"9.5"}},{"key":"features","value":{"sync":true}}]""" }
+        service.refresh()
+        advanceUntilIdle()
+        val kept = service.state.value
+        assertTrue(kept.confirmedThisLaunch)
+        assertFalse(kept.minimumConfirmed)
+        assertEquals("9.0", kept.config.minimumVersion.android)
+        assertNull("a kept minimum is not Tower's word", kept.gate("1.0.0", navigating = false))
+        assertTrue("so the build is nudged, not locked out", kept.showsUpdateNudge("1.0.0", navigating = false))
+
+        // The row read whole: now it blocks.
+        transport.config = { """[{"key":"min_version","value":{"android":"9.0","message":"Update"}}]""" }
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertTrue(service.state.value.minimumConfirmed)
+        assertEquals(Gate.UPDATE, service.state.value.gate("1.0.0", navigating = false))
+        assertNull("never over a trip", service.state.value.gate("1.0.0", navigating = true))
+
+        // Read once this launch, it stays confirmed through a later broken row, which keeps it.
+        transport.config = { """[{"key":"min_version","value":7},{"key":"features","value":{"sync":true}}]""" }
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(Gate.UPDATE, service.state.value.gate("1.0.0", navigating = false))
+
+        // And a reply with no minimum row at all lifts it: there is no minimum.
+        transport.config = { """[{"key":"features","value":{"sync":true}}]""" }
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertNull(service.state.value.gate("1.0.0", navigating = false))
+    }
+
+    @Test fun whetherTheMinimumRowWasReadIsReportedPerReply() {
+        val cached = config("""[{"key":"min_version","value":{"android":"9.0"}}]""")
+        assertTrue(RemoteConfig.parseReply("""[{"key":"min_version","value":{"android":"2.0"}}]""", cached)!!.minimumRead)
+        // Kept, missing, or a reply with only other rows: not read.
+        for (reply in listOf(
+            """[{"key":"min_version","value":{"android":"two"}},{"key":"maintenance","value":{"enabled":false}}]""",
+            """[{"key":"min_version","value":{"android":"2.0","message":5}}]""",
+            """[{"key":"maintenance","value":{"enabled":false}}]""",
+            "[]",
+        )) assertFalse(reply, RemoteConfig.parseReply(reply, cached)!!.minimumRead)
+    }
+
+    @Test fun aMalformedLevelOrMessageKeepsTheLastGoodRow() {
+        val good = config(
+            """[{"key":"announcement","value":{"enabled":true,"title":"Storm","body":"Roads closed","level":"critical"}},
+                {"key":"maintenance","value":{"enabled":true,"message":"Back at noon"}},
+                {"key":"platform_overrides","value":{"android":{"announcement":{"enabled":true,"title":"Android","level":"warning"},"maintenance":{"enabled":true,"message":"Android down"}}}}]""",
+        )
+        // A level this build does not know, and a message that is not text.
+        val reply = RemoteConfig.parseReply(
+            """[{"key":"announcement","value":{"enabled":true,"title":"Storm over","body":"","level":"urgent"}},
+                {"key":"maintenance","value":{"enabled":false,"message":{"en":"hi"}}},
+                {"key":"platform_overrides","value":{"android":{"announcement":{"enabled":false,"level":3},"maintenance":{"enabled":false,"message":12}}}}]""",
+            good,
+        )!!
+        assertEquals("the whole announcement row is the last good one", good.globalAnnouncement, reply.config.globalAnnouncement)
+        assertEquals(RemoteConfig.Level.CRITICAL, reply.config.globalAnnouncement.level)
+        assertEquals(good.globalMaintenance, reply.config.globalMaintenance)
+        assertEquals(good.platformOverride, reply.config.platformOverride)
+        assertEquals("no row was read whole", 0, reply.parsedKeys)
+        assertFalse("and a kept maintenance row is not Tower's word", reply.maintenanceRead)
+
+        // The three known levels, in the row and in the platform entry, are read as written.
+        for ((name, level) in listOf("info" to RemoteConfig.Level.INFO, "warning" to RemoteConfig.Level.WARNING, "critical" to RemoteConfig.Level.CRITICAL)) {
+            val read = RemoteConfig.parseReply("""[{"key":"announcement","value":{"enabled":true,"title":"T","level":"$name"}}]""", good)!!
+            assertEquals(level, read.config.globalAnnouncement.level)
+            assertEquals(1, read.parsedKeys)
+        }
+        // Left out, or null, the optional values take their defaults and the row is whole.
+        val bare = RemoteConfig.parseReply(
+            """[{"key":"announcement","value":{"enabled":true,"title":"T","level":null}},{"key":"maintenance","value":{"enabled":true}},{"key":"min_version","value":{"android":"1.0","message":null}}]""",
+            good,
+        )!!
+        assertEquals(3, bare.parsedKeys)
+        assertEquals(RemoteConfig.Level.INFO, bare.config.globalAnnouncement.level)
+        assertEquals("", bare.config.globalAnnouncement.body)
+        assertEquals(RemoteConfig.Maintenance(enabled = true, message = ""), bare.config.globalMaintenance)
+        assertTrue(bare.maintenanceRead)
+        // A message card is more forgiving: an unknown level there is still shown, as information.
+        assertEquals(RemoteConfig.Level.INFO, RemoteMessage.parse("[${row(1).dropLast(1)},\"level\":\"urgent\"}]").single().level)
+        // What is cached is what is in force, and it reads back the same.
+        assertEquals(reply.config, config(RemoteConfig.encode(reply.config)))
+    }
+
+    @Test fun theMessageBehindFiveHundredShownOnesIsReached() = runTest {
+        val shown = (1..500).joinToString(",", transform = ::rowId)
+        // Exactly 500 live rows, every one shown here: the walk reaches the end and shows nothing.
+        val all = FakeTransport().apply { server = (1..500).map { row(it) } }
+        val quiet = service(all, FakeStorage(RemoteConfigService.KEY_SHOWN_MESSAGES to shown))
+        quiet.refresh()
+        advanceUntilIdle()
+        assertTrue(quiet.state.value.pendingMessages.isEmpty())
+        assertEquals("25 full pages, then the empty one that says it is over", (0..500 step 20).toList(), all.offsets)
+
+        // One more, behind them: the 501st is the 26th page's only row.
+        val transport = FakeTransport().apply { server = (1..501).map { row(it) } }
+        val storage = FakeStorage(RemoteConfigService.KEY_SHOWN_MESSAGES to shown)
+        val service = service(transport, storage)
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("M501"), service.state.value.pendingMessages.map { it.title })
+        assertEquals((0..500 step 20).toList(), transport.offsets)
+        service.markRead(service.state.value.pendingMessages.single())
+        advanceUntilIdle()
+        assertEquals(listOf(rowId(501)), transport.reads)
+    }
+
+    @Test fun aWalkLongerThanOneFetchCarriesOnWhereItStopped() = runTest {
+        // Rows the app cannot use still take up the server's pages: 1,030 of them, then one real message.
+        val unusable = """{"id":"not-a-uuid","title":"x","body":"y"}"""
+        val transport = FakeTransport().apply { server = List(1_030) { unusable } + row(1) }
+        val service = service(transport)
+        service.refresh()
+        advanceUntilIdle()
+        val budget = RemoteConfigService.MAX_PAGES_PER_FETCH
+        assertEquals("one fetch asks for a bounded number of pages", budget, transport.offsets.size)
+        assertEquals("counted in rows received, usable or not", (0 until budget).map { it * 20 }, transport.offsets)
+        assertTrue(service.state.value.pendingMessages.isEmpty())
+
+        // The next refresh does not start over: it carries on, and reaches the message.
+        transport.offsets.clear()
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(listOf(budget * 20, budget * 20 + 20), transport.offsets)
+        assertEquals(listOf("M1"), service.state.value.pendingMessages.map { it.title })
+
+        // Found: the place is not kept, so rows that have since expired cannot hide a message.
+        transport.offsets.clear()
+        transport.server = listOf(row(2))
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(listOf(0), transport.offsets)
+        assertEquals(listOf("M2"), service.state.value.pendingMessages.map { it.title })
+    }
+
+    @Test fun aPlaceKeptForOneAccountIsNotUsedForAnother() = runTest {
+        val unusable = """{"id":"not-a-uuid","title":"x","body":"y"}"""
+        val transport = FakeTransport().apply { account = "alice"; server = List(1_030) { unusable } + row(1) }
+        val service = service(transport)
+        service.refresh()
+        advanceUntilIdle()
+        // Bob's rows are his own list: his walk starts from the oldest.
+        transport.account = "bob"
+        transport.server = listOf(row(7, "For Bob"))
+        transport.offsets.clear()
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(0, transport.offsets.last())
+        assertEquals(listOf("For Bob"), service.state.value.pendingMessages.map { it.title })
+        assertEquals("bob", service.state.value.messagesAccount)
     }
 
     // MARK: - Announcement clock and dismissal key

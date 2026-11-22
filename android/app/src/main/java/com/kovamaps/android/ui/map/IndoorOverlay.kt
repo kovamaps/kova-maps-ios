@@ -66,22 +66,26 @@ import com.google.android.gms.maps.model.LatLng as GLatLng
  * Feeds the indoor state from outside the map: the camera, a few times a second while it
  * moves and once when it stops, and each location fix for the arrival and follow behaviour.
  *
+ * @param mapHeightDp the height of map really showing, in dp (see [IndoorCamera.viewportHeightDp]):
+ *   the camera distance every indoor threshold is written in depends on it. Read as state, so
+ *   the sheet being dragged up or down is seen like a camera move.
  * @param movedByHand true while the last camera move was the person's own gesture; it ends follow.
  */
 @Composable
 fun IndoorMapEffects(
     state: IndoorState,
     cameraPositionState: CameraPositionState,
-    mapHeightDp: Float,
+    mapHeightDp: () -> Float,
     location: Location?,
     cameraIsFree: Boolean,
     movedByHand: Boolean,
     onArrive: (IndoorFlight) -> Unit,
 ) {
-    LaunchedEffect(state, cameraPositionState, mapHeightDp) {
+    val height by rememberUpdatedState(mapHeightDp)
+    LaunchedEffect(state, cameraPositionState) {
         // Conflated, with a pause after each: the newest position always arrives, never every frame.
-        snapshotFlow { cameraPositionState.position }.conflate().collect { position ->
-            state.cameraChanged(LatLng(position.target.latitude, position.target.longitude), position.zoom, mapHeightDp.toDouble())
+        snapshotFlow { cameraPositionState.position to height() }.conflate().collect { (position, heightDp) ->
+            state.cameraChanged(LatLng(position.target.latitude, position.target.longitude), position.zoom, heightDp.toDouble())
             delay(120)
         }
     }

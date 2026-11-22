@@ -71,6 +71,7 @@ class IndoorCellStore(
     private val network: IndoorCellNetwork?,
     private val allowed: () -> Boolean = { true },
     private val now: () -> Long = System::currentTimeMillis,
+    private val maxCellsInMemory: Int = MAX_CELLS_IN_MEMORY,
 ) {
     /** How a network load ended. */
     enum class Fetch {
@@ -87,16 +88,29 @@ class IndoorCellStore(
     private class Failure(val count: Int, val retryAt: Long)
 
     private val mutex = Mutex()
-    private val cache = HashMap<IndoorCell, List<IndoorFeature>>()
+    /**
+     * Decoded cells, least recently used first, at most [MAX_CELLS_IN_MEMORY]. The map reads
+     * nine at a time (the centre and its neighbours); without a cap a long drive through a city
+     * kept every cell it had crossed for the life of the app. A cell dropped here is still on
+     * disk or in the bundle and loads again from there.
+     */
+    private val cache = object : LinkedHashMap<IndoorCell, List<IndoorFeature>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<IndoorCell, List<IndoorFeature>>?) = size > maxCellsInMemory
+    }
     private val inFlight = HashMap<IndoorCell, CompletableDeferred<Fetch>>()
-    private val failures = HashMap<IndoorCell, Failure>()
+    /** Cells that failed, oldest failure first; see [trimFailures]. */
+    private val failures = LinkedHashMap<IndoorCell, Failure>()
     /** At most this many cells are on the network at once, whoever asks. */
     private val gate = Semaphore(MAX_CONCURRENT)
 
     suspend fun cachedFeatures(cells: List<IndoorCell>): List<IndoorFeature> =
         mutex.withLock { cells.flatMap { cache[it].orEmpty() } }
 
-    suspend fun hasLoaded(cell: IndoorCell): Boolean = mutex.withLock { cache.containsKey(cell) }
+    /** Asking counts as a use: the cells the map is over are the last to be dropped. */
+    suspend fun hasLoaded(cell: IndoorCell): Boolean = mutex.withLock { cache[cell] != null }
+
+    /** How many cells are held decoded, and how many failures are remembered. For tests. */
+    internal suspend fun heldCounts(): Pair<Int, Int> = mutex.withLock { cache.size to failures.size }
 
     /**
      * Loads a cell from memory, disk or the bundle, never the network, so it costs nothing and
@@ -156,8 +170,10 @@ class IndoorCellStore(
                     features?.let { cache[cell] = it; failures.remove(cell) }
                     // A cancelled load says nothing about the cell, so it starts no pause.
                     if (finished && outcome == Fetch.FAILED) {
-                        val count = (failures[cell]?.count ?: 0) + 1
-                        failures[cell] = Failure(count, now() + pauseAfter(count))
+                        val time = now()
+                        val count = (failures.remove(cell)?.count ?: 0) + 1
+                        failures[cell] = Failure(count, time + pauseAfter(count))
+                        trimFailures(time)
                     }
                     inFlight.remove(cell)
                 }
@@ -165,6 +181,22 @@ class IndoorCellStore(
             running.complete(outcome)
         }
         return outcome
+    }
+
+    /**
+     * Keeps the failure history small. An entry whose pause ended more than [FAILURE_MEMORY_MS]
+     * ago is forgotten: the count it carries only exists to lengthen the next pause, and after
+     * that long the cell starts afresh. (It is not dropped the moment its pause ends, or a cell
+     * that keeps failing would never get past the first, shortest pause.) Past
+     * [MAX_FAILURES_REMEMBERED] the oldest failures go first. Called under [mutex].
+     */
+    private fun trimFailures(time: Long) {
+        failures.values.removeAll { time - it.retryAt >= FAILURE_MEMORY_MS }
+        val oldest = failures.keys.iterator()
+        while (failures.size > MAX_FAILURES_REMEMBERED && oldest.hasNext()) {
+            oldest.next()
+            oldest.remove()
+        }
     }
 
     /**
@@ -225,6 +257,12 @@ class IndoorCellStore(
         private const val TAG = "KovaIndoor"
         const val MAX_CACHE_AGE_MS = 14L * 24 * 3600 * 1000
         const val MAX_CONCURRENT = 2
+        /** Decoded cells kept in memory: the nine on screen several times over. */
+        const val MAX_CELLS_IN_MEMORY = 32
+        /** Failed cells remembered at once. */
+        const val MAX_FAILURES_REMEMBERED = 64
+        /** How long after its pause ended a failure is still counted toward the next pause. */
+        const val FAILURE_MEMORY_MS = 3_600_000L
 
         /** The quick retries a load gets before its cell is left alone for minutes. */
         const val QUICK_RETRIES = 3

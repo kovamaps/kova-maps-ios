@@ -36,6 +36,23 @@ object IndoorCamera {
 
     private fun world(latitude: Double) = EQUATOR * cos(Math.toRadians(min(abs(latitude), 85.0)))
 
+    /** Below this much showing the map is all but covered; its height is not taken any smaller. */
+    const val MINIMUM_VIEWPORT_HEIGHT_DP = 240f
+
+    /**
+     * The map height the camera maths goes by: what really shows above the bottom sheet
+     * ([visibleDp]), not the screen's height. A camera "220 m away" frames 220 m of ground in the
+     * part of the map a person can see; measured against the whole screen the same zoom would
+     * be counted as further out than it looks, and a flight would stop short. Kept between
+     * [MINIMUM_VIEWPORT_HEIGHT_DP] (a sheet pulled all the way up must not read as a camera
+     * pushed right in) and the screen; a height that is not a number falls back to the screen.
+     */
+    fun viewportHeightDp(visibleDp: Float, screenDp: Float): Float {
+        val screen = if (screenDp.isFinite() && screenDp > 0f) screenDp else DEFAULT_MAP_HEIGHT_DP.toFloat()
+        if (!visibleDp.isFinite()) return screen
+        return visibleDp.coerceIn(minOf(MINIMUM_VIEWPORT_HEIGHT_DP, screen), screen)
+    }
+
     fun zoom(distance: Double, latitude: Double, mapHeightDp: Double = DEFAULT_MAP_HEIGHT_DP): Float {
         val ground = max(distance, 1.0) * FRAMING
         return log2(world(latitude) * max(mapHeightDp, 1.0) / (256 * ground)).coerceIn(2.0, 21.0).toFloat()

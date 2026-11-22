@@ -88,6 +88,7 @@ import com.kovamaps.android.data.reports.IncidentKind
 import com.kovamaps.android.ui.account.AccountSheet
 import com.kovamaps.android.data.transit.TransitOverlayVisibility
 import com.kovamaps.android.ui.assistant.AssistantSheet
+import com.kovamaps.android.data.indoor.IndoorCamera
 import com.kovamaps.android.ui.indoor.IndoorControls
 import com.kovamaps.android.ui.indoor.IndoorFlight
 import com.kovamaps.android.ui.indoor.rememberIndoorState
@@ -158,17 +159,6 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     }
     // The person's own drag or pinch. It ends indoor follow, until the recenter button.
     val movedByHand = cameraPositionState.cameraMoveStartedReason == com.google.maps.android.compose.CameraMoveStartedReason.GESTURE
-    IndoorMapEffects(
-        state = indoor,
-        cameraPositionState = cameraPositionState,
-        mapHeightDp = mapHeightDp,
-        location = location,
-        // Arrival never fights the person: not while navigating, not with a place card or
-        // directions open, not after they have dragged the map.
-        cameraIsFree = !navigating && sheet is Sheet.Search && !movedByHand,
-        movedByHand = movedByHand,
-        onArrive = flyIndoor,
-    )
     val peek = when (sheet) {
         Sheet.Search -> 190.dp
         is Sheet.PlaceDetail -> 230.dp
@@ -177,6 +167,20 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     }
     val scaffoldState = rememberBottomSheetScaffoldState(
         bottomSheetState = rememberStandardBottomSheetState(initialValue = SheetValue.PartiallyExpanded, skipHiddenState = false),
+    )
+    // The map really showing: down to wherever the sheet's top edge is now. The floor buttons
+    // and the indoor camera maths both go by this, not by the height of the screen.
+    val visibleMapHeightDp = { runCatching { scaffoldState.bottomSheetState.requireOffset() / density.density }.getOrDefault(mapHeightDp - peek.value) }
+    IndoorMapEffects(
+        state = indoor,
+        cameraPositionState = cameraPositionState,
+        mapHeightDp = { IndoorCamera.viewportHeightDp(visibleMapHeightDp(), mapHeightDp) },
+        location = location,
+        // Arrival never fights the person: not while navigating, not with a place card or
+        // directions open, not after they have dragged the map.
+        cameraIsFree = !navigating && sheet is Sheet.Search && !movedByHand,
+        movedByHand = movedByHand,
+        onArrive = flyIndoor,
     )
 
     LaunchedEffect(sheet) {
@@ -409,8 +413,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
             IndoorControls(
                 state = indoor,
                 mapIsFree = !navigating,
-                // The map really showing: down to wherever the sheet's top edge is now.
-                visibleMapHeightDp = { runCatching { scaffoldState.bottomSheetState.requireOffset() / density.density }.getOrDefault(mapHeightDp - peek.value) },
+                visibleMapHeightDp = visibleMapHeightDp,
                 onFly = flyIndoor,
                 // 44 dp clears Google's logo, which sits at the bottom left just above the sheet.
                 modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = peek + 44.dp),

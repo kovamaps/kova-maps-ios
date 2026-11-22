@@ -4,6 +4,7 @@ import com.kovamaps.android.data.remote.RemoteConfig
 import com.kovamaps.android.data.remote.RemoteFlags
 import com.kovamaps.android.data.store.LocalStore
 import io.github.jan.supabase.auth.status.SessionStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,7 +17,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Keeps [LocalStore] and the server in step. Every pass: pull, three-way merge against the
@@ -43,7 +44,8 @@ class SyncCoordinator(
     val isConfigured: Boolean get() = backend.isConfigured
 
     private val passMutex = Mutex()
-    private var needsAnotherPass = false
+    /** A pass was asked for and has not started. Atomic: asked from any thread, taken by the pass loop. */
+    private val passRequested = AtomicBoolean(false)
 
     @OptIn(FlowPreview::class)
     fun start() {
@@ -111,46 +113,71 @@ class SyncCoordinator(
         _status.value = Status.Idle
     }
 
+    /**
+     * Asks for a pass. While one is running the request is queued, and the running pass (or
+     * whoever finds the queue next) answers it for whoever is signed in by then: a pass that
+     * stops because the account changed under it must still leave the new account synced.
+     */
     suspend fun sync() {
-        val account = _account.value ?: return
+        if (_account.value == null) return
         if (!backend.isConfigured) return
         // Tower's switch (or maintenance): no pull and no push. Local edits wait for the next pass.
         if (!allowed) return
-        if (passMutex.isLocked) {
-            needsAnotherPass = true
-            return
-        }
-        passMutex.withLock {
-            do {
-                needsAnotherPass = false
-                if (!allowed) return
-                _status.value = Status.Syncing
-                try {
-                    if (!store.loaded.value) store.loaded.first { it }
-                    // Asked again after every wait: the switch can go off (or maintenance come
-                    // on) while a step is suspended, and a pass that started allowed must not
-                    // then start a request.
-                    if (!allowed) return paused()
-                    val remote = backend.pull(account.id)
-                    if (_account.value?.id != account.id) return paused()
-                    // A pull that was already in the air is let finish; nothing is done with it.
-                    if (!allowed) return paused()
-                    val local = SyncSnapshot(store.favorites.value, store.recents.value, LocalStore.isoNow())
-                    val base = store.syncBase(account.id)
-                    val merged = SyncSnapshot.merged(local, remote, base, LocalStore.isoNow())
-                    if (!merged.hasSameContent(local)) store.applySynced(merged.favorites, merged.recents)
-                    if (!merged.hasSameContent(remote)) {
-                        // The base is left as it was, so the next allowed pass merges and pushes this again.
-                        if (!allowed) return paused()
-                        backend.push(merged, account.id)
+        passRequested.set(true)
+        // Tried again after every release: a request that arrived between a pass reading the
+        // queue empty and letting go of the lock found the lock held and left, so it is picked
+        // up here. Whoever holds the lock does the same, so no request is ever left behind.
+        while (passRequested.get()) {
+            if (!passMutex.tryLock()) return
+            try {
+                while (passRequested.getAndSet(false)) {
+                    // Read now, not when the request was made: this may be the next account's pass.
+                    val account = _account.value ?: break
+                    if (!allowed) break
+                    if (pass(account) == PassEnd.FAILED && _account.value?.id == account.id) {
+                        // The same account would only fail the same way again straight away.
+                        passRequested.set(false)
+                        break
                     }
-                    store.saveSyncBase(account.id, merged)
-                    _status.value = Status.Idle
-                } catch (e: Exception) {
-                    _status.value = Status.Error(e.message ?: "Sync failed")
-                    return
                 }
-            } while (needsAnotherPass)
+            } finally {
+                passMutex.unlock()
+            }
+        }
+    }
+
+    private enum class PassEnd { DONE, STOPPED, FAILED }
+
+    private suspend fun pass(account: Account): PassEnd {
+        _status.value = Status.Syncing
+        try {
+            if (!store.loaded.value) store.loaded.first { it }
+            // Asked again after every wait: the switch can go off (or maintenance come
+            // on) while a step is suspended, and a pass that started allowed must not
+            // then start a request.
+            if (!allowed) return paused()
+            val remote = backend.pull(account.id)
+            if (_account.value?.id != account.id) return paused()
+            // A pull that was already in the air is let finish; nothing is done with it.
+            if (!allowed) return paused()
+            val local = SyncSnapshot(store.favorites.value, store.recents.value, LocalStore.isoNow())
+            val base = store.syncBase(account.id)
+            val merged = SyncSnapshot.merged(local, remote, base, LocalStore.isoNow())
+            if (!merged.hasSameContent(local)) store.applySynced(merged.favorites, merged.recents)
+            if (!merged.hasSameContent(remote)) {
+                // The base is left as it was, so the next allowed pass merges and pushes this again.
+                if (!allowed) return paused()
+                backend.push(merged, account.id)
+            }
+            store.saveSyncBase(account.id, merged)
+            _status.value = Status.Idle
+            return PassEnd.DONE
+        } catch (e: CancellationException) {
+            _status.value = Status.Idle
+            throw e
+        } catch (e: Exception) {
+            _status.value = Status.Error(e.message ?: "Sync failed")
+            return PassEnd.FAILED
         }
     }
 
@@ -158,7 +185,8 @@ class SyncCoordinator(
     private val allowed: Boolean get() = RemoteFlags.allows(RemoteConfig.Feature.SYNC)
 
     /** A pass that stops part-way is not an error and must not leave "Syncing" on screen. */
-    private fun paused() {
+    private fun paused(): PassEnd {
         _status.value = Status.Idle
+        return PassEnd.STOPPED
     }
 }

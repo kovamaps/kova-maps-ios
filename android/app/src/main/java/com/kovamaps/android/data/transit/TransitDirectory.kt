@@ -79,11 +79,13 @@ class TransitDirectory(
      * Holds only lines some square in memory still uses.
      */
     private val linesByKey = HashMap<String, TransitPolyline>()
+    /** When the reply each held line came from was fetched, so an older reply never replaces it. */
+    private val lineAsOf = HashMap<String, Long>()
     @Volatile private var pruned = false
 
     private val railStops = Squares(
         "transit_stops", "rail-stops", RAIL_CELL_LIMIT, { TransitNetwork.stopsQuery(it, buses = false) }, TransitNetwork::parseStops,
-        adopt = { it }, show = { rows -> update { it.copy(stations = rows) } },
+        adopt = { rows, _ -> rows }, show = { rows -> update { it.copy(stations = rows) } },
     )
     private val railLines: Squares<TransitLine, TransitPolyline> = Squares(
         "transit_lines", "lines", RAIL_CELL_LIMIT, TransitNetwork::linesQuery, TransitNetwork::parseLines,
@@ -91,7 +93,7 @@ class TransitDirectory(
     )
     private val busStops = Squares(
         "transit_stops", "bus-stops", BUS_CELL_LIMIT, { TransitNetwork.stopsQuery(it, buses = true) }, TransitNetwork::parseStops,
-        adopt = { it }, show = { rows -> update { it.copy(busStops = rows) } },
+        adopt = { rows, _ -> rows }, show = { rows -> update { it.copy(busStops = rows) } },
     )
 
     val isConfigured: Boolean get() = baseUrl != null && anonKey.isNotBlank()
@@ -141,18 +143,35 @@ class TransitDirectory(
     }
 
     /**
-     * The drawable form of a reply's lines. A line already held is reused, so it stays one
-     * object; one whose colour or path has changed since replaces the old everywhere it is held.
+     * The drawable form of a reply's lines, fetched at [asOf]. A line already held is reused, so
+     * it stays one object; one whose colour or path has changed since replaces the old everywhere
+     * it is held, but only when this reply is at least as recent as the one the held line came
+     * from. A square read from a copy on disk can be weeks older than a neighbour refreshed a
+     * moment ago, and its idea of a shared line must not undo the newer one.
      */
-    private fun intern(lines: List<TransitLine>): List<TransitPolyline> {
+    private fun intern(lines: List<TransitLine>, asOf: Long): List<TransitPolyline> {
         val replaced = HashMap<String, TransitPolyline>()
         val result = lines.map { line ->
             val made = TransitPolyline(line.key, TransitColors.line(line.color, line.mode), line.coordinates)
             val held = linesByKey[line.key]
-            if (held == made) held else {
-                linesByKey[line.key] = made
-                if (held != null) replaced[line.key] = made
-                made
+            val heldAsOf = lineAsOf[line.key]
+            when {
+                held == null -> {
+                    linesByKey[line.key] = made
+                    lineAsOf[line.key] = asOf
+                    made
+                }
+                held == made -> {
+                    if (heldAsOf == null || asOf > heldAsOf) lineAsOf[line.key] = asOf
+                    held
+                }
+                heldAsOf != null && asOf < heldAsOf -> held
+                else -> {
+                    linesByKey[line.key] = made
+                    lineAsOf[line.key] = asOf
+                    replaced[line.key] = made
+                    made
+                }
             }
         }
         if (replaced.isNotEmpty()) railLines.rewrite { rows ->
@@ -165,6 +184,7 @@ class TransitDirectory(
         val used = HashSet<String>()
         railLines.forEachHeld { rows -> rows.forEach { used.add(it.key) } }
         linesByKey.keys.retainAll(used)
+        lineAsOf.keys.retainAll(used)
     }
 
     /**
@@ -178,7 +198,8 @@ class TransitDirectory(
         private val limit: Int,
         private val query: (TransitNetwork.Cell) -> List<Pair<String, String>>,
         private val parse: (String) -> List<R>,
-        private val adopt: (List<R>) -> List<T>,
+        /** The rows in the form they are kept in; the second argument is when they were fetched. */
+        private val adopt: (List<R>, Long) -> List<T>,
         private val show: (List<T>) -> Unit,
         private val trimmed: () -> Unit = {},
     ) {
@@ -293,7 +314,7 @@ class TransitDirectory(
             val rows = reply.rows ?: return
             // An old copy never replaces what is already held; that is the same copy or a newer one.
             if (reply.outcome != Outcome.LOADED && held.containsKey(cell)) return
-            val entry = Entry(adopt(rows), reply.asOf)
+            val entry = Entry(adopt(rows, reply.asOf), reply.asOf)
             held[cell] = entry
             // A drive across a city would otherwise hold every square it passed through.
             while (held.size > limit) held.remove(held.keys.first { it != cell })
@@ -325,7 +346,11 @@ class TransitDirectory(
     /**
      * One square of one table: fresh from disk if we have it, else the network, else whatever
      * old copy is on disk. The network is used only while [wanted] still answers true and the
-     * switch is on, both read again once a request slot is free. Nothing unreadable is cached.
+     * switch is on, both read again once a request slot is free. Nothing unreadable is cached:
+     * [parse] throws for a reply that is not a list of rows, and for one that has rows of which
+     * none can be used (see [TransitNetwork.UnusableReply]). That is a failure like any other,
+     * so the copy on disk is left as it is and the square waits out its cooldown; only a real
+     * `[]` is kept as "nothing here".
      */
     private suspend fun <R> rows(table: String, query: List<Pair<String, String>>, name: String, parse: (String) -> List<R>, wanted: () -> Boolean): Reply<R> =
         withContext(io) {
