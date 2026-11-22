@@ -260,13 +260,11 @@ actor IndoorMapService {
         let plain = answersLandside ? cacheURL(for: cell, answersLandside: false) : nil
         let plainIsFresh = plain.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
             .map { Date().timeIntervalSince($0) < 14 * 24 * 3600 } ?? false
-        defer {
-            if plainIsFresh, let plain, FileManager.default.fileExists(atPath: url.path) {
-                try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: plain.path)
-            }
-        }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+        let written = (try? data.write(to: url, options: .atomic)) != nil
+        if written, plainIsFresh, let plain {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: plain.path)
+        }
     }
 
     private static let endpoints = [

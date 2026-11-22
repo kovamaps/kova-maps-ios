@@ -251,9 +251,12 @@ has one row per physical gate: the terminal's own gate rows (OSM, or Apple's twi
 the canonical row for the same name within 150 m; an Apple gate with no mapped twin stays
 (`IndoorViewModel.directoryRows`). Our own plan's gate tags use the same one-per-gate rows,
 and rows are republished when a gate's floors or label change under the same id. A directory
-tap switches floor when the place is inside the showing terminal or within 150 m of its wall
-(piers, gates drawn on the outline); otherwise the floor is queued for 15 s and applied when
-the camera lands on the place or its terminal becomes the venue.
+tap works out the building the place is in (`IndoorViewModel.owner`: the smallest outline
+containing it, else the outline whose wall is nearest within 150 m, for piers and gates drawn
+on the wall). It switches floor at once when that is the showing building; otherwise the floor
+is queued for 15 s and applied only when that building becomes the venue (with no outline to
+go by: when the camera lands on the place). A gate in Concourse B 60 m from the main
+terminal's wall is Concourse B's.
 Footprints carry subtype `terminal` (`aeroway=terminal`) or `station` (station or transport
 buildings).
 Lots whose names mark them as not for travellers (impound, staff, contractor, closed, cargo,

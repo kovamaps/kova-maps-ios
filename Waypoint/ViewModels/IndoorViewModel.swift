@@ -396,6 +396,7 @@ final class IndoorViewModel {
         var seen = Set<Int64>()
         let unique = all.filter { seen.insert($0.id).inserted }
         let gates = Self.airportGates(in: unique)
+        outlines = unique.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
         // Compared by what's shown, not just ids: a twin arriving later adds floors to a gate
         // whose id doesn't change.
         if gates.map(Self.shownKey) != nearbyGates.map(Self.shownKey) { nearbyGates = gates }
@@ -440,8 +441,13 @@ final class IndoorViewModel {
         loadApplePlacesIfNeeded(around: venueCenter ?? center)
         rebuildPOIs()
         if newLevels != levels { levels = newLevels }
-        if let pending = pendingFocus, Date() < pending.expires,
-           Self.belongs(pending.coordinate, to: venue.footprint.coordinates) || isCameraAt(pending.coordinate),
+        // A pending row's floor applies in its own building; one with no outline to go by, when
+        // the camera has landed on it.
+        let pendingHere = pendingFocus.map { pending in
+            pending.owner.map({ $0 == venue.footprint.id })
+                ?? (Self.belongs(pending.coordinate, to: venue.footprint.coordinates) || isCameraAt(pending.coordinate))
+        } ?? false
+        if pendingHere, let pending = pendingFocus, Date() < pending.expires,
            let floor = pending.floors.first(where: { values.contains($0) }) {
             // A directory row in another terminal: its floor, once that terminal is the venue.
             selectedLevel = floor
@@ -457,7 +463,23 @@ final class IndoorViewModel {
     /// A directory row picked in another terminal than the one showing: where it is and its
     /// floors, applied when the flight there selects that terminal (`apply`). Forgotten after
     /// 15 s, so a later, unrelated arrival doesn't jump floors.
-    private var pendingFocus: (coordinate: CLLocationCoordinate2D, floors: [Double], expires: Date)?
+    private var pendingFocus: (coordinate: CLLocationCoordinate2D, floors: [Double], owner: Int64?, expires: Date)?
+    /// Every building outline in the loaded cells, for working out which one a place is in.
+    @ObservationIgnored private var outlines: [IndoorFeature] = []
+
+    /// The building a place is in: the smallest outline containing it, else the one whose wall
+    /// is nearest within 150 m (a pier or a gate drawn on the wall). A gate in Concourse B 60 m
+    /// from the main terminal's wall is Concourse B's, not the main terminal's.
+    nonisolated static func owner(of coordinate: CLLocationCoordinate2D, among outlines: [IndoorFeature]) -> Int64? {
+        let containing = outlines.filter { contains($0.coordinates, coordinate) }
+        if let smallest = containing.min(by: { area(of: $0.coordinates) < area(of: $1.coordinates) }) { return smallest.id }
+        var best: (id: Int64, distance: Double)?
+        for outline in outlines {
+            let distance = boundaryDistance(outline.coordinates, to: coordinate)
+            if distance < 150, distance < (best?.distance ?? .infinity) { best = (outline.id, distance) }
+        }
+        return best?.id
+    }
 
     nonisolated static func shownKey(_ poi: IndoorPOI) -> String {
         "\(poi.id)|\(poi.name)|\(poi.floors)|\(poi.coordinate.latitude),\(poi.coordinate.longitude)"
@@ -480,12 +502,16 @@ final class IndoorViewModel {
 
     /// Called when a directory row is tapped, before the camera flies there.
     func focus(on poi: IndoorPOI) {
-        if venueBoundary.count >= 4, Self.belongs(poi.coordinate, to: venueBoundary) {
+        let owner = Self.owner(of: poi.coordinate, among: outlines)
+        let inShowingBuilding = venueID.map { id in owner.map({ $0 == id }) ?? Self.belongs(poi.coordinate, to: venueBoundary) } ?? false
+        if inShowingBuilding {
             pendingFocus = nil
             if let selectedLevel, poi.floors.contains(selectedLevel) { return }
             if let level = poi.floors.first(where: { Set(levels.map(\.value)).contains($0) }) { selectedLevel = level }
         } else {
-            pendingFocus = poi.floors.isEmpty ? nil : (poi.coordinate, poi.floors, Date().addingTimeInterval(15))
+            // Applied when that building is the venue (or, with no outline to go by, when the
+            // camera lands on the place).
+            pendingFocus = poi.floors.isEmpty ? nil : (poi.coordinate, poi.floors, owner, Date().addingTimeInterval(15))
         }
     }
 

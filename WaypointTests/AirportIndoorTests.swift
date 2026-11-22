@@ -758,6 +758,52 @@ final class IndoorOfflineNeighbourTests: XCTestCase {
         model.cameraChanged(center: pier, distance: 5_000)
     }
 
+    /// Two buildings 60 m apart: a gate inside Concourse B, 80 m from the main terminal's wall,
+    /// is Concourse B's. Tapped with the main terminal showing, it leaves that floor alone and
+    /// its floor waits for Concourse B.
+    func testTapInTheConcourseNextDoorWaitsForTheConcourse() async throws {
+        StubURLProtocol.reset()
+        let cell = #"{"elements": [{"type": "way", "id": 100, "tags": {"aeroway": "terminal", "name": "Main Terminal"}, "geometry": [{"lat": 0.031, "lon": 0.031}, {"lat": 0.031, "lon": 0.032}, {"lat": 0.032, "lon": 0.032}, {"lat": 0.032, "lon": 0.031}, {"lat": 0.031, "lon": 0.031}]}, {"type": "way", "id": 200, "tags": {"aeroway": "terminal", "name": "Concourse B"}, "geometry": [{"lat": 0.031, "lon": 0.03255}, {"lat": 0.031, "lon": 0.03355}, {"lat": 0.032, "lon": 0.03355}, {"lat": 0.032, "lon": 0.03255}, {"lat": 0.031, "lon": 0.03255}]}, {"type": "node", "id": 1001, "lat": 0.0313, "lon": 0.0315, "tags": {"shop": "gift", "name": "A0", "level": "0"}}, {"type": "node", "id": 1002, "lat": 0.031400000000000004, "lon": 0.0315, "tags": {"shop": "gift", "name": "A1", "level": "0"}}, {"type": "node", "id": 1003, "lat": 0.0315, "lon": 0.0315, "tags": {"shop": "gift", "name": "A2", "level": "0"}}, {"type": "node", "id": 1004, "lat": 0.0316, "lon": 0.0315, "tags": {"shop": "gift", "name": "A3", "level": "0"}}, {"type": "node", "id": 1005, "lat": 0.0317, "lon": 0.0315, "tags": {"shop": "gift", "name": "A4", "level": "0"}}, {"type": "node", "id": 1006, "lat": 0.0318, "lon": 0.0315, "tags": {"shop": "gift", "name": "A5", "level": "0"}}, {"type": "node", "id": 1007, "lat": 0.031900000000000005, "lon": 0.0315, "tags": {"shop": "gift", "name": "A6", "level": "1"}}, {"type": "node", "id": 1008, "lat": 0.032, "lon": 0.0315, "tags": {"shop": "gift", "name": "A7", "level": "1"}}, {"type": "node", "id": 1009, "lat": 0.0313, "lon": 0.033, "tags": {"shop": "gift", "name": "B0", "level": "0"}}, {"type": "node", "id": 1010, "lat": 0.031400000000000004, "lon": 0.033, "tags": {"shop": "gift", "name": "B1", "level": "0"}}, {"type": "node", "id": 1011, "lat": 0.0315, "lon": 0.033, "tags": {"shop": "gift", "name": "B2", "level": "0"}}, {"type": "node", "id": 1012, "lat": 0.0316, "lon": 0.033, "tags": {"shop": "gift", "name": "B3", "level": "0"}}, {"type": "node", "id": 1013, "lat": 0.0317, "lon": 0.033, "tags": {"shop": "gift", "name": "B4", "level": "0"}}, {"type": "node", "id": 1014, "lat": 0.0318, "lon": 0.033, "tags": {"shop": "gift", "name": "B5", "level": "0"}}, {"type": "node", "id": 1015, "lat": 0.031900000000000005, "lon": 0.033, "tags": {"shop": "gift", "name": "B6", "level": "2"}}, {"type": "node", "id": 1016, "lat": 0.032, "lon": 0.033, "tags": {"shop": "gift", "name": "B7", "level": "2"}}]}"#
+        StubURLProtocol.respond = { request in request.url?.lastPathComponent == "indoor_5_5.json" ? cell : nil }
+        for c in [IndoorMapService.Cell(row: 5, column: 5)] {
+            for flag in [true, false] {
+                if let url = IndoorMapService.cacheURL(for: c, answersLandside: flag) { try? FileManager.default.removeItem(at: url) }
+            }
+        }
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        func wait(until done: @escaping () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(5)
+            while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        model.cameraChanged(center: .init(latitude: 0.0315, longitude: 0.0315), distance: 300)
+        try await wait { model.venueName == "Main Terminal" && model.selectedLevel != nil }
+        XCTAssertEqual(model.selectedLevel, 0)
+        let gate = CLLocationCoordinate2D(latitude: 0.0315, longitude: 0.03275)
+        model.focus(on: IndoorPOI(id: "gate:9", name: "B3", category: .gate, level: 2, coordinate: gate))
+        XCTAssertEqual(model.selectedLevel, 0, "the main terminal's floor is left alone")
+        model.cameraChanged(center: .init(latitude: 0.0316, longitude: 0.0315), distance: 300)   // still the main terminal
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(model.selectedLevel, 0, "and the pending floor isn't spent on it")
+        model.cameraChanged(center: gate, distance: 300)
+        try await wait { model.venueName == "Concourse B" && model.selectedLevel == 2 }
+        XCTAssertEqual(model.selectedLevel, 2)
+        model.cameraChanged(center: gate, distance: 5_000)
+    }
+
+    func testOwnerIsTheBuildingAPlaceIsIn() {
+        func square(_ id: Int64, lon: Double) -> IndoorFeature {
+            let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
+                .map { CLLocationCoordinate2D(latitude: 0.031 + $0.0 * 0.001, longitude: lon + $0.1 * 0.001) }
+            return IndoorFeature(id: id, kind: .footprint, name: nil, levels: [0], coordinates: ring, isArea: true)
+        }
+        let outlines = [square(1, lon: 0.0310), square(2, lon: 0.03255)]
+        XCTAssertEqual(IndoorViewModel.owner(of: .init(latitude: 0.0315, longitude: 0.03275), among: outlines), 2,
+                       "inside B, 80 m from A's wall")
+        XCTAssertEqual(IndoorViewModel.owner(of: .init(latitude: 0.0323, longitude: 0.0315), among: outlines), 1,
+                       "a pier 33 m off A")
+        XCTAssertNil(IndoorViewModel.owner(of: .init(latitude: 0.0360, longitude: 0.0315), among: outlines))
+    }
+
     func testBelongingToATerminalReachesItsPiers() {
         let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
             .map { CLLocationCoordinate2D(latitude: 40.64 + $0.0 * 0.002, longitude: -73.78 + $0.1 * 0.002) }
