@@ -7,6 +7,8 @@ import android.media.AudioManager
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import com.kovamaps.android.data.remote.RemoteConfig
+import com.kovamaps.android.data.remote.RemoteFlags
 import java.util.Locale
 
 /** Spoken turn prompts. Ducks music while it talks, like every navigation app should. */
@@ -46,7 +48,7 @@ class VoiceGuidance(context: Context) {
     }
 
     fun speak(text: String) {
-        if (muted) return
+        if (muted || !RemoteFlags.allows(RemoteConfig.Feature.VOICE_GUIDANCE)) return
         if (!ready) { pendingText = text; return }
         audioManager.requestAudioFocus(focusRequest)
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), "kova-${System.nanoTime()}")

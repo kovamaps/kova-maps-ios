@@ -14,6 +14,9 @@ class KovaApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         graph = AppGraph(this)
+        // Loads Tower's cached switches into RemoteFlags before any screen, widget or car session
+        // asks. Fetching waits for something visible: the activity or an Android Auto session.
+        graph.remote
         createNotificationChannels()
     }
 

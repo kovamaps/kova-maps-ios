@@ -62,6 +62,9 @@ class SupabaseBackend(config: AppConfig) {
 
     fun currentAccount(): Account? = client?.auth?.currentUserOrNull()?.toAccount()
 
+    /** The signed-in user's bearer token for plain REST calls, or null when signed out. */
+    fun accessToken(): String? = client?.auth?.currentAccessTokenOrNull()
+
     private fun UserInfo.toAccount(): Account {
         val meta = userMetadata
         return Account(

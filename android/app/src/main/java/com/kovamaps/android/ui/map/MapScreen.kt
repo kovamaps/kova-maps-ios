@@ -484,7 +484,8 @@ private fun RouteLines(route: Route, selected: Boolean, traveledTo: Int?, onClic
         }
         else -> {
             Polyline(points = points, color = KovaBlue, width = width, zIndex = 2f, jointType = JointType.ROUND, startCap = RoundCap(), endCap = RoundCap())
-            route.congestion.forEach { span ->
+            // Tower's traffic_coloring switch: off leaves the plain route line.
+            if (com.kovamaps.android.data.remote.RemoteFlags.allows(com.kovamaps.android.data.remote.RemoteConfig.Feature.TRAFFIC_COLORING)) route.congestion.forEach { span ->
                 val slice = points.subList(span.startIndex.coerceIn(0, points.size - 1), (span.endIndex + 1).coerceIn(1, points.size))
                 if (slice.size >= 2) Polyline(points = slice, color = if (span.level == Congestion.JAM) TrafficJam else TrafficSlow, width = width, zIndex = 3f, jointType = JointType.ROUND)
             }

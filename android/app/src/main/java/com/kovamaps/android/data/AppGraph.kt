@@ -7,6 +7,10 @@ import com.kovamaps.android.data.gemini.KovaAssistant
 import com.kovamaps.android.data.location.LocationRepository
 import com.kovamaps.android.data.net.Http
 import com.kovamaps.android.data.places.PlacesService
+import com.kovamaps.android.data.remote.ClientCheckIn
+import com.kovamaps.android.data.remote.PrefsRemoteStorage
+import com.kovamaps.android.data.remote.RemoteConfigService
+import com.kovamaps.android.data.remote.SupabaseRemoteTransport
 import com.kovamaps.android.data.reports.TrafficReportsRepository
 import com.kovamaps.android.data.routes.RoutesService
 import com.kovamaps.android.data.store.LocalStore
@@ -41,6 +45,19 @@ class AppGraph(context: Context) {
     val backend by lazy { SupabaseBackend(config) }
     val sync by lazy { SyncCoordinator(store, backend, appScope) }
     val reports by lazy { TrafficReportsRepository(backend) }
+    /** Kova Tower's app controls. Created at app start so the cached switches apply before anything runs. */
+    val remote by lazy {
+        RemoteConfigService(
+            transport = SupabaseRemoteTransport({ http }, { backend }, config),
+            storage = PrefsRemoteStorage(context),
+            scope = appScope,
+            appVersion = BuildConfig.VERSION_NAME,
+            build = BuildConfig.VERSION_CODE.toString(),
+            osVersion = "Android ${android.os.Build.VERSION.RELEASE}",
+            channel = ClientCheckIn.channel(BuildConfig.DEBUG),
+            elapsedMillis = android.os.SystemClock::elapsedRealtime,
+        )
+    }
     val gemini by lazy { GeminiClient(http, config.geminiApiKey) }
     val assistant by lazy { KovaAssistant(gemini, places, routes, store) }
 
