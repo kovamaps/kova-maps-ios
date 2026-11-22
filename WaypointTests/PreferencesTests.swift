@@ -121,16 +121,35 @@ struct PreferencesTests {
         #expect(CarScreenDetail.key == "waypoint.carScreenDetail")
     }
 
-    /// Someone who switched camera alerts off before tolls had their own switch keeps silence.
-    @Test func newCameraSwitchesInheritTheOldOptOut() {
+    /// Someone who switched camera alerts off before tolls had their own switch keeps silence:
+    /// the launch migration stores the new switches off, once.
+    @Test func migrationCarriesTheOldCameraOptOut() {
         let defaults = makeDefaults()
         defaults.set(false, forKey: Preferences.speedCameraAlertsKey)
+        Preferences.migrate(defaults)
         #expect(!Preferences.tollAlerts(defaults))
         #expect(!Preferences.showsTrafficCameras(defaults))
         #expect(!Preferences.anyCameraAlerts(defaults))
+        // From then on each switch is its own: cameras back on doesn't bring tolls with it.
+        defaults.set(true, forKey: Preferences.speedCameraAlertsKey)
+        Preferences.migrate(defaults)
+        #expect(!Preferences.tollAlerts(defaults))
         defaults.set(true, forKey: Preferences.tollAlertsKey)
+        defaults.set(false, forKey: Preferences.speedCameraAlertsKey)
         #expect(Preferences.tollAlerts(defaults))
-        #expect(!Preferences.alerts(for: .fixedRadar, defaults))
+    }
+
+    @Test func migrationLeavesNewUsersAndExplicitChoicesAlone() {
+        let fresh = makeDefaults()
+        Preferences.migrate(fresh)
+        #expect(fresh.object(forKey: Preferences.tollAlertsKey) == nil)
+        #expect(Preferences.tollAlerts(fresh))
+        let chosen = makeDefaults()
+        chosen.set(false, forKey: Preferences.speedCameraAlertsKey)
+        chosen.set(true, forKey: Preferences.showsTrafficCamerasKey)
+        Preferences.migrate(chosen)
+        #expect(Preferences.showsTrafficCameras(chosen))
+        #expect(!Preferences.tollAlerts(chosen))
     }
 
     @Test func eachCameraTypeFollowsItsGroupsSwitch() {
@@ -140,7 +159,6 @@ struct PreferencesTests {
         #expect(!Preferences.alerts(for: .tollGantry, defaults))
         #expect(!Preferences.alerts(for: .tollBooth, defaults))
         #expect(Preferences.alerts(for: .redLight, defaults))
-        defaults.set(true, forKey: Preferences.showsTrafficCamerasKey)
         defaults.set(false, forKey: Preferences.speedCameraAlertsKey)
         #expect(!Preferences.alerts(for: .speedTrap, defaults))
         #expect(!Preferences.alerts(for: .averageSpeed, defaults))

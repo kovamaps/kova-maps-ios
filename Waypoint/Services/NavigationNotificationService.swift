@@ -11,6 +11,7 @@ import UserNotifications
 @MainActor
 final class NavigationNotificationService {
     private static let identifier = "com.danielguzman.waypoint.nextTurn"
+    @ObservationIgnored private var postSequence = 0
     /// Asks once, when a trip first starts from the phone; iOS answers at once after that.
     func requestAuthorization() async {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
@@ -22,8 +23,13 @@ final class NavigationNotificationService {
         guard Preferences.turnNotifications(), UIApplication.shared.applicationState != .active else { return }
         // Permission read live, not cached at the start of the trip: it may have been granted
         // since in Settings, or the trip started from CarPlay or a resumed trip, which never ask.
+        postSequence += 1
+        let sequence = postSequence
         Task {
             let settings = await UNUserNotificationCenter.current().notificationSettings()
+            // Two quick updates can come back from the check in either order; only the newest
+            // posts, so an older instruction never replaces it.
+            guard sequence == postSequence else { return }
             switch settings.authorizationStatus {
             case .authorized, .provisional, .ephemeral: Self.post(text)
             default: break

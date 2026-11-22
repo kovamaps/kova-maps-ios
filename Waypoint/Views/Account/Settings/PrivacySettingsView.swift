@@ -91,6 +91,7 @@ struct PrivacySettingsView: View {
     }
 
     private func clearCache() {
+        guard !NavigationViewModel.shared.isActive else { return }
         isClearingCache = true
         Task {
             await CacheMaintenance.clear()
