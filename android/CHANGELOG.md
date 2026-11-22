@@ -7,7 +7,13 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.0] (build 2) — November 9, 2026
+
+### Added
+- Settings → About shows the version and build number.
+
 ### Changed
+- The build number is now the Android versionCode itself: it goes up by one with every release build and never resets. Build 1 was built with versionCode 1000001 under an earlier scheme and was never published.
 - Location updates stop when the app is in the background unless a trip is running.
 - Photo thumbnails download at the size they are shown (200 px in lists, 480 px in Discover, 660 px on place cards) and are cached instead of re-downloaded.
 - Panning the map no longer redraws the whole screen; the dark map style is built once; markers keep stable identities.
