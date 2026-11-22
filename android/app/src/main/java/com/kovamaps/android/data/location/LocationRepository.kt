@@ -71,8 +71,18 @@ class LocationRepository(private val context: Context) {
 
 fun Location.toLatLng() = LatLng(latitude, longitude)
 
-/** How old this fix is by its own time against the clock; negative when it is stamped in the future. */
-fun Location.ageMs(now: Long = System.currentTimeMillis()): Long = now - time
+/**
+ * How old this fix is, by the monotonic clock the fix was stamped with
+ * ([Location.getElapsedRealtimeNanos]), so a device clock set wrong cannot make every fix look
+ * stale. Falls back to the fix's wall-clock time only when it carries no elapsed-realtime stamp.
+ */
+fun Location.ageMs(
+    nowElapsedNanos: Long = android.os.SystemClock.elapsedRealtimeNanos(),
+    nowWallMs: Long = System.currentTimeMillis(),
+): Long = if (elapsedRealtimeNanos > 0) (nowElapsedNanos - elapsedRealtimeNanos) / 1_000_000 else nowWallMs - time
 
 /** Whether this fix is about where the device is now: under ten seconds old, and not stamped well into the future. */
-fun Location.isFresh(now: Long = System.currentTimeMillis()): Boolean = ageMs(now).let { it < 10_000 && it > -5_000 }
+fun Location.isFresh(
+    nowElapsedNanos: Long = android.os.SystemClock.elapsedRealtimeNanos(),
+    nowWallMs: Long = System.currentTimeMillis(),
+): Boolean = ageMs(nowElapsedNanos, nowWallMs).let { it < 10_000 && it > -5_000 }

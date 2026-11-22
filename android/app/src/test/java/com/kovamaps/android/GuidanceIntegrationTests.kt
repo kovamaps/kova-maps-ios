@@ -1,6 +1,8 @@
 package com.kovamaps.android
 
 import android.location.Location
+import com.kovamaps.android.data.location.ageMs
+import com.kovamaps.android.data.location.isFresh
 import androidx.test.core.app.ApplicationProvider
 import com.kovamaps.android.data.geo.Polyline
 import com.kovamaps.android.data.lanes.LaneGuidanceService
@@ -320,5 +322,16 @@ class GuidanceIntegrationTests {
         assertNotNull(started.nextStartedService)
         assertTrue(!NavigationService.endRequested)
         listening.cancel()
+    }
+
+    @Test fun aFixsAgeComesFromItsMonotonicStampNotTheDeviceClock() {
+        val now = 50_000_000_000L
+        // The device clock is an hour wrong; the fix was taken 2 s ago by the monotonic clock.
+        val fix = Location("test").apply { time = System.currentTimeMillis() - 3_600_000; elapsedRealtimeNanos = now - 2_000_000_000L }
+        assertEquals(2_000L, fix.ageMs(now))
+        assertTrue(fix.isFresh(now))
+        // No monotonic stamp: the wall clock is all there is.
+        val old = Location("test").apply { time = 1_000L; elapsedRealtimeNanos = 0 }
+        assertEquals(9_000L, old.ageMs(now, 10_000L))
     }
 }
