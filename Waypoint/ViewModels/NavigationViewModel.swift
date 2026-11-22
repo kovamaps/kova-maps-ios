@@ -87,6 +87,9 @@ final class NavigationViewModel {
     @ObservationIgnored private var parallelFromReacquire = false
     /// Reroute answers left alone in a row because they were the route already driven.
     @ObservationIgnored private var keptSameRouteCount = 0
+    /// How far beyond its own doubt each recent fix sat from the route, newest last.
+    @ObservationIgnored private var recentExcess: [Double] = []
+    @ObservationIgnored private var lastRerouteFailureSaid = Date.distantPast
     /// Counts geometry swaps, so a cache keyed on the line can be keyed cheaply.
     private(set) var geometryRevision = 0
     /// Search the whole route on the next fix: a new trip, a new route, new geometry.
@@ -124,6 +127,8 @@ final class NavigationViewModel {
         let along: Double
         let angle: Double?
         let speed: Double
+        /// Clear of the route by more than doubt plus margin: this fix, or the last few on average.
+        var clear = false
     }
 
     /// Fixes older than this describe where the car was, not where it is.
@@ -463,6 +468,7 @@ final class NavigationViewModel {
         pendingStops = []
         resetMatching()
         keptSameRouteCount = 0
+        lastRerouteFailureSaid = .distantPast
         // The previous trip's last fix is not where this one starts.
         currentLocation = nil
         lastReliableFix = nil
@@ -515,6 +521,7 @@ final class NavigationViewModel {
         estimateTimestamp = nil
         rejectedJumps = 0
         untrustedStreak = 0
+        recentExcess = []
         measuredAlong = 0
         lastUsableFixReceivedAt = nil
         fixInterval = 1
@@ -540,9 +547,9 @@ final class NavigationViewModel {
 
     /// Walks the completed-stop count forward to wherever progress has reached. Both the stop
     /// list and the route's stop indices run in trip order, so this only ever moves forwards.
-    private func markPassedStops(of route: RouteOption) {
+    private func markPassedStops(of route: RouteOption, upTo index: Int) {
         while completedStopCount < route.stopIndices.count,
-              progressIndex >= route.stopIndices[completedStopCount] {
+              index >= route.stopIndices[completedStopCount] {
             completedStopCount += 1
         }
     }
@@ -597,11 +604,29 @@ final class NavigationViewModel {
         cacheGeometry(of: newRoute)
         rebuildDrawableSegments()
         SpeedLimitService.diag("reroute adopted points=\(newRoute.coordinates.count) metres=\(Int(newRoute.distanceMeters))")
-        onAnnouncement?("Rerouting")
-        announceFirstStep(of: newRoute)
-        // Placed on the new route from the fix in hand, so the puck does not drop off the line
-        // until the next fix arrives.
+        // Placed on the new route from the fix in hand first, silently, so the puck does not
+        // drop off the line and what is said is the step the car is actually on.
+        let speak = onAnnouncement
+        onAnnouncement = nil
         rematchLastFix()
+        onAnnouncement = speak
+        onAnnouncement?("Rerouting")
+        if let step = currentStep {
+            announcedImmediateForStep = currentStepIndex
+            onAnnouncement?(step.instruction)
+        }
+    }
+
+    /// When a new route could not be found while off the route: said through whichever screen
+    /// owns the trip's voice (the car alone included), once, then again only after a minute.
+    func sayRerouteFailed() {
+        guard isActive, !hasAnnouncedArrival else { return }
+        let now = clock()
+        guard now.timeIntervalSince(lastRerouteFailureSaid) > 60 else { return }
+        lastRerouteFailureSaid = now
+        onAnnouncement?(NetworkMonitor.shared.isConnected
+            ? "Couldn't find a new route. Continuing on the current one."
+            : "You're offline. Continuing on the saved route — head back to it when you can.")
     }
 
     /// Matches the fix already taken against a new route or new geometry.
@@ -764,8 +789,12 @@ final class NavigationViewModel {
             && now.timeIntervalSince(location.timestamp) < 5
         let speed = max(currentSpeed ?? 0, 0)
         if confident {
-            // Where the car will be when the answer lands: on along its course at its speed.
-            guard speed > 3, let course = travelCourse else { return (location.coordinate, travelCourse) }
+            // Where the car will be when the answer lands: on along its own course at its speed.
+            // The fix's course, never the route's: after a U-turn the route's points back the
+            // way the car came. No credible course, the fix as it is.
+            let fixCourse: CLLocationDirection? = location.course >= 0 && location.course.isFinite
+                && !(location.courseAccuracy.isFinite && location.courseAccuracy > 45) ? location.course : nil
+            guard speed > 3, let course = fixCourse else { return (location.coordinate, fixCourse ?? travelCourse) }
             let metres = speed * (max(0, now.timeIntervalSince(location.timestamp)) + latency)
             return (Self.point(from: location.coordinate, course: course, metres: metres), course)
         }
@@ -812,10 +841,16 @@ final class NavigationViewModel {
     func rerouteVerdict(for candidate: RouteOption) -> RerouteVerdict {
         guard !geometry.isEmpty, candidate.coordinates.count > 1 else { return .adopt }
         let fresh = RouteGeometry(candidate.coordinates)
-        if let location = currentLocation, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= Self.poorAccuracy,
-           let near = fresh.bestCandidate(for: location.coordinate, within: 0...min(fresh.total, 1_000)),
-           near.offset > 60 + location.horizontalAccuracy {
-            return .stale
+        if let location = currentLocation, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= Self.poorAccuracy {
+            // The car must be near the start of the answer: within what it can have driven
+            // since asking (the fetch takes ten seconds at most), facing the way it runs there.
+            // A later leg that loops back near the car is no entry to it.
+            let reach = min(fresh.total, max(currentSpeed ?? 0, 5) * (TripRerouter.fetchTimeout + 2) + 150)
+            let course = credibleCourse(of: location)
+            guard let near = fresh.bestCandidate(for: location.coordinate, within: 0...reach,
+                                                 context: RouteGeometry.Context(course: course)),
+                  near.offset <= 60 + location.horizontalAccuracy,
+                  course.map({ RouteGeometry.angle($0, near.course) < 135 }) ?? true else { return .stale }
         }
         let length = min(400, fresh.total)
         guard length >= 300 else { return .adopt }
@@ -931,6 +966,11 @@ final class NavigationViewModel {
         return last.map { $0 * pow(0.8, seconds) }
     }
 
+    /// The fix states its own speed and how accurate it is.
+    nonisolated static func hasCredibleSpeed(_ location: CLLocation) -> Bool {
+        location.speed >= 0 && location.speedAccuracy >= 0 && location.speedAccuracy <= max(3, location.speed)
+    }
+
     /// A course worth scoring candidates by: moving faster than 3 m/s, and stated accurate.
     private func credibleCourse(of location: CLLocation) -> CLLocationDirection? {
         guard (currentSpeed ?? 0) > 3, location.course >= 0, location.course.isFinite,
@@ -960,9 +1000,14 @@ final class NavigationViewModel {
             // Arriving in a garage: fixes this vague are all there is. Stopped (by the fix's own
             // speed, which does not depend on its position), or carried right to the end of the
             // route, the ten-second arrival clock starts.
-            if remainingDistance < 30, slowNearEndSince == nil,
-               (currentSpeed ?? 0) < 1 || trustedAlong >= geometry.total - 1 {
-                slowNearEndSince = location.timestamp
+            // Continuous: credible movement (the fix's own speed) clears it again.
+            if remainingDistance < 30 {
+                let speed = currentSpeed ?? 0
+                if speed >= 1, Self.hasCredibleSpeed(location) {
+                    slowNearEndSince = nil
+                } else if slowNearEndSince == nil, speed < 1 || (trustedAlong >= geometry.total - 1 && speed <= 5) {
+                    slowNearEndSince = location.timestamp
+                }
             }
             checkArrival(of: route, at: location.timestamp, measuring: false)
             return
@@ -1011,13 +1056,22 @@ final class NavigationViewModel {
         let radius = Self.snapRadius(accuracy: accuracy)
         let entering = candidate.offset <= radius && (angle ?? 0) < 45
         let holding = isSnapped && candidate.offset <= radius * 1.5 && (angle ?? 0) < 60
-        var trusted = entering || holding
+        // Within the snap margin is a reason to draw the car on the line, not to trust the fix:
+        // one clear of the route by more than its own doubt plus the margin (a 45 m fix 100 m
+        // off, inside the 120 m hold) is evidence of leaving, and the trip does not move on it.
+        // Judged over the last few fixes too: vague fixes scatter, and one landing inside the
+        // margin out of a run sitting 100 m off is not the car coming back.
+        recentExcess.append(candidate.offset - accuracy)
+        if recentExcess.count > 4 { recentExcess.removeFirst(recentExcess.count - 4) }
+        let clearOnAverage = recentExcess.count >= 3 && recentExcess.reduce(0, +) / Double(recentExcess.count) > Self.offRouteMargin
+        let clear = candidate.offset - accuracy > Self.offRouteMargin || clearOnAverage
+        var trusted = (entering || holding) && !clear
         if trusted {
             evidence = []
             isParallelOffset = false
         } else {
             evidence.append(Evidence(time: location.timestamp, offset: candidate.offset, accuracy: accuracy, radius: radius,
-                                     along: candidate.along, angle: angle, speed: speed))
+                                     along: candidate.along, angle: angle, speed: speed, clear: clear))
             evidence.removeAll { location.timestamp.timeIntervalSince($0.time) > 20 }
             trusted = judgesParallelOffset()
         }
@@ -1031,7 +1085,9 @@ final class NavigationViewModel {
             // whole-route guess) may be pulled back by a real fix.
             var along = progressIsProvisional || !hasTrustedFix ? candidate.along : max(candidate.along, trustedAlong)
             var at = location.timestamp
+            var adjusted = false
             if coastedSinceFix > 0, let trustedAt, trustedAt > location.timestamp {
+                adjusted = true
                 // Dead reckoning ran to "now" and this fix, delivered late, describes a moment
                 // before that: carried forward to the same moment before comparing, and a small
                 // shortfall (under a second and a half of driving) keeps the coasted position
@@ -1041,11 +1097,14 @@ final class NavigationViewModel {
                 if along < trustedAlong, trustedAlong - along < speed * 1.5 { along = trustedAlong }
             }
             hasTrustedFix = true
-            measuredAlong = along
+            measuredAlong = candidate.along
             lastTrustedFixAt = location.timestamp
             coastedSinceFix = 0
             isSnapped = true
-            setProgress(along: along, at: at, provisional: global, route: route)
+            // Carried forward for lateness, the position is an estimate: provisional, and stops
+            // are passed only up to where the fix itself puts the car.
+            setProgress(along: along, at: at, provisional: global || adjusted, route: route,
+                        estimated: adjusted, stopsUpTo: candidate.along)
             return
         }
 
@@ -1083,6 +1142,7 @@ final class NavigationViewModel {
         isSnapped = false
         matchedCoordinate = nil
         matchedCourse = nil
+        updateTravelCourse(from: location)
         SpeedLimitService.diag("reroute request off=\(Int(candidate.offset)) acc=\(Int(accuracy)) angle=\(angle.map { String(Int($0)) } ?? "-") streak=\(offRouteStreak)")
         rerouter.request(.offRoute, keepIfUnchanged: true)
     }
@@ -1103,7 +1163,7 @@ final class NavigationViewModel {
             // them, and the fixes go back to being evidence of leaving.
             let recent = evidence.filter { last.time.timeIntervalSince($0.time) <= 4 }
             // A large offset is held three minutes at most without a fresh outage to explain it.
-            let explained = max(2.5 * last.accuracy, Self.offRouteMargin + last.accuracy)
+            let explained = Self.offRouteMargin + last.accuracy
             let large = parallelBaseline > explained
             let expired = large && (parallelSince.map { last.time.timeIntervalSince($0) > 180 } ?? false)
                 && (reacquiredAt.map { last.time.timeIntervalSince($0) > 180 } ?? true)
@@ -1128,7 +1188,7 @@ final class NavigationViewModel {
         // fixes' own accuracy explains): only as a sudden step in the first seconds back after
         // an outage, with the car on the route going in, which is GPS bias (a bridge's other
         // deck). One that builds up from a good snap is a frontage road or a collector lane.
-        let explained = max(2.5 * first.accuracy, Self.offRouteMargin + first.accuracy)
+        let explained = Self.offRouteMargin + first.accuracy
         if first.offset <= explained {
             guard isSnapped || snappedAtReacquire else { return false }
         } else {
@@ -1174,7 +1234,7 @@ final class NavigationViewModel {
     /// A fix that says the car may be off the route: clear of it by more than its own doubt
     /// plus the margin, or moving against it.
     private static func isSuspect(_ fix: Evidence) -> Bool {
-        fix.offset - fix.accuracy > offRouteMargin || (fix.speed > 3 && (fix.angle ?? 0) > 120)
+        fix.clear || (fix.speed > 3 && (fix.angle ?? 0) > 120)
     }
 
     /// Three fixes over three seconds moving against the route, at speed, going back along it:
@@ -1191,7 +1251,7 @@ final class NavigationViewModel {
     /// another way, getting further off, or no longer moving along the route as it drives.
     private func judgesOffRoute() -> Bool {
         if judgesWrongWay() { return true }
-        let suspect = evidence.reversed().prefix { $0.offset - $0.accuracy > Self.offRouteMargin }
+        let suspect = evidence.reversed().prefix { $0.clear }
         guard suspect.count >= 3, let newest = suspect.first, let oldest = suspect.last else { return false }
         let span = newest.time.timeIntervalSince(oldest.time)
         guard span >= 3 else { return false }
@@ -1231,13 +1291,16 @@ final class NavigationViewModel {
         setProgress(along: trustedAlong + ahead, at: now, provisional: true, route: route, estimated: true)
         // Carried right to the end of the route (a garage at the destination): the car is
         // there, and the arrival clock starts.
-        if remainingDistance < 30, trustedAlong >= geometry.total - 1, slowNearEndSince == nil { slowNearEndSince = now }
+        // Only at a parking speed: dead reckoning at highway speed to the end of a route that
+        // finishes just past a tunnel is not arriving.
+        if remainingDistance < 30, trustedAlong >= geometry.total - 1, slowNearEndSince == nil, speed <= 5 { slowNearEndSince = now }
         for handler in estimateHandlers.values { handler() }
     }
 
     /// Moves the trip to a trusted position: progress, what is left, stops passed, the steps,
     /// and arrival.
-    private func setProgress(along metres: Double, at time: Date, provisional: Bool, route: RouteOption, estimated: Bool = false) {
+    private func setProgress(along metres: Double, at time: Date, provisional: Bool, route: RouteOption, estimated: Bool = false,
+                             stopsUpTo measured: Double? = nil) {
         let along = min(max(metres, 0), geometry.total)
         guard let position = geometry.position(atAlong: along) else { return }
         let previous = trustedAlong
@@ -1251,7 +1314,11 @@ final class NavigationViewModel {
         progressIndex = index
         // A stop counts as passed only on a measured position: dead reckoning that ran on
         // while the car sat in tunnel traffic must not drop a stop it never reached.
-        if !estimated { markPassedStops(of: route) }
+        if !estimated {
+            markPassedStops(of: route, upTo: index)
+        } else if let measured {
+            markPassedStops(of: route, upTo: geometry.index(atAlong: measured))
+        }
         remainingDistance = max(0, geometry.total - along)
         remainingTime = estimatedRemainingTime(metresLeft: remainingDistance, of: route)
         matchedCoordinate = position.point.coordinate

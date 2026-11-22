@@ -137,7 +137,6 @@ struct MapScreen: View {
     /// Set when a reroute couldn't be computed, so the retry can fire the moment the connection
     /// comes back rather than waiting for the driver to drift off the route again.
     @State private var needsRerouteRetry = false
-    @State private var lastRerouteFailureSaid = Date.distantPast
     @State private var lastRoadMatchTry = Date()
     @State private var roadMatchRetries = 0
     @State private var navigationNotifications = NavigationNotificationService()
@@ -2262,15 +2261,9 @@ struct MapScreen: View {
         guard navigationViewModel.isActive, !navigationViewModel.hasAnnouncedArrival else { return }
         // Said once, then again only after a minute: one failure early in a drive must not
         // silence a later one for the rest of it. The trip keeps asking by itself.
-        let now = Date()
-        guard !needsRerouteRetry || now.timeIntervalSince(lastRerouteFailureSaid) > 60 else { return }
+        // The trip says it itself (`NavigationViewModel.sayRerouteFailed`), through whichever
+        // screen owns the voice; here the retry is armed for when the connection comes back.
         needsRerouteRetry = true
-        lastRerouteFailureSaid = now
-        voiceGuidance.speak(
-            networkMonitor.isConnected
-                ? "Couldn't find a new route. Continuing on the current one."
-                : "You're offline. Continuing on the saved route — head back to it when you can."
-        )
     }
 
     /// Picks a trip back up after the app went away mid-drive.

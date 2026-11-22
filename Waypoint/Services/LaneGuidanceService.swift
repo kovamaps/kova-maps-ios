@@ -140,8 +140,8 @@ final class LaneGuidanceService {
     private var prefetchQueued: Set<Int> = []
     private var prefetchQueue: [Junction] = []
     private var prefetchToken: UUID?
-    /// Lookups under way, by junction.
-    private var lookups: [String: Task<Lookup, Never>] = [:]
+    /// Mapbox requests under way, by junction, each with the token of the call that owns it.
+    private var mapboxRequests: [String: (token: UUID, task: Task<MapboxResult, Never>)] = [:]
     private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
     /// Junctions whose lookup failed, and when they may be asked again.
     private var retryAfter: [String: TimeInterval] = [:]
@@ -278,8 +278,8 @@ final class LaneGuidanceService {
         prefetchSignature = nil
         prefetchQueued = []
         prefetchQueue = []
-        for task in lookups.values { task.cancel() }
-        lookups = [:]
+        for request in mapboxRequests.values { request.task.cancel() }
+        mapboxRequests = [:]
         lanes = []
         loaded = nil
         shownKey = nil
@@ -317,9 +317,12 @@ final class LaneGuidanceService {
 
     /// Stops the work under way for the route's junctions, keeping what is cached.
     private func suspend() {
-        guard inFlight != nil || prefetchTask != nil || !lanes.isEmpty || loaded != nil else { return }
+        guard inFlight != nil || prefetchTask != nil || !mapboxRequests.isEmpty || !lanes.isEmpty || loaded != nil else { return }
         inFlight?.cancel(); inFlight = nil; inFlightKey = nil; inFlightToken = nil
         prefetchTask?.cancel(); prefetchTask = nil
+        // The network requests themselves, not only the tasks waiting on them.
+        for request in mapboxRequests.values { request.task.cancel() }
+        mapboxRequests = [:]
         prefetchQueue = []; prefetchQueued = []; prefetchSignature = nil
         activeLoad = nil
         lanes = []; loaded = nil; staleRetry = nil
@@ -403,12 +406,14 @@ final class LaneGuidanceService {
         if let cached = await Self.laneCache.cached(forKey: junction.cacheKey), cached.isFresh { return }
         if await Self.notMatchedCache.cached(forKey: junction.cacheKey)?.isFresh == true { return }
         // Mapbox only: OpenStreetMap's four-second slot is kept for the junction being
-        // approached, which asks it itself if Mapbox has nothing.
-        let lookup = await lookUpShared(junction, allowOverpass: false)
-        guard !Task.isCancelled, case .answered(let raw) = lookup else { return }
+        // approached, which asks it itself if Mapbox has nothing. Only a usable row is stored:
+        // Mapbox's "no lanes" alone is not the final answer for a turn OSM may paint.
+        let result = await mapboxShared(junction)
+        guard !Task.isCancelled, case .lanes(let raw) = result, Self.isRenderable(raw),
+              !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty else { return }
         await Self.laneCache.store(CachedLanes(raw: raw, arm: [junction.trace.armPoint.latitude, junction.trace.armPoint.longitude]),
                                    forKey: junction.cacheKey)
-        SpeedLimitService.diag("lanes prefetched \(junction.cacheKey) -> \(raw ?? "none")")
+        SpeedLimitService.diag("lanes prefetched \(junction.cacheKey) -> \(raw)")
     }
 
     /// One junction's lookup, worked out once: where it is, the route around it, the turn.
@@ -443,14 +448,22 @@ final class LaneGuidanceService {
     /// One lookup per junction at a time, shared by the live load and the prefetch, so a
     /// junction is never billed twice because a step advanced while it was being warmed.
     private func lookUpShared(_ junction: Junction, allowOverpass: Bool) async -> Lookup {
-        if let running = lookups[junction.cacheKey] { return await running.value }
-        let task = Task { @MainActor [weak self] () -> Lookup in
-            guard let self else { return .failed }
-            return await self.lookUp(junction, allowOverpass: allowOverpass)
+        await lookUp(junction, allowOverpass: allowOverpass)
+    }
+
+    /// The Mapbox request for a junction, one at a time and shared by the live load and the
+    /// prefetch, so it is never billed twice. Each caller then does its own fallback. The slot
+    /// is owned by a token: a request cancelled by a reset cannot clear its replacement.
+    private func mapboxShared(_ junction: Junction) async -> MapboxResult {
+        if let running = mapboxRequests[junction.cacheKey] { return await running.task.value }
+        let token = UUID()
+        let session = session
+        let task = Task { @MainActor () -> MapboxResult in
+            await Self.fetchMapbox(at: junction.coordinate, trace: junction.trace, session: session)
         }
-        lookups[junction.cacheKey] = task
-        let result = await task.value
-        lookups[junction.cacheKey] = nil
+        mapboxRequests[junction.cacheKey] = (token, task)
+        let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+        if mapboxRequests[junction.cacheKey]?.token == token { mapboxRequests[junction.cacheKey] = nil }
         return result
     }
 
@@ -461,7 +474,7 @@ final class LaneGuidanceService {
         if await Self.notMatchedCache.cached(forKey: junction.cacheKey)?.isFresh == true {
             mapboxUnmatched = true
         } else {
-            switch await Self.fetchMapbox(at: junction.coordinate, trace: junction.trace, session: session) {
+            switch await mapboxShared(junction) {
             case .lanes(let raw) where Self.isRenderable(raw) && !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty:
                 lookup = .answered(raw)
             case .lanes(let raw):
@@ -481,6 +494,7 @@ final class LaneGuidanceService {
         let usable: Bool = { if case .answered(.some) = lookup { true } else { false } }()
         if !usable, allowOverpass, Self.osmCanPaint(junction.maneuver), !Task.isCancelled {
             await waitForOverpassSlot()
+            // Left the route while waiting for the slot: nothing is sent.
             guard !Task.isCancelled else { return .failed }
             let osm = await fetch(at: junction.coordinate, bearing: junction.trace.inBearing, approach: junction.trace.approach)
             SpeedLimitService.diag("lanes osm \(junction.cacheKey) -> \(osm.summary)")
@@ -894,8 +908,10 @@ final class LaneGuidanceService {
             /// Index into `bearings` of the road the route arrives on and leaves by.
             var incoming: Int? = nil
             var outgoing: Int? = nil
+            /// Which of the roads at the node may be entered (a one-way's far side may not).
+            var entry: [Bool]? = nil
 
-            enum CodingKeys: String, CodingKey { case location, lanes, bearings, incoming = "in", outgoing = "out" }
+            enum CodingKeys: String, CodingKey { case location, lanes, bearings, incoming = "in", outgoing = "out", entry }
         }
         struct LaneInfo: Decodable {
             let valid: Bool
@@ -1030,11 +1046,28 @@ final class LaneGuidanceService {
         }
         let arriving = (bearings[incoming] + 180).truncatingRemainder(dividingBy: 360)
         let turnCross = bearings.indices.filter { $0 != incoming && $0 != turn.intersection.outgoing }.map { bearings[$0] }
-        // A node of the same divided crossing has a cross road parallel to the turn node's.
+        // A node of the same divided crossing crosses one carriageway of the road the turn
+        // node crosses the other of: a one-way, enterable in one direction only, running the
+        // opposite way to the turn node's. Two ordinary streets 25 m apart are two-way (both
+        // directions enterable) and are separate junctions. Without entry flags, no telling:
+        // nothing is borrowed.
+        func enterableCross(_ node: MapboxMatching.Intersection) -> [Double]? {
+            guard let nodeBearings = node.bearings, let entry = node.entry, entry.count == nodeBearings.count else { return nil }
+            return nodeBearings.indices.filter { $0 != node.incoming && $0 != node.outgoing && entry[$0] }.map { nodeBearings[$0] }
+        }
+        // The turn node's carriageway, in the direction it may be entered (other than the way
+        // in): the way the route leaves along it.
+        let turnEnterable: [Double]? = {
+            guard let entry = turn.intersection.entry, entry.count == bearings.count else { return nil }
+            return bearings.indices.filter { $0 != incoming && entry[$0] }.map { bearings[$0] }
+        }()
         func crossesTheSameRoad(_ node: MapboxMatching.Intersection) -> Bool {
             guard let nodeBearings = node.bearings else { return false }
             let cross = nodeBearings.indices.filter { $0 != node.outgoing && $0 != node.incoming }.map { nodeBearings[$0] }
-            return cross.contains { a in turnCross.contains { b in min(angleDifference(a, b), angleDifference(a, b + 180)) <= 25 } }
+            let parallel = cross.contains { a in turnCross.contains { b in min(angleDifference(a, b), angleDifference(a, b + 180)) <= 25 } }
+            guard parallel, let mine = enterableCross(node), mine.count == 1, let theirs = turnEnterable, !theirs.isEmpty else { return false }
+            // One way only here, and the turn node's carriageway runs the opposite way.
+            return theirs.contains { angleDifference($0, mine[0] + 180) <= 30 }
         }
         var best: (index: Int, lanes: Int)?
         var j = k - 1
@@ -1313,27 +1346,20 @@ final class LaneGuidanceService {
         // A slight turn lights the lanes painted for it; with none painted, the slight turn
         // is the road carrying on, so the lanes going through. Never a plain left or right
         // arrow: at a fork that is the turn off.
-        // With none painted, the route's own bend decides: past 20 degrees the slight turn leaves
-        // the road, and the lanes painted for that side serve it; under 10 it is the road
-        // carrying on, and the through lanes do; in between, or with no bend known, no strip.
+        // With none painted, the route's own bend decides: under 10 degrees the slight turn is
+        // the road carrying on and the through lanes serve it; anything sharper is ambiguous
+        // (the plain turn arrow may belong to a sharper slip lane at the same junction), so no
+        // strip. Plain left and right arrows are kept for plain turns.
         let slight: Indication? = wanted == "TURN_SLIGHT_LEFT" ? .slightLeft : wanted == "TURN_SLIGHT_RIGHT" ? .slightRight : nil
         let anySlightPainted = slight.map { kind in parsed.contains { $0.contains(kind) } } ?? false
-        let sideward: Set<Indication> = wanted == "TURN_SLIGHT_LEFT" ? [.left, .slightLeft, .sharpLeft] : [.right, .slightRight, .sharpRight]
-        let towardSide = bend.map { wanted == "TURN_SLIGHT_LEFT" ? -$0 : $0 }
         if slight != nil, !anySlightPainted {
-            guard let towardSide, towardSide > 20 || abs(towardSide) < 10 else { return [] }
+            guard let bend, abs(bend) < 10 else { return [] }
         }
         let lanes = parsed.enumerated().map { index, indications in
             let filled = indications.isEmpty ? [Indication.none] : indications
             let recommended: Bool
             if let slight {
-                if anySlightPainted {
-                    recommended = filled.contains(slight)
-                } else if let towardSide, towardSide > 20 {
-                    recommended = filled.contains(where: sideward.contains)
-                } else {
-                    recommended = filled.contains { $0 == .through || $0 == .none }
-                }
+                recommended = anySlightPainted ? filled.contains(slight) : filled.contains { $0 == .through || $0 == .none }
             } else {
                 recommended = filled.contains { $0.servedManeuvers.contains(wanted) }
             }

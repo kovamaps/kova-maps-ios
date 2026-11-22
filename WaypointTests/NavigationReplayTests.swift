@@ -653,8 +653,9 @@ final class NavigationReplayTests: XCTestCase {
             .distance(from: CLLocation(latitude: expected.latitude, longitude: expected.longitude)), 10)
     }
 
-    /// Into a garage at the destination with a last speed of 8 m/s: every fix after is vague
-    /// and stopped (by its own Doppler speed). Arrival still comes after ten seconds.
+    /// Into a garage at the destination: the last good fix 45 m out at 3 m/s, every fix after
+    /// it vague. Carried on by the fixes' own (Doppler) speed, then stopped by it: arrival
+    /// comes ten seconds after stopping within 30 m.
     func testArrivalInAGarageWithOnlyVagueFixes() {
         let path = Path([(0, 0), (500, 0)])
         let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 500, nil)])
@@ -663,13 +664,14 @@ final class NavigationReplayTests: XCTestCase {
         var now = base
         navigation.clock = { now }
         navigation.start(route: r, destinationName: "Garage", destinationCoordinate: at(500, 0))
-        now = base
-        navigation.update(with: CLLocation(coordinate: at(480, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
-                                           course: 90, speed: 8, timestamp: now))
-        for t in stride(from: 2.0, through: 14, by: 2) {
+        navigation.update(with: CLLocation(coordinate: at(455, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 3, timestamp: now))
+        XCTAssertFalse(navigation.hasArrived)
+        for t in stride(from: 1.0, through: 30, by: 1) {
             now = base.addingTimeInterval(t)
             navigation.update(with: CLLocation(coordinate: at(470, 40), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
-                                               course: -1, courseAccuracy: -1, speed: 0, speedAccuracy: 0.5, timestamp: now))
+                                               course: -1, courseAccuracy: -1, speed: t <= 10 ? 3 : 0, speedAccuracy: 0.5, timestamp: now))
+            if t < 20 { XCTAssertFalse(navigation.hasAnnouncedArrival, "not before ten seconds stopped (at \(t))") }
         }
         XCTAssertTrue(navigation.hasAnnouncedArrival)
     }
@@ -784,5 +786,107 @@ final class NavigationReplayTests: XCTestCase {
         let expected = at(540, 0)
         XCTAssertLessThan(CLLocation(latitude: origin.coordinate.latitude, longitude: origin.coordinate.longitude)
             .distance(from: CLLocation(latitude: expected.latitude, longitude: expected.longitude)), 5)
+    }
+
+    // MARK: Review round 2 (Sol)
+
+    /// Vague (45 m) fixes on a road 100 m beside the route: inside the 120 m hold, but clear of
+    /// the route by more than their own doubt. The trip does not move on them, and reroutes.
+    func testVagueFixesBesideTheRouteAreNotTrusted() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let fixes = trace(path, speed: { _ in 20 }, hz: 1, duration: 70, faults: Faults(
+            offset: { $0 < 20 ? 0 : min(100, ($0 - 20) * 4) }, accuracy: { $0 < 20 ? 5 : 45 }))
+        let (outcome, navigation) = replay(r, fixes)
+        XCTAssertGreaterThanOrEqual(outcome.reroutes, 1)
+        XCTAssertFalse(navigation.isOnRouteForGuidance)
+    }
+
+    /// After a U-turn the reroute starts from where the car is heading, not 40 m back the way
+    /// the route ran.
+    func testRerouteOriginAfterAUTurnFollowsTheCar() throws {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let drive = Path([(0, 0), (1_000, 0), (1_000, 6), (0, 6)])
+        let fixes = trace(drive, speed: { _ in 20 }, hz: 1, duration: 60, faults: Faults(accuracy: { _ in 6 }))
+        var origin: (coordinate: CLLocationCoordinate2D, heading: CLLocationDirection?)?
+        _ = replay(r, fixes) { _, navigation in
+            if origin == nil, navigation.offRouteRerouteCount > 0 { origin = navigation.rerouteOrigin(latency: 2) }
+        }
+        let start = try XCTUnwrap(origin)
+        XCTAssertEqual(try XCTUnwrap(start.heading), 270, accuracy: 15, "heading back west, as the car is")
+    }
+
+    /// A fix delivered late after coasting past a stop, putting the car short of it: the stop
+    /// is still ahead.
+    func testLateFixAfterCoastingDoesNotPassAStop() {
+        let path = Path([(0, 0), (4_000, 0)])
+        var r = route(path, steps: [("Head east", 0, nil), ("Arrive", 4_000, nil)])
+        r.stopIndices = [r.coordinates.firstIndex { CLLocation(latitude: $0.latitude, longitude: $0.longitude)
+            .distance(from: CLLocation(latitude: at(1_000, 0).latitude, longitude: at(1_000, 0).longitude)) < 6 }!]
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!, intermediateStops: [at(1_000, 0)])
+        func fix(_ e: Double, stamped t: Double, arriving arrival: Double) {
+            now = base.addingTimeInterval(arrival)
+            navigation.update(with: CLLocation(coordinate: at(e, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: 20, timestamp: base.addingTimeInterval(t)))
+        }
+        fix(800, stamped: 0, arriving: 0)
+        // No fixes for 9 s: coasted to ~980 m... then on past the stop.
+        for t in stride(from: 1.0, through: 12, by: 0.5) { now = base.addingTimeInterval(t); navigation.coast(at: now) }
+        XCTAssertEqual(navigation.remainingStops.count, 1, "coasting never passes a stop")
+        // A fix stamped at 8 s (960 m, short of the stop), delivered at 12 s.
+        fix(960, stamped: 8, arriving: 12)
+        XCTAssertEqual(navigation.remainingStops.count, 1, "the fix itself is short of the stop")
+    }
+
+    /// Stopped near the end on vague fixes, then credibly moving again: the arrival clock
+    /// starts over.
+    func testGarageArrivalClockClearsOnMovement() {
+        let path = Path([(0, 0), (500, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 500, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "Garage", destinationCoordinate: at(500, 0))
+        navigation.update(with: CLLocation(coordinate: at(455, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 3, timestamp: now))
+        // 3 m/s to 10 s (inside 30 m by then), stopped, moving again at 16 s, stopped from 18 s.
+        let speeds: [Double: Double] = [16: 2, 17: 2]
+        for t in stride(from: 1.0, through: 32, by: 1) {
+            now = base.addingTimeInterval(t)
+            let speed = t <= 10 ? 3 : (speeds[t] ?? 0)
+            navigation.update(with: CLLocation(coordinate: at(470, 40), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
+                                               course: -1, courseAccuracy: -1, speed: speed, speedAccuracy: 0.5, timestamp: now))
+            if t < 28 { XCTAssertFalse(navigation.hasAnnouncedArrival, "the clock restarted at 18 s (at \(t))") }
+        }
+        XCTAssertTrue(navigation.hasAnnouncedArrival)
+    }
+
+    /// A failed off-route reroute is said through the trip's own voice, whichever screen owns
+    /// it (the car alone included), and not again within a minute.
+    func testRerouteFailureIsSpokenByTheTrip() async {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        navigation.rerouter.fetch = { _ in nil }
+        var spoken: [String] = []
+        navigation.onAnnouncement = { spoken.append($0) }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: Date()))
+        navigation.rerouter.request(.offRoute)
+        for _ in 0..<20 where !spoken.contains(where: { $0.hasPrefix("Couldn't find") || $0.hasPrefix("You're offline") }) {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(spoken.filter { $0.hasPrefix("Couldn't find") || $0.hasPrefix("You're offline") }.count, 1)
+        navigation.rerouter.request(.offRoute)
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(spoken.filter { $0.hasPrefix("Couldn't find") || $0.hasPrefix("You're offline") }.count, 1, "not again within a minute")
     }
 }

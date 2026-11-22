@@ -101,6 +101,9 @@ final class TripRerouter {
         // Only the stops this request carried: one added since has not been tried yet.
         navigation.rollBack(stops: stops)
         let failure = Failure(reason: reason, stopsRemoved: stops.count, wasOffRoute: offRoute)
+        // Off the route with no new one: said here, through the trip's own voice, so the car
+        // alone (phone screen never opened) says it too.
+        if reason != .stopAdded || offRoute { navigation.sayRerouteFailed() }
         for handler in failureHandlers.values { handler(failure) }
     }
 

@@ -41,9 +41,10 @@ final class LaneVerificationTests: XCTestCase {
         """.utf8)
     }
 
-    private func node(_ c: CLLocationCoordinate2D, bearings: [Int], into: Int, out: Int, lanes: String? = nil) -> String {
+    private func node(_ c: CLLocationCoordinate2D, bearings: [Int], into: Int, out: Int, lanes: String? = nil, entry: [Bool]? = nil) -> String {
         let lanesField = lanes.map { #","lanes":"# + $0 } ?? ""
-        return #"{"location":[\#(c.longitude),\#(c.latitude)],"bearings":\#(bearings),"in":\#(into),"out":\#(out)\#(lanesField)}"#
+        let entryField = entry.map { #","entry":["# + $0.map { $0 ? "true" : "false" }.joined(separator: ",") + "]" } ?? ""
+        return #"{"location":[\#(c.longitude),\#(c.latitude)],"bearings":\#(bearings),"in":\#(into),"out":\#(out)\#(lanesField)\#(entryField)}"#
     }
 
     private let rightLanes = #"[{"valid":false,"indications":["straight"]},{"valid":true,"indications":["right"]}]"#
@@ -66,16 +67,33 @@ final class LaneVerificationTests: XCTestCase {
         }
     }
 
-    /// A divided junction: the lanes sit on the entry node 25 m back on the same approach,
-    /// whose cross road is the other carriageway of the turn node's: borrowed.
+    /// A divided road: the left turn is made at the second carriageway (westbound), and the
+    /// lanes sit on the entry node 25 m back at the first (eastbound). Each carriageway is
+    /// one-way, opposite ways: the same crossing, so the row is borrowed.
     func testEntryNodeOfTheSameDividedJunctionLendsItsRow() throws {
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let exit = (1...15).map { at(-Double($0) * 20, 300) }
+        let junction = at(0, 300)
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
+        let leftLanes = #"[{"valid":true,"indications":["left"]},{"valid":false,"indications":["straight"]}]"#
+        let data = response([
+            node(at(0, 275), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: leftLanes, entry: [true, true, false, false]),
+            node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [false, false, false, true]),
+        ])
+        XCTAssertEqual(try LaneGuidanceService.mapboxRaw(from: data, at: junction, trace: trace), "mapbox:left*|straight")
+    }
+
+    /// Two ordinary two-way streets 25 m apart (both directions enterable): separate junctions,
+    /// whatever their bearings; the first street's row is not the second's.
+    func testTwoNearbyTwoWayStreetsDoNotShareARow() throws {
         let turn = rightTurn
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
+        let throughRight = #"[{"valid":false,"indications":["straight"]},{"valid":true,"active":true,"indications":["straight","right"]}]"#
         let data = response([
-            node(at(0, 275), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: rightLanes),
-            node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1),
+            node(at(0, 275), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: throughRight, entry: [true, true, false, true]),
+            node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, entry: [true, true, false, true]),
         ])
-        XCTAssertEqual(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace), "mapbox:straight|right*")
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace))
     }
 
     /// A separate junction 25 m back (its cross road is not parallel to the turn's): its row is
@@ -142,10 +160,9 @@ final class LaneVerificationTests: XCTestCase {
                        [false, true, true])
         XCTAssertEqual(LaneGuidanceService.parse("through|through|right", for: "TURN_SLIGHT_RIGHT", bend: 3).map(\.isRecommended),
                        [true, true, false])
-        // A real bear-right onto a diagonal street, tagged with a plain right arrow.
-        XCTAssertEqual(LaneGuidanceService.parse("left|through|through|right", for: "TURN_SLIGHT_RIGHT", bend: 32).map(\.isRecommended),
-                       [false, false, false, true])
-        // Unclear, or no bend known: no strip rather than a guess.
+        // A sharper bend with only a plain right arrow: that arrow may be a slip lane's, so no
+        // strip rather than a plain turn lane lit for a slight turn.
+        XCTAssertTrue(LaneGuidanceService.parse("left|through|through|right", for: "TURN_SLIGHT_RIGHT", bend: 32).isEmpty)
         XCTAssertTrue(LaneGuidanceService.parse("left|through|through|right", for: "TURN_SLIGHT_RIGHT", bend: 15).isEmpty)
         XCTAssertTrue(LaneGuidanceService.parse("left|through|through|right", for: "TURN_SLIGHT_RIGHT").isEmpty)
         // A plain left still serves a left.
