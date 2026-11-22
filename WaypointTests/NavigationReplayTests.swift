@@ -1517,4 +1517,43 @@ final class NavigationReplayTests: XCTestCase {
                                                           course: 90, speed: 20, timestamp: now)), .refused,
                        "a second, different glitch is still refused")
     }
+
+    // MARK: Review round 6 (Sol)
+
+    /// A missed fork onto a collector 30 m off with 20 m fixes (inside the 40 m snap radius):
+    /// around the fork progress needs fixes within 20 m, so it reroutes. At 1 and 5 Hz.
+    func testCollectorWithVagueFixesAfterAForkReroutes() {
+        for hz in [1.0, 5.0] {
+            let path = Path([(0, 0), (3_000, 0)])
+            let r = route(path, steps: [("Head east", 0, nil), ("Keep left", 800, "FORK_LEFT"), ("Arrive", 3_000, nil)])
+            let drive = Path([(0, 0), (800, 0), (1_000, -30), (3_000, -30)])
+            let fixes = trace(drive, speed: { _ in 20 }, hz: hz, duration: 100, faults: Faults(accuracy: { _ in 20 }))
+            let (outcome, _) = replay(r, fixes)
+            XCTAssertGreaterThanOrEqual(outcome.reroutes, 1, "\(hz) Hz")
+        }
+    }
+
+    /// A jam in a tunnel with the timer ticking between vague fixes: the timer does not carry
+    /// the trip on either.
+    func testJammedTunnelTimerDoesNotCoast() {
+        let path = Path([(0, 0), (4_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 4_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(4_000, 0))
+        navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: now))
+        for t in stride(from: 0.5, through: 30, by: 0.5) {
+            now = base.addingTimeInterval(t)
+            if t == t.rounded() {
+                navigation.update(with: CLLocation(coordinate: at(560, 10), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
+                                                   course: -1, speed: -1, timestamp: now))
+            } else {
+                navigation.coast(at: now)
+            }
+        }
+        XCTAssertLessThan(3_500 - navigation.remainingDistance, 400)
+    }
 }

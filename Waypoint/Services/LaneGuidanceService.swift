@@ -896,9 +896,17 @@ final class LaneGuidanceService {
         // Probes every 30 m along the window as well as the vertices, so a long straight segment
         // past the junction still gives Mapbox (and the arm check) points to match.
         do {
-            var marks = Set(stride(from: 0.0, through: along[along.count - 1], by: 30))
-            for i in path.indices { if let j = (0..<along.count).first(where: { route[start + $0].latitude == path[i].latitude && route[start + $0].longitude == path[i].longitude }) { marks.insert(along[j]) } }
+            // Clipped to 250 m before and 300 m after the junction (a 3 km straight past it is not
+            // sent whole), and never more than Mapbox's limit.
+            let low = max(0, pivotAlong - 250), high = min(along[along.count - 1], pivotAlong + 300)
+            var marks = Set(stride(from: low, through: high, by: 30))
+            marks.insert(low); marks.insert(high)
+            for value in along where value >= low && value <= high { marks.insert(value) }
             marks.insert(pivotAlong)
+            if marks.count > 90 {
+                // Keep the junction and the probes nearest it.
+                marks = Set(marks.sorted { abs($0 - pivotAlong) < abs($1 - pivotAlong) }.prefix(90))
+            }
             path = marks.sorted().map { metres in
                 let target = min(max(metres, 0), along[along.count - 1])
                 guard let j = (1..<along.count).first(where: { along[$0] >= target }) else { return route[end] }
@@ -1002,7 +1010,7 @@ final class LaneGuidanceService {
     nonisolated static let entryNodeMetres: Double = 15
     /// How far back along the same approach an entry node may lend its lanes, when the bearings
     /// show it is the same divided junction.
-    nonisolated static let entryLookBackMetres: Double = 40
+    nonisolated static let entryLookBackMetres: Double = 25
 
     nonisolated static func mapboxRaw(from data: Data, at coordinate: CLLocationCoordinate2D) throws -> String? {
         try mapboxRaw(from: data, at: coordinate, trace: nil)
@@ -1065,7 +1073,7 @@ final class LaneGuidanceService {
             // signed: past the junction, points moved more than 10 m further (or to the other
             // side) than before it mean Mapbox followed the other arm of a fork. Retried, not
             // written off for a week.
-            var before: [Double] = [], after: [Double] = [], early: [Double] = []
+            var before: [Double] = [], after: [Double] = [], early: [(index: Int, value: Double)] = []
             var sentAfter = 0
             for (index, sent) in trace.path.enumerated() {
                 guard let candidate = geometry.bestCandidate(for: sent) else { continue }
@@ -1081,7 +1089,7 @@ final class LaneGuidanceService {
                     before.append(signed)
                 } else if candidate.along > trace.pivotAlong + 20 {
                     after.append(signed)
-                    if candidate.along <= trace.pivotAlong + 170 { early.append(signed) }
+                    if candidate.along <= trace.pivotAlong + 170 { early.append((index, signed)) }
                 }
             }
             // Points dropped where the arms part prove nothing either way; a junction just before
@@ -1090,10 +1098,10 @@ final class LaneGuidanceService {
             // Judged over the first 150 m past the junction, where the arms part, and only on two
             // points in a row: one noisy match on a curve is not the other arm.
             let baseline = before.isEmpty ? 0 : before.sorted()[before.count / 2]
-            let off = (early.isEmpty ? after : early).map { abs($0 - baseline) > 10 }
-            if zip(off, off.dropFirst()).contains(where: { $0 && $1 }) || (off.count == 1 && off[0]) {
-                throw MapboxLaneError.armMismatch
-            }
+            // Two adjacent probes (by their place in the trace, so a dropped one between two
+            // outliers does not join them) both off the arm.
+            let offIndices = Set(early.filter { abs($0.value - baseline) > 10 }.map(\.index))
+            if offIndices.contains(where: { offIndices.contains($0 + 1) }) { throw MapboxLaneError.armMismatch }
         }
         let node = all[k].intersection
         // The ways in and out must be the route's: a node on the other carriageway, or the
@@ -1196,6 +1204,13 @@ final class LaneGuidanceService {
                   let out = entry.outgoing, entryBearings.indices.contains(out),
                   angleDifference(entryBearings[out], arriving) <= 30 else { continue }
             guard crossesTheSameRoad(entry) else { continue }
+            // A borrowed row must point only the turn's way where it is lit: a shared lane lit
+            // for going straight through is the earlier street's own row.
+            let preferred = lanes.contains { $0.active == true }
+            let lit = lanes.filter { preferred ? $0.active == true : $0.valid }
+            guard let turnBearing = turn.intersection.outgoing.flatMap({ bearings.indices.contains($0) ? bearings[$0] : nil }) else { continue }
+            let turnSide = (turnBearing - arriving + 360).truncatingRemainder(dividingBy: 360) < 180 ? "right" : "left"
+            guard lit.allSatisfy({ $0.indications.allSatisfy { $0.contains(turnSide) || $0 == "uturn" } }) else { continue }
             if best == nil || lanes.count > best!.lanes { best = (j, lanes.count) }
         }
         return best?.index
@@ -1428,7 +1443,9 @@ final class LaneGuidanceService {
             // to check against that is surer than Mapbox's own active lanes, now taken only
             // from the node verified to be the route's junction, on the route's arm.
             let wanted = maneuver ?? "STRAIGHT"
-            guard wanted.hasPrefix("TURN_") else { return lanes }
+            // MapKit names a slight turn from the route's own bend, so it is no surer than
+            // Mapbox's active lanes from the verified arm: only plain and sharp turns are checked.
+            guard wanted.hasPrefix("TURN_"), !wanted.contains("SLIGHT") else { return lanes }
             let leftish: Set<Indication> = [.left, .slightLeft, .sharpLeft, .mergeLeft]
             let rightish: Set<Indication> = [.right, .slightRight, .sharpRight, .mergeRight]
             let gentle = wanted.contains("SLIGHT") || wanted.contains("FORK") || wanted.contains("RAMP")

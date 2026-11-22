@@ -963,7 +963,13 @@ final class NavigationViewModel {
             let o = CLLocation(latitude: origin.latitude, longitude: origin.longitude)
             let start = CLLocation(latitude: candidate.coordinates[0].latitude, longitude: candidate.coordinates[0].longitude)
             let age = askedAt.map { max(0, clock().timeIntervalSince($0)) } ?? 0
-            if start.distance(from: o) > 40, location.distance(from: o) <= max(currentSpeed ?? 0, 5) * (age + 2) + 60 + location.horizontalAccuracy {
+            // Bounded (an access road within 300 m, not a carriageway across an interchange) and,
+            // with a course to judge by, not starting off back the way the car is coming from.
+            let course = credibleCourse(of: location)
+            let startCourse = fresh.position(atAlong: min(30, fresh.total))?.course
+            let facing = course.flatMap { c in startCourse.map { RouteGeometry.angle(c, $0) < 135 } } ?? true
+            if start.distance(from: o) > 40, start.distance(from: o) <= 300, facing,
+               location.distance(from: o) <= max(currentSpeed ?? 0, 5) * (age + 2) + 60 + location.horizontalAccuracy {
                 guard allowSame, !geometry.isEmpty else { return .adopt }
                 return sameRouteVerdict(fresh)
             }
@@ -1227,7 +1233,7 @@ final class NavigationViewModel {
             } else {
                 vagueBehind = 0
             }
-            if vagueBehind < 2 { coast(at: now, poorFix: true) }
+            coast(at: now, poorFix: true)
             // Arriving in a garage: fixes this vague are all there is. Stopped (by the fix's own
             // speed, which does not depend on its position), or carried right to the end of the
             // route, the ten-second arrival clock starts.
@@ -1335,15 +1341,22 @@ final class NavigationViewModel {
         // Held beyond the entry radius only by hysteresis: fine for drawing the puck, but near a
         // maneuver (a shallow fork onto a collector 30 m off) progress needs more than that. Two
         // seconds of accurate fixes outside the entry radius there, and they stop counting.
-        if entering {
+        // Around a fork, ramp, keep or gentle exit the snap radius (up to 80 m with vague fixes)
+        // is enough to draw the puck but not to trust progress: a collector 30 m off sits inside
+        // it. There, progress is trusted only within 20 m; fixes outside that for two seconds
+        // stop counting and become evidence of leaving.
+        let nearFork = hasGentleManeuver(between: min(measuredAlong, candidate.along) - 300, and: candidate.along + 100)
+        let trustRadius = nearFork ? min(radius, 20) : radius
+        let withinTrust = candidate.offset <= trustRadius
+        if withinTrust {
             beyondEntrySince = nil
         } else if beyondEntrySince == nil {
             beyondEntrySince = location.timestamp
             beyondEntryAlong = candidate.along
         }
-        // Near a fork from where the fixes first left the entry radius, however far the car has
+        // Near a fork from where the fixes first left the trust radius, however far the car has
         // driven beside the route since.
-        let heldOnlyByHysteresis = !entering && holding
+        let heldOnlyByHysteresis = !withinTrust && (entering || holding)
             && (beyondEntrySince.map { location.timestamp.timeIntervalSince($0) >= 2 } ?? false)
             && hasGentleManeuver(between: min(beyondEntryAlong, candidate.along) - 300, and: candidate.along + 100)
         var trusted = (entering || holding) && !clear && !heldOnlyByHysteresis
@@ -1591,8 +1604,15 @@ final class NavigationViewModel {
         defer { if let route { checkArrival(of: route, at: now, measuring: false) } }
         // Held after a same-route answer: only the puck moves, as with fixes; the trip waits
         // for a fix that matches on its own.
-        if heldOnRouteSince != nil {
-            if quietEnough(now: now, poorFix: poorFix) { showHeld(at: now) }
+        if let held = heldOnRouteSince {
+            if now.timeIntervalSince(held) > Self.maximumCoastSeconds {
+                endHold()
+                for handler in estimateHandlers.values { handler() }
+            } else if quietEnough(now: now, poorFix: poorFix) {
+                showHeld(at: now)
+                // Both screens move with it (the car's turn card included), or learn it ended.
+                for handler in estimateHandlers.values { handler() }
+            }
             return
         }
         guard let route, !geometry.isEmpty, hasTrustedFix, isSnapped, offRouteStreak == 0, !hasAnnouncedArrival,
@@ -1601,6 +1621,9 @@ final class NavigationViewModel {
         // Quiet by this clock since the last usable fix was received, against twice the usual
         // gap: fixes delivered a little late, or a little irregularly, are not an outage.
         guard quietEnough(now: now, poorFix: poorFix) else { return }
+        // A jam in a tunnel (vague fixes well behind the estimate twice running): no coasting
+        // from the fix handler or the timer until a usable fix.
+        guard vagueBehind < 2 else { return }
         guard now.timeIntervalSince(lastTrustedFixAt) <= Self.maximumCoastSeconds else { return }
         guard let speed = currentSpeed, speed >= 1 else { return }
         let seconds = now.timeIntervalSince(trustedAt)
