@@ -22,7 +22,18 @@ actor IndoorMapService {
     }
 
     private var cache: [Cell: [IndoorFeature]] = [:]
-    private var inFlight: [Cell: Task<[IndoorFeature]?, Never>] = [:]
+    /// Cells whose loaded data answers the airport (landside) query too: a cell first loaded
+    /// indoor-only, or from a CDN copy built with the older query, is fetched again once the
+    /// camera turns out to be at an airport.
+    private var landsideCells: Set<Cell> = []
+    /// Failed attempts to add an airport's surroundings to a cell; after two, the indoor plan
+    /// alone is accepted for this session rather than asking a busy Overpass on every pan.
+    private var landsideFailures: [Cell: Int] = [:]
+    private var inFlight: [Cell: Task<Fetched?, Never>] = [:]
+
+    /// A fetched cell, and whether it answers the landside query (Overpass asked with it) rather
+    /// than coming from a CDN copy that may predate it.
+    private struct Fetched { let features: [IndoorFeature]; let hasLandside: Bool }
     private let session: URLSession
 
     init(session: URLSession = .shared) {
@@ -33,7 +44,14 @@ actor IndoorMapService {
         cells.flatMap { cache[$0] ?? [] }
     }
 
-    func hasLoaded(_ cell: Cell) -> Bool { cache[cell] != nil }
+    func hasLoaded(_ cell: Cell, includesLandside: Bool = false) -> Bool {
+        cache[cell] != nil && (!includesLandside || landsideCells.contains(cell) || landsideFailures[cell, default: 0] >= 2)
+    }
+
+    private func remember(_ features: [IndoorFeature], for cell: Cell, askedForLandside: Bool) {
+        cache[cell] = features
+        if askedForLandside || features.contains(where: { $0.kind == .landside }) { landsideCells.insert(cell) }
+    }
 
     /// The eight cells around `cell` — a terminal often spills over a cell edge.
     nonisolated static func neighbours(of cell: Cell) -> [Cell] {
@@ -45,7 +63,7 @@ actor IndoorMapService {
     /// Loads a cell only from what's bundled or already on disk — never the network, so
     /// neighbouring cells cost nothing.
     func loadStoredOnly(_ cell: Cell) {
-        if cache[cell] == nil, let stored = Self.stored(cell) { cache[cell] = stored }
+        if cache[cell] == nil, let stored = Self.stored(cell) { remember(stored, for: cell, askedForLandside: false) }
     }
 
     /// Loads a cell once. A failed request isn't cached, so the next camera move retries it.
@@ -54,19 +72,33 @@ actor IndoorMapService {
     func load(_ cell: Cell, includesLandside: Bool = false) async -> Bool {
         // Switched off from Kova Tower: nothing new is fetched. Plans already on screen stay.
         guard RemoteFlags.allows(.indoorMaps) else { return cache[cell] != nil }
-        if cache[cell] != nil { return true }
-        if let stored = Self.stored(cell) {
-            cache[cell] = stored
-            return true
+        if hasLoaded(cell, includesLandside: includesLandside) { return true }
+        if cache[cell] == nil, let stored = Self.stored(cell) {
+            remember(stored, for: cell, askedForLandside: false)
+            if hasLoaded(cell, includesLandside: includesLandside) { return true }
         }
-        if let running = inFlight[cell] { return await running.value != nil }
-        let task = Task { await self.fetch(cell, includesLandside: includesLandside) }
+        if let running = inFlight[cell] {
+            _ = await running.value
+            return hasLoaded(cell, includesLandside: includesLandside)
+        }
+        // Already have the indoor plan and only need the airport's surroundings: straight to
+        // Overpass, since the CDN copy is the one that lacked them.
+        let upgrading = cache[cell] != nil
+        let task = Task { () -> Fetched? in
+            if upgrading {
+                return await self.fetchFromOverpass(cell, includesLandside: true).map { Fetched(features: $0, hasLandside: true) }
+            }
+            return await self.fetch(cell, includesLandside: includesLandside)
+        }
         inFlight[cell] = task
         let result = await task.value
         inFlight[cell] = nil
-        guard let result else { return false }
-        cache[cell] = result
-        return true
+        guard let result else {
+            if upgrading { landsideFailures[cell, default: 0] += 1 }
+            return hasLoaded(cell, includesLandside: includesLandside)
+        }
+        remember(result.features, for: cell, askedForLandside: result.hasLandside)
+        return hasLoaded(cell, includesLandside: includesLandside)
     }
 
     /// Plans built ahead of time for the venues in the directory (a nightly job in the
@@ -74,9 +106,18 @@ actor IndoorMapService {
     /// Pages' CDN: fast, keyless, and not at the mercy of the public Overpass servers.
     static let publishedPlansBaseURL = URL(string: "https://kovamaps.com/indoor/")!
 
-    private func fetch(_ cell: Cell, includesLandside: Bool) async -> [IndoorFeature]? {
-        if let published = await fetchPublished(cell) { return published }
+    private func fetch(_ cell: Cell, includesLandside: Bool) async -> Fetched? {
+        if let published = await fetchPublished(cell) {
+            // A CDN cell from the old nightly query has no landside; at an airport, ask Overpass
+            // for the whole thing and keep the CDN copy if Overpass is down.
+            if includesLandside, !published.contains(where: { $0.kind == .landside }),
+               let full = await fetchFromOverpass(cell, includesLandside: true) {
+                return Fetched(features: full, hasLandside: true)
+            }
+            return Fetched(features: published, hasLandside: false)
+        }
         return await fetchFromOverpass(cell, includesLandside: includesLandside)
+            .map { Fetched(features: $0, hasLandside: includesLandside) }
     }
 
     private func fetchPublished(_ cell: Cell) async -> [IndoorFeature]? {
@@ -147,12 +188,7 @@ actor IndoorMapService {
                   Date().timeIntervalSince(modified) < 14 * 24 * 3600 else { return nil }
             return url
         }
-        // A cell this build ships wins over one saved before it: an update that rebuilt an
-        // airport's cells mustn't wait out a two-week-old copy fetched with the old query.
-        let bundledDate = bundled.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
-        let cachedDate = cached.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
-        let cacheIsStale = bundledDate != nil && (cachedDate ?? .distantPast) < bundledDate!
-        for url in (cacheIsStale ? [bundled] : [cached, bundled]).compactMap({ $0 }) {
+        for url in [cached, bundled].compactMap({ $0 }) {
             if let data = try? Data(contentsOf: url),
                let features = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data).features {
                 return features
@@ -161,7 +197,20 @@ actor IndoorMapService {
         return nil
     }
 
+    /// Cells saved by an earlier build were fetched with its query; an update that rebuilt an
+    /// airport's cells mustn't wait out a two-week-old copy of the old ones. Once per build, the
+    /// saved cells go and the bundle (or a fresh fetch) takes over.
+    private static let clearedForThisBuild: Void = {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        let key = "IndoorMapsCacheBuild"
+        guard UserDefaults.standard.string(forKey: key) != build,
+              let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
+        try? FileManager.default.removeItem(at: base.appendingPathComponent("IndoorMaps"))
+        UserDefaults.standard.set(build, forKey: key)
+    }()
+
     private static func cacheURL(for cell: Cell) -> URL? {
+        _ = clearedForThisBuild
         guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
         return base.appendingPathComponent("IndoorMaps/\(cell.row)_\(cell.column).json")
     }

@@ -242,12 +242,60 @@ final class AirportGroundPlaceTests: XCTestCase {
         let places = IndoorViewModel.groundPlaces(in: [
             point(1, "Garage A", .garage),
             point(2, "Garage A", .railStation, lat: 40.6402),   // SFO's AirTrain stop beside it
-            point(3, nil, .garage, lat: 40.65),
             point(4, "Contractor Lot J", .parking, lat: 40.66),
             point(5, "Kiss and Fly O'Hare Airport (Closed)", .parking, lat: 40.67),
         ])
-        XCTAssertEqual(places.map(\.name), ["Garage A", "Garage A", "Parking Garage"])
-        XCTAssertEqual(places.map(\.category), [.parking, .transit, .parking])
+        XCTAssertEqual(places.map(\.name), ["Garage A", "Garage A"])
+        XCTAssertEqual(places.map(\.category), [.parking, .transit])
+    }
+
+    func testUnnamedGarageIsOnlyTheAirportsBesideATerminal() {
+        let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
+            .map { CLLocationCoordinate2D(latitude: 33.94 + $0.0 * 0.002, longitude: -118.41 + $0.1 * 0.002) }
+        let terminal = IndoorFeature(id: 1, kind: .footprint, name: "Terminal 4", levels: [0], coordinates: ring, isArea: true)
+        let places = IndoorViewModel.groundPlaces(in: [
+            terminal,
+            point(2, nil, .garage, lat: 33.9425, lon: -118.4090),   // ~60 m from the terminal
+            point(3, nil, .garage, lat: 33.9520, lon: -118.4090),   // ~1 km out: a hotel's, as likely
+        ])
+        XCTAssertEqual(places.map(\.id), ["ground:2"])
+        XCTAssertEqual(places.first?.name, "Parking Garage")
+    }
+
+    func testGroundPlacesReachPastTheTerminals() {
+        let ewr = KnownVenue.bundled.first { $0.shortName == "EWR" }!
+        // EWR's rail station, 1.9 km from the centre: outside the venue, inside its surroundings.
+        let station = CLLocationCoordinate2D(latitude: 40.7045, longitude: -74.1905)
+        XCTAssertNil(KnownVenue.at(station, in: [ewr]))
+        XCTAssertEqual(KnownVenue.airport(near: station, reach: IndoorViewModel.groundReach, in: KnownVenue.bundled)?.shortName, "EWR")
+        XCTAssertNil(KnownVenue.airport(near: .init(latitude: 40.75, longitude: -73.99), reach: IndoorViewModel.groundReach,
+                                        in: KnownVenue.bundled), "midtown is near no airport")
+    }
+
+    func testTrainStationsArePlacedByWhereTheyAre() {
+        let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
+            .map { CLLocationCoordinate2D(latitude: 41.97 + $0.0 * 0.002, longitude: -87.90 + $0.1 * 0.002) }
+        let terminal = IndoorFeature(id: 1, kind: .footprint, name: "Terminal 2", levels: [0], coordinates: ring, isArea: true)
+        // The Blue Line: a floor tag, but outside every terminal. A people mover stop: inside one.
+        let blueLine = IndoorFeature(id: 2, kind: .amenity, name: "O'Hare", levels: [-2],
+                                     coordinates: [.init(latitude: 41.975, longitude: -87.899)], isArea: false, subtype: "rail_station")
+        let mover = IndoorFeature(id: 3, kind: .amenity, name: "Terminal 2", levels: [2],
+                                  coordinates: [.init(latitude: 41.971, longitude: -87.899)], isArea: false, subtype: "rail_station")
+        let places = IndoorViewModel.groundPlaces(in: [terminal, blueLine, mover])
+        XCTAssertEqual(places.map(\.name), ["O'Hare"])
+        XCTAssertEqual(places.first?.category, .transit)
+    }
+
+    func testAnOlderTableRowCannotShrinkAnAirport() {
+        let shrunk = KnownVenue(name: "LaGuardia Airport", shortName: "LGA",
+                                center: .init(latitude: 40.7741, longitude: -73.8721), radius: 1_300, kind: .airport)
+        let merged = VenueDirectory.merged([shrunk])
+        let lga = merged.first { $0.shortName == "LGA" }
+        XCTAssertEqual(lga?.radius, 1_500)
+        let grown = KnownVenue(name: "LaGuardia Airport", shortName: "LGA",
+                               center: .init(latitude: 40.7741, longitude: -73.8721), radius: 2_000, kind: .airport)
+        XCTAssertEqual(VenueDirectory.merged([grown]).first { $0.shortName == "LGA" }?.radius, 2_000)
+        XCTAssertNotNil(merged.first { $0.shortName == "JFK" }, "bundled venues the table doesn't list stay")
     }
 
     func testNothingAirportShowsAwayFromAnAirport() {
@@ -269,6 +317,21 @@ final class AirportGroundPlaceTests: XCTestCase {
         let venue = try XCTUnwrap(IndoorViewModel.selectVenue(in: [terminal, gate] + shops,
                                                               around: ring[0], radius: 300))
         XCTAssertTrue(venue.contents.contains { $0.id == 99 })
+    }
+
+    func testMapboxOnlyReplacesOurPlanForTheSameBuilding() {
+        let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
+            .map { CLLocationCoordinate2D(latitude: 37.61 + $0.0 * 0.003, longitude: -122.39 + $0.1 * 0.003) }
+        let centre = CLLocationCoordinate2D(latitude: 37.6115, longitude: -122.3885)
+        XCTAssertTrue(IndoorViewModel.mapboxCovers(structureCenter: centre, boundary: ring, venueCenter: centre),
+                      "Mapbox maps this terminal: ours steps aside")
+        // A Mapbox terminal a kilometre away, in another loaded tile: ours still draws.
+        XCTAssertFalse(IndoorViewModel.mapboxCovers(structureCenter: .init(latitude: 37.62, longitude: -122.38),
+                                                    boundary: ring, venueCenter: centre))
+        XCTAssertFalse(IndoorViewModel.mapboxCovers(structureCenter: centre, boundary: [], venueCenter: nil))
+        let model = IndoorViewModel()
+        model.mapboxStructureCenters = [centre]
+        XCTAssertFalse(model.mapboxDrawsPlan, "no venue selected: nothing of ours to replace")
     }
 
     func testOutlineLabelSitsInsideAnLShapedGarage() {
@@ -315,7 +378,14 @@ final class BundledAirportCoverageTests: XCTestCase {
             let venue = try XCTUnwrap(KnownVenue.bundled.first { $0.shortName == code }, code)
             let all = try features(code)
             XCTAssertGreaterThan(all.filter { $0.kind == .gate }.count, 50, code)
-            XCTAssertFalse(IndoorViewModel.groundPlaces(in: all).isEmpty, code)
+            let ground = IndoorViewModel.groundPlaces(in: all)
+            XCTAssertFalse(ground.isEmpty, code)
+            for place in ground {
+                let distance = CLLocation(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude)
+                    .distance(from: CLLocation(latitude: venue.center.latitude, longitude: venue.center.longitude))
+                XCTAssertLessThanOrEqual(distance, venue.radius + IndoorViewModel.groundReach,
+                                         "\(code): \(place.name) would never be labelled")
+            }
             let centre = CLLocation(latitude: venue.center.latitude, longitude: venue.center.longitude)
             for feature in all where feature.kind == .gate || feature.kind == .footprint && feature.name?.contains("Terminal") == true {
                 for point in feature.coordinates {
@@ -326,8 +396,9 @@ final class BundledAirportCoverageTests: XCTestCase {
         }
     }
 
-    /// SFO and BOS draw our own plan (Mapbox has none there): a terminal with floors and gates.
-    func testSFOAndBOSHaveAPlanToDraw() throws {
+    /// SFO and BOS have a plan of ours ready (floors and gates per terminal) for any building
+    /// Mapbox's tiles don't cover; where Mapbox's do, ours stands aside (`mapboxDrawsPlan`).
+    func testSFOAndBOSHaveAFallbackPlan() throws {
         for code in ["SFO", "BOS"] {
             let all = try features(code)
             // Each terminal building, selected from its own centre.

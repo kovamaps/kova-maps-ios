@@ -51,9 +51,25 @@ final class VenueDirectory {
 
     /// Remote rows win over bundled ones with the same short name; the rest of the bundle stays.
     private func merge(_ remote: [KnownVenue]) {
+        venues = Self.merged(remote)
+    }
+
+    nonisolated static func merged(_ remote: [KnownVenue]) -> [KnownVenue] {
         var byShortName = Dictionary(KnownVenue.bundled.map { ($0.shortName, $0) }, uniquingKeysWith: { a, _ in a })
-        for venue in remote { byShortName[venue.shortName] = venue }
-        venues = Array(byShortName.values)
+        for venue in remote {
+            var venue = venue
+            // An airport's bundled radius is checked against every terminal and gate in its
+            // bundled cells (BundledAirportCoverageTests); an older table row mustn't shrink it.
+            if venue.isAirport, let bundled = byShortName[venue.shortName], bundled.isAirport,
+               CLLocation(latitude: bundled.center.latitude, longitude: bundled.center.longitude)
+                .distance(from: CLLocation(latitude: venue.center.latitude, longitude: venue.center.longitude)) < 500 {
+                venue = KnownVenue(name: venue.name, shortName: venue.shortName, center: bundled.center,
+                                   radius: max(venue.radius, bundled.radius), kind: venue.kind,
+                                   hasMapboxPlan: venue.hasMapboxPlan)
+            }
+            byShortName[venue.shortName] = venue
+        }
+        return Array(byShortName.values)
     }
 
     private struct Row: Decodable {

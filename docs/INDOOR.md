@@ -22,9 +22,15 @@ A venue is `name`, `shortName` (button text, "JFK"), `center`, `radius` in metre
 - Bundled list: `KnownVenue.bundled` (26 venues: New York, MCO, and ATL, LAX, ORD, MIA, DFW,
   SFO and BOS; SFO and BOS carry `hasMapboxPlan: false`, so our plan may draw there). On
   2026-11-22 the simulator showed Mapbox *does* now have SFO's and BOS's plans (section 1's
-  list is out of date), so a runtime rule now decides: whenever Mapbox's plan is on screen
-  (`IndoorViewModel.mapboxDrawsPlan`, set from the map's indoor tiles), ours does not draw, and
-  ours draws only where Mapbox has nothing. Airport radii reach
+  list is out of date), so a runtime rule now decides: when a building in Mapbox's loaded
+  indoor tiles has its centre inside our selected outline or within 300 m of the venue's centre
+  (`IndoorViewModel.mapboxDrawsPlan`), ours does not draw; it draws only where Mapbox has
+  nothing for that building. An empty report (Mapbox has no building in the loaded tiles, or its
+  tiles failed) lets ours draw; before the first report since the camera came close, ours waits at any airport, so neither
+  JFK nor SFO flashes our plan while Mapbox's loads. (`usesMapboxPlan` no longer decides
+  drawing.)
+- A table row can't shrink a bundled airport: when the row's centre is within 500 m of the
+  bundled one, the bundled centre and the larger radius are kept (`VenueDirectory.merged`). Airport radii reach
   every terminal outline and gate in the bundled cells (`BundledAirportCoverageTests`).
 - Live list: Supabase table `venues`, read with the public anon key, signed out:
   `GET {SUPABASE_URL}/rest/v1/venues?select=short_name,name,latitude,longitude,radius_m,kind&enabled=eq.true`
@@ -125,10 +131,17 @@ The query text lives in three places that must stay in step: `IndoorMapService.o
 the nightly `indoor-plans.yml` job in the `waypoint-site` repo, which builds the CDN cells and
 **still runs the old query** (no landside, `repeat_on` or lift clauses) until it is updated there.
 The app asks Overpass for the last two lines (landside) only when the camera is at an airport,
-so a downtown cell doesn't download every parking lot it will never show.
+so a downtown cell doesn't download every parking lot it will never show. "At an airport" is
+decided when the cell starts loading: an unlisted airport recognised later from Mapbox's tiles
+keeps the cells it already loaded without landside (and its CDN cells lack it anyway), so it
+has no ground labels at first. When the camera then counts as at an airport, a cell already
+loaded without landside (indoor-only, or a CDN copy from the old query with no landside
+features) is fetched again from Overpass with it, keeping the indoor plan on screen meanwhile;
+after two failed attempts the cell is left as it is for the session.
 
-Cache precedence: a disk-cached cell older than the copy bundled in the app is ignored, so an
-update that rebuilds an airport's cells isn't hidden by a two-week-old cache.
+Cache: the disk cache of cells (`Caches/IndoorMaps`) is cleared once per build number, so an
+update that rebuilds an airport's cells isn't hidden by a two-week-old copy fetched with the old
+query.
 
 `Scripts/imdf_to_indoor.py` converts Apple IMDF archives into this same format, and
 `Scripts/fetch_indoor_venues.py` builds the bundled cells. For airports the script makes one
@@ -204,12 +217,20 @@ Ground places (`IndoorViewModel.groundPlaces`): every `landside` feature in the 
 with a name (unnamed taxi ranks, pick-up points and rental counters are called "Taxi",
 "Pick-up", "Rental Cars"; unnamed lots are skipped), one per name within 150 m, labelled at the
 point, on the middle of a curb line, or inside the outline. One per name *and kind* within 150 m
-(SFO's "Garage A" car park and AirTrain stop both stay). Unnamed garages are "Parking Garage".
+(SFO's "Garage A" car park and AirTrain stop both stay). Unnamed garages are "Parking Garage" only within 250 m of a terminal outline
+(further out they are as likely a hotel's, and are skipped). The directory keeps one row per
+name and kind.
+Train and bus stations with a floor tag are placed by geometry: outside every terminal outline
+they are ground places too (O'Hare's Blue Line, `level=-2`); inside one they stay on that
+terminal's plan. The directory at an airport also lists every gate in the loaded cells, not just
+the selected terminal's, so "Browse JFK" from Terminal 4 finds Terminal 5's gates.
 Lots whose names mark them as not for travellers (impound, staff, contractor, closed, cargo,
-driver staging…) are skipped. They are drawn, thinned like other labels, whenever the listed
-venue under the camera is an airport (with or without a floor plan; not during directions or
-navigation, and not on the Transit or Satellite maps), the style's own POI labels step aside
-for them, and they are appended to the airport's directory (unless the directory already has
+driver staging…) are skipped. They are drawn, thinned like other labels, whenever the camera centre is
+within an airport's radius plus 700 m (`IndoorViewModel.groundReach`: EWR's rail station is
+1.9 km from its centre, ATL's Park-Ride Lot C 2.1 km) (with or without a floor plan; not during directions or
+navigation, not on the Transit or Satellite maps, and only when the airport has ground places
+at all). The style's own place labels stay on: the hotels and gas stations around an airport
+matter more than the odd parking label shown twice. They are appended to the airport's directory (unless the directory already has
 the same name in the same category).
 
 Known gaps: consolidated rental-car centres and economy lots outside the terminal boxes (JFK

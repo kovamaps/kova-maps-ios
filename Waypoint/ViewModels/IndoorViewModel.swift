@@ -36,6 +36,9 @@ final class IndoorViewModel {
     private let service = IndoorMapService()
     private var loadTask: Task<Void, Never>?
     private var lastCell: IndoorMapService.Cell?
+    /// Whether the current cell's load asked for the airport's surroundings; turning true in the
+    /// same cell (the airport recognised from Mapbox's tiles after the cell loaded) loads again.
+    private var lastLandside = false
     private var loadGeneration = 0
     private var venueID: Int64?
     private var venueBoundary: [CLLocationCoordinate2D] = []
@@ -60,14 +63,34 @@ final class IndoorViewModel {
     var drawsOwnFloorPlan: Bool {
         switch IndoorRendering.current {
         case .appleMapKit: isShowing && applePlacesLoaded && !appleDrawsVenue
-        case .mapboxAirports: isShowing && !mapboxDrawsPlan && !(knownVenue?.usesMapboxPlan ?? false)
+        case .mapboxAirports:
+            // Once the map has said which buildings Mapbox maps here, that decides. Until then
+            // ours waits at any airport, so neither JFK nor SFO (listed without a Mapbox plan, but
+            // Mapbox has one) flashes our plan before Mapbox's tiles arrive.
+            isShowing && !(mapboxStructureCenters.map { _ in mapboxDrawsPlan } ?? (knownVenue?.isAirport ?? false))
         }
     }
 
-    /// Set by the map while Mapbox's own floor plan is on screen. Whatever the venue list says,
-    /// two plans must never draw over each other: SFO is listed without a Mapbox plan, yet on
-    /// 2026-11-22 Mapbox's tiles had one, and ours drew on top of it.
-    var mapboxDrawsPlan = false
+    /// Centres of the buildings Mapbox has floor plans for in the loaded tiles, set by the map on
+    /// each idle; nil until it has reported since the camera came close. An empty list means
+    /// Mapbox has nothing here (or its tiles failed), and our plan draws.
+    var mapboxStructureCenters: [CLLocationCoordinate2D]? = nil
+
+    /// Whether Mapbox draws a plan of *this* venue. Whatever the venue list says, two plans must
+    /// never draw over each other: SFO is listed without a Mapbox plan, yet on 2026-11-22 Mapbox's
+    /// tiles had one and ours drew on top of it. Only a Mapbox building on our venue counts, so a
+    /// mapped terminal a tile away doesn't switch off the plan of one Mapbox doesn't have.
+    var mapboxDrawsPlan: Bool {
+        (mapboxStructureCenters ?? []).contains { Self.mapboxCovers(structureCenter: $0, boundary: venueBoundary, venueCenter: venueCenter) }
+    }
+
+    nonisolated static func mapboxCovers(structureCenter: CLLocationCoordinate2D, boundary: [CLLocationCoordinate2D],
+                                         venueCenter: CLLocationCoordinate2D?) -> Bool {
+        if boundary.count >= 4, contains(boundary, structureCenter) { return true }
+        guard let venueCenter else { return false }
+        return CLLocation(latitude: venueCenter.latitude, longitude: venueCenter.longitude)
+            .distance(from: CLLocation(latitude: structureCenter.latitude, longitude: structureCenter.longitude)) < 300
+    }
 
     /// The listed venue under the camera — what "Browse" offers even where OpenStreetMap has no
     /// floor plan to find it by.
@@ -100,10 +123,20 @@ final class IndoorViewModel {
     /// Whether the camera is at an airport: listed, or found from Mapbox's terminal names.
     var isAtAirport: Bool { knownVenue?.isAirport ?? false }
 
+    /// How far past an airport's own radius its ground places still show: rail stations,
+    /// economy lots and rental centres sit beyond the terminals (EWR's rail station is 1.9 km
+    /// from the centre, ATL's Park-Ride Lot C 2.1 km).
+    static let groundReach = 700.0
+
+    /// The airport whose surroundings the camera is over: the one it's in, or a listed one whose
+    /// radius plus `groundReach` covers the camera centre.
+    private(set) var nearbyAirport: KnownVenue?
+    var isNearAirport: Bool { nearbyAirport != nil }
+
     /// The airport's ground places, thinned like any other labels. Shown with or without a floor
     /// plan: they're outside it, and they're what you look for arriving by car or train.
     var groundPlaceLabels: (badges: [IndoorPOI], dots: [IndoorPOI]) {
-        guard isAtAirport else { return ([], []) }
+        guard isNearAirport else { return ([], []) }
         return Self.declutter(groundPlaces, cameraDistance: zoomDistance)
     }
 
@@ -111,8 +144,13 @@ final class IndoorViewModel {
     var directoryPOIs: [IndoorPOI] {
         guard isAtAirport else { return pois }
         // Apple's "Terminal 4" (the building) doesn't stand in for the AirTrain stop of that name.
-        let listed = Set(pois.map { "\($0.category.rawValue)|\($0.name)" })
-        return pois + groundPlaces.filter { !listed.contains("\($0.category.rawValue)|\($0.name)") }
+        // Every gate in the loaded cells, not only the selected terminal's: "Browse JFK" from
+        // Terminal 4 still finds Gate 508.
+        let ownGates = Set(pois.filter { $0.category == .gate }.map(\.name))
+        let gates = nearbyGates.filter { !ownGates.contains($0.name) }
+        // One row per name and kind: two "Taxi" ranks are one entry to look up.
+        var listed = Set((pois + gates).map { "\($0.category.rawValue)|\($0.name)" })
+        return pois + gates + groundPlaces.filter { listed.insert("\($0.category.rawValue)|\($0.name)").inserted }
     }
 
     var visibleFeatures: [IndoorFeature] {
@@ -213,6 +251,9 @@ final class IndoorViewModel {
     private func updateKnownVenue(center: CLLocationCoordinate2D, distance: Double) {
         let venue = distance <= Self.maxCameraDistance ? (KnownVenue.at(center) ?? airportHint) : nil
         if venue != knownVenue { knownVenue = venue }
+        let airport = distance > Self.maxCameraDistance ? nil
+            : (venue?.isAirport == true ? venue : KnownVenue.airport(near: center, reach: Self.groundReach))
+        if airport != nearbyAirport { nearbyAirport = airport }
     }
 
     func cameraChanged(center: CLLocationCoordinate2D, distance: Double) {
@@ -228,17 +269,25 @@ final class IndoorViewModel {
             lastCell = nil
             reset()
             if !groundPlaces.isEmpty { groundPlaces = [] }
+            if mapboxStructureCenters != nil { mapboxStructureCenters = nil }
             return
         }
         let cell = IndoorMapService.Cell(center)
-        if cell != lastCell || loadTask == nil {
+        let landside = isNearAirport
+        if cell != lastCell || loadTask == nil || landside != lastLandside {
             lastCell = cell
+            lastLandside = landside
             loadGeneration += 1
             let generation = loadGeneration
             loadTask?.cancel()
-            let landside = isAtAirport
             loadTask = Task { [service] in
-                var loaded = await service.hasLoaded(cell)
+                var loaded = await service.hasLoaded(cell, includesLandside: landside)
+                // The indoor plan shows straight away while the airport's surroundings load.
+                if !loaded, await service.hasLoaded(cell), let currentCenter = self.latestCenter,
+                   generation == self.loadGeneration {
+                    let all = await service.cachedFeatures(in: [cell] + IndoorMapService.neighbours(of: cell))
+                    self.apply(all, around: currentCenter, distance: self.cameraDistance)
+                }
                 var attempt = 0
                 while !loaded, attempt < 3, !Task.isCancelled {
                     if attempt > 0 { try? await Task.sleep(for: .seconds(Double(attempt) * 3)) }
@@ -369,14 +418,24 @@ final class IndoorViewModel {
     /// and a point, and a station both a node and its building.
     static func groundPlaces(in features: [IndoorFeature]) -> [IndoorPOI] {
         var kept: [IndoorPOI] = []
-        for feature in features where feature.kind == .landside {
+        let terminals = features.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
+        // A train station is placed by where it is, not by whether it has a floor tag: one
+        // outside every terminal is how you arrive (O'Hare's Blue Line, mapped at level -2, sits
+        // beyond the terminal outlines); one inside a terminal is on that terminal's plan.
+        let stations = features.filter { feature in
+            feature.kind == .amenity && ["rail_station", "bus_station"].contains(feature.subtype ?? "")
+                && !terminals.contains { isInside($0.coordinates, feature) }
+        }
+        for feature in features.filter({ $0.kind == .landside }) + stations {
             let kind = IndoorMapParsing.Landside(rawValue: feature.subtype ?? "")
             // An unnamed taxi rank or pick-up point is still a real place to stand.
             let fallback: String? = switch kind {
             case .taxi: "Taxi"
             case .pickup: "Pick-up"
             case .carRental: "Rental Cars"
-            case .garage: "Parking Garage"
+            // Only beside a terminal: an unnamed garage a kilometre out is as likely a hotel's.
+            case .garage where terminals.contains(where: { isInside($0.coordinates, feature)
+                || boundaryDistance($0.coordinates, to: feature.centroid) < 250 }): "Parking Garage"
             default: nil
             }
             guard let name = feature.name.flatMap({ $0.isEmpty ? nil : $0 }) ?? fallback,

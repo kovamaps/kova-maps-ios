@@ -47,6 +47,21 @@ struct KnownVenue: Equatable {
             .min { $0.radius < $1.radius }
     }
 
+    /// The listed airport whose radius plus `reach` covers `coordinate`, nearest first.
+    @MainActor
+    static func airport(near coordinate: CLLocationCoordinate2D, reach: CLLocationDistance) -> KnownVenue? {
+        airport(near: coordinate, reach: reach, in: VenueDirectory.shared.venues)
+    }
+
+    nonisolated static func airport(near coordinate: CLLocationCoordinate2D, reach: CLLocationDistance,
+                                    in venues: [KnownVenue]) -> KnownVenue? {
+        let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        func distance(_ venue: KnownVenue) -> CLLocationDistance {
+            CLLocation(latitude: venue.center.latitude, longitude: venue.center.longitude).distance(from: here)
+        }
+        return venues.filter { $0.isAirport && distance($0) <= $0.radius + reach }.min { distance($0) < distance($1) }
+    }
+
     /// An airport the map itself has found: Mapbox names its buildings "MCO Terminal C",
     /// "ATL Concourse D", so the airport code is the first word. Used where the directory has
     /// no entry, so every airport Mapbox maps inside gets a "Browse" button and a directory.
@@ -69,7 +84,9 @@ struct KnownVenue: Equatable {
                    center: CLLocationCoordinate2D(latitude: 28.4265, longitude: -81.3085), radius: 2_300, kind: .airport),
         // The other big US airports with OpenStreetMap coverage bundled (Scripts/fetch_indoor_venues.py).
         // Radii reach every passenger terminal outline plus ~200 m (checked by AirportIndoorTests).
-        // Mapbox draws ATL, LAX, ORD, MIA and DFW inside; SFO and BOS it doesn't, so ours does.
+        // Mapbox draws ATL, LAX, ORD, MIA and DFW inside, and (seen on 2026-11-22) SFO and BOS
+        // too, though they were listed without. Which plan draws is decided at runtime, per
+        // building (`IndoorViewModel.mapboxDrawsPlan`).
         KnownVenue(name: "Hartsfield-Jackson Atlanta International Airport", shortName: "ATL",
                    center: CLLocationCoordinate2D(latitude: 33.6400, longitude: -84.4325), radius: 1_700, kind: .airport),
         KnownVenue(name: "Los Angeles International Airport", shortName: "LAX",
