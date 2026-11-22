@@ -86,7 +86,11 @@ import com.kovamaps.android.data.model.Route
 import com.kovamaps.android.data.model.TravelMode
 import com.kovamaps.android.data.reports.IncidentKind
 import com.kovamaps.android.ui.account.AccountSheet
+import com.kovamaps.android.data.transit.TransitOverlayVisibility
 import com.kovamaps.android.ui.assistant.AssistantSheet
+import com.kovamaps.android.ui.indoor.IndoorControls
+import com.kovamaps.android.ui.indoor.IndoorFlight
+import com.kovamaps.android.ui.indoor.rememberIndoorState
 import com.kovamaps.android.ui.directions.DirectionsSheet
 import com.kovamaps.android.ui.navigation.NavigationHud
 import com.kovamaps.android.ui.place.PlaceSheet
@@ -131,6 +135,38 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     var editFavorite by remember { mutableStateOf<com.kovamaps.android.data.model.FavoritePlace?>(null) }
 
     val navigating = navigation != null
+
+    // The transit network draws only while the Transit map is on and nothing specific is up.
+    val activeCategory by viewModel.activeCategory.collectAsStateWithLifecycle()
+    val transit = rememberTransitOverlayState(
+        cameraPositionState,
+        visible = TransitOverlayVisibility(
+            modeShowsTransit = mapStyle == MapStyle.TRANSIT,
+            hasDirections = sheet is Sheet.Directions,
+            isNavigating = navigating,
+            hasSelectedPlace = sheet is Sheet.PlaceDetail,
+            isBrowsingCategory = activeCategory != null,
+        ).drawsSystemwideTransit,
+    )
+
+    // Indoor venues: our own floor plans, Google's plan at airports, one floor button for both.
+    val indoor = rememberIndoorState(viewModel.getApplication<com.kovamaps.android.KovaApp>().graph.indoor)
+    val location by viewModel.location.collectAsStateWithLifecycle()
+    val mapHeightDp = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.toFloat()
+    val flyIndoor: (IndoorFlight) -> Unit = { flight ->
+        scope.launch { runCatching { cameraPositionState.animate(CameraUpdateFactory.newLatLngZoom(flight.target.g(), flight.zoom), 700) } }
+    }
+    IndoorMapEffects(
+        state = indoor,
+        cameraPositionState = cameraPositionState,
+        mapHeightDp = mapHeightDp,
+        location = location,
+        // Arrival never fights the person: not while navigating, not with a place card or
+        // directions open, not after they have dragged the map.
+        cameraIsFree = !navigating && sheet is Sheet.Search &&
+            cameraPositionState.cameraMoveStartedReason != com.google.maps.android.compose.CameraMoveStartedReason.GESTURE,
+        onArrive = flyIndoor,
+    )
     val peek = when (sheet) {
         Sheet.Search -> 190.dp
         is Sheet.PlaceDetail -> 230.dp
@@ -266,30 +302,44 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                 properties = MapProperties(
                     isMyLocationEnabled = hasPermission,
                     mapType = when (mapStyle) {
-                        MapStyle.STANDARD -> MapType.NORMAL
+                        MapStyle.STANDARD, MapStyle.TRANSIT -> MapType.NORMAL
                         MapStyle.SATELLITE -> MapType.HYBRID
                         MapStyle.TERRAIN -> MapType.TERRAIN
                     },
                     isTrafficEnabled = traffic || navigation?.mode == TravelMode.DRIVE,
-                    isBuildingEnabled = true,
-                    isIndoorEnabled = true,
-                    mapStyleOptions = if (dark && mapStyle == MapStyle.STANDARD) darkStyle else null,
+                    isBuildingEnabled = !indoor.flattenBuildings,
+                    isIndoorEnabled = indoor.googleIndoorEnabled,
+                    mapStyleOptions = if (dark && (mapStyle == MapStyle.STANDARD || mapStyle == MapStyle.TRANSIT)) darkStyle else null,
                 ),
                 uiSettings = MapUiSettings(
                     zoomControlsEnabled = false,
                     myLocationButtonEnabled = false,
                     compassEnabled = !navigating,
                     mapToolbarEnabled = false,
-                    indoorLevelPickerEnabled = true,
+                    indoorLevelPickerEnabled = false, // Kova's floor button drives Google's levels
                     tiltGesturesEnabled = true,
                 ),
                 contentPadding = PaddingValues(top = if (navigating) 140.dp else 72.dp, bottom = bottomPadding),
                 onMapLongClick = { viewModel.dropPin(LatLng(it.latitude, it.longitude)) },
+                indoorStateChangeListener = indoor.googleListener,
                 onMapClick = { if (sheet is Sheet.PlaceDetail) viewModel.closePlace() },
                 onPOIClick = { poi ->
                     viewModel.openPlaceId(poi.placeId, Place(poi.placeId, Place.LocalizedText(poi.name), location = LatLng(poi.latLng.latitude, poi.latLng.longitude)))
                 },
             ) {
+                val plainMap = mapStyle == MapStyle.STANDARD || mapStyle == MapStyle.TRANSIT
+                // Under everything else, so routes and pins draw above the plan and the network.
+                IndoorOverlay(
+                    state = indoor,
+                    dark = dark && plainMap,
+                    onSelect = { poi ->
+                        val id = poi.placeId
+                        if (id != null) viewModel.openPlaceId(id, Place(id, Place.LocalizedText(poi.name), location = poi.coordinate))
+                        else viewModel.openCoordinateFromLink(poi.name, poi.coordinate, directions = false)
+                    },
+                )
+                TransitOverlay(transit, darkMap = dark)
+
                 // Routes
                 val directions = sheet as? Sheet.Directions
                 val nav = navigation
@@ -352,6 +402,15 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                     }
                 } }
             }
+
+            IndoorControls(
+                state = indoor,
+                mapIsFree = !navigating,
+                visibleMapHeightDp = mapHeightDp - peek.value,
+                onFly = flyIndoor,
+                // 44 dp clears Google's logo, which sits at the bottom left just above the sheet.
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = peek + 44.dp),
+            )
 
             // Floating controls
             if (!navigating) {

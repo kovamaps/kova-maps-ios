@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
@@ -88,7 +89,7 @@ sealed interface CameraRequest {
     data object Reset : CameraRequest
 }
 
-enum class MapStyle { STANDARD, SATELLITE, TERRAIN }
+enum class MapStyle(val label: String) { STANDARD("Standard map"), TRANSIT("Transit map"), SATELLITE("Satellite"), TERRAIN("Terrain") }
 
 class MapViewModel(application: Application) : AndroidViewModel(application) {
     private val graph = (application as KovaApp).graph
@@ -244,7 +245,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cycleMapStyle() {
-        _mapStyle.update { MapStyle.entries[(it.ordinal + 1) % MapStyle.entries.size] }
+        // The button steps through the styles, so each press says which one it landed on.
+        val next = _mapStyle.updateAndGet { MapStyle.entries[(it.ordinal + 1) % MapStyle.entries.size] }
+        _toast.tryEmit(next.label)
     }
 
     fun toggleTraffic() = _trafficLayer.update { !it }

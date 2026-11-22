@@ -1,33 +1,8 @@
-// HOSTING THE TRANSIT OVERLAY (not wired into MapScreen/MapViewModel yet; these are the lines to add)
+// Hosted in MapScreen: on only while the Transit map is on and no route, navigation, place card
+// or category is up. Kova Tower's `transit` switch is connected in AppGraph.
 //
-// 1. A Transit map mode. In MapViewModel: `enum class MapStyle { STANDARD, TRANSIT, SATELLITE, TERRAIN }`.
-//    In MapScreen's MapProperties: `MapStyle.TRANSIT -> MapType.NORMAL`, and keep the dark style on it:
-//    `mapStyleOptions = if (dark && (mapStyle == MapStyle.STANDARD || mapStyle == MapStyle.TRANSIT)) darkStyle else null`
-//    The existing `cycleMapStyle()` then steps through it; nothing else is needed to toggle.
-//
-// 2. In MapScreen, after `cameraPositionState` is created. The overlay is on only while the Transit
-//    map is on and nothing specific is up: no route preview, no navigation, no place card, no category.
-//        val activeCategory by viewModel.activeCategory.collectAsStateWithLifecycle()
-//        val transit = rememberTransitOverlayState(
-//            cameraPositionState,
-//            visible = TransitOverlayVisibility(
-//                modeShowsTransit = mapStyle == MapStyle.TRANSIT,
-//                hasDirections = sheet is Sheet.Directions,
-//                isNavigating = navigation != null,
-//                hasSelectedPlace = sheet is Sheet.PlaceDetail,
-//                isBrowsingCategory = activeCategory != null,
-//            ).drawsSystemwideTransit,
-//        )
-//
-// 3. Inside the `GoogleMap { ... }` content, before the routes so everything else draws above it:
-//        TransitOverlay(transit, darkMap = dark)
-//
-// 4. The remote switch: `graph.transitAllowed = { /* the remote flag */ }` in AppGraph. While it
-//    answers false nothing is fetched and nothing is drawn, New York's bundled network included.
-//
-// Camera distance: every threshold below is iOS's, in metres from the camera to the middle of the
-// map. Google's zoom is converted with `TransitNetwork.cameraDistance` (see there for the formula),
-// using the map's height in dp. Pass `viewHeightDp` if the map does not fill the screen.
+// Camera distance: every threshold is iOS's, in metres from the camera to the middle of the map.
+// Google's zoom is converted with `TransitNetwork.cameraDistance`, using the map's height in dp.
 
 package com.kovamaps.android.ui.map
 

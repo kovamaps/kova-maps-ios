@@ -10,6 +10,9 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - Speed limits on a driving trip: a road sign with the posted limit and your own speed beside it (red when over), on the phone and on the Android Auto map. Limits come from Kova's database, NYC DOT, OpenStreetMap and Mapbox, never guessed; the road ahead is fetched at the start of the trip and kept on the phone, so the sign survives a tunnel.
 - Lane guidance: the lanes at the next turn, with the ones to be in highlighted, under the turn banner and on Android Auto.
+- Transit map: a fourth map style (the layers button steps to it) that draws New York's subway lines, stations, route roundels and bus stops from the MTA's data, and the stops and lines Kova holds for other cities.
+- Indoor maps: floor plans for stations and for airports without a Google plan, one floor button for our plans and Google's, a "Browse" button with a directory of the places inside, and a zoom-in when you arrive at a listed venue.
+- Kova Tower controls: maintenance and update-required screens, an update nudge, announcements, messages, remote switches for sync, traffic reports, speed limits, transit, indoor maps, voice guidance, traffic colouring and Android Auto, and a version report back to Tower.
 
 ### Fixed
 - Sync failed for every signed-in account with "Field 'user_id' is required": the read asked for three columns and decoded four. Favorites and recents now sync with iOS and web.
