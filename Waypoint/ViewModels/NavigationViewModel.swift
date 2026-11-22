@@ -442,7 +442,8 @@ final class NavigationViewModel {
         let snapped = isActive ? matchedCoordinate : nil
         return Vehicle(coordinate: snapped ?? location.coordinate,
                        course: travelCourse,
-                       speed: currentSpeed ?? -1,
+                       // Paused by the jam brake: neither the speed going in nor 0 is known.
+                       speed: coastPausedForJam ? -1 : (currentSpeed ?? -1),
                        timestamp: snapped == nil ? location.timestamp : max(estimateTimestamp ?? location.timestamp, location.timestamp),
                        accuracy: location.horizontalAccuracy,
                        isSnapped: snapped != nil)
@@ -1262,10 +1263,13 @@ final class NavigationViewModel {
                 return trustedAlong - behind.along
             }()
             if repeated {
-                // The receiver repeating one position: a measurement only once the estimate is
-                // well past it (twice its doubt), which a car stopped in a jam soon is; a repeat
-                // of the tunnel mouth at speed is not counted before that.
-                if let behindBy, behindBy > 2 * location.horizontalAccuracy { vagueBehind += 1 }
+                // The receiver repeating one position: the same coordinate comes from a car
+                // stopped in a jam and from a receiver stuck on the tunnel mouth at speed, so it
+                // counts only with its own reading of standing still (under 1 m/s), once the
+                // estimate is well past it (twice its doubt). Without one it neither brakes nor
+                // releases: dead reckoning runs its minute at most.
+                if let behindBy, behindBy > 2 * location.horizontalAccuracy,
+                   Self.hasCredibleSpeed(location), location.speed < 1 { vagueBehind += 1 }
             } else if let behindBy, behindBy > location.horizontalAccuracy {
                 vagueBehind += 1
             } else {
@@ -1615,7 +1619,7 @@ final class NavigationViewModel {
         // Or a run that began within 300 m of a fork with its gap still growing (a shallow
         // split only clearly apart further on than that).
         hasManeuver(between: min(first.along - 400, measuredAlong) - 1, and: last.along + 50)
-            || (beyondEntrySince != nil && divergedSinceEntry
+            || (beyondEntrySince != nil && divergedSinceEntry && last.along - beyondEntryAlong <= 400
                 && hasGentleManeuver(between: beyondEntryAlong - 301, and: last.along + 50))
     }
 

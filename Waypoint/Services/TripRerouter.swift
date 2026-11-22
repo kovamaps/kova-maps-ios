@@ -117,7 +117,7 @@ final class TripRerouter {
 
     private func run(_ reason: Reason, offRoute wasOffRoute: Bool? = nil, keepIfUnchanged: Bool = false) {
         guard let navigation = owner else { return }
-        if staleChainTrip != navigation.tripGeneration { staleChain = 0; staleChainTrip = navigation.tripGeneration }
+        if staleChainTrip != navigation.tripGeneration { staleChain = 0; noFixRetries = 0; staleChainTrip = navigation.tripGeneration }
         let offRoute = wasOffRoute ?? (reason == .offRoute)
         // A stop to route through is never "unchanged".
         let mayKeep = keepIfUnchanged && reason == .offRoute && navigation.pendingStops.isEmpty
@@ -190,6 +190,8 @@ final class TripRerouter {
                     SpeedLimitService.diag("reroute answer stale (\(reason)), asking again")
                     // Counted per chain of requests here (a trusted fix between answers must not
                     // reset it, or a stop behind the car loops for ever).
+                    // A stale answer had a good fix to judge it by: the no-fix series is over.
+                    self.noFixRetries = 0
                     self.staleChain += 1
                     let attempt = self.staleChain
                     if attempt >= 3 {
@@ -208,6 +210,7 @@ final class TripRerouter {
                     }
                 } else if route != nil, verdict != .adopt {
                     self.staleChain = 0
+                    self.noFixRetries = 0
                     self.staleChainToken = UUID()
                     // The car was never really off it (the same route), or the answer is for
                     // where it was (stale; asked again at once).
@@ -223,6 +226,7 @@ final class TripRerouter {
                     if let adopt = self.adopt { adopt(route) } else { navigation.reroute(to: route) }
                 } else {
                     self.staleChain = 0
+                    self.noFixRetries = 0
                     self.staleChainToken = UUID()
                     self.fail(reason, offRoute: offRoute, taking: carried, from: navigation)
                 }

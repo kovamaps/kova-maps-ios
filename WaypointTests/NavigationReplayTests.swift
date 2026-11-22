@@ -1652,11 +1652,56 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
             now = base.addingTimeInterval(t)
             if t == t.rounded() {
                 navigation.update(with: CLLocation(coordinate: at(560, 10), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
-                                                   course: -1, speed: -1, timestamp: now))
+                                                   course: -1, courseAccuracy: -1, speed: 0, speedAccuracy: 1, timestamp: now))
             } else {
                 navigation.coast(at: now)
             }
         }
         XCTAssertLessThan(3_500 - navigation.remainingDistance, 500, "not carried 1.2 km on at 20 m/s")
+        XCTAssertLessThan(navigation.vehicle?.speed ?? 0, 1, "the entry speed is not shown while stopped")
+    }
+
+    /// Paused by the jam brake with fixes that carry no speed: the speed shown is unknown,
+    /// not the entry speed (which would keep the over-limit badge and camera warnings going).
+    func testJamPauseShowsNoSpeed() {
+        let path = Path([(0, 0), (4_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 4_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(4_000, 0))
+        navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: now))
+        for t in 1...30 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(560 + Double(t % 3), 10), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
+                                               course: -1, speed: -1, timestamp: now))
+        }
+        XCTAssertNotEqual(navigation.vehicle?.speed ?? -1, 20, "not the entry speed")
+    }
+
+    /// The receiver stuck on the tunnel mouth's coordinate (no speed reading) while the car
+    /// drives on at 20 m/s: the repeats do not stop dead reckoning.
+    func testRepeatedTunnelMouthAtSpeedKeepsDeadReckoning() {
+        let path = Path([(0, 0), (4_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 4_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(4_000, 0))
+        navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: now))
+        for t in stride(from: 0.5, through: 60, by: 0.5) {
+            now = base.addingTimeInterval(t)
+            if t == t.rounded() {
+                navigation.update(with: CLLocation(coordinate: at(510, 5), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
+                                                   course: -1, speed: -1, timestamp: now))
+            } else {
+                navigation.coast(at: now)
+            }
+        }
+        XCTAssertGreaterThan(3_500 - navigation.remainingDistance, 800, "carried on through the tunnel")
     }
 }
