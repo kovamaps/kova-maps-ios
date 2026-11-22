@@ -14,6 +14,7 @@ struct PrivacySettingsView: View {
     @State private var isClearingCache = false
     @State private var isConfirmingClearRecents = false
     @State private var isConfirmingClearCache = false
+    @State private var clearError: String?
 
     var body: some View {
         Form {
@@ -59,6 +60,11 @@ struct PrivacySettingsView: View {
                 } message: {
                     Text("Place details, photos and map tiles you've already looked at will load again from the network. Offline maps, favorites and recents stay.")
                 }
+                if let clearError {
+                    Label(clearError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
             } header: {
                 Text("Storage")
             } footer: {
@@ -93,7 +99,7 @@ struct PrivacySettingsView: View {
         guard !NavigationViewModel.shared.isActive else { return }
         isClearingCache = true
         Task {
-            await CacheMaintenance.clear()
+            clearError = await CacheMaintenance.clear()
             cacheBytes = await CacheMaintenance.size()
             isClearingCache = false
         }

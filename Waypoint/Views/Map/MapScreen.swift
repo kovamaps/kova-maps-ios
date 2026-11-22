@@ -1715,10 +1715,8 @@ struct MapScreen: View {
             context.region,
             movedByHand: isCameraUserControlled && Date() >= cameraFlightEndsAt)
         mapCenter = context.region.center
-        let span = context.region.span, center = context.region.center
-        OfflineMapsService.shared.lastMapBounds = OfflineMapBounds(
-            south: center.latitude - span.latitudeDelta / 2, west: center.longitude - span.longitudeDelta / 2,
-            north: center.latitude + span.latitudeDelta / 2, east: center.longitude + span.longitudeDelta / 2)
+        // The whole visible area for Settings → Offline Maps, ahead of a tilted camera included.
+        OfflineMapsService.shared.lastMapBounds = context.visibleBounds
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
         transit.cameraChanged(center: context.region.center, distance: context.camera.distance,
                               enabled: drawsSystemwideTransit)
