@@ -566,7 +566,7 @@ class SpeedLimitTests {
             service(http, scope = scope).prefetch(route, 5_000.0)
             scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
         }
-        assertEquals(4, http.urls.count { it.contains("interpreter") } - before) // two servers, both trips
+        assertEquals(2 * com.kovamaps.android.data.net.Overpass.ENDPOINTS.size, http.urls.count { it.contains("interpreter") } - before) // every server, both trips
     }
 
     @Test fun aRoadIsFiledUnderEveryTileItCrosses() {
@@ -729,13 +729,14 @@ class SpeedLimitTests {
         fun overpass() = http.urls.count { it.contains("interpreter") }
         clock = t0
         s.prefetch(route, 20_000.0); settle()
-        assertEquals(2, overpass()) // both servers, once
+        val servers = com.kovamaps.android.data.net.Overpass.ENDPOINTS.size
+        assertEquals(servers, overpass()) // every server, once
         clock = t0 + 61_000; s.prefetch(route, 19_900.0); settle()
-        assertEquals(4, overpass())
+        assertEquals(2 * servers, overpass())
         clock = t0 + 122_000; s.prefetch(route, 19_800.0); settle() // a minute later again: too soon now
-        assertEquals(4, overpass())
+        assertEquals(2 * servers, overpass())
         clock = t0 + 61_000 + 301_000; s.prefetch(route, 19_700.0); settle()
-        assertEquals(6, overpass())
+        assertEquals(3 * servers, overpass())
         // Our database answered whole the first time and is never asked again.
         assertEquals(1, http.urls.count { it.contains("speed_limits_in_box") })
     }

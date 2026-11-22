@@ -258,10 +258,10 @@ class RemoteConfigTests {
             assertEquals(feature.name, feature != Feature.TRANSIT, c.allows(feature, maintenanceConfirmed = false))
         }
         // Maintenance never silences the voice, hides the limit or blanks the car mid-drive.
-        for (feature in listOf(Feature.SPEED_LIMITS, Feature.TRAFFIC_COLORING, Feature.VOICE_GUIDANCE, Feature.ANDROID_AUTO)) {
+        for (feature in listOf(Feature.SPEED_LIMITS, Feature.TRAFFIC_COLORING, Feature.VOICE_GUIDANCE, Feature.ANDROID_AUTO, Feature.TOLL_TRAFFIC_CAMERAS)) {
             assertTrue(feature.name, c.allows(feature))
         }
-        assertEquals("every switch is in one list or the other", 8, Feature.entries.size)
+        assertEquals("every switch is in one list or the other", 9, Feature.entries.size)
     }
 
     /** Each of Tower's switches: absent means on, true means on, only false means off. */
@@ -271,6 +271,7 @@ class RemoteConfigTests {
             Feature.SYNC to "sync", Feature.SPEED_LIMITS to "speed_limits",
             Feature.TRAFFIC_COLORING to "traffic_coloring", Feature.TRANSIT to "transit",
             Feature.VOICE_GUIDANCE to "voice_guidance", Feature.ANDROID_AUTO to "android_auto",
+            Feature.TOLL_TRAFFIC_CAMERAS to "toll_traffic_cameras",
         )
         assertEquals(Feature.entries.toSet(), keys.keys)
         assertEquals(Feature.entries.size, keys.values.toSet().size)
@@ -484,7 +485,7 @@ class RemoteConfigTests {
         // Switches Tower has for features this app does not have: claiming them would tell Tower they reach Android.
         for (absent in listOf("features.feedback", "features.incident_feeds")) assertFalse(absent, absent in keys)
         assertEquals(
-            setOf("indoor_maps", "traffic_reports", "sync", "transit", "speed_limits", "traffic_coloring", "voice_guidance", "android_auto"),
+            setOf("indoor_maps", "traffic_reports", "sync", "transit", "speed_limits", "traffic_coloring", "voice_guidance", "android_auto", "toll_traffic_cameras"),
             keys.filter { it.startsWith("features.") }.map { it.removePrefix("features.") }.toSet(),
         )
         assertEquals("dev", ClientCheckIn.channel(isDebugBuild = true))

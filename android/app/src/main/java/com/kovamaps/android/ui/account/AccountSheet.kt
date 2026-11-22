@@ -107,6 +107,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
             }
         }
         SettingSwitch("Voice guidance", "Speak turns during navigation", prefs.voiceGuidance) { v -> settings.update { it.copy(voiceGuidance = v) } }
+        SettingSwitch("Camera alerts", "Speed, red-light and toll cameras on a drive", prefs.cameraAlerts) { v -> settings.update { it.copy(cameraAlerts = v) } }
         SettingSwitch("Avoid tolls", null, prefs.avoidTolls) { v -> settings.update { it.copy(avoidTolls = v) } }
         SettingSwitch("Avoid highways", null, prefs.avoidHighways) { v -> settings.update { it.copy(avoidHighways = v) } }
         SettingSwitch("Avoid ferries", null, prefs.avoidFerries) { v -> settings.update { it.copy(avoidFerries = v) } }

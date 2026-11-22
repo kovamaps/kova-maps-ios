@@ -10,6 +10,7 @@ import com.kovamaps.android.data.gemini.KovaAssistant
 import com.kovamaps.android.data.geo.Geo
 import com.kovamaps.android.data.location.ageMs
 import com.kovamaps.android.data.location.isFresh
+import com.kovamaps.android.data.location.cameraFix
 import com.kovamaps.android.data.location.toLatLng
 import com.kovamaps.android.data.model.FavoritePlace
 import com.kovamaps.android.data.model.LatLng
@@ -191,6 +192,11 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     private val guidance by lazy { graph.driveGuidance(viewModelScope) }
     /** Lanes for the next maneuver, once it is close. Empty when there is nothing to show. */
     val lanes: StateFlow<com.kovamaps.android.data.navigation.DriveGuidance.LaneStrip?> get() = guidance.lanes
+    /** The camera warning for the drive, shared with the car's screen: see [com.kovamaps.android.data.cameras.CameraAlertCenter]. */
+    val cameraAlert get() = graph.cameraAlerts.current
+    val cameras get() = graph.cameras.cameras
+    /** Lights and stop signs on the route near the car. */
+    val trafficSignals get() = graph.trafficSignals.nearby
     /** Which route reply may still act on the trip: see [TripLedger]. */
     private val trips = TripLedger()
     private val _speedometer = MutableStateFlow<Speedometer?>(null)
@@ -660,6 +666,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         startLocation(navigation = true)
         NavigationService.update(getApplication(), "Navigating to ${destination.name}", route.steps.firstOrNull()?.instruction ?: "Starting route", starting = true)
         voice?.speak("Starting route to ${destination.name}. ${route.steps.firstOrNull()?.instruction ?: ""}")
+        // Camera warnings are for drivers. They wait for the turn being spoken rather than cut it off.
+        if (mode == TravelMode.DRIVE) graph.cameraAlerts.attach(this, com.kovamaps.android.data.cameras.CameraAlertCenter.Surface.PHONE, speak = { text, heard -> voice?.speak(text, afterCurrent = true, onOutcome = heard) ?: heard(true) })
+        else endCameras()
         _location.value?.let { followCamera(_navigation.value!!, it) }
         refreshIncidents(route.coordinates[route.coordinates.size / 2], radius = 0.4)
     }
@@ -679,6 +688,11 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         updateSpeedometer(state.mode, location, guidance.speedLimitKph.value)
         // Arrival is spoken once, below, with the destination's name.
         if (!progress.arrived) engine.announcement(progress, spoken)?.let { voice?.speak(it) }
+        if (state.mode == TravelMode.DRIVE && !progress.arrived) {
+            // The car's screen may feed the same fix; the centre judges each fix once.
+            graph.cameraAlerts.update(location.cameraFix())
+            graph.trafficSignals.onFix(progress.snapped, state.route.coordinates, progress.segmentIndex)
+        }
         reached.lastOrNull()?.let {
             voice?.speak("Arrived at stop ${it + 1}. Continue to the next stop.")
             // A route still being worked out was asked for with this stop on it: its reply is
@@ -834,6 +848,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         engine = null
         trips.tripChanged()
         guidance.end()
+        endCameras()
         _speedometer.value = null
         clearTrip()
         NavigationService.stop(getApplication())
@@ -843,6 +858,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         _sheet.value = state?.let { Sheet.PlaceDetail(it.destination) } ?: Sheet.Search
         _camera.tryEmit(CameraRequest.Reset)
         userLatLng?.let { _camera.tryEmit(CameraRequest.Center(it, 15.5f)) }
+    }
+
+    /** The phone's trip no longer feeds the camera warnings; the car's, if it has one, carries on. */
+    private fun endCameras() {
+        graph.cameraAlerts.detach(this)
+        graph.trafficSignals.end()
     }
 
     // MARK: - Traffic reports
@@ -923,6 +944,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        endCameras()
         voice?.shutdown()
         NavigationService.stop(getApplication())
         super.onCleared()

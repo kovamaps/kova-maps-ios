@@ -307,11 +307,8 @@ class IndoorCellStore(
 
         fun publishedUrl(cell: IndoorCell): String = "$PUBLISHED_BASE_URL${cell.fileName}.json"
 
-        val OVERPASS_ENDPOINTS = listOf(
-            "https://overpass-api.de/api/interpreter",
-            "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-            "https://overpass.private.coffee/api/interpreter",
-        )
+        /** The servers every Overpass caller in the app goes through, in the same order. */
+        val OVERPASS_ENDPOINTS = com.kovamaps.android.data.net.Overpass.ENDPOINTS
 
         /** The cell's box widened by 0.002 degrees a side, so a terminal straddling an edge comes back whole. */
         fun overpassQuery(cell: IndoorCell): String {

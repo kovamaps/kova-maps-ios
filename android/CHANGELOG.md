@@ -5,6 +5,26 @@ release build gets the next build number (the Android versionCode, which never r
 `android-v<version>-b<build>`.
 Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- Cameras on a driving trip: speed, red-light and average-speed cameras from OpenStreetMap near the drive, with a warning under the turn banner ("Fixed Radar ahead · 500 ft"), spoken once per camera, and red once the car is inside the camera's zone. A new "Camera alerts" setting turns them off.
+- Toll points: cashless gantries and toll plazas from OpenStreetMap (`highway=toll_gantry`, `barrier=toll_booth` as a node or a way, and the device of an `enforcement=toll` relation). A gantry mapped lane by lane is one toll (points of the same kind within 150 m are merged), so "Toll Camera ahead" is said once. Inside the zone the bar shows the toll's name or "Billed by tag or plate"; a toll never shows a speed limit or asks you to hold your speed.
+- NYC DOT traffic cameras near a drive in New York: tap one for its live picture, refreshed every 4 seconds. They are never warned about.
+- Camera warnings on Android Auto: the same warning as a banner over the car's map and in the car's voice. The phone and the car share one warning, so with both running it is spoken once, by the car.
+- Traffic lights and stop signs along the route on the driving map, the stop sign as a red octagon with STOP on it.
+- Kova Tower switch `toll_traffic_cameras` (on unless Tower says false): off, toll points and NYC traffic cameras are neither asked for nor shown.
+- Toll gantries mapped as a way across the lanes (`highway=toll_gantry` on a way) are found too, not only gantries mapped as a node.
+
+### Changed
+- Camera warnings are spoken with their distance ("Toll Camera ahead, 500 feet"), and every toll, plaza or gantry, is called a "Toll Camera" in the warning: "Toll Camera ahead · 500 ft", then "Passing toll camera".
+- Android Auto shows a second banner when the car enters a camera's zone: for a toll, its name or "Billed by tag or plate" (never "Now").
+- A camera warning that the next spoken prompt cut out of the voice's queue before it was heard is said again at the next fix instead of being lost.
+- Camera lookups on a fast road: a lookup already out is left to finish before the next area is asked for, and an Overpass server that failed or timed out is asked last for five minutes. One toll held by two overlapping areas is shown and announced once.
+- Traffic lights and stop signs in a dense city: a reply that fills the 6,000-element limit is asked for again in quarters instead of being kept for a month as the whole area.
+- Camera markers are small road signs (a rounded tile with a camera, a corner badge for the kind, the enforced limit underneath), drawn to read on the dark map.
+- OpenStreetMap lookups (cameras, speed limits, lanes, indoor plans) now try four Overpass servers in turn (overpass-api.de, overpass.kumi.systems, overpass.private.coffee, maps.mail.ru) and identify the app as `KovaMaps-Android/<version>`. A server that answers 200 with something other than its JSON counts as a miss and the next one is asked. Cameras are kept in a new cache (`speed-cameras-v2`).
+
 ## [1.0.0] (build 3) — November 22, 2026
 
 ### Added

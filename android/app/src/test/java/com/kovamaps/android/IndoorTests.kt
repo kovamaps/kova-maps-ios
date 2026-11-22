@@ -243,7 +243,7 @@ class IndoorTests {
         val cell = IndoorCell(0, 0)
         assertFalse(store.load(cell))
         assertFalse(store.hasLoaded(cell))
-        assertEquals(3, network.overpassCalls.size)      // every server was tried
+        assertEquals(IndoorCellStore.OVERPASS_ENDPOINTS.size, network.overpassCalls.size) // every server was tried
         // A failure isn't cached: once its short pause is over the next attempt asks again, and can succeed.
         network.published = "not json"
         network.overpass = oneRoom
@@ -323,7 +323,7 @@ class IndoorTests {
         assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(cell))
         assertFalse(store.hasLoaded(cell))
         assertFalse("nothing is written for a reply that is not a cell", File(dir, "IndoorMaps/7_7.json").exists())
-        assertEquals(3, network.overpassCalls.size)
+        assertEquals(IndoorCellStore.OVERPASS_ENDPOINTS.size, network.overpassCalls.size)
         // A real, empty cell is a success and is kept.
         network.published = """{"elements":[]}"""
         clock += store.retryDelay(cell)
@@ -338,22 +338,23 @@ class IndoorTests {
         val store = IndoorCellStore(null, { null }, network, now = { clock })
         val cell = IndoorCell(8, 8)
         assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(cell))
-        assertEquals(4, network.calls)                                  // the CDN and three Overpass servers
+        val attempt = 1 + IndoorCellStore.OVERPASS_ENDPOINTS.size       // the CDN and every Overpass server
+        assertEquals(attempt, network.calls)
         assertEquals(3_000L, store.retryDelay(cell))
         // Asked again at once (a pan away and back): nobody is contacted.
         assertEquals(IndoorCellStore.Fetch.COOLING, store.fetch(cell))
-        assertEquals(4, network.calls)
+        assertEquals(attempt, network.calls)
         clock += 3_000
         assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(cell))
         assertEquals(6_000L, store.retryDelay(cell))
         clock += 6_000
         assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(cell))
-        assertEquals(12, network.calls)
+        assertEquals(3 * attempt, network.calls)
         // Three failures in a row: minutes now, doubling, never more than half an hour.
         assertEquals(300_000L, store.retryDelay(cell))
         clock += 299_000
         assertEquals(IndoorCellStore.Fetch.COOLING, store.fetch(cell))
-        assertEquals(12, network.calls)
+        assertEquals(3 * attempt, network.calls)
         assertEquals(600_000L, IndoorCellStore.pauseAfter(4))
         assertEquals(1_800_000L, IndoorCellStore.pauseAfter(9))
         // Another cell is not held back by this one, and a success clears the pause.
@@ -1065,6 +1066,8 @@ class IndoorTests {
         venues: String? = null,
         val allowed: () -> Boolean = { true },
         googleWaitMs: Long = 300,
+        /** How long the camera must rest before the network is asked. Short, so tests that wait for it are quick. */
+        settleMs: Long = 60,
     ) {
         private val executor = Executors.newSingleThreadExecutor()
         val main = executor.asCoroutineDispatcher()
@@ -1076,7 +1079,7 @@ class IndoorTests {
         val store = IndoorCellStore(Files.createTempDirectory("indoor").toFile(), { name -> File(assets, "$name.json").takeIf { it.isFile }?.readText() }, network, allowed)
         val directory = VenueDirectory(null, venues?.let { text -> { venueFetches += 1; text } }, allowed)
         val state: IndoorState = runBlocking(main) {
-            IndoorState(scope, store, directory, search, allowed, switchChanges = switch, settleMs = 60, googleWaitMs = googleWaitMs)
+            IndoorState(scope, store, directory, search, allowed, switchChanges = switch, settleMs = settleMs, googleWaitMs = googleWaitMs)
         }
 
         fun <T> read(block: IndoorState.() -> T): T = runBlocking(main) { state.block() }
@@ -1353,7 +1356,9 @@ class IndoorTests {
     }
 
     @Test fun theNetworkWaitsForTheCameraToSettleAndAFailedCellIsNotAskedAgainOnAPanBack() {
-        val h = Harness(venues = "[${row("A", nowhereA, 200)}]")
+        // A settle time far longer than a step of the pan: at the default 60 ms, a 20 ms sleep
+        // that overran on a busy machine let a position settle and ask the network.
+        val h = Harness(venues = "[${row("A", nowhereA, 200)}]", settleMs = 600)
         try {
             h.await("the venue table") { h.directory.venues.value.any { it.shortName == "A" } }
             // A pan across the venue, each position shorter-lived than the settle time: nothing is asked.
@@ -1363,13 +1368,14 @@ class IndoorTests {
             }
             assertEquals(0, h.network.calls)
             h.look(nowhereA, 18f)
-            h.await("one whole attempt after settling") { h.network.calls == 4 }
+            h.await("one whole attempt after settling") { h.network.calls == 1 + IndoorCellStore.OVERPASS_ENDPOINTS.size }
             assertEquals("Browse shows for a listed venue with no plan", "A", h.read { browseTitle })
             // Away and straight back, inside the cell's pause: the sequence does not start again.
             h.look(LatLng(nowhereA.latitude + 0.02, nowhereA.longitude), 18f)
             h.look(nowhereA, 18f)
-            Thread.sleep(500)
-            assertEquals(4, h.network.calls)
+            // Longer than the settle time, so a sequence that was going to start has started.
+            Thread.sleep(1_200)
+            assertEquals(1 + IndoorCellStore.OVERPASS_ENDPOINTS.size, h.network.calls)
         } finally { h.close() }
     }
 
