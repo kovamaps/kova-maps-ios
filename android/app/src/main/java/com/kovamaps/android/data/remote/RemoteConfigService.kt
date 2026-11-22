@@ -442,7 +442,8 @@ class RemoteConfigService(
         /** A real config is a few hundred bytes; anything huge is not worth keeping. */
         private const val MAX_CACHED_CHARS = 256 * 1024
         /**
-         * The most pages one fetch asks for: twice what the remembered shown ids can fill, so the
+         * The most HTTP requests one fetch sends for pages (a page that needs a second attempt
+         * with the anon key costs two): twice what the remembered shown ids can fill, so the
          * usual backlog is walked in one go and a longer one over the next fetches.
          */
         const val MAX_PAGES_PER_FETCH = 2 * RemoteMessage.SHOWN_CAP / RemoteMessage.PAGE_SIZE
