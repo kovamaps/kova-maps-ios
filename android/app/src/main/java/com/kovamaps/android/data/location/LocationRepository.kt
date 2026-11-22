@@ -25,6 +25,10 @@ class LocationRepository(private val context: Context) {
         get() = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    /**
+     * The provider's cached fix: it can be minutes old and from somewhere else. Good for a first
+     * blue dot or a search centre; a trip only takes it when it [isFresh].
+     */
     @SuppressLint("MissingPermission")
     suspend fun lastKnown(): Location? {
         if (!hasPermission) return null
@@ -66,3 +70,9 @@ class LocationRepository(private val context: Context) {
 }
 
 fun Location.toLatLng() = LatLng(latitude, longitude)
+
+/** How old this fix is by its own time against the clock; negative when it is stamped in the future. */
+fun Location.ageMs(now: Long = System.currentTimeMillis()): Long = now - time
+
+/** Whether this fix is about where the device is now: under ten seconds old, and not stamped well into the future. */
+fun Location.isFresh(now: Long = System.currentTimeMillis()): Boolean = ageMs(now).let { it < 10_000 && it > -5_000 }

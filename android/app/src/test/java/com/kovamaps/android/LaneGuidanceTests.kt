@@ -494,4 +494,48 @@ class LaneGuidanceTests {
         service(http).approach("trip-2", 900.0)
         assertTrue(http.urls.size > asked)
     }
+
+    // MARK: Review round 6
+
+    @Test fun aNewRouteVoidsTheRequestStillOutAndItsAnswerIsNotWrittenDown() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        var gated = true
+        val http = object : HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String { requests.incrementAndGet(); if (gated) gate.await(); return lanesReply }
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String = "{}"
+        }
+        val s = service(http)
+        val asking = kotlinx.coroutines.GlobalScope.launch(Dispatchers.Unconfined) { s.approach("trip-1", 900.0) }
+        // The disk is read on another thread first; wait until Mapbox has actually been asked.
+        kotlinx.coroutines.withTimeout(5_000) { while (requests.get() == 0) kotlinx.coroutines.delay(5) }
+        // A reroute lands while Mapbox is still answering about the old route's junction.
+        s.routeChanged()
+        gate.complete(Unit)
+        asking.join()
+        assertTrue(s.lanes.value.isEmpty())
+        assertNull(s.lanes("trip-1", 3))
+        assertEquals(1, requests.get())
+        // Nothing was written down: the next drive has to ask.
+        gated = false
+        val next = service(http)
+        next.approach("trip-2", 900.0)
+        assertEquals(2, requests.get())
+        // And the service itself carries on: the new route's junction is asked about and shown.
+        uptime += 10_000
+        s.approach("trip-1b", 900.0)
+        assertEquals(2, s.lanes("trip-1b", 3)!!.size)
+    }
+
+    @Test fun anOverpassRemarkOfAnyKindIsNotKeptAsNoLanesHere() = runBlocking {
+        for (remark in listOf("\"\"", "7", "null")) {
+            val http = FakeHttp { url -> if (url.contains("mapbox")) 503 to "" else 200 to """{"elements":[],"remark":$remark}""" }
+            service(http).approach("trip-1", 900.0)
+            val asked = http.urls.size
+            uptime += 60_000
+            // Not written down: the next drive asks again.
+            service(http).approach("trip-2", 900.0)
+            assertTrue(remark, http.urls.size > asked)
+        }
+    }
 }

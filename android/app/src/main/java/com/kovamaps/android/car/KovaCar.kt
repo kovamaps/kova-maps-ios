@@ -40,6 +40,7 @@ import androidx.lifecycle.lifecycleScope
 import com.kovamaps.android.KovaApp
 import com.kovamaps.android.R
 import com.kovamaps.android.data.geo.Geo
+import com.kovamaps.android.data.location.ageMs
 import com.kovamaps.android.data.location.toLatLng
 import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.data.model.Place
@@ -369,7 +370,13 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
     }
 
     private fun onLocation(loc: Location) {
-        val p = engine.update(loc.toLatLng(), loc.bearing.toDouble().takeIf { loc.hasBearing() }, loc.accuracy.toDouble().takeIf { loc.hasAccuracy() })
+        // Arrival is terminal for the car: the screen says "Arrived" until the driver ends the
+        // trip, and no later fix (pulling into a car park off the line) moves the trip again.
+        if (arrived) { renderer.position = loc.toLatLng(); return }
+        val p = engine.update(
+            loc.toLatLng(), loc.bearing.toDouble().takeIf { loc.hasBearing() },
+            loc.accuracy.toDouble().takeIf { loc.hasAccuracy() }, loc.ageMs(),
+        )
         progress = p
         renderer.traveledIndex = p.segmentIndex
         renderer.position = p.snapped
@@ -391,6 +398,10 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
                 if (arrived || asked != rerouteRequest) return@launch
                 if (fresh != null) {
                     route = fresh; engine = NavigationEngine(fresh); spoken.clear(); renderer.route = fresh.coordinates
+                    // What was worked out on the old route says nothing about this one: the
+                    // screen shows "loading" until the next fix places the car on the new line.
+                    progress = null
+                    renderer.traveledIndex = 0
                     guidance.routeReplaced(fresh)
                 } else {
                     // Still "rerouting" through the wait, so the next off-route fix does not ask again at once.

@@ -112,7 +112,12 @@ class DriveGuidance(
      */
     fun routeReplaced(route: Route) {
         if (tripRoute === route) return
-        if (tripRoute != null) speed.invalidatePrefetch()
+        if (tripRoute != null) {
+            speed.invalidatePrefetch()
+            // The lane lookup still out was asked about a junction of the old route: it loses
+            // its claim here, so its answer is not shown and not written down.
+            laneService.routeChanged()
+        }
         tripRoute = route
         trip = UUID.randomUUID().toString()
         outsideTolerance = 0

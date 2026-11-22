@@ -87,7 +87,7 @@ class LogicTests {
         assertFalse(early.offRoute)
         assertEquals("Turn left", early.nextStep?.instruction)
         assertTrue(early.distanceToNextManeuverMeters in 600.0..760.0)
-        val late = engine.update(LatLng(40.0, -74.0 + 0.01985), null)
+        val late = engine.update(LatLng(40.0, -74.0 + 0.01985), null, accuracyMeters = 5.0, fixAgeMs = 0L)
         assertTrue(late.arrived)
         val lost = NavigationEngine(straightRoute())
         var p = lost.update(LatLng(40.01, -74.0 + 0.002), null)

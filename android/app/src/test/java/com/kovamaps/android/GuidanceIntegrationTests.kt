@@ -9,6 +9,9 @@ import com.kovamaps.android.data.model.Route
 import com.kovamaps.android.data.model.TravelMode
 import com.kovamaps.android.data.navigation.DriveGuidance
 import com.kovamaps.android.data.navigation.NavigationEngine
+import com.kovamaps.android.data.navigation.NavigationService
+import com.kovamaps.android.data.navigation.SavedTrip
+import kotlinx.coroutines.launch
 import com.kovamaps.android.data.net.Http
 import com.kovamaps.android.data.net.HttpException
 import com.kovamaps.android.data.net.HttpFetcher
@@ -124,7 +127,7 @@ class GuidanceIntegrationTests {
         onRoadTable(speed, 50)
         guidance.onFix(fix(north[4]), TravelMode.DRIVE, route, engine.update(north[4], 0.0))
         assertEquals(50, guidance.speedLimitKph.value)
-        val arrived = engine.update(east.last(), 90.0)
+        val arrived = engine.update(east.last(), 90.0, 5.0, 0L)
         assertTrue(arrived.arrived)
         guidance.onFix(fix(east.last()), TravelMode.DRIVE, route, arrived)
         assertNull(guidance.speedLimitKph.value)
@@ -159,7 +162,7 @@ class GuidanceIntegrationTests {
         val past = engine.update(beyond, 90.0)
         assertEquals(0.0, past.remainingMeters, 1.0)
         assertTrue(!past.arrived)
-        assertTrue(engine.update(east.last(), 90.0).arrived)
+        assertTrue(engine.update(east.last(), 90.0, 5.0, 0L).arrived)
         // A stray fix afterwards does not un-arrive the trip.
         assertTrue(engine.update(north[2], 0.0).arrived)
     }
@@ -194,7 +197,7 @@ class GuidanceIntegrationTests {
         val withStop = route.copy(legs = listOf(route.legs[0].copy(endIndex = 10), route.legs[0].copy(endIndex = 20)))
         val engine = NavigationEngine(withStop)
         assertEquals(listOf(withStop.coordinates[10]), engine.remainingStops())
-        engine.update(withStop.coordinates[10], 0.0) // reached
+        engine.update(withStop.coordinates[10], 0.0, 5.0, 0L) // reached
         assertTrue(engine.remainingStops().isEmpty())
     }
 
@@ -235,7 +238,87 @@ class GuidanceIntegrationTests {
     @Test fun aVagueFixAtTheDestinationIsNotArrival() {
         val route = route()
         val engine = NavigationEngine(route)
-        assertTrue(!engine.update(east.last(), 90.0, accuracyMeters = 80.0).arrived)
-        assertTrue(engine.update(east.last(), 90.0, accuracyMeters = 10.0).arrived)
+        assertTrue(!engine.update(east.last(), 90.0, accuracyMeters = 80.0, fixAgeMs = 0L).arrived)
+        assertTrue(engine.update(east.last(), 90.0, accuracyMeters = 10.0, fixAgeMs = 0L).arrived)
+    }
+
+    // MARK: Review round 6
+
+    @Test fun aNewRouteVoidsTheLaneLookupStillOutSoItsAnswerIsNotWrittenDown() {
+        val route = route()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val reply = """{"code":"Ok","matchings":[{"legs":[{"steps":[{"intersections":[{"location":[-81.3080,28.4400],"lanes":[{"valid":false,"indications":["straight"]},{"valid":true,"indications":["right"]}]}]}]}]}]}"""
+        val gated = object : HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String {
+                if (!url.contains("steps=true")) throw HttpException(503, "")
+                asked.incrementAndGet(); gate.await(); return reply
+            }
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String = throw HttpException(503, "")
+        }
+        fun stored() = java.io.File(folder.root, "lane-guidance-mapbox-v4").listFiles { f -> f.name.endsWith(".json") }.orEmpty().size
+        fun waitFor(what: () -> Boolean) { repeat(250) { if (what()) return; Thread.sleep(20) } }
+        val guidance = DriveGuidance(scope, SpeedLimitService(scope, gated, folder.root, "", null, "anon"), LaneGuidanceService(scope, gated, folder.root, "pk.test"))
+        guidance.onFix(fix(north[5]), TravelMode.DRIVE, route, NavigationEngine(route).update(north[5], 0.0))
+        waitFor { asked.get() == 1 }
+        assertEquals(1, asked.get())
+        // A reroute lands while Mapbox is still thinking about the old route's corner.
+        guidance.routeReplaced(route.copy(id = "replacement"))
+        gate.complete(Unit)
+        Thread.sleep(300)
+        assertEquals(0, stored())
+        assertNull(guidance.lanes.value)
+
+        // The same lookup left alone is written down: the check above is not passing by accident.
+        val other = DriveGuidance(scope, SpeedLimitService(scope, gated, folder.root, "", null, "anon"), LaneGuidanceService(scope, gated, folder.root, "pk.test"))
+        other.onFix(fix(north[5]), TravelMode.DRIVE, route, NavigationEngine(route).update(north[5], 0.0))
+        waitFor { stored() == 1 }
+        assertEquals(1, stored())
+    }
+
+    @Test fun aSavedTripIsReadInOneGoAndAnOldOneIsNotResumed() {
+        val prefs = ApplicationProvider.getApplicationContext<android.app.Application>().getSharedPreferences("saved-trip-test", 0)
+        val now = 1_700_000_000_000L
+        val stops = listOf(LatLng(28.5, -81.3), LatLng(28.6, -81.4))
+        prefs.edit().putString("name", "Work").putString("address", "1 Main St").putFloat("lat", 28.7f).putFloat("lng", -81.5f)
+            .putString("mode", "DRIVE").putString("stops", SavedTrip.encodeStops(stops)).putLong("at", now - 60_000).commit()
+        val saved = SavedTrip.snapshot(prefs, now)!!
+        // Another trip starts and writes its own stops: the snapshot still holds the first trip's, with its destination.
+        prefs.edit().putString("name", "Gym").putString("stops", SavedTrip.encodeStops(listOf(LatLng(1.0, 2.0)))).commit()
+        assertEquals("Work", saved.name)
+        assertEquals(stops, saved.stops)
+        assertEquals(28.7, saved.destination.latitude, 1e-5)
+        assertEquals("DRIVE", saved.mode)
+        // Over three hours old, stamped in the future, or not there at all: nothing to resume.
+        assertNull(SavedTrip.snapshot(prefs, now + 4 * 3_600_000L))
+        assertNull(SavedTrip.snapshot(prefs, now - 3_600_000L))
+        prefs.edit().clear().commit()
+        assertNull(SavedTrip.snapshot(prefs, now))
+    }
+
+    @Test fun endInTheNotificationAsksTheTripToEndAndNoLateTickPutsItBack() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val started = org.robolectric.Shadows.shadowOf(app)
+        fun drain() { while (started.nextStartedService != null) Unit }
+        NavigationService.update(app, "Navigating", "Head north", starting = true)
+        assertNotNull(started.nextStartedService)
+        app.getSharedPreferences(SavedTrip.PREFS, 0).edit().putString("name", "Work").putLong("at", System.currentTimeMillis()).commit()
+        var asked = 0
+        val listening = scope.launch { NavigationService.endRequests.collect { asked++ } }
+        // The driver presses End in the shade.
+        val end = android.content.Intent(app, NavigationService::class.java).setAction(NavigationService.ACTION_END)
+        org.robolectric.Robolectric.buildService(NavigationService::class.java, end).create().startCommand(0, 1)
+        assertEquals(1, asked) // whoever runs the trip is told, and ends it its own way
+        assertTrue(NavigationService.endRequested)
+        assertEquals(0L, app.getSharedPreferences(SavedTrip.PREFS, 0).getLong("at", 0L)) // not resumed at the next launch
+        // A tick already on its way does not bring the notification back.
+        drain()
+        NavigationService.update(app, "Navigating", "Turn right")
+        assertNull(started.nextStartedService)
+        // The next trip's start does.
+        NavigationService.update(app, "Navigating", "Head north", starting = true)
+        assertNotNull(started.nextStartedService)
+        assertTrue(!NavigationService.endRequested)
+        listening.cancel()
     }
 }
