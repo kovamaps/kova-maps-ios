@@ -17,11 +17,16 @@ struct OfflineMapBounds: Codable, Equatable, Sendable {
                     north: coordinates.map(\.latitude).max()!, east: longitudes.max()!)
     }
 
-    /// The box around a view's projected corners. Longitudes are unwrapped from the first corner
-    /// (`enclosing`), so a view across the antimeridian gives one box running past ±180, which is
-    /// then put on the west side, where `geometry` splits it in two.
-    static func visible(corners: [CLLocationCoordinate2D]) -> Self? {
-        guard var box = enclosing(corners) else { return nil }
+    /// The box around a view's projected corners. Longitudes are unwrapped around the camera's
+    /// centre, which is always inside the view: a world-wide view through Greenwich stays there,
+    /// and one across the antimeridian gives a box running past ±180, put on the west side,
+    /// where `geometry` splits it in two.
+    static func visible(corners: [CLLocationCoordinate2D], center: CLLocationCoordinate2D) -> Self? {
+        guard !corners.isEmpty, corners.allSatisfy(CLLocationCoordinate2DIsValid), CLLocationCoordinate2DIsValid(center)
+        else { return nil }
+        let longitudes = corners.map { center.longitude + longitude($0.longitude - center.longitude) }
+        var box = Self(south: corners.map(\.latitude).min()!, west: longitudes.min()!,
+                       north: corners.map(\.latitude).max()!, east: longitudes.max()!)
         if box.east > 180 { box.west -= 360; box.east -= 360 }
         if box.west < -360 { return nil }
         return box.isValid ? box : nil
