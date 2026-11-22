@@ -429,11 +429,14 @@ final class NavigationViewModel {
         let accuracy: CLLocationAccuracy
         /// Drawn on the route (and so may glide along it between fixes).
         let isSnapped: Bool
+        /// The trip has no speed to give (dead reckoning paused for a jam): screens show none
+        /// and work none out from the raw fixes either.
+        var speedWithheld = false
 
         static func == (a: Self, b: Self) -> Bool {
             a.coordinate.latitude == b.coordinate.latitude && a.coordinate.longitude == b.coordinate.longitude
                 && a.course == b.course && a.speed == b.speed && a.timestamp == b.timestamp
-                && a.accuracy == b.accuracy && a.isSnapped == b.isSnapped
+                && a.accuracy == b.accuracy && a.isSnapped == b.isSnapped && a.speedWithheld == b.speedWithheld
         }
     }
 
@@ -446,7 +449,8 @@ final class NavigationViewModel {
                        speed: coastPausedForJam ? -1 : (currentSpeed ?? -1),
                        timestamp: snapped == nil ? location.timestamp : max(estimateTimestamp ?? location.timestamp, location.timestamp),
                        accuracy: location.horizontalAccuracy,
-                       isSnapped: snapped != nil)
+                       isSnapped: snapped != nil,
+                       speedWithheld: coastPausedForJam)
     }
 
     /// Whether guidance tied to the route (lane arrows, the next junction) applies right now:
@@ -458,8 +462,18 @@ final class NavigationViewModel {
     /// Measured on the route by a fix within the last five seconds: what may confirm a speed
     /// limit from the route's table. Dead reckoning and vague fixes never renew the sign; its
     /// own timer takes it down through an outage.
+    /// Only on the fix that earned the match itself: the one right after it left the route is
+    /// still on it for the lane row (one rejected match is allowed there), not for the sign.
     var isMeasuredOnRoute: Bool {
-        isOnRouteForGuidance && (lastTrustedFixAt.map { clock().timeIntervalSince($0) <= 5 } ?? false)
+        isOnRouteForGuidance && offRouteStreak == 0 && untrustedStreak == 0 && lastTrustedFixAt != nil && lastTrustedFixAt == lastFixAt
+            && (lastTrustedFixAt.map { clock().timeIntervalSince($0) <= 5 } ?? false)
+    }
+
+    /// Where the last trusted fix measured the car on the route (not carried forward for
+    /// lateness, not dead reckoned): what a speed limit is looked up at.
+    var measuredRouteCoordinate: CLLocationCoordinate2D? {
+        guard isMeasuredOnRoute else { return nil }
+        return geometry.position(atAlong: measuredAlong)?.point.coordinate
     }
 
     /// Lookups for the junction ahead wait for a clean fix: a single doubtful one pauses them
@@ -970,15 +984,21 @@ final class NavigationViewModel {
         // taken anyway: the router has nothing nearer (a car park, a road missing from the map).
         // The car's place: the fix in hand if it is good, else the last good one (within 20 s).
         // With neither, there is no way to tell where the answer should start: deferred.
+        // An off-route answer is judged only by a fix from about when it was asked or later: one
+        // from before (the car has turned again since) would approve the road it has just left.
+        let judgingOffRoute = offRoute ?? allowSame
+        let notBefore = judgingOffRoute ? askedAt?.addingTimeInterval(-2) : nil
         let reference: CLLocation? = {
-            if let location = currentLocation, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= Self.poorAccuracy { return location }
-            if let reliable = lastReliableFix, clock().timeIntervalSince(reliable.timestamp) <= 20 { return reliable }
+            if let location = currentLocation, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= Self.poorAccuracy,
+               clock().timeIntervalSince(location.timestamp) <= 5, notBefore.map({ location.timestamp >= $0 }) ?? true { return location }
+            if let reliable = lastReliableFix, clock().timeIntervalSince(reliable.timestamp) <= 20,
+               notBefore.map({ reliable.timestamp >= $0 }) ?? true { return reliable }
             return nil
         }()
         if currentLocation != nil, reference == nil {
             // Only an off-route request waits for a good fix; an added stop or a refresh is
             // taken (its origin was the trusted, dead-reckoned point already).
-            if offRoute ?? allowSame { return .noFix }
+            if judgingOffRoute { return .noFix }
             return .adopt
         }
         // The router put the start on the nearest road it knows (a car park, a campus road, a

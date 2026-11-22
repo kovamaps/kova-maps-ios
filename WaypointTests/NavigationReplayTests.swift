@@ -1679,6 +1679,7 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
                                                course: -1, speed: -1, timestamp: now))
         }
         XCTAssertNotEqual(navigation.vehicle?.speed ?? -1, 20, "not the entry speed")
+        XCTAssertEqual(navigation.vehicle?.speedWithheld, true, "CarPlay works none out from the raw fixes either")
     }
 
     /// The receiver stuck on the tunnel mouth's coordinate (no speed reading) while the car
@@ -1703,5 +1704,57 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
             }
         }
         XCTAssertGreaterThan(3_500 - navigation.remainingDistance, 800, "carried on through the tunnel")
+    }
+
+    // MARK: Review round 9 (Sol)
+
+    /// Off the route, the car turns again and GPS goes vague while the router answers: the
+    /// last good fix is from before the request, so it cannot approve the answer.
+    func testOffRouteAnswerNeedsAFixFromAfterTheRequest() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        for t in 0...4 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(500 + Double(t) * 15, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: 15, timestamp: now))
+        }
+        for t in 5...12 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(560 + Double(t - 4) * 15, 0), altitude: 0, horizontalAccuracy: 120, verticalAccuracy: 50,
+                                               course: -1, speed: -1, timestamp: now))
+        }
+        let answer = RouteOption(coordinates: [at(570, 0), at(570, 1_000)], travelTime: 100, distanceMeters: 1_000, summary: "", transitSteps: [])
+        XCTAssertEqual(navigation.rerouteVerdict(for: answer, askedAt: base.addingTimeInterval(9), allowSame: false, offRoute: true), .noFix)
+        // An added stop is still taken (its origin was the trusted point).
+        XCTAssertEqual(navigation.rerouteVerdict(for: answer, askedAt: base.addingTimeInterval(9), allowSame: false, checkCourse: false, offRoute: false), .adopt)
+    }
+
+    /// The first fix past a missed ramp (one rejected match, still on the route for the lane
+    /// row) does not confirm the old road's speed limit.
+    func testFirstUnmatchedFixDoesNotConfirmTheSpeedLimit() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        for t in 0...4 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(500 + Double(t) * 20, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: 20, timestamp: now))
+        }
+        XCTAssertTrue(navigation.isMeasuredOnRoute)
+        XCTAssertNotNil(navigation.measuredRouteCoordinate)
+        now = base.addingTimeInterval(5)
+        navigation.update(with: CLLocation(coordinate: at(600, 70), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 60, speed: 20, timestamp: now))
+        XCTAssertFalse(navigation.isMeasuredOnRoute)
+        XCTAssertNil(navigation.measuredRouteCoordinate)
     }
 }

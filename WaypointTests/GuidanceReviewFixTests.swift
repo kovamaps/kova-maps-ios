@@ -236,6 +236,29 @@ final class LaneVerificationTests: XCTestCase {
         XCTAssertEqual(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace), "mapbox:straight|right*")
     }
 
+    /// A 3-degree split: the arms are within the match radius of each other up to 170 m on,
+    /// and only the trace's later points show Mapbox followed the sibling arm. Not its lanes.
+    func testShallowForkDivergingLateIsAnArmMismatch() throws {
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let angle = 3.0 * .pi / 180
+        let exit = (1...15).map { at(Double($0) * 20 * sin(angle), 300 + Double($0) * 20 * cos(angle)) }
+        let junction = at(0, 300)
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
+        let slightLanes = #"[{"valid":false,"indications":["straight"]},{"valid":true,"indications":["slight right"]}]"#
+        func body(lateShift: Double) -> Data {
+            let snapped = trace.path.map { point -> String in
+                let north = (point.latitude - junction.latitude) * 111_320
+                let shift = north > 175 ? lateShift / (111_320 * cos(point.latitude * .pi / 180)) : 0
+                return #"{"location":[\#(point.longitude - shift),\#(point.latitude)]}"#
+            }.joined(separator: ",")
+            return Data(#"{"code":"Ok","tracepoints":[\#(snapped)],"matchings":[{"legs":[{"steps":[{"intersections":[\#(node(junction, bearings: [3, 180, 355], into: 1, out: 0, lanes: slightLanes))]}]}]}]}"#.utf8)
+        }
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: body(lateShift: 14), at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .armMismatch)
+        }
+        XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: body(lateShift: 0), at: junction, trace: trace), "on its own arm all along")
+    }
+
     /// One-way streets 25 m apart in opposite directions look like a divided road; a row whose
     /// lit lane is shared with going straight is the earlier street's own, not borrowed.
     func testSharedThroughLeftRowIsNotBorrowed() throws {

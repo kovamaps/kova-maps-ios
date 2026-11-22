@@ -527,7 +527,14 @@ final class CarPlayMapViewController: UIViewController {
         // (Builds 32 to 34 took each call as a fix, got no distance or time between two
         // copies of the same one, and showed nothing.)
         var metresPerSecond = lastSpeed
-        if let vehicle, vehicle.speed >= 0 {
+        if let vehicle, vehicle.speedWithheld {
+            // The trip has no speed (paused in a tunnel jam): none shown, none worked out from
+            // the raw fixes, and the puck not run on.
+            metresPerSecond = -1
+            lastSpeed = -1
+            speedHistory.removeAll()
+            if lastFix.map({ location.timestamp > $0.timestamp }) ?? true { lastFix = location }
+        } else if let vehicle, vehicle.speed >= 0 {
             // On a trip the speed is the trip's own (`NavigationViewModel.currentSpeed`), the
             // same number the phone draws, and it keeps through dead reckoning.
             metresPerSecond = vehicle.speed

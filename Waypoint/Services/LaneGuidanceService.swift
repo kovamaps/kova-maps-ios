@@ -137,7 +137,10 @@ final class LaneGuidanceService {
     private var prefetchSignature: String?
     private var prefetchTask: Task<Void, Never>?
     /// Steps of this signature already queued or skipped, and the junctions still to warm.
+    /// Steps already looked at for prefetching (duplicates included).
     private var prefetchQueued: Set<Int> = []
+    /// The distinct junctions queued for this step: only these count toward the two.
+    private var prefetchJunctions: [CLLocationCoordinate2D] = []
     private var prefetchQueue: [Junction] = []
     private var prefetchToken: UUID?
     /// Mapbox requests under way, by junction, each with the token of the call that owns it.
@@ -287,6 +290,7 @@ final class LaneGuidanceService {
         prefetchTask = nil
         prefetchSignature = nil
         prefetchQueued = []
+        prefetchJunctions = []
         prefetchQueue = []
         for request in mapboxRequests.values { request.task.cancel() }
         mapboxRequests = [:]
@@ -334,7 +338,7 @@ final class LaneGuidanceService {
         // The network requests themselves, not only the tasks waiting on them.
         for request in mapboxRequests.values { request.task.cancel() }
         mapboxRequests = [:]
-        prefetchQueue = []; prefetchQueued = []; prefetchSignature = nil
+        prefetchQueue = []; prefetchQueued = []; prefetchJunctions = []; prefetchSignature = nil
         activeLoad = nil
         lanes = []; loaded = nil; staleRetry = nil
     }
@@ -380,13 +384,14 @@ final class LaneGuidanceService {
             // A new step, route or line: what was queued for the old one is moot.
             prefetchSignature = signature
             prefetchQueued = []
+        prefetchJunctions = []
             prefetchQueue = []
         }
-        guard prefetchQueued.count < 2 else { return }
+        guard prefetchJunctions.count < 2 else { return }
         let next = navigation.nextStep?.startCoordinate
         var j = navigation.currentStepIndex + 2
         // Junctions further than 1,200 m now are looked at again on later fixes as they close.
-        while prefetchQueued.count < 2, route.steps.indices.contains(j) {
+        while prefetchJunctions.count < 2, route.steps.indices.contains(j) {
             defer { j += 1 }
             guard !prefetchQueued.contains(j) else { continue }
             guard let distance = navigation.distanceToStep(j) else { continue }
@@ -394,10 +399,14 @@ final class LaneGuidanceService {
             guard let coordinate = route.steps[j].startCoordinate,
                   let pivot = navigation.routeIndex(ofStep: j) else { continue }
             // Distinct junctions only: two steps at one node are one row.
-            if let next, Self.metres([next.latitude, next.longitude], coordinate) < 20 { prefetchQueued.insert(j); continue }
+            // A duplicate step (of the junction being looked up, or of one already queued) is
+            // marked seen without using up one of the two.
+            let seen = ([next].compactMap { $0 } + prefetchJunctions)
+            if seen.contains(where: { Self.metres([$0.latitude, $0.longitude], coordinate) < 20 }) { prefetchQueued.insert(j); continue }
             guard let junction = Self.junction(route: route.coordinates, pivot: pivot, at: coordinate,
                                                maneuver: route.steps[j - 1].maneuver, bearing: nil) else { continue }
             prefetchQueued.insert(j)
+            prefetchJunctions.append(coordinate)
             prefetchQueue.append(junction)
         }
         guard !prefetchQueue.isEmpty, prefetchTask == nil else { return }
@@ -1082,6 +1091,11 @@ final class LaneGuidanceService {
             // side) than before it mean Mapbox followed the other arm of a fork. Retried, not
             // written off for a week.
             var before: [Double] = [], after: [Double] = [], early: [(index: Int, value: Double)] = []
+            // A shallow fork's arms may still be within the match radius of each other at 170 m
+            // (a 3-degree split is 9 m apart there): its later points are judged too, on a
+            // longer run.
+            var late: [(index: Int, value: Double)] = []
+            let gentle = angleDifference(trace.inBearing, trace.sideBearing) <= 45
             var earlyAlong: [Int: Double] = [:]
             var sentAfter = 0
             for (index, sent) in trace.path.enumerated() {
@@ -1104,6 +1118,9 @@ final class LaneGuidanceService {
                     if candidate.along > trace.pivotAlong + from, candidate.along <= trace.pivotAlong + 170 {
                         early.append((index, signed))
                         earlyAlong[index] = candidate.along
+                    } else if gentle, candidate.along > trace.pivotAlong + 170 {
+                        late.append((index, signed))
+                        earlyAlong[index] = candidate.along
                     }
                 }
             }
@@ -1122,6 +1139,13 @@ final class LaneGuidanceService {
                 var end = start
                 while offIndices.contains(end + 1) { end += 1 }
                 if let a = earlyAlong[start], let b = earlyAlong[end], b - a >= 20 { throw MapboxLaneError.armMismatch }
+            }
+            // Further on, past a shallow fork: a sustained run (40 m or more) off the arm.
+            let lateOff = Set(late.filter { abs($0.value - baseline) > 10 }.map(\.index))
+            for start in lateOff.sorted() where !lateOff.contains(start - 1) && !offIndices.contains(start - 1) {
+                var end = start
+                while lateOff.contains(end + 1) { end += 1 }
+                if let a = earlyAlong[start], let b = earlyAlong[end], b - a >= 40 { throw MapboxLaneError.armMismatch }
             }
         }
         let node = all[k].intersection

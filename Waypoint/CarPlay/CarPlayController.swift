@@ -444,7 +444,7 @@ final class CarPlayController: NSObject {
         // Where the car is on the route, not the raw fix: limits are stored along the road's
         // centreline.
         // The fix's accuracy, speed and time kept: the speed-limit expiry needs them.
-        let onRoad = navigation.matchedCoordinate.map { CLLocation(coordinate: $0, altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp) } ?? location
+        let onRoad = (navigation.measuredRouteCoordinate ?? navigation.matchedCoordinate).map { CLLocation(coordinate: $0, altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp) } ?? location
         // Every fix, even while a lookup hangs: an unconfirmed limit comes down on time.
         let trusted = navigation.isMeasuredOnRoute
         speedLimits.confirmFromTable(at: onRoad, onTrustedRoad: trusted)
