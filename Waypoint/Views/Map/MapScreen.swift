@@ -3314,6 +3314,7 @@ struct MapScreen: View {
                     .padding(.top, usesRailColumn ? max(0, Self.cornerBannerTopMargin - topSafeArea) : 0)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: speedLimitService.display?.value)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.signature)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.shownKey)
                     // Out of the way while the trip list is pulled up, as Apple's banner is.
                     .opacity(isTripListExpanded ? 0 : 1)
                     .allowsHitTesting(!isTripListExpanded)
