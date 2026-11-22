@@ -37,6 +37,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.filled.Merge
+import androidx.compose.material.icons.filled.Straight
+import androidx.compose.material.icons.filled.TurnLeft
+import androidx.compose.material.icons.filled.TurnRight
+import androidx.compose.material.icons.filled.TurnSharpLeft
+import androidx.compose.material.icons.filled.TurnSharpRight
+import androidx.compose.material.icons.filled.TurnSlightLeft
+import androidx.compose.material.icons.filled.TurnSlightRight
+import androidx.compose.material.icons.filled.UTurnLeft
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.sp
+import com.kovamaps.android.data.lanes.LaneGuidanceService
+import com.kovamaps.android.ui.map.Speedometer
 import com.kovamaps.android.ui.common.Format
 import com.kovamaps.android.ui.directions.maneuverIcon
 import com.kovamaps.android.ui.map.NavigationState
@@ -44,7 +61,15 @@ import com.kovamaps.android.ui.theme.KovaRed
 
 /** The driving screen: next turn up top, ETA strip at the bottom, map in between. */
 @Composable
-fun NavigationHud(state: NavigationState, onEnd: () -> Unit, onMute: () -> Unit, onReport: () -> Unit, onSearchAlong: () -> Unit = {}) {
+fun NavigationHud(
+    state: NavigationState,
+    onEnd: () -> Unit,
+    onMute: () -> Unit,
+    onReport: () -> Unit,
+    onSearchAlong: () -> Unit = {},
+    lanes: List<LaneGuidanceService.Lane> = emptyList(),
+    speedometer: Speedometer? = null,
+) {
     val progress = state.progress
     Box(Modifier.fillMaxSize()) {
         Surface(
@@ -54,6 +79,7 @@ fun NavigationHud(state: NavigationState, onEnd: () -> Unit, onMute: () -> Unit,
             contentColor = Color.White,
             shadowElevation = 8.dp,
         ) {
+            Column {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                 val step = progress?.nextStep ?: progress?.currentStep ?: state.route.steps.firstOrNull()
                 if (step != null) Icon(maneuverIcon(step), null, modifier = Modifier.size(44.dp))
@@ -80,9 +106,14 @@ fun NavigationHud(state: NavigationState, onEnd: () -> Unit, onMute: () -> Unit,
                     )
                 }
             }
+            if (lanes.isNotEmpty() && !state.rerouting && !state.arrived) LaneStrip(lanes)
+            }
         }
 
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            if (speedometer != null && !state.arrived) {
+                SpeedReadout(speedometer, Modifier.padding(start = 12.dp, bottom = 10.dp))
+            }
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledIconButton(onClick = onMute, colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.surface)) {
                     Icon(if (state.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, if (state.muted) "Unmute" else "Mute", tint = MaterialTheme.colorScheme.onSurface)
@@ -122,5 +153,85 @@ fun NavigationHud(state: NavigationState, onEnd: () -> Unit, onMute: () -> Unit,
     }
 }
 
-@Suppress("unused")
-private fun Modifier.placeholder() = this.background(Color.Transparent)
+/** The lanes across the road at the next maneuver, left to right; the ones to be in are bright. */
+@Composable
+private fun LaneStrip(lanes: List<LaneGuidanceService.Lane>) {
+    val lit = lanes.count { it.isRecommended }
+    Row(
+        Modifier.fillMaxWidth().background(Color(0xFF0A5C2B)).padding(horizontal = 12.dp, vertical = 8.dp)
+            .semantics(mergeDescendants = true) { contentDescription = "Use ${if (lit == 1) "the highlighted lane" else "any of the $lit highlighted lanes"} of ${lanes.size}" },
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        lanes.forEachIndexed { index, lane ->
+            if (index > 0) Box(Modifier.padding(horizontal = 5.dp).width(1.dp).height(30.dp).background(Color.White.copy(alpha = 0.3f)))
+            Row(
+                Modifier.background(if (lane.isRecommended) Color.White.copy(alpha = 0.16f) else Color.Transparent, RoundedCornerShape(8.dp)).padding(horizontal = 3.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // At most two arrows per lane; a third marking is rare and would not fit a phone.
+                lane.indications.take(2).forEach { indication ->
+                    Icon(
+                        laneIcon(indication), null,
+                        modifier = Modifier.size(if (lanes.size > 6) 22.dp else 28.dp).then(if (indication == LaneGuidanceService.Indication.MERGE_RIGHT) Modifier.scale(scaleX = -1f, scaleY = 1f) else Modifier),
+                        tint = Color.White.copy(alpha = if (lane.isRecommended) 1f else 0.38f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun laneIcon(indication: LaneGuidanceService.Indication): ImageVector = when (indication) {
+    LaneGuidanceService.Indication.LEFT -> Icons.Filled.TurnLeft
+    LaneGuidanceService.Indication.SLIGHT_LEFT -> Icons.Filled.TurnSlightLeft
+    LaneGuidanceService.Indication.SHARP_LEFT -> Icons.Filled.TurnSharpLeft
+    LaneGuidanceService.Indication.RIGHT -> Icons.Filled.TurnRight
+    LaneGuidanceService.Indication.SLIGHT_RIGHT -> Icons.Filled.TurnSlightRight
+    LaneGuidanceService.Indication.SHARP_RIGHT -> Icons.Filled.TurnSharpRight
+    LaneGuidanceService.Indication.REVERSE -> Icons.Filled.UTurnLeft
+    LaneGuidanceService.Indication.MERGE_LEFT, LaneGuidanceService.Indication.MERGE_RIGHT -> Icons.Filled.Merge
+    LaneGuidanceService.Indication.THROUGH, LaneGuidanceService.Indication.NONE -> Icons.Filled.Straight
+}
+
+/** The posted limit as a road sign, with the car's own speed beside it (red once it is over). */
+@Composable
+private fun SpeedReadout(speedometer: Speedometer, modifier: Modifier = Modifier) {
+    val limit = speedometer.limit
+    val speed = speedometer.speed
+    if (limit == null && speed == null) return
+    Row(modifier, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (limit != null) {
+            if (speedometer.unit == "mph") {
+                // The US sign: black on white, in a rounded rectangle.
+                Column(
+                    Modifier.background(Color.White, RoundedCornerShape(8.dp)).border(2.dp, Color.Black, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp)
+                        .semantics(mergeDescendants = true) { contentDescription = "Speed limit $limit miles per hour" },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text("SPEED", color = Color.Black, fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("LIMIT", color = Color.Black, fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold)
+                    Text("$limit", color = Color.Black, fontSize = 24.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold)
+                }
+            } else {
+                // Everywhere else: a number in a red ring.
+                Box(
+                    Modifier.size(56.dp).background(Color.White, CircleShape).border(5.dp, Color(0xFFD32F2F), CircleShape)
+                        .semantics(mergeDescendants = true) { contentDescription = "Speed limit $limit kilometres per hour" },
+                    contentAlignment = Alignment.Center,
+                ) { Text("$limit", color = Color.Black, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
+            }
+        }
+        if (speed != null) {
+            val over = limit != null && speed > limit
+            Column(
+                Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp)
+                    .semantics(mergeDescendants = true) { contentDescription = "Your speed $speed ${speedometer.unit}" },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text("$speed", color = if (over) KovaRed else MaterialTheme.colorScheme.onSurface, fontSize = 22.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)
+                Text(speedometer.unit, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, lineHeight = 11.sp)
+            }
+        }
+    }
+}

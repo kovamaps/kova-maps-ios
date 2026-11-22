@@ -78,6 +78,35 @@ object Geo {
         return best
     }
 
+    /**
+     * Metres from [p] to the line [line], measured to the line rather than to its vertices.
+     * Flat-earth metres about [p]: plenty at the tens of metres this is used for.
+     */
+    fun distanceToLine(p: LatLng, line: List<LatLng>): Double {
+        if (line.isEmpty()) return Double.MAX_VALUE
+        if (line.size == 1) return distance(p, line[0])
+        val mx = METRES_PER_DEGREE * cos(Math.toRadians(p.latitude))
+        var best = Double.MAX_VALUE
+        var ax = (line[0].longitude - p.longitude) * mx
+        var ay = (line[0].latitude - p.latitude) * METRES_PER_DEGREE
+        for (i in 1 until line.size) {
+            val bx = (line[i].longitude - p.longitude) * mx
+            val by = (line[i].latitude - p.latitude) * METRES_PER_DEGREE
+            val dx = bx - ax
+            val dy = by - ay
+            val len2 = dx * dx + dy * dy
+            val t = if (len2 > 0) ((-ax * dx - ay * dy) / len2).coerceIn(0.0, 1.0) else 0.0
+            val px = ax + dx * t
+            val py = ay + dy * t
+            val d = sqrt(px * px + py * py)
+            if (d < best) best = d
+            ax = bx; ay = by
+        }
+        return best
+    }
+
+    const val METRES_PER_DEGREE = 111_320.0
+
     /** Cumulative distance from the start of [path] to each vertex. */
     fun cumulativeDistances(path: List<LatLng>): DoubleArray {
         val out = DoubleArray(path.size)

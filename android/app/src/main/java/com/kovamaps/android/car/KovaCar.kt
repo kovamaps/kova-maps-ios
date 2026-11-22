@@ -80,6 +80,8 @@ class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
     var traveledIndex = 0; set(v) { field = v; draw() }
     var position: LatLng? = null; set(v) { field = v; draw() }
     var heading = 0.0
+    /** The posted limit and its unit ("mph" or "km/h"), drawn as a road sign in the corner. */
+    var speedLimit: Pair<Int, String>? = null; set(v) { if (field != v) { field = v; draw() } }
 
     override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) { container = surfaceContainer; draw() }
     override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) { container = null }
@@ -115,8 +117,40 @@ class CarMapRenderer(private val carContext: CarContext) : SurfaceCallback {
                 canvas.drawCircle(x(p), y(p), 20f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
                 canvas.drawCircle(x(p), y(p), 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(10, 132, 255) })
             }
+            speedLimit?.let { drawSpeedLimit(canvas, area, it) }
         } finally {
             surface.unlockCanvasAndPost(canvas)
+        }
+    }
+
+    /** A road sign in the bottom-left of the visible area: the US rectangle for mph, a red ring otherwise. */
+    private fun drawSpeedLimit(canvas: android.graphics.Canvas, area: Rect, limit: Pair<Int, String>) {
+        val unit = minOf(area.width(), area.height()) / 10f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; textAlign = Paint.Align.CENTER; typeface = android.graphics.Typeface.DEFAULT_BOLD }
+        val left = area.left + unit * 0.4f
+        val bottom = area.bottom - unit * 0.4f
+        if (limit.second == "mph") {
+            val sign = android.graphics.RectF(left, bottom - unit * 2.1f, left + unit * 1.6f, bottom)
+            paint.color = Color.WHITE; paint.style = Paint.Style.FILL
+            canvas.drawRoundRect(sign, unit * 0.2f, unit * 0.2f, paint)
+            paint.color = Color.BLACK; paint.style = Paint.Style.STROKE; paint.strokeWidth = unit * 0.08f
+            canvas.drawRoundRect(sign, unit * 0.2f, unit * 0.2f, paint)
+            text.textSize = unit * 0.32f
+            canvas.drawText("SPEED", sign.centerX(), sign.top + unit * 0.5f, text)
+            canvas.drawText("LIMIT", sign.centerX(), sign.top + unit * 0.85f, text)
+            text.textSize = unit * 0.95f
+            canvas.drawText("${limit.first}", sign.centerX(), sign.bottom - unit * 0.25f, text)
+        } else {
+            val radius = unit * 0.95f
+            val cx = left + radius
+            val cy = bottom - radius
+            paint.color = Color.WHITE; paint.style = Paint.Style.FILL
+            canvas.drawCircle(cx, cy, radius, paint)
+            paint.color = Color.rgb(211, 47, 47); paint.style = Paint.Style.STROKE; paint.strokeWidth = unit * 0.22f
+            canvas.drawCircle(cx, cy, radius - unit * 0.11f, paint)
+            text.textSize = unit * 0.8f
+            canvas.drawText("${limit.first}", cx, cy + unit * 0.28f, text)
         }
     }
 
@@ -266,9 +300,16 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
     private val navManager = carContext.getCarService(NavigationManager::class.java)
     private var rerouting = false
     private var arrived = false
+    // The car runs its own trip, so it takes its own speed limit and lane lookups.
+    private val guidance = carContext.graph.driveGuidance(lifecycleScope)
 
     init {
         lifecycle.addObserver(this)
+        lifecycleScope.launch {
+            guidance.speedLimitKph.collect { renderer.speedLimit = guidance.speed.display(!Format.usesMetric(), it) }
+        }
+        // Lanes land between fixes; the template is rebuilt when they do.
+        lifecycleScope.launch { guidance.lanes.collect { invalidate() } }
         navManager.setNavigationManagerCallback(object : NavigationManagerCallback {
             override fun onStopNavigation() { finishTrip() }
         })
@@ -283,6 +324,7 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         progress = p
         renderer.traveledIndex = p.segmentIndex
         renderer.position = p.snapped
+        guidance.onFix(loc, TravelMode.DRIVE, route, p)
         engine.announcement(p, spoken)?.let { voice.speak(it) }
         if (p.arrived && !arrived) {
             arrived = true
@@ -312,8 +354,18 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         } else {
             val next = p.nextStep ?: p.currentStep
             if (next != null) {
-                val step = Step.Builder(next.instruction).setManeuver(Maneuver.Builder(maneuverType(next.maneuver)).setIcon(maneuverIcon(next.maneuver)).build()).build()
-                builder.setNavigationInfo(RoutingInfo.Builder().setCurrentStep(step, distance(p.distanceToNextManeuverMeters)).build())
+                val step = Step.Builder(next.instruction).setManeuver(Maneuver.Builder(maneuverType(next.maneuver)).setIcon(maneuverIcon(next.maneuver)).build())
+                // Lanes belong to the next maneuver only; the host requires the picture with them.
+                val lanes = if (next === p.nextStep) guidance.lanes.value else emptyList()
+                if (lanes.isNotEmpty()) {
+                    lanes.forEach { lane ->
+                        val built = androidx.car.app.navigation.model.Lane.Builder()
+                        lane.indications.forEach { built.addDirection(androidx.car.app.navigation.model.LaneDirection.create(CarLanes.shape(it), lane.isRecommended)) }
+                        step.addLane(built.build())
+                    }
+                    step.setLanesImage(CarIcon.Builder(IconCompat.createWithBitmap(CarLanes.image(lanes))).build())
+                }
+                builder.setNavigationInfo(RoutingInfo.Builder().setCurrentStep(step.build(), distance(p.distanceToNextManeuverMeters)).build())
             }
             builder.setDestinationTravelEstimate(
                 TravelEstimate.Builder(distance(p.remainingMeters), androidx.car.app.model.DateTimeWithZone.create(ZonedDateTime.now().plusSeconds(p.remainingSeconds)))
@@ -361,6 +413,8 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
     }
 
     private fun finishTrip() {
+        guidance.end()
+        renderer.speedLimit = null
         navManager.navigationEnded()
         voice.shutdown()
         renderer.route = emptyList()
@@ -369,6 +423,8 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
+        guidance.end()
+        renderer.speedLimit = null
         runCatching { navManager.navigationEnded() }
         voice.shutdown()
     }

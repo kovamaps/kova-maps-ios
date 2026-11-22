@@ -28,7 +28,16 @@ class HttpException(val code: Int, val body: String) : IOException("HTTP $code: 
  * this Android package, which they verify through the `X-Android-Package` / `X-Android-Cert`
  * headers — so those go on every googleapis.com request here, in one place.
  */
-class Http(context: Context) {
+/**
+ * The slice of [Http] the lookup services need, so tests can answer for the network. Both throw
+ * [HttpException] for a non-2xx reply and [IOException] when the request could not be made.
+ */
+interface HttpFetcher {
+    suspend fun get(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 30_000): String
+    suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 30_000): String
+}
+
+class Http(context: Context) : HttpFetcher {
     private val packageName = context.packageName
     private val certSha1: String = signingSha1(context)
 
@@ -46,9 +55,6 @@ class Http(context: Context) {
         .addInterceptor(GoogleHeadersInterceptor(packageName, certSha1))
         .build()
 
-    suspend fun get(url: String, headers: Map<String, String> = emptyMap()): String =
-        execute(Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build())
-
     suspend fun postJson(url: String, body: String, headers: Map<String, String> = emptyMap()): String =
         execute(
             Request.Builder()
@@ -58,9 +64,21 @@ class Http(context: Context) {
                 .build(),
         )
 
-    private suspend fun execute(request: Request): String = withContext(Dispatchers.IO) {
+    override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String =
+        execute(Request.Builder().url(url).apply { headers.forEach { (k, v) -> header(k, v) } }.build(), timeoutMs)
+
+    override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String =
+        execute(
+            Request.Builder().url(url).post(body.toRequestBody(contentType.toMediaType()))
+                .apply { headers.forEach { (k, v) -> header(k, v) } }.build(),
+            timeoutMs,
+        )
+
+    /** [timeoutMs] bounds the whole call (connect, send and read), on top of the client's own timeouts. */
+    private suspend fun execute(request: Request, timeoutMs: Long? = null): String = withContext(Dispatchers.IO) {
         suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
+            val caller = if (timeoutMs == null) client else client.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+            val call = caller.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {

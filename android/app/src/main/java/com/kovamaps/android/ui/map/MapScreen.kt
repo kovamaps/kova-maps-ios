@@ -383,7 +383,9 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                 }
             } else {
                 navigation?.let { nav ->
-                    NavigationHud(nav, onEnd = viewModel::endNavigation, onMute = viewModel::toggleMute, onReport = { showReport = true }, onSearchAlong = { showAlong = true })
+                    val lanes by viewModel.lanes.collectAsStateWithLifecycle()
+                    val speedometer by viewModel.speedometer.collectAsStateWithLifecycle()
+                    NavigationHud(nav, onEnd = viewModel::endNavigation, onMute = viewModel::toggleMute, onReport = { showReport = true }, onSearchAlong = { showAlong = true }, lanes = lanes, speedometer = speedometer)
                     Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp)) {
                         FilledIconButton(onClick = viewModel::recenter, colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.surface)) {
                             Icon(Icons.Default.MyLocation, "Recenter", tint = MaterialTheme.colorScheme.primary)

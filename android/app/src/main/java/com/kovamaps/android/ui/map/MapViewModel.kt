@@ -67,6 +67,9 @@ sealed interface Sheet {
     data object Navigating : Sheet
 }
 
+/** Shown beside the map on a driving trip. [limit] is null when no posted limit is known for this road. */
+data class Speedometer(val speed: Int?, val limit: Int?, val unit: String)
+
 data class NavigationState(
     val destination: Place,
     val mode: TravelMode,
@@ -151,6 +154,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     private var voice: VoiceGuidance? = null
     private var spoken = HashSet<String>()
     private var engine: NavigationEngine? = null
+    private val guidance by lazy { graph.driveGuidance(viewModelScope) }
+    /** Lanes for the next maneuver, once it is close. Empty when there is nothing to show. */
+    val lanes: StateFlow<List<com.kovamaps.android.data.lanes.LaneGuidanceService.Lane>> get() = guidance.lanes
+    private val _speedometer = MutableStateFlow<Speedometer?>(null)
+    /** The car's speed and the posted limit in the rider's units, during a driving trip. */
+    val speedometer: StateFlow<Speedometer?> = _speedometer.asStateFlow()
     private var discoverCenter: LatLng? = null
     private var hasCenteredOnUser = false
 
@@ -241,6 +250,15 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleTraffic() = _trafficLayer.update { !it }
 
     // MARK: - Search
+
+    init {
+        // A limit can land (or expire) between fixes; the readout follows it at once.
+        viewModelScope.launch {
+            guidance.speedLimitKph.collect { limit ->
+                _navigation.value?.let { nav -> updateSpeedometer(nav.mode, _location.value, limit) }
+            }
+        }
+    }
 
     @OptIn(FlowPreview::class)
     private fun observeQuery() {
@@ -562,6 +580,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val next = state.copy(progress = progress, arrived = progress.arrived || state.arrived)
         _navigation.value = next
         followCamera(next, location)
+        guidance.onFix(location, state.mode, state.route, progress)
+        updateSpeedometer(state.mode, location, guidance.speedLimitKph.value)
         engine.announcement(progress, spoken)?.let { voice?.speak(it) }
         progress.reachedStopIndex?.let {
             voice?.speak("Arrived at stop ${it + 1}. Continue to the next stop.")
@@ -578,6 +598,14 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         } else if (progress.offRoute && !state.rerouting) {
             reroute(next, location)
         }
+    }
+
+    private fun updateSpeedometer(mode: TravelMode, location: Location?, limitKph: Int?) {
+        if (mode != TravelMode.DRIVE) { _speedometer.value = null; return }
+        val miles = !Format.usesMetric()
+        val limit = guidance.speed.display(miles, limitKph)
+        val current = location?.takeIf { it.hasSpeed() }?.let { Math.round(it.speed * if (miles) 2.23694f else 3.6f) }
+        _speedometer.value = Speedometer(current, limit?.first, if (miles) "mph" else "km/h")
     }
 
     private fun reroute(state: NavigationState, location: Location) {
@@ -660,6 +688,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val state = _navigation.value
         _navigation.value = null
         engine = null
+        guidance.end()
+        _speedometer.value = null
         clearTrip()
         NavigationService.stop(getApplication())
         startLocation(navigation = false)

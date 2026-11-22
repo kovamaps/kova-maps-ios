@@ -43,6 +43,25 @@ class AppGraph(context: Context) {
     val reports by lazy { TrafficReportsRepository(backend) }
     val gemini by lazy { GeminiClient(http, config.geminiApiKey) }
     val assistant by lazy { KovaAssistant(gemini, places, routes, store) }
+
+    /** Kova Tower's switch for the speed limit sign; connected when remote config is in place. */
+    @Volatile var speedLimitsAllowed: () -> Boolean = { true }
+
+    /**
+     * Speed limits and lane guidance for one trip surface. The phone and the car each take their
+     * own, on their own main-thread scope; what they learn is shared through the disk caches.
+     */
+    fun driveGuidance(scope: CoroutineScope): com.kovamaps.android.data.navigation.DriveGuidance {
+        val cache = java.io.File(context.cacheDir, "guidance")
+        return com.kovamaps.android.data.navigation.DriveGuidance(
+            scope,
+            com.kovamaps.android.data.speed.SpeedLimitService(
+                scope, http, cache, BuildConfig.MAPBOX_ACCESS_TOKEN,
+                SupabaseBackend.projectUrl(config.supabaseUrl), config.supabaseAnonKey, allowed = { speedLimitsAllowed() },
+            ),
+            com.kovamaps.android.data.lanes.LaneGuidanceService(scope, http, cache, BuildConfig.MAPBOX_ACCESS_TOKEN),
+        )
+    }
 }
 
 data class AppConfig(
