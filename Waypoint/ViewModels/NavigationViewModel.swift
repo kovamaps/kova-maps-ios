@@ -95,6 +95,7 @@ final class NavigationViewModel {
     @ObservationIgnored private var divergedSinceEntry = false
     /// Vague fixes in a row that sat well behind the dead-reckoned position.
     @ObservationIgnored private var vagueBehind = 0
+    @ObservationIgnored private var previousVague: CLLocation?
     @ObservationIgnored private var lastFixWasUsable = false
     /// The last credible course, and how much it changed from the one before (a ramp curving).
     @ObservationIgnored private var previousFixCourse: CLLocationDirection?
@@ -622,6 +623,7 @@ final class NavigationViewModel {
         beyondEntrySince = nil
         divergedSinceEntry = false
         vagueBehind = 0
+        previousVague = nil
         lastFixWasUsable = false
         previousFixCourse = nil
         courseChange = 0
@@ -1240,7 +1242,12 @@ final class NavigationViewModel {
             divergedSinceEntry = false
             // A jam in the tunnel: vague fixes that sit more than their own doubt behind the
             // dead-reckoned position twice running stop it running on at the entry speed.
-            if hasTrustedFix, coastedSinceFix > 0,
+            let repeated = previousVague.map { $0.coordinate.latitude == location.coordinate.latitude && $0.coordinate.longitude == location.coordinate.longitude } ?? false
+            previousVague = location
+            if repeated {
+                // The receiver repeating the tunnel mouth's position: not a measurement, so it
+                // neither brakes nor releases dead reckoning.
+            } else if hasTrustedFix, coastedSinceFix > 0,
                let behind = geometry.bestCandidate(for: location.coordinate,
                                                    within: max(0, trustedAlong - coastedSinceFix - accuracy)...trustedAlong),
                trustedAlong - behind.along > location.horizontalAccuracy {
@@ -1364,8 +1371,9 @@ final class NavigationViewModel {
         // Only a fork the car has already passed (within 300 m behind), and only while the gap
         // keeps growing: steady GPS drift beside an ordinary step is not a collector.
         // Anchored where a run beside the route began, so the fork stays "near" for the whole run.
+        // ...but never more than 400 m past the fork: after that the stricter regime ends.
         let anchor = beyondEntrySince != nil ? min(beyondEntryAlong, candidate.along) : candidate.along
-        let nearFork = hasGentleManeuver(between: anchor - 300, and: candidate.along)
+        let nearFork = hasGentleManeuver(between: max(anchor - 300, candidate.along - 400), and: candidate.along)
         let trustRadius = nearFork ? min(radius, 20) : radius
         // Judged on the middle of the last three seconds' offsets: vague fixes scatter across
         // the radius, and one landing inside it is not the car coming back.
@@ -1378,7 +1386,9 @@ final class NavigationViewModel {
         } else if beyondEntrySince == nil {
             beyondEntrySince = location.timestamp
             beyondEntryAlong = candidate.along
-            beyondEntryOffset = typicalOffset
+            // The baseline is the trust radius itself, so the threshold is fixed (a collector
+            // settling just past it is not measured against a high first median).
+            beyondEntryOffset = min(typicalOffset, trustRadius)
         }
         // Latched once seen, until a fix comes back inside the trust radius: noise of a metre
         // or two around the threshold must not flip it.
@@ -1391,7 +1401,7 @@ final class NavigationViewModel {
         // Inside the snap hold or beyond it: past a fork, a growing gap is evidence either way.
         let heldOnlyByHysteresis = !withinTrust && diverged
             && (beyondEntrySince.map { location.timestamp.timeIntervalSince($0) >= 2 } ?? false)
-            && hasGentleManeuver(between: min(beyondEntryAlong, candidate.along) - 300, and: candidate.along)
+            && hasGentleManeuver(between: max(min(beyondEntryAlong, candidate.along) - 300, candidate.along - 400), and: candidate.along)
         var trusted = (entering || holding) && !clear && !heldOnlyByHysteresis
         if trusted {
             evidence = []

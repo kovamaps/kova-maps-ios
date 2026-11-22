@@ -1473,7 +1473,7 @@ final class LaneGuidanceService {
             guard wanted.hasPrefix("TURN_"), !wanted.contains("SLIGHT") else { return lanes }
             let leftish: Set<Indication> = [.left, .slightLeft, .sharpLeft, .mergeLeft]
             let rightish: Set<Indication> = [.right, .slightRight, .sharpRight, .mergeRight]
-            let gentle = wanted.contains("SLIGHT") || wanted.contains("FORK") || wanted.contains("RAMP")
+            let gentle = wanted.contains("FORK") || wanted.contains("RAMP")
                 || wanted.contains("MERGE")
             let keepOn = wanted == "KEEP"
             // Each lit lane on its own: a lane lit for a movement this maneuver is not making is

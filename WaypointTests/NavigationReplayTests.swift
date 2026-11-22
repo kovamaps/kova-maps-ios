@@ -1490,7 +1490,7 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         // Stuck at ~560 m; vague fixes there, 100 m accuracy.
         for t in 1...30 {
             now = base.addingTimeInterval(Double(t))
-            navigation.update(with: CLLocation(coordinate: at(560, 10), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
+            navigation.update(with: CLLocation(coordinate: at(560 + Double(Int(t) % 3), 10), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
                                                course: -1, speed: -1, timestamp: now))
         }
         XCTAssertLessThan(3_500 - navigation.remainingDistance, 400, "not carried 600 m on at 20 m/s")
@@ -1551,7 +1551,7 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         for t in stride(from: 0.5, through: 30, by: 0.5) {
             now = base.addingTimeInterval(t)
             if t == t.rounded() {
-                navigation.update(with: CLLocation(coordinate: at(560, 10), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
+                navigation.update(with: CLLocation(coordinate: at(560 + Double(Int(t) % 3), 10), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
                                                    course: -1, speed: -1, timestamp: now))
             } else {
                 navigation.coast(at: now)

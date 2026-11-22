@@ -65,7 +65,7 @@ final class SpeedLimitService {
         // whole drive, since nothing ever confirmed or expired it.
         func reject() -> Bool {
             Self.diag("reject acc=\(location.horizontalAccuracy) age=\(now().timeIntervalSince(location.timestamp)) lim=\(speedLimitKph ?? -1)")
-            if speedLimitKph != nil, now().timeIntervalSince(confirmedAt) > Self.unjudgedFixExpiry { expire() }
+            if speedLimitKph != nil, now().timeIntervalSince(max(lastJudgedAt, confirmedAt)) > Self.unjudgedFixExpiry { expire() }
             return false
         }
         // Vague fixes (a tunnel's cell fixes) neither confirm nor keep the sign up: their clock is
