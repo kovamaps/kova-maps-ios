@@ -1931,4 +1931,34 @@ class SpeedLimitTests {
         assertTrue(!mixed.wellFormed && !mixed.cacheable && !mixed.answeredNoLimits)
         assertTrue(SpeedLimitService.decodeMapboxMatching(three.replace("\"true\"", "true")).cacheable)
     }
+
+    @Test fun aMapboxWithdrawalElsewhereLeavesALiveSignAndAsksNothingMore() = runBlocking {
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        // Mapbox's limit is on a road 2 km north of the car, not under it.
+        val match = """{"code":"Ok","matchings":[{"geometry":{"coordinates":[[-81.3790,28.5600],[-81.3790,28.5620]]},"legs":[{"annotation":{"maxspeed":[{"speed":35,"unit":"mph"}]}}]}]}"""
+        val withdrawn = """{"code":"Ok","matchings":[{"geometry":{"coordinates":[[-81.3790,28.5600],[-81.3790,28.5800]]},"legs":[{"annotation":{"maxspeed":[{"unknown":true}]}}]}]}"""
+        val mapbox = java.util.concurrent.atomic.AtomicReference(match)
+        val liveWay = """{"elements":[{"type":"way","tags":{"maxspeed":"25 mph","highway":"residential"},"geometry":[{"lat":28.5400,"lon":-81.3790},{"lat":28.5420,"lon":-81.3790}]}]}"""
+        val liveAsks = java.util.concurrent.atomic.AtomicInteger()
+        val http = object : HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String = mapbox.get()
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String =
+                if (body.contains("around")) { liveAsks.incrementAndGet(); liveWay } else """{"elements":[]}"""
+        }
+        suspend fun settle() = scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        val s = service(http, "pk.test", scope = scope)
+        clock = t0
+        s.prefetch(listOf(LatLng(28.5412, -81.3790), LatLng(28.5620, -81.3790)), 40_000.0); settle()
+        assertNull(s.localLimit(orlando))
+        s.refreshIfNeeded(Fix(orlando, 5.0, 0.0, t0))?.join()
+        assertEquals(40, s.speedLimitKph.value)
+        mapbox.set(withdrawn)
+        s.prefetch(listOf(LatLng(28.5416, -81.3790), LatLng(28.5800, -81.3790)), 26_000.0); settle()
+        // The sign came from the live lookup, not from Mapbox: it stays, and nothing more is asked.
+        assertEquals(40, s.speedLimitKph.value)
+        val asked = liveAsks.get()
+        clock = t0 + 1_000
+        s.refreshIfNeeded(Fix(orlando, 5.0, 0.0, clock))?.join()
+        assertEquals(asked, liveAsks.get())
+    }
 }

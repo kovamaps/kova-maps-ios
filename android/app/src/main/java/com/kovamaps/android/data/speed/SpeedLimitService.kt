@@ -524,7 +524,7 @@ class SpeedLimitService(
                     if (match.confirmedNoLimits) { carried = emptyList(); withdrawn = true }
                     publish(final = false)
                     // Numbers were just taken out of the table: the one on show may be one of them.
-                    if (withdrawn && previous.any { it.tier == 1 }) reconsiderSign()
+                    if (withdrawn && previous.any { it.tier == 1 }) reconsiderSign(previous)
                     val loaded = loading.await()
                     tiled = loaded.segments
                     publish(final = true)
@@ -552,17 +552,24 @@ class SpeedLimitService(
     }
 
     /**
-     * Judges the limit on show against the table as it now stands, after limits were withdrawn
-     * from it. Left alone, a withdrawn number stayed up until it expired by distance, which for a
-     * car standing still is never. What the table still says about the road under the last fix
-     * is the sign; where it says nothing the sign comes down, as it would had the table never
-     * held the number, and the throttle is let go so the very next fix, from the same spot, may
-     * ask the live sources. A lookup already out is not disturbed: its answer is not Mapbox's.
+     * Judges the limit on show against the table as it now stands, after Mapbox's limits were
+     * withdrawn from it, but only when the number on show was Mapbox's: the old table, read at
+     * the last fix, gave that number from a Mapbox line and would not have without one. A sign
+     * put up by a live lookup (the city, our database, OpenStreetMap) or by another table line
+     * is left alone, with its throttle and any lookup already out. Left alone, a withdrawn
+     * number stayed up until it expired by distance, which for a car standing still is never:
+     * so where the table now says nothing the sign comes down and the throttle is let go, so
+     * the very next fix, from the same spot, may ask the live sources.
      */
-    private fun reconsiderSign() {
-        if (_speedLimitKph.value == null) return
-        val at = lastFix?.coordinate
-        val known = at?.let { localLimit(it, if (lastFixMatched) TABLE_MATCH_METRES else UNMATCHED_TABLE_METRES) }
+    private fun reconsiderSign(previous: List<RoadSegment>) {
+        val shown = _speedLimitKph.value ?: return
+        val at = lastFix?.coordinate ?: return
+        val within = if (lastFixMatched) TABLE_MATCH_METRES else UNMATCHED_TABLE_METRES
+        val now = table
+        val before = try { table = previous; localLimit(at, within) } finally { table = now }
+        val withoutMapbox = try { table = previous.filter { it.tier != 1 }; localLimit(at, within) } finally { table = now }
+        if (before != shown || withoutMapbox == before) return
+        val known = localLimit(at, within)
         if (known != null) return accept(known, travelled, monotonicNow(), answerGeneration)
         expire()
         lastFetch = NEVER
