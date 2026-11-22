@@ -516,6 +516,11 @@ final class LaneGuidanceService {
                 await Self.rowFailsTurnCache.store(true, forKey: junction.cacheKey)
             case .noLanes:
                 lookup = .answered(nil)
+            case .armMismatch:
+                // Mapbox followed the fork's other arm: OSM is asked, and Mapbox is left alone
+                // here for a day.
+                mapboxRowWrong = true
+                await Self.rowFailsTurnCache.store(true, forKey: junction.cacheKey)
             case .notMatched:
                 mapboxUnmatched = true
             case .failed:
@@ -985,6 +990,9 @@ final class LaneGuidanceService {
         /// Something is there but not usable now (no lit lane, lanes on a node nearby but not on
         /// this one): retried later, never stored as "no lanes".
         case inconclusive
+        /// The match past the junction moved away from the route's arm: Mapbox followed the
+        /// other arm of a fork. Not asked again for a day (it would follow it again).
+        case armMismatch
     }
 
     /// The lanes Mapbox gives for the intersection at the junction, encoded for the cache as
@@ -1057,7 +1065,7 @@ final class LaneGuidanceService {
             // signed: past the junction, points moved more than 10 m further (or to the other
             // side) than before it mean Mapbox followed the other arm of a fork. Retried, not
             // written off for a week.
-            var before: [Double] = [], after: [Double] = []
+            var before: [Double] = [], after: [Double] = [], early: [Double] = []
             var sentAfter = 0
             for (index, sent) in trace.path.enumerated() {
                 guard let candidate = geometry.bestCandidate(for: sent) else { continue }
@@ -1069,13 +1077,23 @@ final class LaneGuidanceService {
                 // Positive to the right of the route's direction there.
                 let side = angleDifference(RouteGeometry.bearing(sent, snapped), (candidate.course + 90).truncatingRemainder(dividingBy: 360)) < 90 ? 1.0 : -1.0
                 let signed = moved < 0.5 ? 0 : moved * side
-                if candidate.along < trace.pivotAlong - 10 { before.append(signed) } else if candidate.along > trace.pivotAlong + 20 { after.append(signed) }
+                if candidate.along < trace.pivotAlong - 10 {
+                    before.append(signed)
+                } else if candidate.along > trace.pivotAlong + 20 {
+                    after.append(signed)
+                    if candidate.along <= trace.pivotAlong + 170 { early.append(signed) }
+                }
             }
             // Points dropped where the arms part prove nothing either way; a junction just before
             // the route ends (fewer than two points sent past it) is judged on the node alone.
             if sentAfter >= 2, after.count < 2 { throw MapboxLaneError.inconclusive }
+            // Judged over the first 150 m past the junction, where the arms part, and only on two
+            // points in a row: one noisy match on a curve is not the other arm.
             let baseline = before.isEmpty ? 0 : before.sorted()[before.count / 2]
-            if after.contains(where: { abs($0 - baseline) > 10 }) { throw MapboxLaneError.inconclusive }
+            let off = (early.isEmpty ? after : early).map { abs($0 - baseline) > 10 }
+            if zip(off, off.dropFirst()).contains(where: { $0 && $1 }) || (off.count == 1 && off[0]) {
+                throw MapboxLaneError.armMismatch
+            }
         }
         let node = all[k].intersection
         // The ways in and out must be the route's: a node on the other carriageway, or the
@@ -1216,6 +1234,7 @@ final class LaneGuidanceService {
         case lanes(String)
         case noLanes
         case notMatched
+        case armMismatch
         case failed
     }
 
@@ -1230,6 +1249,8 @@ final class LaneGuidanceService {
             return try mapboxRaw(from: data, at: coordinate, trace: trace).map { .lanes($0) } ?? .noLanes
         } catch MapboxLaneError.notMatched {
             return .notMatched
+        } catch MapboxLaneError.armMismatch {
+            return .armMismatch
         } catch {
             return .failed
         }

@@ -160,7 +160,7 @@ final class LaneVerificationTests: XCTestCase {
         }.joined(separator: ",")
         let data = Data(#"{"code":"Ok","tracepoints":[\#(snapped)],"matchings":[{"legs":[{"steps":[{"intersections":[\#(node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes))]}]}]}]}"#.utf8)
         XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace)) {
-            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive, "retried, not written off for a week")
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .armMismatch, "remembered for a day, not a week")
         }
     }
 

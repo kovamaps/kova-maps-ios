@@ -203,6 +203,8 @@ final class TripRerouter {
                     self.lastApplied = reason
                     if let adopt = self.adopt { adopt(route) } else { navigation.reroute(to: route) }
                 } else {
+                    self.staleChain = 0
+                    self.staleChainToken = UUID()
                     self.fail(reason, offRoute: offRoute, taking: carried, from: navigation)
                 }
             }
