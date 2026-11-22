@@ -692,6 +692,46 @@ final class IndoorOfflineNeighbourTests: XCTestCase {
         model.cameraChanged(center: t5, distance: 5_000)
     }
 
+    /// A gate drawn on a pier 30 m outside Terminal 5's outline (285 of 727 floor-tagged bundled
+    /// gates sit outside every outline): tapping it switches floor, whether Terminal 5 is showing
+    /// or the tap comes from Terminal 4.
+    func testDirectoryTapOnAPierGateSwitchesFloor() async throws {
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { _ in #"{"elements":[]}"# }
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        let t4 = CLLocationCoordinate2D(latitude: 40.64164, longitude: -73.78087)
+        let t5 = CLLocationCoordinate2D(latitude: 40.64646, longitude: -73.77686)
+        let pier = CLLocationCoordinate2D(latitude: 40.648315, longitude: -73.778545)   // north tip + 30 m
+        func wait(until done: @escaping () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(5)
+            while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        model.cameraChanged(center: t5, distance: 300)
+        try await wait { model.venueName == "Terminal 5" && model.selectedLevel != nil }
+        let standard = try XCTUnwrap(model.selectedLevel)
+        let other = try XCTUnwrap(model.levels.map(\.value).first { $0 != standard })
+        let gate = IndoorPOI(id: "gate:1", name: "Gate 99", category: .gate, level: other, coordinate: pier)
+        // Terminal 5 showing: switches at once.
+        model.focus(on: gate)
+        XCTAssertEqual(model.selectedLevel, other)
+        // From Terminal 4: switches once the camera lands on the gate.
+        model.cameraChanged(center: t4, distance: 300)
+        try await wait { model.venueName == "Terminal 4" }
+        model.focus(on: gate)
+        model.cameraChanged(center: pier, distance: 300)
+        try await wait { model.venueName == "Terminal 5" && model.selectedLevel == other }
+        XCTAssertEqual(model.selectedLevel, other)
+        model.cameraChanged(center: pier, distance: 5_000)
+    }
+
+    func testBelongingToATerminalReachesItsPiers() {
+        let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
+            .map { CLLocationCoordinate2D(latitude: 40.64 + $0.0 * 0.002, longitude: -73.78 + $0.1 * 0.002) }
+        XCTAssertTrue(IndoorViewModel.belongs(.init(latitude: 40.641, longitude: -73.779), to: ring))
+        XCTAssertTrue(IndoorViewModel.belongs(.init(latitude: 40.6423, longitude: -73.779), to: ring), "30 m off the wall")
+        XCTAssertFalse(IndoorViewModel.belongs(.init(latitude: 40.645, longitude: -73.779), to: ring), "300 m off")
+    }
+
     /// Fling the map off the airport over Jamaica Bay: nothing is near, so the terminal just left
     /// is cleared rather than left drawn.
     func testLeavingForAnEmptyAreaClearsTheTerminal() async throws {

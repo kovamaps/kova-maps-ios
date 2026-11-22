@@ -439,7 +439,7 @@ final class IndoorViewModel {
         rebuildPOIs()
         if newLevels != levels { levels = newLevels }
         if let pending = pendingFocus, Date() < pending.expires,
-           Self.contains(venue.footprint.coordinates, pending.coordinate),
+           Self.belongs(pending.coordinate, to: venue.footprint.coordinates) || isCameraAt(pending.coordinate),
            let floor = pending.floors.first(where: { values.contains($0) }) {
             // A directory row in another terminal: its floor, once that terminal is the venue.
             selectedLevel = floor
@@ -457,9 +457,24 @@ final class IndoorViewModel {
     /// 15 s, so a later, unrelated arrival doesn't jump floors.
     private var pendingFocus: (coordinate: CLLocationCoordinate2D, floors: [Double], expires: Date)?
 
+    /// A place belongs to a terminal when it's inside the outline or within 150 m of its wall:
+    /// piers and gates are often drawn just outside (285 of 727 floor-tagged bundled gates).
+    nonisolated static func belongs(_ coordinate: CLLocationCoordinate2D, to ring: [CLLocationCoordinate2D]) -> Bool {
+        guard ring.count >= 4 else { return false }
+        return contains(ring, coordinate) || boundaryDistance(ring, to: coordinate) < 150
+    }
+
+    /// The camera flies to a tapped row's own coordinate, so arriving there settles which
+    /// terminal it was in, whatever the outlines say.
+    private func isCameraAt(_ coordinate: CLLocationCoordinate2D) -> Bool {
+        guard let latestCenter else { return false }
+        return CLLocation(latitude: latestCenter.latitude, longitude: latestCenter.longitude)
+            .distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)) < 50
+    }
+
     /// Called when a directory row is tapped, before the camera flies there.
     func focus(on poi: IndoorPOI) {
-        if venueBoundary.count >= 4, Self.contains(venueBoundary, poi.coordinate) {
+        if venueBoundary.count >= 4, Self.belongs(poi.coordinate, to: venueBoundary) {
             pendingFocus = nil
             if let selectedLevel, poi.floors.contains(selectedLevel) { return }
             if let level = poi.floors.first(where: { Set(levels.map(\.value)).contains($0) }) { selectedLevel = level }
@@ -475,24 +490,33 @@ final class IndoorViewModel {
         let terminals = features.filter { $0.kind == .footprint && $0.subtype == "terminal" && $0.coordinates.count >= 4 }
         // One entry per physical gate; a twin mapped twice adds its floors (BOS E12 is mapped at
         // level 3 and again at 3;1). Twins in different terminals are different gates however close.
-        var kept: [(feature: IndoorFeature, name: String, levels: Set<Double>, terminal: String?)] = []
+        // Which terminal a gate is in is only worked out when it matters (a possible twin, or a
+        // repeated name), and once per gate: this runs on every camera move.
+        var terminalOf: [Int64: String?] = [:]
+        func terminal(of feature: IndoorFeature) -> String? {
+            if let known = terminalOf[feature.id] { return known }
+            let name = terminalName(for: feature, among: terminals)
+            terminalOf[feature.id] = name
+            return name
+        }
+        var kept: [(feature: IndoorFeature, name: String, levels: Set<Double>)] = []
         for feature in features where feature.kind == .gate {
             guard let name = feature.name, !name.isEmpty else { continue }
-            let terminal = terminalName(for: feature, among: terminals)
             let here = CLLocation(latitude: feature.centroid.latitude, longitude: feature.centroid.longitude)
-            if let twin = kept.firstIndex(where: { $0.name == name && $0.terminal == terminal
-                && CLLocation(latitude: $0.feature.centroid.latitude, longitude: $0.feature.centroid.longitude).distance(from: here) < 150 }) {
+            if let twin = kept.firstIndex(where: { $0.name == name
+                && CLLocation(latitude: $0.feature.centroid.latitude, longitude: $0.feature.centroid.longitude).distance(from: here) < 150
+                && terminal(of: $0.feature) == terminal(of: feature) }) {
                 kept[twin].levels.formUnion(feature.levels)
                 continue
             }
-            kept.append((feature, name, Set(feature.levels), terminal))
+            kept.append((feature, name, Set(feature.levels)))
         }
         let counts = Dictionary(kept.map { ($0.name, 1) }, uniquingKeysWith: +)
-        return kept.map { feature, name, levels, terminal in
+        return kept.map { feature, name, levels in
             var label = name
             // The terminal it's in, else the nearest within 400 m (a pier mapped outside the
             // terminal's outline still belongs to it).
-            if counts[name, default: 0] > 1, let terminal {
+            if counts[name, default: 0] > 1, let terminal = terminal(of: feature) {
                 label = "\(name) · \(terminal)"
             }
             let floors = levels.sorted()
