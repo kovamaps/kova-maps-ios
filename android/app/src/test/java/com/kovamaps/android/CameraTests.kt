@@ -734,6 +734,30 @@ class CameraTests {
         assertEquals(3, other.size)
     }
 
+    @Test fun aTollBesideAnAnnouncedGantryThatDidNotAbsorbItIsStillWarned() {
+        // Lane 900 is announced at 400 m. Then lane 50 of the same gantry arrives 125 m before
+        // it, and with it another toll, 700, 125 m beyond: 900 is merged into 50, and 700,
+        // 250 m from 50, stays a toll of its own.
+        val phone = ArrayList<String>()
+        val announcedLane = camera(CameraType.TOLL_GANTRY, metresAhead = 400.0, id = "osm:900")
+        val source = FakeCameras(announcedLane)
+        val center = CameraAlertCenter(source)
+        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = said(phone))
+        drive(center, fixes = 3)
+        assertEquals(1, phone.size)
+
+        val lowerLane = camera(CameraType.TOLL_GANTRY, metresAhead = 275.0, id = "osm:50")
+        val otherToll = camera(CameraType.TOLL_GANTRY, metresAhead = 525.0, id = "osm:700")
+        val merged = SpeedCameraService.mergingTollLanes(listOf(lowerLane, otherToll, announcedLane))
+        assertEquals("the service keeps both", listOf("osm:50", "osm:700"), merged.map { it.id })
+        // Whatever order they are published in.
+        source.cameras.value = merged.reversed()
+        drive(center, fixes = 12, from = 3)
+        assertEquals("the gantry already announced is not said again", 1, phone.size)
+        drive(center, fixes = 40, from = 15)
+        assertEquals("the toll beyond it is its own warning", 2, phone.size)
+    }
+
     @Test fun aWarningTheVoiceGaveUpOnIsNewsAgainTheNextTimeItComesUp() {
         // Every attempt is swept away: asked three times and then left alone while it is up.
         val voice = QueuedVoice()

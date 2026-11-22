@@ -89,9 +89,10 @@ class CameraAlertCenter(
         if (lastFixMs == fix.timeMs) return
         lastFixMs = fix.timeMs
 
-        val alert = SpeedCameraAlertEvaluator.evaluate(fix, cameras.cameras.value)
+        val published = cameras.cameras.value
+        val alert = SpeedCameraAlertEvaluator.evaluate(fix, published)
         _current.value = alert
-        val id = alert?.camera?.let(::identity)
+        val id = alert?.camera?.let { identity(it, published) }
         // A camera gone from the warning with its words still unheard was never announced: it
         // is news again the next time it comes up. So is one the voice gave up on.
         (unsaid + gaveUp).filter { it != id }.forEach(::forget)
@@ -133,15 +134,24 @@ class CameraAlertCenter(
     }
 
     /**
-     * The id a camera's warning is kept under. A toll within a gantry's width of one already
-     * announced is that toll, whichever lane's id it carries now.
+     * The id a camera's warning is kept under. A toll announced under one lane's id is still
+     * that toll when the lanes are merged under another: the announced id is no longer
+     * published, and this is the toll that took it in. That is the first, in the order the
+     * lanes are merged in, of the published tolls of its kind within a gantry's width of where
+     * it was announced. Any other toll nearby is a toll of its own, with its own warning.
      */
-    private fun identity(camera: SpeedCamera): String {
+    private fun identity(camera: SpeedCamera, published: List<SpeedCamera>): String {
         if (!camera.type.isToll || camera.id in announced) return camera.id
-        return announcedTolls.entries.firstOrNull { (_, known) ->
-            known.type == camera.type && Geo.distance(known.coordinate, camera.coordinate) <= SpeedCameraService.TOLL_MERGE_METERS
+        return announcedTolls.entries.firstOrNull { (id, known) ->
+            known.type == camera.type && published.none { it.id == id } && absorber(known, published)?.id == camera.id
         }?.key ?: camera.id
     }
+
+    /** The published toll an announced one was merged into, if any. */
+    private fun absorber(known: SpeedCamera, published: List<SpeedCamera>): SpeedCamera? =
+        published
+            .filter { it.type == known.type && Geo.distance(it.coordinate, known.coordinate) <= SpeedCameraService.TOLL_MERGE_METERS }
+            .minWithOrNull(SpeedCameraService.STABLE_ORDER)
 
     /** The camera was never heard: nothing is held against saying it the next time it comes up. */
     private fun forget(id: String) {

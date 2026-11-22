@@ -219,7 +219,7 @@ class SpeedCameraService(
         const val TOLL_MERGE_METERS = 150.0
         private const val NO_TOLLS = "|notolls"
         /** Nodes before ways, lower numbers first: the order one area's own merge sees them in. */
-        private val STABLE_ORDER = compareBy<SpeedCamera>({ it.id.length }, { it.id })
+        internal val STABLE_ORDER = compareBy<SpeedCamera>({ it.id.length }, { it.id })
 
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 

@@ -112,7 +112,11 @@ class VoiceGuidance(context: Context) {
     fun shutdown() {
         tts.stop()
         outcomes.abandonAll()
-        pendingOutcome = null
+        // What was still waiting for the engine will not be said either, and its caller is told
+        // so: a camera warning left unanswered would stay announced and unheard.
+        val unsaid = pendingOutcome
+        pendingText = null; pendingOutcome = null
+        unsaid?.invoke(false)
         audioManager.abandonAudioFocusRequest(focusRequest)
         // Lets go of the engine's service: without it every trip leaks a binding.
         tts.shutdown()
