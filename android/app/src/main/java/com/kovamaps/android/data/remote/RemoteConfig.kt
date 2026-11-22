@@ -6,6 +6,9 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.net.URI
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -49,8 +52,17 @@ data class RemoteConfig(
         val startsAt: Instant? = null,
         val endsAt: Instant? = null,
     ) {
-        /** A stable identity for "the user dismissed this one": editing the text shows it again. */
-        val dismissalKey: String get() = "$title|$body|${startsAt?.epochSecond ?: 0}"
+        /**
+         * A stable identity for "the user dismissed this one": editing the text or the start
+         * shows it again. A JSON array, so no title can run into a body and look like another
+         * banner, and the start is kept whole, fractions of a second included.
+         */
+        val dismissalKey: String
+            get() = buildJsonArray {
+                add(JsonPrimitive(title))
+                add(JsonPrimitive(body))
+                add(startsAt?.let { JsonPrimitive(it.toString()) } ?: JsonNull)
+            }.toString()
 
         /** `starts_at <= now < ends_at`, a null bound being open; an empty banner is never live. */
         fun isLive(now: Instant): Boolean {
@@ -74,16 +86,18 @@ data class RemoteConfig(
     )
 
     /**
-     * Each switch with the key Tower stores it under. [pausesInMaintenance] marks the features
-     * that talk to our servers: maintenance pauses those. It does not silence the voice, hide the
-     * speed limit, strip the route colours or blank the car screen. Those follow only their own
-     * switch, so a maintenance flag can never take guidance away from someone mid-drive.
+     * Each switch this build reads, with the key Tower stores it under. Tower has others
+     * (`feedback`, `incident_feeds`) for features Android does not have; they are not listed, so
+     * the check-in never claims a switch reaches this build when it does not.
+     *
+     * [pausesInMaintenance] marks the features that talk to our servers: maintenance pauses
+     * those. It does not silence the voice, hide the speed limit, strip the route colours or
+     * blank the car screen. Those follow only their own switch, so a maintenance flag can never
+     * take guidance away from someone mid-drive.
      */
     enum class Feature(val key: String, val pausesInMaintenance: Boolean) {
         INDOOR_MAPS("indoor_maps", true),
         TRAFFIC_REPORTS("traffic_reports", true),
-        FEEDBACK("feedback", true),
-        INCIDENT_FEEDS("incident_feeds", true),
         SYNC("sync", true),
         TRANSIT("transit", true),
         SPEED_LIMITS("speed_limits", false),
@@ -110,9 +124,25 @@ data class RemoteConfig(
         return if (own != null && own.isLive(now)) own else globalAnnouncement
     }
 
-    /** Whether a feature may run: neither Tower's global switch nor its Android one says false. */
-    fun allows(feature: Feature): Boolean {
-        if (feature.pausesInMaintenance && maintenance.enabled) return false
+    /**
+     * The next moment after [now] at which a banner's window opens or closes, or null when
+     * nothing is scheduled: the screen re-evaluates then instead of polling a clock.
+     */
+    fun nextAnnouncementChange(now: Instant): Instant? =
+        listOfNotNull(globalAnnouncement, platformOverride?.announcement)
+            .filter { it.enabled }
+            .flatMap { listOfNotNull(it.startsAt, it.endsAt) }
+            .filter { it.isAfter(now) }
+            .minOrNull()
+
+    /**
+     * Whether a feature may run: neither Tower's global switch nor its Android one says false,
+     * and the app is not in maintenance. [maintenanceConfirmed] false leaves maintenance out: a
+     * maintenance flag read from the copy on disk pauses nothing until Tower repeats it during
+     * this launch (see [RemoteFlags]). An explicit `false` switch applies either way.
+     */
+    fun allows(feature: Feature, maintenanceConfirmed: Boolean = true): Boolean {
+        if (maintenanceConfirmed && feature.pausesInMaintenance && maintenance.enabled) return false
         if (feature.key in disabledFeatures) return false
         return platformOverride?.disabledFeatures?.contains(feature.key) != true
     }
@@ -141,70 +171,201 @@ data class RemoteConfig(
 
         val NORMAL = RemoteConfig()
 
+        /** A parsed reply: the config to use, and whether Tower actually said anything in it. */
+        data class Reply(
+            val config: RemoteConfig,
+            /** How many known keys were read whole, with nothing kept from the last good copy. */
+            val parsedKeys: Int,
+        )
+
+        /** [parseReply] with nothing to fall back on: a key that does not parse takes its default. */
+        fun parse(text: String): RemoteConfig? = parseReply(text, previous = null)?.config
+
         /**
          * Builds a config from the REST response: an array of `{key, value}` rows. Unknown keys
          * are ignored and each known key is read on its own, so one bad value can't spoil the
          * rest. Null only when the response is not a JSON array at all.
+         *
+         * A key that is missing takes its default. A key that is there but does not parse (the
+         * wrong shape, a switch that is not a JSON boolean, a version that is not digits and
+         * dots, a date that is not a date) keeps its value from [previous], the last good copy,
+         * so a broken row can neither lift a minimum version nor switch something back on.
          */
-        fun parse(text: String): RemoteConfig? {
+        fun parseReply(text: String, previous: RemoteConfig?): Reply? {
             val rows = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonArray ?: return null
+            val last = previous ?: NORMAL
             var config = RemoteConfig()
+            // Per key: true when the row was read whole, false when anything in it was kept.
+            val readWhole = HashMap<String, Boolean>()
             for (row in rows) {
                 val obj = row as? JsonObject ?: continue
                 val key = obj["key"].string() ?: continue
-                val value = obj["value"] as? JsonObject ?: continue
+                val value = obj["value"] as? JsonObject
+                var whole = true
+                fun <T> T.kept(): T = also { whole = false }
                 config = when (key) {
-                    "maintenance" -> config.copy(globalMaintenance = maintenance(value))
-                    "min_version" -> config.copy(
-                        minimumVersion = MinimumVersion(
-                            android = value[PLATFORM].string()?.takeIf { it.isNotEmpty() },
-                            message = value["message"].string().orEmpty(),
-                        ),
-                    )
-                    "latest_version" -> config.copy(
-                        latestVersion = LatestVersion(
-                            android = value[PLATFORM].string()?.takeIf { it.isNotEmpty() },
-                            message = value["message"].string().orEmpty(),
-                            storeUrl = (value["store_urls"] as? JsonObject)?.get(PLATFORM).string()?.let(::webUrl),
-                        ),
-                    )
-                    "features" -> config.copy(disabledFeatures = explicitlyOff(value))
-                    "announcement" -> config.copy(globalAnnouncement = announcement(value))
+                    "maintenance" -> config.copy(globalMaintenance = value?.let(::maintenance) ?: last.globalMaintenance.kept())
+                    "min_version" -> config.copy(minimumVersion = value?.let(::minimumVersion) ?: last.minimumVersion.kept())
+                    "latest_version" -> config.copy(latestVersion = value?.let(::latestVersion) ?: last.latestVersion.kept())
+                    "features" -> {
+                        val switches = value?.let { switches(it, last.disabledFeatures) }
+                        if (switches?.whole != true) whole = false
+                        config.copy(disabledFeatures = switches?.off ?: last.disabledFeatures)
+                    }
+                    "announcement" -> config.copy(globalAnnouncement = value?.let(::announcement) ?: last.globalAnnouncement.kept())
                     "platform_overrides" -> {
-                        // Only our own platform's entry; anything malformed in it is ignored piece by piece.
-                        val own = value[PLATFORM] as? JsonObject ?: continue
+                        val own = value?.get(PLATFORM)
+                        val entry = own as? JsonObject
                         config.copy(
-                            platformOverride = PlatformOverride(
-                                disabledFeatures = (own["features"] as? JsonObject)?.let(::explicitlyOff).orEmpty(),
-                                maintenance = (own["maintenance"] as? JsonObject)?.let(::maintenance) ?: Maintenance(),
-                                announcement = (own["announcement"] as? JsonObject)?.let(::announcement) ?: Announcement(),
-                            ),
+                            platformOverride = when {
+                                value == null -> last.platformOverride.kept()
+                                // No entry for Android: the global values stand.
+                                own == null || own is JsonNull -> null
+                                entry == null -> last.platformOverride.kept()
+                                else -> {
+                                    val before = last.platformOverride ?: PlatformOverride()
+                                    // Each piece on its own: missing is its default, broken keeps the last good one.
+                                    fun <T> piece(name: String, default: T, kept: T, read: (JsonObject) -> T?): T {
+                                        val raw = entry[name]
+                                        if (raw == null || raw is JsonNull) return default
+                                        return (raw as? JsonObject)?.let(read) ?: kept.kept()
+                                    }
+                                    PlatformOverride(
+                                        disabledFeatures = piece("features", emptySet(), before.disabledFeatures) { f ->
+                                            switches(f, before.disabledFeatures).also { if (!it.whole) whole = false }.off
+                                        },
+                                        maintenance = piece("maintenance", Maintenance(), before.maintenance, ::maintenance),
+                                        announcement = piece("announcement", Announcement(), before.announcement, ::announcement),
+                                    )
+                                }
+                            },
                         )
                     }
-                    else -> config
+                    else -> continue
                 }
+                readWhole[key] = whole
             }
-            return config
+            return Reply(config, readWhole.count { it.value })
         }
 
-        private fun maintenance(value: JsonObject) = Maintenance(
-            enabled = value["enabled"].bool() ?: false,
-            message = value["message"].string().orEmpty(),
-        )
+        private fun minimumVersion(value: JsonObject): MinimumVersion? {
+            val version = version(value[PLATFORM]) ?: return null
+            return MinimumVersion(android = version.value, message = value["message"].string().orEmpty())
+        }
 
-        private fun announcement(value: JsonObject) = Announcement(
-            enabled = value["enabled"].bool() ?: false,
-            title = value["title"].string().orEmpty(),
-            body = value["body"].string().orEmpty(),
-            level = level(value["level"].string()),
-            url = value["url"].string()?.let(::webUrl),
-            startsAt = value["starts_at"].string()?.let(::date),
-            endsAt = value["ends_at"].string()?.let(::date),
-        )
+        private fun latestVersion(value: JsonObject): LatestVersion? {
+            val version = version(value[PLATFORM]) ?: return null
+            return LatestVersion(
+                android = version.value,
+                message = value["message"].string().orEmpty(),
+                storeUrl = (value["store_urls"] as? JsonObject)?.get(PLATFORM).string()?.let(::webUrl),
+            )
+        }
 
-        /** Only a real JSON `false` switches something off; `"no"`, `0` and `null` do not. */
-        private fun explicitlyOff(switches: JsonObject): Set<String> =
-            switches.filterValues { it.bool() == false }.keys
+        /**
+         * The same rows [parse] reads, for the copy kept on disk. What is stored is the config
+         * in force, kept values included, not Tower's raw text: a broken row must not replace
+         * the last good one on disk either. Keys at their default are left out.
+         */
+        fun encode(config: RemoteConfig): String = buildJsonArray {
+            fun row(key: String, value: JsonObject) = add(buildJsonObject { put("key", key); put("value", value) })
+            fun maintenance(m: Maintenance) = buildJsonObject { put("enabled", m.enabled); put("message", m.message) }
+            fun switches(off: Set<String>) = buildJsonObject { off.sorted().forEach { put(it, false) } }
+            fun announcement(a: Announcement) = buildJsonObject {
+                put("enabled", a.enabled)
+                put("title", a.title)
+                put("body", a.body)
+                put("level", a.level.name.lowercase())
+                put("url", a.url)
+                put("starts_at", a.startsAt?.toString())
+                put("ends_at", a.endsAt?.toString())
+            }
+            if (config.globalMaintenance != Maintenance()) row("maintenance", maintenance(config.globalMaintenance))
+            if (config.minimumVersion != MinimumVersion()) {
+                row("min_version", buildJsonObject { put(PLATFORM, config.minimumVersion.android); put("message", config.minimumVersion.message) })
+            }
+            if (config.latestVersion != LatestVersion()) {
+                row("latest_version", buildJsonObject {
+                    put(PLATFORM, config.latestVersion.android)
+                    put("message", config.latestVersion.message)
+                    config.latestVersion.storeUrl?.let { put("store_urls", buildJsonObject { put(PLATFORM, it) }) }
+                })
+            }
+            if (config.disabledFeatures.isNotEmpty()) row("features", switches(config.disabledFeatures))
+            if (config.globalAnnouncement != Announcement()) row("announcement", announcement(config.globalAnnouncement))
+            config.platformOverride?.let { own ->
+                row("platform_overrides", buildJsonObject {
+                    put(PLATFORM, buildJsonObject {
+                        put("features", switches(own.disabledFeatures))
+                        put("maintenance", maintenance(own.maintenance))
+                        put("announcement", announcement(own.announcement))
+                    })
+                })
+            }
+        }.toString()
+
+        /** Null when `enabled` is there and is not a JSON boolean; a missing one is off. */
+        private fun maintenance(value: JsonObject): Maintenance? {
+            val enabled = flag(value["enabled"]) ?: return null
+            return Maintenance(enabled = enabled, message = value["message"].string().orEmpty())
+        }
+
+        /** Null when `enabled` is not a JSON boolean or a bound is there and is not a date. */
+        private fun announcement(value: JsonObject): Announcement? {
+            val enabled = flag(value["enabled"]) ?: return null
+            val startsAt = bound(value["starts_at"]) ?: return null
+            val endsAt = bound(value["ends_at"]) ?: return null
+            return Announcement(
+                enabled = enabled,
+                title = value["title"].string().orEmpty(),
+                body = value["body"].string().orEmpty(),
+                level = level(value["level"].string()),
+                url = value["url"].string()?.let(::webUrl),
+                startsAt = startsAt.value,
+                endsAt = endsAt.value,
+            )
+        }
+
+        /** A value that was read, null included; a null [Read] itself means "did not parse". */
+        private class Read<T>(val value: T)
+
+        /** A missing or null flag is false; anything but a JSON boolean does not parse. */
+        private fun flag(raw: JsonElement?): Boolean? =
+            if (raw == null || raw is JsonNull) false else raw.bool()
+
+        /** A missing, null or empty version is "none"; otherwise it must be digits and dots. */
+        private fun version(raw: JsonElement?): Read<String?>? {
+            if (raw == null || raw is JsonNull) return Read(null)
+            val text = raw.string() ?: return null
+            if (text.isEmpty()) return Read(null)
+            return if (versionParts(text) != null) Read(text) else null
+        }
+
+        /** A missing or null bound is open; otherwise it must be an ISO-8601 date. */
+        private fun bound(raw: JsonElement?): Read<Instant?>? {
+            if (raw == null || raw is JsonNull) return Read(null)
+            return raw.string()?.let(::date)?.let { Read(it) }
+        }
+
+        private class Switches(val off: Set<String>, val whole: Boolean)
+
+        /**
+         * Only a real JSON `false` switches something off and only a real `true` switches it
+         * on. Anything else (`"false"`, `0`, `null`) is not an answer, so that switch stays as
+         * [before] had it: off if it was explicitly off, otherwise on.
+         */
+        private fun switches(value: JsonObject, before: Set<String>): Switches {
+            val off = HashSet<String>()
+            var whole = true
+            for ((key, raw) in value) {
+                when (raw.bool()) {
+                    false -> off += key
+                    true -> Unit
+                    null -> { whole = false; if (key in before) off += key }
+                }
+            }
+            return Switches(off, whole)
+        }
 
         fun level(raw: String?): Level = when (raw) {
             "warning" -> Level.WARNING
@@ -227,11 +388,14 @@ data class RemoteConfig(
             return false
         }
 
+        /**
+         * The numbers between the dots, or null for anything that is not a version: other
+         * characters, or an empty component (`1..2`, `.5`, `1.`), which is a typo and not a zero.
+         */
         fun versionParts(raw: String): List<Long>? {
             val s = raw.trim()
             if (s.isEmpty() || s.any { it != '.' && it !in '0'..'9' }) return null
-            val parts = s.split('.').filter { it.isNotEmpty() }.map { it.toLongOrNull() ?: return null }
-            return parts.takeIf { it.isNotEmpty() }
+            return s.split('.').map { it.toLongOrNull() ?: return null }
         }
 
         /** ISO-8601 with an offset or `Z`, with or without fractional seconds. */
@@ -268,15 +432,24 @@ data class RemoteMessage(
         /** How many shown ids the device remembers. */
         const val SHOWN_CAP = 500
 
+        /** Rows per request; a full page means there may be more behind it. */
+        const val PAGE_SIZE = 20
+
         private val UUID_PATTERN = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
         /** The id in canonical lower-case form, or null when it is not a UUID. */
         fun uuid(raw: String): String? = raw.trim().lowercase().takeIf { UUID_PATTERN.matches(it) }
 
+        /** One page of the messages request: the usable rows, and how many rows came back at all. */
+        data class Page(val messages: List<RemoteMessage>, val rows: Int)
+
         /** Usable rows, oldest first. Anything that is not a list of rows gives no messages. */
-        fun parse(text: String): List<RemoteMessage> {
-            val rows = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonArray ?: return emptyList()
-            return rows.mapNotNull { row ->
+        fun parse(text: String): List<RemoteMessage> = parsePage(text)?.messages.orEmpty()
+
+        /** Null when the reply is not a list of rows at all. */
+        fun parsePage(text: String): Page? {
+            val rows = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonArray ?: return null
+            val messages = rows.mapNotNull { row ->
                 val obj = row as? JsonObject ?: return@mapNotNull null
                 RemoteMessage(
                     id = obj["id"].string()?.let(::uuid) ?: return@mapNotNull null,
@@ -287,6 +460,7 @@ data class RemoteMessage(
                     createdAt = obj["created_at"].string()?.let(RemoteConfig::date) ?: Instant.EPOCH,
                 )
             }.distinctBy { it.id }.sortedBy { it.createdAt }
+            return Page(messages, rows.size)
         }
 
         /** The messages not yet shown on this device, in the order given (oldest first). */
@@ -304,8 +478,8 @@ data class RemoteMessage(
 /** What this build tells Tower about itself at check-in (`report_client`, contract section 3). */
 object ClientCheckIn {
     /**
-     * Every `app_config` key and feature switch this build reads, so Tower can show which builds
-     * a switch actually reaches before someone flips it.
+     * Every `app_config` key and feature switch this build reads, and no other, so Tower can show
+     * which builds a switch actually reaches before someone flips it.
      */
     val configKeys: List<String> =
         listOf("maintenance", "min_version", "latest_version", "announcement", "platform_overrides") +

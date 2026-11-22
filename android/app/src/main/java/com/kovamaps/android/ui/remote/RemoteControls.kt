@@ -40,21 +40,30 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kovamaps.android.data.remote.RemoteConfig
 import com.kovamaps.android.data.remote.RemoteConfigService
@@ -63,7 +72,15 @@ import com.kovamaps.android.data.remote.RemoteState
 import com.kovamaps.android.ui.theme.KovaOrange
 import com.kovamaps.android.ui.theme.KovaRed
 import kotlinx.coroutines.delay
+import java.time.Duration
 import java.time.Instant
+
+/**
+ * How far below the status bar Tower's banner and update nudge reach, gap included; zero when
+ * neither is showing. Anything the hosted screen pins to the top of the map adds this as top
+ * padding so it sits under the notices instead of behind them.
+ */
+val LocalTopNoticeInset = compositionLocalOf { 0.dp }
 
 /**
  * Hosts the app under Kova Tower's controls. "Update required" and maintenance replace
@@ -76,13 +93,7 @@ import java.time.Instant
 fun RemoteControlsHost(service: RemoteConfigService, navigating: Boolean, content: @Composable () -> Unit) {
     val state by service.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    // An announcement's window opens and closes on its own, with no new config arriving.
-    val now by produceState(Instant.now()) {
-        while (true) {
-            delay(30_000)
-            value = Instant.now()
-        }
-    }
+    val now = rememberAnnouncementClock(state.config)
 
     when (state.gate(service.appVersion, navigating)) {
         RemoteState.Gate.UPDATE -> GateScreen(
@@ -104,14 +115,20 @@ fun RemoteControlsHost(service: RemoteConfigService, navigating: Boolean, conten
             )
         }
         null -> Box(Modifier.fillMaxSize()) {
-            content()
             val announcement = state.liveAnnouncement(now, navigating)
             val nudge = state.showsUpdateNudge(service.appVersion, navigating)
-            if (announcement != null || nudge) {
+            val notices = announcement != null || nudge
+            val density = LocalDensity.current
+            var noticesHeight by remember { mutableStateOf(0.dp) }
+            CompositionLocalProvider(LocalTopNoticeInset provides if (notices) noticesHeight + NOTICE_GAP else 0.dp) {
+                content()
+            }
+            if (notices) {
                 // The end padding leaves the map's own buttons in the top corner reachable.
                 Column(
-                    Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 12.dp, end = 72.dp, top = 12.dp).widthIn(max = 520.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(start = 12.dp, end = 72.dp, top = 12.dp).widthIn(max = 520.dp)
+                        .onSizeChanged { noticesHeight = with(density) { it.height.toDp() } },
+                    verticalArrangement = Arrangement.spacedBy(NOTICE_GAP),
                 ) {
                     announcement?.let { a ->
                         NoticeCard(
@@ -145,6 +162,33 @@ fun RemoteControlsHost(service: RemoteConfigService, navigating: Boolean, conten
             }
         }
     }
+}
+
+private val NOTICE_GAP: Dp = 8.dp
+
+/**
+ * The time an announcement's window is judged against. A window opens and closes on its own,
+ * with no new config arriving, so the clock is read again exactly when the next `starts_at` or
+ * `ends_at` passes (a window shorter than any polling interval is still shown) and every time
+ * the app comes back to the foreground (the time it held while away is stale).
+ */
+@Composable
+private fun rememberAnnouncementClock(config: RemoteConfig): Instant {
+    var now by remember { mutableStateOf(Instant.now()) }
+    LifecycleStartEffect(Unit) {
+        now = Instant.now()
+        onStopOrDispose { }
+    }
+    LaunchedEffect(config, now) {
+        val next = config.nextAnnouncementChange(now) ?: return@LaunchedEffect
+        // In steps of a minute at most, so a clock that was set meanwhile is noticed too.
+        val wait = Duration.between(Instant.now(), next).toMillis().coerceIn(0, 60_000)
+        delay(wait)
+        // Short of the boundary only by the rounding of the wait: call it reached, or the
+        // window would open a recomposition late. Short by more, the clock moved: wait again.
+        now = Instant.now().let { read -> if (read.isBefore(next) && Duration.between(read, next).toMillis() < 50) next else read }
+    }
+    return now
 }
 
 @Composable

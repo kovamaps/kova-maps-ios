@@ -104,7 +104,7 @@ class SyncCoordinator(
         val account = _account.value ?: return
         if (!backend.isConfigured) return
         // Tower's switch (or maintenance): no pull and no push. Local edits wait for the next pass.
-        if (!RemoteFlags.allows(RemoteConfig.Feature.SYNC)) return
+        if (!allowed) return
         if (passMutex.isLocked) {
             needsAnotherPass = true
             return
@@ -112,17 +112,27 @@ class SyncCoordinator(
         passMutex.withLock {
             do {
                 needsAnotherPass = false
-                if (!RemoteFlags.allows(RemoteConfig.Feature.SYNC)) return
+                if (!allowed) return
                 _status.value = Status.Syncing
                 try {
                     if (!store.loaded.value) store.loaded.first { it }
+                    // Asked again after every wait: the switch can go off (or maintenance come
+                    // on) while a step is suspended, and a pass that started allowed must not
+                    // then start a request.
+                    if (!allowed) return paused()
                     val remote = backend.pull(account.id)
-                    if (_account.value?.id != account.id) return
+                    if (_account.value?.id != account.id) return paused()
+                    // A pull that was already in the air is let finish; nothing is done with it.
+                    if (!allowed) return paused()
                     val local = SyncSnapshot(store.favorites.value, store.recents.value, LocalStore.isoNow())
                     val base = store.syncBase(account.id)
                     val merged = SyncSnapshot.merged(local, remote, base, LocalStore.isoNow())
                     if (!merged.hasSameContent(local)) store.applySynced(merged.favorites, merged.recents)
-                    if (!merged.hasSameContent(remote)) backend.push(merged, account.id)
+                    if (!merged.hasSameContent(remote)) {
+                        // The base is left as it was, so the next allowed pass merges and pushes this again.
+                        if (!allowed) return paused()
+                        backend.push(merged, account.id)
+                    }
                     store.saveSyncBase(account.id, merged)
                     _status.value = Status.Idle
                 } catch (e: Exception) {
@@ -131,5 +141,13 @@ class SyncCoordinator(
                 }
             } while (needsAnotherPass)
         }
+    }
+
+    /** Tower's `sync` switch, with maintenance once Tower has confirmed it this launch. */
+    private val allowed: Boolean get() = RemoteFlags.allows(RemoteConfig.Feature.SYNC)
+
+    /** A pass that stops part-way is not an error and must not leave "Syncing" on screen. */
+    private fun paused() {
+        _status.value = Status.Idle
     }
 }

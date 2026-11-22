@@ -37,8 +37,10 @@ data class Account(val id: String, val email: String?, val displayName: String?,
  * Sign-in is the browser PKCE flow: Supabase opens Google in a Custom Tab and comes back to
  * `com.kovamaps.android://login-callback`, so no Android OAuth client has to exist in Google
  * Cloud for it to work. That URL must be in the project's Auth redirect allow-list.
+ *
+ * Open, with the members its callers gate on open, so tests can answer for the server.
  */
-class SupabaseBackend(config: AppConfig) {
+open class SupabaseBackend(config: AppConfig) {
     // If the SDK can't start (no session storage, a bad config), accounts switch off instead of the app crashing.
     val client: SupabaseClient? = projectUrl(config.supabaseUrl)?.takeIf { config.supabaseAnonKey.isNotBlank() }?.let { url -> runCatching {
         createSupabaseClient(url, config.supabaseAnonKey) {
@@ -56,14 +58,14 @@ class SupabaseBackend(config: AppConfig) {
         }
     }.onFailure { android.util.Log.w("Kova", "Supabase disabled: ${it.message}") }.getOrNull() }
 
-    val isConfigured: Boolean get() = client != null
+    open val isConfigured: Boolean get() = client != null
 
-    val sessionStatus: Flow<SessionStatus> get() = client?.auth?.sessionStatus ?: emptyFlow()
+    open val sessionStatus: Flow<SessionStatus> get() = client?.auth?.sessionStatus ?: emptyFlow()
 
-    fun currentAccount(): Account? = client?.auth?.currentUserOrNull()?.toAccount()
+    open fun currentAccount(): Account? = client?.auth?.currentUserOrNull()?.toAccount()
 
     /** The signed-in user's bearer token for plain REST calls, or null when signed out. */
-    fun accessToken(): String? = client?.auth?.currentAccessTokenOrNull()
+    open fun accessToken(): String? = client?.auth?.currentAccessTokenOrNull()
 
     private fun UserInfo.toAccount(): Account {
         val meta = userMetadata
@@ -97,7 +99,7 @@ class SupabaseBackend(config: AppConfig) {
 
     // MARK: - Sync
 
-    suspend fun pull(accountId: String): SyncSnapshot {
+    open suspend fun pull(accountId: String): SyncSnapshot {
         val client = client ?: throw SyncNotConfigured()
         val rows = client.from("sync_snapshots")
             .select(Columns.list("user_id", "favorites", "recents", "updated_at")) { filter { eq("user_id", accountId) }; limit(1) }
@@ -106,7 +108,7 @@ class SupabaseBackend(config: AppConfig) {
         return SyncSnapshot(row.favorites, row.recents, row.updatedAt)
     }
 
-    suspend fun push(snapshot: SyncSnapshot, accountId: String) {
+    open suspend fun push(snapshot: SyncSnapshot, accountId: String) {
         val client = client ?: throw SyncNotConfigured()
         client.from("sync_snapshots").upsert(
             SyncRow(userId = accountId, favorites = snapshot.favorites, recents = snapshot.recents, updatedAt = snapshot.updatedAt),
@@ -125,7 +127,7 @@ class SupabaseBackend(config: AppConfig) {
         @SerialName("created_at") val createdAt: String,
     )
 
-    suspend fun trafficReports(minLat: Double, maxLat: Double, minLng: Double, maxLng: Double, sinceIso: String): List<TrafficReportRow> {
+    open suspend fun trafficReports(minLat: Double, maxLat: Double, minLng: Double, maxLng: Double, sinceIso: String): List<TrafficReportRow> {
         val client = client ?: throw SyncNotConfigured()
         return client.from("traffic_reports").select {
             filter {
@@ -138,18 +140,18 @@ class SupabaseBackend(config: AppConfig) {
         }.decodeList()
     }
 
-    suspend fun postTrafficReport(kind: String, latitude: Double, longitude: Double, createdAtIso: String) {
+    open suspend fun postTrafficReport(kind: String, latitude: Double, longitude: Double, createdAtIso: String) {
         val client = client ?: throw SyncNotConfigured()
         val userId = client.auth.currentUserOrNull()?.id ?: throw IllegalStateException("Sign in to report")
         client.from("traffic_reports").insert(TrafficReportRow(userId = userId, kind = kind, latitude = latitude, longitude = longitude, createdAt = createdAtIso))
     }
 
-    suspend fun deleteTrafficReport(id: String) {
+    open suspend fun deleteTrafficReport(id: String) {
         val client = client ?: throw SyncNotConfigured()
         client.from("traffic_reports").delete { filter { eq("id", id) } }
     }
 
-    suspend fun flagTrafficReport(id: String) {
+    open suspend fun flagTrafficReport(id: String) {
         val client = client ?: throw SyncNotConfigured()
         val userId = client.auth.currentUserOrNull()?.id ?: return
         client.from("traffic_report_flags").upsert(buildJsonObject { put("report_id", id); put("flagged_by", userId) }) { ignoreDuplicates = true }

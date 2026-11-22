@@ -3,15 +3,18 @@ package com.kovamaps.android.data.remote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.IOException
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /** What this install tells Tower about itself. */
@@ -24,16 +27,26 @@ data class ClientReport(
     val configKeys: List<String>,
 )
 
+/** One page of the messages request and the account whose token it was sent with (null: the anon key). */
+data class MessagesReply(val body: String, val accountId: String?)
+
 /** The four requests of the contract. Every one may throw; the service treats that as "no news". */
 interface RemoteTransport {
     val isConfigured: Boolean
     /** Body of `GET /app_config?select=key,value`. */
     suspend fun config(): String
-    /** Body of `GET /app_messages?...&limit=20`. */
-    suspend fun messages(): String
+    /**
+     * `GET /app_messages?...&order=created_at.asc,id.asc&limit=20`, starting [offset] rows in.
+     * Row-level security decides the rows by who asks, so the reply says who that was.
+     */
+    suspend fun messages(offset: Int): MessagesReply
     suspend fun report(report: ClientReport)
-    /** Records the read when someone is signed in; does nothing otherwise. */
-    suspend fun markRead(messageId: String)
+    /** Who is signed in right now; null when nobody is. */
+    fun accountId(): String?
+    /** The signed-in account's id, or null for signed out, each time it changes. */
+    val accountChanges: Flow<String?>
+    /** Records the read for [accountId], and only while that account is still the one signed in. */
+    suspend fun markRead(messageId: String, accountId: String)
 }
 
 /** Small strings kept on the device. Reads are synchronous so the cache is there at first frame. */
@@ -49,6 +62,12 @@ data class RemoteState(
     val confirmedThisLaunch: Boolean = false,
     /** Messages not yet shown on this device, oldest first. */
     val pendingMessages: List<RemoteMessage> = emptyList(),
+    /**
+     * The account [pendingMessages] were fetched for; null when they were fetched signed out,
+     * which makes them messages to everyone. They are dropped when someone else signs in or
+     * this account signs out, and their reads are only ever recorded for this account.
+     */
+    val messagesAccount: String? = null,
     val dismissedAnnouncement: String? = null,
     val dismissedUpdate: String? = null,
 ) {
@@ -75,6 +94,8 @@ data class RemoteState(
          * has had no signal since (an airport, a tunnel, a drive on offline maps) would otherwise
          * stay locked out long after the maintenance ended. And nothing from Tower goes over
          * turn-by-turn directions: the screen a driver is steering by is not ours to cover.
+         * Both rules follow the iPhone app, the reference implementation, where the written
+         * contract is silent or looser.
          */
         fun gate(config: RemoteConfig, appVersion: String, confirmed: Boolean, navigating: Boolean): Gate? {
             if (!confirmed || navigating) return null
@@ -121,8 +142,23 @@ class RemoteConfigService(
     private var lastFetch: Long? = null
     private val reportState = AtomicInteger(REPORT_PENDING)
 
+    /** Guards the shown ids and every change to the pending messages, so neither can be written from a stale read. */
+    private val messageLock = Any()
+    private var shown: List<String> = storage.get(KEY_SHOWN_MESSAGES)?.split(',')?.filter { it.isNotEmpty() }.orEmpty()
+    /** One messages fetch at a time: the refresh, a sign-in and an emptied backlog can all ask. */
+    private val messageFetch = Mutex()
+    /** The last fetch stopped on a full page, so there may be more behind the cards now waiting. */
+    private var moreMessages = false
+    /** Who the last successful messages fetch was made as. */
+    private var fetchedAs: FetchedAs? = null
+    private val watchingAccount = AtomicBoolean(false)
+
+    private class FetchedAs(val accountId: String?)
+    private class Fetched(val messages: List<RemoteMessage>, val accountId: String?, val more: Boolean)
+
     init {
-        RemoteFlags.set(_state.value.config)
+        // The copy on disk: its explicit switches apply now, its maintenance flag not until Tower repeats it.
+        RemoteFlags.set(_state.value.config, confirmed = false)
     }
 
     /** Launch and every return to the foreground. Never blocks the caller. */
@@ -149,23 +185,16 @@ class RemoteConfigService(
                 if (!force && last != null && now - last < THROTTLE_MILLIS) return
                 lastFetch = now
             }
+            watchAccount()
             _refreshing.value = true
             coroutineScope {
                 launch {
                     quietly { transport.config() }?.let { text ->
-                        RemoteConfig.parse(text)?.let { parsed ->
-                            apply(parsed)
-                            if (text.length <= MAX_CACHED_CHARS) storage.put(KEY_CONFIG, text)
-                        }
+                        RemoteConfig.parseReply(text, previous = _state.value.config)?.let(::apply)
                     }
                     reportOnce()
                 }
-                launch {
-                    quietly { transport.messages() }?.let { text ->
-                        val unread = RemoteMessage.unread(RemoteMessage.parse(text), shownIds())
-                        _state.update { it.copy(pendingMessages = unread) }
-                    }
-                }
+                launch { fetchMessages() }
             }
         } finally {
             _refreshing.value = false
@@ -173,9 +202,78 @@ class RemoteConfigService(
         }
     }
 
-    private fun apply(config: RemoteConfig) {
-        RemoteFlags.set(config)
-        _state.update { it.copy(config = config, confirmedThisLaunch = true) }
+    /**
+     * Puts a reply in force and on disk. Only config fetches call this, one at a time. A reply in
+     * which no key parsed is not Tower's word: whatever it kept from the last good copy stays
+     * as unconfirmed as it was, so it can neither raise a gate nor start a maintenance pause.
+     */
+    private fun apply(reply: RemoteConfig.Companion.Reply) {
+        val confirmed = _state.value.confirmedThisLaunch || reply.parsedKeys > 0
+        RemoteFlags.set(reply.config, confirmed)
+        _state.update { it.copy(config = reply.config, confirmedThisLaunch = confirmed) }
+        // The config in force, not the raw text: a broken row must not replace a good one on disk.
+        val text = RemoteConfig.encode(reply.config)
+        if (text.length <= MAX_CACHED_CHARS) storage.put(KEY_CONFIG, text)
+    }
+
+    // MARK: - Messages
+
+    /** [unlessFetchedAs]: skip when the last fetch was already made as that account. */
+    private suspend fun fetchMessages(unlessFetchedAs: FetchedAs? = null) {
+        messageFetch.withLock {
+            if (unlessFetchedAs != null && fetchedAs?.let { it.accountId == unlessFetchedAs.accountId } == true) return
+            val fetched = quietly { unreadFromServer() } ?: return
+            synchronized(messageLock) {
+                // Someone signed out or switched account while the request was in the air: these
+                // rows were chosen for the account that asked, not for whoever is here now.
+                if (fetched.accountId != null && fetched.accountId != transport.accountId()) return
+                fetchedAs = FetchedAs(fetched.accountId)
+                moreMessages = fetched.more
+                // Filtered inside the update, against the shown ids as they are now: a "Got it"
+                // that landed while the request was out is not undone.
+                _state.update { it.copy(pendingMessages = RemoteMessage.unread(fetched.messages, shown), messagesAccount = fetched.accountId) }
+            }
+        }
+    }
+
+    /**
+     * Pages through the live messages, oldest first, until a page holds one this device has not
+     * shown, or the rows run out. The server's page is 20 rows whatever has been shown here, so
+     * once the first 20 are dismissed the 21st is only reachable by asking further in.
+     */
+    private suspend fun unreadFromServer(): Fetched? {
+        var offset = 0
+        var accountId: String? = null
+        repeat(MAX_MESSAGE_PAGES) { index ->
+            val reply = transport.messages(offset)
+            if (index == 0) accountId = reply.accountId else if (reply.accountId != accountId) return null
+            val page = RemoteMessage.parsePage(reply.body) ?: return null
+            val unread = RemoteMessage.unread(page.messages, synchronized(messageLock) { shown })
+            val full = page.rows >= RemoteMessage.PAGE_SIZE
+            if (unread.isNotEmpty() || !full) return Fetched(unread, accountId, more = full)
+            offset += page.rows
+        }
+        return Fetched(emptyList(), accountId, more = false)
+    }
+
+    /** Starts following sign-in and sign-out, once, at the first refresh (not at app start). */
+    private fun watchAccount() {
+        if (!watchingAccount.compareAndSet(false, true)) return
+        scope.launch { quietly { transport.accountChanges.collect(::onAccount) } }
+    }
+
+    /**
+     * A message fetched for one account must not wait for the next: it may have been sent to
+     * that person alone, and its read would be recorded under the wrong name. Messages fetched
+     * signed out went to everyone, so they stay. Either way the new account gets its own fetch.
+     */
+    private fun onAccount(accountId: String?) {
+        synchronized(messageLock) {
+            _state.update { s ->
+                if (s.messagesAccount != null && s.messagesAccount != accountId) s.copy(pendingMessages = emptyList(), messagesAccount = null) else s
+            }
+        }
+        scope.launch { fetchMessages(unlessFetchedAs = FetchedAs(accountId)) }
     }
 
     /** Once per launch, after the first config fetch has finished either way. Fire-and-forget. */
@@ -222,17 +320,26 @@ class RemoteConfigService(
         _state.update { it.copy(dismissedUpdate = latest) }
     }
 
-    /** Marks a message shown here and, when signed in, on the server so Tower counts the read. */
+    /**
+     * Marks a message shown here and, when it was fetched for the account still signed in, on the
+     * server so Tower counts the read.
+     */
     fun markRead(message: RemoteMessage) {
-        synchronized(storage) {
-            storage.put(KEY_SHOWN_MESSAGES, RemoteMessage.remember(shownIds(), message.id).joinToString(","))
+        var account: String? = null
+        var fetchMore = false
+        synchronized(messageLock) {
+            shown = RemoteMessage.remember(shown, message.id)
+            storage.put(KEY_SHOWN_MESSAGES, shown.joinToString(","))
+            _state.update { s ->
+                account = s.messagesAccount
+                s.copy(pendingMessages = s.pendingMessages.filterNot { it.id == message.id })
+            }
+            // The last card of a full page: the rest of the backlog is behind it.
+            fetchMore = moreMessages && _state.value.pendingMessages.isEmpty()
         }
-        _state.update { s -> s.copy(pendingMessages = s.pendingMessages.filterNot { it.id == message.id }) }
-        scope.launch { quietly { transport.markRead(message.id) } }
+        account?.let { id -> scope.launch { quietly { transport.markRead(message.id, id) } } }
+        if (fetchMore) scope.launch { fetchMessages() }
     }
-
-    private fun shownIds(): List<String> =
-        storage.get(KEY_SHOWN_MESSAGES)?.split(',')?.filter { it.isNotEmpty() }.orEmpty()
 
     private suspend fun <T> quietly(block: suspend () -> T): T? = try {
         block()
@@ -246,6 +353,8 @@ class RemoteConfigService(
         const val THROTTLE_MILLIS = 30_000L
         /** A real config is a few hundred bytes; anything huge is not worth keeping. */
         private const val MAX_CACHED_CHARS = 256 * 1024
+        /** Past the 500 shown ids the device remembers there is nothing left to skip. */
+        private const val MAX_MESSAGE_PAGES = RemoteMessage.SHOWN_CAP / RemoteMessage.PAGE_SIZE
 
         const val KEY_CONFIG = "config.v1"
         const val KEY_SHOWN_MESSAGES = "shownMessages"

@@ -37,13 +37,16 @@ class TrafficReportsRepository(private val backend: SupabaseBackend) {
         if (!backend.isConfigured || !allowed) return emptyList()
         val since = DateTimeFormatter.ISO_INSTANT.format(Instant.now().minusSeconds(2 * 3600))
         val me = backend.currentAccount()?.id
-        return backend.trafficReports(
+        val rows = backend.trafficReports(
             minLat = around.latitude - radiusDegrees,
             maxLat = around.latitude + radiusDegrees,
             minLng = around.longitude - radiusDegrees,
             maxLng = around.longitude + radiusDegrees,
             sinceIso = since,
-        ).mapNotNull { row ->
+        )
+        // Switched off while the request was in the air: its reports are not put on the map.
+        if (!allowed) return emptyList()
+        return rows.mapNotNull { row ->
             ReportedIncident(
                 id = row.id ?: return@mapNotNull null,
                 kind = IncidentKind.from(row.kind),

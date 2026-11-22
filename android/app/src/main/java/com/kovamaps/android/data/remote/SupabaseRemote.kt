@@ -2,9 +2,15 @@ package com.kovamaps.android.data.remote
 
 import android.content.Context
 import com.kovamaps.android.data.AppConfig
-import com.kovamaps.android.data.net.Http
 import com.kovamaps.android.data.net.HttpException
+import com.kovamaps.android.data.net.HttpFetcher
 import com.kovamaps.android.data.sync.SupabaseBackend
+import io.github.jan.supabase.auth.status.SessionStatus
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.transform
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -15,7 +21,7 @@ import kotlinx.serialization.json.put
  * anon key as `apikey`, and as the bearer token too unless someone is signed in.
  */
 class SupabaseRemoteTransport(
-    http: () -> Http,
+    http: () -> HttpFetcher,
     backend: () -> SupabaseBackend,
     config: AppConfig,
 ) : RemoteTransport {
@@ -33,25 +39,37 @@ class SupabaseRemoteTransport(
     private fun headers(token: String?, vararg extra: Pair<String, String>): Map<String, String> =
         mapOf("apikey" to anonKey, "Authorization" to "Bearer ${token ?: anonKey}", "Accept" to "application/json") + extra
 
+    /** The signed-in user's token with their id, or nulls: a token nobody can be named for is not used. */
+    private fun session(): Pair<String?, String?> {
+        val id = backend.currentAccount()?.id ?: return null to null
+        val token = backend.accessToken() ?: return null to null
+        return token to id
+    }
+
     /**
      * Runs a request as the signed-in user, and once more with the anon key if that session is
-     * rejected (an expired token must not cost the app its config).
+     * rejected (an expired token must not cost the app its config). Returns the reply with the
+     * id of the account it was finally made as, null for the anon key.
      */
-    private suspend fun <T> asUserOrAnon(request: suspend (Map<String, String>) -> T): T {
-        val token = backend.accessToken()
+    private suspend fun <T> asUserOrAnon(request: suspend (Map<String, String>) -> T): Pair<T, String?> {
+        val (token, accountId) = session()
         return try {
-            request(headers(token))
+            request(headers(token)) to accountId
         } catch (e: HttpException) {
             if (token == null || e.code != 401) throw e
-            request(headers(null))
+            request(headers(null)) to null
         }
     }
 
     override suspend fun config(): String =
-        asUserOrAnon { http.get("$base/app_config?select=key,value", it) }
+        asUserOrAnon { http.get("$base/app_config?select=key,value", it) }.first
 
-    override suspend fun messages(): String =
-        asUserOrAnon { http.get("$base/app_messages?select=id,title,body,level,url,created_at&limit=20", it) }
+    override suspend fun messages(offset: Int): MessagesReply {
+        // Ordered, with the id as a tie-break, so "oldest first" and the paging mean the same rows every time.
+        val page = "order=created_at.asc,id.asc&limit=${RemoteMessage.PAGE_SIZE}" + if (offset > 0) "&offset=$offset" else ""
+        val (body, accountId) = asUserOrAnon { http.get("$base/app_messages?select=id,title,body,level,url,created_at&$page", it) }
+        return MessagesReply(body, accountId)
+    }
 
     override suspend fun report(report: ClientReport) {
         fun body(extended: Boolean) = buildJsonObject {
@@ -67,29 +85,51 @@ class SupabaseRemoteTransport(
         }.toString()
         asUserOrAnon { headers ->
             try {
-                http.postJson("$base/rpc/report_client", body(extended = true), headers)
+                http.post("$base/rpc/report_client", body(extended = true), JSON, headers)
             } catch (e: HttpException) {
                 // A Tower that only knows the five documented arguments has no such function.
                 if (e.code != 404) throw e
-                http.postJson("$base/rpc/report_client", body(extended = false), headers)
+                http.post("$base/rpc/report_client", body(extended = false), JSON, headers)
             }
         }
     }
 
-    override suspend fun markRead(messageId: String) {
-        // Signed out there is nobody to attribute the read to; the device's own list is all there is.
-        val userId = backend.currentAccount()?.id ?: return
-        val token = backend.accessToken() ?: return
+    override fun accountId(): String? = backend.currentAccount()?.id
+
+    override val accountChanges: Flow<String?>
+        // Deferred: the backend is still only built by the first request, not by asking for this.
+        get() = flow {
+            emitAll(
+                backend.sessionStatus.transform { status ->
+                    when (status) {
+                        is SessionStatus.Authenticated -> emit(backend.currentAccount()?.id)
+                        is SessionStatus.NotAuthenticated -> emit(null)
+                        // Still loading, or a refresh that failed: nobody has signed in or out.
+                        else -> Unit
+                    }
+                }.distinctUntilChanged(),
+            )
+        }
+
+    override suspend fun markRead(messageId: String, accountId: String) {
+        // Signed out there is nobody to attribute the read to, and a read is never recorded for
+        // anyone but the account the message was fetched for.
+        val (token, current) = session()
+        if (token == null || current != accountId) return
         val body = buildJsonObject {
             put("message_id", messageId)
-            put("user_id", userId)
+            put("user_id", accountId)
         }.toString()
         try {
-            http.postJson("$base/app_message_reads", body, headers(token, "Prefer" to "return=minimal"))
+            http.post("$base/app_message_reads", body, JSON, headers(token, "Prefer" to "return=minimal"))
         } catch (e: HttpException) {
             // Already recorded.
             if (e.code != 409 && !e.body.contains("23505")) throw e
         }
+    }
+
+    private companion object {
+        const val JSON = "application/json; charset=utf-8"
     }
 }
 
