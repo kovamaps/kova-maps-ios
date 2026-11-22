@@ -1424,7 +1424,7 @@ class IndoorTests {
     }
 
     /** Picks a directory row with a whole floor at [spot] and checks that a Google building numbered to match is switched to exactly that floor. */
-    private fun assertDirectoryRowSwitchesGooglesFloor(spot: LatLng, what: String, alsoNumbered: List<Int> = emptyList()) {
+    private fun assertDirectoryRowSwitchesGooglesFloor(spot: LatLng, what: String, footprint: IndoorFeature.Key? = null, title: String? = null) {
         val h = Harness()
         val google = FakeGoogle(listOf(GoogleLevel("G", "Ground"), GoogleLevel("M", "Mezzanine")), active = 0)
         try {
@@ -1432,15 +1432,19 @@ class IndoorTests {
             h.look(spot, 18f)
             h.await(what) { pois.any { p -> p.floors.isNotEmpty() && p.floors.all { it == kotlin.math.floor(it) } } }
             val poi = h.read { pois.first { p -> p.floors.isNotEmpty() && p.floors.all { it == kotlin.math.floor(it) } } }
+            if (footprint != null) assertEquals("$what: the building chosen", footprint, h.read { snapshot.identity?.footprint })
+            if (title != null) assertEquals("$what: Browse", title, h.read { browseTitle })
             // Signs with no numbers: nothing to match, so Google's floor is left alone.
             val flight = h.read { select(poi) }
             assertEquals(poi.coordinate, flight.target)
             assertTrue(google.activated.isEmpty())
-            // The flight brings a building into focus whose levels carry every floor number the
-            // places inside have, plus one floor above them all, which is the one showing.
-            val inside = h.read { pois.flatMap { it.floors } }.filter { it == kotlin.math.floor(it) }.map { it.toInt() }
-            val top = (inside + alsoNumbered).max() + 1
-            val numbered = (inside + alsoNumbered + top).distinct().sortedDescending()
+            // The flight brings a building into focus numbered like the venue: every whole floor
+            // of what is mapped inside it (the rule refuses to switch if one of ours has no twin
+            // among Google's, and the venue's rooms can be on floors no listed place is on), plus
+            // one floor above them all, which is the one showing.
+            val inside = h.read { IndoorFloors.contentLevels(features) + pois.flatMap { it.floors } }.filter { it == kotlin.math.floor(it) }.map { it.toInt() }
+            val top = inside.max() + 1
+            val numbered = (inside + top).distinct().sortedDescending()
             google.building = numbered.map { GoogleLevel(it.toString(), "Level $it") }
             google.active = numbered.indexOf(top)
             h.read { refreshGoogleBuilding() }
@@ -1450,7 +1454,7 @@ class IndoorTests {
     }
 
     @Test fun aDirectoryRowSwitchesGooglesFloorWhenTheNumbersAgree() =
-        assertDirectoryRowSwitchesGooglesFloor(insideTerminal4(), "Terminal 4")
+        assertDirectoryRowSwitchesGooglesFloor(insideTerminal4(), "Terminal 4", title = "JFK")
 
     @Test fun anOutlinesOwnFloorDoesNotVetoTheMatch() {
         // A relation outline carries floor 0 for want of a tag. Google numbers this terminal 1 to 3:
@@ -1494,43 +1498,40 @@ class IndoorTests {
                 assertTrue("${file.name} relation $id", rings.all { it.coordinates.size >= 4 })
             }
         }
-        assertTrue("checked $checked", checked >= 14)
+        // Counted once per cell a relation appears in: 35 occurrences of 14 relations, plus the three already whole.
+        assertTrue("checked $checked", checked >= 35)
     }
 
     @Test fun aTerminalMappedAsARelationIsChosenTitledAndSwitchesGooglesFloor() {
-        // JFK's Terminal 5, 7 and 8 are multipolygon relations. One with places on whole floors inside it.
-        val all = features(cellText("indoor_6774_-12298"))
-        val relations = all.filter { it.kind == K.FOOTPRINT && it.key.type == IndoorFeature.Type.RELATION }
-        fun inside(r: IndoorFeature) = all.filter { f ->
-            f.kind != K.FOOTPRINT && f.name != null && f.levels.isNotEmpty() && f.levels.all { it == kotlin.math.floor(it) } && IndoorPlanner.contains(r.coordinates, f.centroid)
+        // Newark's Terminal C is a multipolygon relation and the only outline over its places,
+        // so here the relation itself is the building chosen. (At JFK's Terminal 8 the same
+        // building is also mapped as a plain way, which wins the tie.)
+        // The terminal straddles two cells; the app loads both, and so does this.
+        val all = (features(cellText("indoor_6781_-12363")) + features(cellText("indoor_6782_-12363"))).distinctBy { it.key }
+        val terminal = all.first { it.kind == K.FOOTPRINT && it.key.type == IndoorFeature.Type.RELATION && it.key.id == 13760610L && it.key.ring == 0 }
+        val place = all.first { f ->
+            f.kind != K.FOOTPRINT && f.name != null && f.levels.isNotEmpty() && f.levels.all { it == kotlin.math.floor(it) } && IndoorPlanner.contains(terminal.coordinates, f.centroid)
         }
-        val terminal = relations.firstOrNull { inside(it).isNotEmpty() }
-        if (terminal == null) {
-            // The bundled data has no named place on a whole floor inside any relation terminal:
-            // the building choice is still checked, and the floor switch is covered at Terminal 4
-            // and, for the outline's floor, by `anOutlinesOwnFloorDoesNotVetoTheMatch`.
-            val any = relations.first { it.name?.startsWith("Terminal") == true }
-            val chosen = IndoorPlanner.selectVenue(all, any.centroid.takeIf { IndoorPlanner.contains(any.coordinates, it) } ?: any.coordinates.first(), 220.0)
-            assertNotNull("a relation terminal can be chosen by its outline", chosen)
-            return
-        }
-        val spot = inside(terminal).first().centroid
-        // Chosen by its own outline when it holds enough to be a venue (the spec asks for 8
-        // features); with less mapped inside, it is not a floor plan of ours, and the airport's
-        // listing and Google's plan carry it, which is what the rest of this test drives.
-        val chosen = IndoorPlanner.selectVenue(all, spot, 220.0)
-        val held = all.count { it.kind != K.FOOTPRINT && IndoorPlanner.contains(terminal.coordinates, it.centroid) }
-        if (chosen != null) assertEquals(terminal.key, chosen.footprint.key) else assertTrue("holds $held", held < 8)
-        // Google's building carries every whole floor the cell's data has, as a real terminal's does
-        // (the rule refuses to switch when our numbering has a floor Google's lacks).
-        // The neighbouring cells count too, so the stand-in building simply has every floor from B5 to 8.
-        assertDirectoryRowSwitchesGooglesFloor(spot, terminal.name ?: "relation terminal", alsoNumbered = (-5..8).toList())
+        assertDirectoryRowSwitchesGooglesFloor(place.centroid, "Newark Terminal C", footprint = terminal.key, title = "EWR")
+    }
+
+    @Test fun pennStationsOutlineFragmentsDoNotStandInForTheStation() {
+        // Penn Station is a `site` relation of three buildings, none holding the 8 features a
+        // venue needs: the station stays a listed venue with the places around it, and no one
+        // fragment's floor plan is drawn as if it were the whole station.
+        val penn = LatLng(40.7506, -73.9935)
+        val all = features(cellText(IndoorCell.of(penn).fileName))
+        val rings = all.filter { it.kind == K.FOOTPRINT && it.key.type == IndoorFeature.Type.RELATION && it.key.id == 3568744L }
+        assertEquals(3, rings.size)
         val h = Harness()
         try {
-            h.read { attachSource(FakeGoogle(listOf(GoogleLevel("1", "Level 1"), GoogleLevel("2", "Level 2")), active = 0)) }
-            h.look(spot, 18f)
-            h.await("JFK") { browseTitle != null }
-            assertEquals("Browse belongs to the airport", "JFK", h.read { browseTitle })
+            h.look(penn, 18f)
+            h.await("Penn Station") { browseTitle == "Penn Station" }
+            Thread.sleep(300)
+            h.read {
+                assertTrue("no fragment is the building", snapshot.identity?.footprint?.let { it.id != 3568744L } ?: true)
+                assertFalse(drawsOwnFloorPlan && snapshot.identity?.footprint?.id == 3568744L)
+            }
         } finally { h.close() }
     }
 
