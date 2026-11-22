@@ -316,12 +316,14 @@ final class IndoorViewModel {
                 await service.loadStoredOnly(cell)
                 for neighbour in neighbours { await service.loadStoredOnly(neighbour) }
                 // Draws whatever is on hand for the cell and its neighbours: over an airport road
-                // whose own cell has nothing (or failed), the bundled terminal next door still shows.
+                // whose own cell has nothing (or failed), the bundled terminal next door still shows;
+                // and over open water nothing is on hand, which clears the terminal just left (the
+                // service never forgets a cell, so empty really means nothing near).
                 @MainActor func show() async {
+                    let all = await service.cachedFeatures(in: [cell] + neighbours)
+                    // Checked after the read: a pan or zoom-out during it supersedes this load.
                     guard !Task.isCancelled, generation == self.loadGeneration,
                           let currentCenter = self.latestCenter else { return }
-                    let all = await service.cachedFeatures(in: [cell] + neighbours)
-                    guard !all.isEmpty else { return }
                     self.apply(all, around: currentCenter, distance: self.cameraDistance)
                 }
                 var loaded = await service.hasLoaded(cell, includesLandside: landside)
@@ -436,11 +438,33 @@ final class IndoorViewModel {
         loadApplePlacesIfNeeded(around: venueCenter ?? center)
         rebuildPOIs()
         if newLevels != levels { levels = newLevels }
-        if let previous, values.contains(previous) {
+        if let pending = pendingFocus, Date() < pending.expires,
+           Self.contains(venue.footprint.coordinates, pending.coordinate),
+           let floor = pending.floors.first(where: { values.contains($0) }) {
+            // A directory row in another terminal: its floor, once that terminal is the venue.
+            selectedLevel = floor
+            pendingFocus = nil
+        } else if let previous, values.contains(previous) {
             selectedLevel = previous
         } else {
             selectedLevel = Self.defaultLevel(in: venue.contents)
+        }
+        if let pending = pendingFocus, Date() >= pending.expires { pendingFocus = nil }
+    }
 
+    /// A directory row picked in another terminal than the one showing: where it is and its
+    /// floors, applied when the flight there selects that terminal (`apply`). Forgotten after
+    /// 15 s, so a later, unrelated arrival doesn't jump floors.
+    private var pendingFocus: (coordinate: CLLocationCoordinate2D, floors: [Double], expires: Date)?
+
+    /// Called when a directory row is tapped, before the camera flies there.
+    func focus(on poi: IndoorPOI) {
+        if venueBoundary.count >= 4, Self.contains(venueBoundary, poi.coordinate) {
+            pendingFocus = nil
+            if let selectedLevel, poi.floors.contains(selectedLevel) { return }
+            if let level = poi.floors.first(where: { Set(levels.map(\.value)).contains($0) }) { selectedLevel = level }
+        } else {
+            pendingFocus = poi.floors.isEmpty ? nil : (poi.coordinate, poi.floors, Date().addingTimeInterval(15))
         }
     }
 
@@ -449,26 +473,31 @@ final class IndoorViewModel {
     /// Terminal 8). Names shared by different gates carry their terminal: "1 · Terminal 7".
     static func airportGates(in features: [IndoorFeature]) -> [IndoorPOI] {
         let terminals = features.filter { $0.kind == .footprint && $0.subtype == "terminal" && $0.coordinates.count >= 4 }
-        var kept: [(feature: IndoorFeature, name: String)] = []
+        // One entry per physical gate; a twin mapped twice adds its floors (BOS E12 is mapped at
+        // level 3 and again at 3;1). Twins in different terminals are different gates however close.
+        var kept: [(feature: IndoorFeature, name: String, levels: Set<Double>, terminal: String?)] = []
         for feature in features where feature.kind == .gate {
             guard let name = feature.name, !name.isEmpty else { continue }
+            let terminal = terminalName(for: feature, among: terminals)
             let here = CLLocation(latitude: feature.centroid.latitude, longitude: feature.centroid.longitude)
-            if kept.contains(where: { $0.name == name && CLLocation(latitude: $0.feature.centroid.latitude,
-                                                                     longitude: $0.feature.centroid.longitude).distance(from: here) < 150 }) {
+            if let twin = kept.firstIndex(where: { $0.name == name && $0.terminal == terminal
+                && CLLocation(latitude: $0.feature.centroid.latitude, longitude: $0.feature.centroid.longitude).distance(from: here) < 150 }) {
+                kept[twin].levels.formUnion(feature.levels)
                 continue
             }
-            kept.append((feature, name))
+            kept.append((feature, name, Set(feature.levels), terminal))
         }
         let counts = Dictionary(kept.map { ($0.name, 1) }, uniquingKeysWith: +)
-        return kept.map { feature, name in
+        return kept.map { feature, name, levels, terminal in
             var label = name
             // The terminal it's in, else the nearest within 400 m (a pier mapped outside the
             // terminal's outline still belongs to it).
-            if counts[name, default: 0] > 1, let terminal = terminalName(for: feature, among: terminals) {
+            if counts[name, default: 0] > 1, let terminal {
                 label = "\(name) · \(terminal)"
             }
+            let floors = levels.sorted()
             return IndoorPOI(id: "gate:\(feature.id)", name: label, category: .gate,
-                             level: feature.levels.first, coordinate: feature.centroid, additionalLevels: feature.levels)
+                             level: floors.first, coordinate: feature.centroid, additionalLevels: floors)
         }
     }
 

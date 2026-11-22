@@ -1332,7 +1332,7 @@ struct MapScreen: View {
         .onChange(of: scenePhase) { _, phase in if phase == .active { DuoStatusBar.reassert() } }
         .sheet(isPresented: $isShowingVenueDirectory) {
             IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs) { poi in
-                if !poi.floors.contains(indoor.selectedLevel ?? .nan), let level = poi.floors.first { indoor.selectedLevel = level }
+                indoor.focus(on: poi)
                 flyCamera(to: poi.coordinate, distance: 220)
             }
         }

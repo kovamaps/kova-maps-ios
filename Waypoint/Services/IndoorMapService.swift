@@ -216,10 +216,14 @@ actor IndoorMapService {
             return response
         }
         // The indoor base: a saved copy, else the bundle's.
-        let base = read(fresh(cacheURL(for: cell, answersLandside: false))) ?? read(bundled)
+        let plain = cacheURL(for: cell, answersLandside: false)
+        let landside = read(fresh(cacheURL(for: cell, answersLandside: true)))
+        // While a landside copy is fresh, the plain copy it was laid over stays its base even if
+        // it was saved a little earlier and has just aged out.
+        let base = read(fresh(plain)) ?? (landside != nil ? read(plain) : nil) ?? read(bundled)
         // A saved landside answer is laid over the base, as the upgrade was in memory: its
         // features win, and anything only the base had (a CDN-only room) is kept.
-        if let landside = read(fresh(cacheURL(for: cell, answersLandside: true))) {
+        if let landside {
             let fresh = landside.features
             let ids = Set(fresh.map(\.id))
             return Stored(features: fresh + (base?.features ?? []).filter { !ids.contains($0.id) }, answersLandside: true)
@@ -250,6 +254,12 @@ actor IndoorMapService {
 
     private static func save(_ data: Data, for cell: Cell, answersLandside: Bool) {
         guard let url = cacheURL(for: cell, answersLandside: answersLandside) else { return }
+        // A landside copy is laid over the plain one: they age together, so the plain copy's rooms
+        // can't expire from under a landside copy that still counts as complete.
+        if answersLandside, let plain = cacheURL(for: cell, answersLandside: false),
+           FileManager.default.fileExists(atPath: plain.path) {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: plain.path)
+        }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
     }

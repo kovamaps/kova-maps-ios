@@ -373,6 +373,28 @@ final class AirportGroundPlaceTests: XCTestCase {
         XCTAssertTrue(rows.contains { $0.name == "Shake Shack" })
     }
 
+    /// BOS E12 is mapped twice, 11 m apart, at level 3 and at 3;1: one gate, both floors. A
+    /// same-named gate a few metres away but in the next terminal is a different gate.
+    func testTwinGatesMergeTheirFloorsButNotAcrossTerminals() {
+        func box(_ id: Int64, _ name: String, lon: Double) -> IndoorFeature {
+            let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
+                .map { CLLocationCoordinate2D(latitude: 42.36 + $0.0 * 0.001, longitude: lon + $0.1 * 0.001) }
+            return IndoorFeature(id: id, kind: .footprint, name: name, levels: [0], coordinates: ring, isArea: true, subtype: "terminal")
+        }
+        func gate(_ id: Int64, _ name: String, levels: [Double], lon: Double) -> IndoorFeature {
+            IndoorFeature(id: id, kind: .gate, name: name, levels: levels, coordinates: [.init(latitude: 42.3605, longitude: lon)], isArea: false)
+        }
+        let gates = IndoorViewModel.airportGates(in: [
+            box(1, "Terminal E", lon: -71.020), box(2, "Terminal C", lon: -71.019),
+            gate(5046894194, "E12", levels: [3], lon: -71.0195),
+            gate(10100829936, "E12", levels: [1, 3], lon: -71.01937),
+            gate(7, "C1", levels: [2], lon: -71.01902),            // Terminal C, 20 m from...
+            gate(8, "C1", levels: [2], lon: -71.01898),            // ...Terminal E's own "C1"
+        ])
+        XCTAssertEqual(gates.first { $0.name == "E12" }?.floors, [1, 3])
+        XCTAssertEqual(gates.filter { $0.name.hasPrefix("C1") }.count, 2)
+    }
+
     func testNothingAirportShowsAwayFromAnAirport() {
         let model = IndoorViewModel()
         XCTAssertFalse(model.isAtAirport)
@@ -638,5 +660,61 @@ final class IndoorOfflineNeighbourTests: XCTestCase {
         while model.groundPlaces.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
         XCTAssertTrue(model.groundPlaces.contains { $0.name == "Terminal 7 Pick-Up A" }, "the neighbour's ground places")
         XCTAssertFalse(model.nearbyGates.isEmpty, "and its gates")
+        // End the load (its retries would otherwise keep calling the shared stub).
+        model.cameraChanged(center: .init(latitude: 40.6580, longitude: -73.7850), distance: 5_000)
+    }
+
+    /// A directory row in Terminal 5 picked while Terminal 4 shows: once the flight there makes
+    /// Terminal 5 the venue, it opens on the row's floor, not its default one.
+    func testDirectoryTapInAnotherTerminalOpensOnItsFloor() async throws {
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { _ in #"{"elements":[]}"# }
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        let t4 = CLLocationCoordinate2D(latitude: 40.64164, longitude: -73.78087)
+        let t5 = CLLocationCoordinate2D(latitude: 40.64646, longitude: -73.77686)
+        func wait(until done: @escaping () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(5)
+            while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        // Learn Terminal 5's floors and its default.
+        model.cameraChanged(center: t5, distance: 300)
+        try await wait { model.venueName == "Terminal 5" && model.selectedLevel != nil }
+        let floors = model.levels.map(\.value)
+        let standard = try XCTUnwrap(model.selectedLevel)
+        let other = try XCTUnwrap(floors.first { $0 != standard }, "Terminal 5 has more than one floor")
+        // Over Terminal 4, pick a Terminal 5 place on the other floor, then fly there.
+        model.cameraChanged(center: t4, distance: 300)
+        try await wait { model.venueName == "Terminal 4" }
+        model.focus(on: IndoorPOI(id: "x", name: "Somewhere", category: .shop, level: other, coordinate: t5))
+        model.cameraChanged(center: t5, distance: 300)
+        try await wait { model.venueName == "Terminal 5" && model.selectedLevel == other }
+        XCTAssertEqual(model.selectedLevel, other)
+        model.cameraChanged(center: t5, distance: 5_000)
+    }
+
+    /// Fling the map off the airport over Jamaica Bay: nothing is near, so the terminal just left
+    /// is cleared rather than left drawn.
+    func testLeavingForAnEmptyAreaClearsTheTerminal() async throws {
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { _ in #"{"elements":[]}"# }
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        model.cameraChanged(center: .init(latitude: 40.6442, longitude: -73.7826), distance: 600)   // Terminal 4
+        var deadline = Date().addingTimeInterval(5)
+        while model.nearbyGates.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertFalse(model.nearbyGates.isEmpty)
+        // Two cells and more south of every bundled JFK cell, over the bay.
+        let bay = CLLocationCoordinate2D(latitude: 40.6150, longitude: -73.8100)
+        for flag in [true, false] {
+            if let url = IndoorMapService.cacheURL(for: IndoorMapService.Cell(bay), answersLandside: flag) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        model.cameraChanged(center: bay, distance: 600)
+        deadline = Date().addingTimeInterval(5)
+        while !model.nearbyGates.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(model.nearbyGates.isEmpty)
+        XCTAssertTrue(model.groundPlaces.isEmpty)
+        XCTAssertTrue(model.levels.isEmpty)
+        model.cameraChanged(center: bay, distance: 5_000)
     }
 }

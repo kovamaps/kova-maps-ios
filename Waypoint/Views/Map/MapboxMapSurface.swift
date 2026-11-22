@@ -431,6 +431,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                    report: @escaping ([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void) {
         IndoorReadGeneration.current += 1
         let generation = IndoorReadGeneration.current
+        // The camera when the read started: if it has moved by the time both answers are in, the
+        // floors and buildings may come from different tile sets, and the next idle reads again.
+        let started = map.cameraState
         guard zoom >= 14 else { report([], []); return }
         func query(_ layer: String, _ done: @escaping ([[String: Any]]) -> Void) {
             map.querySourceFeatures(for: MapboxIndoor.sourceID,
@@ -448,7 +451,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 let structures = structureRows.compactMap(MapboxIndoor.structure(from:)).filter { seenStructures.insert($0.id).inserted }
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        guard generation == IndoorReadGeneration.current else { return }
+                        let now = map.cameraState
+                        guard generation == IndoorReadGeneration.current,
+                              abs(now.center.latitude - started.center.latitude) < 1e-6,
+                              abs(now.center.longitude - started.center.longitude) < 1e-6,
+                              abs(now.zoom - started.zoom) < 1e-3 else { return }
                         report(floors, structures)
                     }
                 }
@@ -1262,6 +1269,8 @@ final class MapboxCameraReports {
 
 /// Bumped by every read of Mapbox's indoor metadata; a reply that comes back after a later read
 /// started is dropped, so metadata for where the camera was can't be reported as where it is now.
+/// One counter for the app: there is a single map surface (MapScreen's); a second one would need
+/// its own.
 @MainActor
 private enum IndoorReadGeneration {
     static var current = 0
