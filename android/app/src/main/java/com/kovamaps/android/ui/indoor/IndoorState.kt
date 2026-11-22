@@ -30,13 +30,16 @@ import com.kovamaps.android.data.indoor.VenueDirectory
 import com.kovamaps.android.data.model.LatLng
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.floor
+import kotlin.math.max
 
 /** One entry of the floor button. */
 @Immutable
@@ -49,6 +52,23 @@ data class FloorControl(val options: List<FloorOption>, val selectedKey: String?
 /** Where to fly the map: a target and a Google zoom level. */
 @Immutable
 data class IndoorFlight(val target: LatLng, val zoom: Float)
+
+/** One level of the building Google has in focus, as Google names it. */
+data class GoogleLevel(val shortName: String?, val name: String?)
+
+/** Google's indoor building in focus. An interface so the rules around it run without a map. */
+interface GoogleIndoorSource {
+    /** The focused building's levels in Google's order; empty when no building is in focus. */
+    fun levels(): List<GoogleLevel>
+    fun activeIndex(): Int?
+    fun activate(index: Int)
+}
+
+private class MapIndoorSource(private val map: GoogleMap) : GoogleIndoorSource {
+    override fun levels(): List<GoogleLevel> = map.focusedBuilding?.levels.orEmpty().map { GoogleLevel(it.shortName, it.name) }
+    override fun activeIndex(): Int? = map.focusedBuilding?.activeLevelIndex
+    override fun activate(index: Int) { map.focusedBuilding?.levels?.getOrNull(index)?.activate() }
+}
 
 object IndoorFloors {
     /**
@@ -64,6 +84,85 @@ object IndoorFloors {
 
     fun own(levels: List<IndoorLevel>, selected: Double?): FloorControl =
         FloorControl(levels.sortedByDescending { it.value }.map { FloorOption(it.value.toString(), it.label) }, selected?.toString())
+
+    /**
+     * The floor number a Google short name states outright: "2" is 2, "-1" and "B1" are -1.
+     * Every other form ("G", "M", "L2", "UL") is a sign, not a number, and gives null.
+     */
+    fun googleNumber(shortName: String?): Int? {
+        val short = shortName?.trim().orEmpty()
+        short.toIntOrNull()?.let { return it }
+        if (short.length >= 2 && (short[0] == 'B' || short[0] == 'b')) {
+            return short.substring(1).toIntOrNull()?.takeIf { it > 0 }?.let { -it }
+        }
+        return null
+    }
+
+    /**
+     * The Google level a directory row's floor stands for, or null when it can't be told
+     * reliably (and then the floor is left alone). The rule, all of it required:
+     *
+     * 1. The row's floor is a whole number.
+     * 2. Exactly one Google level's short name states that number ([googleNumber]).
+     * 3. The two numberings agree for this building: every whole floor in [venueLevels] (the
+     *    floors our own data has for the venue) has a Google level of the same number. A plan
+     *    counted from 0 under signs counted from 1 fails this, because its floor 0 has no twin.
+     */
+    fun googleIndex(floors: List<Double>, venueLevels: List<Double>, shortNames: List<String?>): Int? {
+        val numbers = shortNames.map(::googleNumber)
+        if (venueLevels.any { it == floor(it) && it.toInt() !in numbers }) return null
+        for (value in floors) {
+            if (value != floor(value)) continue
+            val matches = numbers.indices.filter { numbers[it] == value.toInt() }
+            if (matches.size == 1) return matches[0]
+        }
+        return null
+    }
+}
+
+/**
+ * Which venue the map is showing: the listed (or found) venue and the mapped building, as one
+ * value. Places, searches and the directory are keyed on it, so nothing loaded for one venue
+ * can appear under another.
+ */
+@Immutable
+data class VenueIdentity(val venue: String?, val footprint: IndoorFeature.Key?) {
+    /** A plain string of the same identity, for saved UI state. */
+    val key: String get() = (venue ?: "") + "|" + (footprint?.toString() ?: "")
+
+    companion object {
+        /** Short names are unique in the venue list; the centre tells apart terminals found by the map. */
+        fun venueKey(venue: KnownVenue): String = "${venue.shortName}@${venue.center.latitude},${venue.center.longitude}"
+    }
+}
+
+/**
+ * Everything the screen shows about the venue under the camera, published as one value: who
+ * the venue is, which renderer draws it, its floors and its places. Nothing here changes on
+ * its own, so a title can never sit over another venue's floors or list.
+ */
+@Immutable
+data class IndoorSnapshot(
+    val identity: VenueIdentity? = null,
+    /** The listed venue: under the camera centre, or the one the building on screen belongs to. */
+    val listedVenue: KnownVenue? = null,
+    /** An airport the map found on its own, when no listed venue applies. */
+    val foundAirport: KnownVenue? = null,
+    /** The chosen building and what is inside it, on every floor. */
+    val features: List<IndoorFeature> = emptyList(),
+    val levels: List<IndoorLevel> = emptyList(),
+    val selectedLevel: Double? = null,
+    /** Every place in the venue: Google's (no floor) merged with OpenStreetMap's (with floors). */
+    val pois: List<IndoorPoi> = emptyList(),
+    /** What the building calls itself: "Grand Central Terminal", "Terminal 4". */
+    val venueName: String? = null,
+    val venueIsTerminal: Boolean = false,
+    /** An airport meant for Google's plan where Google turned out to have none: ours draws. */
+    val ownPlanFallback: Boolean = false,
+) {
+    val knownVenue: KnownVenue? get() = listedVenue ?: foundAirport
+
+    companion object { val EMPTY = IndoorSnapshot() }
 }
 
 /**
@@ -72,6 +171,12 @@ object IndoorFloors {
  * Port of `IndoorViewModel.swift`, with Google's indoor buildings in place of Mapbox's.
  *
  * All methods and state are for the main thread ([scope] must run there).
+ *
+ * @param allowed the remote switch; it stops network requests only (see `IndoorCellStore`).
+ * @param switchChanges emits when [allowed] may have changed.
+ * @param settleMs how long the camera must hold still before anything is asked of the network.
+ * @param googleWaitMs how long a settled map waits for Google's building before our plan
+ *   stands in at an airport meant for Google's.
  */
 @Stable
 class IndoorState(
@@ -81,71 +186,129 @@ class IndoorState(
     private val placeSearch: IndoorPlaceSearch?,
     private val allowed: () -> Boolean = { true },
     private val arrival: VenueArrival = VenueArrival(),
+    switchChanges: Flow<*> = emptyFlow<Unit>(),
+    private val settleMs: Long = SETTLE_MS,
+    private val googleWaitMs: Long = GOOGLE_WAIT_MS,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     // region Observable state
 
-    /** The chosen building and what is inside it, on every floor. */
-    var features by mutableStateOf<List<IndoorFeature>>(emptyList()); private set
-    var levels by mutableStateOf<List<IndoorLevel>>(emptyList()); private set
-    var selectedLevel by mutableStateOf<Double?>(null); private set
-    /** Every place in the venue: Google's (no floor) merged with OpenStreetMap's (with floors). */
-    var pois by mutableStateOf<List<IndoorPoi>>(emptyList()); private set
-    /** What the building calls itself: "Grand Central Terminal", "Terminal 4". */
-    var venueName by mutableStateOf<String?>(null); private set
-    private var listedVenue by mutableStateOf<KnownVenue?>(null)
-    private var foundAirport by mutableStateOf<KnownVenue?>(null)
-    private var venueIsTerminal by mutableStateOf(false)
+    /** The venue on screen. One value, replaced whole. */
+    var snapshot by mutableStateOf(IndoorSnapshot.EMPTY); private set
     /** Camera distance in steps of 1.4x; the raw distance changes every frame of a pinch. */
     var zoomStep by mutableIntStateOf(0); private set
+    /**
+     * The camera centre, moved only when the camera has gone a good part of a screen from it.
+     * Markers and shapes are chosen by distance from here, so the choice does not churn on
+     * every frame of a pan.
+     */
+    var markerAnchor by mutableStateOf<LatLng?>(null); private set
     private var googleFloors by mutableStateOf<List<FloorOption>>(emptyList())
     private var googleActiveKey by mutableStateOf<String?>(null)
 
     // endregion
 
+    val features: List<IndoorFeature> get() = snapshot.features
+    val levels: List<IndoorLevel> get() = snapshot.levels
+    val selectedLevel: Double? get() = snapshot.selectedLevel
+    val pois: List<IndoorPoi> get() = snapshot.pois
+    val venueName: String? get() = snapshot.venueName
+    /** The venue the list and the floors belong to, for the directory to hold on to. */
+    val identityKey: String? get() = snapshot.identity?.key
+
+    /** What the snapshot was built from; needed again when the place search answers. */
+    private class Context(
+        val identity: VenueIdentity,
+        /** The building's features, or for a venue with no outline the mapped places inside its square. */
+        val mapped: List<IndoorFeature>,
+        val features: List<IndoorFeature>,
+        /** The floor most of the venue is on: where places with no floor of their own are shown. */
+        val mainLevel: Double?,
+        val center: LatLng,
+        val boundary: List<LatLng>,
+        val hasFootprint: Boolean,
+    )
+
     private var cameraDistance = Double.MAX_VALUE
     private var mapHeightDp = IndoorCamera.DEFAULT_MAP_HEIGHT_DP
     private var latestCenter: LatLng? = null
+    private var latestZoom: Float? = null
     private var lastCell: IndoorCell? = null
-    private var loadJob: Job? = null
+    /** True once the camera has held still for [settleMs]; network work waits for it. */
+    private var settled = false
+    private var storedJob: Job? = null
     private var applyJob: Job? = null
+    private var settleJob: Job? = null
+    private var networkJob: Job? = null
+    private var networkCell: IndoorCell? = null
     private var loadGeneration = 0
     private var applySequence = 0
-    private var venueId: Long? = null
-    private var venueBoundary: List<LatLng> = emptyList()
-    private var venueCenter: LatLng? = null
-    /** The floor most of the venue is on: where places with no floor of their own are shown. */
-    private var mainLevel: Double? = null
-    /** Mapped places with a floor inside a listed venue that has no outline of its own (a mall). */
-    private var looseFeatures: List<IndoorFeature> = emptyList()
+    private var context: Context? = null
     /** Everything in the loaded cells, for finding the terminal Google's building belongs to. */
     private var loadedFeatures: List<IndoorFeature> = emptyList()
+
+    /** The searched places, and the one venue they belong to. */
+    private var externalFor: VenueIdentity? = null
     private var externalPlaces: List<IndoorPoi> = emptyList()
-    private var placesCenter: LatLng? = null
     private var placesLoaded = false
+    private var placesRetryAt = 0L
     private var placesJob: Job? = null
-    /** Terminals Google has shown a floor plan for this session, by footprint id. */
-    private val foundAirports = LinkedHashMap<Long, KnownVenue>()
-    private var map: GoogleMap? = null
+    /** Search results by venue for the session, so going back to a terminal asks Google nothing. */
+    private val placesCache = object : LinkedHashMap<VenueIdentity, List<IndoorPoi>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<VenueIdentity, List<IndoorPoi>>?) = size > 12
+    }
+
+    /** Terminals Google has shown a floor plan for this session, by footprint. */
+    private val foundAirports = LinkedHashMap<IndoorFeature.Key, KnownVenue>()
+    private var google: GoogleIndoorSource? = null
+    private var googleLevels: List<GoogleLevel> = emptyList()
+    /** The floor chosen by hand in each Google building this session; see [googleBuildingKey]. */
+    private val googleChoices = HashMap<String, Int>()
+    private var restoredKey: String? = null
+    private var restoreJob: Job? = null
+    private class PendingFloor(val floors: List<Double>, val venueLevels: List<Double>, val until: Long)
+    private var pendingFloor: PendingFloor? = null
+    /** Airports meant for Google's plan where Google had no building once the map had settled. */
+    private val googleAbsent = HashSet<VenueIdentity>()
+    private var fallbackJob: Job? = null
+    private var fallbackFor: VenueIdentity? = null
+
+    private var following = false
+    private var followTarget: LatLng? = null
+    private var lastFix: LatLng? = null
+    private var lastFixInVenue = false
+    private var arrivalAt: Long? = null
 
     init {
         scope.launch { directory.refreshIfNeeded() }
         // A venue added in the dashboard arrives mid-session: look again without waiting for a pan.
-        scope.launch { directory.venues.drop(1).collect { refreshVenue(); reapply() } }
+        scope.launch { directory.venues.drop(1).collect { reapply(); scheduleSettle() } }
+        // The remote switch may have changed: fetch the venue table if this launch has not, and
+        // pick up a centre cell or a place search that was skipped or failed. A map standing
+        // still gets no camera event to do it.
+        scope.launch {
+            switchChanges.collect {
+                directory.refreshIfNeeded()
+                val cell = lastCell ?: return@collect
+                if (settled) { startNetwork(cell); ensurePlaces() } else scheduleSettle()
+            }
+        }
     }
 
     // region What the screen reads
 
-    /** The listed venue under the camera, else an airport the map found on its own. */
-    val knownVenue: KnownVenue? get() = listedVenue ?: foundAirport
+    /** The listed venue the screen is on, else an airport the map found on its own. */
+    val knownVenue: KnownVenue? get() = snapshot.knownVenue
 
     /** True while there is a mapped building under the camera worth drawing. */
-    val isShowing: Boolean get() = levels.isNotEmpty() && selectedLevel != null
+    val isShowing: Boolean get() = snapshot.levels.isNotEmpty() && snapshot.selectedLevel != null
 
     /**
      * Our OpenStreetMap plan draws only where the base map has none of its own: everywhere
-     * except the airports Google draws inside (docs/INDOOR.md sections 1 and 7a).
+     * except the airports Google draws inside (docs/INDOOR.md sections 1 and 7a), and at those
+     * too once Google has shown it has no building there.
      */
-    val drawsOwnFloorPlan: Boolean get() = isShowing && knownVenue?.usesBuiltInPlan != true
+    val drawsOwnFloorPlan: Boolean get() = isShowing && (knownVenue?.usesBuiltInPlan != true || snapshot.ownPlanFallback)
 
     /**
      * Pass to `MapProperties.isIndoorEnabled`. Google's plan is switched off while ours draws,
@@ -153,7 +316,7 @@ class IndoorState(
      * venue list: Google stays on there, because its building coming into focus is the only way
      * to learn that Google maps that airport inside (see [detectAirport]).
      */
-    val googleIndoorEnabled: Boolean get() = !drawsOwnFloorPlan || (listedVenue == null && venueIsTerminal)
+    val googleIndoorEnabled: Boolean get() = !drawsOwnFloorPlan || (snapshot.listedVenue == null && snapshot.venueIsTerminal)
 
     private val googleShowing: Boolean get() = googleIndoorEnabled && googleFloors.isNotEmpty()
 
@@ -202,26 +365,50 @@ class IndoorState(
     fun selectFloor(key: String) {
         if (drawsOwnFloorPlan) {
             val value = key.toDoubleOrNull() ?: return
-            if (levels.any { it.value == value }) selectedLevel = value
+            if (levels.any { it.value == value }) publish(snapshot.copy(selectedLevel = value))
             return
         }
         val index = key.toIntOrNull() ?: return
-        val level = map?.focusedBuilding?.levels?.getOrNull(index) ?: return
-        level.activate()
-        googleActiveKey = key
+        if (index !in googleLevels.indices) return
+        pendingFloor = null
+        activateGoogle(index, remember = true)
+    }
+
+    private fun activateGoogle(index: Int, remember: Boolean) {
+        val source = google ?: return
+        runCatching { source.activate(index) }.onFailure { return }
+        googleActiveKey = index.toString()
+        if (remember) googleBuildingKey()?.let { googleChoices[it] = index }
     }
 
     /**
      * A directory row was picked: switch to its floor and return where to fly, at the 220 m
-     * the spec gives. Only our own plan changes floor; a place's OpenStreetMap floor number
-     * can't be matched to one of Google's levels with any confidence.
+     * the spec gives. Our own plan switches to the row's floor. Google's plan switches only
+     * when the floor can be matched to one of its levels by number ([IndoorFloors.googleIndex]);
+     * the flight may bring another building into focus, so the match is tried again there.
      */
     fun select(poi: IndoorPoi): IndoorFlight {
         val current = selectedLevel
         if (current == null || !poi.floors.contains(current)) {
-            poi.floors.firstOrNull { floor -> levels.any { it.value == floor } }?.let { selectedLevel = it }
+            poi.floors.firstOrNull { floor -> levels.any { it.value == floor } }?.let { publish(snapshot.copy(selectedLevel = it)) }
+        }
+        if (!drawsOwnFloorPlan && poi.floors.isNotEmpty()) {
+            val venueLevels = context?.mapped.orEmpty().flatMap { it.levels }.distinct()
+            pendingFloor = PendingFloor(poi.floors, venueLevels, clock() + PENDING_FLOOR_MS)
+            applyPendingFloor()
         }
         return IndoorFlight(poi.coordinate, IndoorCamera.zoom(DIRECTORY_DISTANCE, poi.coordinate.latitude, mapHeightDp))
+    }
+
+    private fun applyPendingFloor() {
+        val pending = pendingFloor ?: return
+        if (clock() > pending.until) { pendingFloor = null; return }
+        if (!googleIndoorEnabled || googleLevels.isEmpty()) return
+        val names = googleLevels.map { it.shortName }
+        val index = IndoorFloors.googleIndex(pending.floors, pending.venueLevels, names) ?: return
+        if (googleActiveKey == index.toString()) return
+        // Not remembered as the building's chosen floor: the person picked a place, not a floor.
+        activateGoogle(index, remember = false)
     }
 
     // endregion
@@ -235,20 +422,95 @@ class IndoorState(
     }
 
     /** Called by the overlay once the map exists, and with null when it goes away. */
-    fun attach(map: GoogleMap?) {
-        this.map = map
+    fun attach(map: GoogleMap?) = attachSource(map?.let { MapIndoorSource(it) })
+
+    fun attachSource(source: GoogleIndoorSource?) {
+        google = source
         refreshGoogleBuilding()
     }
 
     fun refreshGoogleBuilding() {
-        val building = runCatching { map?.focusedBuilding }.getOrNull()
-        val floors = building?.levels.orEmpty().mapIndexed { index, level ->
-            FloorOption(index.toString(), IndoorFloors.googleLabel(level.shortName, level.name))
-        }
+        val found = runCatching { google?.levels() }.getOrNull().orEmpty()
+        val hadNone = googleLevels.isEmpty()
+        googleLevels = found
+        val floors = found.mapIndexed { index, level -> FloorOption(index.toString(), IndoorFloors.googleLabel(level.shortName, level.name)) }
         if (floors != googleFloors) googleFloors = floors
-        val active = building?.activeLevelIndex?.takeIf { it >= 0 }?.toString()
+        val active = runCatching { google?.activeIndex() }.getOrNull()?.takeIf { it >= 0 && found.isNotEmpty() }?.toString()
         if (active != googleActiveKey) googleActiveKey = active
+        applyPendingFloor()
+        scheduleGoogleRestore()
         detectAirport()
+        scheduleGoogleFallback()
+        // A building Google maps inside makes the cell under it worth asking for (see [worthFetching]).
+        if (hadNone && found.isNotEmpty()) scheduleSettle()
+    }
+
+    /**
+     * What the chosen Google floor is remembered under for the session. Google's building has
+     * no id and no name, so the key is ours: the venue identity (the listed venue's short name
+     * and centre plus the OpenStreetMap outline's type and id), or the grid cell where there is
+     * no venue, followed by the building's own list of level names, which keeps a choice from
+     * being applied to a building with different floors.
+     */
+    private fun googleBuildingKey(): String? {
+        if (googleLevels.isEmpty()) return null
+        val where = snapshot.identity?.key ?: latestCenter?.let { "cell:" + IndoorCell.of(it).fileName } ?: return null
+        return where + "#" + googleLevels.joinToString(",") { it.shortName ?: it.name ?: "?" }
+    }
+
+    /**
+     * Coming back to a building whose floor was chosen by hand puts that floor back. Waits a
+     * moment first: the venue and Google's building change one after the other on a pan, and
+     * the key is only right once both have.
+     */
+    private fun scheduleGoogleRestore() {
+        val key = googleBuildingKey()
+        if (key == restoredKey) return
+        restoreJob?.cancel()
+        restoreJob = null
+        if (key == null) { restoredKey = null; return }
+        restoreJob = scope.launch {
+            delay(settleMs.coerceAtMost(400))
+            val current = googleBuildingKey() ?: return@launch
+            restoredKey = current
+            if (pendingFloor != null || !googleIndoorEnabled) return@launch
+            val index = googleChoices[current] ?: return@launch
+            if (index in googleLevels.indices && googleActiveKey != index.toString()) activateGoogle(index, remember = false)
+        }
+    }
+
+    /**
+     * An airport meant for Google's plan (its row lists `mapbox`, or lists nothing) where
+     * Google has no indoor building: without this it would show no plan at all. Once the map
+     * has settled close in over the terminal's outline and Google still reports no building
+     * after [googleWaitMs], our own plan draws there for the rest of the session. Google's
+     * plan is switched off under ours, so there is no way back within a session.
+     */
+    private fun scheduleGoogleFallback() {
+        val current = snapshot
+        val identity = current.identity
+        val ctx = context
+        val center = latestCenter
+        val due = identity != null && ctx != null && ctx.hasFootprint && current.levels.isNotEmpty() &&
+            current.knownVenue?.usesBuiltInPlan == true && !current.ownPlanFallback &&
+            google != null && googleLevels.isEmpty() && settled &&
+            (latestZoom ?: 0f) >= GOOGLE_FOCUS_ZOOM && center != null && IndoorPlanner.contains(ctx.boundary, center)
+        if (!due) {
+            fallbackJob?.cancel(); fallbackJob = null; fallbackFor = null
+            return
+        }
+        if (fallbackFor == identity && fallbackJob?.isActive == true) return
+        fallbackJob?.cancel()
+        fallbackFor = identity
+        fallbackJob = scope.launch {
+            delay(googleWaitMs)
+            // Ask once more: a focus event can be missed.
+            val now = runCatching { google?.levels() }.getOrNull().orEmpty()
+            if (now.isNotEmpty()) { refreshGoogleBuilding(); return@launch }
+            if (snapshot.identity != identity || !settled) return@launch
+            googleAbsent.add(identity!!)
+            publish(snapshot.copy(ownPlanFallback = true))
+        }
     }
 
     /**
@@ -262,16 +524,15 @@ class IndoorState(
      */
     private fun detectAirport() {
         val center = latestCenter ?: return
-        if (googleFloors.isEmpty() || cameraDistance > KnownVenue.MAX_CAMERA_DISTANCE) return
+        if (googleLevels.isEmpty() || cameraDistance > KnownVenue.MAX_CAMERA_DISTANCE) return
         if (KnownVenue.at(center, directory.venues.value) != null) return
         val terminal = loadedFeatures
             .filter { it.kind == IndoorFeature.Kind.FOOTPRINT && it.isTerminal && it.coordinates.size >= 4 }
             .map { it to if (IndoorPlanner.contains(it.coordinates, center)) 0.0 else IndoorPlanner.boundaryDistance(it.coordinates, center) }
             .filter { it.second <= TERMINAL_REACH }
             .minByOrNull { it.second }?.first ?: return
-        if (foundAirports.containsKey(terminal.id)) return
-        foundAirports[terminal.id] = KnownVenue.foundAirport(terminalName = terminal.name, center = terminal.centroid)
-        refreshVenue()
+        if (foundAirports.containsKey(terminal.key)) return
+        foundAirports[terminal.key] = KnownVenue.foundAirport(terminalName = terminal.name, center = terminal.centroid)
         reapply()
     }
 
@@ -283,70 +544,126 @@ class IndoorState(
      * Call as the camera moves (a few times a second is plenty) and when it settles.
      * [zoom] is Google's; [mapHeightDp] is the map view's height, which the distance
      * conversion needs (see [IndoorCamera]).
+     *
+     * What is stored (memory, disk, bundle) is loaded and drawn at once, for the centre cell
+     * and its eight neighbours alike. The network is asked only after the camera has held
+     * still for [settleMs], only for the centre cell, and only when [worthFetching] says so.
      */
     fun cameraChanged(center: LatLng, zoom: Float, mapHeightDp: Double = IndoorCamera.DEFAULT_MAP_HEIGHT_DP) {
         val distance = IndoorCamera.distance(zoom, center.latitude, mapHeightDp)
         this.mapHeightDp = mapHeightDp
         cameraDistance = distance
         latestCenter = center
-        refreshVenue()
+        latestZoom = zoom
+        settled = false
         val step = IndoorCamera.zoomStep(distance)
         if (step != zoomStep) zoomStep = step
+        val anchor = markerAnchor
+        if (anchor == null || Geo.distance(anchor, center) > max(15.0, distance * 0.12)) markerAnchor = center
+        scheduleGoogleFallback()
         if (distance > KnownVenue.MAX_CAMERA_DISTANCE) {
             loadGeneration += 1
-            loadJob?.cancel(); loadJob = null
+            storedJob?.cancel(); storedJob = null
             applyJob?.cancel(); applyJob = null
+            settleJob?.cancel(); settleJob = null
+            networkJob?.cancel(); networkJob = null; networkCell = null
             lastCell = null
-            reset()
+            clear()
             return
         }
         val cell = IndoorCell.of(center)
-        if (cell != lastCell || loadJob == null) {
+        if (cell != lastCell) {
             lastCell = cell
             loadGeneration += 1
             val generation = loadGeneration
-            loadJob?.cancel()
+            // One cell on the network at a time: the load for the cell just left is dropped.
+            networkJob?.cancel(); networkJob = null; networkCell = null
+            storedJob?.cancel()
             applyJob?.cancel()
-            // Started only after it is stored, so a load that fails at once can clear itself.
-            val job = scope.launch(start = CoroutineStart.LAZY) {
-                var loaded = cells.hasLoaded(cell)
-                var attempt = 0
-                // A failed load isn't cached; it is retried up to three times with a growing pause.
-                while (!loaded && attempt < 3 && allowed()) {
-                    if (attempt > 0) delay(attempt * 3_000L)
-                    loaded = cells.load(cell)
-                    attempt += 1
-                }
-                // The centre cell may use the network; its eight neighbours never do.
-                for (neighbour in cell.neighbours) cells.loadStoredOnly(neighbour)
-                if (generation != loadGeneration) return@launch
-                // Still not loaded: forget the task, so the next camera move tries again.
-                if (!loaded) loadJob = null
-                apply(cell, generation)
+            storedJob = scope.launch {
+                cells.loadStored(cell)
+                for (neighbour in cell.neighbours) cells.loadStored(neighbour)
+                if (generation == loadGeneration) apply(cell, generation)
             }
-            loadJob = job
-            job.start()
-        } else {
-            val generation = loadGeneration
-            applyJob?.cancel()
-            applyJob = scope.launch { apply(cell, generation) }
+        } else if (storedJob?.isActive != true) {
+            reapply()
+        }
+        scheduleSettle()
+    }
+
+    /** Restarts the wait for a still camera. When it ends, the network may be used. */
+    private fun scheduleSettle() {
+        settleJob?.cancel()
+        val cell = lastCell ?: return
+        settleJob = scope.launch {
+            delay(settleMs)
+            settled = true
+            startNetwork(cell)
+            ensurePlaces()
+            scheduleGoogleFallback()
         }
     }
 
-    private fun refreshVenue() {
-        val center = latestCenter
-        val near = center != null && cameraDistance <= KnownVenue.MAX_CAMERA_DISTANCE
-        // The listed venue only counts while the camera is within 1,400 m.
-        val listed = if (near) KnownVenue.at(center!!, directory.venues.value) else null
-        val found = if (near) foundAirports.values
-            .filter { Geo.distance(it.center, center!!) <= it.radius }
-            .minByOrNull { Geo.distance(it.center, center!!) } else null
-        if (listed != listedVenue) listedVenue = listed
-        if (found != foundAirport) foundAirport = found
+    /**
+     * Whether [cell] is worth a network request. Most of the world has no venue, and asking
+     * the CDN and three Overpass servers about every street corner is a storm. A cell is asked
+     * for only when one of these holds:
+     *
+     * 1. A listed venue, or an airport found this session, reaches it: the venue's centre is
+     *    within its radius plus [IndoorPlanner.NETWORK_REACH] of the cell's square. The reach is
+     *    the furthest a building may sit from the camera centre and still be chosen (600 m), so
+     *    every camera position that could show a listed venue's building is covered.
+     * 2. Google has an indoor building in focus over it. That is how an airport that is not
+     *    in the list is found (docs/INDOOR.md section 3), and it needs the terminal's outline.
+     * 3. A copy downloaded before has gone stale: the cell is known to exist.
+     *
+     * Bundled cells and fresh disk copies never reach this; they are loaded without asking.
+     * What this leaves out, on purpose: a station or mall that is in no list, is not bundled,
+     * and that Google does not map inside. iOS would ask Overpass for it.
+     */
+    private suspend fun worthFetching(cell: IndoorCell): Boolean {
+        if (IndoorPlanner.venueReaches(cell, directory.venues.value) || IndoorPlanner.venueReaches(cell, foundAirports.values)) return true
+        if (googleLevels.isNotEmpty() && latestCenter?.let { IndoorCell.of(it) } == cell) return true
+        return cells.hasExpiredCopy(cell)
+    }
+
+    /**
+     * Fetches the centre cell, retrying a failure up to three times with the store's growing
+     * pause. The pause belongs to the cell and outlives this job, so panning away and back
+     * does not start the sequence again.
+     */
+    private fun startNetwork(cell: IndoorCell) {
+        if (cell != lastCell) return
+        if (networkCell == cell && networkJob?.isActive == true) return
+        networkJob?.cancel()
+        networkCell = cell
+        val generation = loadGeneration
+        networkJob = scope.launch {
+            storedJob?.join()
+            var failures = 0
+            while (generation == loadGeneration) {
+                if (cells.hasLoaded(cell) || !worthFetching(cell)) return@launch
+                when (cells.fetch(cell)) {
+                    IndoorCellStore.Fetch.LOADED -> {
+                        if (generation == loadGeneration) apply(cell, generation)
+                        return@launch
+                    }
+                    // Switched off: picked up again when the switch flow ticks.
+                    IndoorCellStore.Fetch.OFF -> return@launch
+                    IndoorCellStore.Fetch.FAILED -> failures += 1
+                    IndoorCellStore.Fetch.COOLING -> Unit
+                }
+                val wait = cells.retryDelay(cell)
+                // A long pause is not waited out here; a later settle on this cell tries again.
+                if (failures >= IndoorCellStore.QUICK_RETRIES || wait > MAX_INLINE_WAIT_MS) return@launch
+                delay(wait.coerceAtLeast(250))
+            }
+        }
     }
 
     private fun reapply() {
         val cell = lastCell ?: return
+        if (storedJob?.isActive == true) return
         val generation = loadGeneration
         applyJob?.cancel()
         applyJob = scope.launch { apply(cell, generation) }
@@ -355,83 +672,96 @@ class IndoorState(
     private class Resolved(
         val all: List<IndoorFeature>,
         val venue: IndoorPlanner.Venue?,
+        val listed: KnownVenue?,
+        val found: KnownVenue?,
         val levels: List<Double>,
         val defaultLevel: Double?,
         val loose: List<IndoorFeature>,
     )
 
-    /** Works out the building under the camera from the loaded cells, then commits it. */
+    /** Works out the venue and the building under the camera from the loaded cells, then commits both at once. */
     private suspend fun apply(cell: IndoorCell, generation: Int) {
         applySequence += 1
         val sequence = applySequence
         val center = latestCenter ?: return
         val distance = cameraDistance
-        val known = knownVenue
+        val venues = directory.venues.value
+        val airports = LinkedHashMap(foundAirports)
         val all = cells.cachedFeatures(listOf(cell) + cell.neighbours)
-        val resolved = withContext(Dispatchers.Default) {
-            val seen = HashSet<Long>()
-            val unique = all.filter { seen.add(it.id) }
-            val venue = IndoorPlanner.selectVenue(unique, center, IndoorPlanner.venueRadius(distance))
-            val loose = if (venue == null && known != null) {
-                // A mall has no terminal or station outline to draw a plan inside, but the
-                // stores someone has mapped with a floor still give their own floor, and their
-                // neighbours'.
-                val boundary = IndoorPlanner.venueSearchArea(known).second
-                unique.filter { it.kind != IndoorFeature.Kind.FOOTPRINT && it.levels.isNotEmpty() && IndoorPlanner.contains(boundary, it.centroid) }
-            } else emptyList()
-            Resolved(
-                all = unique,
-                venue = venue,
-                levels = venue?.contents.orEmpty().flatMap { it.levels }.distinct().sorted(),
-                defaultLevel = venue?.let { IndoorPlanner.defaultLevel(it.contents) },
-                loose = loose,
-            )
-        }
+        val resolved = withContext(Dispatchers.Default) { resolve(all, center, distance, venues, airports) }
         // Only the newest look at the newest data may change the screen.
         if (sequence != applySequence || generation != loadGeneration) return
-        commit(resolved, center)
+        commit(resolved)
     }
 
-    private fun commit(resolved: Resolved, center: LatLng) {
+    private fun commit(resolved: Resolved) {
         loadedFeatures = resolved.all
+        val known = resolved.listed ?: resolved.found
         val venue = resolved.venue
-        if (venue == null) {
-            // Only clear what a mapped building left behind; resetting on every camera move
-            // would cancel the place search below before it ever finished.
-            if (venueId != null || features.isNotEmpty()) reset()
-            val known = knownVenue
-            if (known != null) {
-                if (!sameItems(resolved.loose, looseFeatures)) {
-                    looseFeatures = resolved.loose
-                    mainLevel = if (resolved.loose.size >= IndoorPlanner.MINIMUM_FEATURES) IndoorPlanner.defaultLevel(resolved.loose) else null
-                    if (placesLoaded) rebuildPois()
-                }
-                // No floor plan here, but the venue is listed: its places fill the directory.
-                // Searched over the venue itself, not wherever the camera happens to sit.
-                val area = IndoorPlanner.venueSearchArea(known)
-                venueBoundary = area.second
-                loadPlacesIfNeeded(area.first)
-            }
-            detectAirport()
+        val identity = when {
+            venue != null -> VenueIdentity(known?.let(VenueIdentity::venueKey), venue.footprint.key)
+            known != null -> VenueIdentity(VenueIdentity.venueKey(known), null)
+            else -> null
+        }
+        if (identity == null) {
+            clear()
+            afterCommit()
             return
         }
-        if (venueId != venue.footprint.id) reset()
-        venueId = venue.footprint.id
-        venueBoundary = venue.footprint.coordinates
-        venueCenter = venue.footprint.centroid
-        mainLevel = resolved.defaultLevel
-        if (venue.footprint.isTerminal != venueIsTerminal) venueIsTerminal = venue.footprint.isTerminal
-        val scoped = listOf(venue.footprint) + venue.contents
-        val changed = !sameItems(scoped, features)
-        // Kept as the same list while nothing changed, so the drawn plan isn't rebuilt on every pan.
-        if (changed) features = scoped
-        loadPlacesIfNeeded(venueCenter ?: center)
-        if (changed) rebuildPois()
-        val newLevels = resolved.levels.map(::IndoorLevel)
-        if (newLevels != levels) levels = newLevels
-        val previous = selectedLevel
-        if (previous == null || !resolved.levels.contains(previous)) selectedLevel = resolved.defaultLevel
+        val old = snapshot
+        val previous = context
+        val changed = identity != old.identity
+        // Another venue: its places are its own. Nothing of the last venue's list survives.
+        if (changed) resetPlaces(identity)
+        val features = if (venue == null) emptyList() else (listOf(venue.footprint) + venue.contents).let {
+            // Kept as the same list while nothing changed, so the drawn plan isn't rebuilt on every pan.
+            if (!changed && sameItems(it, old.features)) old.features else it
+        }
+        val mapped = if (venue != null) features else resolved.loose.let {
+            if (!changed && previous != null && sameItems(it, previous.mapped)) previous.mapped else it
+        }
+        val mainLevel = when {
+            venue != null -> resolved.defaultLevel
+            // A mall has no terminal or station outline to draw a plan inside, but the stores
+            // someone has mapped with a floor still give their own floor, and their neighbours'.
+            resolved.loose.size >= IndoorPlanner.MINIMUM_FEATURES -> IndoorPlanner.defaultLevel(resolved.loose)
+            else -> null
+        }
+        // Searched over the venue itself, not wherever the camera happens to sit.
+        val area = if (venue != null) venue.footprint.centroid to venue.footprint.coordinates else IndoorPlanner.venueSearchArea(known!!)
+        val keepPois = !changed && previous != null && previous.mapped === mapped && previous.mainLevel == mainLevel
+        context = Context(identity, mapped, features, mainLevel, area.first, area.second, hasFootprint = venue != null)
+        val levels = resolved.levels.map(::IndoorLevel).let { if (it == old.levels) old.levels else it }
+        val selected = old.selectedLevel?.takeIf { !changed && resolved.levels.contains(it) } ?: resolved.defaultLevel
+        publish(
+            IndoorSnapshot(
+                identity = identity,
+                listedVenue = resolved.listed,
+                foundAirport = resolved.found,
+                features = features,
+                levels = levels,
+                selectedLevel = selected,
+                pois = if (keepPois) old.pois else mergedPois(),
+                venueName = if (keepPois) old.venueName else builtName(),
+                venueIsTerminal = venue?.footprint?.isTerminal == true,
+                ownPlanFallback = identity in googleAbsent,
+            ),
+        )
+        if (settled) ensurePlaces()
+        afterCommit()
+    }
+
+    private fun afterCommit() {
         detectAirport()
+        scheduleGoogleRestore()
+        scheduleGoogleFallback()
+    }
+
+    private fun publish(next: IndoorSnapshot) {
+        val old = snapshot
+        if (next == old) return
+        // Equal lists keep their old instance, so readers keyed on them are not rebuilt.
+        snapshot = if (next.pois !== old.pois && next.pois == old.pois) next.copy(pois = old.pois) else next
     }
 
     private fun sameItems(a: List<IndoorFeature>, b: List<IndoorFeature>): Boolean {
@@ -440,43 +770,42 @@ class IndoorState(
         return true
     }
 
-    private fun reset() {
-        placesJob?.cancel()
-        placesJob = null
-        externalPlaces = emptyList()
-        placesCenter = null
-        placesLoaded = false
-        venueId = null
-        venueBoundary = emptyList()
-        venueCenter = null
-        looseFeatures = emptyList()
-        mainLevel = null
-        if (features.isNotEmpty()) features = emptyList()
-        if (levels.isNotEmpty()) levels = emptyList()
-        if (selectedLevel != null) selectedLevel = null
-        if (pois.isNotEmpty()) pois = emptyList()
-        if (venueName != null) venueName = null
-        if (venueIsTerminal) venueIsTerminal = false
+    /** No venue under the camera: everything goes, together. */
+    private fun clear() {
+        resetPlaces(null)
+        context = null
+        publish(IndoorSnapshot.EMPTY)
     }
 
     // endregion
 
     // region Places
 
-    private fun loadPlacesIfNeeded(center: LatLng) {
-        val previous = placesCenter
-        if (previous != null && Geo.distance(previous, center) < 150) return
-        val search = placeSearch
-        if (search == null || !allowed()) {
-            // OpenStreetMap's places alone.
-            if (!placesLoaded) { placesLoaded = true; rebuildPois() }
-            return
-        }
-        placesCenter = center
-        placesLoaded = false
+    /** Makes [identity] the venue the searched places belong to, starting from what the session already has for it. */
+    private fun resetPlaces(identity: VenueIdentity?) {
         placesJob?.cancel()
-        val requested = venueId
-        val boundary = venueBoundary
+        placesJob = null
+        externalFor = identity
+        val cached = identity?.let { placesCache[it] }
+        externalPlaces = cached.orEmpty()
+        placesLoaded = cached != null
+        placesRetryAt = 0
+    }
+
+    /**
+     * Searches for the venue's places once per venue. The request and its answer are both
+     * keyed on the venue's identity: an answer for a venue the map has left is dropped.
+     */
+    private fun ensurePlaces() {
+        val ctx = context ?: return
+        val search = placeSearch ?: return
+        val identity = ctx.identity
+        if (externalFor != identity) resetPlaces(identity)
+        if (placesLoaded || placesJob?.isActive == true || clock() < placesRetryAt) return
+        // Switched off: OpenStreetMap's places alone, until the switch flow ticks.
+        if (!allowed()) return
+        val center = ctx.center
+        val boundary = ctx.boundary
         val radius = boundary.maxOfOrNull { Geo.distance(it, center) } ?: 200.0
         placesJob = scope.launch {
             val found = try {
@@ -484,20 +813,29 @@ class IndoorState(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                emptyList()
+                null
             }
-            if (venueId != requested) return@launch
-            externalPlaces = found.filter { IndoorPlanner.contains(venueBoundary, it.coordinate) }
+            if (externalFor != identity || context?.identity != identity) return@launch
+            if (found == null) {
+                placesRetryAt = clock() + PLACES_RETRY_MS
+                return@launch
+            }
+            val inside = found.filter { IndoorPlanner.contains(boundary, it.coordinate) }
+            placesCache[identity] = inside
+            externalPlaces = inside
             placesLoaded = true
-            rebuildPois()
+            if (snapshot.identity == identity) publish(snapshot.copy(pois = mergedPois(), venueName = builtName()))
         }
     }
 
-    private fun rebuildPois() {
-        val mapped = features.ifEmpty { looseFeatures }
-        pois = IndoorPlanner.mergePlaces(mapped, externalPlaces, mainLevel)
-        val name = IndoorPlanner.venueName(externalPlaces, features, venueCenter)
-        if (name != venueName) venueName = name
+    private fun mergedPois(): List<IndoorPoi> {
+        val ctx = context ?: return emptyList()
+        return IndoorPlanner.mergePlaces(ctx.mapped, externalPlaces, ctx.mainLevel)
+    }
+
+    private fun builtName(): String? {
+        val ctx = context ?: return null
+        return IndoorPlanner.venueName(externalPlaces, ctx.features, if (ctx.hasFootprint) ctx.center else null)
     }
 
     // endregion
@@ -505,19 +843,61 @@ class IndoorState(
     // region Arrival
 
     /**
-     * Call with each location fix. Returns where to fly when the person has just arrived inside
-     * a venue (once per visit), else null.
+     * Call with each location fix. Returns where to move the map, or null.
+     *
+     * The first good fix inside a venue flies in at 420 m (once per visit) and turns follow
+     * on. While follow is on, each later fix that has moved returns the next position at the
+     * zoom the map is at. Follow ends when the person moves the map by hand or leaves the
+     * venue, pauses while the camera is not free, and comes back with [recenter].
      *
      * @param accuracy the fix's horizontal accuracy in metres; negative when the fix has none.
      * @param cameraIsFree false while the person has moved the map, has a place selected, or
      *   is in directions or navigation. The arrival is still owed once it turns true.
+     * @param movedByHand true while the last camera move was the person's own gesture.
      */
-    fun locationChanged(location: LatLng, accuracy: Double, cameraIsFree: Boolean): IndoorFlight? {
+    fun locationChanged(location: LatLng, accuracy: Double, cameraIsFree: Boolean, movedByHand: Boolean = false): IndoorFlight? {
+        if (movedByHand) following = false
         val found = foundAirports.values.minByOrNull { Geo.distance(it.center, location) }
         val venue = VenueArrival.venue(location, directory.venues.value, found)
-        arrival.venueToPresent(accuracy, venue, cameraIsFree) ?: return null
-        return IndoorFlight(location, IndoorCamera.zoom(VenueArrival.CAMERA_DISTANCE, location.latitude, mapHeightDp))
+        val good = !accuracy.isNaN() && accuracy >= 0 && accuracy <= VenueArrival.MAXIMUM_ACCURACY
+        if (good) {
+            lastFix = location
+            lastFixInVenue = venue != null
+            // A vague fix never ends a visit, so it never ends follow either.
+            if (venue == null) following = false
+        }
+        if (arrival.venueToPresent(accuracy, venue, cameraIsFree) != null) {
+            following = true
+            followTarget = location
+            arrivalAt = clock()
+            return IndoorFlight(location, arrivalZoom(location))
+        }
+        if (!following || !cameraIsFree || !good || venue == null) return null
+        if (followTarget?.let { Geo.distance(it, location) < FOLLOW_STEP } == true) return null
+        followTarget = location
+        return IndoorFlight(location, latestZoom ?: arrivalZoom(location))
     }
+
+    /**
+     * The recenter button. Inside a venue it goes back to the person at floor-plan zoom and
+     * turns follow on again; null anywhere else, where the ordinary recenter applies.
+     */
+    fun recenter(): IndoorFlight? {
+        val here = lastFix ?: return null
+        if (!lastFixInVenue) return null
+        following = true
+        followTarget = here
+        return IndoorFlight(here, arrivalZoom(here))
+    }
+
+    /**
+     * True for a moment after an arrival flight starts. The map's first-fix recenter (zoom 15)
+     * is produced separately; whichever of the two comes second would win, so the host drops
+     * the recenter while this is true and the arrival always has the last word.
+     */
+    val arrivalInFlight: Boolean get() = arrivalAt?.let { clock() - it < ARRIVAL_HOLD_MS } == true
+
+    private fun arrivalZoom(at: LatLng): Float = IndoorCamera.zoom(VenueArrival.CAMERA_DISTANCE, at.latitude, mapHeightDp)
 
     // endregion
 
@@ -526,13 +906,97 @@ class IndoorState(
         const val DIRECTORY_DISTANCE = 220.0
         /** How far outside a terminal's outline the camera centre may sit and still be "at" it. */
         const val TERMINAL_REACH = 150.0
+        /** How long the camera must hold still before the network is used. */
+        const val SETTLE_MS = 600L
+        /** How long a settled map waits for Google's building before our plan stands in. */
+        const val GOOGLE_WAIT_MS = 4_000L
+        /** Google only brings a building into focus close in; further out its silence means nothing. */
+        const val GOOGLE_FOCUS_ZOOM = 17.5f
+        /** The longest a retry pause is waited out in place. */
+        const val MAX_INLINE_WAIT_MS = 10_000L
+        const val PLACES_RETRY_MS = 60_000L
+        /** How long after a directory pick a newly focused building still takes the row's floor. */
+        const val PENDING_FLOOR_MS = 4_000L
+        /** Metres the person must move before a followed map moves with them. */
+        const val FOLLOW_STEP = 3.0
+        const val ARRIVAL_HOLD_MS = 1_500L
+
+        /**
+         * The venue and the building for one camera position, decided together.
+         *
+         * A building that belongs to a listed venue ([IndoorPlanner.owner]) is only chosen
+         * under that venue: with the camera inside venue A, B's building is passed over even
+         * when it is the nearest. And a building chosen with no listed venue at the camera
+         * centre brings its owner with it, so the title and the choice of renderer are that
+         * building's own.
+         */
+        private fun resolve(
+            all: List<IndoorFeature>,
+            center: LatLng,
+            distance: Double,
+            venues: List<KnownVenue>,
+            airports: Map<IndoorFeature.Key, KnownVenue>,
+        ): Resolved {
+            val seen = HashSet<IndoorFeature.Key>()
+            val unique = all.filter { seen.add(it.key) }
+            val atCamera = KnownVenue.at(center, venues)
+            val owners = HashMap<IndoorFeature.Key, KnownVenue?>()
+            fun ownerOf(footprint: IndoorFeature): KnownVenue? {
+                if (!owners.containsKey(footprint.key)) owners[footprint.key] = IndoorPlanner.owner(footprint, venues)
+                return owners[footprint.key]
+            }
+            val venue = IndoorPlanner.selectVenue(unique, center, IndoorPlanner.venueRadius(distance)) { footprint ->
+                atCamera == null || ownerOf(footprint).let { it == null || it == atCamera }
+            }
+            val listed = atCamera ?: venue?.let { ownerOf(it.footprint) }
+            val found = if (listed != null) null else venue?.let { airports[it.footprint.key] }
+                ?: airports.values.filter { Geo.distance(it.center, center) <= it.radius }.minByOrNull { Geo.distance(it.center, center) }
+            val known = listed ?: found
+            val loose = if (venue == null && known != null) {
+                val boundary = IndoorPlanner.venueSearchArea(known).second
+                unique.filter { it.kind != IndoorFeature.Kind.FOOTPRINT && it.levels.isNotEmpty() && IndoorPlanner.contains(boundary, it.centroid) }
+            } else emptyList()
+            return Resolved(
+                all = unique,
+                venue = venue,
+                listed = listed,
+                found = found,
+                levels = venue?.contents.orEmpty().flatMap { it.levels }.distinct().sorted(),
+                defaultLevel = venue?.let { IndoorPlanner.defaultLevel(it.contents) },
+                loose = loose,
+            )
+        }
     }
+}
+
+/**
+ * Drawable shapes kept from one frame to the next, by feature identity. A feature that keeps
+ * its identity but changes its geometry, kind or fill (a refreshed cell) gets a new shape; the
+ * old one is never drawn for it.
+ */
+class IndoorShapeCache<T : Any>(private val limit: Int = 6_000, private val build: (IndoorFeature) -> T) {
+    private class Entry<T>(val feature: IndoorFeature, val shape: T)
+
+    private val entries = HashMap<IndoorFeature.Key, Entry<T>>()
+
+    val size: Int get() = entries.size
+
+    fun shape(feature: IndoorFeature): T {
+        val key = feature.key
+        val entry = entries[key]
+        if (entry != null && (entry.feature === feature || matches(entry.feature, feature))) return entry.shape
+        if (entry == null && entries.size >= limit) entries.clear()
+        return build(feature).also { entries[key] = Entry(feature, it) }
+    }
+
+    private fun matches(a: IndoorFeature, b: IndoorFeature): Boolean =
+        a.kind == b.kind && a.isArea == b.isArea && (a.coordinates === b.coordinates || a.coordinates == b.coordinates)
 }
 
 @Composable
 fun rememberIndoorState(services: IndoorServices): IndoorState {
     val scope = rememberCoroutineScope()
     return remember(services) {
-        IndoorState(scope, services.cells, services.directory, services.placeSearch, services.allowed, services.arrival)
+        IndoorState(scope, services.cells, services.directory, services.placeSearch, services.allowed, services.arrival, services.switchChanges)
     }
 }

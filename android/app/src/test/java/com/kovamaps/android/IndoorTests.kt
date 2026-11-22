@@ -20,7 +20,15 @@ import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.data.model.Place
 import com.kovamaps.android.ui.indoor.IndoorFloors
 import com.kovamaps.android.ui.indoor.IndoorState
+import com.kovamaps.android.ui.indoor.GoogleIndoorSource
+import com.kovamaps.android.ui.indoor.GoogleLevel
+import com.kovamaps.android.ui.indoor.IndoorControlRules
+import com.kovamaps.android.ui.indoor.IndoorShapeCache
+import com.kovamaps.android.ui.map.PlaceLookupGuard
+import com.kovamaps.android.ui.map.Sheet
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
@@ -88,12 +96,24 @@ class IndoorTests {
         }
     }
 
-    private class FakeNetwork(var published: String? = null, var overpass: String? = null) : IndoorCellNetwork {
-        val publishedCalls = ArrayList<IndoorCell>()
-        val overpassCalls = ArrayList<String>()
-        override suspend fun published(cell: IndoorCell): String? { publishedCalls.add(cell); return published }
+    private class FakeNetwork(@Volatile var published: String? = null, @Volatile var overpass: String? = null) : IndoorCellNetwork {
+        val publishedCalls = java.util.concurrent.CopyOnWriteArrayList<IndoorCell>()
+        val overpassCalls = java.util.concurrent.CopyOnWriteArrayList<String>()
+        /** When set, the CDN request waits on it: a load in flight. */
+        @Volatile var gate: CompletableDeferred<Unit>? = null
+        /** Runs after the CDN has answered and before the caller sees the answer. */
+        @Volatile var afterPublished: (() -> Unit)? = null
+        val calls: Int get() = publishedCalls.size + overpassCalls.size
+        override suspend fun published(cell: IndoorCell): String? {
+            publishedCalls.add(cell)
+            gate?.await()
+            afterPublished?.invoke()
+            return published
+        }
         override suspend fun overpass(query: String, endpoint: String): String? { overpassCalls.add(endpoint); return overpass }
     }
+
+    private suspend fun IndoorCellStore.load(cell: IndoorCell): Boolean = fetch(cell) == IndoorCellStore.Fetch.LOADED
 
     private val oneRoom = """{"elements":[{"type":"way","id":1,"tags":{"indoor":"room","level":"1"},
         "geometry":[{"lat":40.1,"lon":-73.1},{"lat":40.1,"lon":-73.0},{"lat":40.2,"lon":-73.0},{"lat":40.1,"lon":-73.1}]}]}"""
@@ -143,38 +163,143 @@ class IndoorTests {
     @Test fun failedLoadsAreRetriedAndNeighboursNeverUseTheNetwork() = runBlocking {
         val dir = Files.createTempDirectory("indoor").toFile()
         val network = FakeNetwork()
-        val store = IndoorCellStore(dir, { name -> if (name == "indoor_0_1") oneRoom else null }, network)
+        var clock = 1_000_000_000_000L
+        val store = IndoorCellStore(dir, { name -> if (name == "indoor_0_1") oneRoom else null }, network, now = { clock })
         val cell = IndoorCell(0, 0)
         assertFalse(store.load(cell))
         assertFalse(store.hasLoaded(cell))
         assertEquals(3, network.overpassCalls.size)      // every server was tried
-        // A failure isn't cached: the next attempt asks again, and can succeed.
+        // A failure isn't cached: once its short pause is over the next attempt asks again, and can succeed.
         network.published = "not json"
         network.overpass = oneRoom
+        clock += store.retryDelay(cell)
         assertTrue(store.load(cell))
         assertEquals(2, network.publishedCalls.size)
 
         val calls = network.publishedCalls.size + network.overpassCalls.size
-        for (neighbour in cell.neighbours) store.loadStoredOnly(neighbour)
+        for (neighbour in cell.neighbours) store.loadStored(neighbour)
         assertEquals(calls, network.publishedCalls.size + network.overpassCalls.size)
         assertTrue(store.hasLoaded(IndoorCell(0, 1)))    // bundled
         assertFalse(store.hasLoaded(IndoorCell(1, 1)))   // not stored anywhere, so not loaded
     }
 
-    @Test fun nothingNewLoadsWhileSwitchedOffButLoadedPlansStay() = runBlocking {
+    @Test fun switchedOffKeepsBundledAndDiskCellsAndSendsNothing() = runBlocking {
         var allowed = true
-        val network = FakeNetwork(published = oneRoom)
-        val store = IndoorCellStore(Files.createTempDirectory("indoor").toFile(), { oneRoom }, network, allowed = { allowed })
-        assertTrue(store.load(IndoorCell(1, 1)))
+        val dir = Files.createTempDirectory("indoor").toFile()
+        val network = FakeNetwork(published = twoRooms)
+        // Cell 9,9 is downloaded while the switch is on, so it is on disk afterwards.
+        assertTrue(IndoorCellStore(dir, { null }, network, allowed = { allowed }).load(IndoorCell(9, 9)))
+        assertEquals(1, network.calls)
+
         allowed = false
-        assertTrue(store.load(IndoorCell(1, 1)))                           // already loaded: stays
-        assertEquals(1, store.cachedFeatures(listOf(IndoorCell(1, 1))).size)
-        assertFalse(store.load(IndoorCell(2, 2)))                          // bundled or not, nothing new
-        store.loadStoredOnly(IndoorCell(3, 3))
-        assertFalse(store.hasLoaded(IndoorCell(3, 3)))
-        assertTrue(network.publishedCalls.isEmpty() && network.overpassCalls.isEmpty())
+        val store = IndoorCellStore(dir, { name -> if (name == "indoor_1_1" || name == "indoor_3_3") oneRoom else null }, network, allowed = { allowed })
+        assertTrue("bundled", store.load(IndoorCell(1, 1)))
+        assertTrue("on disk", store.load(IndoorCell(9, 9)))
+        assertEquals(2, store.cachedFeatures(listOf(IndoorCell(9, 9))).size)
+        assertTrue("bundled neighbour", store.loadStored(IndoorCell(3, 3)))
+        // Stored nowhere: that would need the network, so it is refused, and it is not a failure.
+        assertEquals(IndoorCellStore.Fetch.OFF, store.fetch(IndoorCell(2, 2)))
+        assertEquals(0L, store.retryDelay(IndoorCell(2, 2)))
+        assertEquals("nothing was sent while off", 1, network.calls)
+
         allowed = true
-        assertTrue(store.load(IndoorCell(2, 2)))
+        assertEquals(IndoorCellStore.Fetch.LOADED, store.fetch(IndoorCell(2, 2)))
+        assertEquals(listOf(IndoorCell(9, 9), IndoorCell(2, 2)), network.publishedCalls.toList())
+    }
+
+    @Test fun aSwitchFlippedBetweenTheCdnAndOverpassSendsNothingFurther() = runBlocking {
+        var allowed = true
+        val network = FakeNetwork(published = null, overpass = oneRoom)
+        network.afterPublished = { allowed = false }
+        val store = IndoorCellStore(Files.createTempDirectory("indoor").toFile(), { null }, network, allowed = { allowed })
+        val cell = IndoorCell(4, 4)
+        assertEquals(IndoorCellStore.Fetch.OFF, store.fetch(cell))
+        assertEquals(1, network.publishedCalls.size)
+        assertTrue("no Overpass server is asked once the switch is off", network.overpassCalls.isEmpty())
+        assertFalse(store.hasLoaded(cell))
+        assertEquals("being switched off is not a failure of the cell", 0L, store.retryDelay(cell))
+        // Flipped between two Overpass servers: the first was asked, the second is not.
+        network.afterPublished = null
+        allowed = true
+        val flaky = object : IndoorCellNetwork {
+            val asked = ArrayList<String>()
+            override suspend fun published(cell: IndoorCell): String? = null
+            override suspend fun overpass(query: String, endpoint: String): String? { asked.add(endpoint); allowed = false; return null }
+        }
+        val second = IndoorCellStore(null, { null }, flaky, allowed = { allowed })
+        assertEquals(IndoorCellStore.Fetch.OFF, second.fetch(cell))
+        assertEquals(listOf(IndoorCellStore.OVERPASS_ENDPOINTS[0]), flaky.asked)
+    }
+
+    @Test fun jsonThatIsNotACellIsAFailureAndIsNotCached() = runBlocking {
+        assertNull(OverpassIndoorResponse.featuresOrNull("{}"))
+        assertNull(OverpassIndoorResponse.featuresOrNull("""{"error":"Not found"}"""))
+        assertNull(OverpassIndoorResponse.featuresOrNull("""{"elements":null}"""))
+        assertNull(OverpassIndoorResponse.featuresOrNull("[]"))
+        // Overpass reports a timed-out query with HTTP 200 and an empty list: not the whole cell.
+        assertNull(OverpassIndoorResponse.featuresOrNull("""{"elements":[],"remark":"runtime error: Query timed out in \"query\" at line 1"}"""))
+        assertEquals(emptyList<IndoorFeature>(), OverpassIndoorResponse.featuresOrNull("""{"version":0.6,"elements":[]}"""))
+
+        val dir = Files.createTempDirectory("indoor").toFile()
+        var clock = 1_000_000_000_000L
+        val network = FakeNetwork(published = "{}", overpass = """{"error":"rate limited"}""")
+        val store = IndoorCellStore(dir, { null }, network, now = { clock })
+        val cell = IndoorCell(7, 7)
+        assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(cell))
+        assertFalse(store.hasLoaded(cell))
+        assertFalse("nothing is written for a reply that is not a cell", File(dir, "IndoorMaps/7_7.json").exists())
+        assertEquals(3, network.overpassCalls.size)
+        // A real, empty cell is a success and is kept.
+        network.published = """{"elements":[]}"""
+        clock += store.retryDelay(cell)
+        assertEquals(IndoorCellStore.Fetch.LOADED, store.fetch(cell))
+        assertTrue(store.cachedFeatures(listOf(cell)).isEmpty())
+        assertTrue(File(dir, "IndoorMaps/7_7.json").isFile)
+    }
+
+    @Test fun aFailedCellIsLeftAloneUntilItsPauseIsOver() = runBlocking {
+        var clock = 1_000_000_000_000L
+        val network = FakeNetwork()
+        val store = IndoorCellStore(null, { null }, network, now = { clock })
+        val cell = IndoorCell(8, 8)
+        assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(cell))
+        assertEquals(4, network.calls)                                  // the CDN and three Overpass servers
+        assertEquals(3_000L, store.retryDelay(cell))
+        // Asked again at once (a pan away and back): nobody is contacted.
+        assertEquals(IndoorCellStore.Fetch.COOLING, store.fetch(cell))
+        assertEquals(4, network.calls)
+        clock += 3_000
+        assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(cell))
+        assertEquals(6_000L, store.retryDelay(cell))
+        clock += 6_000
+        assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(cell))
+        assertEquals(12, network.calls)
+        // Three failures in a row: minutes now, doubling, never more than half an hour.
+        assertEquals(300_000L, store.retryDelay(cell))
+        clock += 299_000
+        assertEquals(IndoorCellStore.Fetch.COOLING, store.fetch(cell))
+        assertEquals(12, network.calls)
+        assertEquals(600_000L, IndoorCellStore.pauseAfter(4))
+        assertEquals(1_800_000L, IndoorCellStore.pauseAfter(9))
+        // Another cell is not held back by this one, and a success clears the pause.
+        network.published = oneRoom
+        assertEquals(IndoorCellStore.Fetch.LOADED, store.fetch(IndoorCell(8, 9)))
+        clock += 1_000
+        assertEquals(IndoorCellStore.Fetch.LOADED, store.fetch(cell))
+        assertEquals(0L, store.retryDelay(cell))
+    }
+
+    @Test fun onlyCellsAVenueReachesAreWorthTheNetwork() {
+        val venue = KnownVenue("V", "V", LatLng(40.003, -74.003), 200.0)
+        val home = IndoorCell.of(venue.center)
+        assertEquals(0.0, home.distance(venue.center), 0.0)
+        assertTrue(IndoorPlanner.venueReaches(home, listOf(venue)))
+        // 800 m of reach: the radius plus the 600 m a building may sit from the camera centre.
+        assertTrue(IndoorPlanner.venueReaches(IndoorCell(home.row + 1, home.column), listOf(venue)))
+        assertFalse(IndoorPlanner.venueReaches(IndoorCell(home.row + 3, home.column), listOf(venue)))
+        assertFalse(IndoorPlanner.venueReaches(home, emptyList()))
+        assertEquals(556.0, IndoorCell(home.row + 1, home.column).distance(venue.center), 1.0)
+        assertEquals(600.0, IndoorPlanner.venueRadius(KnownVenue.MAX_CAMERA_DISTANCE), 0.0)
     }
 
     // endregion
@@ -351,7 +476,8 @@ class IndoorTests {
         assertEquals(1, found.size)
         assertEquals(IndoorFeature.Kind.FOOTPRINT, found.first().kind)
         assertEquals("Terminal 4", found.first().name)
-        assertEquals(700L, found.first().id)
+        assertEquals(7L, found.first().id)
+        assertEquals(IndoorFeature.Key(IndoorFeature.Type.RELATION, 7, 0), found.first().key)
         assertEquals(5, found.first().coordinates.size)
         assertTrue(found.first().isTerminal)
     }
@@ -362,7 +488,7 @@ class IndoorTests {
         val relation = response.elements.first { it.type == "relation" && it.id == 6867482L }
         val outers = relation.members.orEmpty().count { (it.role ?: "outer") == "outer" && it.geometry != null }
         assertEquals(4, outers)
-        val footprints = response.features.filter { it.kind == IndoorFeature.Kind.FOOTPRINT && it.id / 100 == relation.id }
+        val footprints = response.features.filter { it.kind == IndoorFeature.Kind.FOOTPRINT && it.type == IndoorFeature.Type.RELATION && it.id == relation.id }
         assertTrue("the four ways join into fewer, closed rings", footprints.isNotEmpty() && footprints.size < outers)
         for (footprint in response.features.filter { it.kind == IndoorFeature.Kind.FOOTPRINT }) {
             assertTrue(footprint.coordinates.size >= 4)
@@ -770,15 +896,31 @@ class IndoorTests {
 
     // region The state holder, over the real bundled cells
 
-    private class Harness(search: (suspend (LatLng, Double) -> List<IndoorPoi>)? = null, venues: String? = null, allowed: () -> Boolean = { true }) {
+    private class FakeGoogle(@Volatile var building: List<GoogleLevel> = emptyList(), @Volatile var active: Int = 0) : GoogleIndoorSource {
+        val activated = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        override fun levels(): List<GoogleLevel> = building
+        override fun activeIndex(): Int? = if (building.isEmpty()) null else active
+        override fun activate(index: Int) { activated.add(index); active = index }
+    }
+
+    private class Harness(
+        search: (suspend (LatLng, Double) -> List<IndoorPoi>)? = null,
+        venues: String? = null,
+        val allowed: () -> Boolean = { true },
+        googleWaitMs: Long = 300,
+    ) {
         private val executor = Executors.newSingleThreadExecutor()
         val main = executor.asCoroutineDispatcher()
         val scope = CoroutineScope(SupervisorJob() + main)
         val network = FakeNetwork()
+        val switch = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        @Volatile var venueFetches = 0
         private val assets = File("src/main/assets/indoor")
         val store = IndoorCellStore(Files.createTempDirectory("indoor").toFile(), { name -> File(assets, "$name.json").takeIf { it.isFile }?.readText() }, network, allowed)
-        val directory = VenueDirectory(null, venues?.let { text -> { text } }, allowed)
-        val state: IndoorState = runBlocking(main) { IndoorState(scope, store, directory, search, allowed) }
+        val directory = VenueDirectory(null, venues?.let { text -> { venueFetches += 1; text } }, allowed)
+        val state: IndoorState = runBlocking(main) {
+            IndoorState(scope, store, directory, search, allowed, switchChanges = switch, settleMs = 60, googleWaitMs = googleWaitMs)
+        }
 
         fun <T> read(block: IndoorState.() -> T): T = runBlocking(main) { state.block() }
         fun look(at: LatLng, zoom: Float) = runBlocking(main) { state.cameraChanged(at, zoom) }
@@ -881,14 +1023,18 @@ class IndoorTests {
         } finally { h.close() }
     }
 
-    @Test fun nothingIsDrawnWhileSwitchedOff() {
-        val h = Harness(allowed = { false })
+    @Test fun bundledPlansStillDrawWhileSwitchedOffAndNothingIsSent() {
+        val h = Harness(venues = "[]", allowed = { false })
         try {
             h.look(grandCentral, 18f)
-            Thread.sleep(500)
-            h.read { assertFalse(isShowing); assertNull(floorControl) }
-            // The bundled venue list still names the place.
+            h.await("the bundled Grand Central plan, with the switch off") { drawsOwnFloorPlan }
             assertEquals("Grand Central", h.read { browseTitle })
+            assertNotNull(h.read { floorControl })
+            // Into the cell to the south, which is bundled nowhere: that would take the network.
+            h.look(LatLng(40.7515, -73.9772), 18f)
+            Thread.sleep(400)
+            assertEquals(0, h.network.calls)
+            assertEquals("the venue table is not fetched either", 0, h.venueFetches)
         } finally { h.close() }
     }
 
@@ -902,6 +1048,475 @@ class IndoorTests {
             assertNull(h.read { locationChanged(grandCentral, 20.0, cameraIsFree = true) })
             assertNull(h.read { locationChanged(LatLng(41.5, -73.0), 20.0, cameraIsFree = true) })
             assertNotNull(h.read { locationChanged(grandCentral, 20.0, cameraIsFree = true) })
+        } finally { h.close() }
+    }
+
+    // endregion
+
+    // region Review findings: identity, transitions, the switch, Google's floors, arrival
+
+    private fun row(short: String, at: LatLng, radius: Int, kind: String = "mall", sources: String? = null) =
+        """{"short_name":"$short","name":"$short Full","latitude":${at.latitude},"longitude":${at.longitude},"radius_m":$radius,"kind":"$kind"${sources?.let { ",\"sources\":$it" } ?: ""}}"""
+
+    /** Somewhere with no bundled cell and no bundled venue anywhere near. */
+    private val nowhereA = LatLng(10.003, 10.003)
+    private val nowhereB = LatLng(10.003, 10.0075)      // about 490 m east of A, in the next cell
+
+    @Test fun oneBadVenueRowIsSkippedAndTheRestAreKept() {
+        val text = """[
+            ${row("Good", nowhereA, 200)},
+            {"short_name":"NullKind","name":"x","latitude":1,"longitude":1,"radius_m":50,"kind":null},
+            {"short_name":"NoRadius","name":"x","latitude":1,"longitude":1,"kind":"mall"},
+            {"short_name":"TextRadius","name":"x","latitude":1,"longitude":1,"radius_m":"wide","kind":"mall"},
+            "not a row",
+            ${row("AlsoGood", nowhereB, 150, "station", "[\"osm\"]")}
+        ]"""
+        assertEquals(listOf("Good", "AlsoGood"), VenueDirectory.parseRows(text)!!.map { it.shortName })
+        assertEquals(emptyList<KnownVenue>(), VenueDirectory.parseRows("[]"))
+        // Not one readable row: that is not the table, and must not replace the stored copy.
+        assertNull(VenueDirectory.parseRows("""[{"id":1},{"id":2}]"""))
+    }
+
+    @Test fun aNodeAndAWayWithTheSameNumberAreTwoFeatures() {
+        val ring = """[{"lat":1,"lon":1},{"lat":1,"lon":2},{"lat":2,"lon":2},{"lat":1,"lon":1}]"""
+        val found = features(
+            """{"elements":[
+            {"type":"way","id":5,"tags":{"shop":"books","level":"1","name":"Way Five"},"geometry":$ring},
+            {"type":"node","id":5,"lat":1.5,"lon":1.5,"tags":{"shop":"gift","level":"1","name":"Node Five"}},
+            {"type":"way","id":700,"tags":{"indoor":"room","level":"1"},"geometry":$ring},
+            {"type":"relation","id":7,"tags":{"aeroway":"terminal"},"members":[
+              {"role":"outer","geometry":$ring},
+              {"role":"outer","geometry":[{"lat":5,"lon":5},{"lat":5,"lon":6},{"lat":6,"lon":6},{"lat":5,"lon":5}]}]}
+            ]}""",
+        )
+        assertEquals(5, found.size)
+        assertEquals("every feature has its own identity", 5, found.map { it.key }.toSet().size)
+        assertEquals(setOf("way/5", "node/5", "way/700", "relation/7", "relation/7/1"), found.map { it.key.toString() }.toSet())
+        // Both places reach the directory, under different ids.
+        assertEquals(setOf("osm:way/5", "osm:node/5"), IndoorPlanner.osmPlaces(found).map { it.id }.toSet())
+    }
+
+    @Test fun aShapeIsRebuiltWhenItsGeometryChangesUnderTheSameIdentity() {
+        var built = 0
+        val cache = IndoorShapeCache<String> { built += 1; "shape $built of ${it.key}" }
+        val ring = listOf(LatLng(0.0, 0.0), LatLng(0.0, 1.0), LatLng(1.0, 1.0), LatLng(0.0, 0.0))
+        val room = IndoorFeature(1, K.ROOM, null, listOf(0.0), ring, true)
+        val first = cache.shape(room)
+        assertEquals(first, cache.shape(room))
+        assertEquals("an equal copy from a re-read cell reuses the shape", first, cache.shape(room.copy(coordinates = ring.toList())))
+        assertEquals(1, built)
+        val moved = room.copy(coordinates = ring.map { LatLng(it.latitude + 0.5, it.longitude) })
+        assertFalse(first == cache.shape(moved))
+        assertEquals(2, built)
+        // The same number as a node is another feature, with its own shape.
+        cache.shape(IndoorFeature(1, K.SHOP, "N", listOf(0.0), listOf(LatLng(0.0, 0.0)), false, type = IndoorFeature.Type.NODE))
+        assertEquals(3, built)
+        assertEquals(2, cache.size)
+    }
+
+    @Test fun aLatePlaceReplyDoesNotBringItsCardBack() {
+        val guard = PlaceLookupGuard()
+        val shop = Place("shop", Place.LocalizedText("Shop"), location = LatLng(1.0, 2.0))
+        val other = Place("other", Place.LocalizedText("Other"), location = LatLng(1.0, 2.0))
+        val card = Sheet.PlaceDetail(shop, loading = true)
+        val token = guard.begin()
+        assertTrue(guard.accepts(token, "shop", Sheet.Search, card))
+        assertFalse("the card was closed", guard.accepts(token, "shop", Sheet.Search, Sheet.Search))
+        assertFalse("another place is showing", guard.accepts(token, "shop", Sheet.Search, Sheet.PlaceDetail(other)))
+        assertFalse("directions are open", guard.accepts(token, "shop", Sheet.Search,
+            Sheet.Directions(shop, com.kovamaps.android.data.model.TravelMode.DRIVE, emptyList(), null, loading = true)))
+        assertFalse("a trip has started", guard.accepts(token, "shop", Sheet.Search, Sheet.Navigating))
+        // The same place opened again: only the newest lookup may answer.
+        val newer = guard.begin()
+        assertFalse(guard.accepts(token, "shop", Sheet.Search, card))
+        assertTrue(guard.accepts(newer, "shop", Sheet.Search, card))
+        // A lookup that showed no card needs the sheet exactly as it was.
+        val quiet = guard.begin()
+        assertTrue(guard.accepts(quiet, null, Sheet.Search, Sheet.Search))
+        assertFalse(guard.accepts(quiet, null, Sheet.Search, card))
+    }
+
+    @Test fun markersAreChosenNearestTheCameraWithinTheCap() {
+        val center = LatLng(40.0, -74.0)
+        val pois = (0 until 50).map { shop("S$it", 40.0, -74.0 + (49 - it) * 0.0001) }      // S49 is at the camera, S0 furthest
+        val chosen = IndoorPlanner.nearestPlaces(pois, center, 10)
+        assertEquals((40..49).map { "S$it" }, chosen.map { it.name })                      // nearest ten, in their original order
+        assertEquals(pois, IndoorPlanner.nearestPlaces(pois, center, 50))
+        assertEquals(10, IndoorPlanner.nearestPlaces(pois, null, 10).size)
+        val ring = listOf(LatLng(40.0, -74.01), LatLng(40.0, -73.99), LatLng(40.01, -73.99), LatLng(40.0, -74.01))
+        val shapes = listOf(IndoorFeature(1, K.FOOTPRINT, null, emptyList(), ring, true)) +
+            (0 until 30).map { IndoorFeature(100L + it, K.SHOP, null, listOf(0.0), listOf(LatLng(40.0, -74.0 + it * 0.0001)), false) }
+        val kept = IndoorPlanner.nearestFeatures(shapes, center, 6)
+        assertEquals(6, kept.size)
+        assertTrue("the outline is never dropped", kept.any { it.kind == K.FOOTPRINT })
+        assertEquals(setOf(100L, 101L, 102L, 103L, 104L), kept.filter { it.kind != K.FOOTPRINT }.map { it.id }.toSet())
+    }
+
+    @Test fun aBuildingBelongsToTheListedVenueThatReachesIt() {
+        val outline = building(10, -74.0).first()
+        val inside = KnownVenue("Inside", "Inside", LatLng(40.0005, -73.9995), 50.0)
+        val beside = KnownVenue("Beside", "Beside", LatLng(40.0005, -73.9985), 80.0)       // about 43 m east of the east wall
+        val far = KnownVenue("Far", "Far", LatLng(40.0005, -73.99), 80.0)
+        assertEquals(inside, IndoorPlanner.owner(outline, listOf(far, beside, inside)))
+        assertEquals(beside, IndoorPlanner.owner(outline, listOf(far, beside)))
+        assertNull(IndoorPlanner.owner(outline, listOf(far)))
+        // Ruled out, the building is not chosen even when it is the only one under the camera.
+        assertNull(IndoorPlanner.selectVenue(building(10, -74.0), LatLng(40.0005, -73.9995), 220.0) { false })
+    }
+
+    @Test fun googleFloorsAreMatchedByNumberOnly() {
+        assertEquals(2, IndoorFloors.googleNumber(" 2 "))
+        assertEquals(-1, IndoorFloors.googleNumber("-1"))
+        assertEquals(-2, IndoorFloors.googleNumber("B2"))
+        for (sign in listOf("G", "M", "L2", "UL", "B", "", null)) assertNull("$sign", IndoorFloors.googleNumber(sign))
+        val names = listOf("B1", "1", "2", "3", "M")
+        // The venue's own floors 1 to 3 all have a Google floor of the same number: same numbering.
+        assertEquals(2, IndoorFloors.googleIndex(listOf(2.0), listOf(1.0, 2.0, 3.0), names))
+        assertEquals(0, IndoorFloors.googleIndex(listOf(-1.0), listOf(-1.0, 1.0), names))
+        // Our plan counts from 0 and the signs from 1: floor 0 has no twin, so nothing is switched.
+        assertNull(IndoorFloors.googleIndex(listOf(1.0), listOf(0.0, 1.0, 2.0), names))
+        assertNull("no such floor", IndoorFloors.googleIndex(listOf(7.0), listOf(1.0), names))
+        assertNull("a half floor", IndoorFloors.googleIndex(listOf(1.5), listOf(1.0), names))
+        assertNull("two levels with the same number", IndoorFloors.googleIndex(listOf(2.0), listOf(2.0), listOf("1", "2", "2")))
+        assertEquals("the first floor of the place that can be matched", 1, IndoorFloors.googleIndex(listOf(0.5, 1.0), emptyList(), names))
+    }
+
+    @Test fun ordinaryStreetsSendNothingHoweverTheMapIsPanned() {
+        val h = Harness()
+        try {
+            // Paris, under 1,400 m: no listed venue within reach, nothing bundled, no Google building.
+            for (step in 0 until 8) {
+                h.look(LatLng(48.8566 + step * 0.004, 2.3522 + step * 0.004), 17.5f)
+                Thread.sleep(90)
+            }
+            Thread.sleep(400)
+            assertEquals(0, h.network.calls)
+            h.read { assertNull(browseTitle); assertFalse(isShowing) }
+        } finally { h.close() }
+    }
+
+    @Test fun theNetworkWaitsForTheCameraToSettleAndAFailedCellIsNotAskedAgainOnAPanBack() {
+        val h = Harness(venues = "[${row("A", nowhereA, 200)}]")
+        try {
+            h.await("the venue table") { h.directory.venues.value.any { it.shortName == "A" } }
+            // A pan across the venue, each position shorter-lived than the settle time: nothing is asked.
+            for (step in 0 until 6) {
+                h.look(LatLng(nowhereA.latitude, nowhereA.longitude - 0.0005 + step * 0.0001), 18f)
+                Thread.sleep(20)
+            }
+            assertEquals(0, h.network.calls)
+            h.look(nowhereA, 18f)
+            h.await("one whole attempt after settling") { h.network.calls == 4 }
+            assertEquals("Browse shows for a listed venue with no plan", "A", h.read { browseTitle })
+            // Away and straight back, inside the cell's pause: the sequence does not start again.
+            h.look(LatLng(nowhereA.latitude + 0.02, nowhereA.longitude), 18f)
+            h.look(nowhereA, 18f)
+            Thread.sleep(500)
+            assertEquals(4, h.network.calls)
+        } finally { h.close() }
+    }
+
+    @Test fun cameraMovesWhileALoadIsInFlightEndOnTheNewestVenue() {
+        val h = Harness(venues = "[${row("A", nowhereA, 200)}]")
+        try {
+            h.await("the venue table") { h.directory.venues.value.any { it.shortName == "A" } }
+            val gate = CompletableDeferred<Unit>()
+            h.network.gate = gate
+            h.network.published = twoRooms
+            h.look(nowhereA, 18f)
+            h.await("the load for A's cell to be in flight") { h.network.publishedCalls.size == 1 }
+            // Off to Grand Central and back and off again, faster than anything can settle.
+            h.look(grandCentral, 18f); h.look(nowhereA, 18f); h.look(grandCentral, 18f)
+            h.await("Grand Central") { drawsOwnFloorPlan && browseTitle == "Grand Central" }
+            val shown = h.read { snapshot }
+            gate.complete(Unit)
+            Thread.sleep(400)
+            assertEquals("the reply for the cell that was left changes nothing", shown, h.read { snapshot })
+            assertEquals("one request in all, and it went no further than the CDN", 1, h.network.calls)
+            // Each transition leaves a whole venue, never parts of two.
+            h.look(nowhereA, 18f)
+            h.await("A") { browseTitle == "A" }
+            h.read { assertFalse(isShowing); assertTrue(features.isEmpty()); assertNull(floorControl); assertTrue(pois.isEmpty()) }
+        } finally { h.close() }
+    }
+
+    @Test fun storedNeighboursDrawAtOnceWhileTheCentreCellIsStillOnTheNetwork() {
+        val h = Harness()
+        try {
+            val gate = CompletableDeferred<Unit>()
+            h.network.gate = gate
+            h.network.published = """{"elements":[]}"""
+            // Just south of Grand Central: the centre cell is bundled nowhere, the terminal's cell is its neighbour.
+            val south = LatLng(40.7515, -73.9772)
+            assertEquals(IndoorCell(6791, -12330), IndoorCell.of(south))
+            h.look(south, 18f)
+            h.await("the plan from the bundled neighbour") { drawsOwnFloorPlan }
+            h.await("the centre cell's request") { h.network.publishedCalls.size == 1 }
+            assertFalse("the centre cell is still loading", runBlocking { h.store.hasLoaded(IndoorCell(6791, -12330)) })
+            assertTrue(h.read { drawsOwnFloorPlan })
+            gate.complete(Unit)
+            h.await("the centre cell") { runBlocking { h.store.hasLoaded(IndoorCell(6791, -12330)) } }
+            assertEquals("Grand Central", h.read { browseTitle })
+        } finally { h.close() }
+    }
+
+    @Test fun theSwitchComingBackOnIsNoticedByAMapThatIsStandingStill() {
+        var allowed = false
+        var searches = 0
+        val h = Harness(search = { _, _ -> searches += 1; emptyList() }, venues = "[${row("A", nowhereA, 200)}]", allowed = { allowed })
+        try {
+            // "A" is only in the table, which is not fetched while off: the map knows no venue here.
+            h.look(nowhereA, 18f)
+            Thread.sleep(400)
+            assertEquals(0, h.venueFetches)
+            assertEquals(0, h.network.calls)
+            assertNull(h.read { browseTitle })
+            // Back on. The camera does not move; only the switch flow ticks.
+            allowed = true
+            h.switch.tryEmit(Unit)
+            h.await("the venue table, then Browse") { browseTitle == "A" }
+            assertEquals(1, h.venueFetches)
+            h.await("the skipped centre cell is asked for") { h.network.publishedCalls.size == 1 }
+            h.await("and the place search") { searches == 1 }
+            // Further ticks ask for nothing that is already had or cooling.
+            h.switch.tryEmit(Unit); h.switch.tryEmit(Unit)
+            Thread.sleep(300)
+            assertEquals(1, h.venueFetches)
+            assertEquals(1, searches)
+            assertEquals(1, h.network.publishedCalls.size)
+        } finally { h.close() }
+    }
+
+    @Test fun placesAndTheDirectoryBelongToOneVenueAtATime() {
+        val bGate = CompletableDeferred<Unit>()
+        val asked = java.util.concurrent.CopyOnWriteArrayList<LatLng>()
+        fun place(name: String, at: LatLng) = IndoorPoi("google:$name", name, IndoorPoi.Category.SHOP, null, at, placeId = name)
+        val h = Harness(
+            search = { center, _ ->
+                asked.add(center)
+                if (center == nowhereB) { bGate.await(); listOf(place("B shop", nowhereB)) } else listOf(place("A shop", nowhereA))
+            },
+            venues = "[${row("A", nowhereA, 150)},${row("B", nowhereB, 150)}]",
+        )
+        try {
+            h.network.published = """{"elements":[]}"""
+            h.look(nowhereA, 18f)
+            h.await("A and its places") { browseTitle == "A" && pois.any { it.name == "A shop" } }
+            val a = h.read { identityKey }!!
+            assertTrue(IndoorControlRules.showsDirectory(a, h.read { identityKey }, mapIsFree = true))
+            // Over to B, whose search has not answered yet.
+            h.look(nowhereB, 18f)
+            h.await("B") { browseTitle == "B" }
+            h.read {
+                assertEquals("B Full", directoryTitle)
+                assertTrue("none of A's places are listed under B", pois.isEmpty())
+                assertFalse("two venues without outlines are still two venues", identityKey == a)
+            }
+            assertFalse("the directory opened for A closes", IndoorControlRules.showsDirectory(a, h.read { identityKey }, mapIsFree = true))
+            assertFalse(IndoorControlRules.showsDirectory(a, a, mapIsFree = false))
+            assertFalse(IndoorControlRules.showsDirectory(null, a, mapIsFree = true))
+            h.await("B's own search is made") { asked.contains(nowhereB) }
+            // Back to A before B answers: B's late reply must not land in A's list.
+            h.look(nowhereA, 18f)
+            h.await("A again") { browseTitle == "A" && pois.any { it.name == "A shop" } }
+            bGate.complete(Unit)
+            Thread.sleep(300)
+            h.read { assertEquals(listOf("A shop"), pois.map { it.name }); assertEquals(a, identityKey) }
+            assertEquals("A's places were kept for the session, not searched twice", 1, asked.count { it == nowhereA })
+            // Leaving both: no title, no list.
+            h.look(LatLng(10.05, 10.05), 18f)
+            h.await("no venue") { browseTitle == null }
+            h.read { assertNull(identityKey); assertTrue(pois.isEmpty()); assertEquals("Directory", directoryTitle) }
+        } finally { h.close() }
+    }
+
+    @Test fun anotherVenuesBuildingIsNotShownUnderThisVenuesTitle() {
+        // A small listed venue beside Grand Central, outside the terminal's outline but well within reach of it.
+        val terminal = IndoorPlanner.selectVenue(features(cellText("indoor_6792_-12330")), grandCentral, 220.0)!!.footprint
+        val east = terminal.coordinates.maxOf { it.longitude }
+        val beside = LatLng(terminal.centroid.latitude, east + 0.0006)
+        assertFalse(IndoorPlanner.contains(terminal.coordinates, beside))
+        assertTrue(IndoorPlanner.boundaryDistance(terminal.coordinates, beside) < 200)
+        assertEquals(IndoorCell.of(grandCentral), IndoorCell.of(beside))
+        val h = Harness(venues = "[${row("Kiosk", beside, 40)}]")
+        try {
+            h.await("the venue table") { h.directory.venues.value.any { it.shortName == "Kiosk" } }
+            h.look(beside, 18f)
+            h.await("the kiosk") { browseTitle == "Kiosk" }
+            Thread.sleep(200)
+            h.read {
+                assertEquals("Kiosk", browseTitle)
+                assertFalse("Grand Central's floors do not sit under the kiosk's title", isShowing)
+                assertNull(floorControl)
+                assertTrue(features.isEmpty())
+            }
+            // Over the terminal itself the terminal is the venue, title and floors together.
+            h.look(grandCentral, 18f)
+            h.await("Grand Central") { drawsOwnFloorPlan }
+            h.read { assertEquals("Grand Central", browseTitle); assertEquals(terminal.key, snapshot.identity!!.footprint) }
+        } finally { h.close() }
+    }
+
+    private fun insideTerminal4(): LatLng =
+        IndoorPlanner.selectVenue(features(cellText("indoor_6774_-12298")), terminal4, 220.0)!!.contents.first().centroid
+
+    @Test fun anAirportGoogleHasNoBuildingForFallsBackToOurPlan() {
+        val h = Harness(googleWaitMs = 250)
+        val google = FakeGoogle()
+        try {
+            h.read { attachSource(google) }
+            val spot = insideTerminal4()
+            // Too far out for Google to bring any building into focus: its silence means nothing yet.
+            h.look(spot, 16.6f)
+            h.await("Terminal 4") { isShowing }
+            Thread.sleep(600)
+            h.read { assertFalse(drawsOwnFloorPlan); assertTrue(googleIndoorEnabled) }
+            // Close in and settled, and still no building from Google: ours stands in.
+            h.look(spot, 18f)
+            h.await("our own plan at JFK") { drawsOwnFloorPlan }
+            h.read {
+                assertEquals("JFK", browseTitle)
+                assertFalse(googleIndoorEnabled)
+                assertNotNull(floorControl)
+                assertTrue(flattenBuildings)
+            }
+            // It holds for the session: a pan away and back does not wait again.
+            h.look(grandCentral, 18f)
+            h.await("Grand Central") { browseTitle == "Grand Central" }
+            h.look(spot, 18f)
+            h.await("Terminal 4 again, ours at once") { drawsOwnFloorPlan && browseTitle == "JFK" }
+        } finally { h.close() }
+    }
+
+    @Test fun anAirportGoogleDrawsKeepsGooglesPlanAndItsFloors() {
+        val h = Harness(googleWaitMs = 150)
+        val google = FakeGoogle(listOf(GoogleLevel("3", "Level 3"), GoogleLevel("2", "Level 2"), GoogleLevel("1", "Level 1")), active = 2)
+        try {
+            h.read { attachSource(google) }
+            h.look(insideTerminal4(), 18f)
+            h.await("Terminal 4") { isShowing }
+            Thread.sleep(500)
+            h.read {
+                assertFalse("Google has a building, so there is no fallback", drawsOwnFloorPlan)
+                assertEquals(listOf("3", "2", "1"), floorControl!!.options.map { it.label })
+                assertEquals("2", floorControl!!.selectedKey)
+            }
+            // A floor chosen by hand…
+            h.read { selectFloor("0") }
+            assertEquals(listOf(0), google.activated.toList())
+            // …is put back when the building comes into focus again at Google's default floor.
+            google.building = emptyList()
+            h.read { refreshGoogleBuilding() }
+            h.read { assertNull(floorControl) }
+            google.building = listOf(GoogleLevel("3", "Level 3"), GoogleLevel("2", "Level 2"), GoogleLevel("1", "Level 1"))
+            google.active = 2
+            h.read { refreshGoogleBuilding() }
+            h.await("the remembered floor") { floorControl?.selectedKey == "0" }
+            assertEquals(listOf(0, 0), google.activated.toList())
+        } finally { h.close() }
+    }
+
+    @Test fun aDirectoryRowSwitchesGooglesFloorOnlyWhenTheNumbersAgree() {
+        val h = Harness()
+        val google = FakeGoogle(listOf(GoogleLevel("G", "Ground"), GoogleLevel("M", "Mezzanine")), active = 0)
+        try {
+            h.read { attachSource(google) }
+            h.look(insideTerminal4(), 18f)
+            h.await("Terminal 4") { isShowing && pois.any { it.floors.isNotEmpty() } }
+            val poi = h.read { pois.first { p -> p.floors.isNotEmpty() && p.floors.all { it == kotlin.math.floor(it) } } }
+            // Signs with no numbers: nothing to match, so Google's floor is left alone.
+            val flight = h.read { select(poi) }
+            assertEquals(poi.coordinate, flight.target)
+            assertTrue(google.activated.isEmpty())
+            // The flight brings a building into focus whose levels carry every floor number our data has.
+            val ours = h.read { levels.map { it.value }.filter { it == kotlin.math.floor(it) }.map { it.toInt() } }
+            val numbered = (ours + poi.floors.map { it.toInt() }).distinct().sortedDescending()
+            google.building = numbered.map { GoogleLevel(it.toString(), "Level $it") }
+            google.active = numbered.indexOfFirst { it.toDouble() !in poi.floors }.coerceAtLeast(0)
+            val wasOnIt = numbered[google.active].toDouble() in poi.floors
+            h.read { refreshGoogleBuilding() }
+            if (!wasOnIt) {
+                assertEquals(1, google.activated.size)
+                assertTrue(numbered[google.activated.single()].toDouble() in poi.floors)
+            }
+        } finally { h.close() }
+    }
+
+    @Test fun anUnlistedTerminalIsFoundWhenGoogleFocusesItAndHandedToGooglesPlan() {
+        // Jacksonville's terminal: bundled, but in no bundled venue list.
+        val all = features(cellText("indoor_5081_-13614"))
+        val terminal = all.first { it.kind == K.FOOTPRINT && it.isTerminal && it.type == IndoorFeature.Type.WAY }
+        val spot = terminal.coordinates.take(terminal.coordinates.size - 1).let { ring ->
+            // A point just inside the outline: the middle of the first edge, nudged toward the centroid.
+            val c = terminal.centroid
+            sequenceOf(c, LatLng((ring[0].latitude + c.latitude) / 2, (ring[0].longitude + c.longitude) / 2))
+                .firstOrNull { IndoorPlanner.contains(terminal.coordinates, it) } ?: c
+        }
+        assertNull(KnownVenue.at(spot, KnownVenue.bundled))
+        val h = Harness()
+        val google = FakeGoogle()
+        try {
+            h.read { attachSource(google) }
+            h.look(spot, 18f)
+            Thread.sleep(400)
+            val ownFirst = h.read { drawsOwnFloorPlan }
+            h.read {
+                assertNull("no airport is known here yet", knownVenue)
+                // Google must stay on over an unlisted terminal, or its building could never announce itself.
+                assertTrue(googleIndoorEnabled)
+            }
+            google.building = listOf(GoogleLevel("2", "Level 2"), GoogleLevel("1", "Level 1"))
+            h.read { refreshGoogleBuilding() }
+            h.await("the airport, found") { knownVenue?.isAirport == true }
+            h.read {
+                assertTrue(knownVenue!!.usesBuiltInPlan)
+                assertEquals(KnownVenue.FOUND_AIRPORT_RADIUS, knownVenue!!.radius, 0.0)
+                assertNotNull(browseTitle)
+                assertFalse("our plan (shown first: $ownFirst) gives way to Google's", drawsOwnFloorPlan)
+                assertTrue(googleIndoorEnabled)
+                assertEquals(listOf("2", "1"), floorControl!!.options.map { it.label })
+            }
+            // Remembered for the session, and it counts for arrival within 600 m.
+            google.building = emptyList()
+            h.read { refreshGoogleBuilding() }
+            assertTrue(h.read { knownVenue?.isAirport == true })
+            assertNotNull(h.read { locationChanged(terminal.centroid, 20.0, cameraIsFree = true) })
+            assertEquals(0, h.network.calls)
+        } finally { h.close() }
+    }
+
+    @Test fun arrivalTurnsFollowOnUntilTheMapIsMovedByHand() {
+        val h = Harness()
+        try {
+            fun north(metres: Double) = LatLng(grandCentral.latitude + metres / 111_320, grandCentral.longitude)
+            assertFalse(h.read { arrivalInFlight })
+            assertNull("no venue yet, so the recenter button is the ordinary one", h.read { recenter() })
+            val arrived = h.read { locationChanged(grandCentral, 20.0, cameraIsFree = true) }!!
+            assertEquals(IndoorCamera.zoom(420.0, grandCentral.latitude), arrived.zoom, 0.001f)
+            assertTrue("the first-fix recenter gives way to this flight", h.read { arrivalInFlight })
+            // The map is where the flight left it; the person walks.
+            h.look(grandCentral, 18.4f)
+            assertNull("a metre is not worth a camera move", h.read { locationChanged(north(1.0), 20.0, cameraIsFree = true) })
+            val followed = h.read { locationChanged(north(12.0), 20.0, cameraIsFree = true) }!!
+            assertEquals(north(12.0), followed.target)
+            assertEquals("follow keeps the zoom the map is at", 18.4f, followed.zoom, 0.0f)
+            // A place card or directions: follow waits, and carries on afterwards.
+            assertNull(h.read { locationChanged(north(30.0), 20.0, cameraIsFree = false) })
+            assertEquals(north(40.0), h.read { locationChanged(north(40.0), 20.0, cameraIsFree = true) }!!.target)
+            // A vague fix moves nothing and ends nothing.
+            assertNull(h.read { locationChanged(north(60.0), 900.0, cameraIsFree = true) })
+            assertNotNull(h.read { locationChanged(north(60.0), 20.0, cameraIsFree = true) })
+            // The person drags the map: follow is over, also once the camera is free again.
+            assertNull(h.read { locationChanged(north(80.0), 20.0, cameraIsFree = false, movedByHand = true) })
+            assertNull(h.read { locationChanged(north(100.0), 20.0, cameraIsFree = true) })
+            // The recenter button brings it back, at floor-plan zoom.
+            val back = h.read { recenter() }!!
+            assertEquals(north(100.0), back.target)
+            assertEquals(IndoorCamera.zoom(420.0, back.target.latitude), back.zoom, 0.001f)
+            assertNotNull(h.read { locationChanged(north(120.0), 20.0, cameraIsFree = true) })
+            // Walking out ends it; there is nothing to recenter into.
+            assertNull(h.read { locationChanged(LatLng(41.5, -73.0), 20.0, cameraIsFree = true) })
+            assertNull(h.read { recenter() })
         } finally { h.close() }
     }
 

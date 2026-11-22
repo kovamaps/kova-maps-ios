@@ -50,10 +50,12 @@ import com.google.maps.android.compose.MarkerState
 import com.google.maps.android.compose.Polygon
 import com.google.maps.android.compose.Polyline
 import com.kovamaps.android.data.indoor.IndoorFeature
+import com.kovamaps.android.data.indoor.IndoorPlanner
 import com.kovamaps.android.data.indoor.IndoorPoi
 import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.ui.indoor.IndoorFlight
 import com.kovamaps.android.ui.indoor.IndoorPoiStyle
+import com.kovamaps.android.ui.indoor.IndoorShapeCache
 import com.kovamaps.android.ui.indoor.IndoorState
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -62,7 +64,9 @@ import com.google.android.gms.maps.model.LatLng as GLatLng
 
 /**
  * Feeds the indoor state from outside the map: the camera, a few times a second while it
- * moves and once when it stops, and each location fix for the arrival behaviour.
+ * moves and once when it stops, and each location fix for the arrival and follow behaviour.
+ *
+ * @param movedByHand true while the last camera move was the person's own gesture; it ends follow.
  */
 @Composable
 fun IndoorMapEffects(
@@ -71,6 +75,7 @@ fun IndoorMapEffects(
     mapHeightDp: Float,
     location: Location?,
     cameraIsFree: Boolean,
+    movedByHand: Boolean,
     onArrive: (IndoorFlight) -> Unit,
 ) {
     LaunchedEffect(state, cameraPositionState, mapHeightDp) {
@@ -82,10 +87,10 @@ fun IndoorMapEffects(
     }
     val arrive by rememberUpdatedState(onArrive)
     // Keyed on the camera too: an arrival held back while the map was busy is owed once it frees up.
-    LaunchedEffect(state, location, cameraIsFree) {
+    LaunchedEffect(state, location, cameraIsFree, movedByHand) {
         val fix = location ?: return@LaunchedEffect
         val accuracy = if (fix.hasAccuracy()) fix.accuracy.toDouble() else -1.0
-        state.locationChanged(LatLng(fix.latitude, fix.longitude), accuracy, cameraIsFree)?.let { arrive(it) }
+        state.locationChanged(LatLng(fix.latitude, fix.longitude), accuracy, cameraIsFree, movedByHand)?.let { arrive(it) }
     }
 }
 
@@ -95,12 +100,15 @@ fun IndoorMapEffects(
  * ones people look for, plus yellow gate tags at airports. Also connects Google's own indoor
  * buildings to [state], so it must stay in the map's content even when it draws nothing.
  *
+ * @param selectable false while navigating or with directions open: the markers still draw
+ *   but a tap on one does nothing (it is swallowed, so the map does not centre on it either).
+ *
  * Must be called inside `GoogleMap { }`.
  */
 @OptIn(MapsComposeExperimentalApi::class)
 @Composable
 @GoogleMapComposable
-fun IndoorOverlay(state: IndoorState, dark: Boolean, onSelect: (IndoorPoi) -> Unit) {
+fun IndoorOverlay(state: IndoorState, dark: Boolean, selectable: Boolean, onSelect: (IndoorPoi) -> Unit) {
     MapEffect(state) { map ->
         state.attach(map)
         try { awaitCancellation() } finally { state.attach(null) }
@@ -111,20 +119,23 @@ fun IndoorOverlay(state: IndoorState, dark: Boolean, onSelect: (IndoorPoi) -> Un
     if (!state.drawsOwnFloorPlan) return
     val features = state.visibleFeatures
     val labels = state.visibleLabels
-    val shapes = remember { HashMap<Long, PlanShape>() }
-    val scene = remember(features, labels) {
-        if (shapes.size > 6_000) shapes.clear()
-        val all = features.map { feature -> shapes.getOrPut(feature.id) { PlanShape(feature) } }
+    val anchor = state.markerAnchor
+    val shapes = remember { IndoorShapeCache(build = ::PlanShape) }
+    val scene = remember(features, labels, anchor) {
+        // The caps are spent nearest the camera first, shapes and markers alike.
+        val all = IndoorPlanner.nearestFeatures(features, anchor, MAX_SHAPES).map(shapes::shape)
         IndoorScene(
             // Big spaces first so rooms drawn on top of a concourse stay visible.
             areas = all.filter { it.isArea }.sortedBy { it.order },
             lines = all.filter { !it.isArea && it.points.size > 1 },
-            dots = labels.dots.filter { it.category != IndoorPoi.Category.GATE }.take(MAX_DOTS),
-            places = labels.badges.filter { it.category != IndoorPoi.Category.GATE }.take(MAX_BADGES),
-            gates = labels.badges.filter { it.category == IndoorPoi.Category.GATE }.take(MAX_GATES),
+            dots = IndoorPlanner.nearestPlaces(labels.dots.filter { it.category != IndoorPoi.Category.GATE }, anchor, MAX_DOTS),
+            places = IndoorPlanner.nearestPlaces(labels.badges.filter { it.category != IndoorPoi.Category.GATE }, anchor, MAX_BADGES),
+            gates = IndoorPlanner.nearestPlaces(labels.badges.filter { it.category == IndoorPoi.Category.GATE }, anchor, MAX_GATES),
         )
     }
-    IndoorPlanLayers(scene, dark, onSelect)
+    val select by rememberUpdatedState(onSelect)
+    val canSelect by rememberUpdatedState(selectable)
+    IndoorPlanLayers(scene, dark) { poi -> if (canSelect) select(poi) }
 }
 
 // Google markers don't hide each other when they collide, as Mapbox's annotations do, so the
@@ -132,11 +143,12 @@ fun IndoorOverlay(state: IndoorState, dark: Boolean, onSelect: (IndoorPoi) -> Un
 private const val MAX_DOTS = 200
 private const val MAX_BADGES = 80
 private const val MAX_GATES = 40
+private const val MAX_SHAPES = 1_500
 
 /** A feature ready to draw: its points are converted once and reused across floor changes. */
 @Immutable
 private class PlanShape(feature: IndoorFeature) {
-    val id: Long = feature.id
+    val key: IndoorFeature.Key = feature.key
     val kind: IndoorFeature.Kind = feature.kind
     val isArea: Boolean = feature.isArea
     val points: List<GLatLng> = feature.coordinates.map { GLatLng(it.latitude, it.longitude) }
@@ -191,7 +203,7 @@ private fun IndoorPlanLayers(scene: IndoorScene, dark: Boolean, onSelect: (Indoo
 
     // Under the route line (zIndex 0.5 and up in MapScreen) and above the base map.
     scene.areas.forEach { shape ->
-        key(shape.id) {
+        key(shape.key) {
             Polygon(
                 points = shape.points,
                 fillColor = PlanPalette.fill(shape.kind, dark),
@@ -203,7 +215,7 @@ private fun IndoorPlanLayers(scene: IndoorScene, dark: Boolean, onSelect: (Indoo
         }
     }
     scene.lines.forEach { shape ->
-        key(shape.id) {
+        key(shape.key) {
             Polyline(
                 points = shape.points,
                 color = if (shape.kind == IndoorFeature.Kind.STAIRS) PlanPalette.stairs else outline,

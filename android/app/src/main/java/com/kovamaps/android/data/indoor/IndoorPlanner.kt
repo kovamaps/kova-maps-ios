@@ -57,6 +57,16 @@ object IndoorPlanner {
 
     data class Venue(val footprint: IndoorFeature, val contents: List<IndoorFeature>)
 
+    /**
+     * How far past a venue's own radius its cells are still worth a network request: the
+     * furthest a building may be from the camera centre and still be chosen ([venueRadius]).
+     */
+    const val NETWORK_REACH = 600.0
+
+    /** True when one of [venues] is close enough to [cell] that the cell could hold its building. */
+    fun venueReaches(cell: IndoorCell, venues: Collection<KnownVenue>): Boolean =
+        venues.any { cell.distance(it.center) <= it.radius + NETWORK_REACH }
+
     data class Labels(val badges: List<IndoorPoi>, val dots: List<IndoorPoi>)
 
     /**
@@ -65,12 +75,16 @@ object IndoorPlanner {
      */
     fun venueRadius(cameraDistance: Double): Double = min(600.0, max(220.0, cameraDistance * 0.45))
 
-    /** Select one mapped building before deriving floors or directory entries from it. */
-    fun selectVenue(all: List<IndoorFeature>, center: LatLng, radius: Double): Venue? {
+    /**
+     * Select one mapped building before deriving floors or directory entries from it.
+     * [accept] can rule a building out before it is measured (one that belongs to another venue).
+     */
+    fun selectVenue(all: List<IndoorFeature>, center: LatLng, radius: Double, accept: (IndoorFeature) -> Boolean = { true }): Venue? {
         val inside = all.filter { it.kind != IndoorFeature.Kind.FOOTPRINT }
         var best: Triple<Venue, Double, Double>? = null
         for (footprint in all) {
             if (footprint.kind != IndoorFeature.Kind.FOOTPRINT || footprint.coordinates.size < 4) continue
+            if (!accept(footprint)) continue
             val ring = footprint.coordinates
             val box = Geo.bounds(ring) ?: continue
             val contents = inside.filter { feature ->
@@ -89,6 +103,56 @@ object IndoorPlanner {
             }
         }
         return best?.first
+    }
+
+    /**
+     * The listed venue a building belongs to: the one whose centre is inside the outline, else
+     * the one whose centre is nearest the outline and within its own radius of it. Nearest wins;
+     * between equals, the smaller venue. Null when no listed venue reaches the building.
+     */
+    fun owner(footprint: IndoorFeature, venues: List<KnownVenue>): KnownVenue? {
+        val ring = footprint.coordinates
+        if (ring.size < 4) return null
+        val middle = footprint.centroid
+        var best: Pair<KnownVenue, Double>? = null
+        for (venue in venues) {
+            // Cheap first: a venue this far from the building's middle cannot reach its edge.
+            if (Geo.distance(venue.center, middle) > venue.radius + 3_000) continue
+            val distance = if (contains(ring, venue.center)) 0.0 else boundaryDistance(ring, venue.center)
+            if (distance > venue.radius) continue
+            val current = best
+            if (current == null || distance < current.second || (distance == current.second && venue.radius < current.first.radius)) {
+                best = venue to distance
+            }
+        }
+        return best?.first
+    }
+
+    /**
+     * The [limit] places nearest [center], in their original order. Markers are capped, and the
+     * cap must be spent on what is in front of the person, not on the far end of the concourse.
+     */
+    fun nearestPlaces(pois: List<IndoorPoi>, center: LatLng?, limit: Int): List<IndoorPoi> {
+        if (pois.size <= limit) return pois
+        if (center == null) return pois.take(limit)
+        val kept = pois.sortedBy { flatDistanceSquared(it.coordinate, center) }.take(limit).toHashSet()
+        return pois.filter { it in kept }
+    }
+
+    /** The [limit] shapes nearest [center] by their middle; the building outline always stays. */
+    fun nearestFeatures(features: List<IndoorFeature>, center: LatLng?, limit: Int): List<IndoorFeature> {
+        if (features.size <= limit || center == null) return features
+        val footprints = features.filter { it.kind == IndoorFeature.Kind.FOOTPRINT }
+        val rest = features.filter { it.kind != IndoorFeature.Kind.FOOTPRINT }
+            .sortedBy { flatDistanceSquared(it.centroid, center) }.take((limit - footprints.size).coerceAtLeast(0))
+        return footprints + rest
+    }
+
+    /** Squared distance in degrees with longitude shortened for the latitude; only for ordering. */
+    private fun flatDistanceSquared(a: LatLng, b: LatLng): Double {
+        val dy = a.latitude - b.latitude
+        val dx = (a.longitude - b.longitude) * cos(Math.toRadians(b.latitude))
+        return dx * dx + dy * dy
     }
 
     /** Metres from [point] to the nearest edge of [ring], on a local flat plane. */
@@ -182,7 +246,7 @@ object IndoorPlanner {
         val name = feature.name?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
         if (!isPoint && !feature.isArea) return@mapNotNull null
         IndoorPoi(
-            id = "osm:${feature.id}",
+            id = "osm:${feature.key}",
             name = name,
             category = IndoorPoi.category(feature.kind, feature.subtype),
             level = feature.levels.firstOrNull(),

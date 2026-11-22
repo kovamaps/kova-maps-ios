@@ -381,32 +381,52 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openPlaceId(placeId: String, placeholder: Place? = null) {
-        placeholder?.let { _sheet.value = Sheet.PlaceDetail(it, loading = true); it.coordinate?.let { c -> _camera.tryEmit(CameraRequest.Center(c, 16f)) } }
+    /** A reply that comes back after the person has moved on is dropped; see [PlaceLookupGuard]. */
+    private val placeLookups = PlaceLookupGuard()
+
+    fun openPlaceId(placeId: String, placeholder: Place? = null, moveCamera: Boolean = true) {
+        val token = placeLookups.begin()
+        val atStart = _sheet.value
+        placeholder?.let { _sheet.value = Sheet.PlaceDetail(it, loading = true); if (moveCamera) it.coordinate?.let { c -> _camera.tryEmit(CameraRequest.Center(c, 16f)) } }
         viewModelScope.launch {
             try {
-                showPlace(places.details(placeId))
+                val full = places.details(placeId)
+                if (placeLookups.accepts(token, placeholder?.id, atStart, _sheet.value)) showPlace(full, moveCamera = moveCamera)
             } catch (e: Exception) {
+                if (!placeLookups.accepts(token, placeholder?.id, atStart, _sheet.value)) return@launch
                 if (placeholder != null) _sheet.value = Sheet.PlaceDetail(placeholder, loading = false)
                 _toast.tryEmit(friendly(e))
             }
         }
     }
 
+    /**
+     * A place tapped on a floor plan. Its card opens and the camera stays where it is: the
+     * place is already on screen, at a zoom where the floor plan reads. Nothing happens while
+     * navigating or with directions open.
+     */
+    fun openIndoorPlace(name: String, coordinate: LatLng, placeId: String?) {
+        if (_navigation.value != null || _sheet.value !is Sheet.Search && _sheet.value !is Sheet.PlaceDetail) return
+        if (placeId != null) openPlaceId(placeId, Place(placeId, Place.LocalizedText(name), location = coordinate), moveCamera = false)
+        else openCoordinate(name, "", coordinate, moveCamera = false)
+    }
+
     fun open(favorite: FavoritePlace) = openCoordinate(favorite.title, favorite.subtitle, favorite.coordinate)
     fun open(recent: RecentSearch) = openCoordinate(recent.title, recent.subtitle, recent.coordinate)
 
     /** A saved place carries only a name and a pin; Google is asked to match it to a real record. */
-    private fun openCoordinate(title: String, subtitle: String, coordinate: LatLng) {
+    private fun openCoordinate(title: String, subtitle: String, coordinate: LatLng, moveCamera: Boolean = true) {
+        val token = placeLookups.begin()
+        val atStart = _sheet.value
         val bare = Place.bare(title, subtitle, coordinate)
         _sheet.value = Sheet.PlaceDetail(bare, loading = true)
-        _camera.tryEmit(CameraRequest.Center(coordinate, 16f))
-        places.cachedMatch(title, coordinate)?.let { _sheet.value = Sheet.PlaceDetail(it, loading = true) }
+        if (moveCamera) _camera.tryEmit(CameraRequest.Center(coordinate, 16f))
+        val shown = places.cachedMatch(title, coordinate)?.also { _sheet.value = Sheet.PlaceDetail(it, loading = true) } ?: bare
         viewModelScope.launch {
             val matched = runCatching { places.searchText(title, coordinate, radiusMeters = 250.0, maxResults = 1).firstOrNull() }
                 .getOrNull()?.takeIf { it.coordinate != null && Geo.distance(it.coordinate!!, coordinate) < 250 }
             val full = matched?.let { runCatching { places.details(it.id) }.getOrNull() } ?: places.cachedMatch(title, coordinate)
-            _sheet.value = Sheet.PlaceDetail(full ?: bare, loading = false)
+            if (placeLookups.accepts(token, shown.id, atStart, _sheet.value)) _sheet.value = Sheet.PlaceDetail(full ?: bare, loading = false)
         }
     }
 
@@ -443,9 +463,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }.getOrNull()
     }
 
-    private fun showPlace(place: Place, remember: Boolean = true) {
+    private fun showPlace(place: Place, remember: Boolean = true, moveCamera: Boolean = true) {
         _sheet.value = Sheet.PlaceDetail(place, loading = false)
-        place.coordinate?.let { _camera.tryEmit(CameraRequest.Center(it, 16f)) }
+        if (moveCamera) place.coordinate?.let { _camera.tryEmit(CameraRequest.Center(it, 16f)) }
         if (remember && !place.id.startsWith("local:")) {
             store.addRecent(place.name, place.formattedAddress ?: place.shortFormattedAddress ?: "", place.coordinate ?: return)
         }

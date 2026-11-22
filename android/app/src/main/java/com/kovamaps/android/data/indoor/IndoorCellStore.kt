@@ -4,9 +4,12 @@ import android.util.Log
 import com.kovamaps.android.data.model.LatLng
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -16,6 +19,14 @@ import kotlin.math.floor
 data class IndoorCell(val row: Int, val column: Int) {
     /** `indoor_<row>_<column>`: the bundled and published file name, without `.json`. */
     val fileName: String get() = "indoor_${row}_$column"
+
+    /** Metres from [point] to the nearest part of this cell's square; 0 inside it. */
+    fun distance(point: LatLng): Double {
+        val south = row * SIZE
+        val west = column * SIZE
+        val nearest = LatLng(point.latitude.coerceIn(south, south + SIZE), point.longitude.coerceIn(west, west + SIZE))
+        return com.kovamaps.android.data.geo.Geo.distance(point, nearest)
+    }
 
     /** The eight cells around this one; a terminal often spills over a cell edge. */
     val neighbours: List<IndoorCell>
@@ -44,9 +55,15 @@ interface IndoorCellNetwork {
  * Order: memory, disk cache younger than 14 days, the copy bundled in the app, the CDN, and
  * the public Overpass servers as a last resort. A failed load is not cached.
  *
+ * Two things differ from iOS on purpose:
+ * - The remote switch stops the network only. Memory, disk and bundled cells need no network
+ *   and keep loading while it is off ("do not fetch new indoor plans").
+ * - A cell that failed is not asked for again until its pause is over, however the map is
+ *   panned: 3 s, then 6 s, then 5 minutes doubling up to half an hour.
+ *
  * @param cacheDir folder for downloaded cells (`IndoorMaps/<row>_<column>.json` inside it).
  * @param bundled the bundled cell file's text for a file name like `indoor_6774_-12298`, or null.
- * @param allowed when it returns false nothing new is loaded; cells already in memory stay.
+ * @param allowed the remote switch, asked immediately before every network request.
  */
 class IndoorCellStore(
     private val cacheDir: File?,
@@ -55,9 +72,26 @@ class IndoorCellStore(
     private val allowed: () -> Boolean = { true },
     private val now: () -> Long = System::currentTimeMillis,
 ) {
+    /** How a network load ended. */
+    enum class Fetch {
+        /** The cell is in memory now. */
+        LOADED,
+        /** Every source was asked and none had it. Not cached; see [retryDelay]. */
+        FAILED,
+        /** It failed recently and nothing was asked this time. */
+        COOLING,
+        /** The remote switch is off, so nothing (or nothing further) was asked. */
+        OFF,
+    }
+
+    private class Failure(val count: Int, val retryAt: Long)
+
     private val mutex = Mutex()
     private val cache = HashMap<IndoorCell, List<IndoorFeature>>()
-    private val inFlight = HashMap<IndoorCell, CompletableDeferred<List<IndoorFeature>?>>()
+    private val inFlight = HashMap<IndoorCell, CompletableDeferred<Fetch>>()
+    private val failures = HashMap<IndoorCell, Failure>()
+    /** At most this many cells are on the network at once, whoever asks. */
+    private val gate = Semaphore(MAX_CONCURRENT)
 
     suspend fun cachedFeatures(cells: List<IndoorCell>): List<IndoorFeature> =
         mutex.withLock { cells.flatMap { cache[it].orEmpty() } }
@@ -65,49 +99,80 @@ class IndoorCellStore(
     suspend fun hasLoaded(cell: IndoorCell): Boolean = mutex.withLock { cache.containsKey(cell) }
 
     /**
-     * Loads a cell only from what is bundled or already on disk, never the network, so
-     * neighbouring cells cost nothing.
+     * Loads a cell from memory, disk or the bundle, never the network, so it costs nothing and
+     * works with the remote switch off. True when the cell is in memory afterwards.
      */
-    suspend fun loadStoredOnly(cell: IndoorCell) {
-        if (!allowed() || hasLoaded(cell)) return
-        val stored = stored(cell) ?: return
+    suspend fun loadStored(cell: IndoorCell): Boolean {
+        if (hasLoaded(cell)) return true
+        val stored = stored(cell) ?: return false
         mutex.withLock { cache.putIfAbsent(cell, stored) }
+        return true
     }
 
-    /** Loads a cell once. A failed request isn't cached, so the next attempt retries it. */
-    suspend fun load(cell: IndoorCell): Boolean {
-        // Switched off remotely: nothing new is fetched. Plans already on screen stay.
-        if (!allowed()) return hasLoaded(cell)
-        if (hasLoaded(cell)) return true
-        stored(cell)?.let { features ->
-            mutex.withLock { cache.putIfAbsent(cell, features) }
-            return true
-        }
+    /** Milliseconds until [cell] may be asked for again after a failure; 0 when it may be now. */
+    suspend fun retryDelay(cell: IndoorCell): Long =
+        mutex.withLock { failures[cell]?.let { (it.retryAt - now()).coerceAtLeast(0) } ?: 0 }
+
+    /** True when a copy of [cell] was downloaded once and has since gone stale: it exists, so it is worth refreshing. */
+    suspend fun hasExpiredCopy(cell: IndoorCell): Boolean = withContext(Dispatchers.IO) {
+        cacheFile(cell)?.let { it.isFile && now() - it.lastModified() >= MAX_CACHE_AGE_MS } == true
+    }
+
+    /**
+     * Loads a cell, from the network when it is stored nowhere. A failure isn't cached, and
+     * starts a pause during which further calls return [Fetch.COOLING] without asking anyone.
+     */
+    suspend fun fetch(cell: IndoorCell): Fetch {
+        if (loadStored(cell)) return Fetch.LOADED
+        if (network == null) return Fetch.FAILED
+        // Switched off remotely: nothing is fetched, and it does not count as a failure.
+        if (!allowed()) return Fetch.OFF
         var owner = false
         val running = mutex.withLock {
-            if (cache.containsKey(cell)) return true
-            inFlight[cell] ?: CompletableDeferred<List<IndoorFeature>?>().also { inFlight[cell] = it; owner = true }
+            if (cache.containsKey(cell)) return Fetch.LOADED
+            failures[cell]?.let { if (now() < it.retryAt) return Fetch.COOLING }
+            inFlight[cell] ?: CompletableDeferred<Fetch>().also { inFlight[cell] = it; owner = true }
         }
-        if (!owner) return running.await() != null
-        var result: List<IndoorFeature>? = null
+        if (!owner) return running.await()
+        var outcome = Fetch.FAILED
+        var features: List<IndoorFeature>? = null
+        var finished = false
         try {
-            result = fetch(cell)
+            gate.withPermit {
+                val downloaded = download(cell, network)
+                features = downloaded
+                outcome = when {
+                    downloaded != null -> Fetch.LOADED
+                    // Stopped by the switch part way: not a failure of the cell.
+                    !allowed() -> Fetch.OFF
+                    else -> Fetch.FAILED
+                }
+            }
+            finished = true
         } finally {
             // Also on cancellation, so a second caller waiting on this fetch is never left hanging.
-            mutex.withLockNonCancellable {
-                result?.let { cache[cell] = it }
-                inFlight.remove(cell)
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    features?.let { cache[cell] = it; failures.remove(cell) }
+                    // A cancelled load says nothing about the cell, so it starts no pause.
+                    if (finished && outcome == Fetch.FAILED) {
+                        val count = (failures[cell]?.count ?: 0) + 1
+                        failures[cell] = Failure(count, now() + pauseAfter(count))
+                    }
+                    inFlight.remove(cell)
+                }
             }
-            running.complete(result)
+            running.complete(outcome)
         }
-        return result != null
+        return outcome
     }
 
-    private suspend fun Mutex.withLockNonCancellable(block: () -> Unit) =
-        withContext(kotlinx.coroutines.NonCancellable) { withLock { block() } }
-
-    private suspend fun fetch(cell: IndoorCell): List<IndoorFeature>? {
-        val network = network ?: return null
+    /**
+     * The CDN, then each Overpass server. The switch is asked again before every request, so a
+     * load already under way when it flips sends nothing further.
+     */
+    private suspend fun download(cell: IndoorCell, network: IndoorCellNetwork): List<IndoorFeature>? {
+        if (!allowed()) return null
         network.published(cell)?.let { text ->
             parse(text)?.let { features ->
                 Log.i(TAG, "Indoor cell ${cell.row},${cell.column}: ${features.size} published features")
@@ -119,6 +184,7 @@ class IndoorCellStore(
         val query = overpassQuery(cell)
         for (endpoint in OVERPASS_ENDPOINTS) {
             currentCoroutineContext().ensureActive()
+            if (!allowed()) return null
             val text = network.overpass(query, endpoint) ?: continue
             val features = parse(text) ?: continue
             Log.i(TAG, "Indoor cell ${cell.row},${cell.column}: ${features.size} features")
@@ -158,6 +224,17 @@ class IndoorCellStore(
     companion object {
         private const val TAG = "KovaIndoor"
         const val MAX_CACHE_AGE_MS = 14L * 24 * 3600 * 1000
+        const val MAX_CONCURRENT = 2
+
+        /** The quick retries a load gets before its cell is left alone for minutes. */
+        const val QUICK_RETRIES = 3
+
+        /** How long a cell is left alone after its [failures]th failure in a row. */
+        fun pauseAfter(failures: Int): Long = when {
+            failures <= 0 -> 0
+            failures < QUICK_RETRIES -> failures * 3_000L
+            else -> (300_000L shl (failures - QUICK_RETRIES).coerceAtMost(3)).coerceAtMost(1_800_000L)
+        }
 
         /** Plans built nightly for the venues in the directory and served from the site's CDN. */
         const val PUBLISHED_BASE_URL = "https://kovamaps.com/indoor/"
