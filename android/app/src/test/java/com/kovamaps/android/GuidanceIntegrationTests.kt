@@ -4,6 +4,7 @@ import android.location.Location
 import com.kovamaps.android.data.location.ageMs
 import com.kovamaps.android.data.location.isFresh
 import androidx.test.core.app.ApplicationProvider
+import com.kovamaps.android.data.cache.DiskCache
 import com.kovamaps.android.data.geo.Polyline
 import com.kovamaps.android.data.lanes.LaneGuidanceService
 import com.kovamaps.android.data.model.LatLng
@@ -22,6 +23,9 @@ import com.kovamaps.android.data.speed.SpeedLimitService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -78,7 +82,16 @@ class GuidanceIntegrationTests {
     private val http = FakeHttp()
     private val scope = CoroutineScope(Job() + Dispatchers.Unconfined)
     private fun guidance(): Pair<DriveGuidance, SpeedLimitService> {
-        val speed = SpeedLimitService(scope, http, folder.root, "", null, "anon")
+        // The first fix starts the road table's prefetch. With the disk read on its usual IO
+        // threads that prefetch ended on one of them, some time later, and replaced the table a
+        // test had set in the meantime. Here the disk is read in place and the network fails at
+        // once, so the prefetch has run to its end before the first `onFix` returns.
+        val inPlace = Dispatchers.Unconfined
+        val speed = SpeedLimitService(
+            scope, http, folder.root, "", null, "anon", parseDispatcher = inPlace,
+            segmentCache = DiskCache(File(folder.root, "speed-limits"), ListSerializer(SpeedLimitService.CachedSegment.serializer()), 3_600_000, io = inPlace),
+            matchingCache = DiskCache(File(folder.root, "mapbox-speed-limits"), String.serializer(), 3_600_000, io = inPlace),
+        )
         return DriveGuidance(scope, speed, LaneGuidanceService(scope, http, folder.root, "")) to speed
     }
 
