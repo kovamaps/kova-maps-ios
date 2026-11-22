@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import Testing
 @testable import Waypoint
@@ -189,5 +190,24 @@ struct PreferencesTests {
         #expect(CacheMaintenance.isOwnCache("waypoint-photos"))
         #expect(!CacheMaintenance.isOwnCache("com.mapbox.offline"))
         #expect(!CacheMaintenance.isOwnCache("waypoint-cache-notes.txt"))
+    }
+
+    /// Settings' Download Map Area: a rotated view's four corners all count, and a view across
+    /// the antimeridian gives one valid box rather than one with east before west.
+    @Test func visibleBoundsTakeEveryCornerAndCrossTheAntimeridian() {
+        let rotated = [CLLocationCoordinate2D(latitude: 40.80, longitude: -73.95),
+                       CLLocationCoordinate2D(latitude: 40.75, longitude: -73.90),
+                       CLLocationCoordinate2D(latitude: 40.70, longitude: -74.00),
+                       CLLocationCoordinate2D(latitude: 40.72, longitude: -74.05)]
+        let box = OfflineMapBounds.visible(corners: rotated)
+        #expect(box == OfflineMapBounds(south: 40.70, west: -74.05, north: 40.80, east: -73.90))
+
+        let fiji = [CLLocationCoordinate2D(latitude: -17, longitude: 179.5),
+                    CLLocationCoordinate2D(latitude: -17, longitude: -179.5),
+                    CLLocationCoordinate2D(latitude: -18, longitude: 179.5),
+                    CLLocationCoordinate2D(latitude: -18, longitude: -179.5)]
+        let wrapped = OfflineMapBounds.visible(corners: fiji)
+        #expect(wrapped?.isValid == true)
+        #expect(abs((wrapped?.east ?? 0) - (wrapped?.west ?? 0) - 1) < 0.0001)
     }
 }
