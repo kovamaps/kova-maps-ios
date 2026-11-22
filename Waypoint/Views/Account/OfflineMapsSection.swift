@@ -36,7 +36,10 @@ struct OfflineMapsSection: View {
                         Task { await service.download(name: "Current area", bounds: currentBounds) }
                     }
                     .disabled(service.isDownloading)
-                } footer: { Text("The area the map last showed. " + OfflineMapsService.estimate(for: currentBounds)) }
+                } footer: {
+                    Text((self.currentBounds == nil ? "The area the map last showed. " : "")
+                         + OfflineMapsService.estimate(for: currentBounds))
+                }
             }
             if let error = service.errorMessage {
                 Section { Text(error).foregroundStyle(.red) }

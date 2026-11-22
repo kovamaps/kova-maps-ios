@@ -139,8 +139,10 @@ final class CarPlayController: NSObject {
         // The phone's screen wires up the voice when it's running; plugged into a car with the
         // phone screen never opened, nothing would speak the turns.
         if navigation.onAnnouncement == nil {
-            // The lock-screen notification too, as the phone's screen posts it (Settings →
-            // Notifications → Next Turn in Background); it only posts with the app backgrounded.
+            // The notification too, through the same service as the phone's screen (Settings →
+            // Notifications → Next Turn in Background). It posts only while the app is not
+            // active; with the car screen in front iOS may count the app active, and then the
+            // car's own guidance card is what shows the turn.
             navigation.onAnnouncement = { [voice] text in
                 voice.speak(text)
                 NavigationNotificationService.shared.postNextTurn(text)

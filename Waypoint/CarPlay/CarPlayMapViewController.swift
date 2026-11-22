@@ -115,6 +115,10 @@ final class CarPlayMapViewController: UIViewController {
         mapView.frame = view.bounds
         mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         mapView.mapboxMap.mapStyle = CarPlayMapStyle.style(for: .light)
+        // Settings → Map's Trees and 3D Buildings switches, flipped on the phone with the car
+        // screen up, take hold here at once rather than at the next day/night restyle.
+        NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged),
+                                               name: UserDefaults.didChangeNotification, object: nil)
         // The dot is ours (`puckFeed`), not Mapbox's.
         mapView.location.options.puckType = nil
         puckFeed.install(on: mapView.mapboxMap)
@@ -311,6 +315,20 @@ final class CarPlayMapViewController: UIViewController {
                 self?.watchFootprints()
             }
         }
+    }
+
+    /// The Map switches as last applied, so the many unrelated defaults writes do nothing.
+    private var appliedMapSwitches = (trees: Preferences.showsTrees(), buildings: Preferences.shows3DBuildings())
+
+    @objc private func defaultsChanged() {
+        let now = (trees: Preferences.showsTrees(), buildings: Preferences.shows3DBuildings())
+        guard now != appliedMapSwitches else { return }
+        appliedMapSwitches = now
+        // Mapbox's own 3D buildings and trees are style settings; ours are layers.
+        mapView.mapboxMap.mapStyle = CarPlayMapStyle.style(for: appliedInterfaceStyle)
+        syncTrees()
+        syncBuildings()
+        syncGreen()
     }
 
     private func syncGreen() {
