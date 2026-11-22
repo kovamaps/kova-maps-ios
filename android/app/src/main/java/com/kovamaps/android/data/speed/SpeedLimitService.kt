@@ -113,6 +113,8 @@ class SpeedLimitService(
     private var travelled = 0.0
     private var confirmedTravel = 0.0
     private var lastFix: Fix? = null
+    /** Whether the last fix the table or a lookup was asked about was matched to the route: its reach in the table. */
+    private var lastFixMatched = true
     private var confirmedAt = NEVER
     private var lastJumpReask = NEVER
     private var jumpReaskPending = false
@@ -142,10 +144,15 @@ class SpeedLimitService(
     private var emptyWindowAskedAt: Double? = null
     private var retryJob: Job? = null
 
-    /** One road with a posted limit, kept as its own geometry so a lookup is "which road am I on". */
+    /**
+     * One road and its posted limit, kept as its own geometry so a lookup is "which road am I on".
+     * [kph] is null for a road whose owner says nothing is posted on it (a city centreline with
+     * no limit): it is in the table so that, when it is the road under the car, the answer is
+     * "no limit" and not the limit of the posted street beside it.
+     */
     class RoadSegment(
         val coordinates: List<LatLng>,
-        val kph: Int,
+        val kph: Int?,
         /** The road owner's own record, as against an estimate of it. */
         val isAuthoritative: Boolean,
         tier: Int? = null,
@@ -161,7 +168,7 @@ class SpeedLimitService(
 
     /** Disk form of [RoadSegment]: two flat arrays rather than pairs, since this file gets big. */
     @Serializable
-    data class CachedSegment(val latitudes: List<Double>, val longitudes: List<Double>, val kph: Int, val isAuthoritative: Boolean) {
+    data class CachedSegment(val latitudes: List<Double>, val longitudes: List<Double>, val kph: Int?, val isAuthoritative: Boolean) {
         constructor(segment: RoadSegment) : this(
             segment.coordinates.map { it.latitude }, segment.coordinates.map { it.longitude }, segment.kph, segment.isAuthoritative,
         )
@@ -173,7 +180,9 @@ class SpeedLimitService(
     private enum class Source(val raw: String) {
         // In the order they are asked: our own database and the city answer in about a second,
         // the shared OpenStreetMap server can take a minute.
-        KOVA("kova"), NYC_DOT("nyc"), OPEN_STREET_MAP("osm");
+        // The city's key was "nyc" while its tiles were filed without their unposted streets:
+        // those entries are not whole by today's rule, so they are left behind and asked for again.
+        KOVA("kova"), NYC_DOT("nyc2"), OPEN_STREET_MAP("osm");
 
         fun key(tile: String) = "$raw:$tile"
     }
@@ -198,6 +207,8 @@ class SpeedLimitService(
 
     private sealed interface Lookup {
         data class Found(val kph: Int) : Lookup
+        /** The source knows the road under the car and says nothing is posted on it: its answer, not a gap in it. */
+        data object Unposted : Lookup
         data object NoData : Lookup
         data object Failed : Lookup
     }
@@ -315,6 +326,7 @@ class SpeedLimitService(
     fun confirmFromTable(fix: Fix, matchedToRoute: Boolean = true) {
         if (!allowed() || !expireIfUnconfirmed(fix)) return
         if (!matchedToRoute) voidMatchedLookup()
+        lastFixMatched = matchedToRoute
         val known = localLimit(fix.coordinate, if (matchedToRoute) TABLE_MATCH_METRES else UNMATCHED_TABLE_METRES) ?: return
         accept(known, travelled, monotonicNow(), answerGeneration)
     }
@@ -361,6 +373,7 @@ class SpeedLimitService(
         lastJumpReask = NEVER
         jumpReaskPending = false
         lastFix = null
+        lastFixMatched = true
         lastFetch = NEVER
         lastCoordinate = null
     }
@@ -377,10 +390,13 @@ class SpeedLimitService(
         // A rejected fix (older, or poor) neither confirms a limit nor starts a lookup.
         if (!expireIfUnconfirmed(fix)) return null
         if (!matchedToRoute) voidMatchedLookup()
+        lastFixMatched = matchedToRoute
         // The table answers instantly and works with no signal, so it goes first and
         // short-circuits the throttle too. A fix that could not be matched to the route is
         // given only a road it is practically on: the table is mostly the route's own roads,
         // and a frontage road 20 m from the planned motorway must not be handed its limit.
+        // Where the road under the car is one the city posts nothing on, the table has no limit
+        // to give (not the posted street's beside it), and the live lookup below decides.
         localLimit(fix.coordinate, if (matchedToRoute) TABLE_MATCH_METRES else UNMATCHED_TABLE_METRES)?.let { known ->
             accept(known, travelled, monotonicNow(), answerGeneration)
             lastCoordinate = fix.coordinate
@@ -403,14 +419,24 @@ class SpeedLimitService(
         return scope.launch { fetch(fix.coordinate, askedAt, current, generation, matchedToRoute) }.also { inFlight = it }
     }
 
-    private suspend fun fetch(coordinate: LatLng, askedAt: Double, askedTime: Long, generation: Int, matchedToRoute: Boolean) {
+    private suspend fun fetch(coordinate: LatLng, askedAt: Double, askedTime: Long, generation: Int, matched: Boolean) {
+        var matchedToRoute = matched
         val results = ArrayList<Lookup>()
         // NYC DOT is authoritative and complete inside the city, and answers far faster than Overpass.
         if (ServiceRegion.isWithinNYC(coordinate)) {
             val city = nycSpeedLimit(coordinate, matchedToRoute)
             currentCoroutineContext().ensureActive()
             if (city is Lookup.Found) return accept(city.kph, askedAt, askedTime, generation)
-            results += city
+            // The car's own street, and the city posts nothing on it. That stands against the
+            // limit of any other road: the sources below are given only a road the fix is
+            // practically on (12 m, the unmatched rule), not the tagged street 20 m off. They
+            // are still asked, because the city leaves the state's roads (the FDR) unposted
+            // and OpenStreetMap has their limits. If they have nothing, the sign comes down
+            // on the city's word, whether or not they could be reached.
+            // A reply with no street near the fix at all (the box takes in New Jersey and
+            // Nassau) says nothing of the kind, and the other sources keep their usual reach.
+            if (city is Lookup.Unposted) matchedToRoute = false
+            results += if (city is Lookup.Unposted) Lookup.NoData else city
         }
         // The road owner's own record, from our database, ahead of the shared OSM server.
         if (kovaBase != null && ServiceRegion.hasKovaSpeedLimits(coordinate)) {
@@ -497,6 +523,8 @@ class SpeedLimitService(
                     matched = match.segments
                     if (match.confirmedNoLimits) { carried = emptyList(); withdrawn = true }
                     publish(final = false)
+                    // Numbers were just taken out of the table: the one on show may be one of them.
+                    if (withdrawn && previous.any { it.tier == 1 }) reconsiderSign()
                     val loaded = loading.await()
                     tiled = loaded.segments
                     publish(final = true)
@@ -521,6 +549,24 @@ class SpeedLimitService(
                 if (prefetchJob === self) prefetchJob = null
             }
         }.also { it.start() }
+    }
+
+    /**
+     * Judges the limit on show against the table as it now stands, after limits were withdrawn
+     * from it. Left alone, a withdrawn number stayed up until it expired by distance, which for a
+     * car standing still is never. What the table still says about the road under the last fix
+     * is the sign; where it says nothing the sign comes down, as it would had the table never
+     * held the number, and the throttle is let go so the very next fix, from the same spot, may
+     * ask the live sources. A lookup already out is not disturbed: its answer is not Mapbox's.
+     */
+    private fun reconsiderSign() {
+        if (_speedLimitKph.value == null) return
+        val at = lastFix?.coordinate
+        val known = at?.let { localLimit(it, if (lastFixMatched) TABLE_MATCH_METRES else UNMATCHED_TABLE_METRES) }
+        if (known != null) return accept(known, travelled, monotonicNow(), answerGeneration)
+        expire()
+        lastFetch = NEVER
+        lastCoordinate = null
     }
 
     /**
@@ -691,7 +737,10 @@ class SpeedLimitService(
         for ((key, value) in byTile) segmentCache.store(value, source.key(key))
     }
 
-    /** The posted limit for the road the driver is on, from the table, or null when nothing in it is near enough. */
+    /**
+     * The posted limit for the road the driver is on, from the table, or null when nothing in it
+     * is near enough, or the road under the car is one with nothing posted.
+     */
     internal fun localLimit(coordinate: LatLng, within: Double = TABLE_MATCH_METRES): Int? {
         if (table.isEmpty()) return null
         // The 25 m tolerance below in degrees, padded, so the box test cannot reject a road the exact test would match.
@@ -711,13 +760,17 @@ class SpeedLimitService(
         }
         val under = nearest ?: return null
         // The road under the car is the nearest line. Only lines within a few metres of *that*
-        // one (line to line, see `sameRoad`) are the same road drawn again, and among those the
-        // better source wins. A road
-        // clearly farther away is a different road, however good its data: a highway beside a
-        // frontage road never lends the frontage road its limit, and the answer does not depend
-        // on the order the roads were loaded in.
+        // one and running the same way (line to line, see `sameRoad`) are the same road drawn
+        // again, and among those the better source wins. A road clearly farther away, or one
+        // crossing it, is a different road, however good its data: a highway beside a frontage
+        // road never lends the frontage road its limit, a cross street never lends its own at a
+        // junction, and the answer does not depend on the order the roads were loaded in.
+        // A line of that same road with a limit comes before one with none, whatever its source:
+        // the city draws a street as overlapping pieces, and leaves the state's roads (the FDR)
+        // unposted where OpenStreetMap has their limit. Only when no line of the car's own road
+        // has a limit is the answer none, and never the posted street beside it.
         return near.filter { sameRoad(coordinate, under.coordinates, it.second.coordinates) }
-            .sortedWith(compareByDescending<Pair<Double, RoadSegment>> { it.second.tier }.thenBy { it.first })
+            .sortedWith(compareBy<Pair<Double, RoadSegment>> { it.second.kph == null }.thenByDescending { it.second.tier }.thenBy { it.first })
             .firstOrNull()?.second?.kph
     }
 
@@ -762,12 +815,15 @@ class SpeedLimitService(
 
     private suspend fun openStreetMapSpeedLimit(coordinate: LatLng, matchedToRoute: Boolean): Lookup {
         // 25 m keeps this to the road being driven rather than pulling in the cross street.
-        val query = "[out:json][timeout:10];way(around:25,${coordinate.latitude},${coordinate.longitude})[\"maxspeed\"];out tags geom 10;"
+        val query = "[out:json][timeout:10];way(around:25,${coordinate.latitude},${coordinate.longitude})[\"maxspeed\"];out tags geom $OVERPASS_LIVE_CAP;"
         return try {
             // Overpass answers 429 / 504 under load. That is a failure to consult it, not
             // evidence the road is untagged.
             val text = http.post(OVERPASS_ENDPOINTS[0], "data=" + URLEncoder.encode(query, "UTF-8"), FORM, timeoutMs = 12_000)
             val elements = overpassElements(text) ?: return Lookup.Failed
+            // A reply sitting on the limit asked for is a prefix: the car's own road may be in
+            // the part that was cut off, so it is not an answer in either direction.
+            if (elements.size >= OVERPASS_LIVE_CAP) return Lookup.Failed
             // A way that cannot be read (not an object, no `maxspeed` though the query asks only
             // for ways that have one, a `maxspeed` that is not text, a broken line or one of a
             // single point) is not a way with no limit: a reply with any such and no road to
@@ -780,12 +836,12 @@ class SpeedLimitService(
                 // A tag with no number in it ("signals") is a real tag we do not use.
                 val kph = parseMaxspeed(tag) ?: return@mapNotNull null
                 val line = o.geometry()
-                if (line == null || line.size < 2) { faulty++; null } else LiveRoad(Geo.distanceToLine(coordinate, line), roadRank(o.tag("highway")), kph)
+                if (line == null || line.size < 2) { faulty++; null } else LiveRoad(Geo.distanceToLine(coordinate, line), roadRank(o.tag("highway")), kph, line)
             }
             // A fix that could not be matched to the route is only given a road it is practically
             // on, as with the table: the tagged highway 20 m away is not the frontage road's limit.
             val near = if (matchedToRoute) candidates else candidates.filter { it.distance <= UNMATCHED_TABLE_METRES }
-            pickLiveRoad(near)?.let { Lookup.Found(it.kph) } ?: if (faulty > 0) Lookup.Failed else Lookup.NoData
+            pickLiveRoad(near, coordinate)?.let { Lookup.Found(it.kph) } ?: if (faulty > 0) Lookup.Failed else Lookup.NoData
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -813,12 +869,14 @@ class SpeedLimitService(
         val url = mapboxMatchingUrl(samples, mapboxToken) ?: return fallback
         return try {
             val text = http.get(url, timeoutMs = 15_000)
-            val (segments, wellFormed, answeredEmpty) = withContext(parsing) { Triple(parseMapboxMatching(text), mapboxWellFormed(text), mapboxAnsweredNoLimits(text)) }
+            // Read once: the limits, whether it may be kept, and whether it withdraws, all from one reading.
+            val reply = withContext(parsing) { decodeMapboxMatching(text) }
             when {
                 // Never record an error, a malformed reply or an unknown limit as month-long
                 // coverage. A reply with good stretches beside malformed ones is used for this
                 // trip and not written down: stored, it would hide the limits it garbled for a month.
-                segments.isNotEmpty() -> { if (wellFormed) matchingCache.store(text, key); Match(segments) }
+                // Limits are only taken from a reply that says `Ok`: `segments` is empty otherwise.
+                reply.segments.isNotEmpty() -> { if (reply.cacheable) matchingCache.store(text, key); Match(reply.segments) }
                 // Mapbox matched the road (`code: Ok`, with a matching to show for it) and has no
                 // posted limit for it (every entry unknown, the usual way a limit is withdrawn).
                 // A reply with no matching at all, or any other code, matched nothing and so says
@@ -826,7 +884,7 @@ class SpeedLimitService(
                 // cleared and the kept copy goes too (the very entry that was read, not a newer
                 // one another trip has since written), or a later failed refresh would bring
                 // withdrawn limits back.
-                answeredEmpty -> { if (cached != null) matchingCache.remove(key, onlyIfId = cached.id); Match(emptyList(), confirmedNoLimits = true) }
+                reply.answeredNoLimits -> { if (cached != null) matchingCache.remove(key, onlyIfId = cached.id); Match(emptyList(), confirmedNoLimits = true) }
                 // Anything else is not an answer: the kept copy stands.
                 else -> fallback
             }
@@ -895,7 +953,7 @@ class SpeedLimitService(
                 // The car's street, and what the city posts on it.
                 street?.kph != null -> Lookup.Found(street.kph)
                 // The car's street, with nothing posted: the city's answer, though a cross street nearby has a limit.
-                street != null -> Lookup.NoData
+                street != null -> Lookup.Unposted
                 // Rows that could not be read are not streets with no limit: with no street to show,
                 // the city was not really consulted, and the sign is not cleared on its word.
                 else -> if (streets.faulty > 0) Lookup.Failed else Lookup.NoData
@@ -983,7 +1041,7 @@ class SpeedLimitService(
         return try {
             val text = kovaRows(coordinate.latitude - pad, coordinate.longitude - pad, coordinate.latitude + pad, coordinate.longitude + pad, 200)
             val parsed = parseKovaRows(text) ?: return Lookup.Failed
-            pickKovaRoad(parsed.segments, coordinate, matchedToRoute)?.let { Lookup.Found(it.kph) } ?: Lookup.NoData
+            pickKovaRoad(parsed.segments, coordinate, matchedToRoute)?.kph?.let { Lookup.Found(it) } ?: Lookup.NoData
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -996,7 +1054,8 @@ class SpeedLimitService(
     class TileBounds(val south: Double, val west: Double, val north: Double, val east: Double) {
         val corners get() = listOf(LatLng(south, west), LatLng(south, east), LatLng(north, west), LatLng(north, east))
     }
-    data class LiveRoad(val distance: Double, val rank: Int, val kph: Int)
+    /** A tagged way near a fix: its distance from it, its class, its limit, and its line, by which "the same road" is judged. */
+    data class LiveRoad(val distance: Double, val rank: Int, val kph: Int, val line: List<LatLng>)
     /** One of the city's centrelines near a fix: its distance from it, its lines, and the posted limit, null where the city posts none. */
     class NycStreet(val distance: Double, val kph: Int?, val lines: List<List<LatLng>>)
     /** The city's streets near a fix, how many rows could not be read, and how many rows the city sent in all. */
@@ -1014,6 +1073,8 @@ class SpeedLimitService(
         /** Tiles per request, small enough that a batch over dense city stays under the element caps. */
         private const val TILE_BATCH_SIZE = 4
         const val OVERPASS_ELEMENT_CAP = 4_000
+        /** Ways asked for in a live lookup: 25 m about a fix holds a few, so a reply this long was cut short. */
+        const val OVERPASS_LIVE_CAP = 10
         const val NYC_FEATURE_CAP = 5_000
         /** Rows asked for in a live lookup: a 45 m box holds a handful of centrelines, so a reply this long was cut short. */
         const val NYC_LIVE_ROW_CAP = 100
@@ -1037,6 +1098,8 @@ class SpeedLimitService(
         const val FAILED_PREFETCH_LATER_RETRY_MS = 300_000L
         /** Two lines this close to each other are taken to be the same road drawn twice. */
         const val SAME_ROAD_METRES = 6.0
+        /** And only if they run within this many degrees of the same way, or of opposite ways. */
+        const val SAME_ROAD_DEGREES = 30.0
         /** Map Matching takes at most 100 coordinates per request. */
         const val MAPBOX_MAX_COORDINATES = 100
 
@@ -1161,12 +1224,17 @@ class SpeedLimitService(
         }
 
         /**
-         * The road under the car among nearby tagged ways: the nearest one, and only where two
-         * are equally near (an intersection, or one road drawn twice) the higher-class road.
+         * The road under the car among nearby tagged ways: the nearest one, and only among ways
+         * that are that road drawn again (see [sameRoad]: line to line, running the same way)
+         * the higher-class one. Not by comparing distances from the fix: a way 1 m to one side
+         * and a bigger road 6 m to the other are 7 m apart, two roads, and a road crossing the
+         * car's own at a junction is another road however near its line passes.
          */
-        fun pickLiveRoad(candidates: List<LiveRoad>): LiveRoad? {
-            val nearest = candidates.minOfOrNull { it.distance } ?: return null
-            return candidates.filter { it.distance - nearest <= SAME_ROAD_METRES }.maxByOrNull { it.rank }
+        fun pickLiveRoad(candidates: List<LiveRoad>, coordinate: LatLng): LiveRoad? {
+            val nearest = candidates.minByOrNull { it.distance } ?: return null
+            return candidates.filter { sameRoad(coordinate, nearest.line, it.line) }
+                .sortedWith(compareByDescending<LiveRoad> { it.rank }.thenBy { it.distance })
+                .firstOrNull()
         }
 
         /**
@@ -1187,20 +1255,39 @@ class SpeedLimitService(
 
         /**
          * Whether [other] is the road [nearest] drawn again: within [SAME_ROAD_METRES] of it,
-         * line to line, measured where [nearest] passes the fix. Not by comparing each line's
-         * distance from the fix: lines 1 m and 6 m from it on opposite sides are 7 m apart,
-         * two roads, though their distances differ by 5.
+         * line to line, measured where [nearest] passes the fix, and running the same way
+         * there. Not by comparing each line's distance from the fix: lines 1 m and 6 m from it
+         * on opposite sides are 7 m apart, two roads, though their distances differ by 5. And
+         * not by distance alone: a street crossing the car's own passes within a metre of it at
+         * the junction and is still another street. The same way is within
+         * [SAME_ROAD_DEGREES] of it, or of its reverse (one road drawn in each direction). A
+         * line whose direction cannot be told is not taken for the same road.
          */
         fun sameRoad(fix: LatLng, nearest: List<LatLng>, other: List<LatLng>): Boolean {
             if (other === nearest) return true
-            val at = Geo.project(nearest, fix)?.point ?: nearest.firstOrNull() ?: return false
-            return Geo.distanceToLine(at, other) <= SAME_ROAD_METRES
+            val under = Geo.project(nearest, fix) ?: return false
+            if (Geo.distanceToLine(under.point, other) > SAME_ROAD_METRES) return false
+            val beside = Geo.project(other, under.point) ?: return false
+            val heading = heading(nearest, under.segmentIndex) ?: return false
+            val otherHeading = heading(other, beside.segmentIndex) ?: return false
+            val apart = abs(Geo.headingDelta(heading, otherHeading))
+            return apart < SAME_ROAD_DEGREES || apart > 180 - SAME_ROAD_DEGREES
+        }
+
+        /** Which way a line runs along its stretch [index]; a doubled point has no direction, so the nearest stretch that has one stands in. */
+        private fun heading(line: List<LatLng>, index: Int): Double? {
+            for (offset in 0 until line.size - 1) {
+                for (i in intArrayOf(index + offset, index - offset)) {
+                    if (i in 0..line.size - 2 && line[i] != line[i + 1]) return Geo.bearing(line[i], line[i + 1])
+                }
+            }
+            return null
         }
 
         /**
          * The street under the car among the city's centrelines near a fix: the nearest, and
          * among lines that are the same street (drawn as overlapping segments, 6 m apart at
-         * most) the lowest limit, which is the safe one to show. A street the city posts no
+         * most and running the same way) the lowest limit, which is the safe one to show. A street the city posts no
          * limit on takes part too: when it is the car's own, the answer is that street and its
          * `kph` is null, not the limit of a cross street 20 m off. A fix matched to the route
          * reaches 20 m; one that could not be matched is only given a street it is practically
@@ -1266,7 +1353,7 @@ class SpeedLimitService(
          * Not matched: nothing says which road this is but the fix itself, so only a line it is
          * practically on (12 m, as with the table) and the nearest one first. The owner's record
          * is preferred only between lines that are the same road drawn twice (6 m apart at
-         * most): a highway beside a frontage road never lends the frontage road its limit.
+         * most, running the same way): a highway beside a frontage road never lends the frontage road its limit.
          */
         fun pickKovaRoad(segments: List<RoadSegment>, coordinate: LatLng, matchedToRoute: Boolean): RoadSegment? {
             val near = segments.map { Geo.distanceToLine(coordinate, it.coordinates) to it }
@@ -1302,82 +1389,99 @@ class SpeedLimitService(
         private fun path(points: List<LatLng>) = points.joinToString(";") { String.format(Locale.US, "%.6f,%.6f", it.longitude, it.latitude) }
 
         /**
-         * Whether a reply is Mapbox saying, in good order, that it has no limits here: it says
-         * `Ok`, it matched the trace (at least one matching) and every matching's entries line up
-         * with its geometry, yet none carries a number. Anything malformed or misaligned is not
-         * that, and neither is a reply with no matchings or another code (`NoMatch`,
-         * `NoSegment`, an error): a trace that was not matched tells nothing about the road, and
-         * must not withdraw limits a good match gave it.
+         * A Map Matching reply, read once. Everything done with a reply (the limits put in the
+         * table, whether it is written down, whether it withdraws limits) is derived from this
+         * one reading, so the three cannot disagree about what the reply said.
          */
-        fun mapboxAnsweredNoLimits(text: String): Boolean {
-            val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return false
-            if ((root["code"] as? JsonPrimitive)?.takeIf { it.isString }?.content != "Ok") return false
-            if ((root["matchings"] as? JsonArray).isNullOrEmpty()) return false
-            return mapboxWellFormed(text) && parseMapboxMatching(text).isEmpty()
+        class MapboxReply(
+            /** The limits it gives. None unless Mapbox said `Ok`: an error reply's body is not a match. */
+            val segments: List<RoadSegment>,
+            /**
+             * In good order from end to end: every matching has a line of real coordinates, its
+             * limits line up with that line, and each limit is either marked `unknown` / `none`
+             * (as JSON `true`, not the text "true") or is a number with a unit we know. Only
+             * such a reply is written down, and only such a reply can say "no limits here": an
+             * entry like `{}` says nothing.
+             */
+            val wellFormed: Boolean,
+            /**
+             * Mapbox saying, in good order, that it has no limits here: `Ok`, the trace matched
+             * (at least one matching), every entry in order, and none carries a number. A reply
+             * with no matchings or another code (`NoMatch`, `NoSegment`, an error) matched
+             * nothing: it tells nothing about the road, and must not withdraw limits a good
+             * match gave it.
+             */
+            val answeredNoLimits: Boolean,
+        ) {
+            /** Fit to be kept as a month's answer. */
+            val cacheable get() = segments.isNotEmpty() && wellFormed
         }
+
+        private val notAMapboxReply = MapboxReply(emptyList(), wellFormed = false, answeredNoLimits = false)
 
         /**
-         * Whether a Map Matching reply is in good order from end to end: every matching has a
-         * line of real coordinates, its limits line up with that line, and each limit is either
-         * marked `unknown` / `none` or is a number with a unit we know. Only such a reply is
-         * written down, and only such a reply can say "no limits here": an entry like `{}`
-         * says nothing, and must neither erase a kept match nor be kept as a month's answer.
-         */
-        fun mapboxWellFormed(text: String): Boolean {
-            val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return false
-            val matchings = root["matchings"] as? JsonArray ?: return false
-            return matchings.all { m ->
-                val matching = m as? JsonObject ?: return false
-                val coordinates = (matching["geometry"] as? JsonObject)?.get("coordinates") as? JsonArray ?: return false
-                if (coordinates.size < 2 || coordinates.any { it.pair() == null }) return false
-                var speeds = 0
-                for (leg in matching["legs"] as? JsonArray ?: return false) {
-                    val entries = ((leg as? JsonObject)?.get("annotation") as? JsonObject)?.get("maxspeed") as? JsonArray ?: return false
-                    if (!entries.all(::mapboxEntryWellFormed)) return false
-                    speeds += entries.size
-                }
-                speeds == coordinates.size - 1
-            }
-        }
-
-        private fun mapboxEntryWellFormed(e: JsonElement): Boolean {
-            val entry = e as? JsonObject ?: return false
-            if ((entry["unknown"] as? JsonPrimitive)?.booleanOrNull == true || (entry["none"] as? JsonPrimitive)?.booleanOrNull == true) return true
-            val speed = (entry["speed"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: return false
-            val unit = (entry["unit"] as? JsonPrimitive)?.content
-            return speed.isFinite() && speed > 0 && (unit == "mph" || unit == "km/h")
-        }
-
-        /**
-         * Turns a Map Matching reply into per-stretch limits. `unknown` and `none` entries are
+         * Reads a Map Matching reply into per-stretch limits. `unknown` and `none` entries are
          * skipped rather than guessed. If the annotation count does not line up with the geometry
          * the whole matching is dropped, since a misaligned limit would land on the wrong road.
          */
-        fun parseMapboxMatching(text: String): List<RoadSegment> {
-            val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return emptyList()
-            val matchings = root["matchings"] as? JsonArray ?: return emptyList()
-            return matchings.flatMap { m ->
-                val matching = m as? JsonObject ?: return@flatMap emptyList()
-                val coordinates = ((matching["geometry"] as? JsonObject)?.get("coordinates") as? JsonArray).orEmpty().map { it.pair() }
-                val speeds = (matching["legs"] as? JsonArray).orEmpty().flatMap { leg ->
-                    (((leg as? JsonObject)?.get("annotation") as? JsonObject)?.get("maxspeed") as? JsonArray).orEmpty()
+        fun decodeMapboxMatching(text: String): MapboxReply {
+            val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return notAMapboxReply
+            val ok = (root["code"] as? JsonPrimitive)?.takeIf { it.isString }?.content == "Ok"
+            val matchings = root["matchings"] as? JsonArray ?: return notAMapboxReply
+            var wellFormed = true
+            val segments = ArrayList<RoadSegment>()
+            for (m in matchings) {
+                val matching = m as? JsonObject
+                val coordinates = ((matching?.get("geometry") as? JsonObject)?.get("coordinates") as? JsonArray)?.map { it.pair() }
+                val legs = matching?.get("legs") as? JsonArray
+                if (coordinates == null || legs == null || coordinates.size < 2) { wellFormed = false; continue }
+                val entries = legs.flatMap { leg ->
+                    ((leg as? JsonObject)?.get("annotation") as? JsonObject)?.get("maxspeed") as? JsonArray ?: run { wellFormed = false; emptyList() }
                 }
-                if (coordinates.size < 2 || speeds.size != coordinates.size - 1) return@flatMap emptyList()
-                speeds.mapIndexedNotNull { index, e ->
-                    val entry = e as? JsonObject ?: return@mapIndexedNotNull null
-                    if ((entry["unknown"] as? JsonPrimitive)?.booleanOrNull == true || (entry["none"] as? JsonPrimitive)?.booleanOrNull == true) return@mapIndexedNotNull null
-                    val speed = (entry["speed"] as? JsonPrimitive)?.doubleOrNull ?: return@mapIndexedNotNull null
-                    if (speed <= 0) return@mapIndexedNotNull null
-                    val kph = when ((entry["unit"] as? JsonPrimitive)?.content) {
-                        "mph" -> (speed * 1.60934).roundToInt()
-                        "km/h" -> speed.roundToInt()
-                        else -> return@mapIndexedNotNull null
-                    }
-                    val a = coordinates[index] ?: return@mapIndexedNotNull null
-                    val b = coordinates[index + 1] ?: return@mapIndexedNotNull null
-                    RoadSegment(listOf(a, b), kph, isAuthoritative = false, tier = 1)
+                if (entries.size != coordinates.size - 1) { wellFormed = false; continue }
+                entries.forEachIndexed { index, entry ->
+                    val kph = mapboxEntryKph(entry)
+                    val a = coordinates[index]
+                    val b = coordinates[index + 1]
+                    if (kph == null || a == null || b == null) wellFormed = false
+                    else if (kph != MAPBOX_NO_LIMIT) segments += RoadSegment(listOf(a, b), kph, isAuthoritative = false, tier = 1)
                 }
             }
+            return MapboxReply(
+                if (ok) segments else emptyList(), wellFormed,
+                answeredNoLimits = ok && wellFormed && matchings.isNotEmpty() && segments.isEmpty(),
+            )
+        }
+
+        fun parseMapboxMatching(text: String): List<RoadSegment> = decodeMapboxMatching(text).segments
+        fun mapboxWellFormed(text: String): Boolean = decodeMapboxMatching(text).wellFormed
+        fun mapboxAnsweredNoLimits(text: String): Boolean = decodeMapboxMatching(text).answeredNoLimits
+
+        /** What [mapboxEntryKph] gives for a stretch Mapbox marks `unknown` or `none`. */
+        private const val MAPBOX_NO_LIMIT = 0
+
+        /**
+         * One stretch's limit in km/h, [MAPBOX_NO_LIMIT] where Mapbox marks it `unknown` or
+         * `none`, or null for an entry that is not in order. The marks are JSON booleans: text
+         * in their place ("true") is a reply we do not understand, not a mark, and neither a
+         * limit beside it nor the mark itself is taken on its word.
+         */
+        private fun mapboxEntryKph(e: JsonElement): Int? {
+            val entry = e as? JsonObject ?: return null
+            var marked = false
+            for (name in listOf("unknown", "none")) {
+                val flag = entry[name] ?: continue
+                marked = marked or ((flag as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull ?: return null)
+            }
+            if (marked) return MAPBOX_NO_LIMIT
+            val speed = (entry["speed"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: return null
+            if (!speed.isFinite() || speed <= 0) return null
+            val unit = (entry["unit"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            return when (unit) {
+                "mph" -> (speed * 1.60934).roundToInt()
+                "km/h" -> speed.roundToInt()
+                else -> null
+            }.takeIf { it == null || it > 0 }
         }
 
         /**
@@ -1410,17 +1514,15 @@ class SpeedLimitService(
             return KovaRows(segments, rows.size, faulty)
         }
 
-        /** `[longitude, latitude]` as a coordinate, or null unless both are numbers on the globe. */
+        /** `[longitude, latitude]` as a coordinate, or null unless both are numbers (not text that reads as one) on the globe. */
         private fun JsonElement.pair(): LatLng? {
             val a = this as? JsonArray ?: return null
             if (a.size < 2) return null
-            val lon = (a[0] as? JsonPrimitive)?.doubleOrNull ?: return null
-            val lat = (a[1] as? JsonPrimitive)?.doubleOrNull ?: return null
+            val lon = (a[0] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: return null
+            val lat = (a[1] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: return null
             if (!lat.isFinite() || !lon.isFinite() || lat < -90 || lat > 90 || lon < -180 || lon > 180) return null
             return LatLng(lat, lon)
         }
-
-        private fun JsonArray?.orEmpty(): List<JsonElement> = this ?: emptyList()
 
         /** A tag's value, which OSM only ever writes as text: a `null`, a number or anything else in its place is not a value. */
         private fun JsonObject.tag(name: String): String? = ((this["tags"] as? JsonObject)?.get(name) as? JsonPrimitive)?.takeIf { it.isString }?.content
@@ -1430,8 +1532,8 @@ class SpeedLimitService(
             val points = this["geometry"] as? JsonArray ?: return null
             return points.map { p ->
                 val o = p as? JsonObject ?: return null
-                val lat = (o["lat"] as? JsonPrimitive)?.doubleOrNull ?: return null
-                val lon = (o["lon"] as? JsonPrimitive)?.doubleOrNull ?: return null
+                val lat = (o["lat"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: return null
+                val lon = (o["lon"] as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull ?: return null
                 if (!lat.isFinite() || !lon.isFinite() || lat < -90 || lat > 90 || lon < -180 || lon > 180) return null
                 LatLng(lat, lon)
             }
@@ -1461,9 +1563,10 @@ class SpeedLimitService(
 
         /**
          * NYC DOT's centrelines as roads, or null when the reply is not a feature collection. A
-         * street with no posted limit is simply not a road with one; a street whose limit is not
-         * a number (an object, text that is no number), or whose line (or any part of it) cannot
-         * be read, is faulty.
+         * street with no posted limit is a road all the same, with a null `kph`: left out, the
+         * posted street beside it would answer for it from the table. A street whose limit is
+         * not a number (an object, text that is no number), or whose line (or any part of it)
+         * cannot be read, is faulty, posted or not.
          */
         fun parseNycFeatures(text: String): KovaRows? {
             val features = (runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject)?.get("features") as? JsonArray ?: return null
@@ -1474,8 +1577,11 @@ class SpeedLimitService(
                 if (o == null) { faulty++; continue }
                 val properties = o["properties"] as? JsonObject
                 if (properties == null) { faulty++; continue }
-                val mph = nycPostedMph(properties["postvz_sl"]) { faulty++ } ?: continue
-                val kph = (mph * 1.60934).roundToInt()
+                var unread = false
+                val mph = nycPostedMph(properties["postvz_sl"]) { faulty++; unread = true }
+                // A limit that could not be read is neither a limit nor "none posted".
+                if (unread) continue
+                val kph = mph?.let { (it * 1.60934).roundToInt() }
                 val (lines, unreadable) = lineStrings(o["geometry"] as? JsonObject)
                 if (unreadable > 0 || lines.isEmpty()) faulty++
                 lines.forEach { segments += RoadSegment(it, kph, isAuthoritative = true) }
