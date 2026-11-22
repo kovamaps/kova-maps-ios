@@ -488,6 +488,9 @@ class SpeedLimitService(
             try {
                 // Tiles that filled a cap on their own are not asked for again: what they gave is reused.
                 val loaded = loadSegments(tiles, skip = capped)
+                // A tile that filled its cap in this retry joins the ones left alone from now on.
+                windowCapped = capped + loaded.capped
+                windowCappedSegments = cappedSegments + loaded.cappedSegments
                 table = loaded.segments + cappedSegments + matched
                 failedTiles = loaded.failedTiles
                 if (failedTiles.isNotEmpty()) prefetchNotBefore = now() + FAILED_PREFETCH_LATER_RETRY_MS

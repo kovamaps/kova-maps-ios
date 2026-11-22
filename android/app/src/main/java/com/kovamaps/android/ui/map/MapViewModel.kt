@@ -629,6 +629,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         if (!progress.arrived) engine.announcement(progress, spoken)?.let { voice?.speak(it) }
         progress.reachedStopIndex?.let {
             voice?.speak("Arrived at stop ${it + 1}. Continue to the next stop.")
+            // A route still being worked out was asked for with this stop on it: its reply is
+            // now out of date and is dropped, or it would send the trip back to the stop.
+            routeRevision++
             saveStops()
             _navigation.update { s -> s?.copy(stopsRemaining = (s.stopsRemaining - 1).coerceAtLeast(0)) }
         }
