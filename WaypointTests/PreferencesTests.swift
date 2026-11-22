@@ -195,19 +195,42 @@ struct PreferencesTests {
     /// Settings' Download Map Area: a rotated view's four corners all count, and a view across
     /// the antimeridian gives one valid box rather than one with east before west.
     @Test func visibleBoundsTakeEveryCornerAndCrossTheAntimeridian() {
+        func near(_ a: Double?, _ b: Double) -> Bool { abs((a ?? .nan) - b) < 1e-9 }
         let rotated = [CLLocationCoordinate2D(latitude: 40.80, longitude: -73.95),
                        CLLocationCoordinate2D(latitude: 40.75, longitude: -73.90),
                        CLLocationCoordinate2D(latitude: 40.70, longitude: -74.00),
                        CLLocationCoordinate2D(latitude: 40.72, longitude: -74.05)]
-        let box = OfflineMapBounds.visible(corners: rotated)
-        #expect(box == OfflineMapBounds(south: 40.70, west: -74.05, north: 40.80, east: -73.90))
+        let box = OfflineMapBounds.visible(corners: rotated, center: CLLocationCoordinate2D(latitude: 40.75, longitude: -73.97))
+        #expect(near(box?.south, 40.70) && near(box?.north, 40.80))
+        #expect(near(box?.west, -74.05) && near(box?.east, -73.90))
 
         let fiji = [CLLocationCoordinate2D(latitude: -17, longitude: 179.5),
                     CLLocationCoordinate2D(latitude: -17, longitude: -179.5),
                     CLLocationCoordinate2D(latitude: -18, longitude: 179.5),
                     CLLocationCoordinate2D(latitude: -18, longitude: -179.5)]
-        let wrapped = OfflineMapBounds.visible(corners: fiji)
+        let wrapped = OfflineMapBounds.visible(corners: fiji, center: CLLocationCoordinate2D(latitude: -17.5, longitude: 180))
         #expect(wrapped?.isValid == true)
-        #expect(abs((wrapped?.east ?? 0) - (wrapped?.west ?? 0) - 1) < 0.0001)
+        #expect(near((wrapped?.east ?? 0) - (wrapped?.west ?? 0), 1))
+
+        // A zoomed-out view through Greenwich is not mistaken for one across the antimeridian.
+        let world = [CLLocationCoordinate2D(latitude: 60, longitude: -100),
+                     CLLocationCoordinate2D(latitude: 60, longitude: 100),
+                     CLLocationCoordinate2D(latitude: -20, longitude: -100),
+                     CLLocationCoordinate2D(latitude: -20, longitude: 100)]
+        let greenwich = OfflineMapBounds.visible(corners: world, center: CLLocationCoordinate2D(latitude: 20, longitude: 0))
+        #expect(near(greenwich?.west, -100) && near(greenwich?.east, 100))
+    }
+
+    @Test func clearCacheJudgesLeftoversByContent() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let empty = dir.appendingPathComponent("waypoint-cache-a.json")
+        try Data("{}".utf8).write(to: empty)
+        let full = dir.appendingPathComponent("waypoint-cache-b.json")
+        try Data(#"{"k":1}"#.utf8).write(to: full)
+        #expect(CacheMaintenance.isEmptyRemnant(empty))
+        #expect(!CacheMaintenance.isEmptyRemnant(full))
+        #expect(CacheMaintenance.isEmptyRemnant(dir.appendingPathComponent("missing.json")))
     }
 }

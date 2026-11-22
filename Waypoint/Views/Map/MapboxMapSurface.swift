@@ -174,7 +174,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     private static func visibleBounds(_ map: MapboxMap, size: CGSize) -> OfflineMapBounds? {
         let corners = [CGPoint.zero, CGPoint(x: size.width, y: 0),
                        CGPoint(x: 0, y: size.height), CGPoint(x: size.width, y: size.height)]
-        return OfflineMapBounds.visible(corners: corners.map { map.coordinate(for: $0) })
+        return OfflineMapBounds.visible(corners: corners.map { map.coordinate(for: $0) }, center: map.cameraState.center)
     }
 
     private func reportCamera(_ map: MapboxMap, size: CGSize) {

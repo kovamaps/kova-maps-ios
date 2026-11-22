@@ -39,15 +39,29 @@ enum CacheMaintenance {
         let mapboxError = await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
             MapboxMap.clearData { error in done.resume(returning: error?.localizedDescription) }
         }
-        // Checked on disk, not taken from each delete: anything left over (bar an emptied cache's
-        // few-byte "{}" written back) is a delete that failed.
+        // Checked on disk, not taken from each delete: anything left over with something in it is
+        // a delete that failed. An emptied cache can write back "{}", and the photo folder is
+        // made again empty on the next look-up; neither holds anything.
         let leftover = await Task.detached(priority: .utility) {
-            deletedLocations().filter { directorySize($0) > 64 }.count
+            deletedLocations().filter { !isEmptyRemnant($0) }.count
         }.value
         var problems: [String] = []
         if leftover > 0 { problems.append("\(leftover) cached file\(leftover == 1 ? "" : "s") couldn't be removed") }
         if let mapboxError { problems.append("Mapbox's map tiles couldn't be cleared: \(mapboxError)") }
         return problems.isEmpty ? nil : problems.joined(separator: ". ") + "."
+    }
+
+    /// An empty folder, or a cache file holding no entries (`{}` or nothing), judged by its
+    /// contents rather than the disk blocks it takes up.
+    static func isEmptyRemnant(_ url: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return true }
+        if isDirectory.boolValue {
+            return ((try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []).isEmpty
+        }
+        guard let data = try? Data(contentsOf: url) else { return false }
+        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty || text == "{}"
     }
 
     /// The files and folders in Caches that are this app's own re-fetchable data.
