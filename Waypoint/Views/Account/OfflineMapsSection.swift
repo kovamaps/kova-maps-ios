@@ -30,13 +30,13 @@ struct OfflineMapsSection: View {
             } footer: {
                 Text("Downloaded maps include the Standard map. Satellite imagery, live traffic and new route calculations need a connection. Downloads continue while Waypoint is open.")
             }
-            if let currentBounds {
+            if let currentBounds = currentBounds ?? service.lastMapBounds {
                 Section {
-                    Button("Download this area", systemImage: "arrow.down.circle") {
+                    Button("Download Map Area", systemImage: "arrow.down.circle") {
                         Task { await service.download(name: "Current area", bounds: currentBounds) }
                     }
                     .disabled(service.isDownloading)
-                } footer: { Text(OfflineMapsService.estimate(for: currentBounds)) }
+                } footer: { Text("The area the map last showed. " + OfflineMapsService.estimate(for: currentBounds)) }
             }
             if let error = service.errorMessage {
                 Section { Text(error).foregroundStyle(.red) }

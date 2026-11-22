@@ -139,8 +139,16 @@ final class CarPlayController: NSObject {
         // The phone's screen wires up the voice when it's running; plugged into a car with the
         // phone screen never opened, nothing would speak the turns.
         if navigation.onAnnouncement == nil {
-            navigation.onAnnouncement = { [voice] text in voice.speak(text) }
-            navigation.onAlert = { [voice] text in voice.speak(text, isAlert: true) }
+            // The lock-screen notification too, as the phone's screen posts it (Settings →
+            // Notifications → Next Turn in Background); it only posts with the app backgrounded.
+            navigation.onAnnouncement = { [voice] text in
+                voice.speak(text)
+                NavigationNotificationService.shared.postNextTurn(text)
+            }
+            navigation.onAlert = { [voice] text in
+                voice.speak(text, isAlert: true)
+                NavigationNotificationService.shared.postNextTurn(text)
+            }
             ownsVoice = true
             navigation.voiceOwner = ownerToken
         }
@@ -1097,6 +1105,7 @@ final class CarPlayController: NSObject {
         shownLanes = nil
         laneRow = nil
         CameraAlertCenter.shared.clear()
+        NavigationNotificationService.shared.clear()
         if mapTemplate.currentNavigationAlert != nil { mapTemplate.dismissNavigationAlert(animated: false) { _ in } }
         navigationSession = nil
         setTripTracking(false)

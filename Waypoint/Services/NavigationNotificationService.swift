@@ -10,6 +10,8 @@ import UserNotifications
 @Observable
 @MainActor
 final class NavigationNotificationService {
+    /// One for the app, so the phone's screen and CarPlay post (and clear) through the same one.
+    static let shared = NavigationNotificationService()
     private static let identifier = "com.danielguzman.waypoint.nextTurn"
     @ObservationIgnored private var postSequence = 0
     /// Asks once, when a trip first starts from the phone; iOS answers at once after that.
@@ -29,7 +31,8 @@ final class NavigationNotificationService {
             let settings = await UNUserNotificationCenter.current().notificationSettings()
             // Two quick updates can come back from the check in either order; only the newest
             // posts, so an older instruction never replaces it.
-            guard sequence == postSequence else { return }
+            // Nor after the trip ended (`clear()` bumps the sequence) or the app came forward.
+            guard sequence == postSequence, UIApplication.shared.applicationState != .active else { return }
             switch settings.authorizationStatus {
             case .authorized, .provisional, .ephemeral: Self.post(text)
             default: break
@@ -49,6 +52,7 @@ final class NavigationNotificationService {
     }
 
     func clear() {
+        postSequence += 1
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.identifier])
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.identifier])
     }

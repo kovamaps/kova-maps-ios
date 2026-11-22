@@ -87,6 +87,9 @@ final class OfflineMapsService {
     private(set) var regions: [OfflineMapRegion] = []
     private(set) var isDownloading = false
     var errorMessage: String?
+    /// The area the map last settled on, so Settings → Offline Maps can offer to download it
+    /// wherever the sheet was opened from. Not observed: it changes with every pan.
+    @ObservationIgnored var lastMapBounds: OfflineMapBounds?
     private let manager = OfflineManager()
     private let store = TileStore.default
     private var styleReady = false

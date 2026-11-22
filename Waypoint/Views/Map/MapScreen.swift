@@ -138,7 +138,7 @@ struct MapScreen: View {
     @State private var needsRerouteRetry = false
     @State private var lastRoadMatchTry = Date()
     @State private var roadMatchRetries = 0
-    @State private var navigationNotifications = NavigationNotificationService()
+    private let navigationNotifications = NavigationNotificationService.shared
     private var isRerouting: Bool { navigationViewModel.rerouter.isRunning }
     @State private var phoneRerouteHandler = UUID()
     /// A quicker way to the destination found mid-drive, offered the way Apple does.
@@ -1715,6 +1715,10 @@ struct MapScreen: View {
             context.region,
             movedByHand: isCameraUserControlled && Date() >= cameraFlightEndsAt)
         mapCenter = context.region.center
+        let span = context.region.span, center = context.region.center
+        OfflineMapsService.shared.lastMapBounds = OfflineMapBounds(
+            south: center.latitude - span.latitudeDelta / 2, west: center.longitude - span.longitudeDelta / 2,
+            north: center.latitude + span.latitudeDelta / 2, east: center.longitude + span.longitudeDelta / 2)
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
         transit.cameraChanged(center: context.region.center, distance: context.camera.distance,
                               enabled: drawsSystemwideTransit)
