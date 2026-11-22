@@ -264,7 +264,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 // a hot phone ask for 60 instead — see `MapboxFrameRate`.
                 .frameRate(range: CarScreen.shared.isDrawingOnCar ? 20...30 : 30...120,
                            preferred: MapboxFrameRate.current(following: glide))
-                .ornamentOptions(ornaments)
+                .ornamentOptions(ornaments(trailing: Self.statusColumnInset(safeTrailing: geometry.safeAreaInsets.trailing,
+                                                                                size: geometry.size)))
                 .onMapLoadingError { error in
                     // Only imagery matters here; a stray vector tile miss elsewhere isn't news.
                     guard mode == .satellite, error.type == .tile || error.type == .source,
@@ -474,15 +475,21 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
     }
 
-    /// The window's trailing safe inset (the Duo's status column; zero on other iPhones).
-    private static var trailingSafeInset: CGFloat {
-        let window = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
-            .first
-        return window?.safeAreaInsets.right ?? 0
+    /// How much of the map view's own trailing inset is the iPhone Duo's status column: all of
+    /// it in portrait when it is that wide, none otherwise. In landscape the trailing inset is
+    /// a notch or the home indicator, which the wordmark must stay clear of. Read from the map
+    /// view's geometry, so it follows rotation and the column coming and going.
+    nonisolated static func statusColumnInset(safeTrailing: CGFloat, size: CGSize) -> CGFloat {
+        size.height > size.width && safeTrailing > 20 ? safeTrailing : 0
     }
 
-    private var ornaments: OrnamentOptions {
+    /// Trailing margin for an ornament: measured from the screen's edge beside the status column,
+    /// never closer to the edge than 8 points.
+    nonisolated static func ornamentMargin(_ wanted: CGFloat, statusColumn: CGFloat) -> CGFloat {
+        max(8, wanted - statusColumn)
+    }
+
+    private func ornaments(trailing: CGFloat) -> OrnamentOptions {
         var options = OrnamentOptions()
         options.compass.visibility = .hidden
         // Hidden everywhere: on a narrow window it ran under the directions button and tab bar,
@@ -494,11 +501,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             // Measured from the screen's edge, not the safe area: on the iPhone Duo the trailing
             // safe area is the status column down the right side, which only occupies the top,
             // and it left the wordmark ~110pt in from an empty corner.
-            let trailing = Self.trailingSafeInset
             options.logo.position = .bottomRight
-            options.logo.margins = CGPoint(x: 44 - trailing, y: bottomCoverage - 22)
+            options.logo.margins = CGPoint(x: Self.ornamentMargin(44, statusColumn: trailing), y: bottomCoverage - 22)
             options.attributionButton.position = .bottomRight
-            options.attributionButton.margins = CGPoint(x: 14 - trailing, y: bottomCoverage - 20)
+            options.attributionButton.margins = CGPoint(x: Self.ornamentMargin(14, statusColumn: trailing), y: bottomCoverage - 20)
         } else {
             // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
             // Mapbox's terms, so they stay visible.

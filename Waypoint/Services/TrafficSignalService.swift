@@ -88,9 +88,15 @@ final class TrafficSignalService {
             return
         }
         if let fetched = await fetch(aroundTile: key) {
-            await Self.cache.store(fetched, forKey: key)
-            remember(fetched, for: key)
-            failedAt[key] = nil
+            if fetched.complete {
+                await Self.cache.store(fetched.signals, forKey: key)
+                failedAt[key] = nil
+            } else {
+                // Cut short by Overpass's cap even in quarters (the middle of Manhattan): shown,
+                // but never written down as the whole area, and asked again later.
+                failedAt[key] = Date()
+            }
+            remember(fetched.signals, for: key)
         } else if let stale = await Self.cache.cached(forKey: key) {
             remember(stale.value, for: key)
         } else {
@@ -132,12 +138,55 @@ final class TrafficSignalService {
             .map(\.0)
     }
 
-    private func fetch(aroundTile key: String) async -> [TrafficSignal]? {
+    /// Overpass's element cap on one answer. A reply this long has probably been cut short:
+    /// Overpass truncates silently, and a cut list stored as the area's whole was missing
+    /// lights for a month.
+    nonisolated static let elementCap = 6000
+
+    struct Box: Equatable, Sendable {
+        let south, west, north, east: Double
+        /// The four quarters, for asking again when one answer hit the cap.
+        var quarters: [Box] {
+            let midLat = (south + north) / 2, midLon = (west + east) / 2
+            return [Box(south: south, west: west, north: midLat, east: midLon),
+                    Box(south: south, west: midLon, north: midLat, east: east),
+                    Box(south: midLat, west: west, north: north, east: midLon),
+                    Box(south: midLat, west: midLon, north: north, east: east)]
+        }
+    }
+
+    private func fetch(aroundTile key: String) async -> (signals: [TrafficSignal], complete: Bool)? {
         let parts = key.split(separator: ",").compactMap { Int($0) }
         guard parts.count == 2 else { return nil }
-        let south = Double(parts[0] - 1) * Self.tileDegrees, west = Double(parts[1] - 1) * Self.tileDegrees
-        let north = Double(parts[0] + 2) * Self.tileDegrees, east = Double(parts[1] + 2) * Self.tileDegrees
-        let query = "[out:json][timeout:25];node[\"highway\"~\"^(traffic_signals|stop)$\"](\(south),\(west),\(north),\(east));out body 6000;"
+        let box = Box(south: Double(parts[0] - 1) * Self.tileDegrees, west: Double(parts[1] - 1) * Self.tileDegrees,
+                      north: Double(parts[0] + 2) * Self.tileDegrees, east: Double(parts[1] + 2) * Self.tileDegrees)
+        return await Self.collect(box, cap: Self.elementCap) { [weak self] box in await self?.fetch(box) }
+    }
+
+    /// Everything in `box`, splitting it into quarters (once) when an answer reaches the cap.
+    /// `complete` is false when even a quarter came back at the cap: what there is can be
+    /// shown, but it is not the whole area. Nil when any part could not be fetched at all.
+    static func collect(_ box: Box, cap: Int, depth: Int = 0,
+                        fetch: (Box) async -> [TrafficSignal]?) async -> (signals: [TrafficSignal], complete: Bool)? {
+        guard let signals = await fetch(box) else { return nil }
+        guard signals.count >= cap else { return (signals, true) }
+        guard depth < 1 else { return (signals, false) }
+        var merged: [TrafficSignal] = []
+        var seen = Set<Int64>()
+        var complete = true
+        for quarter in box.quarters {
+            guard let part = await collect(quarter, cap: cap, depth: depth + 1, fetch: fetch) else {
+                // A quarter that failed: the first answer, cut as it is, is all there is.
+                return (signals, false)
+            }
+            complete = complete && part.complete
+            merged += part.signals.filter { seen.insert($0.id).inserted }
+        }
+        return (merged, complete)
+    }
+
+    private func fetch(_ box: Box) async -> [TrafficSignal]? {
+        let query = "[out:json][timeout:25];node[\"highway\"~\"^(traffic_signals|stop)$\"](\(box.south),\(box.west),\(box.north),\(box.east));out body \(Self.elementCap);"
         let body = "data=\(query.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")".data(using: .utf8)
         // The main server first, then two mirrors: it answers "at capacity" most evenings.
         for endpoint in Self.endpoints {

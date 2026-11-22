@@ -511,7 +511,7 @@ final class CarPlayMapViewController: UIViewController {
     func follow(_ location: CLLocation, matchedCourse: CLLocationDirection?, heading: CLLocationDirection?,
                 route: MapboxLiveRoute? = nil, matched: CLLocationCoordinate2D? = nil,
                 path: [CLLocationCoordinate2D] = [], followsCamera: Bool = true,
-                distanceToTurn: CLLocationDistance? = nil) {
+                distanceToTurn: CLLocationDistance? = nil, vehicle: NavigationViewModel.Vehicle? = nil) {
         // Not on a map that has left the car's screen.
         guard view.window != nil, !isTornDown else { return }
         if !isGliding {
@@ -527,7 +527,17 @@ final class CarPlayMapViewController: UIViewController {
         // (Builds 32 to 34 took each call as a fix, got no distance or time between two
         // copies of the same one, and showed nothing.)
         var metresPerSecond = lastSpeed
-        if lastFix.map({ location.timestamp > $0.timestamp }) ?? true {
+        if let vehicle, vehicle.speed >= 0 {
+            // On a trip the speed is the trip's own (`NavigationViewModel.currentSpeed`), the
+            // same number the phone draws, and it keeps through dead reckoning.
+            metresPerSecond = vehicle.speed
+            if lastFix.map({ location.timestamp > $0.timestamp }) ?? true {
+                fixReceivedAt = Date()
+                scheduleSpeedExpiry()
+                lastFix = location
+            }
+            lastSpeed = metresPerSecond
+        } else if lastFix.map({ location.timestamp > $0.timestamp }) ?? true {
             metresPerSecond = location.speed
             // Some fixes carry no speed (negative, or zero from a simulated drive): work it
             // out from the last fix then.
@@ -575,8 +585,12 @@ final class CarPlayMapViewController: UIViewController {
         let zoom = MapboxCameraBridge.zoom(distance: heldFollowDistance,
                                            latitude: location.coordinate.latitude,
                                            height: max(view.bounds.height, 1)) + tripZoomOffset
-        let bearing = Self.followBearing(matchedCourse: matchedCourse, course: location.course,
-                                         speed: location.speed, heading: heading)
+        // On a trip, the trip's own direction of travel, as the phone draws it: the compass only
+        // before any course was ever known.
+        let bearing = vehicle != nil
+            ? Self.tripBearing(travelCourse: vehicle?.course, heading: heading)
+            : Self.followBearing(matchedCourse: matchedCourse, course: location.course,
+                                 speed: location.speed, heading: heading)
         puckFeed.routeLine.set(route)
         // The line itself compared: a route redrawn on the map's roads keeps its id and may keep
         // its point count.
@@ -584,11 +598,12 @@ final class CarPlayMapViewController: UIViewController {
             || !zip(route.coordinates, CarScreen.shared.routeCoordinates).allSatisfy({ $0.latitude == $1.latitude && $0.longitude == $1.longitude }) {
             CarScreen.shared.routeCoordinates = route.coordinates
         }
-        let onRoad = matched ?? location.coordinate
+        let onRoad = vehicle?.coordinate ?? matched ?? location.coordinate
+        let snapped = vehicle?.isSnapped ?? (matched != nil)
         let state = MapboxPuckState(coordinate: onRoad, bearing: bearing, isNavigating: true, isLockedUpright: true,
                                     headingAccuracy: 30, accuracyMetres: max(location.horizontalAccuracy, 0),
-                                    timestamp: location.timestamp, speed: lastSpeed,
-                                    predictionPath: matched == nil ? [] : path)
+                                    timestamp: vehicle?.timestamp ?? location.timestamp, speed: lastSpeed,
+                                    predictionPath: snapped ? path : [])
         let camera = CameraOptions(center: onRoad,
                                    padding: Self.followPadding(safe: safeInsets, height: view.bounds.height,
                                                                width: view.bounds.width),
@@ -640,6 +655,16 @@ final class CarPlayMapViewController: UIViewController {
         if let matched = valid(matchedCourse) { return matched }
         if speed.isFinite, speed >= minimumCourseSpeed, let moving = valid(course) { return moving }
         return valid(heading)
+    }
+
+    /// The car screen's bearing on a trip: the trip's direction of travel, which already holds
+    /// through stops and drops in GPS course; the compass only if no course was ever known.
+    static func tripBearing(travelCourse: CLLocationDirection?, heading: CLLocationDirection?) -> CLLocationDirection? {
+        func valid(_ value: CLLocationDirection?) -> CLLocationDirection? {
+            guard let value, value.isFinite, (0..<360).contains(value) else { return nil }
+            return value
+        }
+        return valid(travelCourse) ?? valid(heading)
     }
 
     func center(on location: CLLocation) {

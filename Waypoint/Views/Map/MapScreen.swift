@@ -117,7 +117,8 @@ struct MapScreen: View {
     @State private var transitCardHeight: CGFloat = 150
     @State private var voiceGuidance = VoiceGuidanceService()
     @State private var speedLimitService = SpeedLimitService()
-    @State private var laneGuidance = LaneGuidanceService()
+    /// Shared with the car's screen: one lookup and one row latch for both.
+    @State private var laneGuidance = LaneGuidanceService.shared
     @State private var trafficReports = TrafficReportsService()
     @State private var roadwork = RoadworkService()
     /// Speed and red-light cameras from OpenStreetMap around the drive, plus the driver's own
@@ -136,6 +137,7 @@ struct MapScreen: View {
     /// Set when a reroute couldn't be computed, so the retry can fire the moment the connection
     /// comes back rather than waiting for the driver to drift off the route again.
     @State private var needsRerouteRetry = false
+    @State private var lastRerouteFailureSaid = Date.distantPast
     @State private var lastRoadMatchTry = Date()
     @State private var roadMatchRetries = 0
     @State private var navigationNotifications = NavigationNotificationService()
@@ -500,7 +502,8 @@ struct MapScreen: View {
                         let onRoad = navigationViewModel.matchedCoordinate.map {
                             CLLocation(coordinate: $0, altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp)
                         } ?? location
-                        Task { await speedLimitService.refreshIfNeeded(at: onRoad) }
+                        let trusted = navigationViewModel.isOnRouteForGuidance
+                        Task { await speedLimitService.refreshIfNeeded(at: onRoad, onTrustedRoad: trusted) }
                     }
                     if navigationViewModel.travelMode == .automobile {
                         currentRoad.refresh(at: navigationViewModel.matchedCoordinate ?? location.coordinate)
@@ -519,6 +522,11 @@ struct MapScreen: View {
                         cameraAlerts.update(with: location)
                     } else if cameraAlerts.current != nil {
                         cameraAlerts.clear()
+                    }
+                    // Traffic webcams are drawn on their own terms (Tower's switch), not the
+                    // enforcement-alert setting, so their area is loaded either way.
+                    if navigationViewModel.travelMode == .automobile {
+                        speedCameras.refresh(around: navigationViewModel.matchedCoordinate ?? location.coordinate)
                     }
                     checkForFasterRouteIfDue(from: location)
                     finishRoadMatchingIfDue()
@@ -543,26 +551,12 @@ struct MapScreen: View {
                         )
                     }
                     // Lane arrows only mean anything behind a wheel, so a transit trip skips the
-                    // lookup entirely rather than querying Overpass from a subway car.
+                    // lookup entirely rather than querying Overpass from a subway car. The service
+                    // reads the trip itself and shows nothing off the route.
                     if navigationViewModel.travelMode == .automobile {
-                        let course = navigationViewModel.matchedCourse
-                            ?? (location.course >= 0 ? location.course : nil)
-                        Task {
-                            await laneGuidance.refreshIfNeeded(
-                                tripID: navigationViewModel.route?.id,
-                                stepIndex: navigationViewModel.currentStepIndex + 1,
-                                // Both halves have to describe the *same* junction. The next
-                                // maneuver point is where the step you're on ends, which is the
-                                // next step's first coordinate — and the turn made there is the
-                                // one the current step's instruction describes.
-                                maneuver: navigationViewModel.currentStep?.maneuver,
-                                maneuverCoordinate: navigationViewModel.nextStep?.startCoordinate,
-                                approachBearing: course,
-                                distanceToManeuver: navigationViewModel.distanceToNextManeuver,
-                                route: navigationViewModel.route?.coordinates ?? [],
-                                pivotIndex: navigationViewModel.nextManeuverRouteIndex
-                            )
-                        }
+                        laneGuidance.updateVisibility(for: navigationViewModel)
+                        let course = location.course >= 0 ? location.course : nil
+                        Task { await laneGuidance.refresh(for: navigationViewModel, course: course) }
                     }
                     if Date().timeIntervalSince(lastLiveActivityUpdate) > 20 {
                         lastLiveActivityUpdate = Date()
@@ -578,46 +572,7 @@ struct MapScreen: View {
                             .init(destinationName: navigationViewModel.destinationName, arrivalDate: arrival, remainingMinutes: minutes)
                         )
                     }
-                    // Once the user has panned the map themselves, stop dragging the camera
-                    // back to them — they regain control until they tap re-center.
-                    guard !isCameraUserControlled else { return }
-                    // Course-up, the way Apple drives. The map turns as the road turns, so what's
-                    // in front of the car is what's at the top of the screen — the whole reason a
-                    // navigation view is worth looking at. It used to sit north-up unless you'd
-                    // gone hunting for heading mode, which meant a left turn swung the road
-                    // sideways underneath a dot that never changed direction.
-                    //
-                    // The course comes from the route first: a fix's own course jitters at low
-                    // speed and goes to nonsense at a standstill, whereas the direction the road
-                    // runs where you're standing on it is stable and is the way you're pointing.
-                    let heading = navigationViewModel.travelCourse
-                        ?? (location.course >= 0 ? location.course : nil)
-                        ?? viewModel.currentHeading
-                        ?? 0
-                    // Linear, not `.smooth`: fixes now arrive faster than the animation lasts,
-                    // so an eased curve restarted every fix read as a pulse — accelerate, coast,
-                    // decelerate, repeat. Linear segments chain into one continuous glide.
-                    let followFrom = CLLocation(
-                        latitude: puckCoordinate(for: location).latitude,
-                        longitude: puckCoordinate(for: location).longitude
-                    )
-                    // The glide driver in the map surface moves the camera every frame toward
-                    // this target, so there's nothing for a SwiftUI animation to interpolate —
-                    // wrapping it only added a transaction per fix.
-                    let followCall = {
-                        viewModel.followUser(
-                            at: followFrom,
-                            heading: heading,
-                            speed: location.speed,
-                            northUp: isNavigationNorthUp,
-                            distanceToManeuver: navigationViewModel.distanceToNextManeuver
-                        )
-                    }
-                    if reduceMotion {
-                        animateCamera(duration: 0.9, linear: true, followCall)
-                    } else {
-                        followCall()
-                    }
+                    followTrip(location)
                 } else if trackingMode == .follow, !isCameraUserControlled {
                     if pendingInitialCentering {
                         // The opening camera was just set from this same fix; leave it alone.
@@ -694,6 +649,11 @@ struct MapScreen: View {
             // place while the screen is out of view (a full-screen cover, another tab): this is
             // the app's root screen and lives as long as the app, and a reroute in that time
             // still has to save the trip and update the Live Activity.
+            // Dead reckoning (a tunnel): the camera keeps following without fixes.
+            navigationViewModel.estimateHandlers[phoneRerouteHandler] = {
+                guard navigationViewModel.isActive, let location = viewModel.currentLocation else { return }
+                followTrip(location)
+            }
             navigationViewModel.rerouter.failureHandlers[phoneRerouteHandler] = { failure in
                 // A stop that could not be added is said as that, whenever it happens: arrived
                 // or not, and whether or not a route failure has been said already.
@@ -1445,8 +1405,11 @@ struct MapScreen: View {
         // the last couple of hours.
         // Cameras near the drive, as small sign-like tiles (`CameraMarker`).
         // Only while driving a route, so the map at rest stays as clean as it was.
-        if navigationViewModel.isActive, directionsViewModel.mode == .automobile, Preferences.speedCameraAlerts() {
-            ForEvery(speedCameras.cameras) { camera in
+        // Enforcement cameras and tolls follow the alert setting; NYC traffic webcams have their
+        // own condition (Tower's switch only). Both off with Tower's toll/traffic switch off.
+        if navigationViewModel.isActive, directionsViewModel.mode == .automobile {
+            ForEvery(Self.cameraMarkers(speedCameras.cameras, alertsOn: Preferences.speedCameraAlerts(),
+                                        tollsAndTraffic: RemoteFlags.allows(.tollTrafficCameras))) { camera in
                 MapViewAnnotation(coordinate: camera.coordinate) {
                     CameraMarker(camera: camera, usesMiles: Preferences.usesMiles())
                         // A traffic camera opens its live picture; the rest are just markers.
@@ -2292,8 +2255,12 @@ struct MapScreen: View {
     private func handleRerouteFailure() {
         // Not once arrived: there is no route to carry on along.
         guard navigationViewModel.isActive, !navigationViewModel.hasAnnouncedArrival else { return }
-        guard !needsRerouteRetry else { return }
+        // Said once, then again only after a minute: one failure early in a drive must not
+        // silence a later one for the rest of it. The trip keeps asking by itself.
+        let now = Date()
+        guard !needsRerouteRetry || now.timeIntervalSince(lastRerouteFailureSaid) > 60 else { return }
         needsRerouteRetry = true
+        lastRerouteFailureSaid = now
         voiceGuidance.speak(
             networkMonitor.isConnected
                 ? "Couldn't find a new route. Continuing on the current one."
@@ -2458,6 +2425,45 @@ struct MapScreen: View {
             try? await Task.sleep(for: Self.routeTrackingResumeDelay)
             guard token == routeTrackingResumeToken, navigationViewModel.isActive, isCameraUserControlled else { return }
             resumeRouteTracking()
+        }
+    }
+
+    /// Moves the trip's camera to the vehicle: on a fix, and between fixes while dead reckoning
+    /// carries the car through a tunnel.
+    private func followTrip(_ location: CLLocation) {
+        // Once the user has panned the map themselves, stop dragging the camera
+        // back to them — they regain control until they tap re-center.
+        guard !isCameraUserControlled else { return }
+        // Course-up, the way Apple drives. The map turns as the road turns, so what's
+        // in front of the car is what's at the top of the screen.
+        //
+        // The trip's own direction of travel (the route's while matched, a moving fix's course
+        // otherwise, held at a standstill): the same bearing the car's screen uses. The compass
+        // only if no course was ever known.
+        let vehicle = navigationViewModel.vehicle
+        let heading = navigationViewModel.travelCourse
+            ?? viewModel.currentHeading
+            ?? 0
+        let at = vehicle?.coordinate ?? puckCoordinate(for: location)
+        let followFrom = CLLocation(latitude: at.latitude, longitude: at.longitude)
+        // The trip's speed, smoothed and kept through dead reckoning, not the raw fix's.
+        let speed = vehicle.map { $0.speed } ?? location.speed
+        // The glide driver in the map surface moves the camera every frame toward
+        // this target, so there's nothing for a SwiftUI animation to interpolate —
+        // wrapping it only added a transaction per fix.
+        let followCall = {
+            viewModel.followUser(
+                at: followFrom,
+                heading: heading,
+                speed: speed,
+                northUp: isNavigationNorthUp,
+                distanceToManeuver: navigationViewModel.distanceToNextManeuver
+            )
+        }
+        if reduceMotion {
+            animateCamera(duration: 0.9, linear: true, followCall)
+        } else {
+            followCall()
         }
     }
 
@@ -2955,20 +2961,33 @@ struct MapScreen: View {
     private var puckState: MapboxPuckState? {
         guard let location = viewModel.currentLocation else { return nil }
         let navigating = navigationViewModel.isActive
+        // On a trip, the vehicle exactly as the car's screen draws it: one position (on the
+        // route while snapped, with hysteresis), one bearing, one speed, one time (which moves
+        // on through dead reckoning).
+        let vehicle = navigating ? navigationViewModel.vehicle : nil
         let bearing: Double? = navigating
-            ? (navigationViewModel.travelCourse ?? (location.course >= 0 ? location.course : nil) ?? viewModel.currentHeading)
+            ? (navigationViewModel.travelCourse ?? viewModel.currentHeading)
             : (trackingMode == .followHeading ? browsingHeading(for: location) : viewModel.currentHeading)
         return MapboxPuckState(
-            coordinate: puckCoordinate(for: location),
+            coordinate: vehicle?.coordinate ?? puckCoordinate(for: location),
             bearing: bearing,
             isNavigating: navigating,
             isLockedUpright: !isCameraUserControlled
                 && (navigating ? !isNavigationNorthUp : trackingMode == .followHeading),
             headingAccuracy: viewModel.currentHeadingAccuracy ?? 30,
             accuracyMetres: viewModel.horizontalAccuracy,
-            timestamp: location.timestamp, speed: location.speed,
-            predictionPath: navigationViewModel.matchedCoordinate == nil ? [] : Array(navigationViewModel.remainingCoordinates.prefix(64))
+            timestamp: vehicle?.timestamp ?? location.timestamp, speed: vehicle?.speed ?? location.speed,
+            predictionPath: vehicle?.isSnapped == true ? Array(navigationViewModel.remainingCoordinates.prefix(64)) : []
         )
+    }
+
+    /// Which cameras get a marker during a drive.
+    nonisolated static func cameraMarkers(_ cameras: [SpeedCamera], alertsOn: Bool, tollsAndTraffic: Bool) -> [SpeedCamera] {
+        cameras.filter { camera in
+            if camera.type == .trafficCamera { return tollsAndTraffic }
+            if camera.type.isToll { return tollsAndTraffic && alertsOn }
+            return alertsOn
+        }
     }
 
     /// The route of a drive in progress, for the line that is trimmed at the dot.
@@ -3248,11 +3267,11 @@ struct MapScreen: View {
                         // banner it belongs to, the way Apple stacks them.
                         // Only the lanes loaded for this trip and step, as the car does: the old
                         // junction's arrows never show for a frame after a step change.
+                        // Latched in the shared service (on within 400 m, 800 m at highway speed,
+                        // off past 850 m), so slowing for the exit no longer blinks it off.
                         if directionsViewModel.mode == .automobile,
-                           let stepLanes = laneGuidance.lanes(forTrip: navigationViewModel.route?.id,
-                                                              step: navigationViewModel.currentStepIndex + 1),
-                           laneGuidance.isVisible(distanceToManeuver: navigationViewModel.distanceToNextManeuver,
-                                                  metresPerSecond: navigationViewModel.currentSpeed) {
+                           let stepLanes = laneGuidance.visibleLanes(forTrip: navigationViewModel.route?.id,
+                                                                     step: navigationViewModel.currentStepIndex + 1) {
                             LaneGuidanceBar(lanes: stepLanes)
                                 .padding(.top, 6)
                         }

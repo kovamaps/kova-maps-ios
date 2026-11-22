@@ -27,12 +27,24 @@ struct NavigationMotionPredictor {
         let metres = from.distance(from: to)
         let discontinuity = metres > max(120, interval * 60)
         speed = validSpeed(state.speed) ?? (interval <= 3 && !discontinuity ? min(60, metres / interval) : 0)
-        if interval <= 3 && metres > 0.1 && !discontinuity {
-            let scale = speed / metres
-            velocity = ((state.coordinate.latitude - previous.coordinate.latitude) * scale,
-                        (state.coordinate.longitude - previous.coordinate.longitude) * scale)
-        } else {
-            velocity = (0, 0)
+        // Off a path, the dot runs on along the direction of travel, never along the step from
+        // the last fix to this one: two fixes a few metres apart sideways (GPS wander) made
+        // that step point across the road, and the dot slid sideways between fixes. A bearing
+        // that disagrees with the movement by more than 60 degrees (a compass in a cup holder)
+        // is no direction of travel, and the dot holds still instead.
+        velocity = (0, 0)
+        if interval <= 3 && metres > 0.1 && !discontinuity, let bearing = state.bearing, bearing.isFinite {
+            let lat1 = previous.coordinate.latitude * .pi / 180, lat2 = state.coordinate.latitude * .pi / 180
+            let dLon = (state.coordinate.longitude - previous.coordinate.longitude) * .pi / 180
+            let moved = atan2(sin(dLon) * cos(lat2), cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)) * 180 / .pi
+            var difference = abs(moved - bearing).truncatingRemainder(dividingBy: 360)
+            if difference > 180 { difference = 360 - difference }
+            if difference <= 60 {
+                let radians = bearing * .pi / 180
+                let metresPerDegree = 111_320.0
+                let cosLat = max(cos(state.coordinate.latitude * .pi / 180), 0.01)
+                velocity = (speed * cos(radians) / metresPerDegree, speed * sin(radians) / (metresPerDegree * cosLat))
+            }
         }
         fix = state
         return discontinuity

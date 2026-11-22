@@ -17,6 +17,9 @@ final class TripRerouter {
 
     struct Request: Sendable {
         var origin: CLLocationCoordinate2D
+        /// Which way the car faces at `origin`, for providers that take one (MapKit does not;
+        /// it is carried so a provider that does gets it).
+        var heading: CLLocationDirection? = nil
         var destination: CLLocationCoordinate2D
         var stops: [CLLocationCoordinate2D]
         var mode: DirectionsViewModel.Mode
@@ -53,11 +56,18 @@ final class TripRerouter {
     @ObservationIgnored private var queuedReason = Reason.offRoute
     @ObservationIgnored private var queuedOffRoute = false
     @ObservationIgnored private var queuedTrip = -1
+    /// The queued request may be left alone when its answer is the route already driven.
+    @ObservationIgnored private var queuedKeep = false
+    /// Longest a route request may take before it counts as failed: the car is moving on.
+    nonisolated static let fetchTimeout: TimeInterval = 10
     @ObservationIgnored private weak var owner: NavigationViewModel?
 
     init(navigation: NavigationViewModel) { owner = navigation }
 
-    func request(_ reason: Reason) {
+    /// `keepIfUnchanged`: an off-route request from the trip itself. If the answer's first few
+    /// hundred metres are the route already being driven, or it starts somewhere the car no
+    /// longer is, the trip keeps its route without a word.
+    func request(_ reason: Reason, keepIfUnchanged: Bool = false) {
         guard let navigation = owner, navigation.isActive, !navigation.hasAnnouncedArrival else { return }
         // One at a time. This one runs when the one in flight is done, with whatever the
         // trip's stops are by then.
@@ -67,15 +77,17 @@ final class TripRerouter {
             if !isQueued || queuedTrip != navigation.tripGeneration {
                 queuedReason = reason
                 queuedOffRoute = reason == .offRoute
+                queuedKeep = keepIfUnchanged
             } else {
                 if reason == .stopAdded { queuedReason = .stopAdded }
                 if reason == .offRoute { queuedOffRoute = true }
+                queuedKeep = queuedKeep && keepIfUnchanged
             }
             isQueued = true
             queuedTrip = navigation.tripGeneration
             return
         }
-        run(reason)
+        run(reason, keepIfUnchanged: keepIfUnchanged)
     }
 
     /// Stops that could not be added without a route ever being tried or finished: no trip
@@ -92,10 +104,12 @@ final class TripRerouter {
         for handler in failureHandlers.values { handler(failure) }
     }
 
-    private func run(_ reason: Reason, offRoute wasOffRoute: Bool? = nil) {
+    private func run(_ reason: Reason, offRoute wasOffRoute: Bool? = nil, keepIfUnchanged: Bool = false) {
         guard let navigation = owner else { return }
         let offRoute = wasOffRoute ?? (reason == .offRoute)
-        guard let origin = navigation.currentLocation?.coordinate else {
+        // A stop to route through is never "unchanged".
+        let mayKeep = keepIfUnchanged && reason == .offRoute && navigation.pendingStops.isEmpty
+        guard let start = navigation.rerouteOrigin() else {
             // No fix yet to route from. Said, not swallowed: the stop comes off again.
             fail(reason, offRoute: offRoute, taking: navigation.pendingStops, from: navigation)
             return
@@ -108,15 +122,17 @@ final class TripRerouter {
         let stopsAsked = navigation.itineraryRevision
         let defaults = UserDefaults.standard
         let request = Request(
-            origin: origin, destination: navigation.destinationCoordinate, stops: navigation.remainingStops,
+            origin: start.coordinate, heading: start.heading, destination: navigation.destinationCoordinate, stops: navigation.remainingStops,
             mode: navigation.travelMode,
             avoidTolls: defaults.bool(forKey: Preferences.avoidTollsKey),
             avoidHighways: defaults.bool(forKey: Preferences.avoidHighwaysKey),
             avoidFerries: avoidsFerries(), blocked: blocked())
         Task { [weak self] in
             guard let self else { return }
-            let route = await self.fetch(request)
+            let started = Date()
+            let route = await Self.withTimeout(Self.fetchTimeout) { await self.fetch(request) }
             self.isRunning = false
+            SpeedLimitService.diag("reroute answer \(reason) \(route == nil ? "none" : "route") in \(String(format: "%.1f", Date().timeIntervalSince(started)))s")
             guard let navigation = self.owner else { return }
             let live = navigation.isActive && !navigation.hasAnnouncedArrival
             // For the trip it was asked for, still under way. Anything else is dropped
@@ -134,7 +150,11 @@ final class TripRerouter {
                 self.isQueued = true
                 self.queuedTrip = generation
             } else if live, navigation.tripGeneration == generation {
-                if let route {
+                if let route, mayKeep, navigation.shouldKeepCurrentRoute(over: route) {
+                    // The car was never really off it, or the answer is for where it was.
+                    SpeedLimitService.diag("reroute kept current route")
+                    navigation.keptCurrentRoute()
+                } else if let route {
                     navigation.confirm(stops: carried)
                     self.lastApplied = reason
                     if let adopt = self.adopt { adopt(route) } else { navigation.reroute(to: route) }
@@ -148,10 +168,48 @@ final class TripRerouter {
                 self.isQueued = false
                 let next = self.queuedReason
                 let nextOffRoute = self.queuedOffRoute
+                let nextKeep = self.queuedKeep
                 self.queuedReason = .offRoute
                 self.queuedOffRoute = false
-                if live, navigation.tripGeneration == self.queuedTrip { self.run(next, offRoute: nextOffRoute) }
+                self.queuedKeep = false
+                if live, navigation.tripGeneration == self.queuedTrip { self.run(next, offRoute: nextOffRoute, keepIfUnchanged: nextKeep) }
             }
+        }
+    }
+
+    /// The fetch's answer, or nil once `seconds` pass without one. The fetch is cancelled then;
+    /// a provider that ignores cancellation finishes in the background and is not waited for.
+    static func withTimeout(_ seconds: TimeInterval, _ work: @escaping @MainActor () async -> RouteOption?) async -> RouteOption? {
+        let gate = TimeoutGate()
+        let answer = await withCheckedContinuation { (continuation: CheckedContinuation<TimeoutGate.Answer, Never>) in
+            MainActor.assumeIsolated {
+                gate.continuation = continuation
+                gate.work = Task { @MainActor in
+                    let route = await work()
+                    gate.finish(TimeoutGate.Answer(route: route))
+                }
+                gate.timer = Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(seconds))
+                    guard !Task.isCancelled else { return }
+                    gate.work?.cancel()
+                    gate.finish(TimeoutGate.Answer(route: nil))
+                }
+            }
+        }
+        return answer.route
+    }
+
+    @MainActor
+    private final class TimeoutGate {
+        struct Answer: @unchecked Sendable { let route: RouteOption? }
+        var continuation: CheckedContinuation<Answer, Never>?
+        var work: Task<Void, Never>?
+        var timer: Task<Void, Never>?
+        func finish(_ answer: Answer) {
+            guard let continuation else { return }
+            self.continuation = nil
+            timer?.cancel()
+            continuation.resume(returning: answer)
         }
     }
 

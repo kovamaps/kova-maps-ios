@@ -42,6 +42,9 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         /// Driving routes put onto the map's own roads (build 53), so a divided highway's line
         /// is on the carriageway the car is on. Off here falls back to Apple's line as it comes.
         var routeRoadMatching = true
+        /// Toll points and NYC DOT traffic cameras (build 77): markers and toll warnings, on the
+        /// phone and the car. Off hides both; speed and red-light cameras are not affected.
+        var tollTrafficCameras = true
 
         enum CodingKeys: String, CodingKey {
             case indoorMaps = "indoor_maps", trafficReports = "traffic_reports", feedback
@@ -54,6 +57,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             case carPlay = "carplay_b17"
             case mapTrees = "map_trees"
             case routeRoadMatching = "route_road_matching"
+            case tollTrafficCameras = "toll_traffic_cameras"
         }
 
         /// The stored key for each switch, as Tower names it (also what a platform override uses).
@@ -71,6 +75,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             case .carPlay: CodingKeys.carPlay.rawValue
             case .mapTrees: CodingKeys.mapTrees.rawValue
             case .routeRoadMatching: CodingKeys.routeRoadMatching.rawValue
+            case .tollTrafficCameras: CodingKeys.tollTrafficCameras.rawValue
             }
         }
 
@@ -88,6 +93,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             case .carPlay: carPlay
             case .mapTrees: mapTrees
             case .routeRoadMatching: routeRoadMatching
+            case .tollTrafficCameras: tollTrafficCameras
             }
         }
 
@@ -107,6 +113,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             carPlay = (try? c.decodeIfPresent(Bool.self, forKey: .carPlay)) ?? true
             mapTrees = (try? c.decodeIfPresent(Bool.self, forKey: .mapTrees)) ?? true
             routeRoadMatching = (try? c.decodeIfPresent(Bool.self, forKey: .routeRoadMatching)) ?? true
+            tollTrafficCameras = (try? c.decodeIfPresent(Bool.self, forKey: .tollTrafficCameras)) ?? true
         }
     }
 
@@ -298,11 +305,12 @@ struct RemoteConfig: Codable, Equatable, Sendable {
     enum Feature: CaseIterable, Sendable {
         case indoorMaps, trafficReports, feedback, incidentFeeds, sync
         case speedLimits, trafficColoring, transit, voiceGuidance, carPlay, mapTrees, routeRoadMatching
+        case tollTrafficCameras
 
         var pausesInMaintenance: Bool {
             switch self {
             case .indoorMaps, .trafficReports, .feedback, .incidentFeeds, .sync, .transit: true
-            case .speedLimits, .trafficColoring, .voiceGuidance, .carPlay, .mapTrees, .routeRoadMatching: false
+            case .speedLimits, .trafficColoring, .voiceGuidance, .carPlay, .mapTrees, .routeRoadMatching, .tollTrafficCameras: false
             }
         }
     }
@@ -371,6 +379,7 @@ enum ClientCheckIn {
         case .carPlay: "carplay_b17"
         case .mapTrees: "map_trees"
         case .routeRoadMatching: "route_road_matching"
+        case .tollTrafficCameras: "toll_traffic_cameras"
         }
     }
 

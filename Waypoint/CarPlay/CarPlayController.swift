@@ -96,7 +96,8 @@ final class CarPlayController: NSObject {
     private var dashboardWait: Task<Void, Never>?
     /// Lane arrows for the junction ahead (OpenStreetMap's turn:lanes), the car's own lookup:
     /// the phone's screen may not be drawing while the car is.
-    private let laneGuidance = LaneGuidanceService()
+    /// The phone's too: one lookup and one row latch for both screens.
+    private let laneGuidance = LaneGuidanceService.shared
     private var shownLanes: (step: Int, signature: String)?
     /// The lane row on show, held so its identity can't be reused by another card.
     private var laneRow: CPManeuver?
@@ -157,6 +158,15 @@ final class CarPlayController: NSObject {
         CameraAlertCenter.shared.onNewAlert[ownerToken] = { [weak self] alert in
             self?.showCameraBanner(alert)
         }
+        // Dead reckoning (a tunnel): the car's map and turn card keep moving without fixes.
+        navigation.estimateHandlers[ownerToken] = { [weak self] in
+            guard let self, !self.isTornDown, self.navigationSession != nil,
+                  let location = self.navigation.currentLocation else { return }
+            self.follow(location)
+            self.refreshGuidance()
+        }
+        // The sign comes down on the service's clock too, with no fix to prompt it.
+        speedLimits.onExpire = { [weak self] in self?.applySpeedLimit() }
         observeTrip()
         // A trip already under way on the phone when the car connects.
         syncWithTrip()
@@ -376,6 +386,8 @@ final class CarPlayController: NSObject {
         mapViewController.draw(route: navigation.remainingCoordinates)
         if let location = locationManager.currentLocation { follow(location) }
         refreshGuidance()
+        // A camera already being warned about on the phone: its banner, not its voice again.
+        if let alert = CameraAlertCenter.shared.current { showCameraBanner(alert) }
     }
 
     private func makeTrip(for route: RouteOption, from origin: CLLocationCoordinate2D, to destination: MKMapItem,
@@ -432,7 +444,8 @@ final class CarPlayController: NSObject {
         // The fix's accuracy, speed and time kept: the speed-limit expiry needs them.
         let onRoad = navigation.matchedCoordinate.map { CLLocation(coordinate: $0, altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp) } ?? location
         // Every fix, even while a lookup hangs: an unconfirmed limit comes down on time.
-        speedLimits.confirmFromTable(at: onRoad)
+        let trusted = navigation.isOnRouteForGuidance
+        speedLimits.confirmFromTable(at: onRoad, onTrustedRoad: trusted)
         // Number and unit together, from one reading, so a km/h value never shows as mph.
         let shown = speedLimits.display
         SpeedLimitService.diag("car fix raw=\(location.coordinate.latitude),\(location.coordinate.longitude) onRoad=\(onRoad.coordinate.latitude),\(onRoad.coordinate.longitude) acc=\(location.horizontalAccuracy) shown=\(shown?.value ?? -1)")
@@ -440,21 +453,23 @@ final class CarPlayController: NSObject {
         if CarScreen.shared.speedLimit != shown?.value { CarScreen.shared.speedLimit = shown?.value }
         // Every fix: cheap when nothing changed, and the sign never depends on an observation firing.
         mapViewController.refreshSpeedBadge()
-        // One at a time: answers arriving out of order could put a limit back after the trip
-        // had cleared it.
-        guard limitRequest == nil else { return }
+        // One live lookup at a time is the service's own rule now (the phone keeps to it too):
+        // a call while one runs returns at once.
         limitGeneration += 1
         let generation = limitGeneration
         limitRequest = Task { [weak self] in
             guard let self else { return }
-            // Only its own slot: a cancelled request must not free the one that replaced it.
-            defer { if self.limitGeneration == generation { self.limitRequest = nil } }
-            await self.speedLimits.refreshIfNeeded(at: onRoad)
-            guard !Task.isCancelled, self.navigationSession != nil else { return }
-            let limit = self.speedLimits.display
-            if let unit = limit?.unit, CarScreen.shared.speedLimitUnit != unit { CarScreen.shared.speedLimitUnit = unit }
-            if CarScreen.shared.speedLimit != limit?.value { CarScreen.shared.speedLimit = limit?.value; self.mapViewController.refreshSpeedBadge() }
+            await self.speedLimits.refreshIfNeeded(at: onRoad, onTrustedRoad: trusted)
+            guard !Task.isCancelled, self.limitGeneration == generation, self.navigationSession != nil else { return }
+            self.applySpeedLimit()
         }
+    }
+
+    /// Copies the service's limit to the car's sign.
+    private func applySpeedLimit() {
+        let limit = speedLimits.display
+        if let unit = limit?.unit, CarScreen.shared.speedLimitUnit != unit { CarScreen.shared.speedLimitUnit = unit }
+        if CarScreen.shared.speedLimit != limit?.value { CarScreen.shared.speedLimit = limit?.value; mapViewController.refreshSpeedBadge() }
     }
 
     private func follow(_ location: CLLocation) {
@@ -469,7 +484,8 @@ final class CarPlayController: NSObject {
                                  route: live, matched: navigation.matchedCoordinate,
                                  path: Self.pathAhead(navigation),
                                  followsCamera: !isShowingOverview,
-                                 distanceToTurn: navigation.distanceToNextManeuver)
+                                 distanceToTurn: navigation.distanceToNextManeuver,
+                                 vehicle: navigation.vehicle)
     }
 
     /// The next 64 points of the route, without copying the rest of it first.
@@ -507,6 +523,8 @@ final class CarPlayController: NSObject {
             navigation.voiceOwner = nil
         }
         navigation.rerouter.failureHandlers[ownerToken] = nil
+        navigation.estimateHandlers[ownerToken] = nil
+        speedLimits.onExpire = nil
         CameraAlertCenter.shared.onNewAlert[ownerToken] = nil
         arrivalTask?.cancel()
     }
@@ -577,18 +595,14 @@ final class CarPlayController: NSObject {
     /// Looks up the lanes for the junction ahead and puts them under the turn card once it is
     /// close (400 m), as Google's and Apple's car maps do. Off again past the junction.
     private func refreshLanes(course: CLLocationDirection?) {
-        let trip = navigation.route?.id, step = navigation.currentStepIndex
-        let maneuver = navigation.currentStep?.maneuver, at = navigation.nextStep?.startCoordinate
-        let bearing = navigation.matchedCourse ?? course, distance = navigation.distanceToNextManeuver
-        // Read with the rest, so a reroute in between cannot pair this junction with another
-        // route's index.
-        let route = navigation.route?.coordinates ?? [], pivot = navigation.nextManeuverRouteIndex
+        // The shared service reads the trip itself, in one go, so a reroute in between cannot
+        // pair this junction with another route's index; off the route it shows nothing.
+        // The latch may have changed with this fix, before any answer.
+        laneGuidance.updateVisibility(for: navigation)
+        applyLanes()
         Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.laneGuidance.refreshIfNeeded(tripID: trip, stepIndex: step + 1, maneuver: maneuver,
-                                                    maneuverCoordinate: at, approachBearing: bearing,
-                                                    distanceToManeuver: distance,
-                                                    route: route, pivotIndex: pivot)
+            await self.laneGuidance.refresh(for: self.navigation, course: course)
             self.applyLanes()
         }
     }
@@ -601,14 +615,10 @@ final class CarPlayController: NSObject {
         guard !isTornDown, arrivalTask == nil, let session = navigationSession, navigation.isActive,
               let base = maneuvers[navigation.currentStepIndex] else { return }
         let step = navigation.currentStepIndex
-        // On within 400 m (800 m at highway speed), off only past 850 m: queued right at the
-        // line, GPS jitter flipped the row on and off every fix, and slowing for the exit must
-        // not take the arrows away just when they matter.
+        // On within 400 m (800 m at highway speed), off only past 850 m, latched in the shared
+        // service so the phone's row and this one come and go together.
         let metres = navigation.distanceToNextManeuver ?? .infinity
-        let onShow = laneRow != nil && shownLanes?.step == step
-        let near = onShow ? metres <= 850
-            : laneGuidance.isVisible(distanceToManeuver: metres, metresPerSecond: navigation.currentSpeed)
-        let lanes = near ? laneGuidance.lanes(forTrip: navigation.route?.id, step: step + 1) : nil
+        let lanes = laneGuidance.visibleLanes(forTrip: navigation.route?.id, step: step + 1)
         let signature = lanes == nil ? "" : laneGuidance.signature
         guard shownLanes?.step != step || shownLanes?.signature != signature else { return }
         // Drawn only when the lanes change, not on every fix.
@@ -851,8 +861,18 @@ final class CarPlayController: NSObject {
             secondaryAction: nil,
             duration: 6
         )
-        if mapTemplate.currentNavigationAlert != nil { mapTemplate.dismissNavigationAlert(animated: false) { _ in } }
-        mapTemplate.present(navigationAlert: banner, animated: true)
+        // A banner already up goes first; the new one is presented only once it has gone, or
+        // CarPlay may refuse to show two at once.
+        if mapTemplate.currentNavigationAlert != nil {
+            mapTemplate.dismissNavigationAlert(animated: false) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, !self.isTornDown, self.navigationSession != nil else { return }
+                    self.mapTemplate.present(navigationAlert: banner, animated: true)
+                }
+            }
+        } else {
+            mapTemplate.present(navigationAlert: banner, animated: true)
+        }
     }
 
     private func presentAlert(_ message: String) {

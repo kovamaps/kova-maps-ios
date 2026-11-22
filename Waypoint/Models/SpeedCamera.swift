@@ -147,6 +147,22 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
 }
 
 extension SpeedCamera {
+    /// The OSM id and cone index a `stableID` was made from, for ordering a toll group by its
+    /// lowest id. Other ids sort after every OSM one.
+    var osmOrder: OSMOrder {
+        let b = id.uuid
+        guard b.6 == 0x50 else { return OSMOrder(node: .max, index: .max) }
+        let node = [b.8, b.9, b.10, b.11, b.12, b.13, b.14, b.15].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        let index = [b.0, b.1, b.2, b.3].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        return OSMOrder(node: Int64(bitPattern: node), index: index)
+    }
+
+    struct OSMOrder: Comparable {
+        let node: Int64
+        let index: UInt32
+        static func < (a: Self, b: Self) -> Bool { (a.node, a.index) < (b.node, b.index) }
+    }
+
     /// A stable id for a camera that came from OpenStreetMap.
     ///
     /// The map diffs annotations by id, so a random UUID per fetch would tear down and rebuild
