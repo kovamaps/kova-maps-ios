@@ -51,7 +51,9 @@ import com.kovamaps.android.data.remote.RemoteConfig
 import com.kovamaps.android.data.remote.RemoteFlags
 import com.kovamaps.android.ui.common.Format
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import java.time.ZonedDateTime
 
 /** Android Auto entry point: the car-screen front end, like CarPlay on iOS. */
@@ -67,17 +69,39 @@ class KovaCarSession : Session() {
     lateinit var renderer: CarMapRenderer
     override fun onCreateScreen(intent: Intent): Screen {
         carContext.graph.remote.onForeground()
-        // Tower's android_auto switch, read as the session starts. A session already running is
-        // left alone: a switch never blanks the car screen in the middle of a drive.
-        if (!RemoteFlags.allows(RemoteConfig.Feature.ANDROID_AUTO)) return CarUnavailableScreen(carContext)
+        // Tower's android_auto switch as the session starts. That is the copy on disk: the fetch
+        // above has only just left, so the unavailable screen keeps asking and gives way to the
+        // app as soon as Tower says "on". The other way round nothing happens: a session
+        // already running is left alone, so a switch never blanks the car screen mid-drive.
+        if (!RemoteFlags.allows(RemoteConfig.Feature.ANDROID_AUTO)) return CarUnavailableScreen(carContext, ::home)
+        return home()
+    }
+
+    private fun home(): Screen {
         renderer = CarMapRenderer(carContext)
         carContext.getCarService(AppManager::class.java).setSurfaceCallback(renderer)
         return HomeScreen(carContext, renderer)
     }
 }
 
-/** Shown instead of the app when Tower has switched Android Auto off. */
-class CarUnavailableScreen(carContext: CarContext) : Screen(carContext) {
+/**
+ * Shown instead of the app when Tower has switched Android Auto off. It replaces itself with
+ * [home] the moment the switch allows it, so an "off" remembered from another day does not
+ * outlast Tower's answer for this one.
+ */
+class CarUnavailableScreen(carContext: CarContext, private val home: () -> Screen) : Screen(carContext) {
+    init {
+        lifecycleScope.launch {
+            // Not before the session has put this screen on the stack: there is nothing to replace until then.
+            yield()
+            RemoteFlags.changes.first { RemoteFlags.allows(RemoteConfig.Feature.ANDROID_AUTO) }
+            screenManager.push(home())
+            // Home becomes the root, so "End" and back never lead here again. If the host
+            // refuses, this screen is merely left underneath; that must not take the app down.
+            runCatching { screenManager.remove(this@CarUnavailableScreen) }
+        }
+    }
+
     override fun onGetTemplate(): Template =
         MessageTemplate.Builder(MESSAGE).setTitle("Kova Maps").setHeaderAction(Action.APP_ICON).build()
 

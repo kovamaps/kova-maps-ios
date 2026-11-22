@@ -3,6 +3,7 @@ package com.kovamaps.android
 import com.kovamaps.android.data.net.HttpException
 import com.kovamaps.android.data.remote.ClientCheckIn
 import com.kovamaps.android.data.remote.ClientReport
+import com.kovamaps.android.data.remote.MessagesReply
 import com.kovamaps.android.data.remote.RemoteConfig
 import com.kovamaps.android.data.remote.RemoteConfig.Feature
 import com.kovamaps.android.data.remote.RemoteConfigService
@@ -12,9 +13,15 @@ import com.kovamaps.android.data.remote.RemoteState
 import com.kovamaps.android.data.remote.RemoteState.Gate
 import com.kovamaps.android.data.remote.RemoteStorage
 import com.kovamaps.android.data.remote.RemoteTransport
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -94,13 +101,13 @@ class RemoteConfigTests {
         val c = config(
             """
             [{"key":"maintenance","value":"broken"},
-             {"key":"features","value":{"sync":false,"feedback":"off"}},
+             {"key":"features","value":{"sync":false,"transit":"off"}},
              {"key":"min_version","value":{"android":"2.0"}}]
             """,
         )
         assertFalse(c.maintenance.enabled)
         assertFalse(c.allows(Feature.SYNC))
-        assertTrue(c.allows(Feature.FEEDBACK))
+        assertTrue(c.allows(Feature.TRANSIT))
         assertTrue(c.requiresUpdate("1.9"))
     }
 
@@ -129,7 +136,7 @@ class RemoteConfigTests {
         assertTrue("surrounding spaces are not a typo", below(" 1.0 ", " 1.1 "))
         assertTrue("leading zeros", below("1.02", "1.10"))
         // Empty, missing or anything other than digits and dots never blocks or nudges.
-        for (bad in listOf("", " ", ".", "..", "banana", "1.2-beta", "v1.2", "1.2a", "1,2", "-1", "+1.2", "1.2 (5)", "１.２", "99999999999999999999999.1")) {
+        for (bad in listOf("", " ", ".", "..", "999..0", "1.", ".5", "1.2.", "banana", "1.2-beta", "v1.2", "1.2a", "1,2", "-1", "+1.2", "1.2 (5)", "１.２", "99999999999999999999999.1")) {
             assertFalse("target '$bad'", below("0.1", bad))
             assertFalse("current '$bad'", below(bad, "9.9"))
         }
@@ -184,25 +191,27 @@ class RemoteConfigTests {
     @Test fun maintenancePausesTheServerFeaturesOnly() {
         var c = RemoteConfig()
         assertTrue(c.allows(Feature.SYNC))
-        c = c.copy(disabledFeatures = setOf("feedback"))
-        assertFalse(c.allows(Feature.FEEDBACK))
+        c = c.copy(disabledFeatures = setOf("transit"))
+        assertFalse(c.allows(Feature.TRANSIT))
         assertTrue(c.allows(Feature.TRAFFIC_REPORTS))
         c = c.copy(globalMaintenance = RemoteConfig.Maintenance(enabled = true))
-        for (feature in listOf(Feature.INDOOR_MAPS, Feature.TRAFFIC_REPORTS, Feature.FEEDBACK, Feature.INCIDENT_FEEDS, Feature.SYNC, Feature.TRANSIT)) {
+        for (feature in listOf(Feature.INDOOR_MAPS, Feature.TRAFFIC_REPORTS, Feature.SYNC, Feature.TRANSIT)) {
             assertFalse(feature.name, c.allows(feature))
+            // Until Tower has confirmed the maintenance this launch, only the feature's own switch counts.
+            assertEquals(feature.name, feature != Feature.TRANSIT, c.allows(feature, maintenanceConfirmed = false))
         }
         // Maintenance never silences the voice, hides the limit or blanks the car mid-drive.
         for (feature in listOf(Feature.SPEED_LIMITS, Feature.TRAFFIC_COLORING, Feature.VOICE_GUIDANCE, Feature.ANDROID_AUTO)) {
             assertTrue(feature.name, c.allows(feature))
         }
-        assertEquals("every switch is in one list or the other", 10, Feature.entries.size)
+        assertEquals("every switch is in one list or the other", 8, Feature.entries.size)
     }
 
     /** Each of Tower's switches: absent means on, true means on, only false means off. */
     @Test fun everySwitchDefaultsOnAndTurnsOffOnlyOnFalse() {
         val keys = mapOf(
-            Feature.INDOOR_MAPS to "indoor_maps", Feature.TRAFFIC_REPORTS to "traffic_reports", Feature.FEEDBACK to "feedback",
-            Feature.INCIDENT_FEEDS to "incident_feeds", Feature.SYNC to "sync", Feature.SPEED_LIMITS to "speed_limits",
+            Feature.INDOOR_MAPS to "indoor_maps", Feature.TRAFFIC_REPORTS to "traffic_reports",
+            Feature.SYNC to "sync", Feature.SPEED_LIMITS to "speed_limits",
             Feature.TRAFFIC_COLORING to "traffic_coloring", Feature.TRANSIT to "transit",
             Feature.VOICE_GUIDANCE to "voice_guidance", Feature.ANDROID_AUTO to "android_auto",
         )
@@ -411,6 +420,12 @@ class RemoteConfigTests {
             assertTrue(expected, expected in keys)
         }
         assertEquals(Feature.entries.size, keys.count { it.startsWith("features.") })
+        // Switches Tower has for features this app does not have: claiming them would tell Tower they reach Android.
+        for (absent in listOf("features.feedback", "features.incident_feeds")) assertFalse(absent, absent in keys)
+        assertEquals(
+            setOf("indoor_maps", "traffic_reports", "sync", "transit", "speed_limits", "traffic_coloring", "voice_guidance", "android_auto"),
+            keys.filter { it.startsWith("features.") }.map { it.removePrefix("features.") }.toSet(),
+        )
         assertEquals("dev", ClientCheckIn.channel(isDebugBuild = true))
         assertEquals("production", ClientCheckIn.channel(isDebugBuild = false))
     }
@@ -425,17 +440,35 @@ class RemoteConfigTests {
 
     private class FakeTransport : RemoteTransport {
         override var isConfigured = true
-        var config: () -> String = { "[]" }
-        var messages: () -> String = { "[]" }
+        var config: suspend () -> String = { "[]" }
+        /** The whole reply, whatever the offset; [server] answers page by page instead when set. */
+        var messages: suspend () -> String = { "[]" }
+        var server: List<String>? = null
         var report: (ClientReport) -> Unit = {}
+        /** Who is signed in; null is signed out. */
+        var account: String? = "user-1"
+        override var accountChanges: Flow<String?> = emptyFlow()
         var configCalls = 0
         var messageCalls = 0
+        val offsets = mutableListOf<Int>()
         val reports = mutableListOf<ClientReport>()
         val reads = mutableListOf<String>()
+        val readsBy = mutableListOf<Pair<String, String>>()
         override suspend fun config(): String { configCalls++; return config.invoke() }
-        override suspend fun messages(): String { messageCalls++; return messages.invoke() }
+        override suspend fun messages(offset: Int): MessagesReply {
+            messageCalls++
+            offsets += offset
+            val asked = account
+            val body = server?.let { rows -> rows.drop(offset).take(RemoteMessage.PAGE_SIZE).joinToString(",", "[", "]") } ?: messages.invoke()
+            return MessagesReply(body, asked)
+        }
         override suspend fun report(report: ClientReport) { reports += report; this.report.invoke(report) }
-        override suspend fun markRead(messageId: String) { reads += messageId }
+        override fun accountId(): String? = account
+        override suspend fun markRead(messageId: String, accountId: String) {
+            if (account != accountId) return
+            reads += messageId
+            readsBy += messageId to accountId
+        }
     }
 
     private var clock = 1_000_000L
@@ -469,7 +502,7 @@ class RemoteConfigTests {
         assertFalse(RemoteFlags.allows(Feature.TRAFFIC_REPORTS))
         assertFalse("its own switch is off", RemoteFlags.allows(Feature.VOICE_GUIDANCE))
         assertTrue("maintenance leaves the limit alone", RemoteFlags.allows(Feature.SPEED_LIMITS))
-        assertEquals(maintenanceOn, storage.values[RemoteConfigService.KEY_CONFIG])
+        assertEquals("the copy on disk reads back as the config in force", config(maintenanceOn), config(storage.values[RemoteConfigService.KEY_CONFIG]!!))
 
         // "Try again" after the maintenance ends lifts the gate at once, inside the 30 seconds.
         transport.config = { "[]" }
@@ -483,9 +516,10 @@ class RemoteConfigTests {
     @Test fun theCachedConfigAppliesBeforeTheNetworkAnswersButNeverGates() = runTest {
         val cached = """[{"key":"maintenance","value":{"enabled":true}},{"key":"min_version","value":{"android":"9.0"}},{"key":"features","value":{"speed_limits":false}}]"""
         val service = service(FakeTransport(), FakeStorage(RemoteConfigService.KEY_CONFIG to cached))
-        // No fetch yet: the switches are already in force, the full-screen gates are not.
+        // No fetch yet: the explicit switches are already in force; the full-screen gates and
+        // the maintenance pause are not.
         assertFalse(RemoteFlags.allows(Feature.SPEED_LIMITS))
-        assertFalse(RemoteFlags.allows(Feature.SYNC))
+        assertTrue(RemoteFlags.allows(Feature.SYNC))
         assertTrue(service.state.value.config.maintenance.enabled)
         assertFalse(service.state.value.confirmedThisLaunch)
         assertNull(service.state.value.gate("1.0.0", navigating = false))
@@ -496,7 +530,7 @@ class RemoteConfigTests {
     }
 
     @Test fun everyKindOfFailureKeepsTheAppWorking() = runTest {
-        val failures: List<() -> String> = listOf(
+        val failures: List<suspend () -> String> = listOf(
             { throw IOException("no network") },
             { throw java.net.SocketTimeoutException("timeout") },
             { throw HttpException(500, "boom") },
@@ -696,5 +730,350 @@ class RemoteConfigTests {
         advanceUntilIdle()
         assertEquals("Everyone", relaunched.state.value.liveAnnouncement(now, navigating = false)?.body)
         assertTrue(relaunched.state.value.showsUpdateNudge("1.0.0", navigating = false))
+    }
+
+    // MARK: - Cached maintenance
+
+    @Test fun aCachedMaintenanceFlagPausesNothingUntilTowerConfirmsItThisLaunch() = runTest {
+        val cached = """[{"key":"maintenance","value":{"enabled":true,"message":"Down"}},{"key":"features","value":{"transit":false}},
+            {"key":"platform_overrides","value":{"android":{"maintenance":{"enabled":true,"message":""}}}}]"""
+        val transport = FakeTransport().apply { config = { throw IOException("offline") } }
+        val service = service(transport, FakeStorage(RemoteConfigService.KEY_CONFIG to cached))
+        fun paused() = listOf(Feature.SYNC, Feature.TRAFFIC_REPORTS, Feature.INDOOR_MAPS).filterNot(RemoteFlags::allows)
+
+        // At launch, and for as long as Tower cannot be reached: nothing is paused, nothing gated.
+        assertTrue(service.state.value.config.maintenance.enabled)
+        assertEquals(emptyList<Feature>(), paused())
+        assertFalse("a cached explicit false applies at once", RemoteFlags.allows(Feature.TRANSIT))
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals(emptyList<Feature>(), paused())
+        assertFalse(RemoteFlags.allows(Feature.TRANSIT))
+        assertNull(service.state.value.gate("1.0.0", navigating = false))
+
+        // Tower repeats it: now there is a screen to explain the pause, and the pause applies.
+        val ticks = RemoteFlags.changes.value
+        transport.config = { cached }
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(3, paused().size)
+        assertEquals(Gate.MAINTENANCE, service.state.value.gate("1.0.0", navigating = false))
+        assertTrue("the confirmation alone is a change observers hear of", RemoteFlags.changes.value > ticks)
+
+        // And lifts it.
+        transport.config = { """[{"key":"maintenance","value":{"enabled":false}}]""" }
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(emptyList<Feature>(), paused())
+        assertTrue("a missing features row is every switch on", RemoteFlags.allows(Feature.TRANSIT))
+    }
+
+    // MARK: - Observing the switches
+
+    @Test fun changesTicksWheneverAnAnswerMayHaveChanged() {
+        val start = RemoteFlags.changes.value
+        RemoteFlags.set(RemoteConfig.NORMAL)
+        assertEquals("the same config again is not a change", start, RemoteFlags.changes.value)
+        val off = RemoteConfig(disabledFeatures = setOf("traffic_coloring"))
+        RemoteFlags.set(off)
+        assertEquals(start + 1, RemoteFlags.changes.value)
+        assertFalse("the tick comes after the value", RemoteFlags.allows(Feature.TRAFFIC_COLORING))
+        RemoteFlags.set(off)
+        assertEquals(start + 1, RemoteFlags.changes.value)
+        RemoteFlags.set(off, confirmed = false)
+        assertEquals(start + 2, RemoteFlags.changes.value)
+        RemoteFlags.set(RemoteConfig.NORMAL)
+        assertEquals(start + 3, RemoteFlags.changes.value)
+        assertTrue(RemoteFlags.allows(Feature.TRAFFIC_COLORING))
+    }
+
+    // MARK: - A broken row keeps the last good value
+
+    private val good = """
+        [{"key":"maintenance","value":{"enabled":true,"message":"Down"}},
+         {"key":"min_version","value":{"android":"2.0","message":"Old"}},
+         {"key":"latest_version","value":{"android":"3.0","message":"New","store_urls":{"android":"https://play.google.com/store/apps/details?id=x"}}},
+         {"key":"features","value":{"sync":false,"transit":false}},
+         {"key":"announcement","value":{"enabled":true,"title":"Hi","body":"There","level":"critical","url":"https://kovamaps.com","starts_at":"2026-11-09T10:00:00.250Z","ends_at":null}},
+         {"key":"platform_overrides","value":{"android":{"features":{"android_auto":false},"maintenance":{"enabled":true,"message":"Android"},"announcement":{"enabled":true,"title":"Droid","body":""}}}}]
+    """
+
+    @Test fun aKeyThatDoesNotParseKeepsItsLastGoodValue() {
+        val last = config(good)
+        fun reply(json: String) = RemoteConfig.parseReply(json, last) ?: error("did not parse: $json")
+
+        // Every key broken in its own way: nothing is lost and nothing counts as Tower's word.
+        val broken = reply(
+            """
+            [{"key":"maintenance","value":{"enabled":"false"}},
+             {"key":"min_version","value":[]},
+             {"key":"latest_version","value":{"android":"3..1"}},
+             {"key":"features","value":"none"},
+             {"key":"announcement","value":{"enabled":true,"title":"Now","starts_at":"soon"}},
+             {"key":"platform_overrides","value":{"android":"broken"}}]
+            """,
+        )
+        assertEquals(last, broken.config)
+        assertEquals(0, broken.parsedKeys)
+
+        // The reviewers' two rows: a minimum that is an array, a switch that is the string "false".
+        val mixed = reply("""[{"key":"min_version","value":[]},{"key":"features","value":{"sync":"false","transit":true,"indoor_maps":false}}]""")
+        assertEquals("the cached minimum survives", "2.0", mixed.config.minimumVersion.android)
+        assertTrue(mixed.config.requiresUpdate("1.0"))
+        assertEquals("sync stays off, transit is switched on, indoor maps off", setOf("sync", "indoor_maps"), mixed.config.disabledFeatures)
+        assertEquals("a row with a kept switch was not read whole", 0, mixed.parsedKeys)
+        // The keys that were not in the reply at all are at their defaults.
+        assertFalse(mixed.config.maintenance.enabled)
+        assertNull(mixed.config.latestVersion.android)
+        assertNull(mixed.config.platformOverride)
+
+        // A good row replaces the old value and counts.
+        val fixed = reply("""[{"key":"min_version","value":{"android":"1.0"}},{"key":"features","value":{"sync":true}},{"key":"maintenance","value":"x"}]""")
+        assertEquals("1.0", fixed.config.minimumVersion.android)
+        assertTrue(fixed.config.allows(Feature.SYNC, maintenanceConfirmed = false))
+        assertTrue("maintenance kept", fixed.config.maintenance.enabled)
+        assertEquals(2, fixed.parsedKeys)
+
+        // Inside the Android entry each piece is kept on its own.
+        val pieces = reply("""[{"key":"platform_overrides","value":{"android":{"features":{"android_auto":"off","sync":false},"maintenance":true,"announcement":{"enabled":false}}}}]""").config.platformOverride!!
+        assertEquals(setOf("android_auto", "sync"), pieces.disabledFeatures)
+        assertEquals(RemoteConfig.Maintenance(enabled = true, message = "Android"), pieces.maintenance)
+        assertEquals(RemoteConfig.Announcement(), pieces.announcement)
+        assertNull("no entry for Android is a valid answer", reply("""[{"key":"platform_overrides","value":{"ios":{}}}]""").config.platformOverride)
+
+        // With nothing to fall back on, a broken key is its default: the app works normally.
+        assertEquals(RemoteConfig.NORMAL, RemoteConfig.parseReply("""[{"key":"min_version","value":[]},{"key":"features","value":{"sync":"false"}}]""", null)!!.config)
+    }
+
+    @Test fun aVersionWithAnEmptyComponentNeverBlocksOrNudges() {
+        for (typo in listOf("999..0", "999.", ".999", "9.9.")) {
+            val fresh = config("""[{"key":"min_version","value":{"android":"$typo"}},{"key":"latest_version","value":{"android":"$typo"}}]""")
+            assertFalse(typo, fresh.requiresUpdate("1.0"))
+            assertFalse(typo, fresh.updateAvailable("1.0"))
+            assertNull(typo, RemoteState.gate(fresh, "1.0", confirmed = true, navigating = false))
+            // Even set directly, the comparison refuses it.
+            assertFalse(typo, RemoteConfig(minimumVersion = RemoteConfig.MinimumVersion(android = typo)).requiresUpdate("1.0"))
+        }
+        // It is a row that did not parse, so the last good minimum stays in force.
+        val kept = RemoteConfig.parseReply("""[{"key":"min_version","value":{"android":"999..0"}}]""", config("""[{"key":"min_version","value":{"android":"1.5"}}]"""))!!
+        assertEquals("1.5", kept.config.minimumVersion.android)
+        assertEquals(0, kept.parsedKeys)
+    }
+
+    @Test fun theCopyOnDiskReadsBackAsTheSameConfig() {
+        for (json in listOf(good, "[]", maintenanceOn, """[{"key":"platform_overrides","value":{"android":{}}}]""", """[{"key":"latest_version","value":{"android":"2.0"}}]""")) {
+            val c = config(json)
+            assertEquals(json, c, config(RemoteConfig.encode(c)))
+        }
+        assertEquals("[]", RemoteConfig.encode(RemoteConfig.NORMAL))
+    }
+
+    @Test fun aBrokenReplyNeitherReplacesTheCacheNorCountsAsConfirmation() = runTest {
+        val cached = """[{"key":"min_version","value":{"android":"9.0"}},{"key":"features","value":{"sync":false}},{"key":"maintenance","value":{"enabled":true}}]"""
+        val broken = """[{"key":"min_version","value":[]},{"key":"features","value":{"sync":"false"}},{"key":"maintenance","value":{"enabled":1}}]"""
+        val storage = FakeStorage(RemoteConfigService.KEY_CONFIG to cached)
+        val transport = FakeTransport().apply { config = { broken } }
+        val service = service(transport, storage)
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals("the minimum and the off switch survive in memory", config(cached), service.state.value.config)
+        assertEquals("and on disk", config(cached), config(storage.values[RemoteConfigService.KEY_CONFIG]!!))
+        assertFalse(RemoteFlags.allows(Feature.SYNC))
+        assertFalse("no key parsed: not Tower's word", service.state.value.confirmedThisLaunch)
+        assertNull(service.state.value.gate("1.0.0", navigating = false))
+        assertTrue("nor does the kept maintenance flag pause anything", RemoteFlags.allows(Feature.TRAFFIC_REPORTS))
+
+        // The next launch still has them.
+        val relaunched = service(FakeTransport().apply { config = { throw IOException("offline") } }, storage)
+        assertEquals("9.0", relaunched.state.value.config.minimumVersion.android)
+        assertFalse(RemoteFlags.allows(Feature.SYNC))
+
+        // One key that parses is Tower's word; what was kept beside it now counts too.
+        transport.config = { """[{"key":"min_version","value":[]},{"key":"announcement","value":{"enabled":false}}]""" }
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertTrue(service.state.value.confirmedThisLaunch)
+        assertEquals(Gate.UPDATE, service.state.value.gate("1.0.0", navigating = false))
+        assertTrue("sync was not in this reply: back to its default", RemoteFlags.allows(Feature.SYNC))
+    }
+
+    // MARK: - Announcement clock and dismissal key
+
+    @Test fun theNextAnnouncementBoundaryIsTheEarliestOneStillAhead() {
+        fun a(start: Long?, end: Long?, enabled: Boolean = true) =
+            RemoteConfig.Announcement(enabled = enabled, title = "T", startsAt = start?.let(now::plusSeconds), endsAt = end?.let(now::plusSeconds))
+        assertNull(RemoteConfig.NORMAL.nextAnnouncementChange(now))
+        assertNull("open on both sides", RemoteConfig(globalAnnouncement = a(null, null)).nextAnnouncementChange(now))
+        // A window ten seconds long that opens in five: both edges are waited for, one after the other.
+        val short = RemoteConfig(globalAnnouncement = a(5, 15))
+        assertEquals(now.plusSeconds(5), short.nextAnnouncementChange(now))
+        assertFalse(short.announcement(now).isLive(now))
+        assertTrue(short.announcement(now.plusSeconds(5)).isLive(now.plusSeconds(5)))
+        assertEquals(now.plusSeconds(15), short.nextAnnouncementChange(now.plusSeconds(5)))
+        assertFalse(short.announcement(now.plusSeconds(15)).isLive(now.plusSeconds(15)))
+        assertNull(short.nextAnnouncementChange(now.plusSeconds(15)))
+        // The Android banner's edges count as well; a banner that is switched off has none.
+        val both = RemoteConfig(globalAnnouncement = a(-60, 600), platformOverride = RemoteConfig.PlatformOverride(announcement = a(30, 90)))
+        assertEquals(now.plusSeconds(30), both.nextAnnouncementChange(now))
+        assertEquals(now.plusSeconds(90), both.nextAnnouncementChange(now.plusSeconds(30)))
+        assertEquals(now.plusSeconds(600), both.nextAnnouncementChange(now.plusSeconds(90)))
+        assertNull(RemoteConfig(globalAnnouncement = a(5, 15, enabled = false)).nextAnnouncementChange(now))
+    }
+
+    @Test fun theDismissalKeyCannotCollideAndKeepsTheWholeStart() {
+        fun key(title: String, body: String, start: Instant? = null) = RemoteConfig.Announcement(enabled = true, title = title, body = body, startsAt = start).dismissalKey
+        assertTrue(key("a|b", "c") != key("a", "b|c"))
+        assertTrue(key("a\",\"b", "c") != key("a", "b\",\"c"))
+        assertTrue(key("a", "") != key("", "a"))
+        assertTrue(key("a", "b", null) != key("a", "b", Instant.EPOCH))
+        assertTrue("fractions of a second are part of starts_at", key("a", "b", now) != key("a", "b", now.plusMillis(250)))
+        assertEquals(key("a", "b", now), key("a", "b", Instant.parse("2026-11-22T07:00:00-05:00")))
+    }
+
+    // MARK: - Messages: dismissal race, accounts, backlog
+
+    @Test fun aMessageDismissedWhileAFetchIsOutDoesNotComeBack() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var hold = false
+        val transport = FakeTransport().apply { messages = { if (hold) gate.await(); messagesJson } }
+        val storage = FakeStorage()
+        val service = service(transport, storage)
+        service.refresh()
+        advanceUntilIdle()
+        val first = service.state.value.pendingMessages.first()
+
+        // A second fetch is in the air, holding the same three rows, when "Got it" lands.
+        hold = true
+        val fetch = launch { service.refresh(force = true) }
+        runCurrent()
+        assertEquals(2, transport.messageCalls)
+        service.markRead(first)
+        assertEquals(listOf("Second", "Third"), service.state.value.pendingMessages.map { it.title })
+        gate.complete(Unit)
+        advanceUntilIdle()
+        fetch.join()
+        assertEquals("the reply is filtered against the shown ids as they are now", listOf("Second", "Third"), service.state.value.pendingMessages.map { it.title })
+        assertEquals(first.id, storage.values[RemoteConfigService.KEY_SHOWN_MESSAGES])
+    }
+
+    private fun rowId(n: Int) = "0e1c2b3a-0000-4000-9000-${n.toString().padStart(12, '0')}"
+
+    private fun row(n: Int, title: String = "M$n") =
+        """{"id":"${rowId(n)}","title":"$title","body":"b","created_at":"${Instant.parse("2026-11-01T00:00:00Z").plusSeconds(n * 60L)}"}"""
+
+    @Test fun pendingMessagesBelongToTheAccountTheyWereFetchedFor() = runTest {
+        val accounts = MutableSharedFlow<String?>(extraBufferCapacity = 8)
+        val transport = FakeTransport().apply {
+            account = "alice"
+            accountChanges = accounts
+            messages = { if (account == "alice") "[${row(1, "For Alice")},${row(2, "For everyone")}]" else "[${row(2, "For everyone")}]" }
+        }
+        // The account watch never ends, so this service lives on the background scope.
+        val service = RemoteConfigService(transport, FakeStorage(), backgroundScope, appVersion = "1.0.0", build = "7", osVersion = "Android 15", channel = "test", elapsedMillis = { clock })
+        service.refresh()
+        runCurrent()
+        assertEquals(listOf("For Alice", "For everyone"), service.state.value.pendingMessages.map { it.title })
+        assertEquals("alice", service.state.value.messagesAccount)
+
+        // Bob signs in on the same phone: Alice's card is gone at once, and Bob gets his own fetch.
+        transport.account = "bob"
+        accounts.emit("bob")
+        runCurrent()
+        assertEquals(listOf("For everyone"), service.state.value.pendingMessages.map { it.title })
+        assertEquals("bob", service.state.value.messagesAccount)
+        service.markRead(service.state.value.pendingMessages.single())
+        runCurrent()
+        assertEquals("the read is Bob's", listOf("bob"), transport.readsBy.map { it.second })
+
+        // Signing out drops what was fetched for Bob and fetches again for nobody.
+        clock += 60_000
+        transport.messages = { "[${row(3, "Private")},${row(4, "Public")}]" }
+        service.refresh()
+        runCurrent()
+        assertEquals("bob", service.state.value.messagesAccount)
+        assertEquals(2, service.state.value.pendingMessages.size)
+        transport.account = null
+        transport.messages = { "[${row(4, "Public")}]" }
+        accounts.emit(null)
+        runCurrent()
+        assertNull(service.state.value.messagesAccount)
+        assertEquals(listOf("Public"), service.state.value.pendingMessages.map { it.title })
+        // Fetched signed out: shown and remembered here, never posted under a name.
+        service.markRead(service.state.value.pendingMessages.single())
+        runCurrent()
+        assertEquals(1, transport.reads.size)
+        assertTrue(service.state.value.pendingMessages.isEmpty())
+    }
+
+    @Test fun aReplyForAnAccountThatHasSinceLeftIsDropped() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val transport = FakeTransport().apply {
+            account = "alice"
+            messages = { gate.await(); "[${row(1, "For Alice")}]" }
+        }
+        val service = service(transport)
+        val fetch = launch { service.refresh() }
+        runCurrent()
+        // Alice signs out while her request is still out.
+        transport.account = null
+        gate.complete(Unit)
+        advanceUntilIdle()
+        fetch.join()
+        assertTrue(service.state.value.pendingMessages.isEmpty())
+        assertNull(service.state.value.messagesAccount)
+
+        // And a card of hers already on screen is not posted as someone else's read.
+        val shown = FakeTransport().apply { account = "alice"; messages = { "[${row(1, "For Alice")}]" } }
+        val second = service(shown)
+        second.refresh()
+        advanceUntilIdle()
+        shown.account = "bob"
+        second.markRead(second.state.value.pendingMessages.single())
+        advanceUntilIdle()
+        assertTrue("no read under Bob's name", shown.reads.isEmpty())
+    }
+
+    @Test fun aBacklogLongerThanOnePageIsReachedAsCardsAreDismissed() = runTest {
+        // 45 live messages; the server hands out 20 a request, oldest first, from the offset asked for.
+        val transport = FakeTransport().apply { server = (1..45).map { row(it) } }
+        val storage = FakeStorage()
+        val service = service(transport, storage)
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals("one request while the first page has unread rows", listOf(0), transport.offsets)
+        assertEquals((1..20).map { "M$it" }, service.state.value.pendingMessages.map { it.title })
+
+        val seen = mutableListOf<String>()
+        while (true) {
+            val next = service.state.value.pendingMessages.firstOrNull() ?: break
+            seen += next.title
+            service.markRead(next)
+            advanceUntilIdle()
+        }
+        assertEquals("every message, oldest first, each once", (1..45).map { "M$it" }, seen)
+        // Dismissing the 20th and the 40th card went back for more, skipping the pages already shown.
+        assertEquals(listOf(0, 0, 20, 0, 20, 40), transport.offsets)
+        assertEquals(45, transport.reads.size)
+
+        // Nothing left: the next launch asks its way to the end once and shows nothing.
+        val relaunched = service(FakeTransport().apply { server = (1..45).map { row(it) } }, storage)
+        relaunched.refresh()
+        advanceUntilIdle()
+        assertTrue(relaunched.state.value.pendingMessages.isEmpty())
+    }
+
+    @Test fun aFailedLaterPageKeepsTheCardsAlreadyWaiting() = runTest {
+        val transport = FakeTransport().apply { messages = { messagesJson } }
+        val storage = FakeStorage(RemoteConfigService.KEY_SHOWN_MESSAGES to (1..20).joinToString(",", transform = ::rowId))
+        val service = service(transport, storage)
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals(3, service.state.value.pendingMessages.size)
+        // Page one is all shown rows; page two fails.
+        var calls = 0
+        transport.messages = { if (calls++ == 0) (1..20).joinToString(",", "[", "]") { row(it) } else throw IOException("dropped") }
+        service.refresh(force = true)
+        advanceUntilIdle()
+        assertEquals(3, service.state.value.pendingMessages.size)
     }
 }
