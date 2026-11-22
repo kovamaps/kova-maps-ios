@@ -64,12 +64,27 @@ class SupabaseRemoteTransport(
     override suspend fun config(): String =
         asUserOrAnon { http.get("$base/app_config?select=key,value", it) }.first
 
-    override suspend fun messages(offset: Int): MessagesReply {
+    override suspend fun messages(after: MessageCursor?): MessagesReply {
         // Ordered, with the id as a tie-break, so "oldest first" and the paging mean the same rows every time.
-        val page = "order=created_at.asc,id.asc&limit=${RemoteMessage.PAGE_SIZE}" + if (offset > 0) "&offset=$offset" else ""
+        // Later pages ask for the rows after the last one seen, by that same order, not for a
+        // count of rows in: a count shifts when an earlier row expires between two requests.
+        val page = "order=created_at.asc,id.asc&limit=${RemoteMessage.PAGE_SIZE}" + (after?.let { "&or=${afterFilter(it)}" } ?: "")
         val (body, accountId) = asUserOrAnon { http.get("$base/app_messages?select=id,title,body,level,url,created_at&$page", it) }
         return MessagesReply(body, accountId)
     }
+
+    /**
+     * `(created_at, id) > (X, Y)` as PostgREST spells it. The values are quoted, since a
+     * timestamp holds PostgREST's own separators (`.` and `:`), and percent-encoded, since
+     * its `+` would otherwise arrive as a space.
+     */
+    private fun afterFilter(after: MessageCursor): String {
+        val at = quoted(after.createdAt)
+        return "(created_at.gt.$at,and(created_at.eq.$at,id.gt.${quoted(after.id)}))"
+    }
+
+    private fun quoted(value: String): String =
+        "%22" + java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20") + "%22"
 
     override suspend fun report(report: ClientReport) {
         fun body(extended: Boolean) = buildJsonObject {

@@ -4,6 +4,7 @@ import com.kovamaps.android.data.AppConfig
 import com.kovamaps.android.data.net.HttpException
 import com.kovamaps.android.data.net.HttpFetcher
 import com.kovamaps.android.data.remote.ClientReport
+import com.kovamaps.android.data.remote.MessageCursor
 import com.kovamaps.android.data.remote.SupabaseRemoteTransport
 import com.kovamaps.android.data.sync.Account
 import com.kovamaps.android.data.sync.SupabaseBackend
@@ -56,7 +57,7 @@ class RemoteTransportTests {
     @Test fun everyRequestCarriesTheAnonKeyAndTheRightBearer() = runTest {
         assertTrue(transport.isConfigured)
         transport.config()
-        transport.messages(0)
+        transport.messages(null)
         transport.report(report)
         assertEquals(listOf("GET $base/app_config?select=key,value", "GET $base/app_messages?select=id,title,body,level,url,created_at&order=created_at.asc,id.asc&limit=20", "POST $base/rpc/report_client"), http.requests.map { "${it.method} ${it.url}" })
         for (request in http.requests) {
@@ -69,14 +70,25 @@ class RemoteTransportTests {
         http.requests.clear()
         signIn()
         transport.config()
-        transport.messages(40)
+        transport.messages(MessageCursor.of("2026-11-09T10:00:00.123456+00:00", "0E1C2B3A-0000-4000-8000-000000000002"))
         transport.report(report)
         transport.markRead("m-1", "user-1")
         for (request in http.requests) {
             assertEquals("anon-key", request.headers["apikey"])
             assertEquals("Bearer user-token", request.headers["Authorization"])
         }
-        assertTrue("later pages ask further in", http.requests[1].url.endsWith("&order=created_at.asc,id.asc&limit=20&offset=40"))
+        // Later pages ask for the rows after the last one seen, in the list's own order. The
+        // timestamp is quoted (it holds PostgREST's separators) and its "+" is escaped.
+        val at = "%222026-11-09T10%3A00%3A00.123456%2B00%3A00%22"
+        assertTrue(
+            http.requests[1].url,
+            http.requests[1].url.endsWith("&order=created_at.asc,id.asc&limit=20&or=(created_at.gt.$at,and(created_at.eq.$at,id.gt.%220e1c2b3a-0000-4000-8000-000000000002%22))"),
+        )
+        assertFalse("never a count of rows", http.requests[1].url.contains("offset"))
+        // Nothing but a date and a UUID can become part of the filter.
+        assertNull(MessageCursor.of("2026-11-09T10:00:00Z),id.gt.0", "0e1c2b3a-0000-4000-8000-000000000002"))
+        assertNull(MessageCursor.of("2026-11-09T10:00:00Z", "x),or(id.neq.1"))
+        assertNull(MessageCursor.of(null, "0e1c2b3a-0000-4000-8000-000000000002"))
 
         assertFalse("no Supabase keys, no requests", SupabaseRemoteTransport({ http }, { backend }, AppConfig("", "", "", "")).isConfigured)
         assertFalse(SupabaseRemoteTransport({ http }, { backend }, AppConfig("", "", "project.supabase.co", " ")).isConfigured)
@@ -90,13 +102,13 @@ class RemoteTransportTests {
 
         // The messages that came back were asked for as nobody, and say so.
         http.requests.clear()
-        val reply = transport.messages(0)
+        val reply = transport.messages(null)
         assertEquals("[1]", reply.body)
         assertNull(reply.accountId)
         assertEquals(2, http.requests.size)
         // Without the fallback they belong to the account that asked.
         http.answer = { "[2]" }
-        assertEquals("user-1", transport.messages(0).accountId)
+        assertEquals("user-1", transport.messages(null).accountId)
 
         // Once only: a 401 for the anon key too is the answer.
         http.requests.clear()

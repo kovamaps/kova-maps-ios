@@ -36,10 +36,11 @@ interface RemoteTransport {
     /** Body of `GET /app_config?select=key,value`. */
     suspend fun config(): String
     /**
-     * `GET /app_messages?...&order=created_at.asc,id.asc&limit=20`, starting [offset] rows in.
+     * `GET /app_messages?...&order=created_at.asc,id.asc&limit=20`: the oldest rows, or with
+     * [after] the rows that follow that one in the same order.
      * Row-level security decides the rows by who asks, so the reply says who that was.
      */
-    suspend fun messages(offset: Int): MessagesReply
+    suspend fun messages(after: MessageCursor?): MessagesReply
     suspend fun report(report: ClientReport)
     /** Who is signed in right now; null when nobody is. */
     fun accountId(): String?
@@ -173,7 +174,7 @@ class RemoteConfigService(
     private var resumeAt: Resume? = null
 
     private class FetchedAs(val accountId: String?)
-    private class Resume(val offset: Int, val accountId: String?)
+    private class Resume(val after: MessageCursor, val accountId: String?)
     private class Fetched(val messages: List<RemoteMessage>, val accountId: String?, val more: Boolean)
 
     init {
@@ -270,41 +271,55 @@ class RemoteConfigService(
      * shown, or the rows run out. The server's page is 20 rows whatever has been shown here, so
      * once the first 20 are dismissed the 21st is only reachable by asking further in.
      *
+     * "Further in" is the rows after the last one seen, by the list's own order, never a count
+     * of rows: live rows expire, and a count would then step over the row that moved up.
+     *
      * There is no fixed depth at which the search gives up: the oldest live rows can all be ones
      * already shown here, however many that is, with the unread one right behind them. One fetch
-     * asks for at most [MAX_PAGES_PER_FETCH] pages; when that is not enough, the next fetch
-     * carries on from where this one stopped instead of walking the same rows again.
+     * sends at most [MAX_PAGES_PER_FETCH] requests, a start-over included; when that is not
+     * enough, the next fetch carries on from where this one stopped instead of walking the same
+     * rows again.
      */
     private suspend fun unreadFromServer(): Fetched? {
         val resume = resumeAt
-        var offset = resume?.offset ?: 0
+        var after = resume?.after
         var accountId: String? = null
-        repeat(MAX_PAGES_PER_FETCH) { index ->
-            val reply = transport.messages(offset)
-            if (index == 0) {
+        var first = true
+        repeat(MAX_PAGES_PER_FETCH) {
+            val reply = transport.messages(after)
+            if (first) {
+                first = false
                 accountId = reply.accountId
-                // The place was kept for another account's rows: these start from the oldest.
+                // The place was kept for another account's rows: these start from the oldest,
+                // and the request just made counts against this fetch like any other.
                 if (resume != null && resume.accountId != accountId) {
                     resumeAt = null
-                    if (offset != 0) return unreadFromServer()
+                    if (after != null) {
+                        after = null
+                        first = true
+                        return@repeat
+                    }
                 }
             } else if (reply.accountId != accountId) {
                 return null
             }
             val page = RemoteMessage.parsePage(reply.body) ?: return null
             val unread = RemoteMessage.unread(page.messages, synchronized(messageLock) { shown })
-            // Counted in rows as the server sent them, usable or not: that is what its offset counts.
+            // Counted in rows as the server sent them, usable or not: that is what its limit counts.
             val full = page.rows >= RemoteMessage.PAGE_SIZE
             if (unread.isNotEmpty() || !full) {
                 // Found, or the end. Either way the next fetch starts over from the oldest row:
-                // rows expire, which moves every later one up, so a kept place is only ever
-                // trusted for the one walk it belongs to.
+                // what was found is still unread until its card is dismissed.
                 resumeAt = null
                 return Fetched(unread, accountId, more = full)
             }
-            offset += page.rows
+            // A full page with no row to carry on from, or one that ends where it began, cannot
+            // be walked past. Not an answer: what is on screen stays.
+            val last = page.last?.takeIf { it != after } ?: return null
+            after = last
         }
-        resumeAt = Resume(offset, accountId)
+        // Only a walk that got somewhere, as the account it ended as, is worth carrying on.
+        resumeAt = after?.takeIf { !first }?.let { Resume(it, accountId) }
         return Fetched(emptyList(), accountId, more = true)
     }
 

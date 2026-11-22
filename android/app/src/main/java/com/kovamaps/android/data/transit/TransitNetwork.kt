@@ -36,6 +36,8 @@ data class TransitStop(
     val key: String get() = "$agency:$stopId"
     val coordinate: LatLng get() = LatLng(latitude, longitude)
     val isBus: Boolean get() = mode == "bus"
+    /** False for a row whose position is not a place on Earth; such a row is never drawn or kept. */
+    val hasUsablePosition: Boolean get() = TransitNetwork.isUsable(latitude, longitude)
 }
 
 /** A rail line from `transit_lines` (trains, metros, streetcars, people movers, ferries). */
@@ -52,9 +54,13 @@ data class TransitLine(
 ) {
     val key: String get() = "$agency:$lineId"
 
-    /** Built once; a pair with fewer than two numbers is dropped, as on iOS. */
+    /**
+     * Built once; a pair with fewer than two numbers is dropped, as on iOS, and so is one that
+     * is not a place on Earth (a latitude of 2,854, the two numbers swapped the wrong way for
+     * the western hemisphere): one such point would send the line off across the map.
+     */
     @Transient
-    val coordinates: List<LatLng> = path.mapNotNull { if (it.size >= 2) LatLng(it[1], it[0]) else null }
+    val coordinates: List<LatLng> = path.mapNotNull { if (it.size >= 2 && TransitNetwork.isUsable(it[1], it[0])) LatLng(it[1], it[0]) else null }
 }
 
 /** Where a feature is backed by data that only exists for one area. */
@@ -186,6 +192,10 @@ object TransitNetwork {
         else -> 2.5f
     }
 
+    /** A real position: both numbers finite, latitude within ±90 and longitude within ±180. */
+    fun isUsable(latitude: Double, longitude: Double): Boolean =
+        latitude.isFinite() && longitude.isFinite() && latitude in -90.0..90.0 && longitude in -180.0..180.0
+
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true; isLenient = true }
 
     /**
@@ -199,16 +209,18 @@ object TransitNetwork {
      * Rows as PostgREST sends them. A reply that is not a list throws (so it is never cached),
      * and so does one with rows but not a single usable one ([UnusableReply]); `[]` is a real
      * answer and gives an empty list. A single malformed row is skipped rather than costing the
-     * whole square. Rows repeating a unique pair keep the first.
+     * whole square, and a row whose position is not on Earth ([isUsable]) is malformed like any
+     * other. Rows repeating a unique pair keep the first.
      */
     fun parseStops(text: String): List<TransitStop> {
         val rows = json.parseToJsonElement(text) as JsonArray
         val stops = rows.mapNotNull { runCatching { json.decodeFromJsonElement<TransitStop>(it) }.getOrNull() }
+            .filter { it.hasUsablePosition }
         if (stops.isEmpty() && rows.isNotEmpty()) throw UnusableReply(rows.size)
         return stops.distinctBy { it.key }
     }
 
-    /** As [parseStops]; a line with fewer than two points cannot be drawn and counts as unusable. */
+    /** As [parseStops]; a line with fewer than two usable points cannot be drawn and counts as unusable. */
     fun parseLines(text: String): List<TransitLine> {
         val rows = json.parseToJsonElement(text) as JsonArray
         val lines = rows.mapNotNull { runCatching { json.decodeFromJsonElement<TransitLine>(it) }.getOrNull() }

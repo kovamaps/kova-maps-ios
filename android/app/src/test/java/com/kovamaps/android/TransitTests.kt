@@ -2,6 +2,7 @@ package com.kovamaps.android
 
 import com.kovamaps.android.data.geo.Geo
 import com.kovamaps.android.data.model.LatLng
+import com.kovamaps.android.data.transit.MtaBusStop
 import com.kovamaps.android.data.transit.MtaBuses
 import com.kovamaps.android.data.transit.MtaRail
 import com.kovamaps.android.data.transit.MtaTransit
@@ -1052,7 +1053,132 @@ class TransitTests {
         assertEquals(2, db.urls.size)
     }
 
+    @Test fun aPositionThatIsNotOnEarthIsNotAStopOrAPointOfALine() {
+        assertTrue(TransitNetwork.isUsable(90.0, -180.0))
+        assertTrue(TransitNetwork.isUsable(-90.0, 180.0))
+        for ((lat, lng) in listOf(90.0001 to 0.0, -91.0 to 0.0, 0.0 to 180.5, 0.0 to -200.0, 2854.0 to -81.38, Double.NaN to 0.0, 0.0 to Double.POSITIVE_INFINITY)) {
+            assertFalse("$lat, $lng", TransitNetwork.isUsable(lat, lng))
+        }
+        fun stop(id: String, lat: String, lng: String) = """{"agency":"lynx","stop_id":"$id","name":"Stop $id","latitude":$lat,"longitude":$lng,"mode":"bus"}"""
+        // Rows off the Earth are skipped like any other malformed row; the good one is still a square.
+        val mixed = "[${stop("1", "2854.0", "-81.38")},${stop("2", "28.54", "-81.38")},${stop("3", "28.54", "-181.0")},${stop("4", "-90.5", "10")},${stop("5", "1e999", "10")}]"
+        assertEquals(listOf("lynx:2"), TransitNetwork.parseStops(mixed).map { it.key })
+        // Rows, and not one of them a place: a broken reply, not an empty square.
+        val offEarth = "[${stop("1", "2854.0", "-81.38")},${stop("3", "28.54", "-181.0")}]"
+        assertTrue(runCatching { TransitNetwork.parseStops(offEarth) }.exceptionOrNull() is TransitNetwork.UnusableReply)
+
+        fun line(id: String, path: String) = """{"agency":"hart","line_id":"$id","name":"L","mode":"tram","path":$path}"""
+        // A bad point is dropped from its line; a line left with fewer than two cannot be drawn.
+        val lines = TransitNetwork.parseLines("[${line("a", "[[-82.45,27.95],[-82.45,279.5],[-182.44,27.96],[-82.43,27.97]]")},${line("b", "[[-82.45,27.95],[27.95,-182.45]]")}]")
+        assertEquals(listOf("hart:a"), lines.map { it.key })
+        assertEquals(listOf(LatLng(27.95, -82.45), LatLng(27.97, -82.43)), lines.single().coordinates)
+        // Latitude and longitude the wrong way round, for every point: nothing to draw.
+        val swapped = "[${line("a", "[[27.95,-182.45],[27.96,-182.44]]")},${line("b", "[[27.95,95.0],[27.96,96.0]]")}]"
+        assertTrue(runCatching { TransitNetwork.parseLines(swapped) }.exceptionOrNull() is TransitNetwork.UnusableReply)
+
+        // A good copy on disk, past its week. The database now answers with rows that are all
+        // off the Earth: the copy stays on screen and on disk, and the square cools down.
+        val db = FakeDatabase()
+        db.clock = System.currentTimeMillis()
+        db.directory().cameraChanged(orlando, 20_000.0, enabled = true)
+        val copies = db.cacheDir.listFiles()!!.associate { it.name to it.readText() }
+        assertEquals(2, copies.size)
+        db.cacheDir.listFiles()!!.forEach { it.setLastModified(db.clock - 8L * 24 * 3600 * 1000) }
+        db.stops = offEarth.replace("\"mode\":\"bus\"", "\"mode\":\"rail\"")
+        db.lines = swapped
+        val nextLaunch = db.directory()
+        nextLaunch.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals("it did ask", 4, db.urls.size)
+        assertEquals(2, nextLaunch.state.value.stations.size)
+        assertEquals(2, nextLaunch.state.value.lines.size)
+        assertEquals("the good copy is not overwritten", copies, db.cacheDir.listFiles()!!.associate { it.name to it.readText() })
+        nextLaunch.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals("a failed square, cooling down", 4, db.urls.size)
+
+        // And with nothing on disk it is no square at all: nothing drawn, nothing kept.
+        val fresh = FakeDatabase()
+        fresh.stops = db.stops
+        fresh.lines = swapped
+        val first = fresh.directory()
+        first.cameraChanged(orlando, 20_000.0, enabled = true)
+        assertEquals(RegionalTransit.EMPTY, first.state.value)
+        assertEquals(0, fresh.cacheDir.listFiles()!!.size)
+    }
+
     // MARK: Where New York's data meets the database's
+
+    private fun north(metres: Double, east: Double = 0.0) =
+        LatLng(timesSquare.latitude + metres / 111_320.0, timesSquare.longitude + east / (111_320.0 * Math.cos(Math.toRadians(timesSquare.latitude))))
+
+    private fun regionalBus(id: String, name: String, position: LatLng) =
+        TransitStop("njt", "NJ Transit", id, name, position.latitude, position.longitude, "bus", listOf("1"))
+
+    @Test fun aStopBothSourcesCarryIsCountedOnceBeforeTheCapSoANearerStopKeepsItsPlace() {
+        // 1,000 m up: 14 bus stops at most, within 700 m.
+        val limit = TransitNetwork.busStopLimit(1_000.0)
+        assertEquals(14, limit)
+        // New York's file has one stop here, 120 m out. The database has its own row for it,
+        // 25 m nearer the middle of the map, thirteen stops nearer still, and one more at 100 m.
+        val mta = MtaBuses(listOf(MtaBusStop("A", "Main St/1 Av", north(120.0), listOf("M1"))))
+        val regional = RegionalTransit(
+            busStops = (1..13).map { regionalBus("u$it", "Stop $it", north(it * 7.0)) } +
+                regionalBus("dupA", "MAIN ST/1 AV", north(95.0)) +
+                regionalBus("near", "Elm St", north(100.0)),
+        )
+        val scene = TransitPlanner.scene(timesSquare, 1_000.0, null, mta, regional)
+        // Cut to 14 before the repeat was found, the database's list ended on its copy of A and
+        // "Elm St" never got a look in, though it is nearer than A itself.
+        assertEquals((1..13).map { "bus:njt:u$it" } + "bus:njt:near", scene.busStops.map { it.key })
+        assertEquals(limit, scene.busStops.size)
+        assertTrue("the repeat is not drawn in A's place either", scene.busStops.none { it.key == "bus:njt:dupA" })
+
+        // With room for all, A is drawn once, as New York's record.
+        val roomy = TransitPlanner.scene(timesSquare, 1_000.0, null, mta, regional.copy(busStops = regional.busStops.drop(5)))
+        assertEquals(10, roomy.busStops.size)
+        assertEquals("mtabus:A", roomy.busStops.last().key)
+        assertTrue(roomy.busStops.none { it.key == "bus:njt:dupA" })
+
+        // The stations go through the same merge: a row for a station New York already draws adds nothing.
+        fun station(id: String, name: String, position: LatLng) = TransitStop("njt", "NJ Transit", id, name, position.latitude, position.longitude, "rail")
+        val nearestSubway = rail.stations.minBy { Geo.distance(timesSquare, it.coordinate) }
+        val alone = TransitPlanner.scene(timesSquare, 800.0, rail, null, RegionalTransit.EMPTY).stations
+        val withRepeat = TransitPlanner.scene(
+            timesSquare, 800.0, rail, null,
+            RegionalTransit(stations = listOf(station("dup", nearestSubway.name, nearestSubway.coordinate))),
+        ).stations
+        assertEquals("a row for a station New York already draws changes nothing", alone, withRepeat)
+    }
+
+    @Test fun oneStopStandsForOneRepeatSoTwoPlatformsNearItAreNotBothTakenForIt() {
+        // New York's file: one stop called "Bus Terminal". The database: two platforms of that
+        // name, 10 m and 20 m from it. The nearer is the same stop; the farther is another platform.
+        val mta = MtaBuses(listOf(MtaBusStop("T", "Bus Terminal", north(50.0), listOf("M1"))))
+        val regional = RegionalTransit(
+            busStops = listOf(
+                regionalBus("p2", "Bus Terminal", north(50.0, 20.0)),
+                regionalBus("p1", "BUS TERMINAL", north(50.0, 10.0)),
+            ),
+        )
+        val scene = TransitPlanner.scene(timesSquare, 800.0, null, mta, regional)
+        assertEquals(setOf("mtabus:T", "bus:njt:p2"), scene.busStops.map { it.key }.toSet())
+
+        // Two of New York's stops, two of the database's, in a row 12 m apart: each of ours
+        // pairs with one of theirs, the closest pairs first, and none is left over or lost.
+        val pairs = TransitPlanner.scene(
+            timesSquare, 800.0, null,
+            MtaBuses(listOf(MtaBusStop("a", "Gate", north(60.0, 0.0), emptyList()), MtaBusStop("b", "Gate", north(60.0, 24.0), emptyList()))),
+            RegionalTransit(busStops = listOf(regionalBus("x", "Gate", north(60.0, 12.0)), regionalBus("y", "Gate", north(60.0, 30.0)))),
+        )
+        // b-y are 6 m apart and pair first; a then takes x, 12 m away, though x is also within reach of b.
+        assertEquals(setOf("mtabus:a", "mtabus:b"), pairs.busStops.map { it.key }.toSet())
+
+        // Three platforms round one stop: one is the stop, two are drawn.
+        val three = TransitPlanner.scene(
+            timesSquare, 800.0, null, mta,
+            RegionalTransit(busStops = (1..3).map { regionalBus("p$it", "Bus Terminal", north(50.0, it * 8.0)) }),
+        )
+        assertEquals(setOf("mtabus:T", "bus:njt:p2", "bus:njt:p3"), three.busStops.map { it.key }.toSet())
+    }
 
     @Test fun onlyAStopBothSourcesCarryIsDrawnOnceAndTheFirstSourcesRecordWins() {
         val center = timesSquare
