@@ -60,6 +60,8 @@ data class RemoteState(
     val config: RemoteConfig = RemoteConfig.NORMAL,
     /** True once Tower has answered during this launch. The copy on disk can be days old. */
     val confirmedThisLaunch: Boolean = false,
+    /** Tower has said, this launch, what maintenance is. Until then a maintenance flag pauses and gates nothing. */
+    val maintenanceConfirmed: Boolean = false,
     /** Messages not yet shown on this device, oldest first. */
     val pendingMessages: List<RemoteMessage> = emptyList(),
     /**
@@ -74,7 +76,7 @@ data class RemoteState(
     enum class Gate { UPDATE, MAINTENANCE }
 
     fun gate(appVersion: String, navigating: Boolean): Gate? =
-        gate(config, appVersion, confirmedThisLaunch, navigating)
+        gate(if (maintenanceConfirmed) config else config.withoutMaintenance(), appVersion, confirmedThisLaunch, navigating)
 
     /** The "update available" nudge, until dismissed for this particular latest version. */
     fun showsUpdateNudge(appVersion: String, navigating: Boolean): Boolean =
@@ -209,8 +211,12 @@ class RemoteConfigService(
      */
     private fun apply(reply: RemoteConfig.Companion.Reply) {
         val confirmed = _state.value.confirmedThisLaunch || reply.parsedKeys > 0
-        RemoteFlags.set(reply.config, confirmed)
-        _state.update { it.copy(config = reply.config, confirmedThisLaunch = confirmed) }
+        // Maintenance needs Tower's own word on maintenance this launch: a reply whose
+        // maintenance row was unreadable kept the cached value, and another row parsing does not
+        // vouch for it. Once confirmed this launch it stays so through a later broken row.
+        val maintenanceConfirmed = _state.value.maintenanceConfirmed || (reply.parsedKeys > 0 && reply.maintenanceRead)
+        RemoteFlags.set(reply.config, maintenanceConfirmed)
+        _state.update { it.copy(config = reply.config, confirmedThisLaunch = confirmed, maintenanceConfirmed = maintenanceConfirmed) }
         // The config in force, not the raw text: a broken row must not replace a good one on disk.
         val text = RemoteConfig.encode(reply.config)
         if (text.length <= MAX_CACHED_CHARS) storage.put(KEY_CONFIG, text)

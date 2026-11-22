@@ -29,8 +29,12 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
  * Favorites and recents on this device, plus the per-account sync base. One JSON blob per key,
  * same shape the other editions use, so the sync row needs no translation.
  */
-class LocalStore(context: Context, private val scope: CoroutineScope) {
-    private val dataStore = context.dataStore
+class LocalStore(
+    context: Context,
+    private val scope: CoroutineScope,
+    /** The app's one store by default; a test hands in its own so it shares no file or thread with another. */
+    private val dataStore: DataStore<Preferences> = context.dataStore,
+) {
     private val json = Json { ignoreUnknownKeys = true; explicitNulls = false; encodeDefaults = true }
 
     private val _favorites = MutableStateFlow<List<FavoritePlace>>(emptyList())

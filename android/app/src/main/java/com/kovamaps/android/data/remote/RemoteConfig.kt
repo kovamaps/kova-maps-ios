@@ -141,6 +141,10 @@ data class RemoteConfig(
      * maintenance flag read from the copy on disk pauses nothing until Tower repeats it during
      * this launch (see [RemoteFlags]). An explicit `false` switch applies either way.
      */
+    /** This config with maintenance off everywhere: what an unconfirmed maintenance flag amounts to. */
+    fun withoutMaintenance(): RemoteConfig =
+        copy(globalMaintenance = Maintenance(), platformOverride = platformOverride?.copy(maintenance = Maintenance()))
+
     fun allows(feature: Feature, maintenanceConfirmed: Boolean = true): Boolean {
         if (maintenanceConfirmed && feature.pausesInMaintenance && maintenance.enabled) return false
         if (feature.key in disabledFeatures) return false
@@ -176,6 +180,12 @@ data class RemoteConfig(
             val config: RemoteConfig,
             /** How many known keys were read whole, with nothing kept from the last good copy. */
             val parsedKeys: Int,
+            /**
+             * Whether what this reply says about maintenance is Tower's own word: false when the
+             * `maintenance` row, or the platform entry's maintenance, did not parse and the last
+             * good value was kept in its place. A kept value is as unconfirmed as the cache it came from.
+             */
+            val maintenanceRead: Boolean = true,
         )
 
         /** [parseReply] with nothing to fall back on: a key that does not parse takes its default. */
@@ -197,6 +207,7 @@ data class RemoteConfig(
             var config = RemoteConfig()
             // Per key: true when the row was read whole, false when anything in it was kept.
             val readWhole = HashMap<String, Boolean>()
+            var maintenanceKept = false
             for (row in rows) {
                 val obj = row as? JsonObject ?: continue
                 val key = obj["key"].string() ?: continue
@@ -218,10 +229,10 @@ data class RemoteConfig(
                         val entry = own as? JsonObject
                         config.copy(
                             platformOverride = when {
-                                value == null -> last.platformOverride.kept()
+                                value == null -> last.platformOverride.kept().also { maintenanceKept = true }
                                 // No entry for Android: the global values stand.
                                 own == null || own is JsonNull -> null
-                                entry == null -> last.platformOverride.kept()
+                                entry == null -> last.platformOverride.kept().also { maintenanceKept = true }
                                 else -> {
                                     val before = last.platformOverride ?: PlatformOverride()
                                     // Each piece on its own: missing is its default, broken keeps the last good one.
@@ -234,7 +245,14 @@ data class RemoteConfig(
                                         disabledFeatures = piece("features", emptySet(), before.disabledFeatures) { f ->
                                             switches(f, before.disabledFeatures).also { if (!it.whole) whole = false }.off
                                         },
-                                        maintenance = piece("maintenance", Maintenance(), before.maintenance, ::maintenance),
+                                        maintenance = run {
+                                            val soFar = whole
+                                            whole = true
+                                            piece("maintenance", Maintenance(), before.maintenance, ::maintenance).also {
+                                                if (!whole) maintenanceKept = true
+                                                whole = whole && soFar
+                                            }
+                                        },
                                         announcement = piece("announcement", Announcement(), before.announcement, ::announcement),
                                     )
                                 }
@@ -244,8 +262,9 @@ data class RemoteConfig(
                     else -> continue
                 }
                 readWhole[key] = whole
+                if (key == "maintenance" && !whole) maintenanceKept = true
             }
-            return Reply(config, readWhole.count { it.value })
+            return Reply(config, readWhole.count { it.value }, maintenanceRead = !maintenanceKept)
         }
 
         private fun minimumVersion(value: JsonObject): MinimumVersion? {

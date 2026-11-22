@@ -94,7 +94,12 @@ class RemoteGateTests {
 
     /** A coordinator whose account is signed in and whose local data differs from the (empty) server, so a full pass pushes. */
     private suspend fun TestScope.coordinator(backend: FakeBackend): SyncCoordinator {
-        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope)
+        // Its own store, on this test's own scheduler: the app's store lives on real IO threads
+        // and is shared with every other test in the process (the car tests leave it running),
+        // which made this setup stall, and time out, on a busy machine.
+        val file = java.io.File.createTempFile("kova-sync-test", ".preferences_pb").also { it.delete(); it.deleteOnExit() }
+        val dataStore = androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, dataStore)
         store.loaded.first { it }
         // A place no earlier test (the store's file outlives a test) has ever synced.
         store.toggleFavorite("Home ${java.util.UUID.randomUUID()}", "1 Main St", LatLng(40.7, -74.0))
@@ -132,12 +137,16 @@ class RemoteGateTests {
         assertEquals(1, backend.pulls)
         assertEquals(0, backend.pushes)
 
-        // While it stays off nothing starts at all; switched back on, the next pass finishes the job.
+        // While it stays off nothing starts at all.
         sync.sync()
         assertEquals(1, backend.pulls)
-        RemoteFlags.set(RemoteConfig.NORMAL)
+        // Switched back on, a pass starts by itself and finishes the job: no edit or return to the app needed.
         backend.pullGate = null
-        sync.sync()
+        RemoteFlags.set(RemoteConfig.NORMAL)
+        // The pass runs on its own; wait for it in real time, with a limit, so a miss fails fast and clearly.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(10_000) { while (backend.pushes < 1) kotlinx.coroutines.delay(10) }
+        }
         assertEquals(2, backend.pulls)
         assertEquals(1, backend.pushes)
     }

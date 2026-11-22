@@ -9,6 +9,10 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -59,6 +63,13 @@ class SyncCoordinator(
         }
         scope.launch {
             store.changes.debounce(2_000).collect { sync() }
+        }
+        // When Tower turns sync back on, what was edited during the pause goes up at once
+        // instead of waiting for the next edit or the next return to the app.
+        scope.launch {
+            com.kovamaps.android.data.remote.RemoteFlags.changes
+                .map { com.kovamaps.android.data.remote.RemoteFlags.allows(com.kovamaps.android.data.remote.RemoteConfig.Feature.SYNC) }
+                .distinctUntilChanged().drop(1).filter { it }.collect { sync() }
         }
     }
 

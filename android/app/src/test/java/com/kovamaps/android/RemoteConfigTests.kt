@@ -1076,4 +1076,18 @@ class RemoteConfigTests {
         advanceUntilIdle()
         assertEquals(3, service.state.value.pendingMessages.size)
     }
+
+    @Test fun aKeptMaintenanceFlagIsNotTowersWordEvenWhenAnotherRowParses() {
+        val cached = RemoteConfig.parse("""[{"key":"maintenance","value":{"enabled":true,"message":"Back soon"}}]""")!!
+        assertTrue(cached.maintenance.enabled)
+        // This launch the maintenance row is broken, and another row is fine.
+        val reply = RemoteConfig.parseReply("""[{"key":"maintenance","value":[]},{"key":"features","value":{"sync":true}}]""", cached)!!
+        assertTrue(reply.config.maintenance.enabled) // the last good value is kept
+        assertTrue(reply.parsedKeys > 0)
+        assertFalse(reply.maintenanceRead) // but it is not confirmed by this reply
+        assertFalse(reply.config.withoutMaintenance().maintenance.enabled)
+        // A whole maintenance row is Tower's word; so is a reply that leaves maintenance at its default.
+        assertTrue(RemoteConfig.parseReply("""[{"key":"maintenance","value":{"enabled":true,"message":"x"}}]""", cached)!!.maintenanceRead)
+        assertTrue(RemoteConfig.parseReply("""[{"key":"features","value":{"sync":true}}]""", cached)!!.maintenanceRead)
+    }
 }
