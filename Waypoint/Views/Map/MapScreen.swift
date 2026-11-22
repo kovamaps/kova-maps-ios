@@ -1243,7 +1243,7 @@ struct MapScreen: View {
             puck: puckState,
             liveRoute: liveRoute,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
-            hidesStylePlaces: drawsVenuePlaces || drawsStreetPlaces,
+            hidesStylePlaces: drawsVenuePlaces || drawsStreetPlaces || drawsAirportGround,
             glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion,
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
@@ -1280,6 +1280,7 @@ struct MapScreen: View {
             onSelectPlace: { searchViewModel.selectMapItem($0) },
             onIndoorData: { floors, structures in
                 airportIndoor.update(floors: floors, structures: structures, center: mapCenter)
+                if indoor.mapboxDrawsPlan != airportIndoor.isShowing { indoor.mapboxDrawsPlan = airportIndoor.isShowing }
                 // Any airport Mapbox maps inside gets a directory and a Browse button, listed
                 // or not: the building names carry the airport code.
                 indoor.airportHint = airportIndoor.structure.flatMap {
@@ -1315,7 +1316,7 @@ struct MapScreen: View {
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { DuoStatusBar.reassert() } }
         .sheet(isPresented: $isShowingVenueDirectory) {
-            IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.pois) { poi in
+            IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs) { poi in
                 if !poi.floors.contains(indoor.selectedLevel ?? .nan), let level = poi.floors.first { indoor.selectedLevel = level }
                 flyCamera(to: poi.coordinate, distance: 220)
             }
@@ -1339,6 +1340,16 @@ struct MapScreen: View {
             // A mall, a district, a park: no floor plan, so its places are named on the map.
             IndoorMapLayers(features: [], badges: indoor.venuePlaceLabels.badges,
                             dots: indoor.venuePlaceLabels.dots, isDark: colorScheme == .dark) { poi in
+                let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
+                item.name = poi.name
+                searchViewModel.selectMapItem(item)
+            }
+        }
+        if drawsAirportGround {
+            // Outside the terminals: garages, AirTrain stops, pick-up curbs and rental cars,
+            // named the way Apple Maps names them around an airport.
+            let labels = indoor.groundPlaceLabels
+            IndoorMapLayers(features: [], badges: labels.badges, dots: labels.dots, isDark: colorScheme == .dark) { poi in
                 let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
                 item.name = poi.name
                 searchViewModel.selectMapItem(item)
@@ -1789,6 +1800,14 @@ struct MapScreen: View {
             && !navigationViewModel.isActive && !directionsViewModel.isActive
             // The Transit map is for stops and lines; a mall's shops come back with Explore.
             && mapMode != .transit
+    }
+
+    /// An airport's garages, stations and pick-up points: not over a route or a trip, and not on
+    /// the Transit or Satellite maps, which carry no place labels. The style's own parking and
+    /// station labels step aside for these (`hidesStylePlaces`), so nothing is named twice.
+    private var drawsAirportGround: Bool {
+        indoor.isAtAirport && !navigationViewModel.isActive && !directionsViewModel.isActive
+            && mapMode != .transit && mapMode != .satellite
     }
 
     /// Whether the map may name storefronts itself: not in a venue (which names its own), not

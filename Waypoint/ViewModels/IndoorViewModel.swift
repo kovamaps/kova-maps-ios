@@ -60,9 +60,14 @@ final class IndoorViewModel {
     var drawsOwnFloorPlan: Bool {
         switch IndoorRendering.current {
         case .appleMapKit: isShowing && applePlacesLoaded && !appleDrawsVenue
-        case .mapboxAirports: isShowing && !(knownVenue?.usesMapboxPlan ?? false)
+        case .mapboxAirports: isShowing && !mapboxDrawsPlan && !(knownVenue?.usesMapboxPlan ?? false)
         }
     }
+
+    /// Set by the map while Mapbox's own floor plan is on screen. Whatever the venue list says,
+    /// two plans must never draw over each other: SFO is listed without a Mapbox plan, yet on
+    /// 2026-11-22 Mapbox's tiles had one, and ours drew on top of it.
+    var mapboxDrawsPlan = false
 
     /// The listed venue under the camera — what "Browse" offers even where OpenStreetMap has no
     /// floor plan to find it by.
@@ -87,10 +92,33 @@ final class IndoorViewModel {
     /// Every named gate in the loaded map cells, whichever terminal outline it falls in.
     private(set) var nearbyGates: [IndoorPOI] = []
 
+    /// Outside the terminals: garages and lots, rental cars, AirTrain and rail stations, bus
+    /// stations, taxi ranks and pick-up curbs, from every loaded cell. Only airports show them
+    /// (`groundPlaceLabels`); a taxi rank on a city street isn't a venue's.
+    private(set) var groundPlaces: [IndoorPOI] = []
+
+    /// Whether the camera is at an airport: listed, or found from Mapbox's terminal names.
+    var isAtAirport: Bool { knownVenue?.isAirport ?? false }
+
+    /// The airport's ground places, thinned like any other labels. Shown with or without a floor
+    /// plan: they're outside it, and they're what you look for arriving by car or train.
+    var groundPlaceLabels: (badges: [IndoorPOI], dots: [IndoorPOI]) {
+        guard isAtAirport else { return ([], []) }
+        return Self.declutter(groundPlaces, cameraDistance: zoomDistance)
+    }
+
+    /// The directory: the terminal's places, plus how to get in and out at an airport.
+    var directoryPOIs: [IndoorPOI] {
+        guard isAtAirport else { return pois }
+        // Apple's "Terminal 4" (the building) doesn't stand in for the AirTrain stop of that name.
+        let listed = Set(pois.map { "\($0.category.rawValue)|\($0.name)" })
+        return pois + groundPlaces.filter { !listed.contains("\($0.category.rawValue)|\($0.name)") }
+    }
+
     var visibleFeatures: [IndoorFeature] {
         guard let selectedLevel else { return [] }
         return features.filter {
-            ($0.kind == .footprint || $0.levels.contains(selectedLevel)) && $0.coordinates.count > 1
+            $0.kind != .landside && ($0.kind == .footprint || $0.levels.contains(selectedLevel)) && $0.coordinates.count > 1
         }
     }
 
@@ -103,8 +131,10 @@ final class IndoorViewModel {
         // Maps; from further out they're a grey speckle over the shops people are looking for.
         let showsServices = zoomDistance < 320
         return pois.filter {
-            ($0.floors.contains(selectedLevel))
-                && (showsServices || ![.service, .other, .restroom, .info].contains($0.category))
+            // A gate mapped with no floor is still at its stand: its tag shows on every floor
+            // rather than vanishing from the plan.
+            ($0.floors.contains(selectedLevel) || ($0.category == .gate && $0.floors.isEmpty))
+                && (showsServices || !$0.category.isMinor)
         }
     }
 
@@ -122,7 +152,7 @@ final class IndoorViewModel {
     /// Names for what people come for; plain dots for services until you're close.
     static func venueLabels(_ pois: [IndoorPOI], cameraDistance: Double) -> (badges: [IndoorPOI], dots: [IndoorPOI]) {
         let showsServices = cameraDistance < 320
-        let shown = pois.filter { showsServices || ![.service, .other, .restroom, .info].contains($0.category) }
+        let shown = pois.filter { showsServices || !$0.category.isMinor }
         return declutter(shown, cameraDistance: cameraDistance)
     }
 
@@ -162,8 +192,8 @@ final class IndoorViewModel {
 
     private static func priority(_ poi: IndoorPOI) -> Int {
         switch poi.category {
-        case .food, .shop, .attraction: poi.isProminent ? 0 : 2
-        case .transit: 1
+        case .food, .shop, .attraction, .lounge: poi.isProminent ? 0 : 2
+        case .transit, .security, .baggage, .checkIn, .ground, .parking: 1
         case .restroom, .info: 3
         default: 4
         }
@@ -197,6 +227,7 @@ final class IndoorViewModel {
             loadTask = nil
             lastCell = nil
             reset()
+            if !groundPlaces.isEmpty { groundPlaces = [] }
             return
         }
         let cell = IndoorMapService.Cell(center)
@@ -205,13 +236,14 @@ final class IndoorViewModel {
             loadGeneration += 1
             let generation = loadGeneration
             loadTask?.cancel()
+            let landside = isAtAirport
             loadTask = Task { [service] in
                 var loaded = await service.hasLoaded(cell)
                 var attempt = 0
                 while !loaded, attempt < 3, !Task.isCancelled {
                     if attempt > 0 { try? await Task.sleep(for: .seconds(Double(attempt) * 3)) }
                     guard !Task.isCancelled else { return }
-                    loaded = await service.load(cell)
+                    loaded = await service.load(cell, includesLandside: landside)
                     attempt += 1
                 }
                 let neighbours = IndoorMapService.neighbours(of: cell)
@@ -236,8 +268,9 @@ final class IndoorViewModel {
     static func selectVenue(in all: [IndoorFeature], around center: CLLocationCoordinate2D,
                             radius: Double) -> (footprint: IndoorFeature, contents: [IndoorFeature])? {
         let candidates = all.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }.compactMap { footprint -> (IndoorFeature, [IndoorFeature], Double)? in
-            let contents = all.filter { $0.kind != .footprint && contains(footprint.coordinates, $0.centroid) }
-            guard contents.count >= minimumFeatures else { return nil }
+            let contents = all.filter { $0.kind != .footprint && $0.kind != .landside && isInside(footprint.coordinates, $0) }
+            // Lifts are mapped on every floor of every building; they don't make one a venue.
+            guard contents.filter({ $0.subtype != "elevator" }).count >= minimumFeatures else { return nil }
             let distance = contains(footprint.coordinates, center) ? 0 : boundaryDistance(footprint.coordinates, to: center)
             guard distance <= radius else { return nil }
             return (footprint, contents, distance)
@@ -246,6 +279,14 @@ final class IndoorViewModel {
             $0.2 == $1.2 ? area(of: $0.0.coordinates) < area(of: $1.0.coordinates) : $0.2 < $1.2
         }) else { return nil }
         return (best.0, best.1)
+    }
+
+    /// Inside, or a point standing on the outline itself: BOS's Terminal A satellite gates are
+    /// mapped exactly on its wall, where an even-odd test can fall either way.
+    static func isInside(_ ring: [CLLocationCoordinate2D], _ feature: IndoorFeature) -> Bool {
+        let point = feature.centroid
+        if contains(ring, point) { return true }
+        return feature.coordinates.count == 1 && boundaryDistance(ring, to: point) < 1.5
     }
 
     private static func boundaryDistance(_ ring: [CLLocationCoordinate2D], to point: CLLocationCoordinate2D) -> Double {
@@ -275,6 +316,8 @@ final class IndoorViewModel {
                              level: feature.levels.first, coordinate: feature.centroid)
         }
         if gates.map(\.id) != nearbyGates.map(\.id) { nearbyGates = gates }
+        let ground = Self.groundPlaces(in: unique)
+        if ground.map(\.id) != groundPlaces.map(\.id) { groundPlaces = ground }
         guard let venue = Self.selectVenue(in: unique, around: center, radius: Self.venueRadius(forCameraDistance: distance)) else {
             // Only clear what an OpenStreetMap venue left behind; resetting on every camera move
             // would cancel the Apple search below before it ever finished.
@@ -285,7 +328,7 @@ final class IndoorViewModel {
                 // their own floor, and their neighbours'.
                 let boundary = Self.venueSearchArea(for: knownVenue).boundary
                 let loose = unique.filter {
-                    $0.kind != .footprint && !$0.levels.isEmpty && Self.contains(boundary, $0.centroid)
+                    $0.kind != .footprint && $0.kind != .landside && !$0.levels.isEmpty && Self.contains(boundary, $0.centroid)
                 }
                 if loose.map(\.id) != looseFeatures.map(\.id) {
                     looseFeatures = loose
@@ -322,10 +365,65 @@ final class IndoorViewModel {
         }
     }
 
+    /// Named ground places, one per name within a short walk: a garage is often both an outline
+    /// and a point, and a station both a node and its building.
+    static func groundPlaces(in features: [IndoorFeature]) -> [IndoorPOI] {
+        var kept: [IndoorPOI] = []
+        for feature in features where feature.kind == .landside {
+            let kind = IndoorMapParsing.Landside(rawValue: feature.subtype ?? "")
+            // An unnamed taxi rank or pick-up point is still a real place to stand.
+            let fallback: String? = switch kind {
+            case .taxi: "Taxi"
+            case .pickup: "Pick-up"
+            case .carRental: "Rental Cars"
+            case .garage: "Parking Garage"
+            default: nil
+            }
+            guard let name = feature.name.flatMap({ $0.isEmpty ? nil : $0 }) ?? fallback,
+                  !isBehindTheScenes(name) else { continue }
+            // An outline's name goes inside it; a curb mapped as a line, on the line.
+            let coordinate = feature.isArea ? Self.labelPoint(of: feature.coordinates)
+                : feature.coordinates[feature.coordinates.count / 2]
+            let category = IndoorPOI.category(osmKind: .landside, subtype: feature.subtype)
+            let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+            // SFO's "Garage A" is both a car park and the AirTrain stop beside it: same name,
+            // different places, so only the same kind of place merges.
+            if kept.contains(where: { $0.name == name && $0.category == category
+                && CLLocation(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude).distance(from: here) < 150 }) {
+                continue
+            }
+            kept.append(IndoorPOI(id: "ground:\(feature.id)", name: name, category: category,
+                                  level: nil, coordinate: coordinate, hint: feature.subtype))
+        }
+        return kept
+    }
+
+    /// Lots no traveller parks in: the impound, staff parking, the ride-hail drivers' holding lot.
+    /// Mapped data seldom says `access=private` for these, but the name always does.
+    static func isBehindTheScenes(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return ["impound", "employee", "staff", "police", "rikers", "staging", "hold lot", "holding lot",
+                "livery", "crew", "authorized", "contractor", "(closed)", "closed)", "equipment", "tow ",
+                "towing", "cargo", "permit"].contains { lower.contains($0) }
+    }
+
+    /// Where an outline's name goes: its centroid when that's inside it, else the vertex average
+    /// nudged to the nearest corner (an L-shaped garage's centroid can sit in the road).
+    static func labelPoint(of ring: [CLLocationCoordinate2D]) -> CLLocationCoordinate2D {
+        let points = ring.count > 1 && ring.first?.latitude == ring.last?.latitude
+            && ring.first?.longitude == ring.last?.longitude ? Array(ring.dropLast()) : ring
+        guard !points.isEmpty else { return CLLocationCoordinate2D(latitude: 0, longitude: 0) }
+        let mean = CLLocationCoordinate2D(latitude: points.map(\.latitude).reduce(0, +) / Double(points.count),
+                                          longitude: points.map(\.longitude).reduce(0, +) / Double(points.count))
+        if ring.count < 4 || contains(ring, mean) { return mean }
+        let origin = MKMapPoint(mean)
+        return points.min { MKMapPoint($0).distance(to: origin) < MKMapPoint($1).distance(to: origin) } ?? mean
+    }
+
     static func defaultLevel(in features: [IndoorFeature]) -> Double? {
         // Prefer useful mapped content. Areas get extra weight, while gates, walls and
         // stairs still make a floor useful when a venue has no room polygons.
-        let counts = Dictionary(features.filter { $0.kind != .footprint }.flatMap { feature in
+        let counts = Dictionary(features.filter { $0.kind != .footprint && $0.subtype != "elevator" }.flatMap { feature in
             feature.levels.map { ($0, feature.isArea ? 2 : 1) }
         }, uniquingKeysWith: +)
         return counts.keys.max { a, b in
@@ -379,14 +477,21 @@ final class IndoorViewModel {
     private func rebuildPOIs() {
         let mapped = features.isEmpty ? looseFeatures : features
         let venueLevels = Set(mapped.flatMap(\.levels)).sorted()
+        let isAirport = isAtAirport
         let osm: [IndoorPOI] = mapped.compactMap { feature in
-            guard feature.coordinates.count == 1 || feature.kind == .gate || feature.kind == .shop || feature.kind == .amenity,
-                  let name = feature.name, !name.isEmpty else { return nil }
+            guard feature.kind != .landside, feature.kind != .footprint, let name = feature.name, !name.isEmpty else { return nil }
+            // Rooms count when they're what a traveller looks for: "Baggage Claim 4", "TSA
+            // Checkpoint", "Delta Sky Club" are mapped as named rooms more often than as tags.
+            let roomCategory = IndoorPOI.category(osmKind: feature.kind, subtype: feature.subtype, name: name, isAirport: isAirport)
+            let isServiceRoom = [.room, .area].contains(feature.kind) && feature.isArea && !feature.levels.isEmpty
+                && [.restroom, .security, .checkIn, .baggage, .lounge].contains(roomCategory)
+            guard feature.coordinates.count == 1 || feature.kind == .gate || feature.kind == .shop
+                    || feature.kind == .amenity || isServiceRoom else { return nil }
             guard feature.coordinates.count == 1 || feature.isArea else { return nil }
             return IndoorPOI(
                 id: "osm:\(feature.id)",
                 name: name,
-                category: IndoorPOI.category(osmKind: feature.kind, subtype: feature.subtype),
+                category: roomCategory,
                 level: feature.levels.first,
                 coordinate: feature.centroid, additionalLevels: feature.levels, hint: feature.subtype)
         }
@@ -405,7 +510,12 @@ final class IndoorViewModel {
             let floors = twin?.floors
                 ?? place.statedFloor.map { [StatedFloor.level(forStatedFloor: $0, venueLevels: venueLevels)] }
                 ?? floors(at: place.coordinate, among: osm)
-            merged.append(IndoorPOI(id: place.id, name: place.name, category: place.category,
+            // At an airport Apple's parking, rental cars and named checkpoints get their traveller
+            // categories; a mapped twin that says "lounge" or "security" outranks Apple's "food".
+            var category = isAirport && place.category == .service
+                ? IndoorPOI.category(appleRawCategory: place.hint, name: place.name, isAirport: true) : place.category
+            if let twin, ![.service, .other].contains(twin.category) { category = twin.category }
+            merged.append(IndoorPOI(id: place.id, name: place.name, category: category,
                                     level: floors.first, coordinate: place.coordinate, additionalLevels: floors,
                                     hint: place.hint ?? twin?.hint))
         }
@@ -472,7 +582,13 @@ final class IndoorViewModel {
     }
 
     private static func sameName(_ a: String, _ b: String) -> Bool {
-        let x = a.lowercased().filter { $0.isLetter || $0.isNumber }, y = b.lowercased().filter { $0.isLetter || $0.isNumber }
+        // "Gate B22" (Apple) and "B22" (the sign, as the map labels it) are one gate.
+        func key(_ text: String) -> String {
+            let lower = text.lowercased()
+            let bare = lower.hasPrefix("gate ") ? String(lower.dropFirst(5)) : lower
+            return bare.filter { $0.isLetter || $0.isNumber }
+        }
+        let x = key(a), y = key(b)
         guard !x.isEmpty, !y.isEmpty else { return false }
         return x == y
     }

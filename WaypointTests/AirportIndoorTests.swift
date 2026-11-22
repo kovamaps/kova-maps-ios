@@ -1,0 +1,359 @@
+import CoreLocation
+import XCTest
+@testable import Waypoint
+
+/// Airport tagging in OpenStreetMap: gates, floors, `repeat_on`, multipolygon terminals and the
+/// landside (garages, AirTrain, pick-up curbs) around them.
+final class AirportIndoorParsingTests: XCTestCase {
+    private func features(_ elements: String) throws -> [IndoorFeature] {
+        try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data("{\"elements\":[\(elements)]}".utf8)).features
+    }
+
+    func testGateLabelsReadLikeTheSign() {
+        XCTAssertEqual(IndoorMapParsing.gateLabel(for: ["name": "Gate B22"]), "B22")
+        XCTAssertEqual(IndoorMapParsing.gateLabel(for: ["ref": "A1"]), "A1")
+        XCTAssertEqual(IndoorMapParsing.gateLabel(for: ["name": "C 30"]), "C 30")
+        XCTAssertEqual(IndoorMapParsing.gateLabel(for: ["ref": "7"]), "Gate 7", "a bare number keeps the word")
+        XCTAssertEqual(IndoorMapParsing.gateLabel(for: ["name": "Gate 21A (International Arrivals)", "ref": "21A"]), "21A")
+        XCTAssertEqual(IndoorMapParsing.gateLabel(for: ["ref": "A33;A34"]), "A33/A34")
+        XCTAssertNil(IndoorMapParsing.gateLabel(for: ["name": "  "]))
+    }
+
+    func testGatesKeepTheirFloorOrNone() throws {
+        let gates = try features("""
+        {"type":"node","id":1,"lat":40.64,"lon":-73.78,"tags":{"aeroway":"gate","ref":"B22","level":"2"}},
+        {"type":"node","id":2,"lat":40.64,"lon":-73.78,"tags":{"aeroway":"gate","name":"Gate A4"}},
+        {"type":"node","id":3,"lat":40.64,"lon":-73.78,"tags":{"aeroway":"gate","ref":"C1","level":"1","repeat_on":"2"}}
+        """)
+        XCTAssertEqual(gates.map(\.name), ["B22", "A4", "C1"])
+        XCTAssertEqual(gates.map(\.levels), [[2], [], [1, 2]], "no floor is invented for gate A4")
+        XCTAssertTrue(gates.allSatisfy { $0.kind == .gate })
+    }
+
+    func testRepeatOnPutsAPointOnEveryFloor() throws {
+        let points = try features("""
+        {"type":"node","id":1,"lat":40,"lon":-74,"tags":{"amenity":"toilets","repeat_on":"1;2;3"}},
+        {"type":"node","id":2,"lat":40,"lon":-74,"tags":{"shop":"newsagent","name":"Hudson","level":"0","repeat_on":"1-2"}},
+        {"type":"node","id":3,"lat":40,"lon":-74,"tags":{"shop":"gift","name":"No floor"}}
+        """)
+        XCTAssertEqual(points.map(\.id), [1, 2], "a shop with no floor could be on any of them, so it's left out")
+        XCTAssertEqual(points[0].levels, [1, 2, 3])
+        XCTAssertEqual(points[1].levels, [0, 1, 2])
+    }
+
+    func testMultipolygonTerminalWithBlankRolesAndAHole() throws {
+        let terminals = try features("""
+        {"type":"relation","id":9,"tags":{"type":"multipolygon","aeroway":"terminal","name":"Terminal B"},
+         "members":[
+          {"type":"way","role":"","geometry":[{"lat":0,"lon":0},{"lat":0,"lon":2},{"lat":2,"lon":2}]},
+          {"type":"way","role":"outer","geometry":[{"lat":2,"lon":2},{"lat":2,"lon":0},{"lat":0,"lon":0}]},
+          {"type":"way","role":"inner","geometry":[{"lat":0.5,"lon":0.5},{"lat":0.5,"lon":1},{"lat":1,"lon":1},{"lat":0.5,"lon":0.5}]}]}
+        """)
+        XCTAssertEqual(terminals.count, 1, "the courtyard is not a second building")
+        XCTAssertEqual(terminals.first?.kind, .footprint)
+        XCTAssertEqual(terminals.first?.name, "Terminal B")
+        XCTAssertEqual(terminals.first?.coordinates.count, 5)
+    }
+
+    func testTwoBuildingTerminalGivesTwoOutlines() throws {
+        let terminals = try features("""
+        {"type":"relation","id":4,"tags":{"type":"multipolygon","aeroway":"terminal","name":"Terminal 4"},
+         "members":[
+          {"type":"way","role":"outer","geometry":[{"lat":0,"lon":0},{"lat":0,"lon":1},{"lat":1,"lon":1},{"lat":0,"lon":0}]},
+          {"type":"way","role":"outer","geometry":[{"lat":5,"lon":5},{"lat":5,"lon":6},{"lat":6,"lon":6},{"lat":5,"lon":5}]}]}
+        """)
+        XCTAssertEqual(terminals.map(\.id), [400, 401])
+        XCTAssertTrue(terminals.allSatisfy { $0.kind == .footprint })
+    }
+
+    func testLandsideIsOutsideAndHasNoFloor() throws {
+        let ground = try features("""
+        {"type":"relation","id":5,"tags":{"type":"multipolygon","amenity":"parking","parking":"multi-storey","name":"Red Parking Garage"},
+         "members":[{"type":"way","role":"outer","geometry":[{"lat":0,"lon":0},{"lat":0,"lon":1},{"lat":1,"lon":1},{"lat":0,"lon":0}]}]},
+        {"type":"node","id":6,"lat":40,"lon":-74,"tags":{"amenity":"taxi","name":"Terminal 4 Pick-Up A"}},
+        {"type":"node","id":7,"lat":40,"lon":-74,"tags":{"aeroway":"passenger_pickup","name":"Terminal 8 Pick-Up B"}},
+        {"type":"node","id":8,"lat":40,"lon":-74,"tags":{"railway":"station","public_transport":"station","name":"Terminal 4","operator":"Alstom"}},
+        {"type":"node","id":9,"lat":40,"lon":-74,"tags":{"amenity":"car_rental"}},
+        {"type":"way","id":10,"tags":{"amenity":"parking","parking":"surface","name":"Long Term Lot"},
+         "geometry":[{"lat":0,"lon":0},{"lat":0,"lon":1},{"lat":1,"lon":1},{"lat":0,"lon":0}]}
+        """)
+        XCTAssertTrue(ground.allSatisfy { $0.kind == .landside && $0.levels.isEmpty })
+        XCTAssertEqual(ground.map(\.subtype), ["parking_garage", "taxi", "pickup", "rail_station", "car_rental", "parking"])
+        XCTAssertEqual(ground.map { IndoorPOI.category(osmKind: $0.kind, subtype: $0.subtype) },
+                       [.parking, .ground, .ground, .transit, .ground, .parking])
+    }
+
+    func testCountersAndStopsOnAMappedFloorStayInside() throws {
+        let inside = try features("""
+        {"type":"node","id":1,"lat":40,"lon":-74,"tags":{"amenity":"car_rental","name":"Hertz","level":"0"}},
+        {"type":"node","id":2,"lat":40,"lon":-74,"tags":{"railway":"station","public_transport":"station","name":"2","level":"2"}},
+        {"type":"node","id":3,"lat":40,"lon":-74,"tags":{"amenity":"parking","parking":"multi-storey","name":"Garage","level":"0-5"}}
+        """)
+        XCTAssertEqual(inside.map(\.kind), [.amenity, .amenity, .landside], "a garage's decks are still outside")
+        XCTAssertEqual(inside[0].levels, [0])
+        XCTAssertEqual(inside[1].name, "Station 2", "MIA's Skytrain stops are named by number")
+        XCTAssertEqual(inside[1].levels, [2])
+        XCTAssertEqual(IndoorPOI.category(osmKind: inside[1].kind, subtype: inside[1].subtype), .transit)
+        XCTAssertEqual(IndoorPOI.category(osmKind: inside[0].kind, subtype: inside[0].subtype, isAirport: true), .ground)
+        XCTAssertEqual(IndoorPOI.category(osmKind: inside[0].kind, subtype: inside[0].subtype), .service,
+                       "a rental desk in a mall is just a service")
+    }
+
+    func testUnnamedRestroomsAndLiftsGetANameButRoomsStayRooms() throws {
+        let points = try features("""
+        {"type":"node","id":1,"lat":40,"lon":-74,"tags":{"amenity":"toilets","level":"1"}},
+        {"type":"node","id":2,"lat":40,"lon":-74,"tags":{"highway":"elevator","level":"1;2"}},
+        {"type":"way","id":3,"tags":{"indoor":"room","amenity":"smoking_area","level":"1"},
+         "geometry":[{"lat":0,"lon":0},{"lat":0,"lon":1},{"lat":1,"lon":1},{"lat":0,"lon":0}]},
+        {"type":"way","id":4,"tags":{"indoor":"room","room":"toilets","level":"2"},
+         "geometry":[{"lat":0,"lon":0},{"lat":0,"lon":1},{"lat":1,"lon":1},{"lat":0,"lon":0}]}
+        """)
+        XCTAssertEqual(points.map(\.name), ["Restroom", "Elevator", nil, "Restroom"])
+        XCTAssertEqual(points[2].kind, .room, "a smoking room's walls still draw")
+        XCTAssertEqual(IndoorPOI.category(osmKind: .room, subtype: points[3].subtype), .restroom)
+    }
+
+    func testStationBuildingIsAnOutlineAndAStop() throws {
+        let station = try features("""
+        {"type":"way","id":7,"tags":{"building":"train_station","railway":"station","name":"TBIT, Terminals 3 & 4"},
+         "geometry":[{"lat":0,"lon":0},{"lat":0,"lon":1},{"lat":1,"lon":1},{"lat":0,"lon":0}]}
+        """)
+        XCTAssertEqual(station.map(\.kind), [.footprint, .landside])
+        XCTAssertEqual(station.map(\.id), [7, -7])
+        XCTAssertEqual(station[1].subtype, "rail_station")
+    }
+
+    func testShopMappedAsAMultipolygonKeepsItsFloors() throws {
+        let shop = try features("""
+        {"type":"relation","id":3,"tags":{"type":"multipolygon","amenity":"cafe","name":"Blue Bottle","level":"1","repeat_on":"2"},
+         "members":[{"type":"way","role":"outer","geometry":[{"lat":0,"lon":0},{"lat":0,"lon":1},{"lat":1,"lon":1},{"lat":0,"lon":0}]}]}
+        """)
+        XCTAssertEqual(shop.first?.kind, .amenity)
+        XCTAssertEqual(shop.first?.levels, [1, 2])
+        XCTAssertEqual(shop.first?.name, "Blue Bottle")
+    }
+
+    func testCurbMappedAsALineIsKept() throws {
+        let curb = try features("""
+        {"type":"way","id":8,"tags":{"aeroway":"passenger_pickup","name":"Terminal B Arrivals Pick-Up"},
+         "geometry":[{"lat":40,"lon":-74},{"lat":40,"lon":-73.999},{"lat":40,"lon":-73.998}]}
+        """)
+        XCTAssertEqual(curb.first?.kind, .landside)
+        XCTAssertEqual(curb.first?.isArea, false)
+    }
+
+    func testAirportCategoriesStayAtAirports() {
+        XCTAssertEqual(IndoorPOI.category(appleRawCategory: "MKPOICategoryParking", name: "Icon Parking"), .service)
+        XCTAssertEqual(IndoorPOI.category(appleRawCategory: "MKPOICategoryParking", name: "Icon Parking", isAirport: true), .parking)
+        XCTAssertEqual(IndoorPOI.category(appleRawCategory: "MKPOICategoryCarRental", name: "Hertz", isAirport: true), .ground)
+        XCTAssertEqual(IndoorPOI.category(appleRawCategory: nil, name: "Social Security Administration"), .service)
+        XCTAssertEqual(IndoorPOI.category(appleRawCategory: nil, name: "Check Into Cash"), .service)
+        XCTAssertEqual(IndoorPOI.category(appleRawCategory: nil, name: "TSA Checkpoint", isAirport: true), .security)
+        XCTAssertEqual(IndoorPOI.category(osmKind: .amenity, subtype: "bar", name: "Blue Note Lounge"), .food, "a mall bar")
+        XCTAssertEqual(IndoorPOI.category(osmKind: .room, subtype: nil, name: "NJ Transit Ticketing"), .service, "Penn Station")
+    }
+
+    func testClutterIsDroppedButLiftsStay() throws {
+        let points = try features("""
+        {"type":"node","id":1,"lat":40,"lon":-74,"tags":{"amenity":"waste_basket","level":"1"}},
+        {"type":"node","id":2,"lat":40,"lon":-74,"tags":{"amenity":"recycling","level":"1"}},
+        {"type":"node","id":3,"lat":40,"lon":-74,"tags":{"highway":"elevator","level":"0;1;2"}}
+        """)
+        XCTAssertEqual(points.map(\.id), [3])
+        XCTAssertEqual(points.first?.subtype, "elevator")
+        XCTAssertEqual(points.first?.levels, [0, 1, 2])
+    }
+
+    func testTravellerCategoriesFromTagsAndNames() {
+        XCTAssertEqual(IndoorPOI.category(osmKind: .amenity, subtype: "lounge", name: "primeclass Lounge"), .lounge)
+        XCTAssertEqual(IndoorPOI.category(osmKind: .amenity, subtype: "restaurant", name: "Air France Lounge", isAirport: true), .lounge)
+        XCTAssertEqual(IndoorPOI.category(osmKind: .amenity, subtype: "restaurant", name: "Shake Shack", isAirport: true), .food)
+        XCTAssertEqual(IndoorPOI.category(osmKind: .room, subtype: nil, name: "TSA Checkpoint 2", isAirport: true), .security)
+        XCTAssertEqual(IndoorPOI.category(osmKind: .room, subtype: nil, name: "Baggage Claim 5", isAirport: true), .baggage)
+        XCTAssertEqual(IndoorPOI.category(osmKind: .room, subtype: nil, name: "Delta Check-in", isAirport: true), .checkIn)
+        XCTAssertEqual(IndoorPOI.category(osmKind: .room, subtype: "security_check"), .security)
+        XCTAssertEqual(IndoorPOI.category(osmKind: .amenity, subtype: "toilets"), .restroom)
+        XCTAssertEqual(IndoorPOI.category(osmKind: .amenity, subtype: "atm", name: "Chase ATM", isAirport: true), .service)
+        XCTAssertNil(IndoorPOI.airportService(named: "Carousel of Progress"))
+    }
+
+    func testDirectoryListsGatesFirst() {
+        XCTAssertEqual(IndoorPOI.Category.allCases.first, .gate)
+        XCTAssertTrue(IndoorPOI.Category.allCases.contains(.security))
+    }
+}
+
+@MainActor
+final class AirportGroundPlaceTests: XCTestCase {
+    private func point(_ id: Int64, _ name: String?, _ subtype: IndoorMapParsing.Landside, lat: Double = 40.64, lon: Double = -73.78) -> IndoorFeature {
+        IndoorFeature(id: id, kind: .landside, name: name, levels: [],
+                      coordinates: [CLLocationCoordinate2D(latitude: lat, longitude: lon)], isArea: false, subtype: subtype.rawValue)
+    }
+
+    func testOnePlacePerNameNearby() {
+        let places = IndoorViewModel.groundPlaces(in: [
+            point(1, "Terminal 4", .railStation),
+            point(2, "Terminal 4", .railStation, lat: 40.6401),          // the same stop, mapped twice
+            point(3, "Terminal 4", .railStation, lat: 40.66),            // another airport's, far away
+            point(4, nil, .taxi),
+            point(5, nil, .parking),                                      // nothing to call it
+        ])
+        XCTAssertEqual(places.map(\.name), ["Terminal 4", "Terminal 4", "Taxi"])
+        XCTAssertEqual(places.map(\.category), [.transit, .transit, .ground])
+        XCTAssertTrue(places.allSatisfy { $0.floors.isEmpty })
+    }
+
+    func testStaffAndImpoundLotsAreLeftOff() throws {
+        let places = IndoorViewModel.groundPlaces(in: [
+            point(1, "NYC Police Department Impound Parking", .parking),
+            point(2, "Uber Limo Livery Hold Lot", .parking),
+            point(3, "Terminal B Parking Garage", .garage),
+        ])
+        XCTAssertEqual(places.map(\.name), ["Terminal B Parking Garage"])
+        let json = #"{"elements":[{"type":"node","id":1,"lat":40,"lon":-74,"tags":{"amenity":"parking","access":"private","name":"Staff"}}]}"#
+        XCTAssertTrue(try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features.isEmpty)
+    }
+
+    /// The bundled JFK cells, rebuilt with `out body geom`: Terminal 4 has its outline, its gates
+    /// and its AirTrain stop, garages and pick-up curbs around it.
+    func testBundledJFKTerminal4() throws {
+        var features: [IndoorFeature] = []
+        for row in 6773...6774 {
+            for column in -12299 ... -12297 {
+                let url = try XCTUnwrap(Bundle.main.url(forResource: "indoor_\(row)_\(column)", withExtension: "json"))
+                features += try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(contentsOf: url)).features
+            }
+        }
+        var seen = Set<Int64>()
+        features = features.filter { seen.insert($0.id).inserted }
+        let venue = try XCTUnwrap(IndoorViewModel.selectVenue(in: features,
+            around: .init(latitude: 40.6442, longitude: -73.7826), radius: 220))
+        XCTAssertEqual(venue.footprint.name, "Terminal 4")
+        let gates = Set(features.filter { $0.kind == .gate }.compactMap(\.name))
+        XCTAssertTrue(gates.isSuperset(of: ["B30", "B42"]), "T4's B gates are labelled by their ref")
+        let ground = IndoorViewModel.groundPlaces(in: features)
+        XCTAssertTrue(ground.contains { $0.name == "Terminal 4" && $0.category == .transit }, "the AirTrain stop")
+        XCTAssertTrue(ground.contains { $0.name == "Terminal 4 Pick-Up A" && $0.category == .ground })
+        XCTAssertTrue(ground.contains { $0.category == .parking && $0.name.hasSuffix("Garage") })
+        XCTAssertFalse(ground.contains { $0.name.contains("Impound") })
+    }
+
+    func testSameNameDifferentKindBothStay() {
+        let places = IndoorViewModel.groundPlaces(in: [
+            point(1, "Garage A", .garage),
+            point(2, "Garage A", .railStation, lat: 40.6402),   // SFO's AirTrain stop beside it
+            point(3, nil, .garage, lat: 40.65),
+            point(4, "Contractor Lot J", .parking, lat: 40.66),
+            point(5, "Kiss and Fly O'Hare Airport (Closed)", .parking, lat: 40.67),
+        ])
+        XCTAssertEqual(places.map(\.name), ["Garage A", "Garage A", "Parking Garage"])
+        XCTAssertEqual(places.map(\.category), [.parking, .transit, .parking])
+    }
+
+    func testNothingAirportShowsAwayFromAnAirport() {
+        let model = IndoorViewModel()
+        XCTAssertFalse(model.isAtAirport)
+        XCTAssertTrue(model.groundPlaceLabels.badges.isEmpty)
+        XCTAssertTrue(model.directoryPOIs.isEmpty)
+    }
+
+    func testGateOnTheTerminalWallBelongsToTheTerminal() throws {
+        // A square terminal with eight shops inside and a gate exactly on its east wall.
+        let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
+            .map { CLLocationCoordinate2D(latitude: 42.36 + $0.0 * 0.001, longitude: -71.02 + $0.1 * 0.001) }
+        let terminal = IndoorFeature(id: 1, kind: .footprint, name: "Terminal A", levels: [0], coordinates: ring, isArea: true)
+        let shops = (0..<8).map { IndoorFeature(id: Int64(10 + $0), kind: .shop, name: "S\($0)", levels: [2],
+                                                coordinates: [.init(latitude: 42.3605, longitude: -71.0195)], isArea: false) }
+        let gate = IndoorFeature(id: 99, kind: .gate, name: "A13", levels: [2],
+                                 coordinates: [.init(latitude: 42.3605, longitude: -71.019)], isArea: false)
+        let venue = try XCTUnwrap(IndoorViewModel.selectVenue(in: [terminal, gate] + shops,
+                                                              around: ring[0], radius: 300))
+        XCTAssertTrue(venue.contents.contains { $0.id == 99 })
+    }
+
+    func testOutlineLabelSitsInsideAnLShapedGarage() {
+        // An L: the vertex average falls in the notch, outside the building.
+        let ring = [(0.0, 0.0), (0.0, 3.0), (1.0, 3.0), (1.0, 1.0), (3.0, 1.0), (3.0, 0.0), (0.0, 0.0)]
+            .map { CLLocationCoordinate2D(latitude: 40 + $0.0 * 0.001, longitude: -74 + $0.1 * 0.001) }
+        let label = IndoorViewModel.labelPoint(of: ring)
+        let mean = CLLocationCoordinate2D(latitude: 40 + (0 + 0 + 1 + 1 + 3 + 3) / 6 * 0.001, longitude: -74 + (0 + 3 + 3 + 1 + 1 + 0) / 6 * 0.001)
+        XCTAssertFalse(IndoorViewModel.contains(ring, mean))
+        XCTAssertTrue(ring.contains { $0.latitude == label.latitude && $0.longitude == label.longitude },
+                      "falls back to the nearest corner rather than the road")
+    }
+}
+
+/// The rebuilt bundle: every airport's cells ship, decode, and sit inside the airport as listed.
+@MainActor
+final class BundledAirportCoverageTests: XCTestCase {
+    /// The terminal areas in Scripts/fetch_indoor_venues.py (`AIRPORTS`).
+    private let boxes: [String: (Double, Double, Double, Double)] = [
+        "JFK": (40.636, -73.797, 40.652, -73.771), "LGA": (40.767, -73.889, 40.779, -73.858),
+        "EWR": (40.684, -74.188, 40.700, -74.172), "MCO": (28.410, -81.326, 28.442, -81.294),
+        "ATL": (33.634, -84.449, 33.646, -84.416), "LAX": (33.938, -118.414, 33.949, -118.393),
+        "ORD": (41.970, -87.913, 41.987, -87.886), "SFO": (37.609, -122.396, 37.622, -122.380),
+        "MIA": (25.790, -80.295, 25.801, -80.271), "DFW": (32.888, -97.048, 32.914, -97.030),
+        "BOS": (42.358, -71.033, 42.372, -71.013),
+    ]
+
+    private func features(_ code: String) throws -> [IndoorFeature] {
+        let (s, w, n, e) = try XCTUnwrap(boxes[code])
+        let first = IndoorMapService.Cell(.init(latitude: s, longitude: w)), last = IndoorMapService.Cell(.init(latitude: n, longitude: e))
+        var all: [IndoorFeature] = [], seen = Set<Int64>()
+        for row in first.row...last.row {
+            for column in first.column...last.column {
+                let url = try XCTUnwrap(Bundle.main.url(forResource: "indoor_\(row)_\(column)", withExtension: "json"),
+                                        "\(code) cell \(row),\(column) isn't in the app bundle (run xcodegen)")
+                all += try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(contentsOf: url)).features
+            }
+        }
+        return all.filter { seen.insert($0.id).inserted && s...n ~= $0.centroid.latitude && w...e ~= $0.centroid.longitude }
+    }
+
+    func testEveryAirportHasGatesGroundPlacesAndFitsItsRadius() throws {
+        for (code, _) in boxes {
+            let venue = try XCTUnwrap(KnownVenue.bundled.first { $0.shortName == code }, code)
+            let all = try features(code)
+            XCTAssertGreaterThan(all.filter { $0.kind == .gate }.count, 50, code)
+            XCTAssertFalse(IndoorViewModel.groundPlaces(in: all).isEmpty, code)
+            let centre = CLLocation(latitude: venue.center.latitude, longitude: venue.center.longitude)
+            for feature in all where feature.kind == .gate || feature.kind == .footprint && feature.name?.contains("Terminal") == true {
+                for point in feature.coordinates {
+                    XCTAssertLessThanOrEqual(CLLocation(latitude: point.latitude, longitude: point.longitude).distance(from: centre),
+                                             venue.radius, "\(code): \(feature.name ?? "?") lies outside the venue")
+                }
+            }
+        }
+    }
+
+    /// SFO and BOS draw our own plan (Mapbox has none there): a terminal with floors and gates.
+    func testSFOAndBOSHaveAPlanToDraw() throws {
+        for code in ["SFO", "BOS"] {
+            let all = try features(code)
+            // Each terminal building, selected from its own centre.
+            let venues = all.filter { $0.kind == .footprint }.compactMap {
+                IndoorViewModel.selectVenue(in: all, around: $0.centroid, radius: 30)
+            }
+            let withGates = venues.filter { venue in
+                venue.contents.contains { $0.kind == .gate } && Set(venue.contents.flatMap(\.levels)).count > 1
+            }
+            XCTAssertGreaterThanOrEqual(Set(withGates.map(\.footprint.id)).count, 2,
+                                        "\(code): terminals with gates and more than one floor")
+        }
+    }
+
+    /// The live query and the script that builds the bundle ask for the same things.
+    func testOverpassQueryMatchesTheBundleScript() throws {
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Scripts/fetch_indoor_venues.py")
+        let source = try String(contentsOf: script, encoding: .utf8).replacingOccurrences(of: "\\", with: "")
+        let query = IndoorMapService.overpassQuery(box: "{b}")
+        XCTAssertFalse(query.contains("\n"))
+        let clauses = query.components(separatedBy: ";").filter { $0.contains("({b})") }
+        XCTAssertGreaterThanOrEqual(clauses.count, 18)
+        for clause in clauses {
+            XCTAssertTrue(source.contains(clause.hasPrefix("(") ? String(clause.dropFirst()) : clause), clause)
+        }
+        XCTAssertFalse(IndoorMapService.overpassQuery(box: "{b}", includesLandside: false).contains("car_rental"))
+    }
+}

@@ -1,13 +1,1 @@
-{
-  "version": 0.6,
-  "generator": "Overpass API 0.7.62.11 87bfad18",
-  "osm3s": {
-    "timestamp_osm_base": "2026-11-08T21:15:59Z",
-    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
-  },
-  "elements": [
-
-
-
-  ]
-}
+{"version":0.6,"generator":"Scripts/fetch_indoor_venues.py","elements":[{"type":"way","id":26582361,"tags":{"amenity":"parking","name":"South Park Place Economy Lot","operator":"South Park Place Economy Lot","parking":"surface"},"geometry":[{"lat":28.415954,"lon":-81.301963},{"lat":28.415818,"lon":-81.301705},{"lat":28.415833,"lon":-81.299834},{"lat":28.415463,"lon":-81.299834},{"lat":28.415463,"lon":-81.298727},{"lat":28.420104,"lon":-81.298744},{"lat":28.420123,"lon":-81.301959},{"lat":28.418777,"lon":-81.301971},{"lat":28.415954,"lon":-81.301963}]},{"type":"way","id":771406496,"tags":{"amenity":"parking","name":"South Cell Phone Lot"},"geometry":[{"lat":28.416795,"lon":-81.303281},{"lat":28.416981,"lon":-81.30248},{"lat":28.416494,"lon":-81.302337},{"lat":28.416152,"lon":-81.303842},{"lat":28.416483,"lon":-81.30394},{"lat":28.416632,"lon":-81.303239},{"lat":28.416795,"lon":-81.303281}]},{"type":"way","id":1332535565,"tags":{"amenity":"parking","name":"South Employee Lot","parking":"surface"},"geometry":[{"lat":28.418866,"lon":-81.305394},{"lat":28.418865,"lon":-81.30546},{"lat":28.418591,"lon":-81.305459},{"lat":28.418593,"lon":-81.305402},{"lat":28.418553,"lon":-81.30538},{"lat":28.418474,"lon":-81.305375},{"lat":28.418468,"lon":-81.305259},{"lat":28.418337,"lon":-81.305259},{"lat":28.416715,"lon":-81.3045},{"lat":28.416707,"lon":-81.303833},{"lat":28.417039,"lon":-81.303347},{"lat":28.417182,"lon":-81.302939},{"lat":28.417203,"lon":-81.302493},{"lat":28.417224,"lon":-81.302248},{"lat":28.418649,"lon":-81.302222},{"lat":28.418721,"lon":-81.30297},{"lat":28.418786,"lon":-81.303331},{"lat":28.418783,"lon":-81.304137},{"lat":28.418593,"lon":-81.304144},{"lat":28.418589,"lon":-81.304193},{"lat":28.418644,"lon":-81.304189},{"lat":28.418642,"lon":-81.304399},{"lat":28.41859,"lon":-81.3044},{"lat":28.418588,"lon":-81.304868},{"lat":28.418652,"lon":-81.304873},{"lat":28.41865,"lon":-81.305066},{"lat":28.418815,"lon":-81.305066},{"lat":28.418823,"lon":-81.30512},{"lat":28.418877,"lon":-81.305161},{"lat":28.418937,"lon":-81.30516},{"lat":28.418933,"lon":-81.305387},{"lat":28.418866,"lon":-81.305394}]}]}

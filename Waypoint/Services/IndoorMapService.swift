@@ -49,7 +49,9 @@ actor IndoorMapService {
     }
 
     /// Loads a cell once. A failed request isn't cached, so the next camera move retries it.
-    func load(_ cell: Cell) async -> Bool {
+    /// `includesLandside`: also ask for parking, rental cars, taxis and stations. Only near an
+    /// airport, the one place they're drawn; a downtown cell would download every lot for nothing.
+    func load(_ cell: Cell, includesLandside: Bool = false) async -> Bool {
         // Switched off from Kova Tower: nothing new is fetched. Plans already on screen stay.
         guard RemoteFlags.allows(.indoorMaps) else { return cache[cell] != nil }
         if cache[cell] != nil { return true }
@@ -58,7 +60,7 @@ actor IndoorMapService {
             return true
         }
         if let running = inFlight[cell] { return await running.value != nil }
-        let task = Task { await self.fetch(cell) }
+        let task = Task { await self.fetch(cell, includesLandside: includesLandside) }
         inFlight[cell] = task
         let result = await task.value
         inFlight[cell] = nil
@@ -72,9 +74,9 @@ actor IndoorMapService {
     /// Pages' CDN: fast, keyless, and not at the mercy of the public Overpass servers.
     static let publishedPlansBaseURL = URL(string: "https://kovamaps.com/indoor/")!
 
-    private func fetch(_ cell: Cell) async -> [IndoorFeature]? {
+    private func fetch(_ cell: Cell, includesLandside: Bool) async -> [IndoorFeature]? {
         if let published = await fetchPublished(cell) { return published }
-        return await fetchFromOverpass(cell)
+        return await fetchFromOverpass(cell, includesLandside: includesLandside)
     }
 
     private func fetchPublished(_ cell: Cell) async -> [IndoorFeature]? {
@@ -89,7 +91,7 @@ actor IndoorMapService {
         return features
     }
 
-    private func fetchFromOverpass(_ cell: Cell) async -> [IndoorFeature]? {
+    private func fetchFromOverpass(_ cell: Cell, includesLandside: Bool) async -> [IndoorFeature]? {
         // Wide enough that a terminal straddling a cell edge still comes back whole in one request.
         let margin = 0.002
         let south = Double(cell.row) * Self.cellSize - margin
@@ -97,13 +99,7 @@ actor IndoorMapService {
         let north = south + Self.cellSize + margin * 2
         let east = west + Self.cellSize + margin * 2
         let box = "\(south),\(west),\(north),\(east)"
-        let query = """
-        [out:json][timeout:25];(way[indoor](\(box));way[level][shop](\(box));way[level][amenity](\(box));\
-        way[highway=steps][level](\(box));way[aeroway=gate](\(box));\
-        node[shop][level](\(box));node[amenity][level](\(box));node[aeroway=gate](\(box));\
-        way[aeroway=terminal](\(box));way[building=train_station](\(box));way[building=transportation](\(box));rel[aeroway=terminal](\(box));rel[building=train_station](\(box));\
-        rel[building=transportation](\(box)););out body geom;
-        """
+        let query = Self.overpassQuery(box: box, includesLandside: includesLandside)
         // The main Overpass server times out under load (504s); a second instance answers instead.
         for endpoint in Self.endpoints {
             if let data = await request(query, endpoint: endpoint),
@@ -115,6 +111,26 @@ actor IndoorMapService {
             if Task.isCancelled { return nil }
         }
         return nil
+    }
+
+    /// Everything a floor plan and an airport's surroundings are drawn from. Keep in step with
+    /// `query` in Scripts/fetch_indoor_venues.py (the bundled cells) and the nightly
+    /// `indoor-plans.yml` job in the waypoint-site repo (the CDN cells); `AirportIndoorTests`
+    /// checks the script against this.
+    nonisolated static func overpassQuery(box: String, includesLandside: Bool = true) -> String {
+        let b = box
+        let indoor = """
+        way[indoor](\(b));nwr[level][shop](\(b));nwr[level][amenity](\(b));\
+        nwr[repeat_on][shop](\(b));nwr[repeat_on][amenity](\(b));\
+        way[highway=steps][level](\(b));node[highway=elevator][level](\(b));nwr[aeroway=gate](\(b));\
+        way[aeroway=terminal](\(b));way[building=train_station](\(b));way[building=transportation](\(b));\
+        rel[aeroway=terminal](\(b));rel[building=train_station](\(b));rel[building=transportation](\(b));
+        """
+        let landside = """
+        nwr[amenity~"^(parking|car_rental|taxi|bus_station)$"](\(b));nwr[aeroway=passenger_pickup](\(b));\
+        nwr[railway=station](\(b));nwr[public_transport=station](\(b));
+        """
+        return "[out:json][timeout:25];(" + indoor + (includesLandside ? landside : "") + ");out body geom;"
     }
 
     // MARK: Stored floor plans
@@ -131,7 +147,12 @@ actor IndoorMapService {
                   Date().timeIntervalSince(modified) < 14 * 24 * 3600 else { return nil }
             return url
         }
-        for url in [cached, bundled].compactMap({ $0 }) {
+        // A cell this build ships wins over one saved before it: an update that rebuilt an
+        // airport's cells mustn't wait out a two-week-old copy fetched with the old query.
+        let bundledDate = bundled.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
+        let cachedDate = cached.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
+        let cacheIsStale = bundledDate != nil && (cachedDate ?? .distantPast) < bundledDate!
+        for url in (cacheIsStale ? [bundled] : [cached, bundled]).compactMap({ $0 }) {
             if let data = try? Data(contentsOf: url),
                let features = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data).features {
                 return features
@@ -153,6 +174,7 @@ actor IndoorMapService {
 
     private static let endpoints = [
         "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
         "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
         "https://overpass.private.coffee/api/interpreter",
     ]

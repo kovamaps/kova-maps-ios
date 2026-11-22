@@ -19,7 +19,13 @@ Mapbox's plan. Both feed the same floor button, Browse button and directory.
 A venue is `name`, `shortName` (button text, "JFK"), `center`, `radius` in metres, and `kind`
 (`airport`, `station`, `mall`, `other`).
 
-- Bundled list: `KnownVenue.bundled` (19 venues, New York plus MCO).
+- Bundled list: `KnownVenue.bundled` (26 venues: New York, MCO, and ATL, LAX, ORD, MIA, DFW,
+  SFO and BOS; SFO and BOS carry `hasMapboxPlan: false`, so our plan may draw there). On
+  2026-11-22 the simulator showed Mapbox *does* now have SFO's and BOS's plans (section 1's
+  list is out of date), so a runtime rule now decides: whenever Mapbox's plan is on screen
+  (`IndoorViewModel.mapboxDrawsPlan`, set from the map's indoor tiles), ours does not draw, and
+  ours draws only where Mapbox has nothing. Airport radii reach
+  every terminal outline and gate in the bundled cells (`BundledAirportCoverageTests`).
 - Live list: Supabase table `venues`, read with the public anon key, signed out:
   `GET {SUPABASE_URL}/rest/v1/venues?select=short_name,name,latitude,longitude,radius_m,kind&enabled=eq.true`
   with headers `apikey` and `Authorization: Bearer <anon key>`.
@@ -107,20 +113,62 @@ A cell file is a raw Overpass API response (`out body geom`: `tags` alone drops 
 The Overpass query, over the cell's box widened by 0.002 degrees on each side:
 
 ```
-way[indoor]; way[level][shop]; way[level][amenity]; way[highway=steps][level];
-way[aeroway=gate]; node[shop][level]; node[amenity][level]; node[aeroway=gate];
-way|rel[aeroway=terminal]; way|rel[building=train_station]; way|rel[building=transportation]
+way[indoor]; nwr[level][shop]; nwr[level][amenity]; nwr[repeat_on][shop]; nwr[repeat_on][amenity];
+way[highway=steps][level]; node[highway=elevator][level]; nwr[aeroway=gate];
+way|rel[aeroway=terminal]; way|rel[building=train_station]; way|rel[building=transportation];
+nwr[amenity~"^(parking|car_rental|taxi|bus_station)$"]; nwr[aeroway=passenger_pickup];
+nwr[railway=station]; nwr[public_transport=station]
 ```
 
+The query text lives in three places that must stay in step: `IndoorMapService.overpassQuery`,
+`query()` in the script (`BundledAirportCoverageTests` checks these two against each other), and
+the nightly `indoor-plans.yml` job in the `waypoint-site` repo, which builds the CDN cells and
+**still runs the old query** (no landside, `repeat_on` or lift clauses) until it is updated there.
+The app asks Overpass for the last two lines (landside) only when the camera is at an airport,
+so a downtown cell doesn't download every parking lot it will never show.
+
+Cache precedence: a disk-cached cell older than the copy bundled in the app is ignored, so an
+update that rebuilds an airport's cells isn't hidden by a two-week-old cache.
+
 `Scripts/imdf_to_indoor.py` converts Apple IMDF archives into this same format, and
-`Scripts/fetch_indoor_venues.py` builds the bundled cells.
+`Scripts/fetch_indoor_venues.py` builds the bundled cells. For airports the script makes one
+Overpass request over the whole terminal area and cuts it into cells locally (a cell keeps every
+element whose bounds touch the cell widened by 0.002 degrees). Bundled cells keep only the tags
+the app reads (`KEEP_TAGS`), drop clutter amenities (waste baskets, benches, clocks…) and unnamed
+surface lots, and round coordinates to 6 decimals. The app reads both the trimmed and the raw
+form, so a CDN cell may be either.
 
 ### Turning elements into features (`IndoorMapParsing`)
 
 - `footprint`: closed way or relation tagged `aeroway=terminal`, `building=train_station` or
   `building=transportation`, with no `indoor` tag. Relation outer ways are stitched into rings.
-- `gate`: `aeroway=gate`. `stairs`: `highway=steps` or `elevator`.
-- `shop`: closed way with `shop`. `amenity`: closed way with `amenity` and a `level` or `indoor` tag.
+- `gate`: `aeroway=gate`. Its label is the sign's text: `name` without a leading "Gate "
+  ("Gate B22" → "B22"), or `ref` when the name is longer than 8 characters or missing; a bare
+  number keeps the word ("Gate 7"). A gate with no floor keeps no floor, and its tag shows on
+  every floor of our own plan rather than on none.
+- `stairs`: `highway=steps` or `elevator` ways. A `highway=elevator` node with a floor is an
+  `amenity` with subtype `elevator`.
+- `shop`: closed way with `shop`. `amenity`: closed way with `amenity` and a `level`,
+  `repeat_on` or `indoor` tag. Points need a floor (`level` or `repeat_on`) except gates.
+- Clutter amenities (`IndoorMapParsing.noiseAmenities`: waste baskets, recycling, benches,
+  clocks, vending machines, parking entrances…) are dropped.
+- `landside`: outside a terminal. `amenity=parking` (subtype `parking_garage` when
+  `parking=multi-storey`, else `parking`), `amenity=car_rental`, `amenity=taxi`,
+  `aeroway=passenger_pickup` (`pickup`), `amenity=bus_station`, `railway=station` /
+  `public_transport=station` (`rail_station`, or `bus_station` for `station=bus`). A curb
+  mapped as a line counts. `access=private|no|permit` is dropped.
+- The same places with a floor (`level`/`repeat_on`), other than car parks, are inside: SRQ's
+  rental desks, DFW's Skylink stops, the Blue Line under O'Hare. They become an `amenity` on
+  that floor with the landside subtype, so they sit on the plan and in the directory, not
+  among the ground places.
+- A closed way that is both a station building and `railway=station` gives an outline
+  (`footprint`) and a ground place (id negated).
+- Relations: any multipolygon whose tags make a drawable kind (terminal, station, garage,
+  room, shop, amenity) becomes one feature per stitched outer ring; inner rings are not cut out.
+- Names: a station named only by a number reads "Station 2"; unnamed toilets ("Restroom") and
+  lift nodes ("Elevator") get a generic name so they reach the directory. Lifts don't count
+  towards a venue's 8 features or its default floor.
+- Floors on every feature are `level` plus `repeat_on`.
 - `indoor=room|corridor|area` (closed), `indoor=wall`, `indoor=yes` treated as a room.
 - Levels: the `level` tag is free text. "1", "-1", "0;1", "1-3" and "0.5" are all valid; a
   range expands to every whole floor in it. Ground floor is 0.
@@ -132,6 +180,44 @@ containing the camera centre, else the nearest within `min(600, max(220, cameraD
 metres; ties go to the smaller building. Only features inside that footprint are used.
 Default floor: the level with the most content, areas counting double; ties go to the floor
 nearest ground.
+
+### Airport places
+
+Directory categories, in order: Gates, Food & Drink, Shops, Lounges, Rides & Attractions,
+Check-in, Security, Baggage Claim, Restrooms, Information, Trains & Transit, Taxis, Pick-up &
+Rental Cars, Parking, Services, Other. Tags first (`amenity=lounge`, `room=security_check`,
+`room=check-in_counter`, `room=toilets`). Security, baggage claim, check-in and lounges are
+rarely tagged, so **at airports only** they are also read from names
+(`IndoorPOI.airportService(named:)`: "TSA Checkpoint", "Baggage Claim 5", "Delta Sky Club"), and
+a food place named as a lounge ("Air France Lounge", tagged `restaurant` at JFK) is a lounge.
+Apple's Parking / CarRental / Taxi categories become Parking and Taxis… only at airports; on a
+street or in a mall they stay a Services dot. A mapped OSM twin's specific category (lounge,
+security…) outranks Apple's. Named indoor rooms and areas with a floor become places when they
+fall in one of these categories.
+
+Gates: a gate mapped with no floor shows on every floor of our own plan as an outlined tag
+(dashed yellow border, no fill) so it doesn't claim the floor; gates with a floor are solid.
+A point standing on a terminal's outline (within 1.5 m; BOS's A13–A22 sit exactly on the wall)
+counts as inside it.
+
+Ground places (`IndoorViewModel.groundPlaces`): every `landside` feature in the loaded cells
+with a name (unnamed taxi ranks, pick-up points and rental counters are called "Taxi",
+"Pick-up", "Rental Cars"; unnamed lots are skipped), one per name within 150 m, labelled at the
+point, on the middle of a curb line, or inside the outline. One per name *and kind* within 150 m
+(SFO's "Garage A" car park and AirTrain stop both stay). Unnamed garages are "Parking Garage".
+Lots whose names mark them as not for travellers (impound, staff, contractor, closed, cargo,
+driver staging…) are skipped. They are drawn, thinned like other labels, whenever the listed
+venue under the camera is an airport (with or without a floor plan; not during directions or
+navigation, and not on the Transit or Satellite maps), the style's own POI labels step aside
+for them, and they are appended to the airport's directory (unless the directory already has
+the same name in the same category).
+
+Known gaps: consolidated rental-car centres and economy lots outside the terminal boxes (JFK
+Federal Circle, SFO, MIA, DFW, ORD, LAX rental centres) are not in the bundle, so rental cars
+are thin. Tapping a directory row at a Mapbox airport flies to the place but does not change
+Mapbox's floor (there is no verified mapping from OSM levels to Mapbox floor ids). The Florida
+airports, malls and NYC stations were not rebuilt in this pass, so they lack landside and the
+newer filtering until the script is re-run for them.
 
 ### Places and labels
 

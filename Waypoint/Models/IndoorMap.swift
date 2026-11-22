@@ -12,6 +12,9 @@ struct IndoorFeature: Identifiable {
         case room, corridor, area, shop, amenity, gate, stairs, wall
         /// The terminal or station building itself, drawn under every floor as the venue's base.
         case footprint
+        /// Outside the building: a parking garage or lot, a rental car counter, a rail or bus
+        /// station, a taxi rank or a pick-up curb. `subtype` says which (`IndoorMapParsing.Landside`).
+        case landside
     }
 
     let id: Int64
@@ -22,7 +25,8 @@ struct IndoorFeature: Identifiable {
     let coordinates: [CLLocationCoordinate2D]
     /// Closed rings are filled; open ones (walls, steps) are only stroked.
     let isArea: Bool
-    /// The OSM `shop` / `amenity` value, used to pick a point's icon and colour.
+    /// The OSM `shop` / `amenity` value, used to pick a point's icon and colour. For `.landside`,
+    /// one of `IndoorMapParsing.Landside`'s raw values.
     var subtype: String? = nil
 
     var centroid: CLLocationCoordinate2D {
@@ -81,6 +85,84 @@ enum IndoorMapParsing {
         return lower...upper
     }
 
+    /// What's around an airport terminal, outside it: where Apple Maps labels the garages, the
+    /// AirTrain stops, the rental cars and the pick-up curbs.
+    enum Landside: String, CaseIterable {
+        case garage = "parking_garage", parking, carRental = "car_rental", taxi, pickup
+        case railStation = "rail_station", busStation = "bus_station"
+    }
+
+    static func landside(for tags: [String: String]) -> Landside? {
+        switch tags["amenity"] {
+        case "parking": return tags["parking"] == "multi-storey" ? .garage : .parking
+        case "car_rental": return .carRental
+        case "taxi": return .taxi
+        case "bus_station": return .busStation
+        default: break
+        }
+        if tags["aeroway"] == "passenger_pickup" { return .pickup }
+        if tags["railway"] == "station" || tags["public_transport"] == "station" {
+            return tags["station"] == "bus" ? .busStation : .railStation
+        }
+        return nil
+    }
+
+    /// A rental counter, taxi desk, station or pick-up point with a mapped floor is inside the
+    /// building (SRQ's rental desks, DFW's Skylink stops, the Blue Line under O'Hare): it belongs
+    /// on that floor of the plan, not among the places outside. Car parks keep their decks outside.
+    static func isIndoorLandside(_ tags: [String: String]) -> Bool {
+        guard let side = landside(for: tags), side != .garage, side != .parking else { return false }
+        return tags["level"] != nil || tags["repeat_on"] != nil
+    }
+
+    /// The name a place is shown by. A station named only "1" (MIA's Skytrain stops) reads as
+    /// "Station 1"; an unnamed restroom or lift is still worth a label where it's mapped.
+    static func placeName(for tags: [String: String]) -> String? {
+        if let name = tags["name"]?.trimmingCharacters(in: .whitespaces), !name.isEmpty {
+            if name.allSatisfy(\.isNumber), [.railStation, .busStation].contains(landside(for: tags)) { return "Station \(name)" }
+            return name
+        }
+        if tags["amenity"] == "toilets" || ["toilets", "toilet", "bathroom"].contains(tags["room"] ?? "") { return "Restroom" }
+        if tags["highway"] == "elevator" { return "Elevator" }
+        return tags["ref"]
+    }
+
+    static func isPrivate(_ tags: [String: String]) -> Bool {
+        ["private", "no", "permit"].contains(tags["access"] ?? "")
+    }
+
+    /// Floor-tagged amenities that are clutter on a plan rather than places people look for.
+    static let noiseAmenities: Set<String> = [
+        "waste_basket", "recycling", "bench", "clock", "vending_machine", "parking_entrance", "waste_disposal",
+        "bicycle_parking", "smoking_area", "dog_toilet", "fire_extinguisher", "letter_box", "post_box",
+        "telephone", "shelter", "trolley_bay", "luggage_trolley",
+    ]
+
+    /// Every floor a feature is on: its `level`, plus the floors it `repeat_on`s (a lift, a
+    /// restroom stacked on each floor).
+    static func floors(from tags: [String: String]) -> [Double] {
+        Array(Set(levels(from: tags["level"]) + levels(from: tags["repeat_on"]))).sorted()
+    }
+
+    /// The gate's tag as an airport sign reads: "A1", "B22". Mappers write `name=Gate B22`,
+    /// `name=B22` or only `ref=B22`; a bare number keeps the word ("Gate 7").
+    static func gateLabel(for tags: [String: String]) -> String? {
+        func clean(_ raw: String?) -> String? {
+            guard var text = raw?.trimmingCharacters(in: .whitespaces), !text.isEmpty else { return nil }
+            for prefix in ["Gate ", "gate ", "GATE "] where text.hasPrefix(prefix) {
+                text = String(text.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+            }
+            guard !text.isEmpty else { return nil }
+            // "A33;A34": one stand serving two gates.
+            text = text.replacingOccurrences(of: ";", with: "/")
+            return text.allSatisfy(\.isNumber) ? "Gate \(text)" : text
+        }
+        let name = clean(tags["name"]), ref = clean(tags["ref"])
+        // "Gate B22 (International)" is a sentence, not a tag; the ref is the sign.
+        if let name, name.count <= 8 { return name }
+        return ref ?? name
+    }
+
     static func kind(for tags: [String: String], isClosed: Bool) -> IndoorFeature.Kind? {
         if isClosed, tags["indoor"] == nil,
            tags["aeroway"] == "terminal" || ["train_station", "transportation"].contains(tags["building"] ?? "") {
@@ -89,7 +171,18 @@ enum IndoorMapParsing {
         if tags["aeroway"] == "gate" { return .gate }
         if tags["highway"] == "steps" || tags["highway"] == "elevator" { return .stairs }
         if tags["shop"] != nil { return isClosed ? .shop : nil }
-        if tags["amenity"] != nil, tags["level"] != nil || tags["indoor"] != nil { return isClosed ? .amenity : nil }
+        // Clutter is dropped, unless it's a room outline that still has walls to draw.
+        if let amenity = tags["amenity"], noiseAmenities.contains(amenity), tags["indoor"] == nil { return nil }
+        let floored = tags["level"] != nil || tags["repeat_on"] != nil
+        // Private ones (staff garages) aren't places to send anyone. A curb mapped as a line is
+        // still a place to stand.
+        if landside(for: tags) != nil, tags["indoor"] == nil {
+            if isPrivate(tags) { return nil }
+            if isIndoorLandside(tags) { return isClosed ? .amenity : nil }
+            return .landside
+        }
+        let amenity = tags["amenity"].flatMap { noiseAmenities.contains($0) ? nil : $0 }
+        if amenity != nil, floored || tags["indoor"] != nil { return isClosed ? .amenity : nil }
         switch tags["indoor"] {
         case "room": return isClosed ? .room : nil
         case "corridor": return isClosed ? .corridor : nil
@@ -121,28 +214,43 @@ struct OverpassIndoorResponse: Decodable {
     var features: [IndoorFeature] {
         elements.flatMap { element -> [IndoorFeature] in
             if element.type == "relation" { return Self.footprints(from: element) }
-            return [Self.feature(from: element)].compactMap { $0 }
+            guard let feature = Self.feature(from: element) else { return [] }
+            return [feature] + [Self.stationInside(feature, tags: element.tags)].compactMap { $0 }
         }
     }
 
     /// Terminal and station outlines are often multipolygon relations: big buildings get split
-    /// into several ways, which have to be joined back into closed rings.
+    /// into several ways, which have to be joined back into closed rings. Garages, and the odd
+    /// shop or room mapped the same way, come through here too. Inner rings (courtyards) are
+    /// not cut out: nothing drawn or labelled here falls inside one in the bundled airports.
     private static func footprints(from element: Element) -> [IndoorFeature] {
-        guard let tags = element.tags,
-              tags["aeroway"] == "terminal" || ["train_station", "transportation"].contains(tags["building"] ?? "")
-        else { return [] }
+        guard let tags = element.tags, let kind = IndoorMapParsing.kind(for: tags, isClosed: true),
+              ![.wall, .stairs, .gate].contains(kind) else { return [] }
+        let isPlace = kind == .footprint
+        let landside = kind == .landside ? IndoorMapParsing.landside(for: tags) : nil
         // A missing or blank role counts as outline too: Penn Station is a `site` relation whose
         // member ways all have role "".
         let outers = (element.members ?? []).filter { ["outer", ""].contains($0.role ?? "") }.compactMap(\.geometry)
         return stitch(outers).enumerated().map { index, ring in
             IndoorFeature(
                 id: element.id * 100 + Int64(index),
-                kind: .footprint,
-                name: tags["name"],
-                levels: [0],
+                kind: kind,
+                name: isPlace ? tags["name"] : IndoorMapParsing.placeName(for: tags),
+                levels: isPlace ? [0] : (landside != nil ? [] : IndoorMapParsing.floors(from: tags)),
                 coordinates: ring.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
-                isArea: true)
+                isArea: true,
+                subtype: subtype(kind: kind, tags: tags))
         }
+    }
+
+    /// A station mapped as its building ("TBIT, Terminals 3 & 4" on LAX's people mover) is an
+    /// outline and a stop at once: the outline for the plan, a ground place for the label.
+    private static func stationInside(_ feature: IndoorFeature, tags: [String: String]?) -> IndoorFeature? {
+        guard feature.kind == .footprint, let tags, IndoorMapParsing.landside(for: tags) == .railStation,
+              !IndoorMapParsing.isPrivate(tags), !IndoorMapParsing.isIndoorLandside(tags) else { return nil }
+        return IndoorFeature(id: -feature.id, kind: .landside, name: IndoorMapParsing.placeName(for: tags), levels: [],
+                             coordinates: feature.coordinates, isArea: true,
+                             subtype: IndoorMapParsing.Landside.railStation.rawValue)
     }
 
     /// Joins way segments end to end until each ring closes; segments that never close are dropped.
@@ -175,18 +283,22 @@ struct OverpassIndoorResponse: Decodable {
         let first = points.first!, last = points.last!
         let closed = points.count >= 4 && first.lat == last.lat && first.lon == last.lon
         guard let kind = IndoorMapParsing.kind(for: tags, isClosed: closed) else { return nil }
-        var levels = IndoorMapParsing.levels(from: tags["level"])
-        levels = Array(Set(levels + IndoorMapParsing.levels(from: tags["repeat_on"]))).sorted()
         // Missing floor information stays unknown rather than inventing a ground floor.
         return IndoorFeature(
             id: element.id,
             kind: kind,
-            name: tags["name"],
-            levels: levels,
+            name: kind == .gate ? IndoorMapParsing.gateLabel(for: tags) : IndoorMapParsing.placeName(for: tags),
+            levels: kind == .landside ? [] : IndoorMapParsing.floors(from: tags),
             coordinates: points.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) },
             isArea: closed && kind != .wall && kind != .stairs,
-            subtype: tags["shop"] ?? tags["amenity"]
+            subtype: Self.subtype(kind: kind, tags: tags)
         )
+    }
+
+    private static func subtype(kind: IndoorFeature.Kind, tags: [String: String]) -> String? {
+        if kind == .landside || IndoorMapParsing.isIndoorLandside(tags) { return IndoorMapParsing.landside(for: tags)?.rawValue }
+        if tags["highway"] == "elevator" { return "elevator" }
+        return tags["shop"] ?? tags["amenity"] ?? tags["room"]
     }
 
     /// Shops, cafés and gates are usually mapped as single points rather than outlines.
@@ -195,19 +307,26 @@ struct OverpassIndoorResponse: Decodable {
         let kind: IndoorFeature.Kind
         if tags["aeroway"] == "gate" { kind = .gate }
         else if tags["shop"] != nil { kind = .shop }
-        else if tags["amenity"] != nil { kind = .amenity }
+        else if let amenity = tags["amenity"], IndoorMapParsing.noiseAmenities.contains(amenity) { return nil }
+        else if IndoorMapParsing.landside(for: tags) != nil, tags["indoor"] == nil {
+            guard !IndoorMapParsing.isPrivate(tags) else { return nil }
+            kind = IndoorMapParsing.isIndoorLandside(tags) ? .amenity : .landside
+        }
+        else if tags["amenity"] != nil || tags["highway"] == "elevator" { kind = .amenity }
         else { return nil }
-        let levels = IndoorMapParsing.levels(from: tags["level"])
-        // Keep gates with unknown floors for the directory without inventing an assignment.
-        guard !levels.isEmpty || kind == .gate else { return nil }
+        let levels = kind == .landside ? [] : IndoorMapParsing.floors(from: tags)
+        // Gates with no floor stay for the directory and the plan's gate tags; a shop with no
+        // floor could be on any of them, so it's left to Apple's places.
+        guard !levels.isEmpty || kind == .gate || kind == .landside else { return nil }
+        let name = kind == .gate ? IndoorMapParsing.gateLabel(for: tags) : IndoorMapParsing.placeName(for: tags)
         return IndoorFeature(
             id: element.id,
             kind: kind,
-            name: tags["name"] ?? tags["ref"],
+            name: name,
             levels: levels,
             coordinates: [CLLocationCoordinate2D(latitude: lat, longitude: lon)],
             isArea: false,
-            subtype: tags["shop"] ?? tags["amenity"]
+            subtype: subtype(kind: kind, tags: tags)
         )
     }
 }
@@ -215,21 +334,32 @@ struct OverpassIndoorResponse: Decodable {
 /// A place inside a venue, as a dot or a named badge on the floor plan.
 struct IndoorPOI: Identifiable, Sendable {
     enum Category: String, CaseIterable, Sendable {
-        case food, shop, attraction, restroom, transit, gate, info, service, other
+        // Directory order: what people browse an airport for first, then getting in and out.
+        case gate, food, shop, lounge, attraction, checkIn, security, baggage, restroom, info
+        case transit, ground, parking, service, other
 
         var title: String {
             switch self {
             case .food: "Food & Drink"
             case .shop: "Shops"
+            case .lounge: "Lounges"
             case .attraction: "Rides & Attractions"
+            case .checkIn: "Check-in"
+            case .security: "Security"
+            case .baggage: "Baggage Claim"
             case .restroom: "Restrooms"
-            case .transit: "Transit"
+            case .transit: "Trains & Transit"
+            case .ground: "Taxis, Pick-up & Rental Cars"
+            case .parking: "Parking"
             case .gate: "Gates"
             case .info: "Information"
             case .service: "Services"
             case .other: "Other"
             }
         }
+
+        /// Places that are only worth a dot from far out (they still show once you're close).
+        var isMinor: Bool { [.service, .other, .restroom, .info].contains(self) }
     }
 
     let id: String
@@ -248,14 +378,18 @@ struct IndoorPOI: Identifiable, Sendable {
 
     /// Named food, shops and stations get an icon and a label; the rest are dots, as in Apple Maps.
     var isProminent: Bool {
-        [.food, .shop, .attraction, .transit].contains(category) && !Self.genericNames.contains(name.lowercased())
+        [.food, .shop, .lounge, .attraction, .transit, .security, .baggage, .checkIn, .ground, .parking].contains(category)
+            && !Self.genericNames.contains(name.lowercased())
     }
 
     private static let genericNames: Set<String> = ["escalator", "stairs", "elevator", "restroom", "check-in desk"]
 
     /// Apple's category for a place, falling back to its name for the many indoor places
     /// (escalators, check-in desks) that come back without one.
-    static func category(appleRawCategory raw: String?, name: String) -> Category {
+    /// `isAirport` turns on the traveller categories (parking, rental cars, security, lounges):
+    /// on a street or in a mall a parking garage stays a grey service dot and "Social Security
+    /// Administration" isn't a checkpoint.
+    static func category(appleRawCategory raw: String?, name: String, isAirport: Bool = false) -> Category {
         let raw = raw?.replacingOccurrences(of: "MKPOICategory", with: "") ?? ""
         switch raw {
         case "Restaurant", "Cafe", "Bakery", "Brewery", "FoodMarket", "Winery", "Distillery", "Nightlife":
@@ -271,6 +405,10 @@ struct IndoorPOI: Identifiable, Sendable {
             return .restroom
         case "PublicTransport", "AirportTerminal", "Airport", "Airport Gate":
             return .transit
+        case "Parking":
+            return isAirport ? .parking : .service
+        case "CarRental", "Taxi":
+            return isAirport ? .ground : .service
         case "InformationBooth":
             return .info
         case "":
@@ -282,20 +420,47 @@ struct IndoorPOI: Identifiable, Sendable {
         if lower.contains("restroom") || lower.contains("bathroom") { return .restroom }
         if lower.hasPrefix("gate ") { return .gate }
         if lower.contains("information") { return .info }
-        return .service
+        return (isAirport ? airportService(named: name) : nil) ?? .service
     }
 
-    static func category(osmKind kind: IndoorFeature.Kind, subtype: String?) -> Category {
+    /// Security, baggage claim, check-in and lounges are rarely tagged as such in OpenStreetMap;
+    /// mappers name the room instead ("TSA Checkpoint 2", "Baggage Claim 5", "Delta Sky Club").
+    static func airportService(named name: String) -> Category? {
+        let lower = name.lowercased()
+        func has(_ words: String...) -> Bool { words.contains { lower.contains($0) } }
+        if has("baggage claim", "baggage carousel", "bag claim", "baggage reclaim") { return .baggage }
+        if has("security", "checkpoint", "tsa ", "tsa-", "screening") || lower == "tsa" { return .security }
+        if has("check-in", "check in", "checkin", "ticketing", "ticket counter") { return .checkIn }
+        if has("lounge", "sky club", "admirals club", "united club", "centurion", "clubhouse", "polaris") { return .lounge }
+        return nil
+    }
+
+    static func category(osmKind kind: IndoorFeature.Kind, subtype: String?, name: String? = nil,
+                         isAirport: Bool = false) -> Category {
         switch kind {
         case .gate: return .gate
         case .shop: return .shop
         default: break
         }
+        // Outside, or a rental desk or station on a mapped floor inside.
+        switch IndoorMapParsing.Landside(rawValue: subtype ?? "") {
+        case .garage, .parking: return .parking
+        case .railStation, .busStation: return .transit
+        case .carRental, .taxi, .pickup: return isAirport || kind == .landside ? .ground : .service
+        case nil: break
+        }
+        let named = isAirport ? name.flatMap(airportService(named:)) : nil
         switch subtype {
-        case "restaurant", "cafe", "fast_food", "bar", "pub", "food_court", "ice_cream": return .food
-        case "toilets": return .restroom
+        case "lounge": return .lounge
+        case "restaurant", "cafe", "fast_food", "bar", "pub", "food_court", "ice_cream", "biergarten":
+            // "Air France Lounge" is tagged a restaurant at JFK; it's a lounge to a traveller.
+            return named == .lounge ? .lounge : .food
+        case "toilets", "toilet", "bathroom": return .restroom
         case "information": return .info
-        default: return .service
+        case "security_check": return .security
+        case "check-in_counter", "check_in": return .checkIn
+        case "baggage_claim", "baggage_reclaim": return .baggage
+        default: return named ?? .service
         }
     }
 }
