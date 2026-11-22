@@ -551,6 +551,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             .putString("mode", mode.name).putLong("at", System.currentTimeMillis()).apply()
     }
 
+    /** Keeps the saved trip's stops in step with the trip: the ones still ahead, in order. */
+    private fun saveStops() {
+        if (tripPrefs.getLong("at", 0L) == 0L) return
+        tripPrefs.edit().putString("stops", com.kovamaps.android.data.navigation.SavedTrip.encodeStops(engine?.remainingStops().orEmpty())).apply()
+    }
+
     private fun clearTrip() = tripPrefs.edit().clear().apply()
 
     private fun resumeSavedTrip() {
@@ -562,9 +568,11 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val mode = TravelMode.entries.firstOrNull { it.name == tripPrefs.getString("mode", null) } ?: TravelMode.DRIVE
         viewModelScope.launch {
             val here = kotlinx.coroutines.withTimeoutOrNull(15_000) { _location.first { it != null } }?.toLatLng() ?: return@launch
-            val route = runCatching { routes.compute(here, dest.coordinate!!, mode, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrNull()?.firstOrNull() ?: return@launch
+            // The stops still ahead when the app was closed stay on the trip.
+            val stops = com.kovamaps.android.data.navigation.SavedTrip.decodeStops(tripPrefs.getString("stops", null))
+            val route = runCatching { routes.compute(here, dest.coordinate!!, mode, intermediates = stops, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrNull()?.firstOrNull() ?: return@launch
             _toast.tryEmit("Resuming your trip to ${dest.name}")
-            begin(dest, mode, route, 0)
+            begin(dest, mode, route, stops.size)
         }
     }
 
@@ -577,6 +585,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         tripToken++
         spoken = HashSet()
         saveTrip(destination, mode)
+        saveStops()
         voice = voice ?: VoiceGuidance(getApplication())
         voice?.muted = !settingsRepo.current.voiceGuidance
         _navigation.value = NavigationState(destination, mode, route, progress = null, stopsRemaining = stops, muted = !settingsRepo.current.voiceGuidance)
@@ -600,6 +609,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         if (!progress.arrived) engine.announcement(progress, spoken)?.let { voice?.speak(it) }
         progress.reachedStopIndex?.let {
             voice?.speak("Arrived at stop ${it + 1}. Continue to the next stop.")
+            saveStops()
             _navigation.update { s -> s?.copy(stopsRemaining = (s.stopsRemaining - 1).coerceAtLeast(0)) }
         }
         NavigationService.update(
@@ -636,6 +646,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         spoken = HashSet()
         guidance.routeReplaced(fresh)
         _navigation.value = current.copy(route = fresh, rerouting = false, progress = null, stopsRemaining = stopsRemaining)
+        saveStops()
     }
 
     private fun reroute(state: NavigationState, location: Location) {

@@ -121,6 +121,9 @@ class SpeedLimitService(
     /** The stretch the table was last built for: its tiles and its Mapbox matches, for a retry to rebuild from. */
     private var windowTiles: Set<String> = emptySet()
     private var windowMatched: List<RoadSegment> = emptyList()
+    /** Source-and-tile keys that filled their source's cap on their own, and the partial roads they gave: reused by a retry, never asked for again. */
+    private var windowCapped: Set<String> = emptySet()
+    private var windowCappedSegments: List<RoadSegment> = emptyList()
     private var retryJob: Job? = null
 
     /** One road with a posted limit, kept as its own geometry so a lookup is "which road am I on". */
@@ -167,8 +170,9 @@ class SpeedLimitService(
         val capped: Boolean = false,
         /** The tiles of the batch still not whole, when only some are (a split batch); null means all of them. */
         val incompleteTiles: List<String>? = null,
-        /** The tiles of a split batch that did answer whole, to be written down on their own. */
-        val wholeTiles: List<String>? = null,
+        /** In a split batch, the tiles that still filled the cap on their own, and the partial roads they gave. */
+        val cappedTiles: List<String>? = null,
+        val cappedSegments: List<RoadSegment>? = null,
     ) {
         companion object {
             val failed = Answer(emptyList(), false)
@@ -306,6 +310,8 @@ class SpeedLimitService(
         failedTiles = emptySet()
         windowTiles = emptySet()
         windowMatched = emptyList()
+        windowCapped = emptySet()
+        windowCappedSegments = emptyList()
         retryJob?.cancel(); retryJob = null
         _speedLimitKph.value = null
         answerGeneration++
@@ -391,13 +397,15 @@ class SpeedLimitService(
     fun prefetch(coordinates: List<LatLng>, metresRemaining: Double) {
         if (!allowed()) return
         if (prefetchJob?.isActive == true) return
-        // What a source failed on is asked for again after a wait that grows, without billing
-        // Mapbox for a fresh match each time.
-        if (failedTiles.isNotEmpty() && now() >= prefetchNotBefore) retryFailedTiles()
         tableValidUntilMetresRemaining?.let { until ->
             // Covered through the destination: nothing further to pull, however many fixes
             // arrive. (Without this every fix of the last two kilometres asked again.)
-            if (until <= 0.0 || metresRemaining > until + 2_000) return
+            if (until <= 0.0 || metresRemaining > until + 2_000) {
+                // Still inside the window: what a source failed on in it is asked for again
+                // after a wait that grows, without billing Mapbox for a fresh match each time.
+                if (failedTiles.isNotEmpty() && now() >= prefetchNotBefore) retryFailedTiles()
+                return
+            }
         }
         if (coordinates.size < 2) return
         // The stretch itself, cut at the window's end, so the tiles asked for are the ones the
@@ -414,13 +422,14 @@ class SpeedLimitService(
         val previous = table
         var tiled: List<RoadSegment> = emptyList()
         var matched: List<RoadSegment> = emptyList()
+        // Mapbox matches are kept by trace, not by tile: if this window gets none (a dead
+        // zone), the last window's are all there is for a road only Mapbox knows, and they stay
+        // rather than letting the sign go blank at the old window's end.
+        val keptMatches = previous.filter { it.tier == 1 }
         fun publish(final: Boolean) {
             val fresh = tiled + matched
             when {
-                // Mapbox matches are kept by trace, not by tile: if this window got none (a dead
-                // zone), the last window's are all there is for a road only Mapbox knows, and
-                // they stay rather than letting the sign go blank at the old window's end.
-                final -> table = if (matched.isEmpty()) fresh + previous.filter { it.tier == 1 } else fresh
+                final -> table = if (matched.isEmpty()) fresh + keptMatches else fresh
                 fresh.isNotEmpty() -> table = previous + fresh
             }
         }
@@ -441,12 +450,16 @@ class SpeedLimitService(
                     // The stretch has been asked about: the next one is pulled when the car nears
                     // its end. Where nothing at all came back (a rural road, or no signal) the
                     // whole stretch, Mapbox included, is asked for again a kilometre on, as on iOS.
-                    tableValidUntilMetresRemaining = maxOf(0.0, metresRemaining - if (table.isEmpty()) 3_000.0 else PREFETCH_WINDOW)
+                    // Judged by what this window fetched, not by what the table still holds from the last one.
+                    val fetchedNothing = tiled.isEmpty() && matched.isEmpty()
+                    tableValidUntilMetresRemaining = maxOf(0.0, metresRemaining - if (fetchedNothing) 3_000.0 else PREFETCH_WINDOW)
                     // What a source failed on is not forgotten: it is asked for again in a
                     // minute (see `prefetch`), so a trip that started with no signal still gets
                     // its limits.
                     windowTiles = tiles
-                    windowMatched = matched
+                    windowMatched = if (matched.isEmpty()) keptMatches else matched
+                    windowCapped = loaded.capped
+                    windowCappedSegments = loaded.cappedSegments
                     failedTiles = loaded.failedTiles
                     if (failedTiles.isNotEmpty()) prefetchNotBefore = now() + FAILED_PREFETCH_RETRY_MS
                 }
@@ -468,13 +481,14 @@ class SpeedLimitService(
         if (retryJob?.isActive == true) return
         val tiles = windowTiles
         val matched = windowMatched
+        val capped = windowCapped
+        val cappedSegments = windowCappedSegments
         retryJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val self = currentCoroutineContext()[Job]
             try {
-                val loaded = loadSegments(tiles)
-                // A newer window has taken over meanwhile: its table stands.
-                if (windowTiles !== tiles) return@launch
-                table = loaded.segments + matched
+                // Tiles that filled a cap on their own are not asked for again: what they gave is reused.
+                val loaded = loadSegments(tiles, skip = capped)
+                table = loaded.segments + cappedSegments + matched
                 failedTiles = loaded.failedTiles
                 if (failedTiles.isNotEmpty()) prefetchNotBefore = now() + FAILED_PREFETCH_LATER_RETRY_MS
             } finally {
@@ -496,6 +510,8 @@ class SpeedLimitService(
         failedTiles = emptySet()
         windowTiles = emptySet()
         windowMatched = emptyList()
+        windowCapped = emptySet()
+        windowCappedSegments = emptyList()
         retryJob?.cancel(); retryJob = null
         // A live lookup asked from the old route describes a road the car may have left with it:
         // its answer must not land, and the next fix may ask afresh.
@@ -506,11 +522,18 @@ class SpeedLimitService(
     }
 
     /** Builds the road table tile by tile: anything a previous drive put on disk costs nothing. */
-    private class Loaded(val segments: List<RoadSegment>, /** Tiles some source failed or was cut short on; empty when every source answered in full. */ val failedTiles: Set<String>) {
+    private class Loaded(
+        val segments: List<RoadSegment>,
+        /** Tiles some source failed on; empty when every source answered. */
+        val failedTiles: Set<String>,
+        /** Source-and-tile keys that filled the source's cap on their own, and the partial roads they gave. */
+        val capped: Set<String> = emptySet(),
+        val cappedSegments: List<RoadSegment> = emptyList(),
+    ) {
         val complete get() = failedTiles.isEmpty()
     }
 
-    private suspend fun loadSegments(tiles: Collection<String>, onProgress: (List<RoadSegment>) -> Unit = {}): Loaded {
+    private suspend fun loadSegments(tiles: Collection<String>, skip: Set<String> = emptySet(), onProgress: (List<RoadSegment>) -> Unit = {}): Loaded {
         val known = ArrayList<RoadSegment>()
         val needed = LinkedHashMap<Source, MutableList<String>>()
         for (tile in tiles) {
@@ -520,7 +543,7 @@ class SpeedLimitService(
                     Source.NYC_DOT -> tileTouchesNYC(tile)
                     Source.OPEN_STREET_MAP -> true
                 }
-                if (!applies) continue
+                if (!applies || source.key(tile) in skip) continue
                 // Fresh only. The expired copy is not discarded: if the network can't answer, it
                 // comes back below.
                 val hit = segmentCache.value(source.key(tile))
@@ -531,6 +554,8 @@ class SpeedLimitService(
         if (known.isNotEmpty()) onProgress(known.toList())
         val fetched = ArrayList<RoadSegment>()
         val failedTiles = LinkedHashSet<String>()
+        val capped = LinkedHashSet<String>()
+        val cappedSegments = ArrayList<RoadSegment>()
         // The sources are asked side by side, each in its own batches: our database and the
         // city answer in a second and are on the sign before OpenStreetMap has replied.
         coroutineScope {
@@ -539,26 +564,30 @@ class SpeedLimitService(
                 launch {
                     for (batch in wanted.chunked(TILE_BATCH_SIZE)) {
                         currentCoroutineContext().ensureActive()
-                        val answer = splittingACappedBatch(batch) { tiles ->
+                        val answer = splittingACappedBatch(batch, file = { segments, tile -> store(segments, listOf(tile), source) }) { tiles ->
                             when (source) {
                                 Source.OPEN_STREET_MAP -> openStreetMapSegments(tiles)
                                 Source.NYC_DOT -> nycSegments(tiles)
                                 Source.KOVA -> kovaBox(tiles)
                             }
-                        }.also { answer -> answer.wholeTiles?.let { whole -> store(answer.segments, whole, source) } }
+                        }
                         // A timeout is not an answer, and neither is a truncated one. Recording
                         // either would blank signs on real roads for a month, so the partial
                         // result is used for this trip only, and any expired copy is put back.
                         // Only for the tiles still not whole: a split batch has already filed the rest.
                         val unfinished = if (answer.isComplete) emptyList() else answer.incompleteTiles ?: batch
                         val stale = staleSegments(unfinished, source)
-                        if (answer.isComplete) store(answer.segments, batch, source)
+                        if (answer.isComplete && answer.incompleteTiles == null) store(answer.segments, batch, source)
                         // The sources run side by side: what they add is merged under a lock.
                         val soFar = synchronized(fetched) {
                             // A tile that fills the cap on its own is answered as fully as the
                             // source ever will: used for this trip, not written down, and not
                             // asked for again every few minutes. Only real failures are retried.
-                            if (!answer.capped) failedTiles += unfinished
+                            // In a split batch each tile is one or the other.
+                            val cappedHere = answer.cappedTiles ?: if (answer.capped) unfinished else emptyList()
+                            capped += cappedHere.map { source.key(it) }
+                            if (cappedHere.isNotEmpty()) cappedSegments += answer.cappedSegments ?: answer.segments
+                            failedTiles += unfinished - cappedHere.toSet()
                             fetched += answer.segments
                             fetched += stale
                             known + fetched
@@ -568,7 +597,7 @@ class SpeedLimitService(
                 }
             }
         }
-        return synchronized(fetched) { Loaded(known + fetched, failedTiles) }
+        return synchronized(fetched) { Loaded(known + fetched, failedTiles, capped, cappedSegments) }
     }
 
     private suspend fun staleSegments(tiles: List<String>, source: Source): List<RoadSegment> =
@@ -800,20 +829,32 @@ class SpeedLimitService(
      * request that failed is not repeated four times over. Tiles that then answer whole are
      * written down even if another still fills the cap.
      */
-    private suspend fun splittingACappedBatch(batch: List<String>, ask: suspend (List<String>) -> Answer): Answer {
+    private suspend fun splittingACappedBatch(
+        batch: List<String>,
+        file: suspend (List<RoadSegment>, String) -> Unit,
+        ask: suspend (List<String>) -> Answer,
+    ): Answer {
         val whole = ask(batch)
         if (!whole.capped || batch.size == 1) return whole
         val segments = ArrayList<RoadSegment>()
-        val finished = ArrayList<String>()
+        val cappedSegments = ArrayList<RoadSegment>()
         val unfinished = ArrayList<String>()
-        var failed = false
+        val cappedTiles = ArrayList<String>()
         for (tile in batch) {
             currentCoroutineContext().ensureActive()
             val one = ask(listOf(tile))
             segments += one.segments
-            if (one.isComplete) finished += tile else { unfinished += tile; if (!one.capped) failed = true }
+            when {
+                // Each whole tile is written down with its own answer, not the batch's.
+                one.isComplete -> file(one.segments, tile)
+                one.capped -> { unfinished += tile; cappedTiles += tile; cappedSegments += one.segments }
+                else -> unfinished += tile
+            }
         }
-        return Answer(segments, unfinished.isEmpty(), capped = unfinished.isNotEmpty() && !failed, incompleteTiles = unfinished, wholeTiles = finished.takeIf { unfinished.isNotEmpty() })
+        return Answer(
+            segments, unfinished.isEmpty(), capped = unfinished.isNotEmpty() && cappedTiles.size == unfinished.size,
+            incompleteTiles = unfinished, cappedTiles = cappedTiles, cappedSegments = cappedSegments,
+        )
     }
 
     private suspend fun kovaBox(tiles: List<String>): Answer {

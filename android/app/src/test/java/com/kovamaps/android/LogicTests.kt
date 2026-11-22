@@ -107,4 +107,14 @@ class LogicTests {
         assertEquals(LatLng(40.7, -74.0), com.kovamaps.android.MainActivity.parseLatLng("40.7,-74.0"))
         assertNull(com.kovamaps.android.MainActivity.parseLatLng("pizza"))
     }
+
+    @Test fun aSavedTripsStopsSurviveBeingWrittenDown() {
+        val stops = listOf(com.kovamaps.android.data.model.LatLng(40.6782, -73.9442), com.kovamaps.android.data.model.LatLng(28.5421, -81.379))
+        val text = com.kovamaps.android.data.navigation.SavedTrip.encodeStops(stops)
+        org.junit.Assert.assertEquals(stops, com.kovamaps.android.data.navigation.SavedTrip.decodeStops(text))
+        org.junit.Assert.assertTrue(com.kovamaps.android.data.navigation.SavedTrip.decodeStops(null).isEmpty())
+        org.junit.Assert.assertTrue(com.kovamaps.android.data.navigation.SavedTrip.decodeStops("").isEmpty())
+        // Unreadable or impossible entries are dropped, the rest kept.
+        org.junit.Assert.assertEquals(listOf(stops[0]), com.kovamaps.android.data.navigation.SavedTrip.decodeStops("40.6782,-73.9442;nonsense;95,10;1,2,3"))
+    }
 }

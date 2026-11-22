@@ -866,4 +866,63 @@ class SpeedLimitTests {
         assertEquals(3, overpass())
         assertEquals(size, s.tableSizeForTesting)
     }
+
+    // MARK: Review round 5
+
+    @Test fun aWindowThatFetchedNothingIsAskedAgainAKilometreOnAndKeepsTheLastWindowsMatches() = runBlocking {
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        suspend fun settle() = scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        val match = """{"code":"Ok","matchings":[{"geometry":{"coordinates":[[-81.3790,28.5411],[-81.3790,28.5431]]},"legs":[{"annotation":{"maxspeed":[{"speed":35,"unit":"mph"}]}}]}]}"""
+        val http = FakeHttp { url -> if (url.contains("mapbox")) 200 to match else if (url.contains("speed_limits_in_box")) 200 to "[]" else 200 to """{"elements":[]}""" }
+        val s = service(http, "pk.test", scope = scope, supabase = "https://x.supabase.co")
+        val first = listOf(LatLng(28.5412, -81.3790), LatLng(28.5430, -81.3790))
+        clock = t0
+        s.prefetch(first, 40_000.0); settle() // a road only Mapbox knows
+        s.confirmFromTable(Fix(orlando, 5.0, 12.0, clock))
+        assertEquals(56, s.speedLimitKph.value)
+        // The next window starts in a dead zone: nothing answers.
+        http.handler = { 503 to "" }
+        val next = listOf(LatLng(28.5430, -81.3790), LatLng(28.5600, -81.3790))
+        s.prefetch(next, 26_000.0); settle()
+        assertEquals(1, s.tableSizeForTesting) // the last window's match is still there
+        val asked = http.urls.count { it.contains("mapbox") }
+        // A minute on, the retry of the failed tiles does not drop it either.
+        clock = t0 + 61_000
+        s.prefetch(next, 25_500.0); settle()
+        assertEquals(1, s.tableSizeForTesting)
+        assertEquals(asked, http.urls.count { it.contains("mapbox") })
+        // A kilometre on (not fifteen), the whole stretch, Mapbox included, is asked for again.
+        s.prefetch(next, 24_900.0); settle()
+        assertEquals(asked + 1, http.urls.count { it.contains("mapbox") })
+    }
+
+    @Test fun aRetryForAFailedTileDoesNotAskACappedTileAgain() = runBlocking {
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        suspend fun settle() = scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        val row = """{"mph":30,"path":[[-81.3790,28.5411],[-81.3790,28.5431]]}"""
+        val cappedRows = "[" + List(SpeedLimitService.KOVA_ROW_CAP) { row }.joinToString(",") + "]"
+        val asked = ArrayList<String>()
+        // Our database: the tile at 28.54 always fills the cap; the tile at 28.55 fails. OpenStreetMap is fine.
+        val http = object : HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long) = """{"matchings":[]}"""
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String {
+                if (!url.contains("speed_limits_in_box")) return """{"elements":[]}"""
+                val south = Regex("\"p_south\":([0-9.]+)").find(body)!!.groupValues[1].toDouble()
+                val north = Regex("\"p_north\":([0-9.]+)").find(body)!!.groupValues[1].toDouble()
+                val both = north - south > 0.02
+                asked += if (both) "both" else if (south < 28.545) "capped" else "failing"
+                return if (both || south < 28.545) cappedRows else throw HttpException(503, "")
+            }
+        }
+        val s = service(http, scope = scope, supabase = "https://x.supabase.co")
+        clock = t0
+        s.prefetch(listOf(LatLng(28.5412, -81.3790), LatLng(28.5530, -81.3790)), 20_000.0); settle()
+        assertEquals(listOf("both", "capped", "failing"), asked)
+        val size = s.tableSizeForTesting
+        clock = t0 + 61_000
+        s.prefetch(listOf(LatLng(28.5412, -81.3790), LatLng(28.5530, -81.3790)), 19_900.0); settle()
+        // Only the tile that failed is asked for again; what the capped one gave is reused.
+        assertEquals(listOf("both", "capped", "failing", "failing"), asked)
+        assertEquals(size, s.tableSizeForTesting)
+    }
 }
