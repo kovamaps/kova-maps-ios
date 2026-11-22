@@ -6,6 +6,13 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 76 - 2026-11-22
+
+### Fixed
+- CarPlay speed sign: the car screen kept the trip's first limit up for the whole drive (15 mph on SR-528 and I-4 in build 74, 43 in a later test) although every new limit was handed to it. Its hosting controller ignored later updates; the badge is now rebuilt whenever what it shows changes, and checked on every fix. Confirmed on an iPhone 17 Pro Max's CarPlay: 35, 45, 55 mph along the Orlando drive.
+- Indoor maps: the Overpass query asks for `out body geom` so multipolygon terminals and stations (JFK T5/T7/T8, Penn Station, Grand Central and others) come back with their outlines, and a relation member with a blank role counts as outline (Penn Station). Bundled and CDN cells still need rebuilding with the fixed script. Found by the Android thread.
+- Speed limit: optional field diagnostics (`KovaSpeedDiag` launch default or `KOVA_SPEED_DIAG=1`) write Documents/speed-diag.log on test phones.
+
 ## [1.0.0] build 75 - 2026-11-22
 
 Found on build 74's Florida CarPlay drive.

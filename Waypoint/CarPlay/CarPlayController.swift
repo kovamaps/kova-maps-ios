@@ -430,8 +430,11 @@ final class CarPlayController: NSObject {
         speedLimits.confirmFromTable(at: onRoad)
         // Number and unit together, from one reading, so a km/h value never shows as mph.
         let shown = speedLimits.display
+        SpeedLimitService.diag("car fix raw=\(location.coordinate.latitude),\(location.coordinate.longitude) onRoad=\(onRoad.coordinate.latitude),\(onRoad.coordinate.longitude) acc=\(location.horizontalAccuracy) shown=\(shown?.value ?? -1)")
         if let unit = shown?.unit, CarScreen.shared.speedLimitUnit != unit { CarScreen.shared.speedLimitUnit = unit }
         if CarScreen.shared.speedLimit != shown?.value { CarScreen.shared.speedLimit = shown?.value }
+        // Every fix: cheap when nothing changed, and the sign never depends on an observation firing.
+        mapViewController.refreshSpeedBadge()
         // One at a time: answers arriving out of order could put a limit back after the trip
         // had cleared it.
         guard limitRequest == nil else { return }
@@ -445,7 +448,7 @@ final class CarPlayController: NSObject {
             guard !Task.isCancelled, self.navigationSession != nil else { return }
             let limit = self.speedLimits.display
             if let unit = limit?.unit, CarScreen.shared.speedLimitUnit != unit { CarScreen.shared.speedLimitUnit = unit }
-            if CarScreen.shared.speedLimit != limit?.value { CarScreen.shared.speedLimit = limit?.value }
+            if CarScreen.shared.speedLimit != limit?.value { CarScreen.shared.speedLimit = limit?.value; self.mapViewController.refreshSpeedBadge() }
         }
     }
 

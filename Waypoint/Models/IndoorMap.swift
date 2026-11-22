@@ -131,7 +131,9 @@ struct OverpassIndoorResponse: Decodable {
         guard let tags = element.tags,
               tags["aeroway"] == "terminal" || ["train_station", "transportation"].contains(tags["building"] ?? "")
         else { return [] }
-        let outers = (element.members ?? []).filter { ($0.role ?? "outer") == "outer" }.compactMap(\.geometry)
+        // A missing or blank role counts as outline too: Penn Station is a `site` relation whose
+        // member ways all have role "".
+        let outers = (element.members ?? []).filter { ["outer", ""].contains($0.role ?? "") }.compactMap(\.geometry)
         return stitch(outers).enumerated().map { index, ring in
             IndoorFeature(
                 id: element.id * 100 + Int64(index),

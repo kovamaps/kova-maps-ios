@@ -91,7 +91,7 @@ A failed load is not cached, and is retried up to 3 times with a growing pause.
 
 ### Cell JSON format
 
-A cell file is a raw Overpass API response (`out tags geom`):
+A cell file is a raw Overpass API response (`out body geom`: `tags` alone drops relation members, so multipolygon terminals had no outline):
 
 ```json
 { "elements": [

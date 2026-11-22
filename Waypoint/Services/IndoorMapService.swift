@@ -102,7 +102,7 @@ actor IndoorMapService {
         way[highway=steps][level](\(box));way[aeroway=gate](\(box));\
         node[shop][level](\(box));node[amenity][level](\(box));node[aeroway=gate](\(box));\
         way[aeroway=terminal](\(box));way[building=train_station](\(box));way[building=transportation](\(box));rel[aeroway=terminal](\(box));rel[building=train_station](\(box));\
-        rel[building=transportation](\(box)););out tags geom;
+        rel[building=transportation](\(box)););out body geom;
         """
         // The main Overpass server times out under load (504s); a second instance answers instead.
         for endpoint in Self.endpoints {

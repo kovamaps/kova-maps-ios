@@ -60,6 +60,8 @@ final class CarPlayMapViewController: UIViewController {
     /// The posted limit, top right of the map while driving, as Google's car map shows it.
     /// Drawn on the map's own view: CarPlay's templates have no place for one.
     private var speedLimitHost: UIHostingController<CarSpeedBadge>?
+    /// What the badge on screen shows, so it is rebuilt only when that changes.
+    private var drawnBadge: String?
     /// The car's speed in the shown unit, nil below walking pace or without a fix.
     private var shownSpeed: Int?
     private var lastFix: CLLocation?
@@ -192,6 +194,11 @@ final class CarPlayMapViewController: UIViewController {
         syncSpeedLimit()
     }
 
+    /// Redraws the limit sign now. The controller calls this whenever it changes the limit: the
+    /// observation alone did not redraw it (a steady 60 mph replay kept the first limit on show
+    /// for a whole drive, since only a change of speed redrew the badge).
+    func refreshSpeedBadge() { syncSpeedLimit() }
+
     private func syncSpeedLimit() {
         let limit = CarScreen.shared.speedLimit
         let muted = CarScreen.shared.isVoiceMuted
@@ -204,10 +211,23 @@ final class CarPlayMapViewController: UIViewController {
         // put 60 mph up as 60 km/h.
         let speed = shownSpeed == nil ? nil : Self.shownSpeed(metresPerSecond: lastSpeed, miles: unit == "mph")
         let badge = CarSpeedBadge(limit: limit, speed: speed, unit: unit, muted: muted)
-        if let host = speedLimitHost {
-            host.rootView = badge
+        let drawn = "\(limit ?? -1)|\(speed ?? -1)|\(unit)|\(muted)"
+        if let host = speedLimitHost, drawnBadge == drawn {
             host.view.isHidden = false
-        } else {
+            return
+        }
+        // On the car's screen a hosting controller kept drawing its first badge whatever its
+        // root view was set to afterwards (build 74 and 75: the first limit of a trip stayed up
+        // for the whole drive though every later one was handed over). A new host per change
+        // always draws what it is given.
+        if let old = speedLimitHost {
+            old.willMove(toParent: nil)
+            old.view.removeFromSuperview()
+            old.removeFromParent()
+            speedLimitHost = nil
+        }
+        drawnBadge = drawn
+        do {
             let host = UIHostingController(rootView: badge)
             // Sized by its content, and resized when the content changes. Without this the
             // view kept the size of whatever it first showed: the limit sign alone in builds

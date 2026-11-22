@@ -55,6 +55,7 @@ final class SpeedLimitService {
         // fixes (a long tunnel, a simulated route) otherwise held the first limit up for the
         // whole drive, since nothing ever confirmed or expired it.
         func reject() -> Bool {
+            Self.diag("reject acc=\(location.horizontalAccuracy) age=\(now().timeIntervalSince(location.timestamp)) lim=\(speedLimitKph ?? -1)")
             if speedLimitKph != nil, now().timeIntervalSince(confirmedAt) > Self.unjudgedFixExpiry { expire() }
             return false
         }
@@ -113,6 +114,21 @@ final class SpeedLimitService {
         return true
     }
 
+    /// Field diagnostics, on only with the `KovaSpeedDiag` launch argument: one line per event
+    /// in Documents/speed-diag.log, pulled off a test phone after a drive.
+    nonisolated static let diagnosticsOn = UserDefaults.standard.bool(forKey: "KovaSpeedDiag") || ProcessInfo.processInfo.environment["KOVA_SPEED_DIAG"] == "1"
+    nonisolated static func diag(_ line: @autoclosure () -> String) {
+        guard diagnosticsOn else { return }
+        let text = "\(Date().timeIntervalSince1970) \(line())\n"
+        guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let url = dir.appendingPathComponent("speed-diag.log")
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile(); handle.write(Data(text.utf8)); try? handle.close()
+        } else {
+            try? Data(text.utf8).write(to: url)
+        }
+    }
+
     /// How long a limit stands while every fix is unfit to judge it by.
     nonisolated static let unjudgedFixExpiry: TimeInterval = 45
 
@@ -142,8 +158,11 @@ final class SpeedLimitService {
     /// Confirms the limit from the prefetched table, synchronously: the car calls this every
     /// fix, so a hanging live lookup cannot let a road the table knows go blank.
     func confirmFromTable(at location: CLLocation) {
-        guard RemoteFlags.allows(.speedLimits), expireIfUnconfirmed(at: location), let known = localLimit(at: location.coordinate) else { return }
-        accept(known, askedAt: travelled, askedTime: now(), generation: answerGeneration)
+        guard RemoteFlags.allows(.speedLimits), expireIfUnconfirmed(at: location) else { return }
+        let known = localLimit(at: location.coordinate)
+        Self.diag("table at \(location.coordinate.latitude),\(location.coordinate.longitude) rows=\(table.count) -> \(known ?? -1)")
+        guard let known else { return }
+        accept(known, askedAt: travelled, askedTime: now(), generation: answerGeneration, source: "table")
     }
 
     /// Takes the sign down without disturbing answers already on their way: one asked for
@@ -157,9 +176,10 @@ final class SpeedLimitService {
     /// Puts a limit up (or down) as confirmed when and where it was asked for, judged by the
     /// same rule as the sign on show: a late answer neither restarts the clock nor comes back
     /// once it would already be stale.
-    private func accept(_ kph: Int?, askedAt travel: Double, askedTime: Date, generation: Int) {
-        guard generation == answerGeneration, !Task.isCancelled else { return }
-        guard !isStale(askedAt: travel, at: askedTime) else { return }
+    private func accept(_ kph: Int?, askedAt travel: Double, askedTime: Date, generation: Int, source: String = "?") {
+        guard generation == answerGeneration, !Task.isCancelled else { Self.diag("accept-dropped gen \(source) \(kph ?? -1)"); return }
+        guard !isStale(askedAt: travel, at: askedTime) else { Self.diag("accept-dropped stale \(source) \(kph ?? -1)"); return }
+        Self.diag("accept \(source) \(kph ?? -1) was \(speedLimitKph ?? -1) travelled=\(Int(travelled))")
         answerGeneration += 1
         // Unchanged values are not reassigned, so observers do not redraw every fix.
         if speedLimitKph != kph { speedLimitKph = kph }
@@ -402,7 +422,7 @@ final class SpeedLimitService {
         // short-circuits everything below — including the throttle, since there's nothing to be
         // gentle with.
         if let known = localLimit(at: location.coordinate) {
-            accept(known, askedAt: travelled, askedTime: now(), generation: answerGeneration)
+            accept(known, askedAt: travelled, askedTime: now(), generation: answerGeneration, source: "refresh-table")
             lastCoordinate = location.coordinate
             return
         }
@@ -1111,7 +1131,7 @@ final class SpeedLimitService {
         if Self.isWithinNYC(coordinate) {
             let city = await nycSpeedLimit(around: coordinate)
             if case .found(let kph) = city {
-                accept(kph, askedAt: askedAt, askedTime: askedTime, generation: generation)
+                accept(kph, askedAt: askedAt, askedTime: askedTime, generation: generation, source: "nyc")
                 return
             }
             results.append(city)
@@ -1121,7 +1141,7 @@ final class SpeedLimitService {
         if ServiceRegion.hasKovaSpeedLimits(coordinate) {
             let state = await kovaSpeedLimit(around: coordinate)
             if case .found(let kph) = state {
-                accept(kph, askedAt: askedAt, askedTime: askedTime, generation: generation)
+                accept(kph, askedAt: askedAt, askedTime: askedTime, generation: generation, source: "kova")
                 return
             }
             // A miss here only means the road isn't a state road; OSM still gets its say, and
@@ -1131,14 +1151,14 @@ final class SpeedLimitService {
 
         let osm = await openStreetMapSpeedLimit(around: coordinate)
         if case .found(let kph) = osm {
-            accept(kph, askedAt: askedAt, askedTime: askedTime, generation: generation)
+            accept(kph, askedAt: askedAt, askedTime: askedTime, generation: generation, source: "osm")
             return
         }
         results.append(osm)
 
         // Only clear once a source actually told us there's nothing here.
         if results.contains(where: { if case .noData = $0 { return true } else { return false } }) {
-            accept(nil, askedAt: askedAt, askedTime: askedTime, generation: generation)
+            accept(nil, askedAt: askedAt, askedTime: askedTime, generation: generation, source: "none")
         }
     }
 
