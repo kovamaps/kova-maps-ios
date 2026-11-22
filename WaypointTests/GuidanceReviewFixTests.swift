@@ -186,21 +186,12 @@ final class LaneVerificationTests: XCTestCase {
     @MainActor func testSlightTurnNeverLightsAPlainTurnLane() {
         XCTAssertEqual(LaneGuidanceService.parse("left|slight_left;through|through", for: "TURN_SLIGHT_LEFT").map(\.isRecommended),
                        [false, true, false])
-        // None painted: the route's own bend decides. Gentle, the road carries on.
-        XCTAssertEqual(LaneGuidanceService.parse("left;through|through|through", for: "TURN_SLIGHT_LEFT", bend: -5).map(\.isRecommended),
-                       [true, true, true])
-        XCTAssertEqual(LaneGuidanceService.parse("through|through|through;right", for: "TURN_SLIGHT_RIGHT", bend: 3).map(\.isRecommended),
-                       [true, true, true])
-        // A lane painted only for the turn's side may be the slight turn's own: no strip.
-        XCTAssertTrue(LaneGuidanceService.parse("left|through|through", for: "TURN_SLIGHT_LEFT", bend: -5).isEmpty)
-        // A sharper bend with only a plain right arrow: that arrow may be a slip lane's, so no
-        // strip rather than a plain turn lane lit for a slight turn.
+        // None painted: no strip, whatever the bend (a gentle split is as likely a fork).
+        XCTAssertTrue(LaneGuidanceService.parse("left;through|through|through", for: "TURN_SLIGHT_LEFT", bend: -5).isEmpty)
+        XCTAssertTrue(LaneGuidanceService.parse("through|through|through|through", for: "TURN_SLIGHT_RIGHT", bend: 4).isEmpty)
+        XCTAssertTrue(LaneGuidanceService.parse("through|through|through;right", for: "TURN_SLIGHT_RIGHT", bend: 3).isEmpty)
         XCTAssertTrue(LaneGuidanceService.parse("left|through|through|right", for: "TURN_SLIGHT_RIGHT", bend: 32).isEmpty)
-        XCTAssertTrue(LaneGuidanceService.parse("left|through|through|right", for: "TURN_SLIGHT_RIGHT", bend: 15).isEmpty)
         XCTAssertTrue(LaneGuidanceService.parse("left|through|through|right", for: "TURN_SLIGHT_RIGHT").isEmpty)
-        // A gentle exit with an exit-only lane: that lane is the exit's, so the through lanes
-        // are not lit for it.
-        XCTAssertTrue(LaneGuidanceService.parse("through|through|right", for: "TURN_SLIGHT_RIGHT", bend: 5).isEmpty)
         // A plain left still serves a left.
         XCTAssertEqual(LaneGuidanceService.parse("left|through", for: "TURN_LEFT").map(\.isRecommended), [true, false])
     }

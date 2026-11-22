@@ -1403,24 +1403,16 @@ final class LaneGuidanceService {
         // A slight turn lights the lanes painted for it; with none painted, the slight turn
         // is the road carrying on, so the lanes going through. Never a plain left or right
         // arrow: at a fork that is the turn off.
-        // With none painted, the route's own bend decides: under 10 degrees the slight turn is
-        // the road carrying on and the through lanes serve it; anything sharper is ambiguous
-        // (the plain turn arrow may belong to a sharper slip lane at the same junction), so no
-        // strip. Plain left and right arrows are kept for plain turns.
+        // With no slight-turn lane painted, no strip: a gentle bend is as likely a fork (where
+        // the lanes painted "through" split between the arms) as the road carrying on, and a
+        // plain turn arrow may be a sharper slip lane's. Plain arrows stay with plain turns.
         let slight: Indication? = wanted == "TURN_SLIGHT_LEFT" ? .slightLeft : wanted == "TURN_SLIGHT_RIGHT" ? .slightRight : nil
-        let anySlightPainted = slight.map { kind in parsed.contains { $0.contains(kind) } } ?? false
-        if slight != nil, !anySlightPainted {
-            guard let bend, abs(bend) < 10 else { return [] }
-            // A lane painted only for the turn's side (an exit-only lane) says the slight turn
-            // is that lane's, not the through lanes': no strip rather than the wrong lanes lit.
-            let sideOnly: Set<Indication> = wanted == "TURN_SLIGHT_LEFT" ? [.left, .slightLeft, .sharpLeft] : [.right, .slightRight, .sharpRight]
-            if parsed.contains(where: { !$0.isEmpty && $0.allSatisfy(sideOnly.contains) }) { return [] }
-        }
+        if let slight, !parsed.contains(where: { $0.contains(slight) }) { return [] }
         let lanes = parsed.enumerated().map { index, indications in
             let filled = indications.isEmpty ? [Indication.none] : indications
             let recommended: Bool
             if let slight {
-                recommended = anySlightPainted ? filled.contains(slight) : filled.contains { $0 == .through || $0 == .none }
+                recommended = filled.contains(slight)
             } else {
                 recommended = filled.contains { $0.servedManeuvers.contains(wanted) }
             }

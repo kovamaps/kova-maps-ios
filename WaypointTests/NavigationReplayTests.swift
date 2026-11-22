@@ -1083,4 +1083,86 @@ final class NavigationReplayTests: XCTestCase {
         for t in stride(from: 112.0, through: 135, by: 0.5) { now = base.addingTimeInterval(t); garage.coast(at: now) }
         XCTAssertFalse(garage.hasAnnouncedArrival, "one stopped reading, then silence")
     }
+
+    // MARK: Review round 3 (Opus, Fable)
+
+    /// An underground garage: Wi-Fi fixes, vague and with no speed at all. Ten seconds without
+    /// any reading of movement, measured near the end: arrived.
+    func testGarageArrivalWithFixesThatCarryNoSpeed() {
+        let path = Path([(0, 0), (500, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 500, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "Garage", destinationCoordinate: at(500, 60))
+        navigation.update(with: CLLocation(coordinate: at(480, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 4, timestamp: now))
+        for t in 1...25 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(470, 80), altitude: 0, horizontalAccuracy: 120, verticalAccuracy: 50,
+                                               course: -1, speed: -1, timestamp: now))
+        }
+        XCTAssertTrue(navigation.hasAnnouncedArrival)
+    }
+
+    /// Two stray fixes and then two back on the line: the ones on the line are not evidence of
+    /// leaving, near a turn or anywhere.
+    func testFixesBackOnTheLineAreNotClear() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn left", 600, "TURN_LEFT"), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.rerouter.fetch = { _ in nil }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        let offsets: [Double] = [0, 0, 110, 110, 0, 0, 0, 0]
+        for (i, north) in offsets.enumerated() {
+            now = base.addingTimeInterval(Double(i))
+            navigation.update(with: CLLocation(coordinate: at(400 + Double(i) * 15, north), altitude: 0, horizontalAccuracy: 10, verticalAccuracy: 5,
+                                               course: 90, speed: 15, timestamp: now))
+        }
+        XCTAssertEqual(navigation.offRouteRerouteCount, 0)
+        XCTAssertTrue(navigation.isOnRouteForGuidance)
+    }
+
+    /// A reroute adopted with the car at the destination: "You have arrived" is said, not lost
+    /// to the silent re-match, and no "Rerouting" after it.
+    func testArrivalDuringRerouteRematchIsSpoken() {
+        let path = Path([(0, 0), (500, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 500, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        let now = base
+        navigation.clock = { now }
+        var spoken: [String] = []
+        navigation.onAnnouncement = { spoken.append($0) }
+        navigation.start(route: r, destinationName: "Home", destinationCoordinate: at(500, 40))
+        navigation.update(with: CLLocation(coordinate: at(480, 30), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 3, timestamp: now))
+        let last = route(Path([(470, 30), (500, 40)]), steps: [("Arrive", 0, nil)])
+        spoken = []
+        navigation.reroute(to: last)
+        XCTAssertTrue(spoken.contains { $0.hasPrefix("You have arrived") }, "\(spoken)")
+        XCTAssertFalse(spoken.contains("Rerouting"))
+    }
+
+    /// After a U-turn the router (which takes no heading) answers with the same route: the car
+    /// is not held on it facing the wrong way.
+    func testSameAnswerAfterAUTurnDoesNotHoldTheCar() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let drive = Path([(0, 0), (1_000, 0), (1_000, 6), (0, 6)])
+        let fixes = trace(drive, speed: { _ in 20 }, hz: 1, duration: 60, faults: Faults(accuracy: { _ in 6 }))
+        var keptAt: Double?
+        let (_, navigation) = replay(r, fixes) { t, navigation in
+            if keptAt == nil, navigation.offRouteRerouteCount > 0 {
+                keptAt = t
+                navigation.keptCurrentRoute(.same)
+            }
+        }
+        XCTAssertNotNil(keptAt)
+        XCTAssertFalse(navigation.isSnapped, "facing back along the route: not held on it")
+    }
 }
