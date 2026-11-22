@@ -1416,29 +1416,66 @@ class IndoorTests {
         } finally { h.close() }
     }
 
-    @Test fun aDirectoryRowSwitchesGooglesFloorOnlyWhenTheNumbersAgree() {
+    /** Picks a directory row with a whole floor at [spot] and checks that a Google building numbered to match is switched to exactly that floor. */
+    private fun assertDirectoryRowSwitchesGooglesFloor(spot: LatLng, what: String) {
         val h = Harness()
         val google = FakeGoogle(listOf(GoogleLevel("G", "Ground"), GoogleLevel("M", "Mezzanine")), active = 0)
         try {
             h.read { attachSource(google) }
-            h.look(insideTerminal4(), 18f)
-            h.await("Terminal 4") { isShowing && pois.any { it.floors.isNotEmpty() } }
+            h.look(spot, 18f)
+            h.await(what) { pois.any { p -> p.floors.isNotEmpty() && p.floors.all { it == kotlin.math.floor(it) } } }
             val poi = h.read { pois.first { p -> p.floors.isNotEmpty() && p.floors.all { it == kotlin.math.floor(it) } } }
             // Signs with no numbers: nothing to match, so Google's floor is left alone.
             val flight = h.read { select(poi) }
             assertEquals(poi.coordinate, flight.target)
             assertTrue(google.activated.isEmpty())
-            // The flight brings a building into focus whose levels carry every floor number our data has.
-            val ours = h.read { levels.map { it.value }.filter { it == kotlin.math.floor(it) }.map { it.toInt() } }
-            val numbered = (ours + poi.floors.map { it.toInt() }).distinct().sortedDescending()
+            // The flight brings a building into focus whose levels carry every floor number the
+            // places inside have, plus one floor above them all, which is the one showing.
+            val inside = h.read { pois.flatMap { it.floors } }.filter { it == kotlin.math.floor(it) }.map { it.toInt() }
+            val top = inside.max() + 1
+            val numbered = (inside + top).distinct().sortedDescending()
             google.building = numbered.map { GoogleLevel(it.toString(), "Level $it") }
-            google.active = numbered.indexOfFirst { it.toDouble() !in poi.floors }.coerceAtLeast(0)
-            val wasOnIt = numbered[google.active].toDouble() in poi.floors
+            google.active = numbered.indexOf(top)
             h.read { refreshGoogleBuilding() }
-            if (!wasOnIt) {
-                assertEquals(1, google.activated.size)
-                assertTrue(numbered[google.activated.single()].toDouble() in poi.floors)
-            }
+            assertEquals("$what: exactly one switch", 1, google.activated.size)
+            assertTrue("$what: to the row's floor", numbered[google.activated.single()].toDouble() in poi.floors)
+        } finally { h.close() }
+    }
+
+    @Test fun aDirectoryRowSwitchesGooglesFloorWhenTheNumbersAgree() =
+        assertDirectoryRowSwitchesGooglesFloor(insideTerminal4(), "Terminal 4")
+
+    @Test fun anOutlinesOwnFloorDoesNotVetoTheMatch() {
+        // A relation outline carries floor 0 for want of a tag. Google numbers this terminal 1 to 3:
+        // only the floors of what is inside are asked of Google's levels.
+        val ring = listOf(LatLng(0.0, 0.0), LatLng(0.0, 1.0), LatLng(1.0, 1.0), LatLng(0.0, 0.0))
+        val outline = IndoorFeature(1, K.FOOTPRINT, "Terminal 5", listOf(0.0), ring, true, type = IndoorFeature.Type.RELATION)
+        val gate = IndoorFeature(2, K.GATE, "Gate 12", listOf(2.0), listOf(LatLng(0.5, 0.5)), false)
+        val shop = IndoorFeature(3, K.SHOP, "News", listOf(1.0), ring, true)
+        val mapped = listOf(outline, gate, shop)
+        assertEquals(listOf(2.0, 1.0), IndoorFloors.contentLevels(mapped))
+        val names = listOf("3", "2", "1")
+        assertEquals(1, IndoorFloors.googleIndex(listOf(2.0), IndoorFloors.contentLevels(mapped), names))
+        // With the outline's 0 counted, nothing would ever match here.
+        assertNull(IndoorFloors.googleIndex(listOf(2.0), mapped.flatMap { it.levels }.distinct(), names))
+    }
+
+    @Test fun pickingAPlaceFromTheDirectoryStopsFollowUntilRecentre() {
+        val h = Harness()
+        try {
+            fun north(metres: Double) = LatLng(grandCentral.latitude + metres / 111_320, grandCentral.longitude)
+            assertNotNull(h.read { locationChanged(grandCentral, 20.0, cameraIsFree = true) })
+            h.look(grandCentral, 18.4f)
+            assertNotNull("following", h.read { locationChanged(north(12.0), 20.0, cameraIsFree = true) })
+            h.await("Grand Central") { pois.isNotEmpty() }
+            val poi = h.read { pois.first() }
+            assertEquals(poi.coordinate, h.read { select(poi) }.target)
+            // The next fix, 20 m on, must not fly the map back to the person.
+            assertNull(h.read { locationChanged(north(32.0), 20.0, cameraIsFree = true) })
+            assertNull(h.read { locationChanged(north(60.0), 20.0, cameraIsFree = true) })
+            // The recenter button brings follow back.
+            assertNotNull(h.read { recenter() })
+            assertNotNull(h.read { locationChanged(north(80.0), 20.0, cameraIsFree = true) })
         } finally { h.close() }
     }
 

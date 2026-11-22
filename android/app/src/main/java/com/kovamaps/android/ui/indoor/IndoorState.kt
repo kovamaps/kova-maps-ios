@@ -108,6 +108,10 @@ object IndoorFloors {
      *    floors our own data has for the venue) has a Google level of the same number. A plan
      *    counted from 0 under signs counted from 1 fails this, because its floor 0 has no twin.
      */
+    /** The floors of what is inside a building, leaving its outline out. */
+    fun contentLevels(mapped: List<IndoorFeature>): List<Double> =
+        mapped.filter { it.kind != IndoorFeature.Kind.FOOTPRINT }.flatMap { it.levels }.distinct()
+
     fun googleIndex(floors: List<Double>, venueLevels: List<Double>, shortNames: List<String?>): Int? {
         val numbers = shortNames.map(::googleNumber)
         if (venueLevels.any { it == floor(it) && it.toInt() !in numbers }) return null
@@ -388,12 +392,18 @@ class IndoorState(
      * the flight may bring another building into focus, so the match is tried again there.
      */
     fun select(poi: IndoorPoi): IndoorFlight {
+        // The person asked to look at this place: the map stops following them, or the next
+        // fix would fly it straight back. The recenter button brings follow back.
+        following = false
         val current = selectedLevel
         if (current == null || !poi.floors.contains(current)) {
             poi.floors.firstOrNull { floor -> levels.any { it.value == floor } }?.let { publish(snapshot.copy(selectedLevel = it)) }
         }
         if (!drawsOwnFloorPlan && poi.floors.isNotEmpty()) {
-            val venueLevels = context?.mapped.orEmpty().flatMap { it.levels }.distinct()
+            // The floors of what is inside the building, not of its outline: a relation outline
+            // is given floor 0 for want of anything better, and that 0 has no twin among
+            // Google's levels, which would veto every match at such a terminal.
+            val venueLevels = IndoorFloors.contentLevels(context?.mapped.orEmpty())
             pendingFloor = PendingFloor(poi.floors, venueLevels, clock() + PENDING_FLOOR_MS)
             applyPendingFloor()
         }
@@ -633,6 +643,9 @@ class IndoorState(
      * does not start the sequence again.
      */
     private fun startNetwork(cell: IndoorCell) {
+        // A venue table that could not be fetched at launch (no signal on landing) is asked
+        // for again when the map settles; the directory itself allows that once a minute.
+        scope.launch { directory.refreshIfNeeded() }
         if (cell != lastCell) return
         if (networkCell == cell && networkJob?.isActive == true) return
         networkJob?.cancel()
