@@ -354,10 +354,22 @@ final class IndoorViewModel {
     /// Select one mapped building before deriving floors or directory entries from it.
     static func selectVenue(in all: [IndoorFeature], around center: CLLocationCoordinate2D,
                             radius: Double) -> (footprint: IndoorFeature, contents: [IndoorFeature])? {
-        let candidates = all.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }.compactMap { footprint -> (IndoorFeature, [IndoorFeature], Double)? in
+        selectVenue(from: venueOutlines(in: all), around: center, radius: radius)
+    }
+
+    /// Every outline with enough inside it to be a venue, with what's inside.
+    static func venueOutlines(in all: [IndoorFeature]) -> [(footprint: IndoorFeature, contents: [IndoorFeature])] {
+        all.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }.compactMap { footprint in
             let contents = all.filter { $0.kind != .footprint && $0.kind != .landside && isInside(footprint.coordinates, $0) }
             // Lifts are mapped on every floor of every building; they don't make one a venue.
             guard contents.filter({ $0.subtype != "elevator" }).count >= minimumFeatures else { return nil }
+            return (footprint, contents)
+        }
+    }
+
+    static func selectVenue(from outlines: [(footprint: IndoorFeature, contents: [IndoorFeature])],
+                            around center: CLLocationCoordinate2D, radius: Double) -> (footprint: IndoorFeature, contents: [IndoorFeature])? {
+        let candidates = outlines.compactMap { footprint, contents -> (IndoorFeature, [IndoorFeature], Double)? in
             let distance = contains(footprint.coordinates, center) ? 0 : boundaryDistance(footprint.coordinates, to: center)
             guard distance <= radius else { return nil }
             return (footprint, contents, distance)
@@ -396,13 +408,16 @@ final class IndoorViewModel {
         var seen = Set<Int64>()
         let unique = all.filter { seen.insert($0.id).inserted }
         let gates = Self.airportGates(in: unique)
-        outlines = unique.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
+        // Only buildings that can be the venue own places: a sub-outline with too little in it
+        // never becomes one, so a floor queued for it would never apply.
+        let venues = Self.venueOutlines(in: unique)
+        outlines = venues.map(\.footprint)
         // Compared by what's shown, not just ids: a twin arriving later adds floors to a gate
         // whose id doesn't change.
         if gates.map(Self.shownKey) != nearbyGates.map(Self.shownKey) { nearbyGates = gates }
         let ground = Self.groundPlaces(in: unique)
         if ground.map(Self.shownKey) != groundPlaces.map(Self.shownKey) { groundPlaces = ground }
-        guard let venue = Self.selectVenue(in: unique, around: center, radius: Self.venueRadius(forCameraDistance: distance)) else {
+        guard let venue = Self.selectVenue(from: venues, around: center, radius: Self.venueRadius(forCameraDistance: distance)) else {
             // Only clear what an OpenStreetMap venue left behind; resetting on every camera move
             // would cancel the Apple search below before it ever finished.
             if venueID != nil || !features.isEmpty { reset() }

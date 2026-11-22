@@ -250,8 +250,8 @@ seen twice within 150 m is one gate; further apart they are different gates and 
 listed with their terminal ("Gate 1 · Terminal 7", "Gate 1 · Terminal 8"). The directory
 has one row per physical gate: the terminal's own gate rows (OSM, or Apple's twin) give way to
 the canonical row for the same name within 150 m; an Apple gate with no mapped twin stays
-(`IndoorViewModel.directoryRows`). Gates drawn outside a terminal's outline whose nearest building (`owner`) is the selected
-terminal (piers: ORD B22 is 55 m out) are part of its plan and floor list. Our own plan's gate
+(`IndoorViewModel.directoryRows`). Gates drawn outside a terminal's outline whose nearest building (`owner`, counting only outlines with
+enough inside them to be a venue) is the selected terminal (piers: ORD B22 is 55 m out) are part of its plan and floor list. Our own plan's gate
 tags use the same one-per-gate rows,
 and rows are republished when a gate's floors or label change under the same id. A directory
 tap works out the building the place is in (`IndoorViewModel.owner`: the smallest outline

@@ -52,7 +52,8 @@ actor IndoorMapService {
 
     private func remember(_ features: [IndoorFeature], data: Data, for cell: Cell, askedForLandside: Bool) {
         cache[cell] = features
-        raw[cell] = data
+        // The raw JSON is only kept while the cell may still be upgraded.
+        raw[cell] = askedForLandside ? nil : data
         // Only provenance counts: a stray parking deck in an indoor-only answer doesn't make the
         // cell complete for an airport.
         if askedForLandside { landsideCells.insert(cell) }
@@ -93,7 +94,8 @@ actor IndoorMapService {
         let upgrading = cache[cell] != nil
         let task = Task { () -> Fetched? in
             if upgrading {
-                return await self.fetchFromOverpass(cell, includesLandside: true)
+                // Not saved here: the merged cell is, below, in one write.
+                return await self.fetchFromOverpass(cell, includesLandside: true, persist: false)
                     .map { Fetched(features: $0.features, hasLandside: true, data: $0.data) }
             }
             return await self.fetch(cell, includesLandside: includesLandside)
@@ -113,6 +115,8 @@ actor IndoorMapService {
             Self.save(mergedData, for: cell, answersLandside: true)
             remember(merged.features, data: mergedData, for: cell, askedForLandside: true)
         } else {
+            // No base to merge with, or the merge failed: Overpass's own answer is complete.
+            if upgrading { Self.save(result.data, for: cell, answersLandside: true) }
             remember(result.features, data: result.data, for: cell, askedForLandside: result.hasLandside)
         }
         return hasLoaded(cell, includesLandside: includesLandside)
@@ -147,7 +151,7 @@ actor IndoorMapService {
         return Stored(features: features, answersLandside: response.landside == true, data: data)
     }
 
-    private func fetchFromOverpass(_ cell: Cell, includesLandside: Bool) async -> (features: [IndoorFeature], data: Data)? {
+    private func fetchFromOverpass(_ cell: Cell, includesLandside: Bool, persist: Bool = true) async -> (features: [IndoorFeature], data: Data)? {
         // Wide enough that a terminal straddling a cell edge still comes back whole in one request.
         let margin = 0.002
         let south = Double(cell.row) * Self.cellSize - margin
@@ -165,7 +169,7 @@ actor IndoorMapService {
                response.remark == nil {
                 let features = response.features
                 Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) features")
-                Self.save(data, for: cell, answersLandside: includesLandside)
+                if persist { Self.save(data, for: cell, answersLandside: includesLandside) }
                 return (features, data)
             }
             if Task.isCancelled { return nil }
