@@ -6,6 +6,15 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 74 - 2026-11-22
+
+/collab round 9 on build 73 (Sol 8/8/9, Astra 8/8/9).
+
+### Fixed
+- Lanes: no lane arrows borrowed from a separate junction just before the turn; the OpenStreetMap fallback only takes a road that actually reaches the junction, never a parallel frontage road.
+- Speed limit: the sign takes the road under the car. A neighbouring road with a better data source no longer wins, the live OpenStreetMap lookup picks the nearest road (the bigger one only at a junction), and the NYC lookup searches 20 m instead of 60 m.
+- Tests: five regressions for these cases.
+
 ## [1.0.0] build 73 - 2026-11-19
 
 /collab round 8 on build 72 (Opus 9/9/8.5, Fable 8.5/9/8.5; Sol and Astra stopped at their usage limit, partial notes taken).
