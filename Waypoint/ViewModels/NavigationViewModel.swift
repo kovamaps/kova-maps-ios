@@ -87,7 +87,7 @@ final class NavigationViewModel {
     @ObservationIgnored private var parallelFromReacquire = false
     /// How far beyond its own doubt each recent fix sat from the route, newest last.
     @ObservationIgnored private var recentExcess: [(time: Date, excess: Double)] = []
-    @ObservationIgnored private var recentOffsets: [(time: Date, offset: Double)] = []
+    @ObservationIgnored private var recentOffsets: [(time: Date, offset: Double, accuracy: Double)] = []
     /// Since when fixes have sat outside the entry radius (held only by hysteresis).
     @ObservationIgnored private var beyondEntrySince: Date?
     @ObservationIgnored private var beyondEntryAlong: Double = 0
@@ -95,6 +95,10 @@ final class NavigationViewModel {
     @ObservationIgnored private var divergedSinceEntry = false
     /// Vague fixes in a row that sat well behind the dead-reckoned position.
     @ObservationIgnored private var vagueBehind = 0
+    /// Dead reckoning paused by the jam brake: it runs on again only on a fix with its own
+    /// reading of movement, not at the speed the car had going in. The speed shown is left as
+    /// measured (a false brake does not show the car stopped).
+    @ObservationIgnored private var coastPausedForJam = false
     @ObservationIgnored private var previousVague: CLLocation?
     @ObservationIgnored private var lastFixWasUsable = false
     /// The last credible course, and how much it changed from the one before (a ramp curving).
@@ -624,6 +628,7 @@ final class NavigationViewModel {
         divergedSinceEntry = false
         vagueBehind = 0
         previousVague = nil
+        coastPausedForJam = false
         lastFixWasUsable = false
         previousFixCourse = nil
         courseChange = 0
@@ -1265,6 +1270,9 @@ final class NavigationViewModel {
                 vagueBehind += 1
             } else {
                 vagueBehind = 0
+                // Released by a fix level with the estimate: runs on again only on a fix's own
+                // reading of movement.
+                if coastPausedForJam, Self.hasCredibleSpeed(location), location.speed >= 1 { coastPausedForJam = false }
             }
             coast(at: now, poorFix: true)
             // Arriving in a garage: fixes this vague are all there is. Stopped (by the fix's own
@@ -1321,7 +1329,9 @@ final class NavigationViewModel {
         lastUsableFixReceivedAt = now
         lastUsableFixAt = location.timestamp
         vagueBehind = 0
-        let speed = max(currentSpeed ?? 0, 0)
+        // After the jam brake the first fix is not looked for where the entry speed would put it.
+        let speed = coastPausedForJam ? 0 : max(currentSpeed ?? 0, 0)
+        coastPausedForJam = false
         let global = needsGlobalScan || !hasTrustedFix || gap || unmatchedSince.map { now.timeIntervalSince($0) > 5 } == true
         let sinceTrusted = trustedAt.map { max(0, location.timestamp.timeIntervalSince($0)) } ?? 0
         var context = RouteGeometry.Context(course: credibleCourse(of: location))
@@ -1366,7 +1376,7 @@ final class NavigationViewModel {
         // Getting further off is judged over the last second or more, not fix to fix: at 5 Hz a
         // side street at 8 m/s adds under two metres a fix.
         // From every recent fix, trusted or not (evidence empties on each trusted one).
-        recentOffsets.append((location.timestamp, candidate.offset))
+        recentOffsets.append((location.timestamp, candidate.offset, accuracy))
         recentOffsets.removeAll { location.timestamp.timeIntervalSince($0.time) > 4 }
         let windowStart = recentOffsets.last { location.timestamp.timeIntervalSince($0.time) >= 0.8 }
         let divergingOff = windowStart.map { (candidate.offset - $0.offset) / max(location.timestamp.timeIntervalSince($0.time), 0.8) > 1.5 } ?? false
@@ -1383,13 +1393,23 @@ final class NavigationViewModel {
         // keeps growing: steady GPS drift beside an ordinary step is not a collector.
         // Anchored where a run beside the route began, so the fork stays "near" for the whole run.
         // ...but never more than 400 m past the fork: after that the stricter regime ends.
-        let anchor = beyondEntrySince != nil ? min(beyondEntryAlong, candidate.along) : candidate.along
-        let nearFork = hasGentleManeuver(between: max(anchor - 300, candidate.along - 400), and: candidate.along)
+        // The 400 m is counted from where the run began, not from the fork: on a shallow split
+        // the gap may only open 300 m on, and the regime has to last while it does.
+        func forkNear(anchor: Double?) -> Bool {
+            guard let anchor else { return hasGentleManeuver(between: candidate.along - 300, and: candidate.along) }
+            guard candidate.along - anchor <= 400 else { return false }
+            return hasGentleManeuver(between: max(anchor - 300, candidate.along - 700), and: candidate.along)
+        }
+        let nearFork = forkNear(anchor: beyondEntrySince != nil ? min(beyondEntryAlong, candidate.along) : nil)
         let trustRadius = nearFork ? min(radius, 20) : radius
         // Judged on the middle of the last three seconds' offsets: vague fixes scatter across
         // the radius, and one landing inside it is not the car coming back.
-        let recent = recentOffsets.filter { location.timestamp.timeIntervalSince($0.time) <= 3 }.map(\.offset).sorted()
+        let window3 = recentOffsets.filter { location.timestamp.timeIntervalSince($0.time) <= 3 }
+        let recent = window3.map(\.offset).sorted()
         let typicalOffset = recent.isEmpty ? candidate.offset : recent[recent.count / 2]
+        // The doubt of the same three seconds' fixes (the worst of them): accuracy improving
+        // leaving an underpass faster than the median offset settles is not a growing gap.
+        let windowAccuracy = window3.map(\.accuracy).max() ?? accuracy
         let withinTrust = typicalOffset <= trustRadius
         if withinTrust {
             beyondEntrySince = nil
@@ -1405,14 +1425,14 @@ final class NavigationViewModel {
         // or two around the threshold must not flip it.
         // Grown by more than the fixes' own scatter: the median of the last three seconds at least
         // 8 m (or the fixes' accuracy, if more) past where it first left the trust radius.
-        if !withinTrust, typicalOffset >= beyondEntryOffset + max(8, accuracy) || typicalOffset > radius + accuracy {
+        if !withinTrust, typicalOffset >= beyondEntryOffset + max(8, windowAccuracy) || typicalOffset > radius + windowAccuracy {
             divergedSinceEntry = true
         }
         let diverged = divergedSinceEntry
         // Inside the snap hold or beyond it: past a fork, a growing gap is evidence either way.
         let heldOnlyByHysteresis = !withinTrust && diverged
             && (beyondEntrySince.map { location.timestamp.timeIntervalSince($0) >= 2 } ?? false)
-            && hasGentleManeuver(between: max(min(beyondEntryAlong, candidate.along) - 300, candidate.along - 400), and: candidate.along)
+            && forkNear(anchor: min(beyondEntryAlong, candidate.along))
         var trusted = (entering || holding) && !clear && !heldOnlyByHysteresis
         if trusted {
             evidence = []
@@ -1592,7 +1612,11 @@ final class NavigationViewModel {
     private func besideAManeuver(_ first: Evidence, _ last: Evidence) -> Bool {
         // 400 m back: a collector leaving at a few degrees is only clearly apart from the route
         // some 200-300 m past the fork.
+        // Or a run that began within 300 m of a fork with its gap still growing (a shallow
+        // split only clearly apart further on than that).
         hasManeuver(between: min(first.along - 400, measuredAlong) - 1, and: last.along + 50)
+            || (beyondEntrySince != nil && divergedSinceEntry
+                && hasGentleManeuver(between: beyondEntryAlong - 301, and: last.along + 50))
     }
 
     /// A fork, ramp, keep or gentle exit is made between these two distances: where a road
@@ -1689,7 +1713,11 @@ final class NavigationViewModel {
             // Paused: resuming later counts only the time after the pause, and a late first fix
             // after the jam is not pushed on at the speed the car had going in.
             self.trustedAt = now
-            currentSpeed = 0
+            coastPausedForJam = true
+            return
+        }
+        guard !coastPausedForJam else {
+            self.trustedAt = now
             return
         }
         guard now.timeIntervalSince(lastTrustedFixAt) <= Self.maximumCoastSeconds else { return }

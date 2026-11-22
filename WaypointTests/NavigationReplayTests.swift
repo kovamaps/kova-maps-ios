@@ -1621,4 +1621,42 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         }
         XCTAssertNotNil(lastNearTurn)
     }
+
+    // MARK: Review round 8 (Fable)
+
+    /// A shallow split whose gap only reaches the divergence threshold some 400 m past the
+    /// fork: the stricter regime is counted from where the run began, so it reroutes while the
+    /// collector is still under 45 m off (before plain off-route would).
+    func testShallowSplitOpeningLateStillReroutesEarly() {
+        let path = Path([(0, 0), (3_000, 0)])
+        let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil), ("Arrive", 3_000, nil)])
+        let drive = Path([(0, 0), (800, 0), (1_500, -50), (3_000, -60)])
+        let fixes = trace(drive, speed: { _ in 20 }, hz: 1, duration: 100, faults: Faults(accuracy: { _ in 5 }))
+        let (outcome, _) = replay(r, fixes, until: 67)
+        XCTAssertGreaterThanOrEqual(outcome.reroutes, 1)
+    }
+
+    /// Stopped in a tunnel with the receiver repeating one identical coordinate: the jam brake
+    /// still stops dead reckoning once the estimate is well past it.
+    func testJamWithIdenticalRepeatedFixesStopsDeadReckoning() {
+        let path = Path([(0, 0), (4_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 4_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(4_000, 0))
+        navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: now))
+        for t in stride(from: 0.5, through: 60, by: 0.5) {
+            now = base.addingTimeInterval(t)
+            if t == t.rounded() {
+                navigation.update(with: CLLocation(coordinate: at(560, 10), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
+                                                   course: -1, speed: -1, timestamp: now))
+            } else {
+                navigation.coast(at: now)
+            }
+        }
+        XCTAssertLessThan(3_500 - navigation.remainingDistance, 500, "not carried 1.2 km on at 20 m/s")
+    }
 }
