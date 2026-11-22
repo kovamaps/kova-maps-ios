@@ -46,6 +46,8 @@ class DriveGuidance(
 
     private var trip: String? = null
     private var tripRoute: Route? = null
+    private var outsideTolerance = 0
+    internal val fixesOutsideToleranceForTesting get() = outsideTolerance
 
     /** Call on every fix of a trip, after navigation has worked out its progress. */
     fun onFix(location: Location, mode: TravelMode, route: Route, progress: NavigationEngine.Progress) {
@@ -67,7 +69,15 @@ class DriveGuidance(
             speed = metresPerSecond,
             timeMs = location.time,
         )
-        if (onRoute) {
+        // Which road's limit to show is judged fix by fix (above). Whether the car is still
+        // driving the route at all is not: in the outer lane of a wide motorway the line down
+        // the middle is easily 12 m away, and one such fix must not take the lane strip down, or
+        // throw away a lane answer already asked for, just as the exit lane matters. Only three
+        // fixes in a row outside the tolerance (or navigation calling the car off the route) do.
+        outsideTolerance = if (onRoute) 0 else outsideTolerance + 1
+        val followingRoute = !progress.offRoute && progress.distanceFromRouteMeters <= NavigationEngine.OFF_ROUTE_METERS &&
+            outsideTolerance < FIXES_OUTSIDE_BEFORE_LEAVING
+        if (followingRoute) {
             val from = progress.segmentIndex.coerceIn(0, (route.coordinates.size - 1).coerceAtLeast(0))
             speed.prefetch(listOf(progress.snapped) + route.coordinates.subList((from + 1).coerceAtMost(route.coordinates.size), route.coordinates.size), progress.remainingMeters)
         }
@@ -77,7 +87,7 @@ class DriveGuidance(
         val stepIndex = if (next == null) -1 else route.steps.indexOfFirst { it === next }
         val pivot = next?.startIndex?.takeIf { it in route.coordinates.indices }
         val junction: LatLng? = pivot?.let { route.coordinates[it] }
-        val distance = if (junction == null || !onRoute) null else progress.distanceToNextManeuverMeters
+        val distance = if (junction == null || !followingRoute) null else progress.distanceToNextManeuverMeters
         val trip = trip
         approach.value = if (trip == null || distance == null || pivot == null) null else
             Approach(trip, stepIndex, route.id, pivot, LaneGuidanceService.isVisible(distance, metresPerSecond.takeIf { it >= 0 }))
@@ -106,6 +116,7 @@ class DriveGuidance(
         if (tripRoute != null) speed.invalidatePrefetch()
         tripRoute = route
         trip = UUID.randomUUID().toString()
+        outsideTolerance = 0
         approach.value = null
     }
 
@@ -121,6 +132,9 @@ class DriveGuidance(
 
     companion object {
         /** How far a fix may sit from the route and still be taken to be on it. */
+        /** Fixes in a row outside the tolerance before the car is taken to have left the route for lanes and prefetch. */
+        const val FIXES_OUTSIDE_BEFORE_LEAVING = 3
+
         fun matchTolerance(accuracy: Double): Double = if (accuracy < 0) 12.0 else maxOf(12.0, minOf(accuracy, 60.0))
     }
 }

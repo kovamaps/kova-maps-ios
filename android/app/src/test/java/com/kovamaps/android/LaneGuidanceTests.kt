@@ -443,19 +443,27 @@ class LaneGuidanceTests {
         assertTrue(other.lanes.value.isEmpty())
     }
 
-    @Test fun anAnswerForALineNoLongerApproachedIsNotPublished() = runBlocking {
+    @Test fun leavingTheApproachHidesTheStripButAnAnswerAlreadyAskedForIsKept() = runBlocking {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var requests = 0
         val http = object : HttpFetcher {
-            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String { gate.await(); return lanesReply }
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String { requests++; gate.await(); return lanesReply }
             override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String { gate.await(); return "{}" }
         }
         val s = service(http)
         val asking = kotlinx.coroutines.GlobalScope.launch(Dispatchers.Unconfined) { s.approach("trip-1", 900.0) }
         s.approach("trip-1", 5_000.0) // left the range while the request was out
+        assertTrue(s.lanes.value.isEmpty())
         gate.complete(Unit)
         asking.join()
-        assertTrue(s.lanes.value.isEmpty())
-        assertNull(s.lanes("trip-1", 3))
+        // Paid for, so kept: back on the approach it is there with no second request.
+        s.approach("trip-1", 600.0)
+        assertEquals(2, s.lanes("trip-1", 3)!!.size)
+        assertEquals(1, requests)
+        // And it was written down for the next drive.
+        val next = service(http)
+        next.approach("trip-2", 600.0)
+        assertEquals(1, requests)
     }
 
     // MARK: Review round 2

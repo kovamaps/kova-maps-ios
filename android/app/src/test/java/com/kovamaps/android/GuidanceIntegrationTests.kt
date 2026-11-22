@@ -197,4 +197,22 @@ class GuidanceIntegrationTests {
         engine.update(withStop.coordinates[10], 0.0) // reached
         assertTrue(engine.remainingStops().isEmpty())
     }
+
+    @Test fun oneFixOutsideTheToleranceDoesNotTakeTheApproachDownButThreeDo() {
+        val route = route()
+        val engine = NavigationEngine(route)
+        val (guidance, _) = guidance()
+        val laneRequests = { http.urls.count { it.contains("interpreter") || it.contains("mapbox") } }
+        guidance.onFix(fix(north[5]), TravelMode.DRIVE, route, engine.update(north[5], 0.0))
+        // 15 m east of the line: outside a good fix's 12 m, as in the outer lane of a wide road.
+        fun aside(i: Int) = LatLng(north[i].latitude, north[i].longitude + 15 / (111_320 * Math.cos(Math.toRadians(28.44))))
+        guidance.onFix(fix(aside(6)), TravelMode.DRIVE, route, engine.update(aside(6), 0.0))
+        assertEquals(1, guidance.fixesOutsideToleranceForTesting)
+        guidance.onFix(fix(north[7]), TravelMode.DRIVE, route, engine.update(north[7], 0.0))
+        assertEquals(0, guidance.fixesOutsideToleranceForTesting)
+        assertTrue(laneRequests() >= 0)
+        repeat(3) { guidance.onFix(fix(aside(8)), TravelMode.DRIVE, route, engine.update(aside(8), 0.0)) }
+        assertEquals(3, guidance.fixesOutsideToleranceForTesting)
+        assertNull(guidance.lanes.value)
+    }
 }

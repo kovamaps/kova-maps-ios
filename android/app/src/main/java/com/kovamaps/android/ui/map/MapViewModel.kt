@@ -596,7 +596,8 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         followCamera(next, location)
         guidance.onFix(location, state.mode, state.route, progress)
         updateSpeedometer(state.mode, location, guidance.speedLimitKph.value)
-        engine.announcement(progress, spoken)?.let { voice?.speak(it) }
+        // Arrival is spoken once, below, with the destination's name.
+        if (!progress.arrived) engine.announcement(progress, spoken)?.let { voice?.speak(it) }
         progress.reachedStopIndex?.let {
             voice?.speak("Arrived at stop ${it + 1}. Continue to the next stop.")
             _navigation.update { s -> s?.copy(stopsRemaining = (s.stopsRemaining - 1).coerceAtLeast(0)) }
@@ -606,7 +607,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             progress.nextStep?.let { "${Format.shortDistance(progress.distanceToNextManeuverMeters)} · ${it.instruction}" } ?: "Arriving",
             "${Format.duration(progress.remainingSeconds)} · ${Format.distance(progress.remainingMeters)} · arrive ${Format.eta(progress.remainingSeconds)}",
         )
-        if (progress.arrived) {
+        if (progress.arrived && state.arrived) {
+            // Already said, and the timer below is already running.
+        } else if (progress.arrived) {
             voice?.speak("You have arrived at ${state.destination.name}.")
             // Only this trip: one started inside the four seconds is not ended by it.
             val token = tripToken
@@ -708,7 +711,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         // The new stop comes first; the stops already ahead stay on the trip after it.
         val stops = listOf(stopC) + engine?.remainingStops().orEmpty()
         viewModelScope.launch {
-            val fresh = runCatching { routes.compute(here, dest, nav.mode, intermediates = stops, alternatives = false) }.getOrDefault(emptyList()).firstOrNull()
+            val fresh = runCatching { routes.compute(here, dest, nav.mode, intermediates = stops, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrDefault(emptyList()).firstOrNull()
             // Ended while the route was being worked out: the trip is not brought back.
             if (token != tripToken) return@launch
             val current = _navigation.value ?: return@launch

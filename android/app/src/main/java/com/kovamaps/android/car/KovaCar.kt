@@ -317,6 +317,7 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
     private val voice = VoiceGuidance(carContext).also { it.muted = !carContext.graph.settings.current.voiceGuidance }
     private val navManager = carContext.getCarService(NavigationManager::class.java)
     private var rerouting = false
+    private var rerouteRequest = 0
     private var arrived = false
     // The car runs its own trip, so it takes its own speed limit and lane lookups.
     private val guidance = carContext.graph.driveGuidance(lifecycleScope)
@@ -350,17 +351,20 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         renderer.position = p.snapped
         renderer.usSign = com.kovamaps.android.data.geo.ServiceRegion.isWithinUnitedStates(loc.toLatLng())
         guidance.onFix(loc, TravelMode.DRIVE, route, p)
-        engine.announcement(p, spoken)?.let { voice.speak(it) }
+        // Arrival is spoken once, below, with the destination's name.
+        if (!p.arrived) engine.announcement(p, spoken)?.let { voice.speak(it) }
         if (p.arrived && !arrived) {
             arrived = true
             renderer.speedLimit = null
             voice.speak("You have arrived at ${destination.name}")
         } else if (p.offRoute && !rerouting) {
             rerouting = true
+            val asked = ++rerouteRequest
             lifecycleScope.launch {
                 val dest = destination.coordinate ?: return@launch
                 val fresh = runCatching { carContext.graph.routes.compute(loc.toLatLng(), dest, TravelMode.DRIVE, alternatives = false) }.getOrNull()?.firstOrNull()
-                if (arrived) return@launch
+                // Arrived meanwhile, or a later request has taken over: not this reply's route.
+                if (arrived || asked != rerouteRequest) return@launch
                 if (fresh != null) {
                     route = fresh; engine = NavigationEngine(fresh); spoken.clear(); renderer.route = fresh.coordinates
                     guidance.routeReplaced(fresh)

@@ -395,7 +395,13 @@ class SpeedLimitService(
         var matched: List<RoadSegment> = emptyList()
         fun publish(final: Boolean) {
             val fresh = tiled + matched
-            if (final) table = fresh else if (fresh.isNotEmpty()) table = previous + fresh
+            when {
+                // Mapbox matches are kept by trace, not by tile: if this window got none (a dead
+                // zone), the last window's are all there is for a road only Mapbox knows, and
+                // they stay rather than letting the sign go blank at the old window's end.
+                final -> table = if (matched.isEmpty()) fresh + previous.filter { it.tier == 1 } else fresh
+                fresh.isNotEmpty() -> table = previous + fresh
+            }
         }
         prefetchJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val self = currentCoroutineContext()[Job]

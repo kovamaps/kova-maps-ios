@@ -231,6 +231,9 @@ class LaneGuidanceService(
         activeLoad = null
         if (_lanes.value.isEmpty() && loaded == null) return
         _lanes.value = emptyList()
+        // A lookup still out for this junction keeps its claim: its answer was asked and paid
+        // for, and is stored (and shown, if the car is back on the approach) when it lands.
+        if (inFlightKey != null && inFlightKey == loaded) return
         loaded = null
         staleRetry = null
     }
