@@ -27,8 +27,12 @@ data class ClientReport(
     val configKeys: List<String>,
 )
 
-/** One page of the messages request and the account whose token it was sent with (null: the anon key). */
-data class MessagesReply(val body: String, val accountId: String?)
+/**
+ * One page of the messages request and the account whose token it was sent with (null: the anon
+ * key). [attempts] is how many HTTP requests it took: two when a rejected session was tried
+ * again with the anon key.
+ */
+data class MessagesReply(val body: String, val accountId: String?, val attempts: Int = 1)
 
 /** The four requests of the contract. Every one may throw; the service treats that as "no news". */
 interface RemoteTransport {
@@ -39,8 +43,11 @@ interface RemoteTransport {
      * `GET /app_messages?...&order=created_at.asc,id.asc&limit=20`: the oldest rows, or with
      * [after] the rows that follow that one in the same order.
      * Row-level security decides the rows by who asks, so the reply says who that was.
+     *
+     * Sends at most [maxAttempts] HTTP requests: with only one left, a rejected session is the
+     * answer (it throws) instead of being tried again with the anon key.
      */
-    suspend fun messages(after: MessageCursor?): MessagesReply
+    suspend fun messages(after: MessageCursor?, maxAttempts: Int = 2): MessagesReply
     suspend fun report(report: ClientReport)
     /** Who is signed in right now; null when nobody is. */
     fun accountId(): String?
@@ -276,17 +283,29 @@ class RemoteConfigService(
      *
      * There is no fixed depth at which the search gives up: the oldest live rows can all be ones
      * already shown here, however many that is, with the unread one right behind them. One fetch
-     * sends at most [MAX_PAGES_PER_FETCH] requests, a start-over included; when that is not
+     * sends at most [MAX_PAGES_PER_FETCH] HTTP requests, counting a start-over and every second
+     * attempt the transport makes with the anon key after a rejected session; when that is not
      * enough, the next fetch carries on from where this one stopped instead of walking the same
      * rows again.
+     *
+     * A page asked for after a place must lie wholly after it, whether the place came from the
+     * page before or was kept from the last fetch. One that does not (a server that ignored the
+     * filter, say, and sent the oldest rows again) is not an answer: nothing is shown from it
+     * and the walk does not follow it.
      */
     private suspend fun unreadFromServer(): Fetched? {
         val resume = resumeAt
         var after = resume?.after
         var accountId: String? = null
         var first = true
-        repeat(MAX_PAGES_PER_FETCH) {
-            val reply = transport.messages(after)
+        var spent = 0
+        // What the last request cost. A walk whose every page needs the second attempt stops
+        // while two requests are still left; otherwise the transport is told how many remain.
+        var cost = 1
+        while (spent + cost <= MAX_PAGES_PER_FETCH) {
+            val reply = transport.messages(after, maxAttempts = MAX_PAGES_PER_FETCH - spent)
+            cost = reply.attempts.coerceAtLeast(1)
+            spent += cost
             if (first) {
                 first = false
                 accountId = reply.accountId
@@ -297,13 +316,16 @@ class RemoteConfigService(
                     if (after != null) {
                         after = null
                         first = true
-                        return@repeat
+                        continue
                     }
                 }
             } else if (reply.accountId != accountId) {
                 return null
             }
             val page = RemoteMessage.parsePage(reply.body) ?: return null
+            // Checked before anything of the page is used, shown rows included.
+            val asked = after
+            if (asked != null && listOfNotNull(page.first, page.last).any { !it.isAfter(asked) }) return null
             val unread = RemoteMessage.unread(page.messages, synchronized(messageLock) { shown })
             // Counted in rows as the server sent them, usable or not: that is what its limit counts.
             val full = page.rows >= RemoteMessage.PAGE_SIZE
@@ -313,10 +335,9 @@ class RemoteConfigService(
                 resumeAt = null
                 return Fetched(unread, accountId, more = full)
             }
-            // A full page with no row to carry on from, or one that ends where it began, cannot
-            // be walked past. Not an answer: what is on screen stays.
-            val last = page.last?.takeIf { it != after } ?: return null
-            after = last
+            // A full page with no row to carry on from cannot be walked past. Not an answer:
+            // what is on screen stays.
+            after = page.last ?: return null
         }
         // Only a walk that got somewhere, as the account it ended as, is worth carrying on.
         resumeAt = after?.takeIf { !first }?.let { Resume(it, accountId) }
@@ -421,7 +442,8 @@ class RemoteConfigService(
         /** A real config is a few hundred bytes; anything huge is not worth keeping. */
         private const val MAX_CACHED_CHARS = 256 * 1024
         /**
-         * The most pages one fetch asks for: twice what the remembered shown ids can fill, so the
+         * The most HTTP requests one fetch sends for pages (a page that needs a second attempt
+         * with the anon key costs two): twice what the remembered shown ids can fill, so the
          * usual backlog is walked in one go and a longer one over the next fetches.
          */
         const val MAX_PAGES_PER_FETCH = 2 * RemoteMessage.SHOWN_CAP / RemoteMessage.PAGE_SIZE

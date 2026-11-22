@@ -76,7 +76,7 @@ class MtaRail(val lines: List<SubwayLine>, val stations: List<SubwayStation>, va
     val bulletIndex = GeoGrid(bullets) { it.coordinate }
     private val colors = lines.associate { it.id to it.color }
     /** The lines as drawn: one object each for the life of the app, so the map never rebuilds them. */
-    val polylines: List<TransitPolyline> = lines.map { TransitPolyline("subway:${it.id}", it.color, it.drawn) }
+    val polylines: List<TransitPolyline> = lines.map { TransitPolyline("subway:${it.id}", it.color, listOf(it.drawn)) }
 
     /** The MTA's published colour for a service, or null for anything that isn't one of these lines. */
     fun officialColor(line: String): Int? = colors[line.uppercase()]

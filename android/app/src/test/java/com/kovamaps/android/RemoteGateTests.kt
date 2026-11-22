@@ -92,7 +92,14 @@ class RemoteGateTests {
 
         /** Signs out: the session ends and nobody is named any more. */
         fun endSession() { session.value = SessionStatus.NotAuthenticated(isSignOut = true) }
-        override suspend fun push(snapshot: SyncSnapshot, accountId: String) { pushes++; pushedFor += accountId }
+        var pushStarted = CompletableDeferred<Unit>()
+        @Volatile var pushGate: CompletableDeferred<Unit>? = null
+        override suspend fun push(snapshot: SyncSnapshot, accountId: String) {
+            pushStarted.complete(Unit)
+            pushGate?.await()
+            pushes++
+            pushedFor += accountId
+        }
 
         companion object {
             fun signedIn(token: String) =
@@ -121,7 +128,8 @@ class RemoteGateTests {
         // and is shared with every other test in the process (the car tests leave it running),
         // which made this setup stall, and time out, on a busy machine.
         val file = java.io.File.createTempFile("kova-sync-test", ".preferences_pb").also { it.delete(); it.deleteOnExit() }
-        val dataStore = androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val dataStore = HookedStore(androidx.datastore.preferences.core.PreferenceDataStoreFactory.create(scope = backgroundScope) { file })
+        disk = dataStore
         val store = LocalStore(ApplicationProvider.getApplicationContext(), backgroundScope, dataStore)
         store.loaded.first { it }
         // A place no earlier test (the store's file outlives a test) has ever synced.
@@ -132,6 +140,22 @@ class RemoteGateTests {
 
     /** The store behind the last [coordinator]. */
     private lateinit var store: LocalStore
+    private lateinit var disk: HookedStore
+
+    /** The store's file, with a moment to act in just before a read of it (the sync base is one). */
+    private class HookedStore(
+        private val inner: androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences>,
+    ) : androidx.datastore.core.DataStore<androidx.datastore.preferences.core.Preferences> {
+        @Volatile var beforeRead: (suspend () -> Unit)? = null
+        override val data: Flow<androidx.datastore.preferences.core.Preferences>
+            get() = kotlinx.coroutines.flow.flow {
+                beforeRead?.also { beforeRead = null }?.invoke()
+                emit(inner.data.first())
+            }
+        override suspend fun updateData(
+            transform: suspend (androidx.datastore.preferences.core.Preferences) -> androidx.datastore.preferences.core.Preferences,
+        ) = inner.updateData(transform)
+    }
 
     /** Runs the pass that sign-in starts, flipping [during] while the pull is in the air, and waits for it to end. */
     private suspend fun TestScope.passWith(backend: FakeBackend, during: () -> Unit) {
@@ -252,6 +276,140 @@ class RemoteGateTests {
         assertEquals(listOf("user-1", "user-3"), backend.pulledFor.toList())
         assertEquals(listOf("user-3"), backend.pushedFor.toList())
         assertEquals("the first account's places never reached the lists", mine, store.favorites.value)
+    }
+
+    @Test fun theSameAccountSigningOutAndBackInDuringThePullIsANewSignIn() = runTest {
+        val backend = FakeBackend().apply { pullResult = SyncSnapshot(listOf(theirPlace), emptyList(), "2026-11-22T12:00:00.000Z") }
+        val sync = coordinator(backend)
+        val mine = store.favorites.value
+        val gate = CompletableDeferred<Unit>()
+        backend.pullGate = gate
+        sync.start()
+        backend.pullStarted.await()
+
+        // Out and in again as the same person while the pull hangs. The id is the same; the
+        // sign-in is not, and the pass in the air belongs to the one that ended.
+        backend.endSession()
+        eventually("the sign-out to be heard") { sync.account.value == null }
+        backend.signIn("user-1")
+        eventually("the sign-in to be heard") { sync.account.value?.id == "user-1" }
+        assertEquals(1, backend.pulls)
+
+        // The old pull lands and is dropped whole; the new sign-in gets its own pass.
+        backend.pullResult = SyncSnapshot.empty
+        backend.pullGate = null
+        gate.complete(Unit)
+        eventually("the new sign-in's pass") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals(listOf("user-1", "user-1"), backend.pulledFor.toList())
+        assertEquals(1, backend.pushes)
+        assertEquals("what the ended sign-in pulled never reached the lists", mine, store.favorites.value)
+    }
+
+    @Test fun someoneElseSigningInWhileTheBaseIsReadGetsNoneOfTheFirstOnesData() = runTest {
+        val backend = FakeBackend().apply { pullResult = SyncSnapshot(listOf(theirPlace), emptyList(), "2026-11-22T12:00:00.000Z") }
+        val sync = coordinator(backend)
+        val mine = store.favorites.value
+        val gate = CompletableDeferred<Unit>()
+        backend.pullGate = gate
+        sync.start()
+        backend.pullStarted.await()
+        // The pull is back; the account changes while the pass reads its base from disk.
+        disk.beforeRead = {
+            backend.pullResult = SyncSnapshot.empty
+            backend.signIn("user-2")
+            eventually("the second sign-in to be heard") { sync.account.value?.id == "user-2" }
+        }
+        backend.pullGate = null
+        gate.complete(Unit)
+        eventually("the second account's pass") { backend.pushedFor.contains("user-2") }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals(listOf("user-2"), backend.pushedFor.toList())
+        assertEquals(mine, store.favorites.value)
+    }
+
+    @Test fun syncSwitchedOffWhileTheBaseIsReadWritesNothing() = runTest {
+        val backend = FakeBackend().apply { pullResult = SyncSnapshot(listOf(theirPlace), emptyList(), "2026-11-22T12:00:00.000Z") }
+        val sync = coordinator(backend)
+        val mine = store.favorites.value
+        val gate = CompletableDeferred<Unit>()
+        backend.pullGate = gate
+        sync.start()
+        backend.pullStarted.await()
+        // Allowed when the pull came back; switched off during the read that follows it.
+        disk.beforeRead = { RemoteFlags.set(off("sync")) }
+        backend.pullGate = null
+        gate.complete(Unit)
+        assertEquals(SyncCoordinator.Status.Idle, sync.status.first { it !is SyncCoordinator.Status.Syncing })
+        runCurrent()
+        assertEquals("nothing merged into the lists", mine, store.favorites.value)
+        assertEquals(0, backend.pushes)
+        assertEquals("and no base saved, so the next allowed pass does the whole job", SyncSnapshot.empty, store.syncBase("user-1"))
+    }
+
+    @Test fun aSignOutDuringThePushDoesNotGetItsClearedBaseWrittenBack() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        val gate = CompletableDeferred<Unit>()
+        backend.pushGate = gate
+        sync.start()
+        backend.pushStarted.await()
+
+        // Signing out waits for the writes in the air instead of racing them.
+        val leaving = launch { sync.signOut() }
+        runCurrent()
+        assertEquals("user-1", sync.account.value?.id)
+        gate.complete(Unit)
+        leaving.join()
+        runCurrent()
+        assertEquals(null, sync.account.value)
+        assertEquals(1, backend.pushes)
+        assertEquals("the base cleared at sign-out stays cleared", SyncSnapshot.empty, store.syncBase("user-1"))
+    }
+
+    @Test fun oneAccountsRetryDoesNotStandInForTheNextAccounts() = runTest {
+        val backend = FakeBackend().apply { pullError = java.io.IOException("offline") }
+        val sync = coordinator(backend)
+        var gate = CompletableDeferred<Unit>()
+        backend.pullGate = gate
+        sync.start()
+        backend.pullStarted.await()
+        // The first account's pass fails with an edit asked during it: its retry is now waiting.
+        sync.requestSync()
+        runCurrent()
+        backend.pullGate = null
+        gate.complete(Unit)
+        sync.status.first { it is SyncCoordinator.Status.Error }
+        runCurrent()
+        testScheduler.advanceTimeBy(10_000)
+        runCurrent()
+
+        // Someone else signs in, and the same happens to them.
+        gate = CompletableDeferred()
+        backend.pullGate = gate
+        backend.pullStarted = CompletableDeferred()
+        backend.signIn("user-2")
+        backend.pullStarted.await()
+        sync.requestSync()
+        runCurrent()
+        backend.pullGate = null
+        gate.complete(Unit)
+        sync.status.first { it is SyncCoordinator.Status.Error }
+        runCurrent()
+        assertEquals(listOf("user-1", "user-2"), backend.pulledFor.toList())
+
+        // The moment the first account's retry was due: it ended with that sign-in, so nothing runs.
+        testScheduler.advanceTimeBy(SyncCoordinator.RETRY_BACKOFF_MILLIS - 10_000 + 1)
+        runCurrent()
+        assertEquals(2, backend.pulls)
+
+        // The second account's own wait, counted from its own failure, then its retry.
+        backend.pullError = null
+        testScheduler.advanceTimeBy(10_000)
+        eventually("the second account's retry") { backend.pushedFor.contains("user-2") }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals(listOf("user-1", "user-2", "user-2"), backend.pulledFor.toList())
+        assertEquals(listOf("user-2"), backend.pushedFor.toList())
     }
 
     @Test fun aRequestMadeDuringAFailedPassGetsOneRetryAfterAWait() = runTest {
