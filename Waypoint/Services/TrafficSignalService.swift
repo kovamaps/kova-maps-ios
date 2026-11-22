@@ -34,6 +34,8 @@ final class TrafficSignalService {
     /// When a tile's fetch last failed. The public servers are often full; asking again on
     /// every GPS fix would only add to the queue that turned us away.
     private var failedAt: [String: Date] = [:]
+    /// Areas on show from an answer cut short by the cap, to be asked again.
+    private var incomplete: Set<String> = []
     nonisolated static let retryAfter: TimeInterval = 90
     private var routeID: UUID?
     private var routeMeasure: RouteLineMeasure?
@@ -70,7 +72,17 @@ final class TrafficSignalService {
 
     func refresh(around coordinate: CLLocationCoordinate2D) {
         let key = Self.tileKey(for: coordinate)
-        if areas.first?.key == key || inFlightKey == key { return }
+        if inFlightKey == key { return }
+        // An area held but cut short by the cap is asked again once its wait is over; what it
+        // has stays on show meanwhile.
+        if incomplete.contains(key), areas.contains(where: { $0.key == key }) {
+            if let failed = failedAt[key], Date().timeIntervalSince(failed) >= Self.retryAfter {
+                inFlightKey = key
+                Task { [weak self] in await self?.load(key: key, skippingCache: true) }
+                return
+            }
+        }
+        if areas.first?.key == key { return }
         if let index = areas.firstIndex(where: { $0.key == key }) {
             areas.insert(areas.remove(at: index), at: 0)
             publish()
@@ -81,9 +93,9 @@ final class TrafficSignalService {
         Task { [weak self] in await self?.load(key: key) }
     }
 
-    private func load(key: String) async {
+    private func load(key: String, skippingCache: Bool = false) async {
         defer { if inFlightKey == key { inFlightKey = nil } }
-        if let cached = await Self.cache.cached(forKey: key), cached.isFresh {
+        if !skippingCache, let cached = await Self.cache.cached(forKey: key), cached.isFresh {
             remember(cached.value, for: key)
             return
         }
@@ -91,7 +103,9 @@ final class TrafficSignalService {
             if fetched.complete {
                 await Self.cache.store(fetched.signals, forKey: key)
                 failedAt[key] = nil
+                incomplete.remove(key)
             } else {
+                incomplete.insert(key)
                 // Cut short by Overpass's cap even in quarters (the middle of Manhattan): shown,
                 // but never written down as the whole area, and asked again later.
                 failedAt[key] = Date()

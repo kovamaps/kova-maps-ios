@@ -42,7 +42,9 @@ final class CameraAlertCenter {
     /// both screens is judged once. Judged from the trip's own position, direction and speed
     /// (on the route while matched), not the raw fix, so the phone and the car agree.
     func update(with location: CLLocation) {
-        guard Preferences.speedCameraAlerts() else { clear(); return }
+        // Alerts switched off: the banner goes, but what was already said this trip is kept,
+        // so switching them back on in a camera's zone does not say it again.
+        guard Preferences.speedCameraAlerts() else { hideCurrent(); return }
         if trip != navigation.tripGeneration {
             // A new trip hears its cameras afresh.
             trip = navigation.tripGeneration
@@ -95,7 +97,12 @@ final class CameraAlertCenter {
         }
     }
 
-    /// End of a trip, or the setting switched off.
+    /// Takes the banner down without forgetting what was said.
+    func hideCurrent() {
+        if current != nil { current = nil }
+    }
+
+    /// End of a trip.
     func clear() {
         current = nil
         announced = []

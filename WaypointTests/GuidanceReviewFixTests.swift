@@ -92,6 +92,37 @@ final class LaneVerificationTests: XCTestCase {
         }
     }
 
+    /// Checked against the route, a node that does not show its ways in and out is not used.
+    func testUnverifiableNodeIsNotMatched() throws {
+        let turn = rightTurn
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
+        let bare = #"{"location":[\#(turn.junction.longitude),\#(turn.junction.latitude)],"lanes":\#(rightLanes)}"#
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: response([bare]), at: turn.junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .notMatched)
+        }
+    }
+
+    /// A separate street crossing between the entry node and the turn: two junctions, so the
+    /// entry node's row is not this turn's.
+    func testNoBorrowingAcrossAStreetInBetween() throws {
+        let turn = rightTurn
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
+        let data = response([
+            node(at(0, 265), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: rightLanes),
+            node(at(0, 282), bearings: [0, 45, 180, 225], into: 2, out: 0),
+            node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1),
+        ])
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace))
+    }
+
+    /// A row with a blank or unknown lit lane is not drawn or stored.
+    func testUnrenderableMapboxRowsAreRejected() {
+        XCTAssertTrue(LaneGuidanceService.isRenderable("mapbox:straight|straight*|right"))
+        XCTAssertFalse(LaneGuidanceService.isRenderable("mapbox:straight|none*|right"), "only a blank lane lit")
+        XCTAssertFalse(LaneGuidanceService.isRenderable("mapbox:straight|*|right"), "an empty indication")
+        XCTAssertFalse(LaneGuidanceService.isRenderable("mapbox:straight|hovercraft*|right"), "an unknown one")
+    }
+
     /// OSM's slight turns light slight-turn lanes, or the through lanes when none is painted;
     /// never a plain left arrow.
     @MainActor func testSlightTurnNeverLightsAPlainTurnLane() {

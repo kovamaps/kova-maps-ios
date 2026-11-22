@@ -521,7 +521,7 @@ struct MapScreen: View {
                     if navigationViewModel.travelMode == .automobile, Preferences.speedCameraAlerts() {
                         cameraAlerts.update(with: location)
                     } else if cameraAlerts.current != nil {
-                        cameraAlerts.clear()
+                        cameraAlerts.hideCurrent()
                     }
                     // Traffic webcams are drawn on their own terms (Tower's switch), not the
                     // enforcement-alert setting, so their area is loaded either way.
