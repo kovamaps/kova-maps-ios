@@ -144,9 +144,22 @@ final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
     /// the sample it replaces must not hand the session back in that gap.
     private var isStarting = false
 
+    /// The sample playing now, if any, so trip guidance can silence it (see `cutOff()`).
+    private static weak var active: VoicePreview?
+
     override init() {
         super.init()
         synthesizer.delegate = self
+    }
+
+    /// Called by the trip's voice before each prompt: a sample still playing, or about to start,
+    /// stops at once and leaves the audio session to the trip.
+    static func cutOff() {
+        guard let active else { return }
+        active.generation += 1
+        active.isStarting = false
+        active.holdsSession = false
+        active.synthesizer.stopSpeaking(at: .immediate)
     }
 
     static var sampleText: String {
@@ -163,6 +176,7 @@ final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
         let options = VoiceGuidanceService.sessionOptions(pausesSpokenAudio: Preferences.pausesSpokenAudio())
         holdsSession = true
         isStarting = true
+        Self.active = self
         generation += 1
         let asked = generation
         // Spoken only once the session is set up, so the first sample ducks music instead of
