@@ -98,8 +98,8 @@ struct PreferencesTests {
         #expect(!Preferences.showsTrees(defaults))
         #expect(!Preferences.haptics(defaults))
         #expect(!Preferences.sharesUsageCount(defaults))
-        defaults.set(VoiceVolume.louder.rawValue, forKey: Preferences.voiceVolumeKey)
-        #expect(Preferences.voiceVolume(defaults) == .louder)
+        defaults.set(VoiceVolume.softer.rawValue, forKey: Preferences.voiceVolumeKey)
+        #expect(Preferences.voiceVolume(defaults) == .softer)
         defaults.set("", forKey: Preferences.voiceIdentifierKey)
         #expect(Preferences.voiceIdentifier(defaults) == nil)
         defaults.set("com.apple.voice.compact.en-US.Samantha", forKey: Preferences.voiceIdentifierKey)
@@ -121,6 +121,18 @@ struct PreferencesTests {
         #expect(CarScreenDetail.key == "waypoint.carScreenDetail")
     }
 
+    /// Someone who switched camera alerts off before tolls had their own switch keeps silence.
+    @Test func newCameraSwitchesInheritTheOldOptOut() {
+        let defaults = makeDefaults()
+        defaults.set(false, forKey: Preferences.speedCameraAlertsKey)
+        #expect(!Preferences.tollAlerts(defaults))
+        #expect(!Preferences.showsTrafficCameras(defaults))
+        #expect(!Preferences.anyCameraAlerts(defaults))
+        defaults.set(true, forKey: Preferences.tollAlertsKey)
+        #expect(Preferences.tollAlerts(defaults))
+        #expect(!Preferences.alerts(for: .fixedRadar, defaults))
+    }
+
     @Test func eachCameraTypeFollowsItsGroupsSwitch() {
         let defaults = makeDefaults()
         #expect(SpeedCamera.CameraType.allCases.allSatisfy { Preferences.alerts(for: $0, defaults) })
@@ -128,6 +140,7 @@ struct PreferencesTests {
         #expect(!Preferences.alerts(for: .tollGantry, defaults))
         #expect(!Preferences.alerts(for: .tollBooth, defaults))
         #expect(Preferences.alerts(for: .redLight, defaults))
+        defaults.set(true, forKey: Preferences.showsTrafficCamerasKey)
         defaults.set(false, forKey: Preferences.speedCameraAlertsKey)
         #expect(!Preferences.alerts(for: .speedTrap, defaults))
         #expect(!Preferences.alerts(for: .averageSpeed, defaults))
@@ -138,8 +151,8 @@ struct PreferencesTests {
 
     @Test func voiceVolumeStepsUpAndAudioPausingIsOptional() {
         #expect(VoiceVolume.softer.utteranceVolume < VoiceVolume.normal.utteranceVolume)
-        #expect(VoiceVolume.normal.utteranceVolume < VoiceVolume.louder.utteranceVolume)
-        #expect(VoiceVolume.louder.utteranceVolume == 1)
+        // Normal is the full volume every prompt had before the setting existed.
+        #expect(Preferences.voiceVolume(makeDefaults()).utteranceVolume == 1)
         #expect(VoiceGuidanceService.sessionOptions(pausesSpokenAudio: true).contains(.interruptSpokenAudioAndMixWithOthers))
         #expect(!VoiceGuidanceService.sessionOptions(pausesSpokenAudio: false).contains(.interruptSpokenAudioAndMixWithOthers))
         #expect(VoiceGuidanceService.sessionOptions(pausesSpokenAudio: false).contains(.duckOthers))

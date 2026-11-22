@@ -7,10 +7,12 @@ import MapboxMaps
 /// Offline map downloads live in Mapbox's tile store, which `MapboxMap.clearData` leaves alone;
 /// favorites, recents and settings are not caches at all.
 enum CacheMaintenance {
-    /// What's in the app's Caches folder, and Mapbox's temporary map data alongside it.
+    /// What Clear Cache would remove: the app's own cache files, the shared URL cache and the
+    /// building tiles' cache, and Mapbox's temporary map data. Other files in Caches (venue and
+    /// feed lists, indoor maps) are small and stay, so they aren't counted.
     static func size() async -> Int64 {
         await Task.detached(priority: .utility) {
-            roots().reduce(Int64(0)) { $0 + directorySize($1) }
+            clearedLocations().reduce(Int64(0)) { $0 + directorySize($1) }
         }.value
     }
 
@@ -45,11 +47,30 @@ enum CacheMaintenance {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
     }
 
-    private static func roots() -> [URL] {
-        [cachesDirectory].compactMap { $0 }
+    private static func clearedLocations() -> [URL] {
+        let files = FileManager.default
+        var urls: [URL] = []
+        if let caches = cachesDirectory {
+            let names = (try? files.contentsOfDirectory(atPath: caches.path)) ?? []
+            urls += names.filter(isOwnCache).map { caches.appendingPathComponent($0) }
+            urls.append(caches.appendingPathComponent("building-tiles"))
+            // `URLCache.shared` keeps its files in a folder named after the bundle.
+            if let bundle = Bundle.main.bundleIdentifier { urls.append(caches.appendingPathComponent(bundle)) }
+        }
+        // Mapbox's ambient tile cache (`MapboxMap.clearData`); offline downloads are in
+        // `tile_store` beside it and are not touched or counted.
+        if let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            urls.append(support.appendingPathComponent(".mapbox/map_data"))
+        }
+        return urls
     }
 
     static func directorySize(_ url: URL) -> Int64 {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) else { return 0 }
+        if !isDirectory.boolValue {
+            return Int64((try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize) ?? 0)
+        }
         guard let enumerator = FileManager.default.enumerator(
             at: url, includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .isRegularFileKey]
         ) else { return 0 }

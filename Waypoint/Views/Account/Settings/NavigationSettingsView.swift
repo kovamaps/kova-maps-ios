@@ -21,6 +21,8 @@ struct NavigationSettingsView: View {
     @AppStorage(Preferences.keepsScreenAwakeKey) private var keepsScreenAwake = true
 
     @AppStorage(Preferences.speedCameraAlertsKey) private var speedCameraAlerts = true
+    // Observed for redraws; read through `Preferences`, which falls back to the camera switch
+    // above for anyone who set that before these two existed.
     @AppStorage(Preferences.tollAlertsKey) private var tollAlerts = true
     @AppStorage(Preferences.showsTrafficCamerasKey) private var showsTrafficCameras = true
 
@@ -67,7 +69,7 @@ struct NavigationSettingsView: View {
             } header: {
                 Text("Voice")
             } footer: {
-                Text("Music is turned down under each prompt. Pause Spoken Audio also pauses podcasts and audiobooks until the prompt ends. Volume is relative to your phone's volume.")
+                Text("Music is turned down under each prompt. Pause Spoken Audio also pauses podcasts and audiobooks until the prompt ends. Volume is relative to your phone's volume; use its volume buttons during a prompt for louder.")
             }
 
             Section {
@@ -86,10 +88,11 @@ struct NavigationSettingsView: View {
                 Toggle(isOn: $speedCameraAlerts) {
                     Label("Speed & Red-Light Cameras", systemImage: "camera.fill")
                 }
-                Toggle(isOn: $tollAlerts) {
+                Toggle(isOn: Binding(get: { _ = tollAlerts; return Preferences.tollAlerts() }, set: { tollAlerts = $0 })) {
                     Label("Tolls", systemImage: "dollarsign.circle.fill")
                 }
-                Toggle(isOn: $showsTrafficCameras) {
+                Toggle(isOn: Binding(get: { _ = showsTrafficCameras; return Preferences.showsTrafficCameras() },
+                                     set: { showsTrafficCameras = $0 })) {
                     Label("Traffic Cameras on Map", systemImage: "video.fill")
                 }
             } header: {
@@ -129,10 +132,13 @@ struct NavigationSettingsView: View {
 
 /// Speaks a sample prompt with the voice, volume and audio choices as they stand, on its own
 /// synthesizer so a trip's queue is never cut off. The audio session is handed back when the
-/// sample ends, as the trip's voice does, so music comes back up.
+/// sample ends or is cut short, as the trip's voice does, so music comes back up; never while a
+/// trip is under way, since the trip's voice shares the session and hands it back itself.
 @MainActor
 final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
     private let synthesizer = AVSpeechSynthesizer()
+    /// Session calls can block, so they stay off the main thread, in order.
+    private let sessionQueue = DispatchQueue(label: "app.kova.voice-preview-session", qos: .userInitiated)
     private var holdsSession = false
 
     override init() {
@@ -146,27 +152,47 @@ final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
 
     func speak() {
         synthesizer.stopSpeaking(at: .immediate)
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .voicePrompt,
-                                 options: VoiceGuidanceService.sessionOptions(pausesSpokenAudio: Preferences.pausesSpokenAudio()))
-        try? session.setActive(true)
+        let options = VoiceGuidanceService.sessionOptions(pausesSpokenAudio: Preferences.pausesSpokenAudio())
+        sessionQueue.async {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .voicePrompt, options: options)
+            try? session.setActive(true)
+        }
         holdsSession = true
         synthesizer.speak(VoiceGuidanceService.utterance(for: Self.sampleText))
     }
 
+    /// Leaving the page. The cancel arrives through `didCancel`, which releases the session.
     func stop() {
-        synthesizer.stopSpeaking(at: .immediate)
-        release()
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        } else {
+            release()
+        }
     }
 
     private func release() {
-        guard holdsSession, !synthesizer.isSpeaking else { return }
+        guard holdsSession else { return }
         holdsSession = false
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        guard !NavigationViewModel.shared.isActive else { return }
+        sessionQueue.async {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.release() }
+        Task { @MainActor in self.releaseIfIdle() }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.releaseIfIdle() }
+    }
+
+    /// A sample replaced by the next one (another voice tapped) cancels the first: only the
+    /// last one to end hands the session back.
+    private func releaseIfIdle() {
+        guard !synthesizer.isSpeaking else { return }
+        release()
     }
 }
 

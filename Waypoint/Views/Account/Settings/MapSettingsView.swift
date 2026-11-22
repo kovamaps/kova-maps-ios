@@ -39,7 +39,7 @@ struct MapSettingsView: View {
             } header: {
                 Text("Layers")
             } footer: {
-                Text("Traffic colours the roads on the Driving map and during a drive. 3D buildings and trees stand on the Explore and Driving maps; turning them off can save battery on older phones.")
+                Text("Traffic colours the roads on the phone's Driving map and during a drive. 3D Buildings and Trees apply on the phone and in CarPlay; turning them off can save battery on older phones.")
             }
 
             Section {
@@ -86,15 +86,15 @@ struct CarPlaySettingsView: View {
             Section {
                 Toggle("Trees and Wider Roads", isOn: $carScreenDetail)
             } header: {
-                Text("Testing")
+                Text("Experimental")
             } footer: {
-                Text("Draws Kova's trees and widened roads on the car screen. Takes effect the next time CarPlay connects.")
+                Text("Adds Kova's own planted trees and widened roads to the car screen. Still being tried in real cars; takes effect the next time CarPlay connects.")
             }
 
             Section {
                 NavigationLink("Navigation & Voice") { NavigationSettingsView() }
             } footer: {
-                Text("Voice, route options, lane guidance, camera and toll alerts and Auto-Zoom are shared with the phone.")
+                Text("Voice, route options, lane guidance, camera and toll alerts and Auto-Zoom are shared with the phone, as are 3D Buildings and Trees in Settings → Map. The 3D buildings and trees take effect when the car's map next redraws its style (on connecting, or at the switch between day and night).")
             }
         }
         .navigationTitle("CarPlay")

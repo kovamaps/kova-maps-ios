@@ -24,9 +24,10 @@ enum CarPlayMapStyle {
                   colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
                   colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)),
                   roadsBrightness: 0.6,
-                  show3dBuildings: true,
-                  show3dLandmarks: true,
-                  show3dTrees: true)
+                  // Settings → Map's switches, read whenever the car's style is (re)built.
+                  show3dBuildings: Preferences.shows3DBuildings(),
+                  show3dLandmarks: Preferences.shows3DBuildings(),
+                  show3dTrees: Preferences.showsTrees())
     }
 }
 
@@ -311,7 +312,8 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     private func syncGreen() {
-        MapboxGreenLayers.sync(on: mapView.mapboxMap, cover: RemoteFlags.allows(.mapTrees) ? green.cover : nil)
+        MapboxGreenLayers.sync(on: mapView.mapboxMap,
+                               cover: RemoteFlags.allows(.mapTrees) && Preferences.showsTrees() ? green.cover : nil)
         raiseBuildingsAboveGreen()
     }
 

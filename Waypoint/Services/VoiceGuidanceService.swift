@@ -66,14 +66,23 @@ final class VoiceGuidanceService {
         return utterance
     }
 
-    /// The voice picked in Settings while it's still installed, else the phone's voice for its
-    /// speech language. `Locale.current.identifier` is underscore-separated ("en_US") and doesn't
-    /// reliably match a voice; `currentLanguageCode()` is the BCP-47 tag ("en-US").
+    /// The voice picked in Settings while it's still installed and speaks the phone's language
+    /// (a phone switched to Spanish shouldn't read Spanish street names in an English voice), else
+    /// the phone's voice for its speech language. `Locale.current.identifier` is
+    /// underscore-separated ("en_US") and doesn't reliably match a voice; `currentLanguageCode()`
+    /// is the BCP-47 tag ("en-US").
     static func voice(_ defaults: UserDefaults = .standard) -> AVSpeechSynthesisVoice? {
-        if let id = Preferences.voiceIdentifier(defaults), let chosen = AVSpeechSynthesisVoice(identifier: id) {
+        let language = AVSpeechSynthesisVoice.currentLanguageCode()
+        if let id = Preferences.voiceIdentifier(defaults), let chosen = AVSpeechSynthesisVoice(identifier: id),
+           sameLanguage(chosen.language, language) {
             return chosen
         }
-        return AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
+        return AVSpeechSynthesisVoice(language: language)
+    }
+
+    /// "en-GB" and "en-US" are both English.
+    nonisolated static func sameLanguage(_ a: String, _ b: String) -> Bool {
+        a.split(separator: "-").first == b.split(separator: "-").first
     }
 
     /// Ducking lasts for as long as this app's session is active, not for as long as it is

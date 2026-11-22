@@ -31,10 +31,12 @@ enum TemperatureUnit: String, CaseIterable, Identifiable {
     }
 }
 
-/// How loud spoken guidance is, relative to the phone's volume: Google Maps' Softer / Normal /
-/// Louder. Applied as the utterance volume, so it changes the prompts without touching music.
+/// How loud spoken guidance is, relative to the phone's volume. Applied as the utterance
+/// volume, so it changes the prompts without touching music. Normal is full volume, as every
+/// prompt was before this setting; there is no "Louder", since an utterance can't go past full
+/// and anything louder is the phone's own volume buttons.
 enum VoiceVolume: String, CaseIterable, Identifiable {
-    case softer, normal, louder
+    case softer, normal
 
     var id: String { rawValue }
 
@@ -42,16 +44,14 @@ enum VoiceVolume: String, CaseIterable, Identifiable {
         switch self {
         case .softer: "Softer"
         case .normal: "Normal"
-        case .louder: "Louder"
         }
     }
 
-    /// `AVSpeechUtterance.volume`, 0...1. Normal leaves headroom so Louder is a real step up.
+    /// `AVSpeechUtterance.volume`, 0...1.
     var utteranceVolume: Float {
         switch self {
-        case .softer: 0.5
-        case .normal: 0.8
-        case .louder: 1
+        case .softer: 0.55
+        case .normal: 1
         }
     }
 }
@@ -143,8 +143,15 @@ enum Preferences {
     static func keepsScreenAwake(_ defaults: UserDefaults = .standard) -> Bool { bool(keepsScreenAwakeKey, default: true, defaults) }
     static func showsTraffic(_ defaults: UserDefaults = .standard) -> Bool { bool(showsTrafficKey, default: true, defaults) }
     static func speedCameraAlerts(_ defaults: UserDefaults = .standard) -> Bool { bool(speedCameraAlertsKey, default: true, defaults) }
-    static func tollAlerts(_ defaults: UserDefaults = .standard) -> Bool { bool(tollAlertsKey, default: true, defaults) }
-    static func showsTrafficCameras(_ defaults: UserDefaults = .standard) -> Bool { bool(showsTrafficCamerasKey, default: true, defaults) }
+    /// Before these had their own switches, Speed Camera Alerts covered every camera, tolls and
+    /// traffic cameras included. Until each is set, it follows that older switch, so someone who
+    /// turned camera alerts off doesn't start hearing toll alerts.
+    static func tollAlerts(_ defaults: UserDefaults = .standard) -> Bool {
+        bool(tollAlertsKey, default: speedCameraAlerts(defaults), defaults)
+    }
+    static func showsTrafficCameras(_ defaults: UserDefaults = .standard) -> Bool {
+        bool(showsTrafficCamerasKey, default: speedCameraAlerts(defaults), defaults)
+    }
     static func pausesSpokenAudio(_ defaults: UserDefaults = .standard) -> Bool { bool(pausesSpokenAudioKey, default: true, defaults) }
     static func laneGuidance(_ defaults: UserDefaults = .standard) -> Bool { bool(laneGuidanceKey, default: true, defaults) }
     static func autoZoom(_ defaults: UserDefaults = .standard) -> Bool { bool(autoZoomKey, default: true, defaults) }

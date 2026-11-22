@@ -52,7 +52,7 @@ struct PrivacySettingsView: View {
                         if isClearingCache { Spacer(); ProgressView() }
                     }
                 }
-                .disabled(isClearingCache || cacheBytes == 0)
+                .disabled(isClearingCache)
                 .confirmationDialog("Clear cached data?", isPresented: $isConfirmingClearCache, titleVisibility: .visible) {
                     Button("Clear Cache", role: .destructive) { clearCache() }
                 } message: {
