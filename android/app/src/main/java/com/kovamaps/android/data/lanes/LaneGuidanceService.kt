@@ -51,8 +51,12 @@ class LaneGuidanceService(
     private val uptime: () -> Long = { System.nanoTime() / 1_000_000 },
     cache: DiskCache<CachedLanes>? = null,
 ) {
-    /** One painted lane on the approach. */
-    data class Lane(val id: Int, val indications: List<Indication>, val isRecommended: Boolean)
+    /**
+     * One painted lane on the approach. [serving] holds the markings in it that take the route
+     * through this maneuver (empty unless [isRecommended]); a through-and-right lane lit for a
+     * right turn serves with its right arrow only.
+     */
+    data class Lane(val id: Int, val indications: List<Indication>, val isRecommended: Boolean, val serving: List<Indication> = emptyList())
 
     enum class Indication {
         LEFT, SLIGHT_LEFT, SHARP_LEFT, THROUGH, RIGHT, SLIGHT_RIGHT, SHARP_RIGHT, REVERSE, MERGE_LEFT, MERGE_RIGHT, NONE;
@@ -301,7 +305,9 @@ class LaneGuidanceService(
         inFlightKey = key
         val token = Any()
         inFlightToken = token
-        val job = scope.launch {
+        // Started only once it holds the slot: on an immediate dispatcher a lookup that finishes
+        // without suspending would otherwise clear the slot before it was registered.
+        val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 // Mapbox first. OSM is the fallback for named turns only.
                 var lookup = fetchMapbox(coordinate, trace.path)
@@ -328,7 +334,7 @@ class LaneGuidanceService(
                     return@launch
                 }
                 // Only the request that still owns the slot, for the line still on show, publishes.
-                val owns = currentCoroutineContext().isActive && inFlightToken === token && loadedGeometry == geometry
+                val owns = currentCoroutineContext().isActive && inFlightToken === token && loadedGeometry == geometry && loaded == key
                 if (owns && staleRetry == key && loaded == key) staleRetry = null
                 // An answer for a line no longer on show is not written down either.
                 if (owns) cache.store(CachedLanes(lookup.raw, listOf(trace.armPoint.latitude, trace.armPoint.longitude)), cacheKey)
@@ -340,6 +346,7 @@ class LaneGuidanceService(
             }
         }
         inFlight = job
+        job.start()
         job.join()
     }
 
@@ -683,6 +690,13 @@ class LaneGuidanceService(
          */
         fun effectiveManeuver(maneuver: String?, trace: Trace?): String? {
             if (maneuver != null && (maneuver.startsWith("TURN_") || maneuver.startsWith("UTURN") || maneuver.startsWith("ROUNDABOUT"))) return maneuver
+            // Google names the side of a ramp or a fork (RAMP_RIGHT, FORK_LEFT). That is better
+            // evidence than the bend of the first 60 m, which an exit lane dropping off a road
+            // that curves the other way gets wrong.
+            if (maneuver != null && (maneuver.startsWith("RAMP_") || maneuver.startsWith("FORK_"))) {
+                if (maneuver.endsWith("_LEFT")) return "SLIGHT_LEFT"
+                if (maneuver.endsWith("_RIGHT")) return "SLIGHT_RIGHT"
+            }
             if (trace == null) return maneuver
             val bend = Geo.headingDelta(trace.inBearing, trace.sideBearing)
             return when {
@@ -708,7 +722,7 @@ class LaneGuidanceService(
                 // The lit lanes must actually point the maneuver's way, or they were matched to
                 // another turn: no strip beats a wrong one. Roundabouts and U-turns are left
                 // alone; their paint is its own thing.
-                if (wanted.startsWith("ROUNDABOUT") || wanted.startsWith("UTURN")) return lanes
+                if (wanted.startsWith("ROUNDABOUT") || wanted.startsWith("UTURN")) return lanes.map { if (it.isRecommended) it.copy(serving = it.indications) else it }
                 val gentle = wanted.contains("SLIGHT") || wanted.contains("FORK") || wanted.contains("RAMP") || wanted.contains("MERGE")
                 val keepOn = wanted == "KEEP"
                 fun serves(indication: Indication): Boolean {
@@ -720,14 +734,18 @@ class LaneGuidanceService(
                 }
                 // Each lit lane on its own: a lane lit for a movement this maneuver is not making
                 // is not lit here. If that leaves none, the strip was for another turn.
-                val checked = lanes.map { it.copy(isRecommended = it.isRecommended && it.indications.any(::serves)) }
+                val checked = lanes.map { lane ->
+                    val serving = if (lane.isRecommended) lane.indications.filter(::serves) else emptyList()
+                    lane.copy(isRecommended = serving.isNotEmpty(), serving = serving)
+                }
                 return if (checked.any { it.isRecommended }) checked else emptyList()
             }
             val parsed = raw.split("|").map { field -> field.split(";").mapNotNull { Indication.fromOsm(it) } }
             if (parsed.isEmpty() || parsed.size > 12) return emptyList()
             val lanes = parsed.mapIndexed { index, indications ->
                 val filled = indications.ifEmpty { listOf(Indication.NONE) }
-                Lane(index, filled, filled.any { wanted in it.servedManeuvers })
+                val serving = filled.filter { wanted in it.servedManeuvers }
+                Lane(index, filled, serving.isNotEmpty(), serving)
             }
             // Nothing matching means the paint here doesn't describe this turn: a strip with no
             // lane highlighted asks the driver a question instead of answering one.

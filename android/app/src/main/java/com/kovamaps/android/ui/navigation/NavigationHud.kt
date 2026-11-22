@@ -38,7 +38,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.border
-import androidx.compose.material.icons.filled.Merge
 import androidx.compose.material.icons.filled.Straight
 import androidx.compose.material.icons.filled.TurnLeft
 import androidx.compose.material.icons.filled.TurnRight
@@ -47,12 +46,14 @@ import androidx.compose.material.icons.filled.TurnSharpRight
 import androidx.compose.material.icons.filled.TurnSlightLeft
 import androidx.compose.material.icons.filled.TurnSlightRight
 import androidx.compose.material.icons.filled.UTurnLeft
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.platform.LocalDensity
 import com.kovamaps.android.data.lanes.LaneGuidanceService
+import com.kovamaps.android.data.navigation.DriveGuidance
 import com.kovamaps.android.ui.map.Speedometer
 import com.kovamaps.android.ui.common.Format
 import com.kovamaps.android.ui.directions.maneuverIcon
@@ -67,7 +68,7 @@ fun NavigationHud(
     onMute: () -> Unit,
     onReport: () -> Unit,
     onSearchAlong: () -> Unit = {},
-    lanes: List<LaneGuidanceService.Lane> = emptyList(),
+    lanes: DriveGuidance.LaneStrip? = null,
     speedometer: Speedometer? = null,
 ) {
     val progress = state.progress
@@ -106,7 +107,9 @@ fun NavigationHud(
                     )
                 }
             }
-            if (lanes.isNotEmpty() && !state.rerouting && !state.arrived) LaneStrip(lanes)
+            // Only the strip for the turn in the banner: one still up from the junction just passed is not shown.
+            val strip = lanes?.takeIf { it.stepStartIndex == progress?.nextStep?.startIndex }?.lanes.orEmpty()
+            if (strip.isNotEmpty() && !state.rerouting && !state.arrived) LaneStrip(strip)
             }
         }
 
@@ -156,41 +159,73 @@ fun NavigationHud(
 /** The lanes across the road at the next maneuver, left to right; the ones to be in are bright. */
 @Composable
 private fun LaneStrip(lanes: List<LaneGuidanceService.Lane>) {
-    val lit = lanes.count { it.isRecommended }
     Row(
-        Modifier.fillMaxWidth().background(Color(0xFF0A5C2B)).padding(horizontal = 12.dp, vertical = 8.dp)
-            .semantics(mergeDescendants = true) { contentDescription = "Use ${if (lit == 1) "the highlighted lane" else "any of the $lit highlighted lanes"} of ${lanes.size}" },
+        Modifier.fillMaxWidth().background(Color(0xFF0A5C2B)).padding(horizontal = 10.dp, vertical = 8.dp)
+            .semantics(mergeDescendants = true) { contentDescription = laneDescription(lanes) },
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // Every lane gets an equal share of the banner, however many there are, so a wide
+        // junction never pushes the lane to be in off the edge.
+        val icon = when {
+            lanes.size > 8 -> 16.dp
+            lanes.size > 6 -> 20.dp
+            else -> 26.dp
+        }
         lanes.forEachIndexed { index, lane ->
-            if (index > 0) Box(Modifier.padding(horizontal = 5.dp).width(1.dp).height(30.dp).background(Color.White.copy(alpha = 0.3f)))
+            if (index > 0) Box(Modifier.width(1.dp).height(30.dp).background(Color.White.copy(alpha = 0.3f)))
             Row(
-                Modifier.background(if (lane.isRecommended) Color.White.copy(alpha = 0.16f) else Color.Transparent, RoundedCornerShape(8.dp)).padding(horizontal = 3.dp, vertical = 2.dp),
+                Modifier.weight(1f, fill = false).widthIn(max = 72.dp).padding(horizontal = 2.dp)
+                    .background(if (lane.isRecommended) Color.White.copy(alpha = 0.16f) else Color.Transparent, RoundedCornerShape(8.dp)).padding(horizontal = 2.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // At most two arrows per lane; a third marking is rare and would not fit a phone.
-                lane.indications.take(2).forEach { indication ->
-                    Icon(
-                        laneIcon(indication), null,
-                        modifier = Modifier.size(if (lanes.size > 6) 22.dp else 28.dp).then(if (indication == LaneGuidanceService.Indication.MERGE_RIGHT) Modifier.scale(scaleX = -1f, scaleY = 1f) else Modifier),
-                        tint = Color.White.copy(alpha = if (lane.isRecommended) 1f else 0.38f),
-                    )
+                laneArrows(lane).forEach { (indication, bright) ->
+                    Icon(laneIcon(indication), null, modifier = Modifier.size(icon), tint = Color.White.copy(alpha = if (bright) 1f else 0.38f))
                 }
             }
         }
     }
 }
 
+/**
+ * The arrows to draw in one lane, and which are bright. Room for two: the markings that take the
+ * route through this turn come first, so the one that matters is never the one left out, and in
+ * a lit lane only those are bright (a through-and-right lane lit for a right turn dims its
+ * through arrow).
+ */
+internal fun laneArrows(lane: LaneGuidanceService.Lane): List<Pair<LaneGuidanceService.Indication, Boolean>> {
+    val serving = lane.serving.toSet()
+    val shown = (lane.indications.filter { it in serving } + lane.indications.filter { it !in serving }).take(2)
+    // Kept in painted order, left to right.
+    return lane.indications.filter { it in shown }.distinct().map { it to (lane.isRecommended && (serving.isEmpty() || it in serving)) }
+}
+
+/** What a screen reader says for the strip: which lanes, counted from the left. */
+internal fun laneDescription(lanes: List<LaneGuidanceService.Lane>): String {
+    val lit = lanes.mapIndexedNotNull { index, lane -> if (lane.isRecommended) index + 1 else null }
+    val total = lanes.size
+    return when {
+        lit.isEmpty() -> "$total lanes"
+        lit.size == total -> "Use any of the $total lanes"
+        lit.size == 1 && lit[0] == 1 -> "Use the left lane of $total"
+        lit.size == 1 && lit[0] == total -> "Use the right lane of $total"
+        lit.size == 1 -> "Use lane ${lit[0]} of $total, counted from the left"
+        lit == (1..lit.size).toList() -> "Use the ${lit.size} left lanes of $total"
+        lit == (total - lit.size + 1..total).toList() -> "Use the ${lit.size} right lanes of $total"
+        else -> "Use lanes ${lit.dropLast(1).joinToString(", ")} and ${lit.last()} of $total, counted from the left"
+    }
+}
+
 private fun laneIcon(indication: LaneGuidanceService.Indication): ImageVector = when (indication) {
     LaneGuidanceService.Indication.LEFT -> Icons.Filled.TurnLeft
-    LaneGuidanceService.Indication.SLIGHT_LEFT -> Icons.Filled.TurnSlightLeft
+    // A merge is drawn as a lean to its side, the same as on the car screen.
+    LaneGuidanceService.Indication.SLIGHT_LEFT, LaneGuidanceService.Indication.MERGE_LEFT -> Icons.Filled.TurnSlightLeft
     LaneGuidanceService.Indication.SHARP_LEFT -> Icons.Filled.TurnSharpLeft
     LaneGuidanceService.Indication.RIGHT -> Icons.Filled.TurnRight
-    LaneGuidanceService.Indication.SLIGHT_RIGHT -> Icons.Filled.TurnSlightRight
+    LaneGuidanceService.Indication.SLIGHT_RIGHT, LaneGuidanceService.Indication.MERGE_RIGHT -> Icons.Filled.TurnSlightRight
     LaneGuidanceService.Indication.SHARP_RIGHT -> Icons.Filled.TurnSharpRight
     LaneGuidanceService.Indication.REVERSE -> Icons.Filled.UTurnLeft
-    LaneGuidanceService.Indication.MERGE_LEFT, LaneGuidanceService.Indication.MERGE_RIGHT -> Icons.Filled.Merge
     LaneGuidanceService.Indication.THROUGH, LaneGuidanceService.Indication.NONE -> Icons.Filled.Straight
 }
 
@@ -200,33 +235,38 @@ private fun SpeedReadout(speedometer: Speedometer, modifier: Modifier = Modifier
     val limit = speedometer.limit
     val speed = speedometer.speed
     if (limit == null && speed == null) return
+    // A road sign is a fixed object: its lettering does not grow with the text-size setting,
+    // which would push three digits out of the ring.
+    val density = LocalDensity.current
+    fun fixed(dp: Int) = with(density) { dp.dp.toSp() }
+    val unitWords = if (speedometer.unit == "mph") "miles per hour" else "kilometres per hour"
     Row(modifier, verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (limit != null) {
-            if (speedometer.unit == "mph") {
+            if (speedometer.usSign) {
                 // The US sign: black on white, in a rounded rectangle.
                 Column(
                     Modifier.background(Color.White, RoundedCornerShape(8.dp)).border(2.dp, Color.Black, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 4.dp)
-                        .semantics(mergeDescendants = true) { contentDescription = "Speed limit $limit miles per hour" },
+                        .semantics(mergeDescendants = true) { contentDescription = "Speed limit $limit $unitWords" },
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text("SPEED", color = Color.Black, fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold)
-                    Text("LIMIT", color = Color.Black, fontSize = 9.sp, lineHeight = 10.sp, fontWeight = FontWeight.Bold)
-                    Text("$limit", color = Color.Black, fontSize = 24.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold)
+                    Text("SPEED", color = Color.Black, fontSize = fixed(9), lineHeight = fixed(10), fontWeight = FontWeight.Bold)
+                    Text("LIMIT", color = Color.Black, fontSize = fixed(9), lineHeight = fixed(10), fontWeight = FontWeight.Bold)
+                    Text("$limit", color = Color.Black, fontSize = fixed(24), lineHeight = fixed(26), fontWeight = FontWeight.Bold)
                 }
             } else {
                 // Everywhere else: a number in a red ring.
                 Box(
                     Modifier.size(56.dp).background(Color.White, CircleShape).border(5.dp, Color(0xFFD32F2F), CircleShape)
-                        .semantics(mergeDescendants = true) { contentDescription = "Speed limit $limit kilometres per hour" },
+                        .semantics(mergeDescendants = true) { contentDescription = "Speed limit $limit $unitWords" },
                     contentAlignment = Alignment.Center,
-                ) { Text("$limit", color = Color.Black, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
+                ) { Text("$limit", color = Color.Black, fontSize = fixed(if (limit >= 100) 17 else 20), fontWeight = FontWeight.Bold) }
             }
         }
         if (speed != null) {
             val over = limit != null && speed > limit
             Column(
                 Modifier.background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp)
-                    .semantics(mergeDescendants = true) { contentDescription = "Your speed $speed ${speedometer.unit}" },
+                    .semantics(mergeDescendants = true) { contentDescription = "Your speed $speed $unitWords" + if (over) ", over the limit" else "" },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text("$speed", color = if (over) KovaRed else MaterialTheme.colorScheme.onSurface, fontSize = 22.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)

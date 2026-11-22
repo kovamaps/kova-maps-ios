@@ -7,14 +7,20 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * A small on-disk cache with two ages: an entry is *fresh* for [ttlMs] and *kept* for
  * [retentionMs]. Past its TTL an entry reads as a miss unless the caller asks for stale values,
  * which is what lets a dead zone fall back to an old answer instead of none.
  *
- * One file per key, so a write never rewrites the rest of the cache.
+ * One file per key, so a write never rewrites the rest of the cache. Several instances may point
+ * at one directory (the phone's trip and the car's): every read, write and delete in a directory
+ * takes that directory's lock, and a write lands by an atomic rename from its own temp file.
  */
 class DiskCache<T>(
     private val directory: File,
@@ -31,37 +37,75 @@ class DiskCache<T>(
 
     private val json = Json { ignoreUnknownKeys = true }
     private val entrySerializer = Entry.serializer(serializer)
+    private val lock: Any = locks.getOrPut(directory.absoluteFile.normalize().path) { Any() }
+    private var pruned = false
 
     /** The stored value and whether it is still fresh, or null when there is none worth keeping. */
     suspend fun cached(key: String): Hit<T>? = withContext(io) {
-        val file = file(key)
-        val entry = runCatching { json.decodeFromString(entrySerializer, file.readText()) }.getOrNull() ?: return@withContext null
-        val age = now() - entry.storedAt
-        // A stamp from the future (the clock was wrong when it was written) is not trusted.
-        if (age < 0 || age > maxOf(ttlMs, retentionMs)) {
-            file.delete()
-            return@withContext null
+        synchronized(lock) {
+            pruneOnce()
+            val file = file(key)
+            val entry = runCatching { json.decodeFromString(entrySerializer, file.readText()) }.getOrNull() ?: return@synchronized null
+            val age = now() - entry.storedAt
+            // A stamp from the future (the clock was wrong when it was written) is not trusted.
+            if (age < 0 || age > maxOf(ttlMs, retentionMs)) {
+                file.delete()
+                return@synchronized null
+            }
+            Hit(entry.value, age <= ttlMs)
         }
-        Hit(entry.value, age <= ttlMs)
     }
 
     suspend fun value(key: String, allowingStale: Boolean = false): T? =
         cached(key)?.takeIf { it.isFresh || allowingStale }?.value
 
     suspend fun store(value: T, key: String) = withContext(io) {
-        runCatching {
-            directory.mkdirs()
-            val target = file(key)
-            // Written beside the target and renamed, so a kill mid-write leaves the old entry.
-            val temp = File(directory, target.name + ".tmp")
-            temp.writeText(json.encodeToString(entrySerializer, Entry(now(), value)))
-            if (!temp.renameTo(target)) { target.delete(); temp.renameTo(target) }
+        val text = json.encodeToString(entrySerializer, Entry(now(), value))
+        synchronized(lock) {
+            runCatching {
+                directory.mkdirs()
+                // Written to a temp file of its own and renamed over the target in one step, so
+                // a kill mid-write, or another writer, never leaves half an entry.
+                val temp = File(directory, UUID.randomUUID().toString() + ".tmp")
+                temp.writeText(text)
+                try {
+                    Files.move(temp.toPath(), file(key).toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                } catch (e: Exception) {
+                    temp.delete()
+                    throw e
+                }
+            }
         }
         Unit
+    }
+
+    /** Forgets [key], so not even a stale read brings it back. */
+    suspend fun remove(key: String) = withContext(io) {
+        synchronized(lock) { file(key).delete() }
+        Unit
+    }
+
+    /**
+     * Once per instance: files past retention, and temp files a killed write left behind, go.
+     * Entries for places never revisited would otherwise stay on disk for good.
+     */
+    private fun pruneOnce() {
+        if (pruned) return
+        pruned = true
+        val cutoff = now() - maxOf(ttlMs, retentionMs)
+        directory.listFiles()?.forEach { file ->
+            val abandonedTemp = file.name.endsWith(".tmp") && file.lastModified() < now() - 3_600_000
+            if (file.name.endsWith(".json") && file.lastModified() < cutoff || abandonedTemp) file.delete()
+        }
     }
 
     private fun file(key: String): File {
         val digest = MessageDigest.getInstance("SHA-1").digest(key.toByteArray())
         return File(directory, digest.joinToString("") { "%02x".format(it) } + ".json")
+    }
+
+    private companion object {
+        /** One lock per cache directory, shared by every instance in the process. */
+        val locks = ConcurrentHashMap<String, Any>()
     }
 }

@@ -69,7 +69,7 @@ sealed interface Sheet {
 }
 
 /** Shown beside the map on a driving trip. [limit] is null when no posted limit is known for this road. */
-data class Speedometer(val speed: Int?, val limit: Int?, val unit: String)
+data class Speedometer(val speed: Int?, val limit: Int?, val unit: String, val usSign: Boolean = unit == "mph")
 
 data class NavigationState(
     val destination: Place,
@@ -157,7 +157,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     private var engine: NavigationEngine? = null
     private val guidance by lazy { graph.driveGuidance(viewModelScope) }
     /** Lanes for the next maneuver, once it is close. Empty when there is nothing to show. */
-    val lanes: StateFlow<List<com.kovamaps.android.data.lanes.LaneGuidanceService.Lane>> get() = guidance.lanes
+    val lanes: StateFlow<com.kovamaps.android.data.navigation.DriveGuidance.LaneStrip?> get() = guidance.lanes
+    /** Changes with every trip that starts or ends, so a route reply for an old trip is not applied to a new one. */
+    private var tripToken = 0
     private val _speedometer = MutableStateFlow<Speedometer?>(null)
     /** The car's speed and the posted limit in the rider's units, during a driving trip. */
     val speedometer: StateFlow<Speedometer?> = _speedometer.asStateFlow()
@@ -175,7 +177,13 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     init {
         // Keep the home-screen widget in step with favorites.
         viewModelScope.launch { store.favorites.drop(1).debounce(1_000).collect { runCatching { com.kovamaps.android.widget.FavoritesWidget.refresh(getApplication()) } } }
-        viewModelScope.launch { settingsRepo.settings.collect { com.kovamaps.android.data.store.SettingsRepository.units = it.units; _trafficLayer.value = it.showTraffic } }
+        viewModelScope.launch {
+            settingsRepo.settings.collect {
+                com.kovamaps.android.data.store.SettingsRepository.units = it.units; _trafficLayer.value = it.showTraffic
+                // A change of units redraws the sign and the speed at once, not at the next limit.
+                _navigation.value?.let { nav -> updateSpeedometer(nav.mode, _location.value, guidance.speedLimitKph.value) }
+            }
+        }
         sync.start()
         assistant.userLocation = { userLatLng }
         viewModelScope.launch { assistant.actions.collect(::handleAssistantAction) }
@@ -564,6 +572,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         engine = NavigationEngine(route)
+        tripToken++
         spoken = HashSet()
         saveTrip(destination, mode)
         voice = voice ?: VoiceGuidance(getApplication())
@@ -608,24 +617,30 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val miles = !Format.usesMetric()
         val limit = guidance.speed.display(miles, limitKph)
         val current = location?.takeIf { it.hasSpeed() }?.let { Math.round(it.speed * if (miles) 2.23694f else 3.6f) }
-        _speedometer.value = Speedometer(current, limit?.first, if (miles) "mph" else "km/h")
+        // The sign's shape follows the road, not the units: a rectangle in the United States, a red ring elsewhere.
+        val usSign = location?.let { com.kovamaps.android.data.geo.ServiceRegion.isWithinUnitedStates(it.toLatLng()) } ?: miles
+        _speedometer.value = Speedometer(current, limit?.first, if (miles) "mph" else "km/h", usSign)
     }
 
     private fun reroute(state: NavigationState, location: Location) {
         _navigation.value = state.copy(rerouting = true)
         voice?.speak("Rerouting")
+        val token = tripToken
         viewModelScope.launch {
             val destination = state.destination.coordinate ?: return@launch
             val found = runCatching { routes.compute(location.toLatLng(), destination, state.mode, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrDefault(emptyList())
             val fresh = found.firstOrNull()
+            // The trip this was asked for has ended (or another has started): not its route.
+            if (token != tripToken) return@launch
             val current = _navigation.value ?: return@launch
             if (fresh != null) {
                 engine = NavigationEngine(fresh)
                 spoken = HashSet()
                 _navigation.value = current.copy(route = fresh, rerouting = false, progress = null)
             } else {
-                _navigation.value = current.copy(rerouting = false)
-                delay(10_000) // don't hammer the API while GPS is unreliable
+                // Still "rerouting" through the wait, so the next off-route fix does not ask again at once.
+                delay(10_000)
+                if (token == tripToken) _navigation.update { it?.copy(rerouting = false) }
             }
         }
     }
@@ -669,12 +684,16 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val stopC = stop.coordinate ?: return
         val dest = nav.destination.coordinate ?: return
         _alongRoute.value = emptyList()
+        val token = tripToken
         viewModelScope.launch {
             val fresh = runCatching { routes.compute(here, dest, nav.mode, intermediates = listOf(stopC), alternatives = false) }.getOrDefault(emptyList()).firstOrNull()
+            // Ended while the route was being worked out: the trip is not brought back.
+            if (token != tripToken) return@launch
+            val current = _navigation.value ?: return@launch
             if (fresh == null) { _toast.tryEmit("Couldn't add that stop"); return@launch }
             engine = NavigationEngine(fresh)
             spoken = HashSet()
-            _navigation.value = nav.copy(route = fresh, progress = null, stopsRemaining = nav.stopsRemaining + 1)
+            _navigation.value = current.copy(route = fresh, progress = null, stopsRemaining = current.stopsRemaining + 1)
             voice?.speak("Adding ${stop.name} as a stop.")
         }
     }
@@ -691,6 +710,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val state = _navigation.value
         _navigation.value = null
         engine = null
+        tripToken++
         guidance.end()
         _speedometer.value = null
         clearTrip()

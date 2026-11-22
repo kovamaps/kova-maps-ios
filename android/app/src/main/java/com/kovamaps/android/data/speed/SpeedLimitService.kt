@@ -6,7 +6,10 @@ import com.kovamaps.android.data.geo.ServiceRegion
 import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.data.net.HttpFetcher
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -67,6 +70,7 @@ class SpeedLimitService(
     private val allowed: () -> Boolean = { true },
     /** Wall clock in milliseconds, injectable so tests can step time. */
     private val now: () -> Long = System::currentTimeMillis,
+    parseDispatcher: CoroutineDispatcher = Dispatchers.Default,
     segmentCache: DiskCache<List<CachedSegment>>? = null,
     matchingCache: DiskCache<String>? = null,
 ) {
@@ -77,6 +81,8 @@ class SpeedLimitService(
     val speedLimitKph: StateFlow<Int?> = _speedLimitKph.asStateFlow()
 
     private val kovaBase = supabaseUrl?.trimEnd('/')
+    /** Replies run to megabytes; they are turned into roads off the main thread. */
+    private val parsing: CoroutineDispatcher = parseDispatcher
 
     // Fresh for 30 days, kept for 90. Past 30 days a tile goes back to the network like one never
     // seen, but the old copy stays so a dead zone on a road driven two months ago still shows a sign.
@@ -170,10 +176,10 @@ class SpeedLimitService(
      * fix taken last counts as taken again.
      */
     fun expireIfUnconfirmed(fix: Fix): Boolean {
-        if (fix.accuracy < 0 || fix.accuracy >= 50) return false
+        if (fix.accuracy < 0 || fix.accuracy >= 100) return reject()
         // Over 10 s old or 5 s in the future by the clock: not about where the car is now.
         val age = now() - fix.timeMs
-        if (age >= 10_000 || age <= -5_000) return false
+        if (age >= 10_000 || age <= -5_000) return reject()
         val last = lastFix
         if (last != null) {
             if (fix.timeMs == last.timeMs && fix.coordinate == last.coordinate) return true
@@ -190,8 +196,8 @@ class SpeedLimitService(
                 confirmedAt = minOf(confirmedAt, now())
                 return true
             }
-            // Not newer, or too close in time to judge: ignored, state untouched.
-            if (seconds < 0.2) return false
+            // Not newer, or too close in time to judge: ignored, apart from the clock.
+            if (seconds < 0.2) return reject()
             val step = Geo.distance(fix.coordinate, last.coordinate)
             val pace = step / seconds
             // Standing still, the position jitters along the road; that is not driving. A fix's
@@ -219,6 +225,16 @@ class SpeedLimitService(
         lastFix = fix
         if (_speedLimitKph.value != null && isStale(confirmedTravel, confirmedAt)) expire()
         return true
+    }
+
+    /**
+     * A fix not fit to judge by still counts the clock: a stream of poor or oddly stamped fixes
+     * (a long tunnel, a simulated route) otherwise held the first limit up for the whole drive,
+     * since nothing ever confirmed or expired it.
+     */
+    private fun reject(): Boolean {
+        if (_speedLimitKph.value != null && now() - confirmedAt > UNJUDGED_FIX_EXPIRY_MS) expire()
+        return false
     }
 
     /**
@@ -352,39 +368,51 @@ class SpeedLimitService(
      */
     fun prefetch(coordinates: List<LatLng>, metresRemaining: Double) {
         if (!allowed()) return
-        tableValidUntilMetresRemaining?.let { if (metresRemaining > it + 2_000) return }
+        tableValidUntilMetresRemaining?.let { until ->
+            // Covered through the destination: nothing further to pull, however many fixes
+            // arrive. (Without this every fix of the last two kilometres asked again.)
+            if (until <= 0.0 || metresRemaining > until + 2_000) return
+        }
         if (prefetchJob?.isActive == true) return
         if (coordinates.size < 2) return
         val samples = sample(coordinates, PREFETCH_SAMPLE_SPACING, PREFETCH_WINDOW)
-        if (samples.isEmpty()) return
+        if (samples.size < 2) return
 
-        prefetchJob = scope.launch {
+        // What the last window knew stays in the table until this one is whole: its roads are
+        // still under the car, and the owner's records in it outrank what lands first here.
+        val previous = table
+        var tiled: List<RoadSegment> = emptyList()
+        var matched: List<RoadSegment> = emptyList()
+        fun publish(final: Boolean) {
+            val fresh = tiled + matched
+            if (final) table = fresh else if (fresh.isNotEmpty()) table = previous + fresh
+        }
+        prefetchJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val self = currentCoroutineContext()[Job]
             try {
                 coroutineScope {
-                    val tiled = async { loadSegments(samples) }
+                    // Roads are published as each source answers: what is on disk at once, then
+                    // each batch, so a slow OpenStreetMap server never holds back the rest.
+                    val tiles = async { loadSegments(samples) { tiled = it; publish(final = false) } }
                     // Mapbox answers in about a second; the OpenStreetMap tiles can take a minute
-                    // on a phone that has never driven this road. So the fast answer goes up first.
-                    val matched = mapboxSegments(samples)
-                    if (matched.isNotEmpty()) {
-                        table = matched
-                        tableValidUntilMetresRemaining = maxOf(0.0, metresRemaining - PREFETCH_WINDOW)
-                    }
-                    val segments = tiled.await() + matched
-                    if (segments.isEmpty()) {
+                    // on a phone that has never driven this road.
+                    matched = mapboxSegments(samples)
+                    publish(final = false)
+                    tiled = tiles.await()
+                    publish(final = true)
+                    tableValidUntilMetresRemaining = if (table.isEmpty()) {
                         // Nothing known about this stretch (a rural road, or no signal). Without
                         // this the next fix asked again, a billed request a second; now it waits
                         // until the car is a kilometre further on.
-                        tableValidUntilMetresRemaining = maxOf(0.0, metresRemaining - 3_000)
+                        maxOf(0.0, metresRemaining - 3_000)
                     } else {
-                        table = segments
-                        tableValidUntilMetresRemaining = maxOf(0.0, metresRemaining - PREFETCH_WINDOW)
+                        maxOf(0.0, metresRemaining - PREFETCH_WINDOW)
                     }
                 }
             } finally {
                 if (prefetchJob === self) prefetchJob = null
             }
-        }
+        }.also { it.start() }
     }
 
     /**
@@ -396,10 +424,16 @@ class SpeedLimitService(
         prefetchJob?.cancel(); prefetchJob = null
         table = emptyList()
         tableValidUntilMetresRemaining = null
+        // A live lookup asked from the old route describes a road the car may have left with it:
+        // its answer must not land, and the next fix may ask afresh.
+        inFlight?.cancel(); inFlight = null
+        answerGeneration++
+        lastFetch = NEVER
+        lastCoordinate = null
     }
 
     /** Builds the road table tile by tile: anything a previous drive put on disk costs nothing. */
-    private suspend fun loadSegments(samples: List<LatLng>): List<RoadSegment> {
+    private suspend fun loadSegments(samples: List<LatLng>, onProgress: (List<RoadSegment>) -> Unit = {}): List<RoadSegment> {
         // Grouped by tile first, so a tile the route crosses twenty times is one lookup.
         val order = LinkedHashSet<String>()
         for (sample in samples) order += tile(sample)
@@ -421,6 +455,7 @@ class SpeedLimitService(
             }
         }
 
+        if (known.isNotEmpty()) onProgress(known.toList())
         val fetched = ArrayList<RoadSegment>()
         for (source in Source.entries) {
             val tiles = needed[source] ?: continue
@@ -436,6 +471,7 @@ class SpeedLimitService(
                 // would blank signs on real roads for a month, so the partial result is used for
                 // this trip only, and any expired copy on disk is put back.
                 if (answer.isComplete) store(answer.segments, batch, source) else fetched += staleSegments(batch, source)
+                if (fetched.isNotEmpty()) onProgress(known + fetched)
             }
         }
         return known + fetched
@@ -456,7 +492,7 @@ class SpeedLimitService(
             val cacheable = CachedSegment(segment)
             // Only tiles actually asked about get written. A road running off into a tile the
             // query never covered would leave a half-filled entry there that later reads trust.
-            for (key in segment.coordinates.mapTo(HashSet()) { tile(it) }) byTile[key]?.add(cacheable)
+            for (key in tilesCrossed(segment.coordinates)) byTile[key]?.add(cacheable)
         }
         for ((key, value) in byTile) segmentCache.store(value, source.key(key))
     }
@@ -467,25 +503,25 @@ class SpeedLimitService(
         // The 25 m tolerance below in degrees, padded, so the box test cannot reject a road the exact test would match.
         val latPad = 30 / Geo.METRES_PER_DEGREE
         val lonPad = 30 / (Geo.METRES_PER_DEGREE * maxOf(0.01, cos(Math.toRadians(coordinate.latitude))))
-        var bestDistance = 0.0
-        var bestTier = 0
-        var bestKph: Int? = null
+        var nearest = Double.MAX_VALUE
+        val near = ArrayList<Pair<Double, RoadSegment>>()
         for (segment in table) {
             if (coordinate.latitude < segment.south - latPad || coordinate.latitude > segment.north + latPad ||
                 coordinate.longitude < segment.west - lonPad || coordinate.longitude > segment.east + lonPad
             ) continue
             val distance = Geo.distanceToLine(coordinate, segment.coordinates)
             if (distance > 25) continue
-            // The better source wins when both lines are the same road (within a few metres of
-            // each other); a road clearly farther away is a different road, however good its
-            // data, so a highway beside a frontage road never lends the frontage road its limit.
-            val beats = if (bestKph == null) true else {
-                val sameRoad = abs(distance - bestDistance) <= SAME_ROAD_METRES
-                if (sameRoad && segment.tier != bestTier) segment.tier > bestTier else distance < bestDistance
-            }
-            if (beats) { bestDistance = distance; bestTier = segment.tier; bestKph = segment.kph }
+            near += distance to segment
+            if (distance < nearest) nearest = distance
         }
-        return bestKph
+        // The road under the car is the nearest line. Only lines within a few metres of *that*
+        // one are the same road drawn again, and among those the better source wins. A road
+        // clearly farther away is a different road, however good its data: a highway beside a
+        // frontage road never lends the frontage road its limit, and the answer does not depend
+        // on the order the roads were loaded in.
+        return near.filter { it.first - nearest <= SAME_ROAD_METRES }
+            .sortedWith(compareByDescending<Pair<Double, RoadSegment>> { it.second.tier }.thenBy { it.first })
+            .firstOrNull()?.second?.kph
     }
 
     internal fun setTableForTesting(segments: List<RoadSegment>) { table = segments }
@@ -508,15 +544,18 @@ class SpeedLimitService(
         for (endpoint in OVERPASS_ENDPOINTS) {
             try {
                 val text = http.post(endpoint, "data=" + URLEncoder.encode(query, "UTF-8"), FORM, timeoutMs = 45_000)
-                val elements = (json.parseToJsonElement(text) as? JsonObject)?.get("elements") as? JsonArray ?: continue
-                val segments = elements.mapNotNull { element ->
-                    val o = element as? JsonObject ?: return@mapNotNull null
-                    val kph = parseMaxspeed(o.tag("maxspeed") ?: return@mapNotNull null) ?: return@mapNotNull null
-                    val line = o.geometry()
-                    if (line.size > 1) RoadSegment(line, kph, isAuthoritative = false) else null
+                val answer = withContext(parsing) {
+                    val elements = overpassElements(text) ?: return@withContext null
+                    val segments = elements.mapNotNull { element ->
+                        val o = element as? JsonObject ?: return@mapNotNull null
+                        val kph = parseMaxspeed(o.tag("maxspeed") ?: return@mapNotNull null) ?: return@mapNotNull null
+                        val line = o.geometry() ?: return@mapNotNull null
+                        if (line.size > 1) RoadSegment(line, kph, isAuthoritative = false) else null
+                    }
+                    // Counted before filtering: the cap applies to what Overpass sent.
+                    Answer(segments, elements.size < OVERPASS_ELEMENT_CAP)
                 }
-                // Counted before filtering: the cap applies to what Overpass sent.
-                return Answer(segments, elements.size < OVERPASS_ELEMENT_CAP)
+                return answer ?: continue
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -533,11 +572,11 @@ class SpeedLimitService(
             // Overpass answers 429 / 504 under load. That is a failure to consult it, not
             // evidence the road is untagged.
             val text = http.post(OVERPASS_ENDPOINTS[0], "data=" + URLEncoder.encode(query, "UTF-8"), FORM, timeoutMs = 12_000)
-            val elements = (json.parseToJsonElement(text) as? JsonObject)?.get("elements") as? JsonArray ?: return Lookup.Failed
+            val elements = overpassElements(text) ?: return Lookup.Failed
             val candidates = elements.mapNotNull { element ->
                 val o = element as? JsonObject ?: return@mapNotNull null
                 val kph = parseMaxspeed(o.tag("maxspeed") ?: return@mapNotNull null) ?: return@mapNotNull null
-                val line = o.geometry()
+                val line = o.geometry() ?: return@mapNotNull null
                 if (line.isEmpty()) null else LiveRoad(Geo.distanceToLine(coordinate, line), roadRank(o.tag("highway")), kph)
             }
             pickLiveRoad(candidates)?.let { Lookup.Found(it.kph) } ?: Lookup.NoData
@@ -567,7 +606,13 @@ class SpeedLimitService(
             // Never record an error, a malformed reply or an unknown limit as month-long coverage.
             // A successful empty reply still clears this trip's result rather than reviving old
             // limits the provider may have removed.
-            if (segments.isNotEmpty()) matchingCache.store(text, key)
+            if (segments.isNotEmpty()) {
+                matchingCache.store(text, key)
+            } else if (cached != null && (runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject)?.get("matchings") is JsonArray) {
+                // Mapbox answered, and no longer has limits here: the kept copy goes too, or a
+                // later failed refresh would bring the withdrawn limits back.
+                matchingCache.remove(key)
+            }
             segments
         } catch (e: CancellationException) {
             throw e
@@ -594,16 +639,19 @@ class SpeedLimitService(
             .build().toString()
         return try {
             val text = http.get(url, timeoutMs = 30_000)
-            val features = (json.parseToJsonElement(text) as? JsonObject)?.get("features") as? JsonArray ?: return Answer.failed
-            val segments = features.flatMap { feature ->
-                val o = feature as? JsonObject ?: return@flatMap emptyList()
-                val mph = ((o["properties"] as? JsonObject)?.get("postvz_sl") as? JsonPrimitive)?.content?.toIntOrNull()
-                if (mph == null || mph <= 0) return@flatMap emptyList()
-                val kph = (mph * 1.60934).roundToInt()
-                lineStrings(o["geometry"] as? JsonObject).filter { it.size > 1 }.map { RoadSegment(it, kph, isAuthoritative = true) }
+            withContext(parsing) {
+                val features = (runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject)?.get("features") as? JsonArray
+                    ?: return@withContext Answer.failed
+                val segments = features.flatMap { feature ->
+                    val o = feature as? JsonObject ?: return@flatMap emptyList()
+                    val mph = ((o["properties"] as? JsonObject)?.get("postvz_sl") as? JsonPrimitive)?.content?.toIntOrNull()
+                    if (mph == null || mph <= 0) return@flatMap emptyList()
+                    val kph = (mph * 1.60934).roundToInt()
+                    lineStrings(o["geometry"] as? JsonObject).filter { it.size > 1 }.map { RoadSegment(it, kph, isAuthoritative = true) }
+                }
+                // Socrata stops at `$limit` without saying so, so a reply sitting on it is a prefix.
+                Answer(segments, features.size < NYC_FEATURE_CAP)
             }
-            // Socrata stops at `$limit` without saying so, so a reply sitting on it is a prefix.
-            Answer(segments, features.size < NYC_FEATURE_CAP)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -651,13 +699,31 @@ class SpeedLimitService(
     }
 
     private suspend fun kovaSegments(tiles: List<String>): Answer {
-        val boxes = tiles.mapNotNull { bounds(it) }.filter { box -> box.corners.any(ServiceRegion::hasKovaSpeedLimits) }
-        if (boxes.isEmpty() || kovaBase == null) return Answer.nothingToAsk
+        val asked = tiles.filter { tile -> bounds(tile)?.corners?.any(ServiceRegion::hasKovaSpeedLimits) == true }
+        if (asked.isEmpty() || kovaBase == null) return Answer.nothingToAsk
+        val whole = kovaBox(asked)
+        // A reply sitting on the row cap is a prefix, not an answer: as the contract says, ask
+        // for smaller boxes. One tile at a time; a tile that still fills the cap stays incomplete
+        // (used for this trip, never written down as the whole tile).
+        if (whole.isComplete || asked.size == 1) return whole
+        val segments = ArrayList<RoadSegment>()
+        var complete = true
+        for (tile in asked) {
+            currentCoroutineContext().ensureActive()
+            val one = kovaBox(listOf(tile))
+            segments += one.segments
+            complete = complete && one.isComplete
+        }
+        return if (segments.isEmpty() && !complete) whole else Answer(segments, complete)
+    }
+
+    private suspend fun kovaBox(tiles: List<String>): Answer {
+        val boxes = tiles.mapNotNull { bounds(it) }
+        if (boxes.isEmpty()) return Answer.nothingToAsk
         val pad = 0.002
         return try {
             val text = kovaRows(boxes.minOf { it.south } - pad, boxes.minOf { it.west } - pad, boxes.maxOf { it.north } + pad, boxes.maxOf { it.east } + pad, KOVA_ROW_CAP)
-            val parsed = parseKovaRows(text) ?: return Answer.failed
-            // A reply sitting on the row cap is a prefix, not an answer.
+            val parsed = withContext(parsing) { parseKovaRows(text) } ?: return Answer.failed
             Answer(parsed.segments, parsed.rows < KOVA_ROW_CAP)
         } catch (e: CancellationException) {
             throw e
@@ -713,6 +779,8 @@ class SpeedLimitService(
         private const val PREFETCH_WINDOW = 15_000.0
         /** Tighter than a city block, so a turn onto a side street lands on a road the table knows. */
         private const val PREFETCH_SAMPLE_SPACING = 200.0
+        /** How long a limit stands while every fix is unfit to judge it by. */
+        const val UNJUDGED_FIX_EXPIRY_MS = 45_000L
         /** Two table lines this close in distance from the car are taken to be the same road. */
         const val SAME_ROAD_METRES = 6.0
         /** Map Matching takes at most 100 coordinates per request. */
@@ -733,6 +801,27 @@ class SpeedLimitService(
             return TileBounds(south, west, south + TILE_DEGREES, west + TILE_DEGREES)
         }
 
+        /**
+         * Every tile a line passes through. Walked at a fraction of a tile, so a long straight
+         * stretch with no point inside a tile is still filed under it: otherwise that tile's
+         * entry would claim to be whole while missing the road.
+         */
+        fun tilesCrossed(line: List<LatLng>): Set<String> {
+            val tiles = HashSet<String>()
+            for (i in line.indices) {
+                tiles += tile(line[i])
+                if (i == 0) continue
+                val a = line[i - 1]
+                val b = line[i]
+                val steps = (maxOf(abs(b.latitude - a.latitude), abs(b.longitude - a.longitude)) / (TILE_DEGREES / 4)).toInt()
+                for (k in 1..steps) {
+                    val t = k / (steps + 1.0)
+                    tiles += tile(LatLng(a.latitude + (b.latitude - a.latitude) * t, a.longitude + (b.longitude - a.longitude) * t))
+                }
+            }
+            return tiles
+        }
+
         fun tileTouchesNYC(tile: String) = bounds(tile)?.corners?.any(ServiceRegion::isWithinNYC) ?: false
         fun tileTouchesFlorida(tile: String) = bounds(tile)?.corners?.any(ServiceRegion::isWithinFlorida) ?: false
         fun tileHasKovaLimits(tile: String) = bounds(tile)?.corners?.any(ServiceRegion::hasKovaSpeedLimits) ?: false
@@ -745,13 +834,25 @@ class SpeedLimitService(
             var sinceLast = 0.0
             var previous = first
             for (i in 1 until coordinates.size) {
-                val step = Geo.distance(previous, coordinates[i])
-                travelled += step
-                sinceLast += step
-                previous = coordinates[i]
-                if (sinceLast >= everyMetres) { samples += coordinates[i]; sinceLast = 0.0 }
-                if (travelled >= upToMetres) break
+                val next = coordinates[i]
+                val length = Geo.distance(previous, next)
+                // A long straight stretch has no points of its own: samples are placed along it,
+                // so neither a tile it crosses nor the trace sent for matching skips it.
+                var along = everyMetres - sinceLast
+                while (along < length && travelled + along < upToMetres) {
+                    val t = along / length
+                    samples += LatLng(previous.latitude + (next.latitude - previous.latitude) * t, previous.longitude + (next.longitude - previous.longitude) * t)
+                    along += everyMetres
+                }
+                val lastPlaced = along - everyMetres
+                sinceLast = if (lastPlaced > 0) length - lastPlaced else sinceLast + length
+                travelled += length
+                previous = next
+                if (travelled >= upToMetres) return samples
             }
+            // The end of the line, when the window reaches it: a route shorter than the spacing
+            // still has two points to match.
+            if (samples.last() != previous) samples += previous
             return samples
         }
 
@@ -844,9 +945,13 @@ class SpeedLimitService(
                 val row = r as? JsonObject ?: return null
                 val mph = (row["mph"] as? JsonPrimitive)?.intOrNull ?: return null
                 val path = row["path"] as? JsonArray ?: return null
-                val line = path.mapNotNull { it.pair() }
+                // A path with an unreadable point is dropped, not joined across the gap.
+                val line = path.map { it.pair() }.let { points -> if (points.any { it == null }) emptyList() else points.filterNotNull() }
                 if (mph <= 0 || line.size < 2) continue
-                val authoritative = (row["authoritative"] as? JsonPrimitive)?.booleanOrNull ?: true
+                // Missing means the owner's own record. Present but not a boolean is a fault in
+                // the row, and a faulty row is not promoted to the top source.
+                val flag = row["authoritative"]
+                val authoritative = if (flag == null || flag is kotlinx.serialization.json.JsonNull) true else (flag as? JsonPrimitive)?.booleanOrNull ?: false
                 segments += RoadSegment(line, (mph * 1.60934).roundToInt(), authoritative)
             }
             return KovaRows(segments, rows.size)
@@ -865,9 +970,22 @@ class SpeedLimitService(
 
         private fun JsonObject.tag(name: String): String? = ((this["tags"] as? JsonObject)?.get(name) as? JsonPrimitive)?.content
 
-        private fun JsonObject.geometry(): List<LatLng> = (this["geometry"] as? JsonArray).orEmpty().mapNotNull { p ->
-            val o = p as? JsonObject ?: return@mapNotNull null
-            LatLng((o["lat"] as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null, (o["lon"] as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null)
+        /** A way's line, or null if any point of it is unreadable: joining across a gap would draw a road that isn't there. */
+        private fun JsonObject.geometry(): List<LatLng>? = (this["geometry"] as? JsonArray).orEmpty().map { p ->
+            val o = p as? JsonObject ?: return null
+            LatLng((o["lat"] as? JsonPrimitive)?.doubleOrNull ?: return null, (o["lon"] as? JsonPrimitive)?.doubleOrNull ?: return null)
+        }
+
+        /**
+         * The elements of an Overpass reply, or null when it is no answer. Overpass reports a
+         * query that ran out of time or memory with a 200 and a `remark`, and a short or empty
+         * list: read as "nothing posted here" it would blank real signs for a month.
+         */
+        fun overpassElements(text: String): JsonArray? {
+            val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return null
+            val remark = (root["remark"] as? JsonPrimitive)?.content?.lowercase()
+            if (remark != null && (remark.contains("error") || remark.contains("timed out") || remark.contains("runtime"))) return null
+            return root["elements"] as? JsonArray
         }
 
         /** A GeoJSON LineString or MultiLineString, flattened to plain lines. */

@@ -10,6 +10,7 @@ import com.kovamaps.android.data.net.HttpException
 import com.kovamaps.android.data.net.HttpFetcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -388,5 +389,72 @@ class LaneGuidanceTests {
         s.refreshIfNeeded("trip-1", 3, "TURN_LEFT", junction, 0.0, 900.0, leftTurn, 2)
         assertTrue(http.urls.isEmpty())
         assertTrue(s.lanes.value.isEmpty())
+    }
+
+    // MARK: Review round 1
+
+    @Test fun googlesSideForARampOrForkIsKeptEvenWhenTheRoadBendsTheOtherWay() {
+        // An exit lane dropping off a road that curves left: the first 60 m bend left.
+        val trace = LaneGuidanceService.junctionTrace(approach + line(junction, 16, 352.0).drop(1), 16, junction)
+        assertEquals("SLIGHT_RIGHT", LaneGuidanceService.effectiveManeuver("RAMP_RIGHT", trace))
+        assertEquals("SLIGHT_LEFT", LaneGuidanceService.effectiveManeuver("FORK_LEFT", trace))
+        // No side named: the geometry decides, as before.
+        assertEquals("SLIGHT_LEFT", LaneGuidanceService.effectiveManeuver("MERGE", trace))
+        val lanes = LaneGuidanceService.parse(mb + "straight|straight|slight right*", LaneGuidanceService.effectiveManeuver("RAMP_RIGHT", trace))
+        assertEquals(listOf(false, false, true), lanes.map { it.isRecommended })
+    }
+
+    @Test fun aLitLaneNamesTheMarkingsThatServeTheTurn() {
+        val lanes = LaneGuidanceService.parse(mb + "left|straight;right*|right*", "TURN_RIGHT")
+        assertEquals(listOf(Indication.RIGHT), lanes[1].serving)
+        assertTrue(lanes[0].serving.isEmpty())
+        // The phone and the car draw the serving arrow bright and the other dim.
+        assertEquals(listOf(Indication.THROUGH to false, Indication.RIGHT to true), com.kovamaps.android.ui.navigation.laneArrows(lanes[1]))
+        // With three markings and room for two, the one that serves is never the one dropped.
+        val crowded = LaneGuidanceService.parse(mb + "left;straight;right*|left", "TURN_RIGHT")
+        assertTrue(com.kovamaps.android.ui.navigation.laneArrows(crowded[0]).any { it.first == Indication.RIGHT && it.second })
+        assertEquals(listOf(Indication.RIGHT), LaneGuidanceService.parse("left|through;right", "TURN_RIGHT")[1].serving)
+    }
+
+    @Test fun theSpokenDescriptionSaysWhichLanes() {
+        fun describe(vararg lit: Boolean) = com.kovamaps.android.ui.navigation.laneDescription(lit.mapIndexed { i, on -> LaneGuidanceService.Lane(i, listOf(Indication.THROUGH), on) })
+        assertEquals("Use the right lane of 3", describe(false, false, true))
+        assertEquals("Use the left lane of 2", describe(true, false))
+        assertEquals("Use the 2 left lanes of 4", describe(true, true, false, false))
+        assertEquals("Use lane 2 of 3, counted from the left", describe(false, true, false))
+        assertEquals("Use lanes 1 and 3 of 4, counted from the left", describe(true, false, true, false))
+        assertEquals("Use any of the 2 lanes", describe(true, true))
+    }
+
+    @Test fun anExpiredEntryGoesUpAtOnceAndAFailedRefreshKeepsIt() = runBlocking {
+        var clock = 1_000_000_000L
+        val cache = DiskCache(folder.newFolder(), LaneGuidanceService.CachedLanes.serializer(), 1_000, 3_600_000, now = { clock })
+        val http = FakeHttp { 200 to lanesReply }
+        service(http, cache).approach("trip-1", 900.0)
+        clock += 5_000 // past fresh, inside kept
+        http.handler = { 503 to "" }
+        uptime += 60_000
+        val s = service(http, cache)
+        s.approach("trip-2", 900.0)
+        assertEquals(2, s.lanes("trip-2", 3)!!.size) // the kept strip is up although the refresh failed
+        // A different arm with the same key never reuses it.
+        val other = service(FakeHttp { 503 to "" }, cache)
+        other.approach("trip-3", 900.0, approach + line(junction, 16, 262.0).drop(1))
+        assertTrue(other.lanes.value.isEmpty())
+    }
+
+    @Test fun anAnswerForALineNoLongerApproachedIsNotPublished() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val http = object : HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String { gate.await(); return lanesReply }
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String { gate.await(); return "{}" }
+        }
+        val s = service(http)
+        val asking = kotlinx.coroutines.GlobalScope.launch(Dispatchers.Unconfined) { s.approach("trip-1", 900.0) }
+        s.approach("trip-1", 5_000.0) // left the range while the request was out
+        gate.complete(Unit)
+        asking.join()
+        assertTrue(s.lanes.value.isEmpty())
+        assertNull(s.lanes("trip-1", 3))
     }
 }

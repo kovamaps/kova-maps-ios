@@ -12,11 +12,12 @@ import com.kovamaps.android.data.lanes.LaneGuidanceService.Lane
 /** Lane guidance in the form the car host takes it: a shape per lane marking, and one picture of the strip. */
 object CarLanes {
     fun shape(indication: Indication): Int = when (indication) {
-        Indication.LEFT, Indication.MERGE_LEFT -> LaneDirection.SHAPE_NORMAL_LEFT
-        Indication.SLIGHT_LEFT -> LaneDirection.SHAPE_SLIGHT_LEFT
+        Indication.LEFT -> LaneDirection.SHAPE_NORMAL_LEFT
+        // A merge leans to its side; it is not a turn. The picture below draws it the same way.
+        Indication.SLIGHT_LEFT, Indication.MERGE_LEFT -> LaneDirection.SHAPE_SLIGHT_LEFT
         Indication.SHARP_LEFT -> LaneDirection.SHAPE_SHARP_LEFT
-        Indication.RIGHT, Indication.MERGE_RIGHT -> LaneDirection.SHAPE_NORMAL_RIGHT
-        Indication.SLIGHT_RIGHT -> LaneDirection.SHAPE_SLIGHT_RIGHT
+        Indication.RIGHT -> LaneDirection.SHAPE_NORMAL_RIGHT
+        Indication.SLIGHT_RIGHT, Indication.MERGE_RIGHT -> LaneDirection.SHAPE_SLIGHT_RIGHT
         Indication.SHARP_RIGHT -> LaneDirection.SHAPE_SHARP_RIGHT
         Indication.REVERSE -> LaneDirection.SHAPE_U_TURN_LEFT
         Indication.THROUGH, Indication.NONE -> LaneDirection.SHAPE_STRAIGHT
@@ -46,8 +47,11 @@ object CarLanes {
         lanes.forEachIndexed { index, lane ->
             val left = index * cell.toFloat()
             if (index > 0) canvas.drawLine(left, cell * 0.15f, left, cell * 0.85f, divider)
-            stroke.color = if (lane.isRecommended) Color.WHITE else Color.argb(110, 255, 255, 255)
-            for (indication in lane.indications.take(2)) arrow(canvas, left + cell / 2f, cell.toFloat(), lean(indication), stroke)
+            // The same two arrows the phone shows, the ones that serve the turn first.
+            for ((indication, bright) in com.kovamaps.android.ui.navigation.laneArrows(lane)) {
+                stroke.color = if (bright) Color.WHITE else Color.argb(110, 255, 255, 255)
+                arrow(canvas, left + cell / 2f, cell.toFloat(), lean(indication), stroke)
+            }
         }
         return bitmap
     }

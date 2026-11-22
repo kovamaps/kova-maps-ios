@@ -77,7 +77,10 @@ class Http(context: Context) : HttpFetcher {
     /** [timeoutMs] bounds the whole call (connect, send and read), on top of the client's own timeouts. */
     private suspend fun execute(request: Request, timeoutMs: Long? = null): String = withContext(Dispatchers.IO) {
         suspendCancellableCoroutine { continuation ->
-            val caller = if (timeoutMs == null) client else client.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+            // The per-call limit bounds the whole call and the wait for bytes; without the second
+            // a 45 s request would still fail at the client's 30 s read timeout.
+            val caller = if (timeoutMs == null) client else client.newBuilder()
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS).readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
             val call = caller.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
@@ -87,7 +90,15 @@ class Http(context: Context) : HttpFetcher {
 
                 override fun onResponse(call: Call, response: Response) {
                     response.use {
-                        val text = it.body?.string().orEmpty()
+                        // The body can still fail after the headers arrived (a stall, a dropped
+                        // connection); the caller must hear of it rather than wait for ever.
+                        val text = try {
+                            it.body?.string().orEmpty()
+                        } catch (e: IOException) {
+                            if (continuation.isActive) continuation.resumeWithException(e)
+                            return
+                        }
+                        if (!continuation.isActive) return
                         if (it.isSuccessful) continuation.resume(text)
                         else continuation.resumeWithException(HttpException(it.code, text))
                     }

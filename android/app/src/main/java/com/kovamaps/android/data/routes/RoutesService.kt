@@ -82,11 +82,14 @@ class RoutesService(private val http: Http, private val apiKey: String) {
             body.toString(),
             mapOf("X-Goog-Api-Key" to apiKey, "X-Goog-FieldMask" to FIELD_MASK),
         )
-        val response = http.json.decodeFromString<ComputeRoutesResponse>(text)
-        val built = response.routes.orEmpty().mapNotNull { it.toRoute(mode) }
+        val built = parse(text, mode)
         // Google lists transit by its own preference; riders want the soonest arrival first.
         return if (mode == TravelMode.TRANSIT) built.sortedBy { it.durationSeconds } else built
     }
+
+    /** A computeRoutes reply as routes, in the order Google gave them. */
+    internal fun parse(text: String, mode: TravelMode): List<Route> =
+        http.json.decodeFromString<ComputeRoutesResponse>(text).routes.orEmpty().mapNotNull { it.toRoute(mode) }
 
     private fun kotlinx.serialization.json.JsonObjectBuilder.putLatLng(p: LatLng) {
         putJsonObject("location") {
@@ -109,7 +112,10 @@ class RoutesService(private val http: Http, private val apiKey: String) {
         for (leg in legsIn) {
             for (step in leg.steps.orEmpty()) {
                 val pts = step.polyline?.encodedPolyline?.let(Polyline::decode).orEmpty()
-                val startIndex = coordinates.size
+                // A step's first point is the previous step's last, and is appended only once: the
+                // step starts at that shared point (where its maneuver happens), not the one after it.
+                val sharesEndpoint = coordinates.isNotEmpty() && pts.isNotEmpty() && Geo.approxEqual(coordinates.last(), pts.first())
+                val startIndex = if (sharesEndpoint) coordinates.size - 1 else coordinates.size
                 appendPoints(coordinates, pts)
                 val stepMode = step.travelMode?.let { m -> TravelMode.entries.firstOrNull { it.apiValue == m } } ?: mode
                 steps += RouteStep(

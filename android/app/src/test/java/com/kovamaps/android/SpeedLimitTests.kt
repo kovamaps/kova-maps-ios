@@ -13,6 +13,7 @@ import com.kovamaps.android.data.speed.SpeedLimitService.RoadSegment
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.serializer
 import org.junit.Assert.assertEquals
@@ -120,7 +121,7 @@ class SpeedLimitTests {
 
     @Test fun poorOrUnknownAccuracyIsRejected() {
         val s = service()
-        assertFalse(s.expireIfUnconfirmed(Fix(LatLng(28.4, -81.3), 80.0, 10.0, t0)))
+        assertFalse(s.expireIfUnconfirmed(Fix(LatLng(28.4, -81.3), 150.0, 10.0, t0)))
         assertFalse(s.expireIfUnconfirmed(Fix(LatLng(28.4, -81.3), -1.0, 10.0, t0)))
     }
 
@@ -504,5 +505,174 @@ class SpeedLimitTests {
         }
         // Asked both times: a prefix was never written down as the whole tile.
         assertEquals(2, http.urls.count { it.contains("speed_limits_in_box") })
+    }
+
+    // MARK: Review round 1
+
+    @Test fun aStreamOfUnusableFixesStillExpiresTheSignAfter45Seconds() {
+        val s = service()
+        clock = t0
+        s.setLimitForTesting(24) // 15 mph
+        // A tunnel: every fix is 150 m vague. Nothing can confirm the limit, so it comes down.
+        for (i in 1..40) {
+            clock = t0 + i * 1000L
+            assertFalse(s.expireIfUnconfirmed(Fix(LatLng(28.4 + i * 0.0003, -81.3), 150.0, 30.0, clock)))
+        }
+        assertEquals(24, s.speedLimitKph.value)
+        for (i in 41..50) {
+            clock = t0 + i * 1000L
+            s.expireIfUnconfirmed(Fix(LatLng(28.4 + i * 0.0003, -81.3), 150.0, 30.0, clock))
+        }
+        assertNull(s.speedLimitKph.value)
+    }
+
+    @Test fun repeatedOldTimestampsExpireTheSignToo() {
+        val s = service()
+        clock = t0
+        s.setLimitForTesting(24)
+        for (i in 1..50) {
+            clock = t0 + i * 1000L
+            s.expireIfUnconfirmed(Fix(LatLng(28.4, -81.3), 5.0, 30.0, t0 - 60_000)) // stamped a minute ago, every time
+        }
+        assertNull(s.speedLimitKph.value)
+    }
+
+    @Test fun aFixUpTo100MetresVagueIsTaken() {
+        val s = service()
+        clock = t0
+        assertTrue(s.expireIfUnconfirmed(Fix(LatLng(28.4, -81.3), 60.0, 20.0, t0)))
+    }
+
+    @Test fun anOverpassErrorReplyIsNoAnswer() = runBlocking {
+        assertNull(SpeedLimitService.overpassElements("""{"elements":[],"remark":"runtime error: Query timed out in \"query\" at line 1 after 41 seconds."}"""))
+        assertEquals(0, SpeedLimitService.overpassElements("""{"elements":[]}""")!!.size)
+        // Live: the sign is not cleared by it.
+        val http = FakeHttp { url -> if (url.contains("speed_limits_in_box")) 503 to "" else 200 to """{"elements":[],"remark":"runtime error: out of memory"}""" }
+        val s = service(http, supabase = "https://x.supabase.co")
+        s.setLimitForTesting(50)
+        clock = t0
+        s.refreshIfNeeded(Fix(orlando, 5.0, 12.0, t0))?.join()
+        assertEquals(50, s.speedLimitKph.value)
+        // Prefetch: the tile is not written down, so the next trip asks OpenStreetMap again.
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        val route = listOf(LatLng(28.5412, -81.3790), LatLng(28.5430, -81.3790))
+        val before = http.urls.count { it.contains("interpreter") }
+        repeat(2) {
+            service(http, scope = scope).prefetch(route, 5_000.0)
+            scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        }
+        assertEquals(4, http.urls.count { it.contains("interpreter") } - before) // two servers, both trips
+    }
+
+    @Test fun aRoadIsFiledUnderEveryTileItCrosses() {
+        // Two points 0.04 degrees apart: the tiles between them hold none of its points.
+        val tiles = SpeedLimitService.tilesCrossed(listOf(LatLng(28.505, -81.305), LatLng(28.545, -81.305)))
+        assertEquals(setOf("2850,-8131", "2851,-8131", "2852,-8131", "2853,-8131", "2854,-8131"), tiles)
+    }
+
+    @Test fun theTablesAnswerDoesNotDependOnLoadOrder() {
+        // Lines 1, 6 and 11 m from the car, each a better source than the last. Only the first
+        // two are the same road; the third is another road, however good its data.
+        val roads = listOf(RoadSegment(northSouthLine(1.0), 30, false, tier = 0), RoadSegment(northSouthLine(6.0), 40, false, tier = 1), RoadSegment(northSouthLine(11.0), 90, true))
+        for (order in listOf(roads, roads.reversed(), listOf(roads[1], roads[2], roads[0]))) {
+            val s = service()
+            s.setTableForTesting(order)
+            assertEquals(40, s.localLimit(LatLng(28.4, -81.3)))
+        }
+    }
+
+    @Test fun sparseAndShortRoutesAreSampledAlongTheirLength() {
+        // One 2 km segment: samples every 200 m along it, and its end.
+        val long = SpeedLimitService.sample(listOf(LatLng(40.700, -73.95), LatLng(40.718, -73.95)), 200.0, 15_000.0)
+        assertTrue(long.size in 10..12)
+        assertEquals(40.718, long.last().latitude, 1e-9)
+        // A 120 m route still has two points to match.
+        val short = SpeedLimitService.sample(listOf(LatLng(40.700, -73.95), LatLng(40.7011, -73.95)), 200.0, 15_000.0)
+        assertEquals(2, short.size)
+    }
+
+    @Test fun aConfirmedNoDataReplyForgetsTheOldMatch() = runBlocking {
+        val http = FakeHttp()
+        val cache = cache(ttlMs = 0, retentionMs = 3_600_000)
+        cache.store(matchReply, SpeedLimitService.mapboxMatchingCacheKey(road))
+        clock += 1000
+        http.handler = { 200 to """{"matchings":[]}""" }
+        assertTrue(service(http, "pk.test", cache).mapboxSegments(road).isEmpty())
+        // A later failure must not bring the withdrawn limit back.
+        http.handler = { 503 to "" }
+        assertTrue(service(http, "pk.test", cache).mapboxSegments(road).isEmpty())
+    }
+
+    @Test fun aNewRouteVoidsALookupAskedFromTheOldOne() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val http = object : HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String { gate.await(); return "[]" }
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String {
+                gate.await()
+                return """[{"mph":15,"path":[[-81.3790,28.5411],[-81.3790,28.5431]]}]"""
+            }
+        }
+        val s = service(http, supabase = "https://x.supabase.co")
+        clock = t0
+        val lookup = s.refreshIfNeeded(Fix(orlando, 5.0, 12.0, t0))
+        s.invalidatePrefetch() // the route changed while the lookup was out
+        gate.complete(Unit)
+        lookup?.join()
+        assertNull(s.speedLimitKph.value)
+    }
+
+    @Test fun theLastStretchIsFetchedOnceNotOnEveryFix() = runBlocking {
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        val http = FakeHttp { url -> if (url.contains("speed_limits_in_box")) 200 to "[]" else 200 to """{"elements":[],"matchings":[]}""" }
+        val s = service(http, "pk.test", scope = scope, supabase = "https://x.supabase.co")
+        val route = listOf(LatLng(28.5412, -81.3790), LatLng(28.5430, -81.3790))
+        s.prefetch(route, 1_500.0)
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        val asked = http.count
+        repeat(20) { s.prefetch(route, 1_400.0 - it * 10) }
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        assertEquals(asked, http.count)
+    }
+
+    @Test fun aCappedBatchIsAskedAgainTileByTile() = runBlocking {
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        val row = """{"mph":30,"path":[[-81.3790,28.5411],[-81.3790,28.5431]]}"""
+        val capped = "[" + List(SpeedLimitService.KOVA_ROW_CAP) { row }.joinToString(",") + "]"
+        var kovaCalls = 0
+        val http = FakeHttp { url ->
+            if (url.contains("speed_limits_in_box")) { kovaCalls++; 200 to if (kovaCalls == 1) capped else "[$row]" } else 200 to """{"elements":[],"matchings":[]}"""
+        }
+        // A route across two tiles: one request for both sits on the cap, so each is asked alone.
+        val route = listOf(LatLng(28.5412, -81.3790), LatLng(28.5530, -81.3790))
+        val s = service(http, scope = scope, supabase = "https://x.supabase.co")
+        s.prefetch(route, 5_000.0)
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        assertEquals(3, kovaCalls)
+        // Both tiles were whole on their own, so the next trip asks our database nothing.
+        service(http, scope = scope, supabase = "https://x.supabase.co").prefetch(route, 5_000.0)
+        scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        assertEquals(3, kovaCalls)
+    }
+
+    @Test fun faultyRowsAreNeitherJoinedNorPromoted() {
+        val parsed = SpeedLimitService.parseKovaRows(
+            """[{"mph":40,"path":[[-81.379,28.553],["x",28.554],[-81.379,28.556]]},
+               {"mph":25,"path":[[-81.38,28.5421],[-81.38,28.5431]],"authoritative":"yes"}]""",
+        )!!
+        assertEquals(1, parsed.segments.size) // the path with an unreadable point is dropped, not joined across it
+        assertFalse(parsed.segments[0].isAuthoritative) // a malformed flag does not make the row the top source
+    }
+
+    @Test fun twoCachesOnOneFolderDoNotLoseEachOthersWrites() = runBlocking {
+        val directory = folder.newFolder()
+        val a = DiskCache(directory, String.serializer(), 3_600_000, now = { clock })
+        val b = DiskCache(directory, String.serializer(), 3_600_000, now = { clock })
+        val jobs = (1..200).map { i -> kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) { (if (i % 2 == 0) a else b).store("value", "key") } }
+        jobs.joinAll()
+        assertEquals("value", a.value("key"))
+        assertEquals("value", b.value("key"))
+        assertTrue(directory.listFiles()!!.none { it.name.endsWith(".tmp") })
+        b.remove("key")
+        assertNull(a.value("key", allowingStale = true))
     }
 }

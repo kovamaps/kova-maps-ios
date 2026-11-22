@@ -321,8 +321,10 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
 
     init {
         lifecycle.addObserver(this)
+        // Redrawn when the limit changes and when the units setting does.
         lifecycleScope.launch {
-            guidance.speedLimitKph.collect { renderer.speedLimit = guidance.speed.display(!Format.usesMetric(), it) }
+            kotlinx.coroutines.flow.combine(guidance.speedLimitKph, carContext.graph.settings.settings) { limit, _ -> limit }
+                .collect { renderer.speedLimit = if (arrived) null else guidance.speed.display(!Format.usesMetric(), it) }
         }
         // Lanes land between fixes; the template is rebuilt when they do.
         lifecycleScope.launch { guidance.lanes.collect { invalidate() } }
@@ -344,6 +346,7 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         engine.announcement(p, spoken)?.let { voice.speak(it) }
         if (p.arrived && !arrived) {
             arrived = true
+            renderer.speedLimit = null
             voice.speak("You have arrived at ${destination.name}")
         } else if (p.offRoute && !rerouting) {
             rerouting = true
@@ -372,11 +375,12 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
             if (next != null) {
                 val step = Step.Builder(next.instruction).setManeuver(Maneuver.Builder(maneuverType(next.maneuver)).setIcon(maneuverIcon(next.maneuver)).build())
                 // Lanes belong to the next maneuver only; the host requires the picture with them.
-                val lanes = if (next === p.nextStep) guidance.lanes.value else emptyList()
+                val lanes = guidance.lanes.value?.takeIf { next === p.nextStep && it.stepStartIndex == next.startIndex }?.lanes.orEmpty()
                 if (lanes.isNotEmpty()) {
                     lanes.forEach { lane ->
                         val built = androidx.car.app.navigation.model.Lane.Builder()
-                        lane.indications.forEach { built.addDirection(androidx.car.app.navigation.model.LaneDirection.create(CarLanes.shape(it), lane.isRecommended)) }
+                        // Only the markings that take the route through this turn are recommended.
+                        lane.indications.forEach { built.addDirection(androidx.car.app.navigation.model.LaneDirection.create(CarLanes.shape(it), lane.isRecommended && (lane.serving.isEmpty() || it in lane.serving))) }
                         step.addLane(built.build())
                     }
                     step.setLanesImage(CarIcon.Builder(IconCompat.createWithBitmap(CarLanes.image(lanes))).build())

@@ -28,6 +28,8 @@ class NavigationEngine(val route: Route) {
         val bearing: Double,
         /** Index of the stop just reached, when a multi-stop trip arrives at an intermediate one. */
         val reachedStopIndex: Int? = null,
+        /** How far the fix itself was from the route line, in metres. */
+        val distanceFromRouteMeters: Double = 0.0,
     )
 
     private var lastSegment = 0
@@ -89,6 +91,7 @@ class NavigationEngine(val route: Route) {
             arrived = arrived,
             bearing = bearing,
             reachedStopIndex = reachedStop,
+            distanceFromRouteMeters = projection.distanceMeters,
         )
     }
 

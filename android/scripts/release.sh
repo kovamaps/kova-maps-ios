@@ -21,13 +21,14 @@ tag="android-v${name}-b${build}"
 git rev-parse -q --verify "refs/tags/$tag" >/dev/null && { echo "Tag $tag already exists"; exit 1; }
 grep -q "^## \[${name}\] (build ${build})" CHANGELOG.md || {
   echo "Add a '## [${name}] (build ${build})' section to android/CHANGELOG.md first."; exit 1; }
-# The build must be exactly what the tag points at: nothing uncommitted except the changelog.
-dirty=$(git status --porcelain -- . | grep -v ' CHANGELOG.md$' || true)
+# The build must be exactly what the tag points at: nothing uncommitted anywhere in the
+# repository except this release's changelog section (git prints paths from the repository root).
+dirty=$(git status --porcelain | grep -v ' android/CHANGELOG\.md$' || true)
 [[ -z "$dirty" ]] || { echo "Commit or stash these first; a release is built from committed code only:"; echo "$dirty"; exit 1; }
 [[ -f "${KOVA_KEYSTORE_PROPERTIES:-$HOME/.kova/keystore.properties}" ]] || { echo "Release keystore not found"; exit 1; }
 
 # A failed build must not use up a build number.
-trap 'git checkout -- version.properties' ERR
+trap 'git checkout HEAD -- version.properties' ERR
 sed -i '' "s/^versionName=.*/versionName=${name}/; s/^build=.*/build=${build}/" version.properties
 ./gradlew --console=plain -q :app:testDebugUnitTest :app:bundleRelease :app:assembleRelease
 
@@ -35,8 +36,9 @@ mkdir -p release
 cp app/build/outputs/bundle/release/app-release.aab "release/kova-${name}-b${build}.aab"
 cp app/build/outputs/apk/release/app-release.apk "release/kova-${name}-b${build}.apk"
 
-trap - ERR
 git add version.properties CHANGELOG.md
-git commit -m "Android ${name} (build ${build})"
+# Only these two files, whatever else is staged; and a commit that fails gives the number back too.
+git commit -m "Android ${name} (build ${build})" -- version.properties CHANGELOG.md
+trap - ERR
 git tag -a "$tag" -m "Kova Maps for Android ${name} (build ${build})"
 echo "Built release/kova-${name}-b${build}.aab and tagged $tag"
