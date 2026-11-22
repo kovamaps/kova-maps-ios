@@ -182,6 +182,11 @@ struct MapScreen: View {
     @AppStorage(Preferences.showsTreesKey) private var showsTreesSetting = true
     @AppStorage(Preferences.shows3DBuildingsKey) private var shows3DBuildings = true
     @AppStorage(Preferences.mapModeKey) private var storedMapMode = MapMode.explore.rawValue
+    // Observed only so the camera markers redraw the moment a switch changes; the values are read
+    // through `Preferences`, which knows the toll and traffic-camera fallbacks.
+    @AppStorage(Preferences.speedCameraAlertsKey) private var observedSpeedCameraAlerts = true
+    @AppStorage(Preferences.tollAlertsKey) private var observedTollAlerts = true
+    @AppStorage(Preferences.showsTrafficCamerasKey) private var observedTrafficCameras = true
     @State private var commandedPitch: CGFloat?
     @State private var commandedPitchUntil = Date.distantPast
     /// Bumped by every map gesture, so only the last one's timer brings the route camera back.
@@ -1465,6 +1470,7 @@ struct MapScreen: View {
         // Cameras near the drive, as small sign-like tiles (`CameraMarker`).
         // Only while driving a route, so the map at rest stays as clean as it was.
         // Each kind only while its switch in Settings is on.
+        let _ = (observedSpeedCameraAlerts, observedTollAlerts, observedTrafficCameras)
         if navigationViewModel.isActive, directionsViewModel.mode == .automobile, Preferences.anyCameraAlerts() {
             ForEvery(speedCameras.cameras.filter { Preferences.alerts(for: $0.type) }) { camera in
                 MapViewAnnotation(coordinate: camera.coordinate) {

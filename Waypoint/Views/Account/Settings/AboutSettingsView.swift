@@ -16,10 +16,13 @@ struct AboutSettingsView: View {
             }
 
             Section {
-                Button {
-                    openURL(Self.writeReviewURL)
-                } label: {
-                    Label("Rate Kova Maps", systemImage: "star")
+                // Only where the App Store has a page to rate: not in TestFlight or a dev build.
+                if Self.canRate {
+                    Button {
+                        openURL(Self.writeReviewURL)
+                    } label: {
+                        Label("Rate Kova Maps", systemImage: "star")
+                    }
                 }
                 NavigationLink {
                     FeedbackForm(isSignedIn: isSignedIn)
@@ -32,7 +35,9 @@ struct AboutSettingsView: View {
             } header: {
                 Text("Support")
             } footer: {
-                Text("Contact Support opens the feedback form; leave an email there if you'd like a reply.")
+                Text(isSignedIn
+                     ? "Contact Support opens the feedback form. Replies go to your account's email."
+                     : "Contact Support opens the feedback form; leave an email there if you'd like a reply.")
             }
 
             Section("Legal") {
@@ -53,6 +58,7 @@ struct AboutSettingsView: View {
     static let appStoreID = "6827830148"
     static let writeReviewURL = URL(string: "https://apps.apple.com/app/id\(appStoreID)?action=write-review")!
     static let websiteURL = URL(string: "https://kovamaps.com")!
+    static var canRate: Bool { ClientCheckIn.channel == "production" }
 }
 
 /// The open-source and SDK code the app is built with, and the licence each comes under.

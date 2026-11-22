@@ -11,25 +11,34 @@ import UserNotifications
 @MainActor
 final class NavigationNotificationService {
     private static let identifier = "com.danielguzman.waypoint.nextTurn"
-    private var isAuthorized = false
-
+    /// Asks once, when a trip first starts from the phone; iOS answers at once after that.
     func requestAuthorization() async {
-        let center = UNUserNotificationCenter.current()
-        isAuthorized = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
     }
 
     /// Only actually posts when backgrounded — the on-screen banner and spoken guidance already
     /// cover the foreground case, so duplicating it there would just be noise.
     func postNextTurn(_ text: String) {
-        guard isAuthorized, Preferences.turnNotifications(),
-              UIApplication.shared.applicationState != .active else { return }
+        guard Preferences.turnNotifications(), UIApplication.shared.applicationState != .active else { return }
+        // Permission read live, not cached at the start of the trip: it may have been granted
+        // since in Settings, or the trip started from CarPlay or a resumed trip, which never ask.
+        Task {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral: Self.post(text)
+            default: break
+            }
+        }
+    }
+
+    private static func post(_ text: String) {
         let content = UNMutableNotificationContent()
         content.title = "Kova Maps"
         content.body = text
         // No sound: the in-app voice guidance already spoke this via AVSpeechSynthesizer:
         // a system notification sound on top would double up.
         content.sound = nil
-        let request = UNNotificationRequest(identifier: Self.identifier, content: content, trigger: nil)
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request)
     }
 

@@ -64,12 +64,13 @@ struct NavigationSettingsView: View {
                     }
                     Toggle("Pause Spoken Audio", isOn: $pausesSpokenAudio)
                     Button("Play Sample", systemImage: "play.circle") { preview.speak() }
+                        .disabled(!VoicePreview.isAvailable)
                 }
                 .disabled(voiceMuted)
             } header: {
                 Text("Voice")
             } footer: {
-                Text("Music is turned down under each prompt. Pause Spoken Audio also pauses podcasts and audiobooks until the prompt ends. Volume is relative to your phone's volume; use its volume buttons during a prompt for louder.")
+                Text("Music is turned down under each prompt. Pause Spoken Audio also pauses podcasts and audiobooks until the prompt ends. Volume is relative to your phone's volume; use its volume buttons during a prompt for louder. Samples play when no trip is under way.")
             }
 
             Section {
@@ -150,7 +151,12 @@ final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
         "In \(Units.spokenDistance(meters: 150)), turn right onto Main Street."
     }
 
+    /// Not during a trip: the sample would talk over a turn and fight the trip's voice for the
+    /// shared audio session.
+    static var isAvailable: Bool { !NavigationViewModel.shared.isActive }
+
     func speak() {
+        guard Self.isAvailable else { return }
         synthesizer.stopSpeaking(at: .immediate)
         let options = VoiceGuidanceService.sessionOptions(pausesSpokenAudio: Preferences.pausesSpokenAudio())
         sessionQueue.async {
@@ -219,6 +225,7 @@ struct VoicePickerView: View {
         .navigationTitle("Voice")
         .navigationBarTitleDisplayMode(.inline)
         .task { if voices.isEmpty { voices = Self.availableVoices() } }
+        .onDisappear { preview.stop() }
     }
 
     private func row(title: String, detail: String, id: String) -> some View {

@@ -606,7 +606,7 @@ final class CarPlayController: NSObject {
         // not take the arrows away just when they matter.
         let metres = navigation.distanceToNextManeuver ?? .infinity
         let onShow = laneRow != nil && shownLanes?.step == step
-        let near = onShow ? metres <= 850
+        let near = onShow ? metres <= 850 && Preferences.laneGuidance()
             : laneGuidance.isVisible(distanceToManeuver: metres, metresPerSecond: navigation.currentSpeed)
         let lanes = near ? laneGuidance.lanes(forTrip: navigation.route?.id, step: step + 1) : nil
         let signature = lanes == nil ? "" : laneGuidance.signature

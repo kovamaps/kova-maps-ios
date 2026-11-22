@@ -58,8 +58,8 @@ struct NotificationSettingsView: View {
         case .authorized, .provisional, .ephemeral: "Allowed"
         case .denied: "Off"
         case .notDetermined: "Not Asked Yet"
-        case nil: ""
-        @unknown default: ""
+        case nil: "…"
+        @unknown default: "Unknown"
         }
     }
 }
