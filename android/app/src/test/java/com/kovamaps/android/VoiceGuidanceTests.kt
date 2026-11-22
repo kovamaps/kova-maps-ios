@@ -53,6 +53,9 @@ class VoiceGuidanceTests {
         voice.speak("Toll Camera ahead, 500 feet", afterCurrent = true) { outcomes += it }
         engine.onInitListener.onInit(android.speech.tts.TextToSpeech.ERROR)
         assertEquals(listOf(false), outcomes)
+        // One asked for after the engine failed is answered at once, not left waiting.
+        voice.speak("Speed camera ahead, 300 feet", afterCurrent = true) { outcomes += it }
+        assertEquals(listOf(false, false), outcomes)
         assertNull(engine.lastSpokenText)
     }
 }

@@ -62,6 +62,9 @@ class VoiceGuidance(context: Context) {
         .setAudioAttributes(attributes)
         .build()
 
+    /** The engine reported it cannot start: nothing will be said, and callers are told so at once. */
+    private var failed = false
+
     private lateinit var tts: TextToSpeech
 
     init {
@@ -75,6 +78,7 @@ class VoiceGuidance(context: Context) {
                 pendingText = null; pendingOutcome = null
                 text?.let { speak(it, onOutcome = outcome) }
             } else {
+                failed = true
                 // No engine: what waited for it will not be said, and its caller may say it later.
                 val outcome = pendingOutcome
                 pendingText = null; pendingOutcome = null
@@ -101,6 +105,7 @@ class VoiceGuidance(context: Context) {
      */
     fun speak(text: String, afterCurrent: Boolean = false, onOutcome: ((Boolean) -> Unit)? = null) {
         if (muted || !RemoteFlags.allows(RemoteConfig.Feature.VOICE_GUIDANCE)) { onOutcome?.invoke(true); return }
+        if (failed) { onOutcome?.invoke(false); return }
         if (!ready) {
             // Only the latest waits for the engine; the one it replaces will not be said.
             pendingOutcome?.invoke(false)
