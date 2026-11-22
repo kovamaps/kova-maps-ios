@@ -65,8 +65,13 @@ actor PhotoCache {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    /// Bumped by `removeAll()`. A look-up or store that was decoding across a clear sees it has
+    /// changed and doesn't put its photo back.
+    private var generation = 0
+
     /// Settings' Clear Cache: every photo, decoded and on disk.
     func removeAll() {
+        generation += 1
         memory.removeAllObjects()
         guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
         try? FileManager.default.removeItem(at: base.appendingPathComponent("waypoint-photos", isDirectory: true))
@@ -83,7 +88,10 @@ actor PhotoCache {
               Date().timeIntervalSince(modified) < ttl,
               let data = try? Data(contentsOf: file),
               let image = UIImage(data: data) else { return nil }
+        let asked = generation
         let ready = await Self.decoded(image)
+        // Cleared while decoding: the photo is shown this once but not kept.
+        guard asked == generation else { return ready }
         memory.setObject(ready, forKey: key as NSString, cost: Self.cost(of: ready))
         return ready
     }
@@ -93,7 +101,9 @@ actor PhotoCache {
     @discardableResult
     func store(_ data: Data, image: UIImage, for url: URL) async -> UIImage {
         let key = filename(for: url)
+        let asked = generation
         let ready = await Self.decoded(image)
+        guard asked == generation else { return ready }
         memory.setObject(ready, forKey: key as NSString, cost: Self.cost(of: ready))
         guard let directory else { return ready }
         try? data.write(to: directory.appendingPathComponent(key), options: .atomic)

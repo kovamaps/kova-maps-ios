@@ -27,8 +27,9 @@ struct OfflineMapBounds: Codable, Equatable, Sendable {
         let longitudes = corners.map { center.longitude + longitude($0.longitude - center.longitude) }
         var box = Self(south: corners.map(\.latitude).min()!, west: longitudes.min()!,
                        north: corners.map(\.latitude).max()!, east: longitudes.max()!)
+        // Shifted whole, so a wide view (say -5° to 195°) keeps its width: `clamped` cuts it to
+        // the download size around its middle, and `geometry` splits what crosses ±180.
         if box.east > 180 { box.west -= 360; box.east -= 360 }
-        if box.west < -360 { return nil }
         return box.isValid ? box : nil
     }
 
