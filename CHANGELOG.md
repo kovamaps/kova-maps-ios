@@ -6,6 +6,14 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 75 - 2026-11-22
+
+Found on build 74's Florida CarPlay drive.
+
+### Fixed
+- Speed limit: the sign no longer freezes when location fixes are rejected. Build 74 kept the airport's 15 mph up on SR-528 and I-4 for the whole drive. An unconfirmed limit now comes down after 45 s even while fixes are unfit to judge by, and fixes matched to the route are taken up to 100 m accuracy.
+- iPhone Duo: the "Search area" chip on the search page is a working switch between around this map and near you (it was a label that looked like a button).
+
 ## [1.0.0] build 74 - 2026-11-22
 
 /collab round 9 on build 73 (Sol 8/8/9, Astra 8/8/9).
