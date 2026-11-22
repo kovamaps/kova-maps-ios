@@ -503,7 +503,7 @@ struct MapScreen: View {
                         let onRoad = navigationViewModel.matchedCoordinate.map {
                             CLLocation(coordinate: $0, altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp)
                         } ?? location
-                        let trusted = navigationViewModel.isOnRouteForGuidance
+                        let trusted = navigationViewModel.isMeasuredOnRoute
                         Task { await speedLimitService.refreshIfNeeded(at: onRoad, onTrustedRoad: trusted) }
                     }
                     if navigationViewModel.travelMode == .automobile {

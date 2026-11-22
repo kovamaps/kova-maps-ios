@@ -888,12 +888,28 @@ final class LaneGuidanceService {
             return CLLocationCoordinate2D(latitude: a.latitude + (b.latitude - a.latitude) * t,
                                           longitude: a.longitude + (b.longitude - a.longitude) * t)
         }
+        // Probes every 30 m along the window as well as the vertices, so a long straight segment
+        // past the junction still gives Mapbox (and the arm check) points to match.
+        do {
+            var marks = Set(stride(from: 0.0, through: along[along.count - 1], by: 30))
+            for i in path.indices { if let j = (0..<along.count).first(where: { route[start + $0].latitude == path[i].latitude && route[start + $0].longitude == path[i].longitude }) { marks.insert(along[j]) } }
+            marks.insert(pivotAlong)
+            path = marks.sorted().map { metres in
+                let target = min(max(metres, 0), along[along.count - 1])
+                guard let j = (1..<along.count).first(where: { along[$0] >= target }) else { return route[end] }
+                let a = route[start + j - 1], b = route[start + j]
+                let span = along[j] - along[j - 1]
+                let t = span > 0 ? (target - along[j - 1]) / span : 0
+                return CLLocationCoordinate2D(latitude: a.latitude + (b.latitude - a.latitude) * t,
+                                              longitude: a.longitude + (b.longitude - a.longitude) * t)
+            }
+        }
         let before = point(at: -40), after = point(at: 200), near = point(at: 60)
         guard distance(before, route[nearest]) > 5, distance(route[nearest], after) > 5, distance(route[nearest], near) > 5 else { return nil }
         let arm = point(at: 150)
         var pathAlong = 0.0
         for (a, b) in zip(path, path.dropFirst()) {
-            if a.latitude == route[nearest].latitude && a.longitude == route[nearest].longitude { break }
+            if distance(a, route[nearest]) < 0.5 { break }
             pathAlong += distance(a, b)
         }
         return Trace(path: path, inBearing: bearing(before, route[nearest]), outBearing: bearing(route[nearest], after),
@@ -1036,22 +1052,30 @@ final class LaneGuidanceService {
         if let trace, let points = decoded.tracepoints {
             guard points.count == trace.path.count else { throw MapboxLaneError.inconclusive }
             let geometry = RouteGeometry(trace.path)
-            // How far each point was moved when matched. The route's own line can sit 8-15 m from
-            // Mapbox's road all along a wide road, so the test is relative: past the junction,
-            // points moved more than 10 m further than before it mean Mapbox followed the other
-            // arm of a fork. That is retried, not written off for a week.
+            // How far, and to which side, each point was moved when matched. The route's own line
+            // can sit 8-15 m from Mapbox's road all along a wide road, so the test is relative and
+            // signed: past the junction, points moved more than 10 m further (or to the other
+            // side) than before it mean Mapbox followed the other arm of a fork. Retried, not
+            // written off for a week.
             var before: [Double] = [], after: [Double] = []
+            var sentAfter = 0
             for (index, sent) in trace.path.enumerated() {
-                guard let along = geometry.bestCandidate(for: sent)?.along,
-                      let matched = points[index], matched.location.count == 2 else { continue }
-                let moved = CLLocation(latitude: matched.location[1], longitude: matched.location[0])
+                guard let candidate = geometry.bestCandidate(for: sent) else { continue }
+                if candidate.along > trace.pivotAlong + 20 { sentAfter += 1 }
+                guard let matched = points[index], matched.location.count == 2 else { continue }
+                let snapped = CLLocationCoordinate2D(latitude: matched.location[1], longitude: matched.location[0])
+                let moved = CLLocation(latitude: snapped.latitude, longitude: snapped.longitude)
                     .distance(from: CLLocation(latitude: sent.latitude, longitude: sent.longitude))
-                if along < trace.pivotAlong - 10 { before.append(moved) } else if along > trace.pivotAlong + 20 { after.append(moved) }
+                // Positive to the right of the route's direction there.
+                let side = angleDifference(RouteGeometry.bearing(sent, snapped), (candidate.course + 90).truncatingRemainder(dividingBy: 360)) < 90 ? 1.0 : -1.0
+                let signed = moved < 0.5 ? 0 : moved * side
+                if candidate.along < trace.pivotAlong - 10 { before.append(signed) } else if candidate.along > trace.pivotAlong + 20 { after.append(signed) }
             }
-            // Points dropped where the arms part prove nothing either way.
-            guard after.count >= 2 else { throw MapboxLaneError.inconclusive }
+            // Points dropped where the arms part prove nothing either way; a junction just before
+            // the route ends (fewer than two points sent past it) is judged on the node alone.
+            if sentAfter >= 2, after.count < 2 { throw MapboxLaneError.inconclusive }
             let baseline = before.isEmpty ? 0 : before.sorted()[before.count / 2]
-            if after.contains(where: { $0 - baseline > 10 }) { throw MapboxLaneError.inconclusive }
+            if after.contains(where: { abs($0 - baseline) > 10 }) { throw MapboxLaneError.inconclusive }
         }
         let node = all[k].intersection
         // The ways in and out must be the route's: a node on the other carriageway, or the
@@ -1242,8 +1266,10 @@ final class LaneGuidanceService {
             // (a frontage road alongside) has its own lanes, not these. At a divided crossing the
             // painted approach can end at the near carriageway, up to 30 m back; allowed only when
             // the way is checked against the route's own approach below.
+            // A way ending short of the junction (a side street 20 m before the turn) has its own
+            // junction's paint: the approach must meet this one.
             let gap = junction.distance(to: points[nearest])
-            guard gap <= 8 || (gap <= 30 && approach.count >= 2) else { continue }
+            guard gap <= 8 else { continue }
             let ahead = min(nearest + 1, points.count - 1)
             let behind = max(nearest - 1, 0)
             guard ahead != behind else { continue }

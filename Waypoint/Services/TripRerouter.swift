@@ -61,6 +61,8 @@ final class TripRerouter {
     /// Stale answers in a row for one chain of requests (an added stop, a refresh).
     @ObservationIgnored private var staleChain = 0
     @ObservationIgnored private var staleChainTrip = -1
+    /// The chain a scheduled stale retry belongs to; any newer request or settled answer ends it.
+    @ObservationIgnored private var staleChainToken = UUID()
     /// Longest a route request may take before it counts as failed: the car is moving on.
     nonisolated static let fetchTimeout: TimeInterval = 10
     @ObservationIgnored private weak var owner: NavigationViewModel?
@@ -70,8 +72,10 @@ final class TripRerouter {
     /// `keepIfUnchanged`: an off-route request from the trip itself. If the answer's first few
     /// hundred metres are the route already being driven, or it starts somewhere the car no
     /// longer is, the trip keeps its route without a word.
-    func request(_ reason: Reason, keepIfUnchanged: Bool = false) {
+    func request(_ reason: Reason, keepIfUnchanged: Bool = false, retrying: Bool = false) {
         guard let navigation = owner, navigation.isActive, !navigation.hasAnnouncedArrival else { return }
+        // A fresh request (not a scheduled retry) supersedes any retry still waiting.
+        if !retrying { staleChainToken = UUID() }
         // One at a time. This one runs when the one in flight is done, with whatever the
         // trip's stops are by then.
         if isRunning {
@@ -175,20 +179,25 @@ final class TripRerouter {
                         self.fail(reason, offRoute: offRoute, taking: carried, from: navigation)
                     } else {
                         let delay: TimeInterval = attempt == 1 ? 0 : 5
+                        let token = UUID()
+                        self.staleChainToken = token
                         Task { @MainActor [weak self] in
                             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-                            guard let self, let navigation = self.owner, navigation.tripGeneration == generation else { return }
-                            self.request(reason, keepIfUnchanged: keepIfUnchanged)
+                            guard let self, self.staleChainToken == token, let navigation = self.owner,
+                                  navigation.tripGeneration == generation else { return }
+                            self.request(reason, keepIfUnchanged: keepIfUnchanged, retrying: true)
                         }
                     }
                 } else if route != nil, verdict != .adopt {
                     self.staleChain = 0
+                    self.staleChainToken = UUID()
                     // The car was never really off it (the same route), or the answer is for
                     // where it was (stale; asked again at once).
                     SpeedLimitService.diag("reroute kept current route: \(verdict)")
                     navigation.keptCurrentRoute(verdict)
                 } else if let route {
                     self.staleChain = 0
+                    self.staleChainToken = UUID()
                     navigation.rerouteAdopted()
                     navigation.confirm(stops: carried)
                     self.lastApplied = reason

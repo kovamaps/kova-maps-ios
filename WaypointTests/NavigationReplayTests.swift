@@ -1354,4 +1354,65 @@ final class NavigationReplayTests: XCTestCase {
         XCTAssertEqual(navigation.update(with: CLLocation(coordinate: at(1_900, 400), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
                                                           course: 90, speed: 20, timestamp: now)), .refused)
     }
+
+    // MARK: Review round 5 (Sol)
+
+    /// A shallow fork onto a collector that runs 30 m from the mainline, with good fixes: the
+    /// snap hysteresis may hold the puck, but past the fork the trip does not keep advancing
+    /// along the mainline on it; it asks for a new route.
+    func testCloseCollectorAfterAForkStopsEarningProgress() {
+        let path = Path([(0, 0), (3_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Keep left", 800, "FORK_LEFT"), ("Arrive", 3_000, nil)])
+        let drive = Path([(0, 0), (800, 0), (1_000, -30), (3_000, -30)])
+        let fixes = trace(drive, speed: { _ in 20 }, hz: 1, duration: 100)
+        let (outcome, _) = replay(r, fixes)
+        XCTAssertGreaterThanOrEqual(outcome.reroutes, 1)
+    }
+
+    /// A same-route hold, then the fixes stop: only the puck moves; the trip does not dead
+    /// reckon its steps or speech past the next maneuver on the hold.
+    func testHeldCarDoesNotCoastTheTripAlong() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 900, "TURN_RIGHT"), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.rerouter.fetch = { _ in nil }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        navigation.update(with: CLLocation(coordinate: at(400, 0), altitude: 0, horizontalAccuracy: 15, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: now))
+        for t in 1...8 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(400 + Double(t) * 20, 70), altitude: 0, horizontalAccuracy: 15, verticalAccuracy: 5,
+                                               course: 90, speed: 20, timestamp: now))
+        }
+        navigation.keptCurrentRoute(.same)
+        let step = navigation.currentStepIndex
+        let remaining = navigation.remainingDistance
+        for t in stride(from: 9.0, through: 40, by: 0.5) { now = base.addingTimeInterval(t); navigation.coast(at: now) }
+        XCTAssertEqual(navigation.currentStepIndex, step, "no step advanced on the hold")
+        XCTAssertEqual(navigation.remainingDistance, remaining, accuracy: 0.5, "nor the distance left")
+    }
+
+    /// The speed limit is confirmed only from a fresh measured position: vague fixes and dead
+    /// reckoning keep the puck moving but do not renew the sign.
+    func testVagueFixesDoNotRenewTheSpeedLimit() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: now))
+        XCTAssertTrue(navigation.isMeasuredOnRoute)
+        for t in 1...8 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(500 + Double(t) * 20, 60), altitude: 0, horizontalAccuracy: 80, verticalAccuracy: 50,
+                                               course: -1, speed: -1, timestamp: now))
+        }
+        XCTAssertFalse(navigation.isMeasuredOnRoute)
+    }
 }

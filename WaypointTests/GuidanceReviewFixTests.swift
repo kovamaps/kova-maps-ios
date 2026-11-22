@@ -192,10 +192,36 @@ final class LaneVerificationTests: XCTestCase {
         }
     }
 
-    /// At a divided crossing the painted approach may end at the near carriageway, 20 m back.
-    @MainActor func testApproachEndingAtTheNearCarriagewayIsTheApproach() {
+    /// A tagged way ending 20 m before the turn (at a side street) is that junction's paint,
+    /// not this one's.
+    @MainActor func testWayEndingShortOfTheJunctionIsNotTheApproach() {
         let approach = way(["turn:lanes": "left|through", "oneway": "yes"], [at(0, 100), at(0, 280)])
-        XCTAssertEqual(LaneGuidanceService.approachLanes(in: [approach], at: at(0, 300), travelling: 0, approach: approachIn), "left|through")
+        XCTAssertNil(LaneGuidanceService.approachLanes(in: [approach], at: at(0, 300), travelling: 0, approach: approachIn))
+    }
+
+    /// A long straight segment past the turn still gives the arm check probes to match.
+    func testTraceProbesALongStraightExit() throws {
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let exit = [at(600, 300)]   // one 600 m segment after the turn
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: at(0, 300)))
+        let past = trace.path.filter { $0.longitude > at(20, 300).longitude }
+        XCTAssertGreaterThanOrEqual(past.count, 3)
+    }
+
+    /// Approach shifted 13 m one way, the arm after the junction 15 m the other: the other arm.
+    func testSignedTracepointShiftAcrossTheJunctionIsInconclusive() throws {
+        let turn = rightTurn
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
+        let pivot = turn.route[turn.pivot]
+        let snapped = trace.path.map { point -> String in
+            // Before the turn (heading north) shifted 13 m east; after it (heading east) shifted 15 m north.
+            if point.latitude < pivot.latitude - 0.0001 {
+                return #"{"location":[\#(point.longitude + 13.0 / (111_320 * cos(point.latitude * .pi / 180))),\#(point.latitude)]}"#
+            }
+            return #"{"location":[\#(point.longitude),\#(point.latitude + 15.0 / 111_320)]}"#
+        }.joined(separator: ",")
+        let data = Data(#"{"code":"Ok","tracepoints":[\#(snapped)],"matchings":[{"legs":[{"steps":[{"intersections":[\#(node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes))]}]}]}]}"#.utf8)
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace))
     }
 
     /// The route's line sitting 13 m from Mapbox's road all the way along a wide avenue (before
