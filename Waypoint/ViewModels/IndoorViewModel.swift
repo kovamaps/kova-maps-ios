@@ -33,7 +33,11 @@ final class IndoorViewModel {
     private var applePlacesCenter: CLLocation?
     private var placesTask: Task<Void, Never>?
 
-    private let service = IndoorMapService()
+    private let service: IndoorMapService
+
+    init(service: IndoorMapService = IndoorMapService()) {
+        self.service = service
+    }
     private var loadTask: Task<Void, Never>?
     private var lastCell: IndoorMapService.Cell?
     /// Whether the current cell's load asked for the airport's surroundings; turning true in the
@@ -91,13 +95,12 @@ final class IndoorViewModel {
     /// tiles had one and ours drew on top of it. Only a Mapbox building on our venue counts, so a
     /// mapped terminal a tile away doesn't switch off the plan of one Mapbox doesn't have.
     var mapboxDrawsPlan: Bool {
-        (currentMapboxReport ?? []).contains { Self.mapboxCovers(structureCenter: $0, boundary: venueBoundary, venueCenter: venueCenter) }
+        (currentMapboxReport ?? []).contains { Self.mapboxCovers(structureCenter: $0, boundary: venueBoundary) }
     }
 
     /// A Mapbox building is ours when its centre is inside our outline, or just outside it (its
     /// outline may be cut differently, a pier or a hall more or less): within 60 m of the wall.
-    nonisolated static func mapboxCovers(structureCenter: CLLocationCoordinate2D, boundary: [CLLocationCoordinate2D],
-                                         venueCenter: CLLocationCoordinate2D?) -> Bool {
+    nonisolated static func mapboxCovers(structureCenter: CLLocationCoordinate2D, boundary: [CLLocationCoordinate2D]) -> Bool {
         guard boundary.count >= 4 else { return false }
         return contains(boundary, structureCenter) || boundaryDistance(boundary, to: structureCenter) < 60
     }
@@ -459,13 +462,25 @@ final class IndoorViewModel {
         let counts = Dictionary(kept.map { ($0.name, 1) }, uniquingKeysWith: +)
         return kept.map { feature, name in
             var label = name
-            if counts[name, default: 0] > 1,
-               let terminal = terminals.first(where: { isInside($0.coordinates, feature) })?.name {
+            // The terminal it's in, else the nearest within 400 m (a pier mapped outside the
+            // terminal's outline still belongs to it).
+            if counts[name, default: 0] > 1, let terminal = terminalName(for: feature, among: terminals) {
                 label = "\(name) · \(terminal)"
             }
             return IndoorPOI(id: "gate:\(feature.id)", name: label, category: .gate,
                              level: feature.levels.first, coordinate: feature.centroid, additionalLevels: feature.levels)
         }
+    }
+
+    private static func terminalName(for feature: IndoorFeature, among terminals: [IndoorFeature]) -> String? {
+        if let inside = terminals.first(where: { isInside($0.coordinates, feature) }) { return inside.name }
+        var best: (name: String, distance: Double)?
+        for terminal in terminals {
+            guard let name = terminal.name else { continue }
+            let distance = boundaryDistance(terminal.coordinates, to: feature.centroid)
+            if distance < 400, distance < (best?.distance ?? .infinity) { best = (name, distance) }
+        }
+        return best?.name
     }
 
     /// Named ground places, one per name within a short walk: a garage is often both an outline

@@ -210,8 +210,9 @@ struct OverpassIndoorResponse: Decodable {
         let members: [Member]?
     }
     let elements: [Element]
-    /// True in cells built with the airport (landside) query: the bundle script writes it, and
-    /// the app adds it to cells it saves from such a query. Absent in older and raw Overpass data.
+    /// True in cells built with the airport (landside) query, written by the bundle script.
+    /// Absent in older and raw Overpass data; cells the app saves from such a query are marked by
+    /// their `_L` file name instead (`IndoorMapService.cacheURL`).
     var landside: Bool? = nil
     /// Overpass's note when a query ran out of time or memory: the elements are then partial.
     var remark: String? = nil

@@ -398,18 +398,18 @@ final class AirportGroundPlaceTests: XCTestCase {
         let ring = [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)]
             .map { CLLocationCoordinate2D(latitude: 37.61 + $0.0 * 0.003, longitude: -122.39 + $0.1 * 0.003) }
         let centre = CLLocationCoordinate2D(latitude: 37.6115, longitude: -122.3885)
-        XCTAssertTrue(IndoorViewModel.mapboxCovers(structureCenter: centre, boundary: ring, venueCenter: centre),
+        XCTAssertTrue(IndoorViewModel.mapboxCovers(structureCenter: centre, boundary: ring),
                       "Mapbox maps this terminal: ours steps aside")
         // Just outside our wall (Mapbox cut the building differently): still ours to step aside for.
         XCTAssertTrue(IndoorViewModel.mapboxCovers(structureCenter: .init(latitude: 37.6097, longitude: -122.3885),
-                                                   boundary: ring, venueCenter: centre))
+                                                   boundary: ring))
         // A Mapbox terminal next door, 300 m off: ours still draws.
         XCTAssertFalse(IndoorViewModel.mapboxCovers(structureCenter: .init(latitude: 37.6073, longitude: -122.3885),
-                                                    boundary: ring, venueCenter: centre))
+                                                    boundary: ring))
         // A Mapbox terminal a kilometre away, in another loaded tile: ours still draws.
         XCTAssertFalse(IndoorViewModel.mapboxCovers(structureCenter: .init(latitude: 37.62, longitude: -122.38),
-                                                    boundary: ring, venueCenter: centre))
-        XCTAssertFalse(IndoorViewModel.mapboxCovers(structureCenter: centre, boundary: [], venueCenter: nil))
+                                                    boundary: ring))
+        XCTAssertFalse(IndoorViewModel.mapboxCovers(structureCenter: centre, boundary: []))
         let model = IndoorViewModel()
         model.mapboxStructureCenters = [centre]
         XCTAssertFalse(model.mapboxDrawsPlan, "no venue selected: nothing of ours to replace")
@@ -618,4 +618,25 @@ final class StubURLProtocol: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
+}
+
+/// The view model draws what's stored around the camera even when the camera's own cell has
+/// nothing and the network is down.
+@MainActor
+final class IndoorOfflineNeighbourTests: XCTestCase {
+    func testBundledTerminalNextDoorShowsWhenTheCameraCellFails() async throws {
+        // North of JFK's bundled box, over the Van Wyck ramps: not bundled, nothing saved.
+        let cell = IndoorMapService.Cell(row: 6776, column: -12298)
+        for flag in [true, false] {
+            if let url = IndoorMapService.cacheURL(for: cell, answersLandside: flag) { try? FileManager.default.removeItem(at: url) }
+        }
+        XCTAssertNil(IndoorMapService.stored(cell))
+        StubURLProtocol.reset()   // every request fails
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
+        model.cameraChanged(center: .init(latitude: 40.6580, longitude: -73.7850), distance: 600)
+        let deadline = Date().addingTimeInterval(5)
+        while model.groundPlaces.isEmpty, Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(model.groundPlaces.contains { $0.name == "Terminal 7 Pick-Up A" }, "the neighbour's ground places")
+        XCTAssertFalse(model.nearbyGates.isEmpty, "and its gates")
+    }
 }
