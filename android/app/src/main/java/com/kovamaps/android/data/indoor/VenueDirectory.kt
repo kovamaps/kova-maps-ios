@@ -10,8 +10,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import java.io.File
 
 /**
@@ -30,6 +30,7 @@ class VenueDirectory(
     private val storeFile: File?,
     private val fetch: (suspend () -> String)?,
     private val allowed: () -> Boolean = { true },
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val _venues = MutableStateFlow(KnownVenue.bundled)
     val venues: StateFlow<List<KnownVenue>> = _venues.asStateFlow()
@@ -37,8 +38,13 @@ class VenueDirectory(
     private val mutex = Mutex()
     private var loadedStored = false
     private var refreshed = false
+    private var lastFailure: Long? = null
 
-    /** Loads the stored copy, then fetches the table once per launch. Safe to call repeatedly. */
+    /**
+     * Loads the stored copy (no network, so also with the switch off), then fetches the table
+     * once per launch. Safe to call repeatedly: a launch that started switched off, or whose
+     * fetch failed, fetches on a later call, at most once a minute after a failure.
+     */
     suspend fun refreshIfNeeded() = mutex.withLock {
         if (!loadedStored) {
             loadedStored = true
@@ -46,12 +52,16 @@ class VenueDirectory(
             stored?.let { parseRows(it) }?.let { _venues.value = merge(KnownVenue.bundled, it) }
         }
         val fetch = fetch ?: return@withLock
+        if (refreshed) return@withLock
+        lastFailure?.let { if (now() - it < RETRY_AFTER_MS) return@withLock }
         // Switched off remotely: not counted as this launch's fetch, so switching back on works.
-        if (refreshed || !allowed()) return@withLock
-        refreshed = true
+        // Asked last, immediately before the request.
+        if (!allowed()) return@withLock
         try {
             val text = fetch()
-            val remote = parseRows(text) ?: run { Log.w(TAG, "Venue list: unreadable rows"); return@withLock }
+            val remote = parseRows(text) ?: throw IllegalStateException("unreadable rows")
+            refreshed = true
+            lastFailure = null
             _venues.value = merge(KnownVenue.bundled, remote)
             withContext(Dispatchers.IO) {
                 runCatching {
@@ -64,9 +74,9 @@ class VenueDirectory(
             }
             Log.i(TAG, "Venue list: ${remote.size} from the table, ${_venues.value.size} in all")
         } catch (e: kotlinx.coroutines.CancellationException) {
-            refreshed = false
             throw e
         } catch (e: Exception) {
+            lastFailure = now()
             Log.w(TAG, "Venue list fetch failed: ${e.message}")
         }
     }
@@ -101,9 +111,24 @@ class VenueDirectory(
 
         fun url(projectUrl: String): String = projectUrl.trimEnd('/') + QUERY
 
-        /** The table's rows as venues, dropping rows with impossible values. Null when the text isn't the table. */
-        fun parseRows(text: String): List<KnownVenue>? =
-            runCatching { json.decodeFromString(ListSerializer(Row.serializer()), text).mapNotNull { it.venue } }.getOrNull()
+        const val RETRY_AFTER_MS = 60_000L
+
+        /**
+         * The table's rows as venues, read one row at a time: a row that will not decode (a
+         * null `kind`, a missing `radius_m`) or has impossible values is skipped and the rest
+         * are kept. Null when the text isn't the table: not a list, or a list in which no row
+         * at all can be read (so a changed table never wipes the stored copy).
+         */
+        fun parseRows(text: String): List<KnownVenue>? {
+            val array = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonArray ?: return null
+            var readable = 0
+            val venues = array.mapNotNull { element ->
+                val row = runCatching { json.decodeFromJsonElement(Row.serializer(), element) }.getOrNull() ?: return@mapNotNull null
+                readable += 1
+                row.venue
+            }
+            return if (array.isNotEmpty() && readable == 0) null else venues
+        }
 
         /** Remote rows win over bundled ones with the same short name; the rest of the bundle stays. */
         fun merge(bundled: List<KnownVenue>, remote: List<KnownVenue>): List<KnownVenue> {

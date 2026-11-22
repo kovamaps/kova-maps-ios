@@ -26,7 +26,23 @@ data class IndoorFeature(
     val subtype: String? = null,
     /** A footprint tagged `aeroway=terminal`: how Android tells an airport from a station. */
     val isTerminal: Boolean = false,
+    /** The kind of OpenStreetMap element [id] belongs to: node 5 and way 5 are different things. */
+    val type: Type = Type.WAY,
+    /** Which closed ring of a relation's outline this is; 0 for everything else. */
+    val ring: Int = 0,
 ) {
+    enum class Type { NODE, WAY, RELATION }
+
+    /**
+     * What makes a feature itself. OpenStreetMap numbers nodes, ways and relations separately,
+     * so the number alone is not an identity, and a relation can give several rings.
+     */
+    data class Key(val type: Type, val id: Long, val ring: Int = 0) {
+        override fun toString(): String = type.name.lowercase() + "/" + id + if (ring > 0) "/$ring" else ""
+    }
+
+    val key: Key get() = Key(type, id, ring)
+
     enum class Kind {
         ROOM, CORRIDOR, AREA, SHOP, AMENITY, GATE, STAIRS, WALL,
         /** The terminal or station building itself, drawn under every floor as the venue's base. */
@@ -126,7 +142,18 @@ object IndoorParsing {
 
 /** A cell file: a raw Overpass API response (`out tags geom`). The format is a contract. */
 @Serializable
-data class OverpassIndoorResponse(val elements: List<Element> = emptyList()) {
+data class OverpassIndoorResponse(
+    /**
+     * Required. A reply without it (`{}`, `{"error":"…"}`) is some other JSON, not a cell, and
+     * must fail to decode; `{"elements":[]}` is a real cell with nothing mapped in it.
+     */
+    val elements: List<Element>,
+    /** Overpass reports a query that ran out of time or memory here, with HTTP 200 and no elements. */
+    val remark: String? = null,
+) {
+    /** True when the server says the query did not finish, so its elements are not the whole cell. */
+    val isIncomplete: Boolean get() = remark?.contains("error", ignoreCase = true) == true
+
     @Serializable
     data class Point(val lat: Double, val lon: Double)
 
@@ -155,7 +182,9 @@ data class OverpassIndoorResponse(val elements: List<Element> = emptyList()) {
         /** Throws when the text is not a cell file. */
         fun decode(text: String): OverpassIndoorResponse = json.decodeFromString(serializer(), text)
 
-        fun featuresOrNull(text: String): List<IndoorFeature>? = runCatching { decode(text).features }.getOrNull()
+        /** The cell's features, or null when the text is not a cell or the server did not finish the query. */
+        fun featuresOrNull(text: String): List<IndoorFeature>? =
+            runCatching { decode(text).takeUnless { it.isIncomplete }?.features }.getOrNull()
 
         /**
          * Terminal and station outlines are often multipolygon relations: big buildings get
@@ -167,13 +196,15 @@ data class OverpassIndoorResponse(val elements: List<Element> = emptyList()) {
             val outers = element.members.orEmpty().filter { (it.role ?: "outer") == "outer" }.mapNotNull { it.geometry }
             return stitch(outers).mapIndexed { index, ring ->
                 IndoorFeature(
-                    id = element.id * 100 + index,
+                    id = element.id,
                     kind = IndoorFeature.Kind.FOOTPRINT,
                     name = tags["name"],
                     levels = listOf(0.0),
                     coordinates = ring.map { LatLng(it.lat, it.lon) },
                     isArea = true,
                     isTerminal = tags["aeroway"] == "terminal",
+                    type = IndoorFeature.Type.RELATION,
+                    ring = index,
                 )
             }
         }
@@ -247,6 +278,7 @@ data class OverpassIndoorResponse(val elements: List<Element> = emptyList()) {
                 coordinates = listOf(LatLng(lat, lon)),
                 isArea = false,
                 subtype = tags["shop"] ?: tags["amenity"],
+                type = IndoorFeature.Type.NODE,
             )
         }
     }

@@ -156,6 +156,8 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     val flyIndoor: (IndoorFlight) -> Unit = { flight ->
         scope.launch { runCatching { cameraPositionState.animate(CameraUpdateFactory.newLatLngZoom(flight.target.g(), flight.zoom), 700) } }
     }
+    // The person's own drag or pinch. It ends indoor follow, until the recenter button.
+    val movedByHand = cameraPositionState.cameraMoveStartedReason == com.google.maps.android.compose.CameraMoveStartedReason.GESTURE
     IndoorMapEffects(
         state = indoor,
         cameraPositionState = cameraPositionState,
@@ -163,8 +165,8 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
         location = location,
         // Arrival never fights the person: not while navigating, not with a place card or
         // directions open, not after they have dragged the map.
-        cameraIsFree = !navigating && sheet is Sheet.Search &&
-            cameraPositionState.cameraMoveStartedReason != com.google.maps.android.compose.CameraMoveStartedReason.GESTURE,
+        cameraIsFree = !navigating && sheet is Sheet.Search && !movedByHand,
+        movedByHand = movedByHand,
         onArrive = flyIndoor,
     )
     val peek = when (sheet) {
@@ -209,6 +211,9 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
             runCatching {
                 when (request) {
                     is CameraRequest.Center -> {
+                        // The first fix landed inside a venue: the arrival flight frames it, and
+                        // this unanimated first-fix recenter must not cut that flight short.
+                        if (!request.animate && indoor.arrivalInFlight) return@runCatching
                         val update = CameraUpdateFactory.newLatLngZoom(request.target.g(), request.zoom)
                         if (request.animate) cameraPositionState.animate(update, 600) else cameraPositionState.move(update)
                     }
@@ -332,11 +337,9 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                 IndoorOverlay(
                     state = indoor,
                     dark = dark && plainMap,
-                    onSelect = { poi ->
-                        val id = poi.placeId
-                        if (id != null) viewModel.openPlaceId(id, Place(id, Place.LocalizedText(poi.name), location = poi.coordinate))
-                        else viewModel.openCoordinateFromLink(poi.name, poi.coordinate, directions = false)
-                    },
+                    // A trip or a route on screen is not replaced by a place card.
+                    selectable = !navigating && sheet !is Sheet.Directions,
+                    onSelect = { poi -> viewModel.openIndoorPlace(poi.name, poi.coordinate, poi.placeId) },
                 )
                 TransitOverlay(transit, darkMap = dark)
 
@@ -406,7 +409,8 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
             IndoorControls(
                 state = indoor,
                 mapIsFree = !navigating,
-                visibleMapHeightDp = mapHeightDp - peek.value,
+                // The map really showing: down to wherever the sheet's top edge is now.
+                visibleMapHeightDp = { runCatching { scaffoldState.bottomSheetState.requireOffset() / density.density }.getOrDefault(mapHeightDp - peek.value) },
                 onFly = flyIndoor,
                 // 44 dp clears Google's logo, which sits at the bottom left just above the sheet.
                 modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = peek + 44.dp),
@@ -428,7 +432,8 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                             Text("✨", style = MaterialTheme.typography.titleMedium)
                         }
                     }
-                    FilledIconButton(onClick = viewModel::recenter, modifier = Modifier.size(48.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.surface)) {
+                    // Inside a venue the button goes back to the floor plan and follows again.
+                    FilledIconButton(onClick = { indoor.recenter()?.let(flyIndoor) ?: viewModel.recenter() }, modifier = Modifier.size(48.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.surface)) {
                         Icon(Icons.Default.MyLocation, "My location", tint = MaterialTheme.colorScheme.primary)
                     }
                 }

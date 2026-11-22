@@ -9,6 +9,8 @@ import com.kovamaps.android.data.net.Http
 import com.kovamaps.android.data.places.PlacesService
 import com.kovamaps.android.data.sync.SupabaseBackend
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -29,8 +31,11 @@ typealias IndoorPlaceSearch = suspend (center: LatLng, radiusMeters: Double) -> 
  * Everything indoor maps need that outlives a screen: the venue directory, the cell loader
  * and the place search. Built once in `AppGraph`.
  *
- * @param allowed the remote switch. While it returns false no venue rows, floor plans or
- *   places are fetched; whatever is already loaded stays.
+ * @param allowed the remote switch. While it returns false nothing is asked of the network:
+ *   not the venue table, not the CDN or Overpass, not Google's place search. What needs no
+ *   network keeps working: bundled and downloaded floor plans and the stored venue list.
+ * @param switchChanges emits whenever [allowed] may have changed, so a map that is standing
+ *   still picks the change up. Its values are ignored.
  */
 class IndoorServices(
     context: Context,
@@ -38,6 +43,7 @@ class IndoorServices(
     config: AppConfig,
     places: PlacesService,
     val allowed: () -> Boolean = { true },
+    val switchChanges: Flow<*> = emptyFlow<Unit>(),
 ) {
     private val appContext = context.applicationContext
 

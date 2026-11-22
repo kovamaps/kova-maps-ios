@@ -66,6 +66,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -183,22 +185,22 @@ fun IndoorFloorButton(control: FloorControl, onSelect: (String) -> Unit, modifie
         return
     }
     Surface(
-        modifier = modifier.width(52.dp),
-        shape = RoundedCornerShape(26.dp),
+        modifier = modifier.width(56.dp),
+        shape = RoundedCornerShape(28.dp),
         color = MaterialTheme.colorScheme.surface,
         contentColor = MaterialTheme.colorScheme.onSurface,
         shadowElevation = 4.dp,
     ) {
         // Opens scrolled to the bottom: the ground floor end, nearest the thumb.
         Column(
-            Modifier.heightIn(max = (minOf(control.options.size, 6) * 46 + 8).dp).verticalScroll(rememberScrollState(Int.MAX_VALUE)).padding(4.dp),
+            Modifier.heightIn(max = (minOf(control.options.size, 6) * 50 + 8).dp).verticalScroll(rememberScrollState(Int.MAX_VALUE)).padding(4.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             control.options.forEach { option ->
                 val isSelected = option.key == control.selectedKey
                 Box(
-                    Modifier.size(44.dp).clip(CircleShape)
+                    Modifier.size(48.dp).clip(CircleShape)
                         .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
                         .clickable(role = Role.Button) {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -286,7 +288,8 @@ fun IndoorDirectory(venueName: String, pois: List<IndoorPoi>, onSelect: (IndoorP
                 }
                 items(places, key = { it.id }) { poi ->
                     Row(
-                        Modifier.fillMaxWidth().clickable(role = Role.Button) { onSelect(poi) }.testTag("indoorDirectoryRow")
+                        // 48 dp at least: the smallest comfortable touch target.
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) { onSelect(poi) }.testTag("indoorDirectoryRow")
                             .padding(horizontal = 20.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -319,7 +322,9 @@ fun IndoorDirectory(venueName: String, pois: List<IndoorPoi>, onSelect: (IndoorP
  * The floor button, the Browse button and the directory sheet, in one piece for the map screen.
  *
  * @param mapIsFree false while navigating: both buttons hide and an open directory closes.
- * @param visibleMapHeightDp how much map shows above the bottom sheet; under 300 both buttons hide.
+ * @param visibleMapHeightDp how much map really shows above the bottom sheet, wherever the
+ *   sheet has been dragged to; under 300 both buttons hide. Read inside a derived state, so a
+ *   drag recomposes this only when it crosses the line.
  * @param onFly a directory row was picked: animate the camera there.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -327,27 +332,48 @@ fun IndoorDirectory(venueName: String, pois: List<IndoorPoi>, onSelect: (IndoorP
 fun IndoorControls(
     state: IndoorState,
     mapIsFree: Boolean,
-    visibleMapHeightDp: Float,
+    visibleMapHeightDp: () -> Float,
     onFly: (IndoorFlight) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var showDirectory by rememberSaveable { mutableStateOf(false) }
-    val roomy = mapIsFree && visibleMapHeightDp >= 300f
+    // The venue the directory was opened for. It shows that venue's list or nothing.
+    var directoryFor by rememberSaveable { mutableStateOf<String?>(null) }
+    val free by rememberUpdatedState(mapIsFree)
+    val height by rememberUpdatedState(visibleMapHeightDp)
+    val roomy by remember { derivedStateOf { free && height() >= IndoorControlRules.MINIMUM_MAP_HEIGHT_DP } }
     val floors = state.floorControl
     val browse = state.browseTitle
+    val venue = state.identityKey
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
         if (roomy && floors != null) IndoorFloorButton(floors, onSelect = state::selectFloor)
-        if (roomy && browse != null) IndoorBrowseButton(browse, onClick = { showDirectory = true })
+        if (roomy && browse != null && venue != null) IndoorBrowseButton(browse, onClick = { directoryFor = venue })
     }
-    if (showDirectory && !mapIsFree) showDirectory = false
+    val showDirectory = IndoorControlRules.showsDirectory(directoryFor, venue, mapIsFree)
+    // Navigation started, or the map is on another venue now: the directory closes. In an
+    // effect, never during composition.
+    LaunchedEffect(directoryFor, showDirectory) {
+        if (directoryFor != null && !showDirectory) directoryFor = null
+    }
     if (showDirectory) {
-        ModalBottomSheet(onDismissRequest = { showDirectory = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        ModalBottomSheet(onDismissRequest = { directoryFor = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             IndoorDirectory(
                 venueName = state.directoryTitle,
                 pois = state.pois,
-                onSelect = { poi -> showDirectory = false; onFly(state.select(poi)) },
-                onDone = { showDirectory = false },
+                onSelect = { poi -> directoryFor = null; onFly(state.select(poi)) },
+                onDone = { directoryFor = null },
             )
         }
     }
+}
+
+object IndoorControlRules {
+    /** Both buttons need this much map showing (docs/INDOOR.md section 7). */
+    const val MINIMUM_MAP_HEIGHT_DP = 300f
+
+    /**
+     * The directory shows only for the venue it was opened for. When the venue under the map
+     * changes, the list and the title are another venue's, and the directory goes.
+     */
+    fun showsDirectory(openedFor: String?, current: String?, mapIsFree: Boolean): Boolean =
+        openedFor != null && openedFor == current && mapIsFree
 }
