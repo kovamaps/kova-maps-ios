@@ -818,4 +818,52 @@ class SpeedLimitTests {
     @Test fun anyOverpassRemarkIsNoAnswer() {
         assertNull(SpeedLimitService.overpassElements("""{"elements":[],"remark":"query deadline exceeded"}"""))
     }
+
+    // MARK: Review round 4
+
+    @Test fun aRetryReplacesAKeptCopyWithTheNewLimitAndTheTableDoesNotGrow() = runBlocking {
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        suspend fun settle() = scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        fun osm(maxspeed: String) = """{"elements":[{"tags":{"maxspeed":"$maxspeed","highway":"primary"},"geometry":[{"lat":28.5411,"lon":-81.3790},{"lat":28.5431,"lon":-81.3790}]}]}"""
+        val http = FakeHttp { url -> if (url.contains("interpreter")) 200 to osm("30 mph") else 200 to """{"matchings":[]}""" }
+        val route = listOf(LatLng(28.5412, -81.3790), LatLng(28.5430, -81.3790))
+        // A first drive writes the road down at 30 mph.
+        clock = t0
+        service(http, scope = scope).prefetch(route, 20_000.0); settle()
+        // Two months on the copy has expired, and OpenStreetMap is down: the kept copy is used.
+        clock = t0 + 60L * 24 * 3600 * 1000
+        http.handler = { url -> if (url.contains("interpreter")) 503 to "" else 200 to """{"matchings":[]}""" }
+        val s = service(http, scope = scope)
+        s.prefetch(route, 20_000.0); settle()
+        s.confirmFromTable(Fix(orlando, 5.0, 12.0, clock))
+        assertEquals(48, s.speedLimitKph.value)
+        assertEquals(1, s.tableSizeForTesting)
+        // A minute later it answers, and the sign has been re-posted at 45 mph.
+        http.handler = { url -> if (url.contains("interpreter")) 200 to osm("45 mph") else 200 to """{"matchings":[]}""" }
+        clock += 61_000
+        s.prefetch(route, 19_900.0); settle()
+        s.confirmFromTable(Fix(LatLng(orlando.latitude + 0.0002, orlando.longitude), 5.0, 12.0, clock))
+        assertEquals(72, s.speedLimitKph.value) // the new limit, not the kept one
+        assertEquals(1, s.tableSizeForTesting) // replaced, not added to
+    }
+
+    @Test fun aTileThatFillsTheCapOnItsOwnIsAskedOnceMoreAndThenLeftAlone() = runBlocking {
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        suspend fun settle() = scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        val way = """{"tags":{"maxspeed":"25 mph"},"geometry":[{"lat":28.5411,"lon":-81.3790},{"lat":28.5431,"lon":-81.3790}]}"""
+        val capped = """{"elements":[""" + List(SpeedLimitService.OVERPASS_ELEMENT_CAP) { way }.joinToString(",") + "]}"
+        val http = FakeHttp { url -> if (url.contains("interpreter")) 200 to capped else 200 to """{"matchings":[]}""" }
+        // Two tiles: the batch is capped, so each is asked alone, once.
+        val route = listOf(LatLng(28.5412, -81.3790), LatLng(28.5530, -81.3790))
+        val s = service(http, scope = scope)
+        clock = t0
+        s.prefetch(route, 20_000.0); settle()
+        fun overpass() = http.urls.count { it.contains("interpreter") }
+        assertEquals(3, overpass())
+        val size = s.tableSizeForTesting
+        // No retry, a minute or an hour later: a capped tile is as answered as it will be.
+        for (later in listOf(61_000L, 400_000L, 3_600_000L)) { clock = t0 + later; s.prefetch(route, 19_900.0); settle() }
+        assertEquals(3, overpass())
+        assertEquals(size, s.tableSizeForTesting)
+    }
 }

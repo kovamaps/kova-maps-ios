@@ -562,7 +562,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val mode = TravelMode.entries.firstOrNull { it.name == tripPrefs.getString("mode", null) } ?: TravelMode.DRIVE
         viewModelScope.launch {
             val here = kotlinx.coroutines.withTimeoutOrNull(15_000) { _location.first { it != null } }?.toLatLng() ?: return@launch
-            val route = runCatching { routes.compute(here, dest.coordinate!!, mode, alternatives = false) }.getOrNull()?.firstOrNull() ?: return@launch
+            val route = runCatching { routes.compute(here, dest.coordinate!!, mode, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrNull()?.firstOrNull() ?: return@launch
             _toast.tryEmit("Resuming your trip to ${dest.name}")
             begin(dest, mode, route, 0)
         }
