@@ -288,8 +288,8 @@ class RemoteConfigService(
      * enough, the next fetch carries on from where this one stopped instead of walking the same
      * rows again.
      *
-     * A page asked for after a place must lie wholly after it, whether the place came from the
-     * page before or was kept from the last fetch. One that does not (a server that ignored the
+     * A page asked for after a place must lie wholly after it, every row of it, whether the place
+     * came from the page before or was kept from the last fetch. One that does not (a server that ignored the
      * filter, say, and sent the oldest rows again) is not an answer: nothing is shown from it
      * and the walk does not follow it.
      */
@@ -325,7 +325,7 @@ class RemoteConfigService(
             val page = RemoteMessage.parsePage(reply.body) ?: return null
             // Checked before anything of the page is used, shown rows included.
             val asked = after
-            if (asked != null && listOfNotNull(page.first, page.last).any { !it.isAfter(asked) }) return null
+            if (asked != null && !page.liesAfter(asked)) return null
             val unread = RemoteMessage.unread(page.messages, synchronized(messageLock) { shown })
             // Counted in rows as the server sent them, usable or not: that is what its limit counts.
             val full = page.rows >= RemoteMessage.PAGE_SIZE

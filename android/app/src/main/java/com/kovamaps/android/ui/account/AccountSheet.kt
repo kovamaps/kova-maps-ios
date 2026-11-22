@@ -43,6 +43,7 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var confirmDelete by remember { mutableStateOf(false) }
+    var signingOut by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 20.dp, vertical = 8.dp)) {
         Text("Account", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -76,7 +77,12 @@ fun AccountSheet(sync: SyncCoordinator, favoritesCount: Int, onDone: () -> Unit,
                 TextButton(onClick = { sync.requestSync() }) { Text("Sync now") }
             }
             Spacer(Modifier.height(12.dp))
-            OutlinedButton(onClick = { scope.launch { sync.signOut(); onDone() } }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("Sign out") }
+            // Signing out waits for a push already on its way. It finishes whether or not this
+            // sheet is still open, so the button only has to say that it was heard.
+            OutlinedButton(
+                onClick = { signingOut = true; scope.launch { try { sync.signOut() } finally { signingOut = false }; onDone() } },
+                enabled = !signingOut, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+            ) { Text(if (signingOut) "Signing out…" else "Sign out") }
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = { confirmDelete = true }, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text("Delete account") }
         }

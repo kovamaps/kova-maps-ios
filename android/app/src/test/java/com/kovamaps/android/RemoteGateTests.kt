@@ -18,6 +18,7 @@ import com.kovamaps.android.data.reports.IncidentKind
 import com.kovamaps.android.data.reports.TrafficReportsRepository
 import com.kovamaps.android.data.store.LocalStore
 import com.kovamaps.android.data.sync.Account
+import com.kovamaps.android.data.sync.AuthSession
 import com.kovamaps.android.data.sync.SupabaseBackend
 import com.kovamaps.android.data.sync.SyncCoordinator
 import com.kovamaps.android.data.sync.SyncSnapshot
@@ -64,13 +65,25 @@ class RemoteGateTests {
         val session = MutableStateFlow<SessionStatus>(signedIn("t"))
         override val sessionStatus: Flow<SessionStatus> = session
         @Volatile var account = Account("user-1", null, null, null)
-        override fun currentAccount(): Account? = account
+        /** The session the SDK holds, which it holds before anyone collecting its status hears of it. */
+        @Volatile var held: AuthSession? = AuthSession(account, "session-0")
+        private var sessions = 0
+        override fun currentSession(): AuthSession? = held
 
         /** Another person signs in on the same phone. */
         fun signIn(id: String) {
-            account = Account(id, null, null, null)
-            session.value = signedIn("token-$id")
+            replaceSessionUnheard(id)
+            announceSession()
         }
+
+        /** A new session is in place in the SDK; its status has not been delivered yet. */
+        fun replaceSessionUnheard(id: String) {
+            account = Account(id, null, null, null)
+            held = AuthSession(account, "session-${++sessions}")
+        }
+
+        /** The status for the session now held arrives. */
+        fun announceSession() { session.value = signedIn("token-${held?.key}") }
 
         @Volatile var pulls = 0
         @Volatile var pushes = 0
@@ -91,7 +104,7 @@ class RemoteGateTests {
         @Volatile var pullError: Exception? = null
 
         /** Signs out: the session ends and nobody is named any more. */
-        fun endSession() { session.value = SessionStatus.NotAuthenticated(isSignOut = true) }
+        fun endSession() { held = null; session.value = SessionStatus.NotAuthenticated(isSignOut = true) }
         var pushStarted = CompletableDeferred<Unit>()
         @Volatile var pushGate: CompletableDeferred<Unit>? = null
         override suspend fun push(snapshot: SyncSnapshot, accountId: String) {
@@ -304,6 +317,114 @@ class RemoteGateTests {
         assertEquals(listOf("user-1", "user-1"), backend.pulledFor.toList())
         assertEquals(1, backend.pushes)
         assertEquals("what the ended sign-in pulled never reached the lists", mine, store.favorites.value)
+    }
+
+    @Test fun aSessionReplacedBeforeItsStatusIsHeardStopsThePassAtItsWrites() = runTest {
+        for (next in listOf("user-2", "user-1")) {
+            val backend = FakeBackend().apply { pullResult = SyncSnapshot(listOf(theirPlace), emptyList(), "2026-11-22T12:00:00.000Z") }
+            val sync = coordinator(backend)
+            val mine = store.favorites.value
+            val gate = CompletableDeferred<Unit>()
+            backend.pullGate = gate
+            sync.start()
+            backend.pullStarted.await()
+
+            // The SDK already holds another session (someone else's, or the same person signed
+            // in afresh); the status that says so has not reached the coordinator.
+            backend.replaceSessionUnheard(next)
+            assertEquals("user-1", sync.account.value?.id)
+            backend.pullGate = null
+            gate.complete(Unit)
+            assertEquals(SyncCoordinator.Status.Idle, sync.status.first { it !is SyncCoordinator.Status.Syncing })
+            runCurrent()
+            assertEquals("nothing pushed with the new session's token", 0, backend.pushes)
+            assertEquals("what the old session pulled never reached the lists", mine, store.favorites.value)
+            assertEquals("no base saved for the old session", SyncSnapshot.empty, store.syncBase("user-1"))
+
+            // The status arrives late. The new session gets its own pass, whole.
+            backend.pullResult = SyncSnapshot.empty
+            backend.announceSession()
+            eventually("the new session's pass") { backend.pushes >= 1 }
+            sync.status.first { it is SyncCoordinator.Status.Idle }
+            assertEquals(listOf("user-1", next), backend.pulledFor.toList())
+            assertEquals(listOf(next), backend.pushedFor.toList())
+        }
+    }
+
+    @Test fun aRefreshedTokenIsTheSameSignIn() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        val gate = CompletableDeferred<Unit>()
+        backend.pullGate = gate
+        sync.start()
+        backend.pullStarted.await()
+        // The token is refreshed while the pull is out: a new status, the same session.
+        backend.session.value = FakeBackend.signedIn("refreshed")
+        runCurrent()
+        backend.pullGate = null
+        gate.complete(Unit)
+        eventually("the pass to finish under the refreshed token") { backend.pushes >= 1 }
+        sync.status.first { it is SyncCoordinator.Status.Idle }
+        assertEquals(1, backend.pulls)
+    }
+
+    @Test fun aPullThatFailsAfterItsSessionWasReplacedShowsNoError() = runTest {
+        // Heard: someone else has signed in by the time the first one's pull fails.
+        // Unheard: the SDK holds the new session and its status is still on the way.
+        for (heard in listOf(true, false)) {
+            val backend = FakeBackend()
+            val sync = coordinator(backend)
+            val gate = CompletableDeferred<Unit>()
+            backend.pullGate = gate
+            sync.start()
+            backend.pullStarted.await()
+            val statuses = java.util.concurrent.CopyOnWriteArrayList<SyncCoordinator.Status>()
+            val watch = backgroundScope.launch(kotlinx.coroutines.Dispatchers.Unconfined) { sync.status.collect { statuses += it } }
+
+            backend.replaceSessionUnheard("user-2")
+            if (heard) {
+                backend.announceSession()
+                eventually("the second sign-in to be heard") { sync.account.value?.id == "user-2" }
+            }
+            // The old session's pull fails (its token is gone). That is nobody's error now.
+            backend.pullGate = null
+            gate.completeExceptionally(java.io.IOException("401 for the session that left"))
+            if (!heard) {
+                assertEquals(SyncCoordinator.Status.Idle, sync.status.first { it !is SyncCoordinator.Status.Syncing })
+                backend.announceSession()
+            }
+            eventually("the new session's pass") { backend.pushedFor.contains("user-2") }
+            sync.status.first { it is SyncCoordinator.Status.Idle }
+            runCurrent()
+            watch.cancel()
+            assertTrue("no error from the session that left: $statuses", statuses.none { it is SyncCoordinator.Status.Error })
+            // Nor a retry on its behalf.
+            testScheduler.advanceTimeBy(2 * SyncCoordinator.RETRY_BACKOFF_MILLIS)
+            runCurrent()
+            assertEquals(listOf("user-1", "user-2"), backend.pulledFor.toList())
+        }
+    }
+
+    @Test fun signOutFinishesThoughTheSheetThatAskedForItCloses() = runTest {
+        val backend = FakeBackend()
+        val sync = coordinator(backend)
+        val gate = CompletableDeferred<Unit>()
+        backend.pushGate = gate
+        sync.start()
+        backend.pushStarted.await()
+
+        // Sign out is pressed while the pass holds the account lock for its push, and the sheet
+        // (whose scope the press runs in) is closed before the lock comes free.
+        val sheet = launch { sync.signOut() }
+        runCurrent()
+        assertEquals("still waiting for the push", "user-1", sync.account.value?.id)
+        sheet.cancel()
+        runCurrent()
+        gate.complete(Unit)
+        sheet.join()
+        assertEquals("the sign-out was not dropped with the sheet", null, sync.account.value)
+        assertEquals("the base saved by the pass is cleared", SyncSnapshot.empty, store.syncBase("user-1"))
+        assertEquals(SyncCoordinator.Status.Idle, sync.status.value)
     }
 
     @Test fun someoneElseSigningInWhileTheBaseIsReadGetsNoneOfTheFirstOnesData() = runTest {

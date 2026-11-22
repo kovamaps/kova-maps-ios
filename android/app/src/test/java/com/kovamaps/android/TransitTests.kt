@@ -1140,11 +1140,19 @@ class TransitTests {
                 regionalBus("near", "Elm St", north(100.0)),
         )
         val scene = TransitPlanner.scene(timesSquare, 1_000.0, null, mta, regional)
-        // Cut to 14 before the repeat was found, the database's list ended on its copy of A and
-        // "Elm St" never got a look in, though it is nearer than A itself.
-        assertEquals((1..13).map { "bus:njt:u$it" } + "bus:njt:near", scene.busStops.map { it.key })
+        // A is one stop, as near as the nearer of its two records (95 m), which is nearer than
+        // "Elm St". Struck out for having a twin while the twin was left out by the cap, A
+        // would not be on the map at all. It is drawn once, as New York's record.
+        assertEquals((1..13).map { "bus:njt:u$it" } + "mtabus:A", scene.busStops.map { it.key })
         assertEquals(limit, scene.busStops.size)
-        assertTrue("the repeat is not drawn in A's place either", scene.busStops.none { it.key == "bus:njt:dupA" })
+        assertTrue("the repeat is not drawn beside A", scene.busStops.none { it.key == "bus:njt:dupA" })
+
+        // A stop nearer than both of A's records keeps its place. Cut to 14 before the repeat
+        // was found, the database's list would have ended on its copy of A instead.
+        val nearer = regional.copy(busStops = regional.busStops.dropLast(1) + regionalBus("near", "Elm St", north(93.0)))
+        val crowded = TransitPlanner.scene(timesSquare, 1_000.0, null, mta, nearer)
+        assertEquals((1..13).map { "bus:njt:u$it" } + "bus:njt:near", crowded.busStops.map { it.key })
+        assertTrue(crowded.busStops.none { it.key == "bus:njt:dupA" || it.key == "mtabus:A" })
 
         // With room for all, A is drawn once, as New York's record.
         val roomy = TransitPlanner.scene(timesSquare, 1_000.0, null, mta, regional.copy(busStops = regional.busStops.drop(5)))
@@ -1161,6 +1169,93 @@ class TransitTests {
             RegionalTransit(stations = listOf(station("dup", nearestSubway.name, nearestSubway.coordinate))),
         ).stations
         assertEquals("a row for a station New York already draws changes nothing", alone, withRepeat)
+    }
+
+    private fun candidate(key: String, name: String, metresNorth: Double) = north(metresNorth).let { position ->
+        TransitPlanner.Candidate(key, name, position, Geo.distance(timesSquare, position)) {
+            TransitDot(key, TransitDotKind.REGIONAL_STATION, position, name, showsName = true)
+        }
+    }
+
+    @Test fun aSharedStationWhoseNearerRecordIsInsideTheCapIsDrawnOnceNotStruckOutTwice() {
+        // Subway: two stations, both within the subway's own cap of two. The second, "Shared",
+        // is 120 m out. The database has its own row for it at 100 m, and two more stations
+        // at 50 m and 110 m. Three markers in all.
+        val subway = listOf(candidate("subway:s1", "First", 10.0), candidate("subway:s2", "Shared", 120.0))
+        val regional = listOf(candidate("station:r1", "Other", 50.0), candidate("station:twin", "SHARED", 100.0), candidate("station:r2", "Farther", 110.0))
+        val three = TransitPlanner.unique(subway, regional, limit = 3, firstLimit = 2)
+        // The database's row was struck out as a repeat, and the subway's record then fell
+        // outside the shared cap behind "Farther": the station was on the map as neither.
+        assertEquals(listOf("subway:s1", "station:r1", "subway:s2"), three.map { it.key })
+        assertEquals("one marker for the pair", 1, three.count { it.name.equals("Shared", ignoreCase = true) })
+
+        // With room for both neighbours it is still one marker, and the list is nearest first.
+        val four = TransitPlanner.unique(subway, regional, limit = 4, firstLimit = 2)
+        assertEquals(listOf("subway:s1", "station:r1", "station:r2", "subway:s2"), four.map { it.key })
+        // The cap still holds when both records are past it.
+        val two = TransitPlanner.unique(subway, regional, limit = 2, firstLimit = 2)
+        assertEquals(listOf("subway:s1", "station:r1"), two.map { it.key })
+
+        // Through the planner, with the real caps: 23 regional stations nearer than everything
+        // else fill all but one place; the pair's regional record is nearer than the 24th.
+        val shared = com.kovamaps.android.data.transit.SubwayStation("s", "Shared", north(300.0), listOf("1"))
+        fun station(id: String, name: String, metres: Double) = north(metres).let { TransitStop("njt", "NJ Transit", id, name, it.latitude, it.longitude, "rail") }
+        val scene = TransitPlanner.scene(
+            timesSquare, 800.0, MtaRail(emptyList(), listOf(shared), emptyList()), null,
+            RegionalTransit(stations = (1..23).map { station("f$it", "Filler $it", it * 10.0) } + station("twin", "SHARED", 280.0) + station("far", "Farther", 290.0)),
+        )
+        assertEquals(TransitNetwork.MAX_STATIONS_DRAWN, scene.stations.size)
+        assertEquals(listOf("subway:s"), scene.stations.filter { it.name.equals("Shared", ignoreCase = true) }.map { it.key })
+        assertTrue(scene.stations.none { it.key == "station:njt:far" })
+    }
+
+    @Test fun aSubwayStopLeftOutByItsOwnCapCannotClaimATwinFromOneThatIsKept() {
+        // Two subway records called "Hub" 25 m apart; the subway's cap keeps only the nearer.
+        // The database's "Hub" sits between them, 18 m from the kept one and 7 m from the other.
+        val subway = listOf(candidate("subway:kept", "Hub", 100.0), candidate("subway:left-out", "Hub", 125.0))
+        val regional = listOf(candidate("station:hub", "HUB", 118.0))
+        // Paired with the nearer record, the one left out, the database's row was drawn as an
+        // ordinary station right beside the kept one: two markers for one station.
+        assertEquals(listOf("subway:kept"), TransitPlanner.unique(subway, regional, limit = 5, firstLimit = 1).map { it.key })
+        // A left-out record's own twin, with no kept record near, is still an ordinary station.
+        val apart = listOf(candidate("subway:kept", "Hub", 100.0), candidate("subway:left-out", "Depot", 200.0))
+        assertEquals(
+            listOf("subway:kept", "station:depot"),
+            TransitPlanner.unique(apart, listOf(candidate("station:depot", "DEPOT", 205.0)), limit = 5, firstLimit = 1).map { it.key },
+        )
+        // The same holds for two records with one marker key.
+        assertEquals(
+            listOf("k"),
+            TransitPlanner.unique(listOf(candidate("k", "A", 10.0), candidate("k2", "B", 20.0)), listOf(candidate("k", "C", 15.0)), limit = 5, firstLimit = 1).map { it.key },
+        )
+    }
+
+    @Test fun aMalformedPointCostsTheLineThatPointAndNotTheWholeLine() {
+        fun line(id: String, path: String) = """{"agency":"hart","line_id":"$id","name":"L","mode":"tram","path":$path}"""
+        // Among good points: a null, a pair with a word for a number, a bare word, an object, a
+        // bare number, a pair holding a null, and a pair of numbers written as text.
+        val messy = """[[-82.45,27.95],[-82.44,27.96],null,[-82.43,27.97],[-82.42,27.98],[-82.41,"x"],"oops",[-82.40,28.00],[-82.39,28.01],
+            {"lng":-82.38},7,[-82.37,28.03],[-82.36,28.04],[null,28.05],["-82.35","28.06"],[-82.34,28.07]]"""
+        val lines = TransitNetwork.parseLines("[${line("messy", messy)},${line("clean", "[[-82.45,27.95],[-82.44,27.96]]")}]")
+        assertEquals("the line with bad points is still there", listOf("hart:messy", "hart:clean"), lines.map { it.key })
+        // Each bad element ends a stretch; the points either side of it are never joined.
+        assertEquals(
+            listOf(
+                listOf(LatLng(27.95, -82.45), LatLng(27.96, -82.44)),
+                listOf(LatLng(27.97, -82.43), LatLng(27.98, -82.42)),
+                listOf(LatLng(28.00, -82.40), LatLng(28.01, -82.39)),
+                listOf(LatLng(28.03, -82.37), LatLng(28.04, -82.36)),
+            ),
+            lines.first().runs,
+        )
+        // Extra numbers after the first two (an elevation) do not make a point malformed.
+        assertEquals(listOf(listOf(LatLng(27.95, -82.45), LatLng(27.96, -82.44))), TransitNetwork.parseLines("[${line("z", "[[-82.45,27.95,3.0],[-82.44,27.96,4.5]]")}]").single().runs)
+        // Nothing but malformed points is still a line that cannot be drawn.
+        assertTrue(runCatching { TransitNetwork.parseLines("[${line("bad", """[null,"a",[1],[-82.45,27.95]]""")}]") }.exceptionOrNull() is TransitNetwork.UnusableReply)
+        // And the line survives the cache: written out and read back, the stretches are the same.
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val again = json.decodeFromString(com.kovamaps.android.data.transit.TransitLine.serializer(), json.encodeToString(com.kovamaps.android.data.transit.TransitLine.serializer(), lines.first()))
+        assertEquals(lines.first().runs, again.runs)
     }
 
     @Test fun oneStopStandsForOneRepeatSoTwoPlatformsNearItAreNotBothTakenForIt() {

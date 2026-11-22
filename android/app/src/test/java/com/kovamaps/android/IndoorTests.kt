@@ -1745,7 +1745,7 @@ class IndoorTests {
 
     private val threeFloors = listOf(GoogleLevel("3", "Level 3"), GoogleLevel("2", "Level 2"), GoogleLevel("1", "Level 1"))
 
-    /** The outline of the building on screen, and a point [metres] beyond one of its corners that no mapped outline holds. */
+    /** The outline of the building on screen, and a point [metres] beyond one of its corners that no mapped outline holds or comes near. */
     private fun justOutside(h: Harness, metres: Double): Pair<IndoorFeature, LatLng> {
         val outline = h.read { features.first { it.kind == IndoorFeature.Kind.FOOTPRINT } }
         val outlines = features(cellText("indoor_6774_-12298")).filter { it.kind == IndoorFeature.Kind.FOOTPRINT && it.coordinates.size >= 4 }
@@ -1754,7 +1754,8 @@ class IndoorTests {
             val away = Geo.distance(middle, corner)
             val scale = (away + metres) / away
             LatLng(middle.latitude + (corner.latitude - middle.latitude) * scale, middle.longitude + (corner.longitude - middle.longitude) * scale)
-                .takeIf { p -> outlines.none { IndoorPlanner.contains(it.coordinates, p) } }
+                // Clear of every outline by more than the margin within which a point still counts as a building's.
+                .takeIf { p -> outlines.none { IndoorPlanner.contains(it.coordinates, p) || IndoorPlanner.boundaryDistance(it.coordinates, p) <= IndoorState.GOOGLE_FOCUS_SLACK + 5 } }
         }
         return outline to point
     }
@@ -2203,6 +2204,141 @@ class IndoorTests {
             assertTrue("the hand-chosen floor ended the pick", google.activated.isEmpty())
             assertEquals(0, google.attempts)
         } finally { h.close() }
+    }
+
+    @Test fun aRememberedFloorIsCheckedAgainstTheFloorTheMapIsShowingNotTheLastLevelEvent() {
+        val h = Harness()
+        val google = FakeGoogle(threeFloors, active = 2)
+        try {
+            h.read { attachSource(google) }
+            h.look(insideTerminal4(), 18f)
+            h.await("Terminal 4") { isShowing }
+            h.read { googleBuildingFocused() }
+            h.read { selectFloor("0") }
+            assertEquals(listOf(0), google.activated.toList())
+
+            // The building loses focus and regains it still on the chosen floor. Then Google
+            // goes back to its default, and the level event for that has not reached us when
+            // the wait ends: what we last heard is "floor 0", the floor to be put back.
+            google.building = emptyList()
+            h.read { googleBuildingFocused() }
+            google.building = threeFloors
+            google.active = 0
+            h.read {
+                googleBuildingFocused()
+                assertEquals("0", floorControl!!.selectedKey)
+                google.active = 2
+            }
+            // Taken at its word the building was marked dealt with and left on Google's default.
+            h.await("the remembered floor, put back over the one actually showing") { google.activated.size == 2 }
+            assertEquals(listOf(0, 0), google.activated.toList())
+            assertEquals(0, google.active)
+            assertEquals("0", h.read { floorControl!!.selectedKey })
+            // The late event arrives. The building is dealt with: nothing more is asked of it.
+            h.read { refreshGoogleBuilding() }
+            Thread.sleep(400)
+            assertEquals(listOf(0, 0), google.activated.toList())
+
+            // The other way round: the last event said the default, and the map is already on
+            // the remembered floor. Nothing is switched, and the button says what is showing.
+            google.building = emptyList()
+            h.read { googleBuildingFocused() }
+            google.building = threeFloors
+            google.active = 2
+            h.read {
+                googleBuildingFocused()
+                assertEquals("2", floorControl!!.selectedKey)
+                google.active = 0
+            }
+            h.await("the floor the map is showing") { floorControl?.selectedKey == "0" }
+            Thread.sleep(300)
+            assertEquals("no switch was needed", listOf(0, 0), google.activated.toList())
+        } finally { h.close() }
+    }
+
+    @Test fun aFocusPointJustOffTheOutlineIsTheTerminalsForPicksAndRememberedFloorsToo() {
+        val h = Harness()
+        val google = FakeGoogle()
+        try {
+            h.read { attachSource(google) }
+            val spot = insideTerminal4()
+            h.look(spot, 18f)
+            h.await("Terminal 4") { isShowing }
+            val outline = h.read { features.first { it.kind == IndoorFeature.Kind.FOOTPRINT && IndoorPlanner.contains(it.coordinates, spot) } }
+            val edge = offTheOutline(h, spot, 4.0..11.0)
+            // A row inside the terminal, further from that focus point than distance alone vouches for.
+            val n = numberedLikeTheVenue(h) { rows ->
+                rows.filter { it.floors.size == 1 && IndoorPlanner.contains(outline.coordinates, it.coordinate) }
+                    .first { Geo.distance(edge, it.coordinate) in (IndoorState.PENDING_FLOOR_REACH + 10)..(IndoorState.GOOGLE_BUILDING_REACH - 10) }
+            }
+            val wanted = n.numbers.indexOf(n.poi.floors.single().toInt())
+            assertTrue(wanted >= 0 && wanted != n.top)
+            assertTrue(Geo.distance(edge, n.poi.coordinate) > IndoorState.PENDING_FLOOR_REACH)
+
+            // Google's building gains focus with the middle of the map a few metres outside
+            // our outline: accepted as this terminal's, so the plan is Google's.
+            google.camera = edge
+            google.building = n.levels
+            google.active = n.top
+            h.read { googleBuildingFocused() }
+            h.read { assertFalse(drawsOwnFloorPlan); assertFalse(snapshot.ownPlanFallback) }
+            google.camera = null
+
+            // The pick: one terminal, one Google building, no focus event on the way.
+            val flight = h.read { select(n.poi) }
+            h.look(flight.target, flight.zoom)
+            h.await("the row's floor, given to the building whose focus point is just off the outline") { google.activated.size == 1 }
+            assertEquals(listOf(wanted), google.activated.toList())
+
+            // A floor chosen by hand there is remembered for the same building, and put back
+            // when it regains focus from the row's side of the terminal.
+            val chosen = (n.numbers.indices).first { it != wanted && it != n.top }
+            h.read { selectFloor(chosen.toString()) }
+            google.building = emptyList()
+            h.read { googleBuildingFocused() }
+            google.building = n.levels
+            google.active = n.top
+            h.read { googleBuildingFocused() }
+            h.await("the chosen floor, back") { google.activated.lastOrNull() == chosen && google.activated.size == 3 }
+            // And the other way: chosen with the focus point inside, back with it just off the outline.
+            google.building = emptyList()
+            h.read { googleBuildingFocused() }
+            google.camera = edge
+            google.building = n.levels
+            google.active = n.top
+            h.read { googleBuildingFocused() }
+            h.await("the chosen floor, back at the edge") { google.activated.size == 4 }
+            assertEquals(listOf(wanted, chosen, chosen, chosen), google.activated.toList())
+        } finally { h.close() }
+    }
+
+    @Test fun aPointBesideTwoOutlinesIsNeithersAndOneInsideAnOutlineIsThatOnes() {
+        // Two terminals side by side, 20 m of apron between them.
+        fun metres(north: Double, east: Double) = LatLng(40.0 + north / 111_320.0, -74.0 + east / (111_320.0 * Math.cos(Math.toRadians(40.0))))
+        fun terminal(id: Long, west: Double, east: Double) = IndoorFeature(
+            id, IndoorFeature.Kind.FOOTPRINT, "T$id", listOf(0.0),
+            listOf(metres(0.0, west), metres(0.0, east), metres(100.0, east), metres(100.0, west), metres(0.0, west)), isArea = true, isTerminal = true,
+        )
+        val a = terminal(1, 0.0, 100.0)
+        val b = terminal(2, 120.0, 220.0)
+        val both = listOf(a, b)
+        assertEquals(a.key, IndoorState.outlineOf(both, metres(50.0, 50.0)))
+        // A few metres outside A's far wall, with nothing else near: A's.
+        assertEquals(a.key, IndoorState.outlineOf(both, metres(50.0, -8.0)))
+        assertNull("beyond the margin it is no building's", IndoorState.outlineOf(both, metres(50.0, -25.0)))
+        // Between the two, within the margin of both: it cannot be told whose, so neither's.
+        assertNull(IndoorState.outlineOf(both, metres(50.0, 110.0)))
+        // Just inside B, though within the margin of... nothing of A's reaches 20 m: B's.
+        assertEquals(b.key, IndoorState.outlineOf(both, metres(50.0, 121.0)))
+        // Nearer A's wall than the margin and further than it from B's: A's alone.
+        assertEquals(a.key, IndoorState.outlineOf(both, metres(50.0, 103.0)))
+        // Inside one outline wins over being beside another, however close the other's wall.
+        val touching = listOf(a, terminal(3, 102.0, 200.0))
+        assertEquals(a.key, IndoorState.outlineOf(touching, metres(50.0, 99.0)))
+        assertEquals(touching[1].key, IndoorState.outlineOf(touching, metres(50.0, 103.0)))
+        assertNull(IndoorState.outlineOf(touching, metres(50.0, 101.0)))
+        // The same outline loaded twice (two cells carry it) is still one outline.
+        assertEquals(a.key, IndoorState.outlineOf(listOf(a, a), metres(50.0, -8.0)))
     }
 
     @Test fun aRememberedFloorThatWouldNotActivateIsTriedAgain() {
