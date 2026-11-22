@@ -143,14 +143,18 @@ enum Preferences {
     static func keepsScreenAwake(_ defaults: UserDefaults = .standard) -> Bool { bool(keepsScreenAwakeKey, default: true, defaults) }
     static func showsTraffic(_ defaults: UserDefaults = .standard) -> Bool { bool(showsTrafficKey, default: true, defaults) }
     static func speedCameraAlerts(_ defaults: UserDefaults = .standard) -> Bool { bool(speedCameraAlertsKey, default: true, defaults) }
-    /// Before these had their own switches, Speed Camera Alerts covered every camera, tolls and
-    /// traffic cameras included. Until each is set, it follows that older switch, so someone who
-    /// turned camera alerts off doesn't start hearing toll alerts.
-    static func tollAlerts(_ defaults: UserDefaults = .standard) -> Bool {
-        bool(tollAlertsKey, default: speedCameraAlerts(defaults), defaults)
-    }
-    static func showsTrafficCameras(_ defaults: UserDefaults = .standard) -> Bool {
-        bool(showsTrafficCamerasKey, default: speedCameraAlerts(defaults), defaults)
+    static func tollAlerts(_ defaults: UserDefaults = .standard) -> Bool { bool(tollAlertsKey, default: true, defaults) }
+    static func showsTrafficCameras(_ defaults: UserDefaults = .standard) -> Bool { bool(showsTrafficCamerasKey, default: true, defaults) }
+
+    /// Run once at launch. Before tolls and traffic cameras had their own switches, Speed Camera
+    /// Alerts covered every camera. Someone who turned that off gets the two new switches stored
+    /// off too, once, so they don't start hearing toll alerts; from then on each switch is its own.
+    static func migrate(_ defaults: UserDefaults = .standard) {
+        guard defaults.object(forKey: speedCameraAlertsKey) != nil else { return }
+        let old = speedCameraAlerts(defaults)
+        for key in [tollAlertsKey, showsTrafficCamerasKey] where defaults.object(forKey: key) == nil {
+            defaults.set(old, forKey: key)
+        }
     }
     static func pausesSpokenAudio(_ defaults: UserDefaults = .standard) -> Bool { bool(pausesSpokenAudioKey, default: true, defaults) }
     static func laneGuidance(_ defaults: UserDefaults = .standard) -> Bool { bool(laneGuidanceKey, default: true, defaults) }

@@ -21,8 +21,6 @@ struct NavigationSettingsView: View {
     @AppStorage(Preferences.keepsScreenAwakeKey) private var keepsScreenAwake = true
 
     @AppStorage(Preferences.speedCameraAlertsKey) private var speedCameraAlerts = true
-    // Observed for redraws; read through `Preferences`, which falls back to the camera switch
-    // above for anyone who set that before these two existed.
     @AppStorage(Preferences.tollAlertsKey) private var tollAlerts = true
     @AppStorage(Preferences.showsTrafficCamerasKey) private var showsTrafficCameras = true
 
@@ -89,11 +87,10 @@ struct NavigationSettingsView: View {
                 Toggle(isOn: $speedCameraAlerts) {
                     Label("Speed & Red-Light Cameras", systemImage: "camera.fill")
                 }
-                Toggle(isOn: Binding(get: { _ = tollAlerts; return Preferences.tollAlerts() }, set: { tollAlerts = $0 })) {
+                Toggle(isOn: $tollAlerts) {
                     Label("Tolls", systemImage: "dollarsign.circle.fill")
                 }
-                Toggle(isOn: Binding(get: { _ = showsTrafficCameras; return Preferences.showsTrafficCameras() },
-                                     set: { showsTrafficCameras = $0 })) {
+                Toggle(isOn: $showsTrafficCameras) {
                     Label("Traffic Cameras on Map", systemImage: "video.fill")
                 }
             } header: {
@@ -141,6 +138,11 @@ final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
     /// Session calls can block, so they stay off the main thread, in order.
     private let sessionQueue = DispatchQueue(label: "app.kova.voice-preview-session", qos: .userInitiated)
     private var holdsSession = false
+    /// Bumped by each tap and by `stop()`, so a sample asked for and then abandoned never plays.
+    private var generation = 0
+    /// Between a tap and the sample starting, while the session is being set up. The cancel of
+    /// the sample it replaces must not hand the session back in that gap.
+    private var isStarting = false
 
     override init() {
         super.init()
@@ -159,17 +161,29 @@ final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
         guard Self.isAvailable else { return }
         synthesizer.stopSpeaking(at: .immediate)
         let options = VoiceGuidanceService.sessionOptions(pausesSpokenAudio: Preferences.pausesSpokenAudio())
-        sessionQueue.async {
+        holdsSession = true
+        isStarting = true
+        generation += 1
+        let asked = generation
+        // Spoken only once the session is set up, so the first sample ducks music instead of
+        // starting under the default category, which would stop it.
+        sessionQueue.async { [weak self] in
             let session = AVAudioSession.sharedInstance()
             try? session.setCategory(.playback, mode: .voicePrompt, options: options)
             try? session.setActive(true)
+            DispatchQueue.main.async {
+                guard let self, self.generation == asked else { return }
+                self.isStarting = false
+                guard Self.isAvailable else { self.release(); return }
+                self.synthesizer.speak(VoiceGuidanceService.utterance(for: Self.sampleText))
+            }
         }
-        holdsSession = true
-        synthesizer.speak(VoiceGuidanceService.utterance(for: Self.sampleText))
     }
 
     /// Leaving the page. The cancel arrives through `didCancel`, which releases the session.
     func stop() {
+        generation += 1
+        isStarting = false
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         } else {
@@ -197,7 +211,7 @@ final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
     /// A sample replaced by the next one (another voice tapped) cancels the first: only the
     /// last one to end hands the session back.
     private func releaseIfIdle() {
-        guard !synthesizer.isSpeaking else { return }
+        guard !synthesizer.isSpeaking, !isStarting else { return }
         release()
     }
 }
@@ -214,9 +228,11 @@ struct VoicePickerView: View {
     var body: some View {
         List {
             Section {
-                row(title: "Automatic", detail: "Your phone's voice for its language", id: "")
+                row(title: "Automatic", detail: "Your phone's voice for its language", id: "",
+                    isSelected: Self.name(for: selection) == "Automatic" && !voices.contains { $0.identifier == selection })
                 ForEach(voices, id: \.identifier) { voice in
-                    row(title: voice.name, detail: Self.detail(for: voice), id: voice.identifier)
+                    row(title: voice.name, detail: Self.detail(for: voice), id: voice.identifier,
+                        isSelected: selection == voice.identifier)
                 }
             } footer: {
                 Text("More natural Enhanced and Premium voices can be downloaded in the Settings app under Accessibility → Spoken Content → Voices.")
@@ -228,7 +244,7 @@ struct VoicePickerView: View {
         .onDisappear { preview.stop() }
     }
 
-    private func row(title: String, detail: String, id: String) -> some View {
+    private func row(title: String, detail: String, id: String, isSelected: Bool) -> some View {
         Button {
             selection = id
             preview.speak()
@@ -239,13 +255,13 @@ struct VoicePickerView: View {
                     Text(detail).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if selection == id {
+                if isSelected {
                     Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityHidden(true)
                 }
             }
             .contentShape(Rectangle())
         }
-        .accessibilityAddTraits(selection == id ? .isSelected : [])
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     static func availableVoices(language: String = AVSpeechSynthesisVoice.currentLanguageCode()) -> [AVSpeechSynthesisVoice] {
@@ -264,8 +280,12 @@ struct VoicePickerView: View {
         }
     }
 
+    /// What trips will actually speak in: "Automatic" when the stored voice is gone or is for
+    /// another language than the phone's now (see `VoiceGuidanceService.voice`).
     static func name(for identifier: String) -> String {
-        guard !identifier.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: identifier) else { return "Automatic" }
+        guard !identifier.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: identifier),
+              VoiceGuidanceService.sameLanguage(voice.language, AVSpeechSynthesisVoice.currentLanguageCode())
+        else { return "Automatic" }
         return voice.name
     }
 }
