@@ -288,6 +288,8 @@ final class NavigationViewModel {
         origin: Origin = .phone,
         mode: DirectionsViewModel.Mode = .automobile
     ) {
+        // A Settings voice sample stops as any trip starts, from the phone or the car.
+        VoicePreview.cutOff(handingOver: false)
         self.origin = origin
         travelMode = mode
         tripGeneration += 1

@@ -154,12 +154,21 @@ final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
 
     /// Called by the trip's voice before each prompt: a sample still playing, or about to start,
     /// stops at once and leaves the audio session to the trip.
-    static func cutOff() {
-        guard let active else { return }
+    /// `handingOver`: a trip prompt is about to speak and takes the session as it is. Otherwise
+    /// (a trip starting muted, say) the sample hands the session back itself, or music would
+    /// stay ducked: its own cancel skips that once a trip is under way.
+    static func cutOff(handingOver: Bool = true) {
+        guard let active, active.holdsSession || active.isStarting || active.synthesizer.isSpeaking else { return }
         active.generation += 1
         active.isStarting = false
+        let held = active.holdsSession
         active.holdsSession = false
         active.synthesizer.stopSpeaking(at: .immediate)
+        if held, !handingOver {
+            active.sessionQueue.async {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
     }
 
     static var sampleText: String {
