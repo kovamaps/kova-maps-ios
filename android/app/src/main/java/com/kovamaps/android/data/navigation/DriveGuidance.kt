@@ -3,6 +3,7 @@ package com.kovamaps.android.data.navigation
 import android.location.Location
 import com.kovamaps.android.data.geo.Geo
 import com.kovamaps.android.data.lanes.LaneGuidanceService
+import com.kovamaps.android.data.location.elapsedMsOrNull
 import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.data.model.Route
 import com.kovamaps.android.data.model.TravelMode
@@ -67,6 +68,8 @@ class DriveGuidance(
             accuracy = accuracy,
             speed = metresPerSecond,
             timeMs = location.time,
+            // The fix's own monotonic stamp, when it has one: the device clock may be wrong.
+            elapsedMs = location.elapsedMsOrNull(),
         )
         // Which road's limit to show is judged fix by fix (above). Whether the car is still
         // driving the route at all is not: in the outer lane of a wide motorway the line down

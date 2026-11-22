@@ -324,6 +324,81 @@ class GuidanceIntegrationTests {
         listening.cancel()
     }
 
+    // MARK: Review round 8
+
+    @Test fun aFixWithASkewedWallClockStillConfirmsTheLimitAndVoidsALookupFromTheRoute() {
+        val route = route()
+        val engine = NavigationEngine(route)
+        // The clock the fixes are stamped with, and a device clock that is an hour ahead of the fixes' own wall time.
+        var mono = 90_000L
+        val wall = 1_700_000_000_000L
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        // OpenStreetMap knows the route's street, posted 30 mph, and answers when let.
+        val way = """{"elements":[{"type":"way","tags":{"maxspeed":"30 mph","highway":"residential"},"geometry":[{"lat":28.4380,"lon":-81.3080},{"lat":28.4400,"lon":-81.3080}]}]}"""
+        val osm = object : HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String = throw HttpException(503, "")
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String {
+                // Live speed lookups only (`maxspeed` in a circle about the fix); the road table's
+                // tile queries and the lane lookup wait at the same gate.
+                if (body.contains("around") && body.contains("maxspeed")) asked.incrementAndGet()
+                gate.await(); return way
+            }
+        }
+        // A network that never answers: the road table's own prefetch stays out, so it cannot
+        // finish on another thread and replace the table the test sets.
+        val never = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val silent = object : HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String { never.await(); return "" }
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String { never.await(); return "" }
+        }
+        fun speed(http: HttpFetcher) = SpeedLimitService(scope, http, folder.root, "", null, "anon", now = { wall }, monotonicNow = { mono })
+        fun stamped(at: LatLng, ageMs: Long = 0) = Location("test").apply {
+            latitude = at.latitude; longitude = at.longitude; accuracy = 5f; speed = 12f
+            time = wall - 3_600_000 // an hour stale by the device clock, every time
+            elapsedRealtimeNanos = (mono - ageMs) * 1_000_000
+        }
+        fun aside(i: Int) = LatLng(north[i].latitude, north[i].longitude + 30 / (111_320 * Math.cos(Math.toRadians(28.44))))
+
+        // From a `Location` to a confirmed limit: judged by the wall clock, no fix would ever be taken.
+        val table = speed(silent)
+        val confirming = DriveGuidance(scope, table, LaneGuidanceService(scope, silent, folder.root, ""))
+        confirming.onFix(stamped(north[2]), TravelMode.DRIVE, route, engine.update(north[2], 0.0))
+        onRoadTable(table, 100)
+        mono += 1_000
+        confirming.onFix(stamped(north[3]), TravelMode.DRIVE, route, engine.update(north[3], 0.0))
+        assertEquals(100, confirming.speedLimitKph.value)
+        // A fix that is old by the monotonic clock is not taken, though here its wall stamp is "now".
+        val old = speed(silent)
+        val stale = DriveGuidance(scope, old, LaneGuidanceService(scope, silent, folder.root, ""))
+        onRoadTable(old, 100)
+        stale.onFix(stamped(north[3], ageMs = 30_000).apply { time = wall }, TravelMode.DRIVE, route, NavigationEngine(route).update(north[3], 0.0))
+        assertNull(stale.speedLimitKph.value)
+
+        // From a `Location` to a lookup, and to that lookup being voided when the car leaves the route.
+        val live = speed(osm)
+        val guidance = DriveGuidance(scope, live, LaneGuidanceService(scope, osm, folder.root, ""))
+        val driving = NavigationEngine(route)
+        guidance.onFix(stamped(north[2]), TravelMode.DRIVE, route, driving.update(north[2], 0.0))
+        assertEquals(1, asked.get()) // the fix was taken, and asked about the road it is on (matched to the route)
+        // A second later the car is on a frontage road 30 m east: the lookup out was asked for the
+        // route's street and must not answer for this one. The fix asks afresh, inside the 10 s gap.
+        mono += 1_000
+        val progress = driving.update(aside(3), 0.0)
+        assertTrue(!progress.offRoute)
+        guidance.onFix(stamped(aside(3)), TravelMode.DRIVE, route, progress)
+        assertEquals(2, asked.get())
+        gate.complete(Unit)
+        // Neither lookup puts the route street's 30 mph up: the first was voided, and the second
+        // was asked for a fix off the route, 30 m from that street.
+        assertNull(guidance.speedLimitKph.value)
+
+        // The same first lookup left alone does answer: the check above is not passing by accident.
+        val alone = DriveGuidance(scope, speed(osm), LaneGuidanceService(scope, osm, folder.root, ""))
+        alone.onFix(stamped(north[2]), TravelMode.DRIVE, route, NavigationEngine(route).update(north[2], 0.0))
+        assertEquals(48, alone.speedLimitKph.value)
+    }
+
     @Test fun aFixsAgeComesFromItsMonotonicStampNotTheDeviceClock() {
         val now = 50_000_000_000L
         // The device clock is an hour wrong; the fix was taken 2 s ago by the monotonic clock.
