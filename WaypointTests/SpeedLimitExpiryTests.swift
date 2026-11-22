@@ -155,4 +155,25 @@ final class SpeedLimitExpiryTests: XCTestCase {
         // At a junction both are under the car: the bigger road.
         XCTAssertEqual(SpeedLimitService.pickLiveRoad([(1, 1, 40), (3, 6, 105)])?.kph, 105)
     }
+
+    func testUnfitFixesStillLetTheSignExpire() {
+        // Build 74's Florida drive: every fix after the first was rejected, and the airport's
+        // 15 mph stayed up on the interstate for the whole trip.
+        service.setLimitForTesting(24)
+        for i in 1...60 {
+            clock = t0.addingTimeInterval(Double(i))
+            let poor = CLLocation(coordinate: CLLocationCoordinate2D(latitude: 28.4 + Double(i) * 27 / 111_320, longitude: -81.3),
+                                  altitude: 0, horizontalAccuracy: 150, verticalAccuracy: 5, course: 0, speed: 27,
+                                  timestamp: t0.addingTimeInterval(Double(i)))
+            XCTAssertFalse(service.expireIfUnconfirmed(at: poor))
+        }
+        XCTAssertNil(service.speedLimitKph)
+    }
+
+    func testMatchedFixWithModestAccuracyIsTaken() {
+        clock = t0
+        let fix = CLLocation(coordinate: CLLocationCoordinate2D(latitude: 28.4, longitude: -81.3), altitude: 0,
+                             horizontalAccuracy: 65, verticalAccuracy: 5, course: 0, speed: 27, timestamp: t0)
+        XCTAssertTrue(service.expireIfUnconfirmed(at: fix))
+    }
 }

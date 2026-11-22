@@ -181,6 +181,13 @@ final class SearchViewModel {
     /// `movedByHand` is false while the app itself is moving the map (flying to a place,
     /// following a drive); only a person dragging the map away earns a "Search Here".
     func updateSearchRegion(_ region: MKCoordinateRegion, movedByHand: Bool = true) {
+        // While searching near you, the map's region is kept for the switch back rather than
+        // pulling the search away from you.
+        if searchesNearMe {
+            mapRegionBeforeNearMe = region
+            return
+        }
+        lastRegion = region
         completerService.updateRegion(region)
         let newCenter = region.center
         if let last = lastSearchCenter {
@@ -209,6 +216,32 @@ final class SearchViewModel {
         }
     }
     
+    /// Where search looks: around the map (the default) or around you, picked from the search
+    /// page's area button. Useful once the map has been panned somewhere else.
+    private(set) var searchesNearMe = false
+    private var lastRegion: MKCoordinateRegion?
+    private var mapRegionBeforeNearMe: MKCoordinateRegion?
+
+    func setSearchesNearMe(_ nearMe: Bool, location: CLLocationCoordinate2D?) {
+        guard nearMe != searchesNearMe else { return }
+        if nearMe {
+            guard let location else { return }
+            mapRegionBeforeNearMe = lastRegion
+            let region = MKCoordinateRegion(center: location, latitudinalMeters: 5000, longitudinalMeters: 5000)
+            updateSearchRegion(region, movedByHand: false)
+            searchesNearMe = true
+        } else {
+            searchesNearMe = false
+            if let region = mapRegionBeforeNearMe { updateSearchRegion(region, movedByHand: false) }
+            mapRegionBeforeNearMe = nil
+        }
+        if activeCategory != nil, let center = lastRegionCenter { refreshActiveCategory(at: center) }
+        Task { [weak self] in
+            guard let self, let center = self.lastRegionCenter else { return }
+            await self.discover.loadIfNeeded(around: center)
+        }
+    }
+
     func searchInCurrentRegion(center: CLLocationCoordinate2D) {
         showSearchHereButton = false
         if activeCategory != nil {

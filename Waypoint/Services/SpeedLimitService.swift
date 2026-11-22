@@ -51,10 +51,17 @@ final class SpeedLimitService {
     /// this and then to `refreshIfNeeded`).
     @discardableResult
     func expireIfUnconfirmed(at location: CLLocation) -> Bool {
-        guard location.horizontalAccuracy >= 0, location.horizontalAccuracy < 50 else { return false }
+        // A fix not fit to judge by still counts the clock: a stream of poor or oddly stamped
+        // fixes (a long tunnel, a simulated route) otherwise held the first limit up for the
+        // whole drive, since nothing ever confirmed or expired it.
+        func reject() -> Bool {
+            if speedLimitKph != nil, now().timeIntervalSince(confirmedAt) > Self.unjudgedFixExpiry { expire() }
+            return false
+        }
+        guard location.horizontalAccuracy >= 0, location.horizontalAccuracy < 100 else { return reject() }
         // Over 10 s old or 5 s in the future by the clock: not about where the car is now.
         let age = now().timeIntervalSince(location.timestamp)
-        guard age < 10, age > -5 else { return false }
+        guard age < 10, age > -5 else { return reject() }
         if let lastFix {
             if location.timestamp == lastFix.timestamp, location.coordinate.latitude == lastFix.coordinate.latitude,
                location.coordinate.longitude == lastFix.coordinate.longitude { return true }
@@ -72,8 +79,8 @@ final class SpeedLimitService {
                 return true
             }
             // Not newer, or too close in time to judge (a raw and a matched copy of one fix,
-            // or fixes handled out of order): ignored, state untouched.
-            guard seconds >= 0.2 else { return false }
+            // or fixes handled out of order): ignored, apart from the clock.
+            guard seconds >= 0.2 else { return reject() }
             let step = location.distance(from: lastFix)
             let pace = step / seconds
             // Standing still, the matched point jitters along the road; that is not driving.
@@ -105,6 +112,9 @@ final class SpeedLimitService {
         if speedLimitKph != nil, isStale(askedAt: confirmedTravel, at: confirmedAt) { expire() }
         return true
     }
+
+    /// How long a limit stands while every fix is unfit to judge it by.
+    nonisolated static let unjudgedFixExpiry: TimeInterval = 45
 
     /// Over 400 m and 25 s since the limit was asked for, or over 60 s and 200 m: by time as
     /// well as distance, so braking for an exit does not clear the sign, a crawl still clears
