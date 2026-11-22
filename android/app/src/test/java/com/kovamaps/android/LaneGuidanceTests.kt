@@ -483,4 +483,15 @@ class LaneGuidanceTests {
         val doubled = LaneGuidanceService.Lane(0, listOf(Indication.THROUGH, Indication.THROUGH, Indication.RIGHT), true, listOf(Indication.RIGHT))
         assertEquals(listOf(Indication.THROUGH to false, Indication.RIGHT to true), com.kovamaps.android.ui.navigation.laneArrows(doubled))
     }
+
+    @Test fun anOverpassReplyCutShortIsNotKeptAsNoLanesHere() = runBlocking {
+        // Mapbox fails; OpenStreetMap answers 200 with a remark in words the old check did not know.
+        val http = FakeHttp { url -> if (url.contains("mapbox")) 503 to "" else 200 to """{"elements":[],"remark":"query deadline exceeded"}""" }
+        service(http).approach("trip-1", 900.0)
+        val asked = http.urls.size
+        uptime += 60_000
+        // Not written down: the next drive asks again.
+        service(http).approach("trip-2", 900.0)
+        assertTrue(http.urls.size > asked)
+    }
 }

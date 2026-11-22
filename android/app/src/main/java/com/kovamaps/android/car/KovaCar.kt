@@ -345,7 +345,7 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
     }
 
     private fun onLocation(loc: Location) {
-        val p = engine.update(loc.toLatLng(), loc.bearing.toDouble().takeIf { loc.hasBearing() })
+        val p = engine.update(loc.toLatLng(), loc.bearing.toDouble().takeIf { loc.hasBearing() }, loc.accuracy.toDouble().takeIf { loc.hasAccuracy() })
         progress = p
         renderer.traveledIndex = p.segmentIndex
         renderer.position = p.snapped
@@ -362,7 +362,7 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
             val asked = ++rerouteRequest
             lifecycleScope.launch {
                 val dest = destination.coordinate ?: return@launch
-                val fresh = runCatching { carContext.graph.routes.compute(loc.toLatLng(), dest, TravelMode.DRIVE, alternatives = false) }.getOrNull()?.firstOrNull()
+                val fresh = runCatching { carContext.graph.settings.current.let { prefs -> carContext.graph.routes.compute(loc.toLatLng(), dest, TravelMode.DRIVE, alternatives = false, avoidTolls = prefs.avoidTolls, avoidHighways = prefs.avoidHighways, avoidFerries = prefs.avoidFerries) } }.getOrNull()?.firstOrNull()
                 // Arrived meanwhile, or a later request has taken over: not this reply's route.
                 if (arrived || asked != rerouteRequest) return@launch
                 if (fresh != null) {

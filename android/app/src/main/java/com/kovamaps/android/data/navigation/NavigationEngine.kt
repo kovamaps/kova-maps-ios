@@ -40,7 +40,8 @@ class NavigationEngine(val route: Route) {
     /** The rider-added stops not reached yet, in order, so a reroute can keep them. */
     fun remainingStops(): List<LatLng> = route.stopIndices.mapIndexedNotNull { i, idx -> if (i in reachedStops) null else route.coordinates.getOrNull(idx) }
 
-    fun update(location: LatLng, rawBearing: Double?): Progress {
+    /** [accuracyMeters] is the fix's own error radius, when known. */
+    fun update(location: LatLng, rawBearing: Double?, accuracyMeters: Double? = null): Progress {
         // Search a window ahead of where we last were, then widen if nothing is close.
         val near = Geo.project(route.coordinates, location, fromIndex = (lastSegment - 3).coerceAtLeast(0), window = 60)
         val projection = if (near == null || near.distanceMeters > OFF_ROUTE_METERS) {
@@ -70,7 +71,9 @@ class NavigationEngine(val route: Route) {
         // fix on another road hundreds of metres to the side projects onto the route's end and
         // reads as "nothing left". And once arrived, the trip stays arrived.
         val nearEnd = route.coordinates.lastOrNull()?.let { Geo.distance(location, it) <= ARRIVAL_FIX_METERS } ?: false
-        if (remaining < ARRIVAL_METERS && onRoute && nearEnd) hasArrived = true
+        // As on iOS, a fix vaguer than 50 m does not say the car is there.
+        val sure = accuracyMeters == null || accuracyMeters <= ARRIVAL_ACCURACY_METERS
+        if (remaining < ARRIVAL_METERS && onRoute && nearEnd && sure) hasArrived = true
         val arrived = hasArrived
         var reachedStop: Int? = null
         route.stopIndices.forEachIndexed { i, idx ->
@@ -139,8 +142,9 @@ class NavigationEngine(val route: Route) {
         const val OFF_ROUTE_METERS = 45.0
         const val OFF_ROUTE_FIXES = 4
         const val ARRIVAL_METERS = 25.0
-        /** How near the destination the fix itself must be: the route's own tolerance plus the arrival distance. */
-        const val ARRIVAL_FIX_METERS = 70.0
+        /** How near the end of the route the fix itself must be, and how sure of itself. */
+        const val ARRIVAL_FIX_METERS = 40.0
+        const val ARRIVAL_ACCURACY_METERS = 50.0
         const val STOP_METERS = 40.0
     }
 }

@@ -705,11 +705,34 @@ class SpeedLimitTests {
         assertEquals(failed, http.count) // not hammered
         // The network is back a minute later: the stretch is asked for again and the sign can come up.
         http.handler = { url -> if (url.contains("speed_limits_in_box")) 200 to """[{"mph":30,"path":[[-81.3790,28.5411],[-81.3790,28.5431]]}]""" else 200 to """{"elements":[],"matchings":[]}""" }
+        val matchesAsked = http.urls.count { it.contains("mapbox") }
         clock = t0 + 61_000
         s.prefetch(route, 1_300.0); settle()
         assertTrue(http.count > failed)
+        // Only the tiles that failed are asked for again: Mapbox is not billed for a fresh match.
+        assertEquals(matchesAsked, http.urls.count { it.contains("mapbox") })
         s.confirmFromTable(Fix(orlando, 5.0, 12.0, clock))
         assertEquals(48, s.speedLimitKph.value)
+    }
+
+    @Test fun tilesThatKeepFailingAreRetriedAfterAMinuteAndThenEveryFive() = runBlocking {
+        val scope = CoroutineScope(kotlinx.coroutines.Job() + Dispatchers.Unconfined)
+        val http = FakeHttp { url -> if (url.contains("interpreter")) 503 to "" else if (url.contains("speed_limits_in_box")) 200 to "[]" else 200 to """{"matchings":[]}""" }
+        val s = service(http, "pk.test", scope = scope, supabase = "https://x.supabase.co")
+        val route = listOf(LatLng(28.5412, -81.3790), LatLng(28.5430, -81.3790))
+        suspend fun settle() = scope.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().joinAll()
+        fun overpass() = http.urls.count { it.contains("interpreter") }
+        clock = t0
+        s.prefetch(route, 20_000.0); settle()
+        assertEquals(2, overpass()) // both servers, once
+        clock = t0 + 61_000; s.prefetch(route, 19_900.0); settle()
+        assertEquals(4, overpass())
+        clock = t0 + 122_000; s.prefetch(route, 19_800.0); settle() // a minute later again: too soon now
+        assertEquals(4, overpass())
+        clock = t0 + 61_000 + 301_000; s.prefetch(route, 19_700.0); settle()
+        assertEquals(6, overpass())
+        // Our database answered whole the first time and is never asked again.
+        assertEquals(1, http.urls.count { it.contains("speed_limits_in_box") })
     }
 
     @Test fun aFailedDatabaseBatchIsNotAskedAgainTileByTile() = runBlocking {
@@ -746,6 +769,22 @@ class SpeedLimitTests {
             assertEquals(reply, listOf(56), service(http, "pk.test", cache).mapboxSegments(road).map { it.kph })
             assertEquals(matchReply, cache.value(SpeedLimitService.mapboxMatchingCacheKey(road), allowingStale = true))
         }
+    }
+
+    @Test fun aMatchWithNoKnownLimitsIsAnAnswerAndTheWithdrawnLimitDoesNotComeBack() = runBlocking {
+        // Mapbox matched the road and says every stretch is unknown: how a withdrawn limit looks.
+        val unknown = """{"code":"Ok","matchings":[{"geometry":{"coordinates":[[-118,34],[-118.001,34]]},"legs":[{"annotation":{"maxspeed":[{"unknown":true}]}}]}]}"""
+        assertTrue(SpeedLimitService.mapboxAnsweredNoLimits(unknown))
+        assertTrue(SpeedLimitService.mapboxAnsweredNoLimits("""{"code":"Ok","matchings":[]}"""))
+        assertFalse(SpeedLimitService.mapboxAnsweredNoLimits("""{"matchings":[{}]}"""))
+        assertFalse(SpeedLimitService.mapboxAnsweredNoLimits("""{"code":"NoMatch"}"""))
+        assertFalse(SpeedLimitService.mapboxAnsweredNoLimits(matchReply)) // it has a limit
+        val http = FakeHttp { 200 to unknown }
+        val cache = cache(ttlMs = 0, retentionMs = 3_600_000)
+        cache.store(matchReply, SpeedLimitService.mapboxMatchingCacheKey(road))
+        clock += 1000
+        assertTrue(service(http, "pk.test", cache).mapboxSegments(road).isEmpty())
+        assertNull(cache.value(SpeedLimitService.mapboxMatchingCacheKey(road), allowingStale = true))
     }
 
     @Test fun removingOnlyTheEntryThatWasRead() = runBlocking {

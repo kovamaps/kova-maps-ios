@@ -117,6 +117,8 @@ class SpeedLimitService(
     private var tableValidUntilMetresRemaining: Double? = null
     private var prefetchJob: Job? = null
     private var prefetchNotBefore = NEVER
+    private var failedTiles: Set<String> = emptySet()
+    private var failedRetries = 0
 
     /** One road with a posted limit, kept as its own geometry so a lookup is "which road am I on". */
     class RoadSegment(
@@ -155,7 +157,14 @@ class SpeedLimitService(
     }
 
     /** One source's reply for a batch of tiles, and whether it can be trusted as the whole reply. */
-    private class Answer(val segments: List<RoadSegment>, val isComplete: Boolean, /** Incomplete because it sat on the source's cap, not because it failed. */ val capped: Boolean = false) {
+    private class Answer(
+        val segments: List<RoadSegment>,
+        val isComplete: Boolean,
+        /** Incomplete because it sat on the source's cap, not because it failed. */
+        val capped: Boolean = false,
+        /** The tiles of the batch still not whole, when only some are (a split batch); null means all of them. */
+        val incompleteTiles: List<String>? = null,
+    ) {
         companion object {
             val failed = Answer(emptyList(), false)
             val nothingToAsk = Answer(emptyList(), true)
@@ -289,6 +298,7 @@ class SpeedLimitService(
         table = emptyList()
         tableValidUntilMetresRemaining = null
         prefetchNotBefore = NEVER
+        failedTiles = emptySet()
         _speedLimitKph.value = null
         answerGeneration++
         travelled = 0.0
@@ -372,14 +382,18 @@ class SpeedLimitService(
      */
     fun prefetch(coordinates: List<LatLng>, metresRemaining: Double) {
         if (!allowed()) return
+        if (prefetchJob?.isActive == true) return
+        // Tiles a source failed on are asked for again on their own, after a wait that grows:
+        // not the whole stretch, which would bill Mapbox for a fresh match every time.
+        if (failedTiles.isNotEmpty()) {
+            if (now() >= prefetchNotBefore) retryFailedTiles()
+            if (prefetchJob?.isActive == true) return
+        }
         tableValidUntilMetresRemaining?.let { until ->
             // Covered through the destination: nothing further to pull, however many fixes
             // arrive. (Without this every fix of the last two kilometres asked again.)
             if (until <= 0.0 || metresRemaining > until + 2_000) return
         }
-        if (prefetchJob?.isActive == true) return
-        // A stretch whose sources failed is asked for again, but not on every fix.
-        if (now() < prefetchNotBefore) return
         if (coordinates.size < 2) return
         // The stretch itself, cut at the window's end, so the tiles asked for are the ones the
         // road really passes through, corners included, and not just those a sample fell in.
@@ -417,17 +431,33 @@ class SpeedLimitService(
                     val loaded = loading.await()
                     tiled = loaded.segments
                     publish(final = true)
-                    if (loaded.complete) {
-                        // Every source answered for every tile: the stretch is covered, whether
-                        // or not anything is posted on it.
-                        tableValidUntilMetresRemaining = maxOf(0.0, metresRemaining - if (table.isEmpty()) 3_000.0 else PREFETCH_WINDOW)
-                    } else {
-                        // A source failed or was cut short. What came back is used, but the
-                        // stretch is not booked as covered: it is asked for again in a minute,
-                        // so a trip that started with no signal still gets its limits.
-                        prefetchNotBefore = now() + FAILED_PREFETCH_RETRY_MS
-                    }
+                    // The stretch has been asked about: the next one is pulled when the car nears
+                    // its end. Where nothing at all is known the car is asked again a kilometre on.
+                    tableValidUntilMetresRemaining = maxOf(0.0, metresRemaining - if (table.isEmpty() && loaded.complete) 3_000.0 else PREFETCH_WINDOW)
+                    // Tiles a source failed or was cut short on are not forgotten: they are asked
+                    // for again in a minute (see `prefetch`), so a trip that started with no
+                    // signal still gets its limits.
+                    failedTiles = loaded.failedTiles
+                    failedRetries = 0
+                    if (failedTiles.isNotEmpty()) prefetchNotBefore = now() + FAILED_PREFETCH_RETRY_MS
                 }
+            } finally {
+                if (prefetchJob === self) prefetchJob = null
+            }
+        }.also { it.start() }
+    }
+
+    /** Asks again for the tiles a source failed on, and only those. A minute after the failure, then every five. */
+    private fun retryFailedTiles() {
+        val tiles = failedTiles
+        prefetchJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val self = currentCoroutineContext()[Job]
+            try {
+                val loaded = loadSegments(tiles)
+                if (loaded.segments.isNotEmpty()) table = table + loaded.segments
+                failedTiles = loaded.failedTiles
+                failedRetries++
+                if (failedTiles.isNotEmpty()) prefetchNotBefore = now() + FAILED_PREFETCH_LATER_RETRY_MS
             } finally {
                 if (prefetchJob === self) prefetchJob = null
             }
@@ -444,6 +474,7 @@ class SpeedLimitService(
         table = emptyList()
         tableValidUntilMetresRemaining = null
         prefetchNotBefore = NEVER
+        failedTiles = emptySet()
         // A live lookup asked from the old route describes a road the car may have left with it:
         // its answer must not land, and the next fix may ask afresh.
         inFlight?.cancel(); inFlight = null
@@ -453,7 +484,9 @@ class SpeedLimitService(
     }
 
     /** Builds the road table tile by tile: anything a previous drive put on disk costs nothing. */
-    private class Loaded(val segments: List<RoadSegment>, /** Every source answered in full for every tile. */ val complete: Boolean)
+    private class Loaded(val segments: List<RoadSegment>, /** Tiles some source failed or was cut short on; empty when every source answered in full. */ val failedTiles: Set<String>) {
+        val complete get() = failedTiles.isEmpty()
+    }
 
     private suspend fun loadSegments(tiles: Collection<String>, onProgress: (List<RoadSegment>) -> Unit = {}): Loaded {
         val known = ArrayList<RoadSegment>()
@@ -475,7 +508,7 @@ class SpeedLimitService(
 
         if (known.isNotEmpty()) onProgress(known.toList())
         val fetched = ArrayList<RoadSegment>()
-        var complete = true
+        val failedTiles = LinkedHashSet<String>()
         // The sources are asked side by side, each in its own batches: our database and the
         // city answer in a second and are on the sign before OpenStreetMap has replied.
         coroutineScope {
@@ -492,11 +525,13 @@ class SpeedLimitService(
                         // A timeout is not an answer, and neither is a truncated one. Recording
                         // either would blank signs on real roads for a month, so the partial
                         // result is used for this trip only, and any expired copy is put back.
-                        val stale = if (answer.isComplete) emptyList() else staleSegments(batch, source)
+                        // Only for the tiles still not whole: a split batch has already filed the rest.
+                        val unfinished = if (answer.isComplete) emptyList() else answer.incompleteTiles ?: batch
+                        val stale = staleSegments(unfinished, source)
                         if (answer.isComplete) store(answer.segments, batch, source)
                         // The sources run side by side: what they add is merged under a lock.
                         val soFar = synchronized(fetched) {
-                            if (!answer.isComplete) complete = false
+                            failedTiles += unfinished
                             fetched += answer.segments
                             fetched += stale
                             known + fetched
@@ -506,7 +541,7 @@ class SpeedLimitService(
                 }
             }
         }
-        return synchronized(fetched) { Loaded(known + fetched, complete) }
+        return synchronized(fetched) { Loaded(known + fetched, failedTiles) }
     }
 
     private suspend fun staleSegments(tiles: List<String>, source: Source): List<RoadSegment> =
@@ -634,14 +669,12 @@ class SpeedLimitService(
         val url = mapboxMatchingUrl(samples, mapboxToken) ?: return fallback
         return try {
             val text = http.get(url, timeoutMs = 15_000)
-            val (segments, answeredEmpty) = withContext(parsing) {
-                val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject
-                parseMapboxMatching(text) to ((root?.get("matchings") as? JsonArray)?.isEmpty() == true)
-            }
+            val (segments, answeredEmpty) = withContext(parsing) { parseMapboxMatching(text) to mapboxAnsweredNoLimits(text) }
             when {
                 // Never record an error, a malformed reply or an unknown limit as month-long coverage.
                 segments.isNotEmpty() -> { matchingCache.store(text, key); segments }
-                // Mapbox answered, plainly, that it has no match here: this trip's result is
+                // Mapbox matched the road and has no posted limit for it (every entry unknown, the
+                // usual way a limit is withdrawn): this trip's result is
                 // cleared and the kept copy goes too (the very entry that was read, not a newer
                 // one another trip has since written), or a later failed refresh would bring
                 // withdrawn limits back.
@@ -743,15 +776,15 @@ class SpeedLimitService(
         // another still fills the cap.
         if (!whole.capped || asked.size == 1) return whole
         val segments = ArrayList<RoadSegment>()
-        var complete = true
+        val unfinished = ArrayList<String>()
         for (tile in asked) {
             currentCoroutineContext().ensureActive()
             val one = kovaBox(listOf(tile))
             segments += one.segments
-            if (one.isComplete) store(one.segments, listOf(tile), Source.KOVA) else complete = false
+            if (one.isComplete) store(one.segments, listOf(tile), Source.KOVA) else unfinished += tile
         }
         // Complete tiles are already filed; the batch as a whole is only "complete" if all were.
-        return Answer(segments, complete, capped = !complete)
+        return Answer(segments, unfinished.isEmpty(), capped = unfinished.isNotEmpty(), incompleteTiles = unfinished)
     }
 
     private suspend fun kovaBox(tiles: List<String>): Answer {
@@ -825,6 +858,7 @@ class SpeedLimitService(
         const val UNMATCHED_TABLE_METRES = 12.0
         /** How long a stretch whose sources failed waits before it is asked for again. */
         const val FAILED_PREFETCH_RETRY_MS = 60_000L
+        const val FAILED_PREFETCH_LATER_RETRY_MS = 300_000L
         /** Two table lines this close in distance from the car are taken to be the same road. */
         const val SAME_ROAD_METRES = 6.0
         /** Map Matching takes at most 100 coordinates per request. */
@@ -978,6 +1012,24 @@ class SpeedLimitService(
         fun mapboxMatchingCacheKey(samples: List<LatLng>) = "driving-maxspeed-v1:" + path(samples.take(MAPBOX_MAX_COORDINATES))
 
         private fun path(points: List<LatLng>) = points.joinToString(";") { String.format(Locale.US, "%.6f,%.6f", it.longitude, it.latitude) }
+
+        /**
+         * Whether a reply is Mapbox saying, in good order, that it has no limits here: it matched
+         * the trace (or says there is nothing to match) and every matching's entries line up with
+         * its geometry, yet none carries a number. Anything malformed or misaligned is not that.
+         */
+        fun mapboxAnsweredNoLimits(text: String): Boolean {
+            val root = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject ?: return false
+            val matchings = root["matchings"] as? JsonArray ?: return false
+            return matchings.all { m ->
+                val matching = m as? JsonObject ?: return false
+                val coordinates = (matching["geometry"] as? JsonObject)?.get("coordinates") as? JsonArray ?: return false
+                val speeds = (matching["legs"] as? JsonArray).orEmpty().sumOf { leg ->
+                    ((((leg as? JsonObject)?.get("annotation") as? JsonObject)?.get("maxspeed") as? JsonArray)?.size ?: return false)
+                }
+                coordinates.size >= 2 && speeds == coordinates.size - 1
+            } && parseMapboxMatching(text).isEmpty()
+        }
 
         /**
          * Turns a Map Matching reply into per-stretch limits. `unknown` and `none` entries are

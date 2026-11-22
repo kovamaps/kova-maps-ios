@@ -198,21 +198,44 @@ class GuidanceIntegrationTests {
         assertTrue(engine.remainingStops().isEmpty())
     }
 
-    @Test fun oneFixOutsideTheToleranceDoesNotTakeTheApproachDownButThreeDo() {
+    @Test fun theLaneStripStaysUpThroughOneFixOutsideTheToleranceAndComesDownAfterThree() {
         val route = route()
         val engine = NavigationEngine(route)
-        val (guidance, _) = guidance()
-        val laneRequests = { http.urls.count { it.contains("interpreter") || it.contains("mapbox") } }
+        // Mapbox has lanes at the corner: the right one of two serves the right turn.
+        val lanes = object : HttpFetcher {
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String =
+                if (url.contains("steps=true")) """{"code":"Ok","matchings":[{"legs":[{"steps":[{"intersections":[{"location":[-81.3080,28.4400],"lanes":[{"valid":false,"indications":["straight"]},{"valid":true,"indications":["right"]}]}]}]}]}]}"""
+                else throw HttpException(503, "")
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String = throw HttpException(503, "")
+        }
+        val guidance = DriveGuidance(scope, SpeedLimitService(scope, lanes, folder.root, "", null, "anon"), LaneGuidanceService(scope, lanes, folder.root, "pk.test"))
+        fun strip(): DriveGuidance.LaneStrip? {
+            // The lookup reads the disk cache on another thread before it asks.
+            repeat(100) { guidance.lanes.value?.let { return it }; Thread.sleep(20) }
+            return guidance.lanes.value
+        }
         guidance.onFix(fix(north[5]), TravelMode.DRIVE, route, engine.update(north[5], 0.0))
+        val shown = strip()
+        assertNotNull(shown)
+        assertEquals(listOf(false, true), shown!!.lanes.map { it.isRecommended })
+        assertTrue(shown.isFor(route, route.steps[1]))
         // 15 m east of the line: outside a good fix's 12 m, as in the outer lane of a wide road.
         fun aside(i: Int) = LatLng(north[i].latitude, north[i].longitude + 15 / (111_320 * Math.cos(Math.toRadians(28.44))))
         guidance.onFix(fix(aside(6)), TravelMode.DRIVE, route, engine.update(aside(6), 0.0))
-        assertEquals(1, guidance.fixesOutsideToleranceForTesting)
-        guidance.onFix(fix(north[7]), TravelMode.DRIVE, route, engine.update(north[7], 0.0))
-        assertEquals(0, guidance.fixesOutsideToleranceForTesting)
-        assertTrue(laneRequests() >= 0)
-        repeat(3) { guidance.onFix(fix(aside(8)), TravelMode.DRIVE, route, engine.update(aside(8), 0.0)) }
-        assertEquals(3, guidance.fixesOutsideToleranceForTesting)
-        assertNull(guidance.lanes.value)
+        assertNotNull(guidance.lanes.value) // one such fix: the strip stays
+        guidance.onFix(fix(north[6]), TravelMode.DRIVE, route, engine.update(north[6], 0.0))
+        assertNotNull(guidance.lanes.value)
+        repeat(3) { guidance.onFix(fix(aside(7)), TravelMode.DRIVE, route, engine.update(aside(7), 0.0)) }
+        assertNull(guidance.lanes.value) // three in a row: the car has left the route's road
+        // Back on the line the strip returns, from what was already fetched.
+        guidance.onFix(fix(north[8]), TravelMode.DRIVE, route, engine.update(north[8], 0.0))
+        assertNotNull(strip())
+    }
+
+    @Test fun aVagueFixAtTheDestinationIsNotArrival() {
+        val route = route()
+        val engine = NavigationEngine(route)
+        assertTrue(!engine.update(east.last(), 90.0, accuracyMeters = 80.0).arrived)
+        assertTrue(engine.update(east.last(), 90.0, accuracyMeters = 10.0).arrived)
     }
 }

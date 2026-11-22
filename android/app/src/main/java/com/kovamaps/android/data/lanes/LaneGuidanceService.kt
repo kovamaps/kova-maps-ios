@@ -373,9 +373,9 @@ class LaneGuidanceService(
             try {
                 val text = http.post(endpoint, "data=" + URLEncoder.encode(query, "UTF-8"), "application/x-www-form-urlencoded", timeoutMs = 12_000)
                 val root = json.parseToJsonElement(text) as? JsonObject ?: continue
-                // A 200 that says the query ran out of time or memory is no answer.
-                val remark = (root["remark"] as? JsonPrimitive)?.content?.lowercase()
-                if (remark != null && (remark.contains("error") || remark.contains("timed out") || remark.contains("runtime"))) continue
+                // Overpass adds a remark only when the query did not run to its end, whatever the
+                // wording: a 200 with one is no answer, and is not kept as "no lanes here".
+                if (!(root["remark"] as? JsonPrimitive)?.content.isNullOrBlank()) continue
                 val elements = root["elements"] as? JsonArray ?: continue
                 return Lookup.Answered(approachLanes(elements.mapNotNull { OsmWay.from(it) }, coordinate, bearing))
             } catch (e: CancellationException) {

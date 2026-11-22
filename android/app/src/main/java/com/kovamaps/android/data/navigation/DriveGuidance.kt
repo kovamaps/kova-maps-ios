@@ -47,7 +47,6 @@ class DriveGuidance(
     private var trip: String? = null
     private var tripRoute: Route? = null
     private var outsideTolerance = 0
-    internal val fixesOutsideToleranceForTesting get() = outsideTolerance
 
     /** Call on every fix of a trip, after navigation has worked out its progress. */
     fun onFix(location: Location, mode: TravelMode, route: Route, progress: NavigationEngine.Progress) {
@@ -131,10 +130,10 @@ class DriveGuidance(
     }
 
     companion object {
-        /** How far a fix may sit from the route and still be taken to be on it. */
         /** Fixes in a row outside the tolerance before the car is taken to have left the route for lanes and prefetch. */
         const val FIXES_OUTSIDE_BEFORE_LEAVING = 3
 
+        /** How far a fix may sit from the route and still be taken to be on it. */
         fun matchTolerance(accuracy: Double): Double = if (accuracy < 0) 12.0 else maxOf(12.0, minOf(accuracy, 60.0))
     }
 }

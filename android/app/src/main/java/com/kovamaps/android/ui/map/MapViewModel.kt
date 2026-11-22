@@ -590,7 +590,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun tick(state: NavigationState, location: Location) {
         val engine = engine ?: return
-        val progress = engine.update(location.toLatLng(), location.bearing.toDouble().takeIf { location.hasBearing() })
+        val progress = engine.update(location.toLatLng(), location.bearing.toDouble().takeIf { location.hasBearing() }, location.accuracy.toDouble().takeIf { location.hasAccuracy() })
         val next = state.copy(progress = progress, arrived = progress.arrived || state.arrived)
         _navigation.value = next
         followCamera(next, location)
@@ -708,8 +708,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         _alongRoute.value = emptyList()
         val token = tripToken
         val revision = routeRevision
-        // The new stop comes first; the stops already ahead stay on the trip after it.
-        val stops = listOf(stopC) + engine?.remainingStops().orEmpty()
+        // After the stops already ahead, as on iOS: a stop found further on must not send the
+        // trip past the earlier ones and back.
+        val stops = engine?.remainingStops().orEmpty() + stopC
         viewModelScope.launch {
             val fresh = runCatching { routes.compute(here, dest, nav.mode, intermediates = stops, alternatives = false, avoidTolls = settingsRepo.current.avoidTolls, avoidHighways = settingsRepo.current.avoidHighways, avoidFerries = settingsRepo.current.avoidFerries) }.getOrDefault(emptyList()).firstOrNull()
             // Ended while the route was being worked out: the trip is not brought back.
