@@ -60,9 +60,9 @@ final class ManeuverPairingTests: XCTestCase {
         let (option, coordinates) = route()
         let navigation = NavigationViewModel()
         navigation.start(route: option, destinationName: "X", destinationCoordinate: coordinates[6])
-        navigation.update(with: CLLocation(latitude: 40.6885, longitude: -73.9900))
+        navigation.update(with: .fix(CLLocationCoordinate2D(latitude: 40.6885, longitude: -73.9900), secondsAgo: 9))
         // Now on Dean St, between the two junctions.
-        navigation.update(with: CLLocation(latitude: 40.6890, longitude: -73.9908))
+        navigation.update(with: .fix(CLLocationCoordinate2D(latitude: 40.6890, longitude: -73.9908), secondsAgo: 0))
 
         XCTAssertEqual(navigation.currentStep?.instruction, "Turn right onto Hoyt St")
         XCTAssertEqual(navigation.nextStep?.instruction, "Arrive at the destination")

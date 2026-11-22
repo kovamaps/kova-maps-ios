@@ -61,14 +61,20 @@ final class LiveJourneySimulationTests: XCTestCase {
         XCTAssertGreaterThan(route.travelTime, 0)
         let end = try XCTUnwrap(route.coordinates.last)
         let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        // The replay runs ahead of the wall clock; the trip's clock follows it.
+        var now = Date()
+        navigation.clock = { now }
         navigation.start(route: route, destinationName: "Simulation destination", destinationCoordinate: end)
         var previousDistance = Double.infinity
+        let start = now
         // Include every vertex so a looping/overlapping route can't be skipped by sampling.
         for (index, coordinate) in route.coordinates.enumerated() {
+            now = start.addingTimeInterval(Double(index))
             navigation.update(with: CLLocation(
                 coordinate: coordinate, altitude: 0, horizontalAccuracy: 5,
                 verticalAccuracy: 5, course: -1, speed: speed,
-                timestamp: Date().addingTimeInterval(Double(index))))
+                timestamp: start.addingTimeInterval(Double(index))))
             XCTAssertTrue(navigation.remainingTime.isFinite)
             XCTAssertGreaterThanOrEqual(navigation.remainingDistance, 0)
             XCTAssertLessThanOrEqual(navigation.remainingDistance, previousDistance + 1)
@@ -107,7 +113,7 @@ final class NavigationAccuracyTests: XCTestCase {
         navigation.start(route: route(points), destinationName: "End", destinationCoordinate: destination)
         let away = offset(destination, metresEast: 200)
         navigation.update(with: CLLocation(coordinate: away, altitude: 0,
-            horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: Date()))
+            horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: Date().addingTimeInterval(-8)))
         XCTAssertFalse(navigation.hasArrived)
         XCTAssertFalse(announcements.contains { $0.contains("You have arrived") })
         navigation.update(with: CLLocation(coordinate: destination, altitude: 0,
@@ -238,13 +244,17 @@ final class NavigationAccuracyTests: XCTestCase {
         ]
 
         let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = Date()
+        navigation.clock = { now }
         navigation.start(route: option, destinationName: "Fulton St", destinationCoordinate: coordinates[29])
 
-        navigation.update(with: CLLocation(latitude: coordinates[0].latitude, longitude: coordinates[0].longitude))
+        navigation.update(with: CLLocation(coordinate: coordinates[0], altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: now))
         XCTAssertEqual(navigation.remainingTime, 1_500, accuracy: 40, "The whole walk plus the whole ride")
 
-        // Fourteen of the ride's nineteen point-gaps still ahead.
-        navigation.update(with: CLLocation(latitude: coordinates[15].latitude, longitude: coordinates[15].longitude))
+        // Fourteen of the ride's nineteen point-gaps still ahead, a couple of minutes on.
+        now = now.addingTimeInterval(120)
+        navigation.update(with: CLLocation(coordinate: coordinates[15], altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5, timestamp: now))
         XCTAssertEqual(navigation.remainingTime, 900 * 14.0 / 19.0, accuracy: 60, "Only what's left of the ride")
     }
 

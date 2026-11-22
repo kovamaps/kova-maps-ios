@@ -806,11 +806,13 @@ final class NavigationViewModel {
     /// distance covered since the last, but only when that is more than both fixes' doubt (a
     /// parked car's wander is not speed). With neither, the last speed fades.
     nonisolated static func measuredSpeed(of location: CLLocation, after previous: CLLocation?, last: Double?) -> Double? {
+        // A fix too vague to place the car says nothing about its speed either.
+        guard location.horizontalAccuracy <= poorAccuracy else { return nil }
         if location.speed >= 0, location.speed.isFinite,
            location.speedAccuracy < 0 || location.speedAccuracy <= max(3, location.speed) { return min(location.speed, 70) }
         guard let previous else { return nil }
         let seconds = location.timestamp.timeIntervalSince(previous.timestamp)
-        guard seconds >= 0.2, seconds <= 5 else { return nil }
+        guard seconds >= 0.2, seconds <= outageSeconds else { return nil }
         let moved = location.distance(from: previous)
         let doubt = max(location.horizontalAccuracy, 0) + max(previous.horizontalAccuracy, 0)
         if moved > doubt { return min(moved / seconds, 70) }
@@ -844,9 +846,12 @@ final class NavigationViewModel {
             coast(at: location.timestamp, poorFix: true)
             return
         }
+        // After a long gap with nothing to carry the car along (too slow to dead reckon, or past
+        // the minute), it may be anywhere ahead: the whole route is searched, from the prior.
+        let gap = lastUsableFixAt.map { location.timestamp.timeIntervalSince($0) > Self.outageSeconds } ?? false
         lastUsableFixAt = location.timestamp
         let speed = max(currentSpeed ?? 0, 0)
-        let global = needsGlobalScan || !hasTrustedFix || unmatchedSince.map { now.timeIntervalSince($0) > 5 } == true
+        let global = needsGlobalScan || !hasTrustedFix || gap || unmatchedSince.map { now.timeIntervalSince($0) > 5 } == true
         let sinceTrusted = trustedAt.map { max(0, location.timestamp.timeIntervalSince($0)) } ?? 0
         var context = RouteGeometry.Context(course: credibleCourse(of: location))
         var window: ClosedRange<Double>?
@@ -858,7 +863,8 @@ final class NavigationViewModel {
         } else {
             // From the last trusted position: no further on than the car can have driven, no
             // further back than the fix's doubt (or the dead reckoning it may undo).
-            let reach = max(speed, 5) * sinceTrusted * 1.5 + accuracy + 50
+            // Speed not known yet (fixes that carry none): as far as a car on a fast road.
+            let reach = max(speed, currentSpeed == nil ? 30 : 5) * sinceTrusted * 1.5 + accuracy + 50
             let back = accuracy + 50 + coastedSinceFix
             window = max(0, trustedAlong - back)...min(geometry.total, trustedAlong + reach)
             context.reference = trustedAlong - coastedSinceFix
