@@ -105,6 +105,8 @@ data class RemoteConfig(
         VOICE_GUIDANCE("voice_guidance", false),
         /** The Android Auto screen: the counterpart of the iPhone app's CarPlay switch. */
         ANDROID_AUTO("android_auto", false),
+        /** Toll points and NYC DOT's traffic cameras on a drive. They ask OpenStreetMap and NYC DOT, not our servers. */
+        TOLL_TRAFFIC_CAMERAS("toll_traffic_cameras", false),
     }
 
     /**

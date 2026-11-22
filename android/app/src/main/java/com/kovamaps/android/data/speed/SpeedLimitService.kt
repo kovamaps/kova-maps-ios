@@ -5,6 +5,7 @@ import com.kovamaps.android.data.geo.Geo
 import com.kovamaps.android.data.geo.ServiceRegion
 import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.data.net.HttpFetcher
+import com.kovamaps.android.data.net.Overpass
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -34,7 +35,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.File
-import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
@@ -798,10 +798,10 @@ class SpeedLimitService(
             .joinToString("") { "way(${it.south},${it.west},${it.north},${it.east})[\"maxspeed\"];" }
         if (clauses.isEmpty()) return Answer.nothingToAsk
         val query = "[out:json][timeout:40];($clauses);out tags geom $OVERPASS_ELEMENT_CAP;"
-        // The main server rate-limits and 504s under load, so a second instance gets a turn.
-        for (endpoint in OVERPASS_ENDPOINTS) {
+        // The main server rate-limits and 504s under load, so the other instances get a turn.
+        for (endpoint in Overpass.ENDPOINTS) {
             try {
-                val text = http.post(endpoint, "data=" + URLEncoder.encode(query, "UTF-8"), FORM, timeoutMs = 45_000)
+                val text = http.post(endpoint, Overpass.body(query), FORM, Overpass.HEADERS, timeoutMs = 45_000)
                 val answer = withContext(parsing) {
                     val ways = parseOverpassWays(text) ?: return@withContext null
                     // Counted before filtering: the cap applies to what Overpass sent. A reply
@@ -826,7 +826,7 @@ class SpeedLimitService(
         return try {
             // Overpass answers 429 / 504 under load. That is a failure to consult it, not
             // evidence the road is untagged.
-            val text = http.post(OVERPASS_ENDPOINTS[0], "data=" + URLEncoder.encode(query, "UTF-8"), FORM, timeoutMs = 12_000)
+            val text = http.post(Overpass.ENDPOINTS[0], Overpass.body(query), FORM, Overpass.HEADERS, timeoutMs = 12_000)
             val elements = overpassElements(text) ?: return Lookup.Failed
             // A reply sitting on the limit asked for is a prefix: the car's own road may be in
             // the part that was cut off, so it is not an answer in either direction.
@@ -1109,11 +1109,6 @@ class SpeedLimitService(
         const val SAME_ROAD_DEGREES = 30.0
         /** Map Matching takes at most 100 coordinates per request. */
         const val MAPBOX_MAX_COORDINATES = 100
-
-        private val OVERPASS_ENDPOINTS = listOf(
-            "https://overpass-api.de/api/interpreter",
-            "https://overpass.kumi.systems/api/interpreter",
-        )
 
         /** A limit held in km/h as the whole number a sign in miles (or kilometres) an hour carries. */
         fun inUnits(kph: Int, miles: Boolean): Int = if (miles) (kph * 0.621371).roundToInt() else kph

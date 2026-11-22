@@ -47,11 +47,15 @@ class VoiceGuidance(context: Context) {
         })
     }
 
-    fun speak(text: String) {
+    /**
+     * @param afterCurrent say it once what is being said has finished, instead of cutting it
+     *   off: a camera warning must not swallow the turn it arrives with, nor the other way round.
+     */
+    fun speak(text: String, afterCurrent: Boolean = false) {
         if (muted || !RemoteFlags.allows(RemoteConfig.Feature.VOICE_GUIDANCE)) return
         if (!ready) { pendingText = text; return }
         audioManager.requestAudioFocus(focusRequest)
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), "kova-${System.nanoTime()}")
+        tts.speak(text, if (afterCurrent) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH, Bundle(), "kova-${System.nanoTime()}")
     }
 
     fun shutdown() {

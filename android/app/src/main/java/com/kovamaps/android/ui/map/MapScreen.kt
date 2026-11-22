@@ -120,6 +120,12 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
     val requestedPanel by viewModel.requestedPanel.collectAsStateWithLifecycle()
     val alongRoute by viewModel.alongRoute.collectAsStateWithLifecycle()
     var showAlong by remember { mutableStateOf(false) }
+    val cameras by viewModel.cameras.collectAsStateWithLifecycle()
+    val trafficSignals by viewModel.trafficSignals.collectAsStateWithLifecycle()
+    val cameraAlert by viewModel.cameraAlert.collectAsStateWithLifecycle()
+    val prefs by viewModel.settingsRepo.settings.collectAsStateWithLifecycle()
+    /** The traffic camera whose live picture is open. */
+    var liveCamera by remember { mutableStateOf<com.kovamaps.android.data.cameras.SpeedCamera?>(null) }
     val dark = isSystemInDarkTheme()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
@@ -396,6 +402,17 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                     com.google.maps.android.compose.Marker(state = rememberMarkerStateAt(c.g()), title = selectedPlace.name, zIndex = 3f)
                 }
 
+                // Cameras near the drive as small sign-like tiles, and the lights and stop signs
+                // along it. Only on a driving trip, so the map at rest stays as clean as it was.
+                if (nav != null && nav.mode == TravelMode.DRIVE && !nav.arrived) {
+                    CameraOverlay(
+                        cameras = if (prefs.cameraAlerts) cameras else emptyList(),
+                        signals = trafficSignals,
+                        usesMiles = !com.kovamaps.android.ui.common.Format.usesMetric(),
+                        onOpenLive = { liveCamera = it },
+                    )
+                }
+
                 // Traffic incidents from the shared reports table
                 incidents.forEach { incident -> androidx.compose.runtime.key(incident.id) {
                     MarkerComposable(
@@ -453,7 +470,8 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                 navigation?.let { nav ->
                     val lanes by viewModel.lanes.collectAsStateWithLifecycle()
                     val speedometer by viewModel.speedometer.collectAsStateWithLifecycle()
-                    NavigationHud(nav, onEnd = viewModel::endNavigation, onMute = viewModel::toggleMute, onReport = { showReport = true }, onSearchAlong = { showAlong = true }, lanes = lanes, speedometer = speedometer)
+                    NavigationHud(nav, onEnd = viewModel::endNavigation, onMute = viewModel::toggleMute, onReport = { showReport = true }, onSearchAlong = { showAlong = true }, lanes = lanes, speedometer = speedometer,
+                        cameraAlert = cameraAlert.takeIf { nav.mode == TravelMode.DRIVE && prefs.cameraAlerts })
                     Column(Modifier.align(Alignment.CenterEnd).padding(end = 12.dp)) {
                         FilledIconButton(onClick = viewModel::recenter, colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.surface)) {
                             Icon(Icons.Default.MyLocation, "Recenter", tint = MaterialTheme.colorScheme.primary)
@@ -464,6 +482,9 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
         }
     }
 
+    liveCamera?.let { camera ->
+        ModalBottomSheet(onDismissRequest = { liveCamera = null }) { TrafficCameraSheet(camera, onDone = { liveCamera = null }) }
+    }
     if (showAssistant) {
         ModalBottomSheet(onDismissRequest = { showAssistant = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             AssistantSheet(viewModel.assistant, onOpenPlace = { showAssistant = false; viewModel.open(it) })

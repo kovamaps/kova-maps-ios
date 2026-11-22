@@ -87,7 +87,7 @@ class OkHttpIndoorNetwork(client: OkHttpClient) : IndoorCellNetwork {
         overpass,
         Request.Builder().url(endpoint)
             // Overpass answers 406 to requests that don't identify themselves.
-            .header("User-Agent", "KovaMaps-Android/1.0 (indoor maps)")
+            .header("User-Agent", com.kovamaps.android.data.net.Overpass.USER_AGENT)
             .header("Accept", "*/*")
             .post(FormBody.Builder().add("data", query).build())
             .build(),

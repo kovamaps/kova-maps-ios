@@ -39,7 +39,10 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import com.kovamaps.android.KovaApp
 import com.kovamaps.android.R
+import com.kovamaps.android.data.cameras.CameraAlertCenter
+import com.kovamaps.android.data.cameras.SpeedCameraAlert
 import com.kovamaps.android.data.geo.Geo
+import com.kovamaps.android.data.location.cameraFix
 import com.kovamaps.android.data.location.ageMs
 import com.kovamaps.android.data.location.toLatLng
 import com.kovamaps.android.data.model.LatLng
@@ -352,9 +355,13 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
     private var locationJob: Job? = null
     // The car runs its own trip, so it takes its own speed limit and lane lookups.
     private val guidance = carContext.graph.driveGuidance(lifecycleScope)
+    // Speed, red-light and toll cameras: the one warning the phone's screen shares. While the
+    // car has a trip its voice says it, once, and the car's map gets a banner.
+    private val cameraAlerts = carContext.graph.cameraAlerts
 
     init {
         lifecycle.addObserver(this)
+        cameraAlerts.attach(this, CameraAlertCenter.Surface.CAR, speak = { voice.speak(it, afterCurrent = true) }, onNewAlert = ::showCameraBanner)
         // Redrawn when the limit changes and when the units setting does.
         lifecycleScope.launch {
             kotlinx.coroutines.flow.combine(guidance.speedLimitKph, carContext.graph.settings.settings) { limit, settings ->
@@ -399,8 +406,11 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         showLimit(guidance.speedLimitKph.value)
         // Arrival is spoken once, below, with the destination's name.
         if (!p.arrived) engine.announcement(p, spoken)?.let { voice.speak(it) }
+        // The phone's screen may feed the same fix; the centre judges each fix once.
+        if (!p.arrived) cameraAlerts.update(loc.cameraFix())
         if (p.arrived && !arrived) {
             arrived = true
+            cameraAlerts.detach(this)
             // A route still being worked out is not this trip's any more, and its reply must
             // not touch the arrival: it is dropped by number as well as by `arrived`.
             rerouteRequest++
@@ -512,6 +522,26 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         return CarIcon.Builder(IconCompat.createWithResource(carContext, res)).build()
     }
 
+    /**
+     * "Toll Camera ahead · 0.2 mi" over the car's map, gone by itself after a few seconds: a
+     * glance, not a dialog to dismiss at 60 mph. Hosts older than the alert API get a toast.
+     */
+    private fun showCameraBanner(alert: SpeedCameraAlert) {
+        if (finished || arrived) return
+        val (title, subtitle) = cameraBanner(alert, usesMiles = !Format.usesMetric())
+        val shown = carContext.carAppApiLevel >= 5 && runCatching {
+            carContext.getCarService(AppManager::class.java).showAlert(
+                androidx.car.app.model.Alert.Builder(CAMERA_ALERT_ID, androidx.car.app.model.CarText.create(title), CAMERA_BANNER_MS)
+                    .setSubtitle(androidx.car.app.model.CarText.create(subtitle))
+                    .setIcon(CarIcon.ALERT)
+                    .build(),
+            )
+        }.isSuccess
+        if (!shown) runCatching { CarToast.makeText(carContext, "$title · $subtitle", CarToast.LENGTH_LONG).show() }
+    }
+
+    internal val cameraAlertsForTesting get() = cameraAlerts
+
     /** Closes the car's trip, once: End, the host stopping navigation, and the arrival timer can all ask. */
     private fun finishTrip(byDriver: Boolean = true) {
         if (finished) return
@@ -519,6 +549,7 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         rerouteRequest++
         locationJob?.cancel(); locationJob = null
         guidance.end()
+        cameraAlerts.detach(this)
         renderer.speedLimit = null
         runCatching { navManager.navigationEnded() }
         voice.shutdown()
@@ -534,6 +565,7 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
     override fun onDestroy(owner: LifecycleOwner) {
         locationJob?.cancel(); locationJob = null
         guidance.end()
+        cameraAlerts.detach(this)
         renderer.speedLimit = null
         if (!finished) runCatching { navManager.navigationEnded() }
         finished = true
@@ -543,8 +575,14 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
     companion object {
         /** How long "Arrived" stays on the car screen before the trip closes itself. */
         const val ARRIVED_CARD_MS = 10_000L
+        private const val CAMERA_ALERT_ID = 1
+        const val CAMERA_BANNER_MS = 6_000L
     }
 }
+
+/** The car banner's two lines for a camera coming up: what it is, then how far and (never for a toll) its limit. */
+internal fun cameraBanner(alert: SpeedCameraAlert, usesMiles: Boolean): Pair<String, String> =
+    alert.spokenWarning to alert.carSubtitle(usesMiles)
 
 /**
  * What the car's speed limit sign shows: the posted number in the units the local sign uses

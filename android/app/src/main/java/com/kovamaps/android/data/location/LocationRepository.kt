@@ -71,6 +71,14 @@ class LocationRepository(private val context: Context) {
 
 fun Location.toLatLng() = LatLng(latitude, longitude)
 
+/** This fix as the camera warnings judge it: where, which way, how fast. */
+fun Location.cameraFix() = com.kovamaps.android.data.cameras.SpeedCameraAlertEvaluator.Fix(
+    coordinate = toLatLng(),
+    courseDegrees = bearing.toDouble().takeIf { hasBearing() },
+    speed = if (hasSpeed()) speed.toDouble() else -1.0,
+    timeMs = time,
+)
+
 /**
  * When this fix was taken by the monotonic clock ([android.os.SystemClock.elapsedRealtime]), in
  * milliseconds, or null when it carries no such stamp.

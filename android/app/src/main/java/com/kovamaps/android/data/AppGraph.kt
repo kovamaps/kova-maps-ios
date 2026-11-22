@@ -80,6 +80,18 @@ class AppGraph(context: Context) {
         )
     }
 
+    // Cameras, their warnings and the junction markers: one of each for the phone's trip and the
+    // car's, on the main thread, so an area is fetched once and a warning is said once.
+    private val driveScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val cameras by lazy {
+        com.kovamaps.android.data.cameras.SpeedCameraService(
+            driveScope, http, java.io.File(context.cacheDir, "cameras"),
+            tollsAllowed = { RemoteFlags.allows(RemoteConfig.Feature.TOLL_TRAFFIC_CAMERAS) },
+        )
+    }
+    val cameraAlerts by lazy { com.kovamaps.android.data.cameras.CameraAlertCenter(cameras, enabled = { settings.current.cameraAlerts }) }
+    val trafficSignals by lazy { com.kovamaps.android.data.cameras.TrafficSignalService(driveScope, http, java.io.File(context.cacheDir, "cameras")) }
+
     /** The Transit map's network overlay. Kova Tower's switch off: nothing is fetched; bundled and cached data still draw. */
     val transit by lazy {
         com.kovamaps.android.data.transit.TransitRepository.create(

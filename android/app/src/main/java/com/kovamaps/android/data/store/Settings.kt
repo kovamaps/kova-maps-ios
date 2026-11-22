@@ -23,6 +23,8 @@ data class AppSettings(
     val avoidFerries: Boolean = false,
     val showTraffic: Boolean = false,
     val defaultMode: String = "DRIVE",
+    /** Speed, red-light and toll camera warnings, and the cameras on the driving map. */
+    val cameraAlerts: Boolean = true,
 )
 
 /** User preferences, persisted per device. Read synchronously through [current]. */
@@ -43,6 +45,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
                 avoidFerries = p[FERRIES] ?: false,
                 showTraffic = p[TRAFFIC] ?: false,
                 defaultMode = p[MODE] ?: "DRIVE",
+                cameraAlerts = p[CAMERAS] ?: true,
             )
         }
     }
@@ -59,6 +62,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
                 it[FERRIES] = next.avoidFerries
                 it[TRAFFIC] = next.showTraffic
                 it[MODE] = next.defaultMode
+                it[CAMERAS] = next.cameraAlerts
             }
         }
     }
@@ -71,6 +75,7 @@ class SettingsRepository(context: Context, private val scope: CoroutineScope) {
         private val FERRIES = booleanPreferencesKey("avoid_ferries")
         private val TRAFFIC = booleanPreferencesKey("traffic")
         private val MODE = stringPreferencesKey("default_mode")
+        private val CAMERAS = booleanPreferencesKey("camera_alerts")
 
         /** Set at startup so formatting code without a context can honour the units choice. */
         @Volatile var units: Units = Units.AUTO

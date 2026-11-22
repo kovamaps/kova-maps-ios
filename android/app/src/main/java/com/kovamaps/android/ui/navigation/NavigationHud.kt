@@ -52,6 +52,18 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Toll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.kovamaps.android.data.cameras.SpeedCameraAlert
 import com.kovamaps.android.data.lanes.LaneGuidanceService
 import com.kovamaps.android.data.navigation.DriveGuidance
 import com.kovamaps.android.ui.map.Speedometer
@@ -70,11 +82,13 @@ fun NavigationHud(
     onSearchAlong: () -> Unit = {},
     lanes: DriveGuidance.LaneStrip? = null,
     speedometer: Speedometer? = null,
+    cameraAlert: SpeedCameraAlert? = null,
 ) {
     val progress = state.progress
     Box(Modifier.fillMaxSize()) {
+        Column(Modifier.statusBarsPadding().padding(12.dp)) {
         Surface(
-            Modifier.statusBarsPadding().padding(12.dp).fillMaxWidth(),
+            Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
             color = Color(0xFF0F7A3A),
             contentColor = Color.White,
@@ -115,6 +129,14 @@ fun NavigationHud(
             val strip = lanes?.takeIf { it.isFor(state.route, progress?.nextStep) }?.lanes.orEmpty()
             if (strip.isNotEmpty() && !state.rerouting && !state.arrived) LaneStrip(strip)
             }
+        }
+        // The camera warning, directly under the banner it belongs with. It slides in and out
+        // as the shared warning changes; the bar that is leaving keeps its last words.
+        var shownAlert by remember { mutableStateOf(cameraAlert) }
+        if (cameraAlert != null) shownAlert = cameraAlert
+        AnimatedVisibility(visible = cameraAlert != null && !state.arrived, enter = slideInVertically() + fadeIn(), exit = slideOutVertically() + fadeOut()) {
+            shownAlert?.let { CameraAlertBar(it, Modifier.padding(top = 6.dp)) }
+        }
         }
 
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
@@ -290,6 +312,41 @@ private fun SpeedReadout(speedometer: Speedometer, modifier: Modifier = Modifier
             ) {
                 Text("$speed", color = if (over) KovaRed else MaterialTheme.colorScheme.onSurface, fontSize = 22.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold)
                 Text(speedometer.unit, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, lineHeight = 11.sp)
+            }
+        }
+    }
+}
+
+/**
+ * The camera warning under the turn banner: what kind of camera, how far to its coverage, and
+ * red once the car is inside it. One line, nothing to tap. Tolls get their own wording, and
+ * never a speed to hold.
+ */
+@Composable
+private fun CameraAlertBar(alert: SpeedCameraAlert, modifier: Modifier = Modifier) {
+    val usesMiles = !Format.usesMetric()
+    val title = alert.title
+    val detail = alert.detail(usesMiles)
+    Surface(
+        modifier.fillMaxWidth().semantics(mergeDescendants = true) { contentDescription = "$title, $detail" },
+        shape = RoundedCornerShape(16.dp),
+        color = if (alert.level == SpeedCameraAlert.Level.IN_ZONE) KovaRed else Color(0xFFE07B00),
+        contentColor = Color.White,
+        shadowElevation = 6.dp,
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (alert.camera.type.isToll) Icons.Default.Toll else Icons.Default.CameraAlt, null, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.85f))
+            }
+            // A toll enforces no speed, so it never carries one.
+            alert.camera.formattedLimit(usesMiles)?.takeIf { !alert.camera.type.isToll }?.let { limit ->
+                Text(
+                    limit, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.background(Color.White.copy(alpha = 0.2f), CircleShape).padding(horizontal = 8.dp, vertical = 4.dp),
+                )
             }
         }
     }
