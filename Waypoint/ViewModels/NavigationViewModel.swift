@@ -87,6 +87,7 @@ final class NavigationViewModel {
     @ObservationIgnored private var parallelFromReacquire = false
     /// How far beyond its own doubt each recent fix sat from the route, newest last.
     @ObservationIgnored private var recentExcess: [(time: Date, excess: Double)] = []
+    @ObservationIgnored private var recentOffsets: [(time: Date, offset: Double)] = []
     @ObservationIgnored private var lastFixWasUsable = false
     /// The last credible course, and how much it changed from the one before (a ramp curving).
     @ObservationIgnored private var previousFixCourse: CLLocationDirection?
@@ -571,6 +572,7 @@ final class NavigationViewModel {
         heldOnRouteSince = nil
         heldBaseline = 0
         recentExcess = []
+        recentOffsets = []
         lastFixWasUsable = false
         previousFixCourse = nil
         courseChange = 0
@@ -897,8 +899,10 @@ final class NavigationViewModel {
     /// `origin`: where the request asked to start. An answer that does not start near it was
     /// put on the nearest road the router knows (a car park, a road missing from the map): the
     /// best there is, so taken, never judged stale against the car.
+    /// `checkCourse`: false for an added stop, where an answer starting back the way the car
+    /// came is the router's real answer (the stop is behind; it takes no heading).
     func rerouteVerdict(for candidate: RouteOption, origin: CLLocationCoordinate2D? = nil, askedAt: Date? = nil,
-                        allowSame: Bool = true) -> RerouteVerdict {
+                        allowSame: Bool = true, checkCourse: Bool = true) -> RerouteVerdict {
         guard candidate.coordinates.count > 1 else { return .adopt }
         let fresh = RouteGeometry(candidate.coordinates)
         // Every answer, a stop's included, must start near where the car is now (within what it
@@ -910,7 +914,7 @@ final class NavigationViewModel {
             // A later leg that loops back near the car is no entry to it.
             let age = askedAt.map { max(0, clock().timeIntervalSince($0)) } ?? TripRerouter.fetchTimeout
             let reach = min(fresh.total, max(currentSpeed ?? 0, 5) * (age + 2) + 150)
-            let course = credibleCourse(of: location)
+            let course = checkCourse ? credibleCourse(of: location) : nil
             guard let near = fresh.bestCandidate(for: location.coordinate, within: 0...reach,
                                                  context: RouteGeometry.Context(course: course)),
                   near.offset <= 60 + location.horizontalAccuracy,
@@ -995,11 +999,21 @@ final class NavigationViewModel {
     /// `prescreened`: the fix already passed `LocationManager.screen` (both screens' streams
     /// do), so its jump test is not run twice; the two filters compounding dropped a real
     /// relocation for an extra fix.
-    func update(with location: CLLocation, prescreened: Bool = false) {
+    /// What became of a fix: taken, the same one again (from the other screen), or refused
+    /// (stale, invalid, a jump). The screens skip whatever else they do with a refused fix
+    /// (camera, speed limit, faster-route checks), which would otherwise follow the glitch.
+    enum FixVerdict: Equatable { case taken, duplicate, refused }
+
+    @discardableResult
+    func update(with location: CLLocation, prescreened: Bool = false) -> FixVerdict {
         let now = clock()
-        guard location.horizontalAccuracy >= 0 else { return }
+        guard location.horizontalAccuracy >= 0 else { return .refused }
         // One chronological stream: the same fix from the other screen, or an older one late.
-        if let lastFixAt, location.timestamp <= lastFixAt { return }
+        if let lastFixAt, location.timestamp <= lastFixAt {
+            return location.timestamp == lastFixAt && currentLocation.map {
+                $0.coordinate.latitude == location.coordinate.latitude && $0.coordinate.longitude == location.coordinate.longitude
+            } == true ? .duplicate : .refused
+        }
         let age = now.timeIntervalSince(location.timestamp)
         guard age <= Self.maximumFixAge, age >= -5 else {
             SpeedLimitService.diag("nav drop stale age=\(Int(age))")
@@ -1008,7 +1022,7 @@ final class NavigationViewModel {
             if currentLocation == nil, lastFixAt == nil, location.horizontalAccuracy <= Self.poorAccuracy {
                 currentLocation = location
             }
-            return
+            return .refused
         }
         let previous = lastFixAt == nil ? nil : currentLocation
         var jumped = false
@@ -1027,7 +1041,7 @@ final class NavigationViewModel {
                     rejectedJumps += 1
                     lastRejectedFix = location
                     SpeedLimitService.diag("nav drop jump \(Int(location.distance(from: previous)))m in \(String(format: "%.1f", seconds))s")
-                    return
+                    return .refused
                 }
                 needsGlobalScan = true
                 jumped = true
@@ -1065,6 +1079,7 @@ final class NavigationViewModel {
             previousFixCourse = course
         }
         match(location, now: now)
+        return .taken
     }
 
     /// Further than 70 m/s could have carried the car, plus both fixes' doubt.
@@ -1083,9 +1098,9 @@ final class NavigationViewModel {
         guard location.horizontalAccuracy <= poorAccuracy else {
             guard location.speed >= 0, location.speed.isFinite,
                   location.speedAccuracy < 0 || location.speedAccuracy <= max(3, location.speed) else {
-                // No speed of its own either (a garage's Wi-Fi fix): the last speed fades.
-                let seconds = previous.map { max(0, location.timestamp.timeIntervalSince($0.timestamp)) } ?? 1
-                return last.map { $0 * pow(0.8, min(seconds, 10)) }
+                // No speed of its own either (a tunnel's cell fix): the last speed stands, so
+                // dead reckoning carries on. Stopping is judged from the fixes themselves.
+                return nil
             }
             return min(location.speed, 70)
         }
@@ -1224,7 +1239,10 @@ final class NavigationViewModel {
         // facing more than 45 degrees off the route, and getting further off.
         // Getting further off is judged over the last second or more, not fix to fix: at 5 Hz a
         // side street at 8 m/s adds under two metres a fix.
-        let windowStart = evidence.last { location.timestamp.timeIntervalSince($0.time) >= 0.8 }
+        // From every recent fix, trusted or not (evidence empties on each trusted one).
+        recentOffsets.append((location.timestamp, candidate.offset))
+        recentOffsets.removeAll { location.timestamp.timeIntervalSince($0.time) > 4 }
+        let windowStart = recentOffsets.last { location.timestamp.timeIntervalSince($0.time) >= 0.8 }
         let divergingOff = windowStart.map { (candidate.offset - $0.offset) / max(location.timestamp.timeIntervalSince($0.time), 0.8) > 1.5 } ?? false
         let turningOff = candidate.offset > radius && (angle ?? 0) > 45 && divergingOff
         let clear = candidate.offset - accuracy > Self.offRouteMargin || clearOnAverage || turningOff
@@ -1472,8 +1490,6 @@ final class NavigationViewModel {
         guard ahead > 0.05 else { return }
         coastedSinceFix += ahead
         setProgress(along: trustedAlong + ahead, at: now, provisional: true, route: route, estimated: true)
-        // Carried right to the end of the route (a garage at the destination): the car is
-        // there, and the arrival clock starts.
         for handler in estimateHandlers.values { handler() }
     }
 
@@ -1509,7 +1525,10 @@ final class NavigationViewModel {
         if along < previous - 1 { rollBackSteps(to: along) }
         // A fix that measured the car short of a turn dead reckoning had already passed: the
         // turn goes back on the banner, whatever the carried-forward position says.
-        if let measured { rollBackSteps(to: measured) }
+        // Only for a carried-forward estimate: on an ordinary trusted fix steps follow the same
+        // never-backwards-on-a-wobble rule as the position (a fix lagging at a light used to roll
+        // the step back and say the turn again).
+        if estimated, let measured { rollBackSteps(to: measured) }
         redrawIfMoved(to: position.point, newPoint: movedToNewPoint)
         advanceSteps(of: route, metresLeft: estimated ? (decisionMetresLeft ?? remainingDistance) : remainingDistance)
         checkArrival(of: route, at: time, measuring: !estimated)

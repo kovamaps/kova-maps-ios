@@ -493,7 +493,9 @@ struct MapScreen: View {
             }
             viewModel.onLocationUpdate = { location in
                 if navigationViewModel.isActive {
-                    navigationViewModel.update(with: location)
+                    // A fix the trip refused (a jump, a stale one) goes no further: the camera,
+                    // the speed limit and the faster-route check would otherwise follow it.
+                    guard navigationViewModel.update(with: location) != .refused else { return }
                     if navigationViewModel.travelMode == .automobile {
                         // Looked up where the car is on the route, not at the raw fix: the limits
                         // are stored along the road's centreline, and a fix two lanes over on a

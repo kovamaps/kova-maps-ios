@@ -160,7 +160,7 @@ final class LaneVerificationTests: XCTestCase {
         }.joined(separator: ",")
         let data = Data(#"{"code":"Ok","tracepoints":[\#(snapped)],"matchings":[{"legs":[{"steps":[{"intersections":[\#(node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes))]}]}]}]}"#.utf8)
         XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace)) {
-            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .notMatched)
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive, "retried, not written off for a week")
         }
     }
 
@@ -196,6 +196,18 @@ final class LaneVerificationTests: XCTestCase {
     @MainActor func testApproachEndingAtTheNearCarriagewayIsTheApproach() {
         let approach = way(["turn:lanes": "left|through", "oneway": "yes"], [at(0, 100), at(0, 280)])
         XCTAssertEqual(LaneGuidanceService.approachLanes(in: [approach], at: at(0, 300), travelling: 0, approach: approachIn), "left|through")
+    }
+
+    /// The route's line sitting 13 m from Mapbox's road all the way along a wide avenue (before
+    /// and after the junction alike) is not the other arm.
+    func testUniformTracepointOffsetIsNotAForkMismatch() throws {
+        let turn = rightTurn
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
+        let snapped = trace.path.map { point in
+            #"{"location":[\#(point.longitude),\#(point.latitude + 13.0 / 111_320)]}"#
+        }.joined(separator: ",")
+        let data = Data(#"{"code":"Ok","tracepoints":[\#(snapped)],"matchings":[{"legs":[{"steps":[{"intersections":[\#(node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes))]}]}]}]}"#.utf8)
+        XCTAssertEqual(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace), "mapbox:straight|right*")
     }
 
     /// A row with a blank or unknown lit lane is not drawn or stored.

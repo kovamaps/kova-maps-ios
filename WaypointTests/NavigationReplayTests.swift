@@ -1248,4 +1248,110 @@ final class NavigationReplayTests: XCTestCase {
         XCTAssertEqual(navigation.currentStepIndex, 0, "20 m short of the turn: it is the turn ahead again")
         XCTAssertLessThanOrEqual(spoken.filter { $0 == "Turn right" }.count, 1)
     }
+
+    // MARK: Review round 4 (Opus, Fable)
+
+    /// Stopped 8 m short of a turn (the step has moved on), with fixes wobbling 20-25 m back
+    /// along the road: the turn is said once, not on every wobble.
+    func testLaggingFixesAtALightDoNotRepeatTheTurn() {
+        let path = Path([(0, 0), (1_000, 0)])
+        // "Turn right onto Main" is the maneuver at the end of its step: at 600 m.
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right onto Main", 300, "TURN_RIGHT"), ("Head south", 600, nil),
+                                    ("Arrive", 1_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        var spoken: [String] = []
+        navigation.onAnnouncement = { spoken.append($0) }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(1_000, 0))
+        spoken = []
+        var t = 0.0
+        for e in stride(from: 400.0, through: 592, by: 12) {
+            navigation.update(with: CLLocation(coordinate: at(e, 0), altitude: 0, horizontalAccuracy: 10, verticalAccuracy: 5,
+                                               course: 90, speed: 12, timestamp: now))
+            t += 1; now = base.addingTimeInterval(t)
+        }
+        for e in [572.0, 570, 568, 575, 571] {
+            navigation.update(with: CLLocation(coordinate: at(e, 0), altitude: 0, horizontalAccuracy: 10, verticalAccuracy: 5,
+                                               course: 90, speed: 0, timestamp: now))
+            t += 1; now = base.addingTimeInterval(t)
+        }
+        XCTAssertEqual(spoken.filter { $0 == "Turn right onto Main" }.count, 1, "\(spoken)")
+        XCTAssertEqual(navigation.currentStepIndex, 2)
+    }
+
+    /// A tunnel where the phone hands out vague, speedless cell fixes instead of none: dead
+    /// reckoning carries on at the last speed through them.
+    func testTunnelWithVagueSpeedlessFixesKeepsDeadReckoning() {
+        let path = Path([(0, 0), (4_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 4_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(4_000, 0))
+        navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: now))
+        let before = navigation.remainingDistance
+        for t in 1...30 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(600 + Double(t) * 3, 200), altitude: 0, horizontalAccuracy: 300, verticalAccuracy: 100,
+                                               course: -1, speed: -1, timestamp: now))
+        }
+        XCTAssertEqual(before - navigation.remainingDistance, 600, accuracy: 60, "30 s at 20 m/s")
+    }
+
+    /// A stop added just behind the car on a two-way road: the router (no heading) starts back
+    /// the way the car came. That is its real answer, and it is taken, not asked for again and
+    /// again while the car drives on along its route.
+    func testStopBehindTheCarIsAdopted() async {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        var asked = 0
+        navigation.rerouter.fetch = { [self] request in
+            asked += 1
+            let o = request.origin
+            return RouteOption(coordinates: [o, self.at(300, 0), self.at(300, 50)], travelTime: 100, distanceMeters: 500,
+                               summary: "", transitSteps: [])
+        }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 10, timestamp: now))
+        let original = navigation.route?.id
+        navigation.addStop(at(300, 50))
+        var askedBeforeAdoption: Int?
+        for t in 1...10 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(500 + Double(t) * 10, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: 10, timestamp: now))
+            for _ in 0..<3 { await Task.yield() }
+            if askedBeforeAdoption == nil, navigation.route?.id != original { askedBeforeAdoption = asked }
+        }
+        XCTAssertNotEqual(navigation.route?.id, original, "the stop's route was taken")
+        XCTAssertEqual(askedBeforeAdoption, 1, "taken on the first answer, not asked again and again")
+        XCTAssertTrue(navigation.pendingStops.isEmpty)
+    }
+
+    /// A jump the trip refuses is reported as refused, so the screens skip it too.
+    func testRefusedFixIsReported() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        let first = CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                               course: 90, speed: 20, timestamp: now)
+        XCTAssertEqual(navigation.update(with: first), .taken)
+        XCTAssertEqual(navigation.update(with: first), .duplicate, "the other screen's copy")
+        now = now.addingTimeInterval(1)
+        XCTAssertEqual(navigation.update(with: CLLocation(coordinate: at(1_900, 400), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                                          course: 90, speed: 20, timestamp: now)), .refused)
+    }
 }

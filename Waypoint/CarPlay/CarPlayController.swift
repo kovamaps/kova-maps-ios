@@ -578,7 +578,9 @@ final class CarPlayController: NSObject {
             return
         }
         // The phone's screen may feed the same fix; the shared trip takes each fix once.
-        navigation.update(with: location)
+        // A fix the trip refused (a jump, a stale one) goes no further: the map, the speed limit
+        // and the camera warnings would otherwise follow the glitch.
+        guard navigation.update(with: location) != .refused else { return }
         follow(location)
         refreshSpeedLimit(at: location)
         // The phone's screen may feed the same fix; the centre judges each fix once.

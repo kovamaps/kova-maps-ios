@@ -58,6 +58,9 @@ final class TripRerouter {
     @ObservationIgnored private var queuedTrip = -1
     /// The queued request may be left alone when its answer is the route already driven.
     @ObservationIgnored private var queuedKeep = false
+    /// Stale answers in a row for one chain of requests (an added stop, a refresh).
+    @ObservationIgnored private var staleChain = 0
+    @ObservationIgnored private var staleChainTrip = -1
     /// Longest a route request may take before it counts as failed: the car is moving on.
     nonisolated static let fetchTimeout: TimeInterval = 10
     @ObservationIgnored private weak var owner: NavigationViewModel?
@@ -109,6 +112,7 @@ final class TripRerouter {
 
     private func run(_ reason: Reason, offRoute wasOffRoute: Bool? = nil, keepIfUnchanged: Bool = false) {
         guard let navigation = owner else { return }
+        if staleChainTrip != navigation.tripGeneration { staleChain = 0; staleChainTrip = navigation.tripGeneration }
         let offRoute = wasOffRoute ?? (reason == .offRoute)
         // A stop to route through is never "unchanged".
         let mayKeep = keepIfUnchanged && reason == .offRoute && navigation.pendingStops.isEmpty
@@ -154,16 +158,20 @@ final class TripRerouter {
                 self.queuedTrip = generation
             } else if live, navigation.tripGeneration == generation {
                 let verdict = route.map {
-                    navigation.rerouteVerdict(for: $0, origin: request.origin, askedAt: started, allowSame: mayKeep)
+                    navigation.rerouteVerdict(for: $0, origin: request.origin, askedAt: started, allowSame: mayKeep,
+                                              checkCourse: reason != .stopAdded)
                 } ?? .adopt
                 if route != nil, verdict == .stale, reason == .stopAdded || !mayKeep {
                     // For a place the car has left: asked again from where it is now, with the
                     // same stops, on the same schedule as any stale answer (at once, then after
                     // five seconds); after the third, the stops come off and it is said.
                     SpeedLimitService.diag("reroute answer stale (\(reason)), asking again")
-                    let attempt = navigation.staleAnswers + 1
-                    navigation.keptCurrentRoute(.stale)
+                    // Counted per chain of requests here (a trusted fix between answers must not
+                    // reset it, or a stop behind the car loops for ever).
+                    self.staleChain += 1
+                    let attempt = self.staleChain
                     if attempt >= 3 {
+                        self.staleChain = 0
                         self.fail(reason, offRoute: offRoute, taking: carried, from: navigation)
                     } else {
                         let delay: TimeInterval = attempt == 1 ? 0 : 5
@@ -174,11 +182,13 @@ final class TripRerouter {
                         }
                     }
                 } else if route != nil, verdict != .adopt {
+                    self.staleChain = 0
                     // The car was never really off it (the same route), or the answer is for
                     // where it was (stale; asked again at once).
                     SpeedLimitService.diag("reroute kept current route: \(verdict)")
                     navigation.keptCurrentRoute(verdict)
                 } else if let route {
+                    self.staleChain = 0
                     navigation.rerouteAdopted()
                     navigation.confirm(stops: carried)
                     self.lastApplied = reason

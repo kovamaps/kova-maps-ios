@@ -486,7 +486,10 @@ final class LaneGuidanceService {
         let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         if mapboxRequests[junction.cacheKey]?.token == token {
             mapboxRequests[junction.cacheKey] = nil
-            if case .failed = result {} else if !Task.isCancelled { mapboxAnswers[junction.cacheKey] = (result, Self.uptime) }
+            if case .failed = result {} else if !Task.isCancelled {
+                mapboxAnswers = mapboxAnswers.filter { Self.uptime - $0.value.at < 600 }
+                mapboxAnswers[junction.cacheKey] = (result, Self.uptime)
+            }
         }
         return result
     }
@@ -1033,19 +1036,22 @@ final class LaneGuidanceService {
         if let trace, let points = decoded.tracepoints {
             guard points.count == trace.path.count else { throw MapboxLaneError.inconclusive }
             let geometry = RouteGeometry(trace.path)
-            var usable = 0
+            // How far each point was moved when matched. The route's own line can sit 8-15 m from
+            // Mapbox's road all along a wide road, so the test is relative: past the junction,
+            // points moved more than 10 m further than before it mean Mapbox followed the other
+            // arm of a fork. That is retried, not written off for a week.
+            var before: [Double] = [], after: [Double] = []
             for (index, sent) in trace.path.enumerated() {
-                guard let along = geometry.bestCandidate(for: sent)?.along, along > trace.pivotAlong + 20 else { continue }
-                guard let matched = points[index], matched.location.count == 2 else { continue }
-                usable += 1
-                let snapped = CLLocation(latitude: matched.location[1], longitude: matched.location[0])
-                if snapped.distance(from: CLLocation(latitude: sent.latitude, longitude: sent.longitude)) > 12 {
-                    throw MapboxLaneError.notMatched
-                }
+                guard let along = geometry.bestCandidate(for: sent)?.along,
+                      let matched = points[index], matched.location.count == 2 else { continue }
+                let moved = CLLocation(latitude: matched.location[1], longitude: matched.location[0])
+                    .distance(from: CLLocation(latitude: sent.latitude, longitude: sent.longitude))
+                if along < trace.pivotAlong - 10 { before.append(moved) } else if along > trace.pivotAlong + 20 { after.append(moved) }
             }
-            // Points dropped where the arms part prove nothing either way: not this arm's lanes
-            // until shown (two matched points past the junction at least).
-            if usable < 2 { throw MapboxLaneError.inconclusive }
+            // Points dropped where the arms part prove nothing either way.
+            guard after.count >= 2 else { throw MapboxLaneError.inconclusive }
+            let baseline = before.isEmpty ? 0 : before.sorted()[before.count / 2]
+            if after.contains(where: { $0 - baseline > 10 }) { throw MapboxLaneError.inconclusive }
         }
         let node = all[k].intersection
         // The ways in and out must be the route's: a node on the other carriageway, or the
