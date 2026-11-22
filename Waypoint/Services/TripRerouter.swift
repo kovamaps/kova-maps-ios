@@ -73,10 +73,17 @@ final class TripRerouter {
     /// `keepIfUnchanged`: an off-route request from the trip itself. If the answer's first few
     /// hundred metres are the route already being driven, or it starts somewhere the car no
     /// longer is, the trip keeps its route without a word.
-    func request(_ reason: Reason, keepIfUnchanged: Bool = false, retrying: Bool = false) {
+    /// `offRoute`: carried by a scheduled retry, so a stop request that absorbed an off-route
+    /// one is still judged (and fails) as off the route.
+    func request(_ reason: Reason, keepIfUnchanged: Bool = false, retrying: Bool = false, offRoute: Bool? = nil) {
         guard let navigation = owner, navigation.isActive, !navigation.hasAnnouncedArrival else { return }
-        // A fresh request (not a scheduled retry) supersedes any retry still waiting.
-        if !retrying { staleChainToken = UUID() }
+        // A fresh request (not a scheduled retry) supersedes any retry still waiting, and
+        // starts its own count of no-fix retries.
+        if !retrying {
+            staleChainToken = UUID()
+            noFixRetries = 0
+        }
+        let asOffRoute = offRoute ?? (reason == .offRoute)
         // One at a time. This one runs when the one in flight is done, with whatever the
         // trip's stops are by then.
         if isRunning {
@@ -84,18 +91,18 @@ final class TripRerouter {
             // since been replaced must not reroute the trip that replaced it.
             if !isQueued || queuedTrip != navigation.tripGeneration {
                 queuedReason = reason
-                queuedOffRoute = reason == .offRoute
+                queuedOffRoute = asOffRoute
                 queuedKeep = keepIfUnchanged
             } else {
                 if reason == .stopAdded { queuedReason = .stopAdded }
-                if reason == .offRoute { queuedOffRoute = true }
+                if asOffRoute { queuedOffRoute = true }
                 queuedKeep = queuedKeep && keepIfUnchanged
             }
             isQueued = true
             queuedTrip = navigation.tripGeneration
             return
         }
-        run(reason, keepIfUnchanged: keepIfUnchanged)
+        run(reason, offRoute: asOffRoute, keepIfUnchanged: keepIfUnchanged)
     }
 
     /// Stops that could not be added without a route ever being tried or finished: no trip
@@ -180,7 +187,7 @@ final class TripRerouter {
                             try? await Task.sleep(for: .seconds(5))
                             guard let self, self.staleChainToken == token, let navigation = self.owner,
                                   navigation.tripGeneration == generation else { return }
-                            self.request(reason, keepIfUnchanged: keepIfUnchanged, retrying: true)
+                            self.request(reason, keepIfUnchanged: keepIfUnchanged, retrying: true, offRoute: offRoute)
                         }
                     }
                 } else if route != nil, verdict == .stale, reason == .stopAdded || !mayKeep {
@@ -205,7 +212,7 @@ final class TripRerouter {
                             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
                             guard let self, self.staleChainToken == token, let navigation = self.owner,
                                   navigation.tripGeneration == generation else { return }
-                            self.request(reason, keepIfUnchanged: keepIfUnchanged, retrying: true)
+                            self.request(reason, keepIfUnchanged: keepIfUnchanged, retrying: true, offRoute: offRoute)
                         }
                     }
                 } else if route != nil, verdict != .adopt {
