@@ -6,6 +6,16 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 77 - 2026-11-22
+
+### Added
+- Toll gantries and plazas, NYC DOT traffic cameras with a live picture, camera alerts on CarPlay, sign-style camera markers.
+- Stop signs drawn as a STOP octagon, with an ALL WAY plate at all-way stops.
+
+### Fixed
+- During a trip the Mapbox wordmark and (i) sit in the screen's bottom-right corner on the Duo, not ~110pt in from it.
+- The road-name pill sits just above the trip bar instead of 50pt up, clear of the wordmark.
+
 ## [1.0.0] build 76 - 2026-11-22
 
 ### Fixed

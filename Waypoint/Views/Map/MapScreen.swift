@@ -1086,6 +1086,10 @@ struct MapScreen: View {
     /// Wide enough for the search page to sit beside the map rather than over it.
     private var isWideLayout: Bool { screenWidth >= 600 }
 
+    /// Room kept right of the road-name pill on a phone for the Mapbox wordmark (about 85pt,
+    /// 44pt in from the edge during a trip) and a small gap.
+    private static let roadPillLogoClearance: CGFloat = 136
+
     /// Edge margin for floating controls on a wide window, clear of the display's rounded corners.
     private static let wideCornerInset: CGFloat = 28
 
@@ -3328,8 +3332,13 @@ struct MapScreen: View {
                         if directionsViewModel.mode == .automobile, !isCameraUserControlled, fasterRoute == nil,
                            !isTripListExpanded, let road = currentRoad.name {
                             RoadNamePill(name: road)
-                                // Clear of the Mapbox wordmark and (i), which sit just above the bar.
-                                .padding(.bottom, 50)
+                                // Down by the trip bar. The Mapbox wordmark and (i) sit in the
+                                // bottom-right corner during a trip, so on a phone the pill
+                                // centres in the space left of them; on a wide window it is in
+                                // the leading column, nowhere near them.
+                                .padding(.bottom, 8)
+                                .padding(.leading, isWideLayout ? 0 : 12)
+                                .padding(.trailing, isWideLayout ? 0 : Self.roadPillLogoClearance)
                                 .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .transition(.opacity)
