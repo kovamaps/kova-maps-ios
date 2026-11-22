@@ -8,6 +8,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -48,14 +50,16 @@ class SyncCoordinator(
     val isConfigured: Boolean get() = backend.isConfigured
 
     /**
-     * Who is signed in, and which sign-in this is. The number goes up every time the person
-     * changes (in, out, or someone else), so the same person signing out and back in is a new
-     * sign-in too: a pass belongs to the sign-in it started under, not to an account id.
+     * Who is signed in, and which sign-in this is. The number goes up every time the session
+     * changes (in, out, someone else, or the same person signed in afresh), so the same person
+     * signing out and back in is a new sign-in too: a pass belongs to the sign-in it started
+     * under, not to an account id. [sessionKey] is the backend's own name for that session
+     * ([AuthSession.key]); a refreshed token keeps it.
      */
-    private class SignIn(val account: Account?, val generation: Long)
+    private class SignIn(val account: Account?, val sessionKey: String?, val generation: Long)
 
     /** Written only with [accountLock] held; read from anywhere. */
-    @Volatile private var signIn = SignIn(null, 0)
+    @Volatile private var signIn = SignIn(null, null, 0)
 
     /**
      * Held to change who is signed in, and by a pass from its last check of the sign-in to the
@@ -66,19 +70,20 @@ class SyncCoordinator(
     private val accountLock = Mutex()
 
     /**
-     * Makes [next] the signed-in account. Call with [accountLock] held. A different person (or
-     * nobody) is a new generation, which also ends the retry the old one was waiting on.
-     * Returns whether a new person is now signed in.
+     * Makes [next] the signed-in session. Call with [accountLock] held. A different session (or
+     * none) is a new generation, which also ends the retry the old one was waiting on and takes
+     * the old one's error off the screen. Returns whether a new session is now signed in.
      */
-    private fun changeAccount(next: Account?): Boolean {
-        val changed = next?.id != signIn.account?.id
+    private fun changeAccount(next: AuthSession?): Boolean {
+        val changed = next?.account?.id != signIn.account?.id || next?.key != signIn.sessionKey
         if (changed) {
-            signIn = SignIn(next, signIn.generation + 1)
+            signIn = SignIn(next?.account, next?.key, signIn.generation + 1)
             synchronized(retryLock) { retry?.cancel(); retry = null }
+            if (_status.value is Status.Error) _status.value = Status.Idle
         } else {
-            signIn = SignIn(next, signIn.generation)
+            signIn = SignIn(next?.account, next?.key, signIn.generation)
         }
-        _account.value = next
+        _account.value = next?.account
         return changed && next != null
     }
 
@@ -93,8 +98,10 @@ class SyncCoordinator(
             backend.sessionStatus.collect { status ->
                 when (status) {
                     is SessionStatus.Authenticated -> {
-                        val next = backend.currentAccount()
-                        val isNewSignIn = accountLock.withLock { changeAccount(next) }
+                        // Read with the lock held, and from the backend as it is now, not from
+                        // the event: by the time the lock is free (a pass may be pushing) the
+                        // session this event announced may already have been replaced.
+                        val isNewSignIn = accountLock.withLock { changeAccount(backend.currentSession()) }
                         // Asked for, never waited for: this collector has to stay free to hear
                         // the next sign-in or sign-out while a pull hangs, or the pass in the
                         // air would go on believing in an account that has already left.
@@ -148,7 +155,11 @@ class SyncCoordinator(
         }
     }
 
-    suspend fun signOut() {
+    /**
+     * Runs to its end whatever happens to the caller: the wait for the lock can be as long as a
+     * push, and a sheet closed during it must not leave the person signed in after all.
+     */
+    suspend fun signOut() = withContext(NonCancellable) {
         // Under the lock, so a pass in the middle of its writes finishes them first and none
         // starts them after: the base cleared here is not saved back by a pass still in the air.
         accountLock.withLock {
@@ -254,6 +265,17 @@ class SyncCoordinator(
     /** Whether [started] is still the sign-in. Asked after every wait and before every write. */
     private fun isCurrent(started: SignIn): Boolean = signIn.generation == started.generation
 
+    /**
+     * Whether the backend's session, as it is this moment, is the one [started] was made from.
+     * The coordinator only learns of a new session when its collector hears of it, which is
+     * after the backend already holds it: until then [isCurrent] still says yes. So the writes
+     * also ask the backend itself, with [accountLock] held.
+     */
+    private fun backendHolds(started: SignIn): Boolean {
+        val session = backend.currentSession() ?: return false
+        return session.account.id == started.account?.id && session.key == started.sessionKey
+    }
+
     private suspend fun pass(started: SignIn): PassEnd {
         val account = started.account ?: return PassEnd.STOPPED
         _status.value = Status.Syncing
@@ -275,6 +297,10 @@ class SyncCoordinator(
             accountLock.withLock {
                 // One account's places must never be written into the lists of the next.
                 if (!isCurrent(started)) return paused()
+                // Nor under a session the backend no longer holds, though nobody has been told
+                // yet: what was pulled was pulled for the old one, and a push would go out with
+                // the new one's token. The collector's turn comes next and asks for a pass.
+                if (!backendHolds(started)) return paused()
                 // The switch may have gone off while the base was being read. Nothing has
                 // been written yet, so the pass stops whole: no merge into the lists either.
                 if (!allowed) return paused()
@@ -293,8 +319,17 @@ class SyncCoordinator(
             _status.value = Status.Idle
             throw e
         } catch (e: Exception) {
-            _status.value = Status.Error(e.message ?: "Sync failed")
-            return PassEnd.FAILED
+            // A failure belongs to the sign-in it happened under. With the lock held, so the
+            // answer cannot change between the check and the status: one that has since left
+            // (or been replaced in the backend, unheard as yet) shows no error to whoever is here.
+            return accountLock.withLock {
+                if (isCurrent(started) && backendHolds(started)) {
+                    _status.value = Status.Error(e.message ?: "Sync failed")
+                    PassEnd.FAILED
+                } else {
+                    paused()
+                }
+            }
         }
     }
 

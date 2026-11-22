@@ -7,6 +7,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlin.math.abs
 import kotlin.math.cos
@@ -49,14 +52,18 @@ data class TransitLine(
     /** "RRGGBB" as the agency publishes it, or null. */
     val color: String? = null,
     val mode: String = "rail",
-    /** `[[longitude, latitude], ...]` */
-    val path: List<List<Double>> = emptyList(),
+    /**
+     * `[[longitude, latitude], ...]`, each point kept as it came: a point that is not a pair of
+     * numbers (a null, a word, a bare number) must cost the line that one point, not every
+     * other. Read as numbers, one malformed point failed the whole row and the line vanished.
+     */
+    val path: List<JsonElement> = emptyList(),
 ) {
     val key: String get() = "$agency:$lineId"
 
     /**
-     * The path as the stretches that can be drawn, built once. A pair with fewer than two
-     * numbers is not a point, and neither is one that is not a place on Earth (a latitude of
+     * The path as the stretches that can be drawn, built once. Anything that is not a list
+     * starting with two numbers is not a point, and neither is one that is not a place on Earth (a latitude of
      * 2,854, the two numbers swapped the wrong way for the western hemisphere): drawn, it would
      * send the line off across the map. The line is cut there, never closed up: the points
      * either side of a bad one were not neighbours, and joining them would draw track where
@@ -70,12 +77,19 @@ data class TransitLine(
             if (run.size >= 2) add(run)
             run = ArrayList()
         }
-        for (pair in path) {
-            if (pair.size >= 2 && TransitNetwork.isUsable(pair[1], pair[0])) run.add(LatLng(pair[1], pair[0])) else close()
+        for (element in path) {
+            val pair = element as? JsonArray
+            val longitude = pair?.getOrNull(0).number()
+            val latitude = pair?.getOrNull(1).number()
+            if (longitude != null && latitude != null && TransitNetwork.isUsable(latitude, longitude)) run.add(LatLng(latitude, longitude)) else close()
         }
         close()
     }
 }
+
+/** A JSON number as a Double; null for a string (even one of digits), a null, a list or an object. */
+private fun JsonElement?.number(): Double? =
+    (this as? JsonPrimitive)?.takeIf { !it.isString }?.doubleOrNull
 
 /** Where a feature is backed by data that only exists for one area. */
 object TransitRegion {

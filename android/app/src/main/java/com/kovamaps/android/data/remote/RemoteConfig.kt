@@ -525,10 +525,20 @@ data class RemoteMessage(
 
         /**
          * One page of the messages request: the usable rows, how many rows came back at all,
-         * and the place of the last row that has one (usable as a message or not), which is
-         * where the next page starts.
+         * and the place of every row that has one (usable as a message or not), in the order
+         * the server sent them. The last of them is where the next page starts.
          */
-        data class Page(val messages: List<RemoteMessage>, val rows: Int, val last: MessageCursor? = null, val first: MessageCursor? = null)
+        data class Page(val messages: List<RemoteMessage>, val rows: Int, val places: List<MessageCursor> = emptyList()) {
+            val first: MessageCursor? get() = places.firstOrNull()
+            val last: MessageCursor? get() = places.lastOrNull()
+
+            /**
+             * Whether every row with a place lies strictly after [cursor]: the test of a page
+             * asked for after it. All of them, not the two ends: a page whose ends are in range
+             * can still carry a row from before the cursor in its middle.
+             */
+            fun liesAfter(cursor: MessageCursor): Boolean = places.all { it.isAfter(cursor) }
+        }
 
         /** Usable rows, oldest first. Anything that is not a list of rows gives no messages. */
         fun parse(text: String): List<RemoteMessage> = parsePage(text)?.messages.orEmpty()
@@ -536,22 +546,27 @@ data class RemoteMessage(
         /** Null when the reply is not a list of rows at all. */
         fun parsePage(text: String): Page? {
             val rows = runCatching { Json.parseToJsonElement(text) }.getOrNull() as? JsonArray ?: return null
-            val messages = rows.mapNotNull { row ->
-                val obj = row as? JsonObject ?: return@mapNotNull null
-                RemoteMessage(
-                    id = obj["id"].string()?.let(::uuid) ?: return@mapNotNull null,
-                    title = obj["title"].string() ?: return@mapNotNull null,
-                    body = obj["body"].string() ?: return@mapNotNull null,
-                    level = RemoteConfig.level(obj["level"].string()),
-                    url = obj["url"].string()?.let(RemoteConfig::webUrl),
-                    createdAt = obj["created_at"].string()?.let(RemoteConfig::date) ?: Instant.EPOCH,
-                )
-            }.distinctBy { it.id }.sortedBy { it.createdAt }
             fun place(row: JsonElement): MessageCursor? {
                 val obj = row as? JsonObject ?: return null
                 return MessageCursor.of(obj["created_at"].string(), obj["id"].string())
             }
-            return Page(messages, rows.size, last = rows.asReversed().firstNotNullOfOrNull(::place), first = rows.firstNotNullOfOrNull(::place))
+            // A row is shown only when it has a place in the list: a real date and a real id.
+            // One whose `created_at` cannot be read has no known order, so it can neither be
+            // sorted among the others nor be checked against the place a page was asked after.
+            // It still counts as a row received.
+            val messages = rows.mapNotNull { row ->
+                val obj = row as? JsonObject ?: return@mapNotNull null
+                val at = place(row) ?: return@mapNotNull null
+                RemoteMessage(
+                    id = at.id,
+                    title = obj["title"].string() ?: return@mapNotNull null,
+                    body = obj["body"].string() ?: return@mapNotNull null,
+                    level = RemoteConfig.level(obj["level"].string()),
+                    url = obj["url"].string()?.let(RemoteConfig::webUrl),
+                    createdAt = RemoteConfig.date(at.createdAt) ?: return@mapNotNull null,
+                )
+            }.distinctBy { it.id }.sortedBy { it.createdAt }
+            return Page(messages, rows.size, places = rows.mapNotNull(::place))
         }
 
         /** The messages not yet shown on this device, in the order given (oldest first). */

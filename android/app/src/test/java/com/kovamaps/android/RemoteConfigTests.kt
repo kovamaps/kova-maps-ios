@@ -444,9 +444,13 @@ class RemoteConfigTests {
         assertEquals("an unknown level is info", RemoteConfig.Level.INFO, messages[2].level)
         assertNull("only http(s) links", messages[2].url)
         for (notRows in listOf("not json", "", "{}", "null")) assertTrue(RemoteMessage.parse(notRows).isEmpty())
-        // A row with no readable date sorts first rather than being lost.
-        val undated = RemoteMessage.parse("""[{"id":"0e1c2b3a-0000-4000-8000-000000000009","title":"t","body":"b","created_at":"??"}]""" )
-        assertEquals(Instant.EPOCH, undated.single().createdAt)
+        // A row with no readable date has no place in the list: it is not shown, and still counts as a row.
+        for (date in listOf(""""created_at":"??"""", """"created_at":null""", """"created_at":7""", """"x":1""")) {
+            val undated = RemoteMessage.parsePage("""[{"id":"0e1c2b3a-0000-4000-8000-000000000009","title":"t","body":"b",$date}]""")!!
+            assertTrue(date, undated.messages.isEmpty())
+            assertEquals(date, 1, undated.rows)
+            assertTrue(date, undated.places.isEmpty())
+        }
     }
 
     @Test fun shownMessagesAreSkippedAndTheListKeepsTheLast500() {
@@ -1452,6 +1456,55 @@ class RemoteConfigTests {
         relaunched.refresh()
         advanceUntilIdle()
         assertTrue(relaunched.state.value.pendingMessages.isEmpty())
+    }
+
+    @Test fun aContinuationPageWithARowFromBeforeTheCursorInItsMiddleIsNotAnAnswer() = runTest {
+        // The first 20 are shown, so the walk asks for the rows after the 20th.
+        val shown = (1..20).joinToString(",", transform = ::rowId)
+        fun secondPage(middle: String) = (listOf(row(21), middle) + (23..40).map { row(it) }).joinToString(",", "[", "]")
+        // Both ends of the second page lie after the cursor. One row in its middle does not:
+        // an old row, the cursor's own row, or a row at the cursor's instant with a smaller id.
+        val atCursorInstantSmallerId = """{"id":"${rowId(3)}","title":"Same instant","body":"b","created_at":"${Instant.parse("2026-11-01T00:00:00Z").plusSeconds(20 * 60L)}"}"""
+        for (stray in listOf(row(5, "Old news"), row(20), atCursorInstantSmallerId)) {
+            var calls = 0
+            val transport = FakeTransport().apply {
+                messages = { if (calls++ == 0) (1..20).joinToString(",", "[", "]") { row(it) } else secondPage(stray) }
+            }
+            val service = service(transport, FakeStorage(RemoteConfigService.KEY_SHOWN_MESSAGES to shown))
+            service.refresh()
+            advanceUntilIdle()
+            assertEquals(2, transport.messageCalls)
+            assertEquals(rowId(20), transport.cursors[1]?.id)
+            assertTrue("nothing is shown from a page that strays before its cursor: $stray", service.state.value.pendingMessages.isEmpty())
+        }
+        // The same page with every row in range is an answer.
+        var calls = 0
+        val transport = FakeTransport().apply {
+            messages = { if (calls++ == 0) (1..20).joinToString(",", "[", "]") { row(it) } else secondPage(row(22)) }
+        }
+        val service = service(transport, FakeStorage(RemoteConfigService.KEY_SHOWN_MESSAGES to shown))
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals((21..40).map { "M$it" }, service.state.value.pendingMessages.map { it.title })
+    }
+
+    @Test fun aRowWithAnUnreadableDateIsCountedAndNotShown() = runTest {
+        // A full first page, all shown, whose 7th row has a broken date: still 20 rows, so the
+        // walk goes on from the last row that has a place.
+        val shown = (1..20).joinToString(",", transform = ::rowId)
+        val broken = """{"id":"${rowId(99)}","title":"Undated","body":"b","created_at":"yesterday"}"""
+        var calls = 0
+        val transport = FakeTransport().apply {
+            messages = {
+                if (calls++ == 0) ((1..6).map { row(it) } + broken + (8..20).map { row(it) }).joinToString(",", "[", "]")
+                else "[${row(21)},$broken,${row(22)}]"
+            }
+        }
+        val service = service(transport, FakeStorage(RemoteConfigService.KEY_SHOWN_MESSAGES to shown))
+        service.refresh()
+        advanceUntilIdle()
+        assertEquals("the undated row counted towards a full page", 2, transport.messageCalls)
+        assertEquals(listOf("M21", "M22"), service.state.value.pendingMessages.map { it.title })
     }
 
     @Test fun aFailedLaterPageKeepsTheCardsAlreadyWaiting() = runTest {

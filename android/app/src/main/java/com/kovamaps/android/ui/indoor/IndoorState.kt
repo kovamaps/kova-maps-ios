@@ -289,17 +289,30 @@ class IndoorState(
     /** A Google building as far as it can be told apart from another; see [googleBuildingKey] and [sameGoogleBuilding]. */
     private data class GoogleBuilding(val where: String, val names: String, val anchor: LatLng)
 
-    /** The mapped outline [point] is inside, if any of the loaded ones holds it. */
-    private fun outlineAt(point: LatLng): IndoorFeature.Key? =
-        loadedFeatures.firstOrNull {
-            it.kind == IndoorFeature.Kind.FOOTPRINT && it.coordinates.size >= 4 && IndoorPlanner.contains(it.coordinates, point)
-        }?.key
+    /**
+     * The mapped outline [point] belongs to, of the loaded ones: the one it is inside, or else
+     * the one it is within [GOOGLE_FOCUS_SLACK] of, when there is exactly one such. The outline
+     * is OpenStreetMap's and the building Google's, and the two do not trace one wall to the
+     * metre, so a point a few steps outside the line is still that building's. Between two
+     * outlines that are both that close (terminals side by side) it cannot be told whose the
+     * point is, and the answer is none.
+     *
+     * The one rule for every question of "whose building is this point in": whether Google has
+     * a building at the terminal on screen ([googleFocusedAtTerminal]), whether the building in
+     * focus is the one a picked row is in ([googleBuildingIsAt]), and whether a remembered
+     * floor's building is the one in focus ([sameGoogleBuilding]). With a stricter rule for the
+     * last two, a focus point accepted as the terminal's from just outside its line was then
+     * treated as being in no building at all, and a row or a remembered floor further into the
+     * terminal than the no-outline distance was never matched to it.
+     */
+    private fun outlineAt(point: LatLng): IndoorFeature.Key? = outlineOf(loadedFeatures, point)
 
     /**
-     * Whether two focus points belong to one building, as far as that can be known. Inside two
-     * different mapped outlines they do not, however close. Inside the same outline they do, up
-     * to [far] apart. With no outline to go by (nothing of ours mapped there, or a point just
-     * outside it) only [near] counts: beyond that it could as well be the building next door.
+     * Whether two focus points belong to one building, as far as that can be known. In two
+     * different mapped outlines ([outlineAt]) they do not, however close. In the same outline
+     * they do, up to [far] apart. With no outline to go by (nothing of ours mapped there, or a
+     * point beyond the margin, or between two outlines) only [near] counts: beyond that it
+     * could as well be the building next door.
      */
     private fun oneBuilding(a: LatLng, b: LatLng, near: Double, far: Double): Boolean {
         val apart = Geo.distance(a, b)
@@ -545,7 +558,8 @@ class IndoorState(
      * Whether the Google building in focus is the one at [target]. A building is in focus
      * because it was under the middle of the map when it gained focus, so that point
      * ([googleAnchor]) is the building's, and it must be one building's with the row's:
-     * within [PENDING_FLOOR_REACH] of it, or inside the same mapped outline.
+     * within [PENDING_FLOOR_REACH] of it, or in the same mapped outline ([outlineAt], so a
+     * focus point a few metres outside the terminal's line still counts as in it).
      *
      * The camera being at the row is not enough. A flight to a row in the next terminal arrives
      * before Google has moved its focus there, and the levels we hold then are still those of
@@ -696,7 +710,8 @@ class IndoorState(
      * the key is only right once both have.
      *
      * A building counts as dealt with ([restoredKey]) only once this has actually looked up
-     * its floor and, where there was one to put back, put it back. An activation that fails
+     * its floor and, where there was one to put back, either seen from the map itself that it
+     * is the floor showing or put it back. An activation that fails
      * leaves the building not dealt with, and it is tried again the next time this is called
      * for it: at Google's next focus or level event, or when a cell's contents are committed.
      * A camera move alone does not try again.
@@ -731,12 +746,23 @@ class IndoorState(
             // Our own plan is drawing: Google's floors are not on screen to be changed. Not
             // marked as dealt with, so the handover back to Google's plan schedules this again.
             if (!googleIndoorEnabled || snapshot.ownPlanFallback) return@launch
-            // Marked before the switch, so the level event the switch itself causes is not taken for a new visit.
-            restoredKey = current
             val index = googleChoices.filter { sameGoogleBuilding(it.building, current) }
-                .minByOrNull { Geo.distance(it.building.anchor, current.anchor) }?.index ?: return@launch
-            if (index !in googleLevels.indices || googleActiveKey == index.toString()) return@launch
-            // Not switched: the building is not dealt with after all.
+                .minByOrNull { Geo.distance(it.building.anchor, current.anchor) }?.index
+            // Nothing to put back, or a floor this building does not have: dealt with.
+            if (index == null || index !in googleLevels.indices) { restoredKey = current; return@launch }
+            // The floor showing is asked of the map, not taken from what the last level event
+            // said: Google can change floor (back to its default, on regaining focus) with that
+            // event still on its way, and the building must not count as dealt with because of
+            // a floor that is no longer the one on screen.
+            val showing = runCatching { google?.activeIndex() }.getOrNull()
+            if (showing == index) {
+                if (googleActiveKey != index.toString()) googleActiveKey = index.toString()
+                restoredKey = current
+                return@launch
+            }
+            // Marked before the switch, so the level event the switch itself causes is not
+            // taken for a new visit; taken back if the floor was not switched after all.
+            restoredKey = current
             if (!activateGoogle(index, remember = false) && restoredKey == current) restoredKey = null
         }
     }
@@ -813,9 +839,11 @@ class IndoorState(
     /**
      * Whether Google has a building in focus at the terminal on screen: it holds levels, and
      * the building they belong to gained focus with the middle of the map inside the
-     * terminal's outline ([googleAnchor]), or within [GOOGLE_FOCUS_SLACK] of it. The outline is
-     * OpenStreetMap's and the building Google's, and the two do not trace one wall to the
-     * metre: a focus point a few steps outside the line is still this terminal's.
+     * terminal's outline ([googleAnchor]), or within [GOOGLE_FOCUS_SLACK] of it and of no other
+     * outline. The outline is OpenStreetMap's and the building Google's, and the two do not
+     * trace one wall to the metre: a focus point a few steps outside the line is still this
+     * terminal's, unless it is inside the terminal next door or as close to that one's line.
+     * This is [outlineAt]'s rule, the same one picks and remembered floors go by.
      *
      * The one test for both directions, so they cannot disagree: our plan stands in only while
      * this is false, and is handed back only once it is true.
@@ -824,7 +852,12 @@ class IndoorState(
         val ctx = context ?: return false
         if (!ctx.hasFootprint || googleLevels.isEmpty()) return false
         val anchor = googleAnchor ?: return false
-        return IndoorPlanner.contains(ctx.boundary, anchor) || IndoorPlanner.boundaryDistance(ctx.boundary, anchor) <= GOOGLE_FOCUS_SLACK
+        if (IndoorPlanner.contains(ctx.boundary, anchor)) return true
+        if (IndoorPlanner.boundaryDistance(ctx.boundary, anchor) > GOOGLE_FOCUS_SLACK) return false
+        // Beside this terminal's line. Its own outline is among the loaded ones, so the point
+        // is this terminal's exactly when the rule names it; null is "between two".
+        val mine = ctx.identity.footprint ?: return true
+        return outlineAt(anchor) == mine
     }
 
     /**
@@ -1256,6 +1289,21 @@ class IndoorState(
         /** Metres the person must move before a followed map moves with them. */
         const val FOLLOW_STEP = 3.0
         const val ARRIVAL_HOLD_MS = 1_500L
+
+        /** [outlineAt] over [features]: the outline holding [point], else the only one within [GOOGLE_FOCUS_SLACK] of it. */
+        internal fun outlineOf(features: List<IndoorFeature>, point: LatLng): IndoorFeature.Key? {
+            var beside: IndoorFeature.Key? = null
+            var besideSeveral = false
+            for (feature in features) {
+                if (feature.kind != IndoorFeature.Kind.FOOTPRINT || feature.coordinates.size < 4) continue
+                if (IndoorPlanner.contains(feature.coordinates, point)) return feature.key
+                if (IndoorPlanner.boundaryDistance(feature.coordinates, point) <= GOOGLE_FOCUS_SLACK) {
+                    if (beside != null && beside != feature.key) besideSeveral = true
+                    beside = feature.key
+                }
+            }
+            return beside.takeIf { !besideSeveral }
+        }
 
         /**
          * The venue and the building for one camera position, decided together.

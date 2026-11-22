@@ -177,8 +177,8 @@ object TransitPlanner {
     /**
      * Two sources' stops in reach as one list: nearest first, at most [limit], of which at most
      * [firstLimit] from [first]. Both lists come nearest first and uncut. The stops both sources
-     * carry are found first, among all of them, and each is counted once, as [first]'s record;
-     * only then is the cap applied, so a repeat never costs a nearer stop its place.
+     * carry are found first and each is counted once, as [first]'s record; only then is the
+     * cap applied, so a repeat never costs a nearer stop its place.
      *
      * Which stops are one stop is decided one to one, by name and place: a pair with the same
      * name within [SAME_STOP_METERS] of each other is one stop, and each stop can be in one
@@ -194,19 +194,31 @@ object TransitPlanner {
      * meet either: each source's are under its own prefix.) Two candidates that do arrive with
      * one key are still drawn once, as [first]'s, because a key is one marker on the map.
      *
-     * A stop of [first] left out by [firstLimit] stands for nothing: its twin in [second] is
-     * then an ordinary stop of [second] and takes a place by its distance like any other, so a
+     * A stop of [first] left out by [firstLimit] stands for nothing and takes no part in the
+     * pairing at all: it cannot claim a stop of [second] that a kept stop of [first] would
+     * otherwise stand for (which would draw that station twice), and its own twin in [second]
+     * is an ordinary stop of [second] that takes a place by its distance like any other, so a
      * station both sources carry is never lost to both.
+     *
+     * A pair is one stop under [limit] too, placed by the nearer of its two records. The two
+     * are up to [SAME_STOP_METERS] apart, so [limit] can fall between them: were [second]'s
+     * record simply struck out for having a twin, the nearer half of the pair would be gone
+     * and the farther left out by the cap, and the station would not be drawn at all. So
+     * [second]'s record gives way only when [first]'s is in fact drawn, which is whenever
+     * either of them is in reach of the cap.
      */
     internal fun unique(first: List<Candidate>, second: List<Candidate>, limit: Int, firstLimit: Int = limit): List<Candidate> {
         if (second.isEmpty()) return first.take(minOf(limit, firstLimit))
         if (first.isEmpty()) return second.take(limit)
-        // For each of [second]'s stops, the stop of [first] it repeats, or -1.
+        // [first] is nearest first, so its cap keeps exactly its first [firstLimit]. Nothing
+        // past them is looked at again.
+        val ours = if (first.size > firstLimit) first.subList(0, maxOf(firstLimit, 0)) else first
+        // For each of [second]'s stops, the stop of [ours] it repeats, or -1.
         val repeats = IntArray(second.size) { -1 }
-        val firstByKey = HashMap<String, Int>()
-        first.forEachIndexed { index, dot -> firstByKey.putIfAbsent(dot.key, index) }
-        val keyed = BooleanArray(first.size)
-        second.forEachIndexed { index, dot -> firstByKey[dot.key]?.let { repeats[index] = it; keyed[it] = true } }
+        val oursByKey = HashMap<String, Int>()
+        ours.forEachIndexed { index, dot -> oursByKey.putIfAbsent(dot.key, index) }
+        val keyed = BooleanArray(ours.size)
+        second.forEachIndexed { index, dot -> oursByKey[dot.key]?.let { repeats[index] = it; keyed[it] = true } }
 
         val openByName = HashMap<String, MutableList<Int>>()
         second.forEachIndexed { index, dot ->
@@ -214,7 +226,7 @@ object TransitPlanner {
         }
         class Twin(val ours: Int, val theirs: Int, val metres: Double)
         val twins = ArrayList<Twin>()
-        first.forEachIndexed { index, dot ->
+        ours.forEachIndexed { index, dot ->
             if (dot.name.isBlank() || keyed[index]) return@forEachIndexed
             for (other in openByName[dot.name.lowercase()].orEmpty()) {
                 val metres = Geo.distance(dot.position, second[other].position)
@@ -223,24 +235,33 @@ object TransitPlanner {
         }
         // Closest pairs first; the sort is stable, so equal distances go by the lists' own order.
         twins.sortBy { it.metres }
-        val paired = BooleanArray(first.size)
+        val paired = BooleanArray(ours.size)
         for (twin in twins) {
             if (paired[twin.ours] || repeats[twin.theirs] >= 0) continue
             paired[twin.ours] = true
             repeats[twin.theirs] = twin.ours
         }
-        // [first] is nearest first, so its cap keeps exactly its first [firstLimit]. A repeat
-        // of one of those is not drawn; a repeat of one past the cap is, in its place.
-        val ours = if (first.size > firstLimit) first.subList(0, firstLimit) else first
-        val others = second.filterIndexed { index, _ -> repeats[index] < 0 || repeats[index] >= firstLimit }
 
-        // Both are nearest first already; at equal distances [first]'s stop stays ahead.
+        // Where each of [ours] stands in the queue for [limit]: its own distance, or that of
+        // the record of [second] it stands for when that one is nearer.
+        val reach = DoubleArray(ours.size) { ours[it].distance }
+        var moved = false
+        second.forEachIndexed { index, dot ->
+            val mine = repeats[index]
+            if (mine >= 0 && dot.distance < reach[mine]) { reach[mine] = dot.distance; moved = true }
+        }
+        val queue = if (moved) ours.indices.sortedBy { reach[it] } else ours.indices.toList()
+        val others = second.filterIndexed { index, _ -> repeats[index] < 0 }
+
+        // Both are nearest first; at equal distances [first]'s stop stays ahead.
         val out = ArrayList<Candidate>(minOf(limit, ours.size + others.size))
         var a = 0
         var b = 0
-        while (out.size < limit && (a < ours.size || b < others.size)) {
-            out += if (b >= others.size || (a < ours.size && ours[a].distance <= others[b].distance)) ours[a++] else others[b++]
+        while (out.size < limit && (a < queue.size || b < others.size)) {
+            out += if (b >= others.size || (a < queue.size && reach[queue[a]] <= others[b].distance)) ours[queue[a++]] else others[b++]
         }
+        // A stop that came in on its twin's distance goes back to where its own puts it.
+        if (moved) out.sortBy { it.distance }
         return out
     }
 

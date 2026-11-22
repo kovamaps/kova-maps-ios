@@ -31,6 +31,13 @@ class SyncNotConfigured : Exception("Accounts are off: SUPABASE_URL / SUPABASE_A
 data class Account(val id: String, val email: String?, val displayName: String?, val provider: String?)
 
 /**
+ * The session the backend holds right now: who it is for, and [key], which names this one
+ * sign-in. The key stays the same through every token refresh and is different after signing
+ * out and in again, even as the same person.
+ */
+data class AuthSession(val account: Account, val key: String)
+
+/**
  * The one file that knows a concrete backend exists: Supabase Auth for sign-in and the
  * `sync_snapshots` and `traffic_reports` tables from `supabase/schema.sql`.
  *
@@ -62,7 +69,17 @@ open class SupabaseBackend(config: AppConfig) {
 
     open val sessionStatus: Flow<SessionStatus> get() = client?.auth?.sessionStatus ?: emptyFlow()
 
-    open fun currentAccount(): Account? = client?.auth?.currentUserOrNull()?.toAccount()
+    open fun currentAccount(): Account? = currentSession()?.account
+
+    /**
+     * The session as the SDK holds it at this moment, not as its status flow last reported it:
+     * the flow is heard a little later, on whoever collects it.
+     */
+    open fun currentSession(): AuthSession? {
+        val session = client?.auth?.currentSessionOrNull() ?: return null
+        val user = session.user ?: return null
+        return AuthSession(user.toAccount(), sessionKey(session.accessToken, user.lastSignInAt?.toString()))
+    }
 
     /** The signed-in user's bearer token for plain REST calls, or null when signed out. */
     open fun accessToken(): String? = client?.auth?.currentAccessTokenOrNull()
@@ -169,6 +186,21 @@ open class SupabaseBackend(config: AppConfig) {
     private fun JsonObject.noop() = Unit
 
     companion object {
+        /**
+         * What names one sign-in. Supabase puts the session's own id in every access token it
+         * issues for it (the `session_id` claim), refreshed tokens included. A token without
+         * one falls back to when the user last signed in, which a refresh does not move either.
+         */
+        fun sessionKey(accessToken: String, lastSignInAt: String?): String {
+            val claim = runCatching {
+                val payload = accessToken.split('.').getOrNull(1) ?: return@runCatching null
+                val text = String(java.util.Base64.getUrlDecoder().decode(payload), Charsets.UTF_8)
+                ((Json.parseToJsonElement(text) as? JsonObject)?.get("session_id") as? kotlinx.serialization.json.JsonPrimitive)
+                    ?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+            return claim?.let { "session:$it" } ?: "signed-in:${lastSignInAt.orEmpty()}"
+        }
+
         /** Accepts a bare host, a full URL, or the mangled forms a config file can produce. */
         fun projectUrl(raw: String): String? {
             var host = raw.trim()
