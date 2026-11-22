@@ -103,7 +103,10 @@ struct RouteDotMotion: Equatable, Sendable {
     /// Full speed for this long after a fix, then fading to nothing: through a short tunnel
     /// the dot coasts on, and in a long one it comes to rest instead of running away.
     static let coastSeconds = 1.6
-    static let restSeconds = 5.0
+    /// 2.5 s, as the phone's predictor: further ahead, a car braking between sparse fixes is
+    /// drawn well past where it stops. Through a tunnel the trip's dead reckoning supplies new
+    /// positions, so the dot need not run on by itself.
+    static let restSeconds = 2.5
 
     /// Where the car should be `age` seconds after a fix at `fixS` doing `speed`: the distance
     /// covered at full speed, then at the fading speed.

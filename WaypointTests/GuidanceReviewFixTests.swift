@@ -133,6 +133,37 @@ final class LaneVerificationTests: XCTestCase {
         XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace))
     }
 
+    /// A one-way street, then a two-way one 25 m on where the route turns: two junctions.
+    /// The first street's row is not the second's, though the first is one-way.
+    func testOneWayThenTwoWayDoNotShareARow() throws {
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let exit = (1...15).map { at(-Double($0) * 20, 300) }
+        let junction = at(0, 300)
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
+        let lanes = #"[{"valid":true,"active":true,"indications":["straight","left"]},{"valid":true,"indications":["straight"]}]"#
+        let data = response([
+            node(at(0, 275), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: lanes, entry: [true, true, false, false]),
+            node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [true, true, false, true]),
+        ])
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: junction, trace: trace))
+    }
+
+    /// A shallow fork: Mapbox matched the trace onto the other arm (its points snapped well
+    /// away from where they were sent past the junction). Not this arm's lanes.
+    func testSiblingArmMatchIsNotMatched() throws {
+        let turn = rightTurn
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
+        let snapped = trace.path.enumerated().map { index, point -> String in
+            // Past the junction the snapped points sit 25 m north of those sent.
+            let shift = index > trace.path.count / 2 + 1 ? 25.0 / 111_320 : 0
+            return #"{"location":[\#(point.longitude),\#(point.latitude + shift)]}"#
+        }.joined(separator: ",")
+        let data = Data(#"{"code":"Ok","tracepoints":[\#(snapped)],"matchings":[{"legs":[{"steps":[{"intersections":[\#(node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes))]}]}]}]}"#.utf8)
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .notMatched)
+        }
+    }
+
     /// A row with a blank or unknown lit lane is not drawn or stored.
     func testUnrenderableMapboxRowsAreRejected() {
         XCTAssertTrue(LaneGuidanceService.isRenderable("mapbox:straight|straight*|right"))

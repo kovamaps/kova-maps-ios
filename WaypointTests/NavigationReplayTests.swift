@@ -823,7 +823,8 @@ final class NavigationReplayTests: XCTestCase {
     /// is still ahead.
     func testLateFixAfterCoastingDoesNotPassAStop() {
         let path = Path([(0, 0), (4_000, 0)])
-        var r = route(path, steps: [("Head east", 0, nil), ("Arrive", 4_000, nil)])
+        // "Turn right" is made at 1,000 m, where the stop also is.
+        var r = route(path, steps: [("Turn right", 0, "TURN_RIGHT"), ("Head south", 1_000, nil), ("Arrive", 4_000, nil)])
         r.stopIndices = [r.coordinates.firstIndex { CLLocation(latitude: $0.latitude, longitude: $0.longitude)
             .distance(from: CLLocation(latitude: at(1_000, 0).latitude, longitude: at(1_000, 0).longitude)) < 6 }!]
         let navigation = NavigationViewModel()
@@ -843,6 +844,7 @@ final class NavigationReplayTests: XCTestCase {
         // A fix stamped at 8 s (960 m, short of the stop), delivered at 12 s.
         fix(960, stamped: 8, arriving: 12)
         XCTAssertEqual(navigation.remainingStops.count, 1, "the fix itself is short of the stop")
+        XCTAssertEqual(navigation.currentStepIndex, 0, "nor is the turn passed on an estimate")
     }
 
     /// Stopped near the end on vague fixes, then credibly moving again: the arrival clock
@@ -1020,5 +1022,65 @@ final class NavigationReplayTests: XCTestCase {
         XCTAssertNotNil(firstReroute)
         // The first fix beyond the snap radius facing off the route, then three seconds of them.
         XCTAssertLessThanOrEqual((firstReroute ?? 99) - 50, 6, "within a few seconds of the turn at 50 s")
+    }
+
+    // MARK: Review round 3 (Sol)
+
+    /// A wrong turn at 5 Hz: a perpendicular street at 8 m/s adds under 2 m a fix, and is
+    /// still caught by direction.
+    func testWrongTurnAtFiveHertzReroutes() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let drive = Path([(0, 0), (400, 0), (400, 400)])
+        let fixes = trace(drive, speed: { _ in 8 }, hz: 5, duration: 70)
+        var firstReroute: Double?
+        _ = replay(r, fixes) { t, navigation in
+            if firstReroute == nil, navigation.offRouteRerouteCount > 0 { firstReroute = t }
+        }
+        XCTAssertNotNil(firstReroute)
+        XCTAssertLessThanOrEqual((firstReroute ?? 99) - 50, 8)
+    }
+
+    /// Passing the destination on the street alongside: a raw fix within 40 m of it that the
+    /// matcher refused is not arrival. Nor is one stopped reading followed by silence.
+    func testArrivalNeedsTrustedProximityOrASustainedStop() {
+        let path = Path([(0, 0), (500, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 500, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.rerouter.fetch = { _ in nil }
+        // The pin sits 45 m off the end of the route, beside it.
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(500, 45))
+        navigation.update(with: CLLocation(coordinate: at(480, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 10, timestamp: now))
+        XCTAssertLessThan(navigation.remainingDistance, 30)
+        XCTAssertFalse(navigation.hasAnnouncedArrival)
+        // The street alongside, past the pin: 40 m north, facing west (against the route).
+        for t in 1...3 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(500 - Double(t) * 10, 40), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 270, speed: 10, timestamp: now))
+            XCTAssertFalse(navigation.hasAnnouncedArrival, "refused fixes beside the destination (at \(t))")
+        }
+        // One stopped reading, then nothing for 20 s.
+        let garage = NavigationViewModel()
+        garage.coastsAutomatically = false
+        garage.clock = { now }
+        garage.start(route: r, destinationName: "End", destinationCoordinate: at(500, 0))
+        now = base.addingTimeInterval(100)
+        garage.update(with: CLLocation(coordinate: at(455, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                       course: 90, speed: 3, timestamp: now))
+        for t in 1...10 {
+            now = base.addingTimeInterval(100 + Double(t))
+            garage.update(with: CLLocation(coordinate: at(470, 40), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
+                                           course: -1, courseAccuracy: -1, speed: 3, speedAccuracy: 0.5, timestamp: now))
+        }
+        now = base.addingTimeInterval(111)
+        garage.update(with: CLLocation(coordinate: at(470, 40), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
+                                       course: -1, courseAccuracy: -1, speed: 0, speedAccuracy: 0.5, timestamp: now))
+        for t in stride(from: 112.0, through: 135, by: 0.5) { now = base.addingTimeInterval(t); garage.coast(at: now) }
+        XCTAssertFalse(garage.hasAnnouncedArrival, "one stopped reading, then silence")
     }
 }

@@ -132,10 +132,10 @@ final class TripRerouter {
             avoidFerries: avoidsFerries(), blocked: blocked())
         Task { [weak self] in
             guard let self else { return }
-            let started = Date()
+            let started = self.owner?.clock() ?? Date()
             let route = await Self.withTimeout(Self.fetchTimeout) { await self.fetch(request) }
             self.isRunning = false
-            SpeedLimitService.diag("reroute answer \(reason) \(route == nil ? "none" : "route") in \(String(format: "%.1f", Date().timeIntervalSince(started)))s")
+            SpeedLimitService.diag("reroute answer \(reason) \(route == nil ? "none" : "route") in \(String(format: "%.1f", (self.owner?.clock() ?? Date()).timeIntervalSince(started)))s")
             guard let navigation = self.owner else { return }
             let live = navigation.isActive && !navigation.hasAnnouncedArrival
             // For the trip it was asked for, still under way. Anything else is dropped
@@ -153,8 +153,22 @@ final class TripRerouter {
                 self.isQueued = true
                 self.queuedTrip = generation
             } else if live, navigation.tripGeneration == generation {
-                let verdict = route.map { mayKeep ? navigation.rerouteVerdict(for: $0, origin: request.origin) : .adopt } ?? .adopt
-                if route != nil, verdict != .adopt {
+                let verdict = route.map {
+                    navigation.rerouteVerdict(for: $0, origin: request.origin, askedAt: started, allowSame: mayKeep)
+                } ?? .adopt
+                if route != nil, verdict == .stale, reason == .stopAdded || !mayKeep {
+                    // For a place the car has left: asked again from where it is now, with the
+                    // same stops (they are still waiting for a route).
+                    SpeedLimitService.diag("reroute answer stale (\(reason)), asking again")
+                    navigation.keptCurrentRoute(.stale)
+                    if !self.isQueued || self.queuedTrip != generation {
+                        self.queuedReason = reason
+                        self.queuedOffRoute = offRoute
+                        self.queuedKeep = keepIfUnchanged
+                    }
+                    self.isQueued = true
+                    self.queuedTrip = generation
+                } else if route != nil, verdict != .adopt {
                     // The car was never really off it (the same route), or the answer is for
                     // where it was (stale; asked again at once).
                     SpeedLimitService.diag("reroute kept current route: \(verdict)")

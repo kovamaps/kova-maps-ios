@@ -578,7 +578,7 @@ final class CarPlayController: NSObject {
             return
         }
         // The phone's screen may feed the same fix; the shared trip takes each fix once.
-        navigation.update(with: location, prescreened: true)
+        navigation.update(with: location)
         follow(location)
         refreshSpeedLimit(at: location)
         // The phone's screen may feed the same fix; the centre judges each fix once.

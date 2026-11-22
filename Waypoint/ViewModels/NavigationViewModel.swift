@@ -93,6 +93,9 @@ final class NavigationViewModel {
     @ObservationIgnored private var courseChange: Double = 0
     /// Stale reroute answers in a row; the second waits instead of asking at once.
     @ObservationIgnored private var staleAnswers = 0
+    /// Held on the route after a same-route answer: since when, and the gap then.
+    @ObservationIgnored private var heldOnRouteSince: Date?
+    @ObservationIgnored private var heldBaseline: Double = 0
     @ObservationIgnored private var lastRerouteFailureSaid = Date.distantPast
     /// Counts geometry swaps, so a cache keyed on the line can be keyed cheaply.
     private(set) var geometryRevision = 0
@@ -104,6 +107,7 @@ final class NavigationViewModel {
     @ObservationIgnored private var evidence: [Evidence] = []
     @ObservationIgnored private var parallelBaseline: Double = 0
     @ObservationIgnored private var slowNearEndSince: Date?
+    @ObservationIgnored private var slowNearEndLast: Date?
     @ObservationIgnored private var coastTask: Task<Void, Never>?
     /// Called when dead reckoning moves the car between fixes, so the screens can move their
     /// cameras without waiting for a fix that is not coming (a tunnel).
@@ -438,8 +442,14 @@ final class NavigationViewModel {
     /// the fixes' accuracy: a parking garage at the destination never gets a fix within 50 m.
     var hasArrived: Bool {
         guard isActive, remainingDistance < 30 else { return false }
-        if let since = slowNearEndSince, clock().timeIntervalSince(since) >= 10 { return true }
-        guard let location = currentLocation,
+        let now = clock()
+        // Stopped for ten seconds: stopped samples spanning the dwell, the latest recent, so a
+        // single slow reading followed by silence does not count.
+        if let since = slowNearEndSince, let last = slowNearEndLast,
+           last.timeIntervalSince(since) >= 10, now.timeIntervalSince(last) <= 5 { return true }
+        // Close to the destination by a fresh fix the matcher trusted: not a raw one on the
+        // street alongside, nor an old one.
+        guard untrustedStreak == 0, let location = currentLocation, now.timeIntervalSince(location.timestamp) <= 5,
               location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 50 else { return false }
         return location.distance(from: CLLocation(latitude: destinationCoordinate.latitude, longitude: destinationCoordinate.longitude)) < 40
     }
@@ -521,9 +531,12 @@ final class NavigationViewModel {
         isSnapped = false
         offRouteStreak = 0
         slowNearEndSince = nil
+        slowNearEndLast = nil
         estimateTimestamp = nil
         rejectedJumps = 0
         untrustedStreak = 0
+        heldOnRouteSince = nil
+        heldBaseline = 0
         recentExcess = []
         lastFixWasUsable = false
         previousFixCourse = nil
@@ -850,26 +863,29 @@ final class NavigationViewModel {
     /// `origin`: where the request asked to start. An answer that does not start near it was
     /// put on the nearest road the router knows (a car park, a road missing from the map): the
     /// best there is, so taken, never judged stale against the car.
-    func rerouteVerdict(for candidate: RouteOption, origin: CLLocationCoordinate2D? = nil) -> RerouteVerdict {
-        guard !geometry.isEmpty, candidate.coordinates.count > 1 else { return .adopt }
+    func rerouteVerdict(for candidate: RouteOption, origin: CLLocationCoordinate2D? = nil, askedAt: Date? = nil,
+                        allowSame: Bool = true) -> RerouteVerdict {
+        guard candidate.coordinates.count > 1 else { return .adopt }
         let fresh = RouteGeometry(candidate.coordinates)
-        let startsAtOrigin = origin.map { o in
-            CLLocation(latitude: o.latitude, longitude: o.longitude)
-                .distance(from: CLLocation(latitude: candidate.coordinates[0].latitude, longitude: candidate.coordinates[0].longitude)) <= 60
-        } ?? true
-        if startsAtOrigin, let location = currentLocation, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= Self.poorAccuracy {
+        // Every answer, a stop's included, must start near where the car is now (within what it
+        // can have driven since asking), facing its way. The third stale answer in a row is
+        // taken anyway: the router has nothing nearer (a car park, a road missing from the map).
+        if staleAnswers < 2, let location = currentLocation, location.horizontalAccuracy >= 0, location.horizontalAccuracy <= Self.poorAccuracy {
             // The car must be near the start of the answer: within what it can have driven
             // since asking (the fetch takes ten seconds at most), facing the way it runs there.
             // A later leg that loops back near the car is no entry to it.
-            let reach = min(fresh.total, max(currentSpeed ?? 0, 5) * (TripRerouter.fetchTimeout + 2) + 150)
+            let age = askedAt.map { max(0, clock().timeIntervalSince($0)) } ?? TripRerouter.fetchTimeout
+            let reach = min(fresh.total, max(currentSpeed ?? 0, 5) * (age + 2) + 150)
             let course = credibleCourse(of: location)
             guard let near = fresh.bestCandidate(for: location.coordinate, within: 0...reach,
                                                  context: RouteGeometry.Context(course: course)),
                   near.offset <= 60 + location.horizontalAccuracy,
                   course.map({ RouteGeometry.angle($0, near.course) < 135 }) ?? true else { return .stale }
         }
+        guard allowSame, !geometry.isEmpty else { return .adopt }
+        // The first 400 m, or all of a shorter answer (an identical short one is still the same).
         let length = min(400, fresh.total)
-        guard length >= 300 else { return .adopt }
+        guard length >= 50 else { return .adopt }
         let window = max(0, trustedAlong - 150)...min(geometry.total, trustedAlong + 2_500)
         var metres = 0.0
         while metres <= length {
@@ -889,23 +905,20 @@ final class NavigationViewModel {
         switch verdict {
         case .stale:
             // Asked again at once the first time; a second stale answer in a row waits five
-            // seconds, so a car moving where no road starts (a car park) is not a request loop.
+            // seconds, so a car moving where no road starts (a car park) is not a request loop;
+            // the third is taken.
             staleAnswers += 1
             lastRerouteRequest = staleAnswers >= 2 ? now.addingTimeInterval(5 - 15) : .distantPast
         case .same, .adopt:
             staleAnswers = 0
-            // The router puts the car on this route: the gap to it is GPS bias, so the car is
-            // held on the route as a parallel offset (moving on, with lanes and dead reckoning)
-            // rather than left unsnapped. If the gap then grows (a ramp diverging), the offset
-            // ends and the trip may ask again after eight seconds, from the fix itself.
-            if let last = evidence.last {
-                isParallelOffset = true
-                parallelFromReacquire = true
-                parallelBaseline = evidence.map(\.offset).max() ?? last.offset
-                parallelSince = last.time
-                reacquiredAt = last.time
-                snappedAtReacquire = true
-            }
+            // The router puts the car on this route. That is not evidence enough to trust the
+            // fixes beside it (the car may be on a frontage road the router snapped back): the
+            // car is held on the route by dead reckoning at its speed, an estimate that passes
+            // no stop, for up to a minute, until fixes match on their own or the gap grows. The
+            // trip may ask again after eight seconds.
+            heldOnRouteSince = evidence.last?.time ?? now
+            heldBaseline = evidence.map(\.offset).max() ?? 0
+            evidence = []
             offRouteStreak = 0
             untrustedStreak = 0
             isSnapped = true
@@ -1072,8 +1085,10 @@ final class NavigationViewModel {
                 let speed = currentSpeed ?? 0
                 if Self.hasCredibleSpeed(location), speed < 1 {
                     if slowNearEndSince == nil { slowNearEndSince = location.timestamp }
+                    slowNearEndLast = location.timestamp
                 } else if Self.hasCredibleSpeed(location) || speed >= 1 {
                     slowNearEndSince = nil
+                    slowNearEndLast = nil
                 }
             }
             checkArrival(of: route, at: location.timestamp, measuring: false)
@@ -1129,8 +1144,11 @@ final class NavigationViewModel {
         let clearOnAverage = recentExcess.count >= 3 && recentExcess.reduce(0, +) / Double(recentExcess.count) > Self.offRouteMargin
         // A turn off the route shows sooner by direction than by distance: beyond the snap hold,
         // facing more than 45 degrees off the route, and getting further off.
-        let turningOff = candidate.offset > radius && (angle ?? 0) > 45
-            && (evidence.last.map { candidate.offset > $0.offset + 2 } ?? false)
+        // Getting further off is judged over the last second or more, not fix to fix: at 5 Hz a
+        // side street at 8 m/s adds under two metres a fix.
+        let windowStart = evidence.last { location.timestamp.timeIntervalSince($0.time) >= 0.8 }
+        let divergingOff = windowStart.map { (candidate.offset - $0.offset) / max(location.timestamp.timeIntervalSince($0.time), 0.8) > 1.5 } ?? false
+        let turningOff = candidate.offset > radius && (angle ?? 0) > 45 && divergingOff
         let clear = candidate.offset - accuracy > Self.offRouteMargin || clearOnAverage || turningOff
         var trusted = (entering || holding) && !clear
         if trusted {
@@ -1143,6 +1161,21 @@ final class NavigationViewModel {
             trusted = judgesParallelOffset()
         }
 
+        if trusted { heldOnRouteSince = nil }
+        if !trusted, let held = heldOnRouteSince {
+            // Held after a same-route answer: moved on as an estimate while the gap holds and
+            // the course agrees; released when it grows, the course parts, or a minute passes.
+            let steady = candidate.offset <= heldBaseline + max(20, 0.2 * heldBaseline) && (angle ?? 0) < 35
+            if steady, location.timestamp.timeIntervalSince(held) <= Self.maximumCoastSeconds, let trustedAt {
+                let ahead = min(max(speed, 0) * max(0, location.timestamp.timeIntervalSince(trustedAt)), geometry.total - trustedAlong)
+                untrustedStreak = 0
+                offRouteStreak = 0
+                isSnapped = true
+                setProgress(along: trustedAlong + ahead, at: location.timestamp, provisional: true, route: route, estimated: true)
+                return
+            }
+            heldOnRouteSince = nil
+        }
         untrustedStreak = trusted ? 0 : untrustedStreak + 1
         if trusted {
             unmatchedSince = nil
@@ -1388,14 +1421,20 @@ final class NavigationViewModel {
         } else if let measured {
             markPassedStops(of: route, upTo: geometry.index(atAlong: measured))
         }
+        // The steps (and what is said) go by where a fix measured the car when the position
+        // was carried forward for lateness: a turn is not passed on an estimate.
+        let decisionMetresLeft = measured.map { max(0, geometry.total - min(max($0, 0), geometry.total)) }
         remainingDistance = max(0, geometry.total - along)
         remainingTime = estimatedRemainingTime(metresLeft: remainingDistance, of: route)
         matchedCoordinate = position.point.coordinate
         matchedCourse = position.course
         if along < previous - 1 { rollBackSteps(to: along) }
+        // A fix that measured the car short of a turn dead reckoning had already passed: the
+        // turn goes back on the banner, whatever the carried-forward position says.
+        if let measured { rollBackSteps(to: measured) }
         redrawIfMoved(to: position.point, newPoint: movedToNewPoint)
-        advanceSteps(of: route, metresLeft: remainingDistance)
-        checkArrival(of: route, at: time, measuring: true)
+        advanceSteps(of: route, metresLeft: estimated ? (decisionMetresLeft ?? remainingDistance) : remainingDistance)
+        checkArrival(of: route, at: time, measuring: !estimated)
     }
 
     /// Redraw when progress reached a new polyline point, or when the exact cut point has moved
@@ -1413,8 +1452,10 @@ final class NavigationViewModel {
         if measuring {
             if remainingDistance < 30, (currentSpeed ?? 0) < 1 {
                 if slowNearEndSince == nil { slowNearEndSince = time }
+                slowNearEndLast = time
             } else {
                 slowNearEndSince = nil
+                slowNearEndLast = nil
             }
         }
         guard hasArrived, !hasAnnouncedArrival else { return }

@@ -84,6 +84,9 @@ final class LocationManager: NSObject {
     /// regardless of this flag. Only turned on while a trip is actually active, and turned back
     /// off when it ends, so the app isn't tracking location in the background for no reason.
     func setBackgroundUpdatesEnabled(_ enabled: Bool) {
+        // On a trip the trip screens jumps itself, against one history for the phone and the
+        // car together; two filters with two histories disagreed about the same relocation.
+        screensJumps = !enabled
         manager.allowsBackgroundLocationUpdates = enabled
         manager.pausesLocationUpdatesAutomatically = !enabled
     }
@@ -148,13 +151,14 @@ final class LocationManager: NSObject {
     /// uncertain fix is shown as an uncertain fix (a wide halo), not hidden or smoothed into
     /// a position the phone never actually reported.
     private func accept(_ location: CLLocation) -> Bool {
-        let verdict = Self.screen(location, previous: currentLocation, now: Date(), lastRejected: lastRejected)
+        let verdict = Self.screen(location, previous: currentLocation, now: Date(), lastRejected: lastRejected, screensJumps: screensJumps)
         lastRejected = verdict == .jump ? location : nil
         return verdict == .accept
     }
 
     /// The last fix refused as a jump.
     private var lastRejected: CLLocation?
+    private var screensJumps = true
 
     enum Verdict: Equatable { case accept, invalid, stale, outOfOrder, jump }
 
@@ -164,16 +168,19 @@ final class LocationManager: NSObject {
     /// than 70 m/s could have carried the car, plus both fixes' own doubt; believed anyway when
     /// it agrees with the fix refused just before it (two fixes saying the same thing are the
     /// real position) or after a ten-second outage, so one bad fix can never lock it out.
-    nonisolated static func screen(_ location: CLLocation, previous: CLLocation?, now: Date, lastRejected: CLLocation?) -> Verdict {
+    nonisolated static func screen(_ location: CLLocation, previous: CLLocation?, now: Date, lastRejected: CLLocation?,
+                                   screensJumps: Bool = true) -> Verdict {
         guard location.horizontalAccuracy >= 0 else { return .invalid }
         let age = now.timeIntervalSince(location.timestamp)
         guard age <= 10, age >= -5 else { return .stale }
         guard let previous else { return .accept }
         let elapsed = location.timestamp.timeIntervalSince(previous.timestamp)
         guard elapsed > 0 else { return .outOfOrder }
-        guard elapsed < 10, NavigationViewModel.isJump(location, from: previous, seconds: elapsed) else { return .accept }
+        guard screensJumps, elapsed < 10, NavigationViewModel.isJump(location, from: previous, seconds: elapsed) else { return .accept }
+        // Agreeing means the same new place seen again, not one cached coordinate twice.
         if let lastRejected, !NavigationViewModel.isJump(location, from: lastRejected,
-                                                         seconds: location.timestamp.timeIntervalSince(lastRejected.timestamp)) {
+                                                         seconds: location.timestamp.timeIntervalSince(lastRejected.timestamp)),
+           !(lastRejected.coordinate.latitude == location.coordinate.latitude && lastRejected.coordinate.longitude == location.coordinate.longitude) {
             return .accept
         }
         return .jump

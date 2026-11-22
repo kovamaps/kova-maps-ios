@@ -142,6 +142,8 @@ final class LaneGuidanceService {
     private var prefetchToken: UUID?
     /// Mapbox requests under way, by junction, each with the token of the call that owns it.
     private var mapboxRequests: [String: (token: UUID, task: Task<MapboxResult, Never>)] = [:]
+    /// Mapbox answers already in, for ten minutes (the trip's junctions just ahead).
+    private var mapboxAnswers: [String: (result: MapboxResult, at: TimeInterval)] = [:]
     private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
     /// Junctions whose lookup failed, and when they may be asked again.
     private var retryAfter: [String: TimeInterval] = [:]
@@ -288,6 +290,7 @@ final class LaneGuidanceService {
         prefetchQueue = []
         for request in mapboxRequests.values { request.task.cancel() }
         mapboxRequests = [:]
+        mapboxAnswers = [:]
         lanes = []
         loaded = nil
         shownKey = nil
@@ -470,6 +473,9 @@ final class LaneGuidanceService {
     /// prefetch, so it is never billed twice. Each caller then does its own fallback. The slot
     /// is owned by a token: a request cancelled by a reset cannot clear its replacement.
     private func mapboxShared(_ junction: Junction) async -> MapboxResult {
+        // A prefetch that finished a moment before the junction became current: its answer is
+        // used, not bought again.
+        if let done = mapboxAnswers[junction.cacheKey], Self.uptime - done.at < 600 { return done.result }
         if let running = mapboxRequests[junction.cacheKey] { return await running.task.value }
         let token = UUID()
         let session = session
@@ -478,7 +484,10 @@ final class LaneGuidanceService {
         }
         mapboxRequests[junction.cacheKey] = (token, task)
         let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-        if mapboxRequests[junction.cacheKey]?.token == token { mapboxRequests[junction.cacheKey] = nil }
+        if mapboxRequests[junction.cacheKey]?.token == token {
+            mapboxRequests[junction.cacheKey] = nil
+            if case .failed = result {} else if !Task.isCancelled { mapboxAnswers[junction.cacheKey] = (result, Self.uptime) }
+        }
         return result
     }
 
@@ -486,8 +495,10 @@ final class LaneGuidanceService {
         var lookup: Lookup = .failed
         var mapboxUnmatched = false
         var mapboxRowWrong = false
+        var unmatchedFromCache = false
         if await Self.notMatchedCache.cached(forKey: junction.cacheKey)?.isFresh == true {
             mapboxUnmatched = true
+            unmatchedFromCache = true
         } else if await Self.rowFailsTurnCache.cached(forKey: junction.cacheKey)?.isFresh == true {
             mapboxRowWrong = true
         } else {
@@ -518,8 +529,10 @@ final class LaneGuidanceService {
             SpeedLimitService.diag("lanes osm \(junction.cacheKey) -> \(osm.summary)")
             switch (lookup, osm) {
             case (_, .answered(.some)): lookup = osm
-            // Mapbox's own "no lanes here" stands. If Mapbox failed, OSM's "nothing" is not
-            // proof either (OSM rarely tags lanes): a failure, so it is not stored.
+            // Mapbox's own "no lanes here" stands only once OSM has answered too: a timed-out
+            // Overpass leaves the question open, retried, never a month of "no lanes".
+            case (_, .failed): lookup = .failed
+            // If Mapbox failed, OSM's "nothing" is not proof either (OSM rarely tags lanes).
             case (.failed, _) where !mapboxUnmatched: lookup = .failed
             default: break
             }
@@ -534,7 +547,9 @@ final class LaneGuidanceService {
             // Not matched (or a row for another turn) and nothing from OSM: remembered for a
             // week, never stored as "no lanes" for a month.
             if case .answered(.some) = lookup {} else {
-                await Self.notMatchedCache.store(true, forKey: junction.cacheKey)
+                // Written only when Mapbox itself said so: re-writing it from the cached entry
+                // pushed the week's retry back on every commute, for ever.
+                if !unmatchedFromCache { await Self.notMatchedCache.store(true, forKey: junction.cacheKey) }
                 return .failed
             }
         }
@@ -936,8 +951,11 @@ final class LaneGuidanceService {
             let active: Bool?
             let indications: [String]
         }
+        struct Tracepoint: Decodable { let location: [Double] }
         let code: String
         let matchings: [Matching]?
+        /// Where each trace point was matched, in trace order (nil for points dropped).
+        var tracepoints: [Tracepoint?]? = nil
     }
 
     /// Why a Mapbox answer is not an answer.
@@ -1009,6 +1027,20 @@ final class LaneGuidanceService {
             k = near.min { all[$0].distance < all[$1].distance }
         }
         guard let k else { throw MapboxLaneError.notMatched }
+        // Past the junction, every trace point must have been matched onto the route's own arm:
+        // at a shallow fork both arms fit the bearing check, and a point snapped more than 12 m
+        // from where it was sent means Mapbox followed the other one (whose lanes these are).
+        if let trace, let points = decoded.tracepoints, points.count == trace.path.count {
+            let geometry = RouteGeometry(trace.path)
+            for (index, sent) in trace.path.enumerated() {
+                guard let matched = points[index], matched.location.count == 2,
+                      let along = geometry.bestCandidate(for: sent)?.along, along > trace.pivotAlong + 20 else { continue }
+                let snapped = CLLocation(latitude: matched.location[1], longitude: matched.location[0])
+                if snapped.distance(from: CLLocation(latitude: sent.latitude, longitude: sent.longitude)) > 12 {
+                    throw MapboxLaneError.notMatched
+                }
+            }
+        }
         let node = all[k].intersection
         // The ways in and out must be the route's: a node on the other carriageway, or the
         // other arm of a fork, has its own lanes.
@@ -1076,13 +1108,20 @@ final class LaneGuidanceService {
         // The turn node's carriageway, in the direction it may be entered (other than the way
         // in): the way the route leaves along it.
         let turnEnterable: [Double]? = {
-            guard let entry = turn.intersection.entry, entry.count == bearings.count else { return nil }
-            return bearings.indices.filter { $0 != incoming && entry[$0] }.map { bearings[$0] }
+            guard let entry = turn.intersection.entry, entry.count == bearings.count,
+                  let outgoing = turn.intersection.outgoing, bearings.indices.contains(outgoing) else { return nil }
+            // The turn node's cross road must be one-way too: the way out is its only enterable
+            // direction (besides the way in), and the opposite direction is there but closed. A
+            // two-way street after a one-way one is two separate junctions.
+            let enterable = bearings.indices.filter { $0 != incoming && entry[$0] }
+            let closedOpposite = bearings.indices.contains { $0 != incoming && !entry[$0] && angleDifference(bearings[$0], bearings[outgoing] + 180) <= 30 }
+            guard enterable == [outgoing], closedOpposite else { return nil }
+            return [bearings[outgoing]]
         }()
         func crossesTheSameRoad(_ node: MapboxMatching.Intersection) -> Bool {
             guard let nodeBearings = node.bearings else { return false }
             let cross = nodeBearings.indices.filter { $0 != node.outgoing && $0 != node.incoming }.map { nodeBearings[$0] }
-            let parallel = cross.contains { a in turnCross.contains { b in min(angleDifference(a, b), angleDifference(a, b + 180)) <= 25 } }
+            let parallel = cross.contains { a in turnCross.contains { b in min(angleDifference(a, b), angleDifference(a, b + 180)) <= 15 } }
             guard parallel, let mine = enterableCross(node), mine.count == 1, let theirs = turnEnterable, !theirs.isEmpty else { return false }
             // One way only here, and the turn node's carriageway runs the opposite way.
             return theirs.contains { angleDifference($0, mine[0] + 180) <= 30 }
