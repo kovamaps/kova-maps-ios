@@ -361,7 +361,7 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
 
     init {
         lifecycle.addObserver(this)
-        cameraAlerts.attach(this, CameraAlertCenter.Surface.CAR, speak = { voice.speak(it, afterCurrent = true) }, onNewAlert = ::showCameraBanner)
+        cameraAlerts.attach(this, CameraAlertCenter.Surface.CAR, speak = { text, heard -> voice.speak(text, afterCurrent = true, onOutcome = heard) }, onBanner = ::showCameraBanner)
         // Redrawn when the limit changes and when the units setting does.
         lifecycleScope.launch {
             kotlinx.coroutines.flow.combine(guidance.speedLimitKph, carContext.graph.settings.settings) { limit, settings ->
@@ -523,15 +523,20 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
     }
 
     /**
-     * "Toll Camera ahead · 0.2 mi" over the car's map, gone by itself after a few seconds: a
-     * glance, not a dialog to dismiss at 60 mph. Hosts older than the alert API get a toast.
+     * "Toll Camera ahead · 0.2 mi" over the car's map, and "Passing toll camera" with the toll's
+     * name once the car is in the zone. Each is gone by itself after a few seconds: a glance,
+     * not a dialog to dismiss at 60 mph. Hosts older than the alert API get a toast.
      */
     private fun showCameraBanner(alert: SpeedCameraAlert) {
         if (finished || arrived) return
         val (title, subtitle) = cameraBanner(alert, usesMiles = !Format.usesMetric())
+        val inZone = alert.level == SpeedCameraAlert.Level.IN_ZONE
         val shown = carContext.carAppApiLevel >= 5 && runCatching {
-            carContext.getCarService(AppManager::class.java).showAlert(
-                androidx.car.app.model.Alert.Builder(CAMERA_ALERT_ID, androidx.car.app.model.CarText.create(title), CAMERA_BANNER_MS)
+            val manager = carContext.getCarService(AppManager::class.java)
+            // The zone's banner takes the approach banner's place if that is still up.
+            runCatching { manager.dismissAlert(if (inZone) CAMERA_ALERT_ID else CAMERA_ZONE_ALERT_ID) }
+            manager.showAlert(
+                androidx.car.app.model.Alert.Builder(if (inZone) CAMERA_ZONE_ALERT_ID else CAMERA_ALERT_ID, androidx.car.app.model.CarText.create(title), CAMERA_BANNER_MS)
                     .setSubtitle(androidx.car.app.model.CarText.create(subtitle))
                     .setIcon(CarIcon.ALERT)
                     .build(),
@@ -576,13 +581,18 @@ class NavigationScreen(carContext: CarContext, private val renderer: CarMapRende
         /** How long "Arrived" stays on the car screen before the trip closes itself. */
         const val ARRIVED_CARD_MS = 10_000L
         private const val CAMERA_ALERT_ID = 1
+        private const val CAMERA_ZONE_ALERT_ID = 2
         const val CAMERA_BANNER_MS = 6_000L
     }
 }
 
-/** The car banner's two lines for a camera coming up: what it is, then how far and (never for a toll) its limit. */
+/**
+ * The car banner's two lines. Coming up: what it is ("Toll Camera ahead"), then how far and
+ * (never for a toll) its limit. In the zone: "Passing toll camera", then the toll's name or
+ * "Billed by tag or plate"; for a speed camera "Now" and its limit.
+ */
 internal fun cameraBanner(alert: SpeedCameraAlert, usesMiles: Boolean): Pair<String, String> =
-    alert.spokenWarning to alert.carSubtitle(usesMiles)
+    alert.title to alert.carSubtitle(usesMiles)
 
 /**
  * What the car's speed limit sign shows: the posted number in the units the local sign uses

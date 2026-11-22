@@ -39,7 +39,8 @@ import kotlin.math.floor
  *    average-speed cameras live. OSM records where the pole is and often which way it faces; it
  *    never records beam width or reach, so those are the kind's typical coverage.
  * 2. **Toll points** from OSM too: cashless gantries (`highway=toll_gantry`, or the device of an
- *    `enforcement=toll` relation) and plazas (`barrier=toll_booth`, a node or a way).
+ *    `enforcement=toll` relation; a node, or a way across the lanes) and plazas
+ *    (`barrier=toll_booth`, a node or a way).
  * 3. **NYC DOT's traffic cameras** (webcams.nyctmc.org, public and keyless), each with a live
  *    still. Drawn on the map, never alerted on.
  *
@@ -66,6 +67,8 @@ class SpeedCameraService(
     /** NYC's list changes rarely: a day-old copy is fine and a week-old one beats none. */
     private val trafficCache: DiskCache<List<SpeedCamera>> =
         DiskCache(File(cacheDir, "nyc-traffic-cameras"), ListSerializer(SpeedCamera.serializer()), DAY_MS, 7 * DAY_MS),
+    /** Which Overpass servers failed lately: the next area starts with one that did not. */
+    private val mirrors: Overpass.MirrorHealth = Overpass.MirrorHealth(now),
 ) : CameraSource {
     private class Area(val key: String, val cameras: List<SpeedCamera>)
 
@@ -77,7 +80,8 @@ class SpeedCameraService(
     /** The last few areas, newest first: a short list, so driving back and forth doesn't blink markers in and out. */
     private val areas = ArrayList<Area>()
     private var inFlightKey: String? = null
-    private var inFlight: Job? = null
+    /** Where the car had got to while a fetch was out: asked for when that fetch is done. */
+    private var wanted: LatLng? = null
     /** When an area's fetch last failed. The public servers are often full; asking again on every fix only adds to the queue. */
     private val failedAt = HashMap<String, Long>()
     private var publishedWithTolls = true
@@ -94,36 +98,50 @@ class SpeedCameraService(
         if (tolls != publishedWithTolls) publish()
         if (tolls && isNearNewYorkCity(around)) loadTrafficCamerasIfNeeded()
         val key = areaKey(tileKey(around), tolls)
-        if (areas.firstOrNull()?.key == key || inFlightKey == key) return
+        if (areas.firstOrNull()?.key == key || inFlightKey == key) { wanted = null; return }
         val held = areas.indexOfFirst { it.key == key }
         if (held >= 0) {
+            wanted = null
             areas.add(0, areas.removeAt(held))
             return publish()
         }
-        failedAt[key]?.let { if (now() - it in 0L until RETRY_AFTER_MS) return }
-        inFlight?.cancel()
+        failedAt[key]?.let { if (now() - it in 0L until RETRY_AFTER_MS) { wanted = null; return } }
+        // A fetch already out is left to finish. Dropped for every new tile, on a motorway with
+        // a slow server none would ever finish, and no failure would be noted either: its block
+        // of tiles still covers the road just driven, and this tile is asked for when it is done.
+        if (inFlightKey != null) { wanted = around; return }
         inFlightKey = key
-        inFlight = scope.launch { load(key, tolls) }
+        scope.launch { load(key, tolls) }
     }
 
     private suspend fun load(key: String, tolls: Boolean) {
+        var finished = false
         try {
-            val cached = cache.cached(key)
-            if (cached != null && cached.isFresh) return remember(cached.value, key)
-            val fetched = fetch(key, tolls)
-            when {
-                fetched != null -> {
-                    cache.store(fetched, key)
-                    failedAt.remove(key)
-                    remember(fetched, key)
-                }
-                // Last month's cameras are still where they were; a blank map because a busy
-                // server said 429 is the worse answer.
-                cached != null -> remember(cached.value, key)
-                else -> failedAt[key] = now()
-            }
+            loadArea(key, tolls)
+            finished = true
         } finally {
             if (inFlightKey == key) inFlightKey = null
+            // Not from a cancelled scope: there is nobody left to fetch for.
+            val next = wanted
+            wanted = null
+            if (finished && next != null) refresh(next)
+        }
+    }
+
+    private suspend fun loadArea(key: String, tolls: Boolean) {
+        val cached = cache.cached(key)
+        if (cached != null && cached.isFresh) return remember(cached.value, key)
+        val fetched = fetch(key, tolls)
+        when {
+            fetched != null -> {
+                cache.store(fetched, key)
+                failedAt.remove(key)
+                remember(fetched, key)
+            }
+            // Last month's cameras are still where they were; a blank map because a busy
+            // server said 429 is the worse answer.
+            cached != null -> remember(cached.value, key)
+            else -> failedAt[key] = now()
         }
     }
 
@@ -138,7 +156,7 @@ class SpeedCameraService(
     private suspend fun fetch(key: String, tolls: Boolean): List<SpeedCamera>? {
         val (row, column) = tile(key) ?: return null
         val query = query(south = (row - 1) * TILE_DEGREES, west = (column - 1) * TILE_DEGREES, north = (row + 2) * TILE_DEGREES, east = (column + 2) * TILE_DEGREES, tolls = tolls)
-        return Overpass.ask(http, query) { text -> withContext(parsing) { parseOverpass(text, includeTolls = tolls) } }
+        return Overpass.ask(http, query, health = mirrors) { text -> withContext(parsing) { parseOverpass(text, includeTolls = tolls) } }
     }
 
     // MARK: Traffic cameras (NYC DOT)
@@ -178,8 +196,13 @@ class SpeedCameraService(
         val seen = HashSet<String>()
         // Webcams only around the areas held, not all of New York's at once.
         val nearby = if (!tolls) emptyList() else trafficCameras.filter { camera -> areas.any { areaContains(it.key, camera.coordinate) } }
-        val next = (areas.flatMap { it.cameras } + nearby)
+        val held = (areas.flatMap { it.cameras } + nearby)
             .filter { (tolls || !it.type.needsTollSwitch) && seen.add(it.id) }
+        // Each area merged its own lanes, but two overlapping areas can each hold a different
+        // lane of one gantry: merged again across them all, lowest id first, so the toll keeps
+        // one id (and so one warning) whichever area was fetched last.
+        val (tollPoints, others) = held.partition { it.type.isToll }
+        val next = others + mergingTollLanes(tollPoints.sortedWith(STABLE_ORDER))
         if (next != _cameras.value) _cameras.value = next
     }
 
@@ -195,6 +218,8 @@ class SpeedCameraService(
         /** Mappers often put one toll point on every lane: the Verrazzano gantry is seven nodes within 100 m. */
         const val TOLL_MERGE_METERS = 150.0
         private const val NO_TOLLS = "|notolls"
+        /** Nodes before ways, lower numbers first: the order one area's own merge sees them in. */
+        private val STABLE_ORDER = compareBy<SpeedCamera>({ it.id.length }, { it.id })
 
         private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -223,13 +248,14 @@ class SpeedCameraService(
 
         /**
          * Relations first, so their device nodes can be pulled in by reference: a camera mapped
-         * only as a relation member carries no `highway=speed_camera` of its own. A toll plaza is
-         * sometimes a short way across the road; `center` gives those a point.
+         * only as a relation member carries no `highway=speed_camera` of its own. A toll plaza or
+         * gantry is sometimes a short way across the road; `center` gives those a point.
          */
         fun query(south: Double, west: Double, north: Double, east: Double, tolls: Boolean = true): String {
             val box = "$south,$west,$north,$east"
             val tollClauses = if (!tolls) "" else
-                "node[\"highway\"=\"toll_gantry\"]($box);node[\"barrier\"=\"toll_booth\"]($box);way[\"barrier\"=\"toll_booth\"]($box);"
+                "node[\"highway\"=\"toll_gantry\"]($box);way[\"highway\"=\"toll_gantry\"]($box);" +
+                    "node[\"barrier\"=\"toll_booth\"]($box);way[\"barrier\"=\"toll_booth\"]($box);"
             return "[out:json][timeout:25];rel[\"type\"=\"enforcement\"]($box)->.r;" +
                 "(node[\"highway\"=\"speed_camera\"]($box);${tollClauses}node(r.r:\"device\");.r;);out body center;"
         }
@@ -293,12 +319,15 @@ class SpeedCameraService(
                     }
                 }
             }
-            // Plazas drawn as a way across the road, at the way's centre.
+            // Plazas and gantries drawn as a way across the road, at the way's centre.
             for (way in elements.filter { it.text("type") == "way" && it.id() != null }.sortedBy { it.id() }) {
                 val tags = way.tags()
-                if (tags["barrier"] != "toll_booth") continue
+                val type = when {
+                    tags["highway"] == "toll_gantry" -> CameraType.TOLL_GANTRY
+                    tags["barrier"] == "toll_booth" -> CameraType.TOLL_BOOTH
+                    else -> continue
+                }
                 val center = way["center"] as? JsonObject ?: continue
-                val type = CameraType.TOLL_BOOTH
                 cameras += SpeedCamera(
                     SpeedCamera.osmWayId(way.id() ?: continue), LatLng(center.number("lat") ?: continue, center.number("lon") ?: continue),
                     0.0, 360.0, type.defaultRangeMeters, type, name = tags["name"] ?: tags["operator"],
@@ -310,8 +339,9 @@ class SpeedCameraService(
         /**
          * Toll points of the same kind within [TOLL_MERGE_METERS] of each other are one toll.
          * Each lane's node would otherwise be its own warning, and the driver would hear "Toll
-         * Camera ahead" over and over across one gantry. The first (lowest id, so the same one
-         * at every fetch) stands for the group, and takes a name from the others if it has none.
+         * Camera ahead" over and over across one gantry. The first stands for the group (the
+         * lowest id when the list is in id order, so the same one at every fetch and every
+         * publish), and takes a name from the others if it has none.
          */
         fun mergingTollLanes(cameras: List<SpeedCamera>): List<SpeedCamera> {
             val kept = ArrayList<SpeedCamera>()

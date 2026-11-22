@@ -113,14 +113,31 @@ data class SpeedCameraAlert(
 ) {
     enum class Level { APPROACHING, IN_ZONE }
 
-    /** What is said, once, when the camera first comes up. */
-    val spokenWarning: String get() = "${camera.type.title} ahead"
+    /**
+     * What the warning calls the camera. Every toll is a "Toll Camera", plaza or gantry: the
+     * driver is billed the same way, and the marker is where the two are told apart.
+     */
+    val kindName: String get() = if (camera.type.isToll) CameraType.TOLL_GANTRY.title else camera.type.title
+
+    /** "Toll Camera ahead": the warning without its distance. */
+    val headline: String get() = "$kindName ahead"
+
+    /** The whole warning on one line, as a toast or a screen reader gives it: "Toll Camera ahead · 500 ft". */
+    fun warning(usesMiles: Boolean): String =
+        if (level == Level.APPROACHING) "$headline · ${distanceText(distanceMeters, usesMiles)}" else headline
+
+    /**
+     * What is said when the camera first comes up: the same warning with its distance, the
+     * units in words so no voice reads "ft" as letters. "Toll Camera ahead, 500 feet".
+     */
+    fun spokenWarning(usesMiles: Boolean): String =
+        if (level == Level.APPROACHING) "$headline, ${spokenDistance(distanceMeters, usesMiles)}" else headline
 
     /** The warning bar's first line. Tolls get their own wording. */
     val title: String
         get() = when {
-            level == Level.APPROACHING -> "${camera.type.title} ahead"
-            camera.type.isToll -> "Passing ${camera.type.title.lowercase(Locale.US)}"
+            level == Level.APPROACHING -> headline
+            camera.type.isToll -> "Passing ${kindName.lowercase(Locale.US)}"
             isOverLimit -> "Over the limit in a camera zone"
             else -> "In ${camera.type.title.lowercase(Locale.US)} zone"
         }
@@ -128,22 +145,42 @@ data class SpeedCameraAlert(
     /** The warning bar's second line: the distance on the way in; inside, the toll's name or what to do. */
     fun detail(usesMiles: Boolean): String = when {
         // A toll bills the plate or tag whatever the speed: "hold your speed" means nothing there.
-        level == Level.IN_ZONE && camera.type.isToll -> camera.name ?: "Billed by tag or plate"
+        level == Level.IN_ZONE && camera.type.isToll -> camera.name ?: TOLL_BILLING
         level == Level.IN_ZONE -> "Hold your speed"
         else -> distanceText(distanceMeters, usesMiles)
     }
 
-    /** The car screen's one-glance line: "0.2 mi · 25 mph", or the toll's name once inside. */
+    /**
+     * The car screen's one-glance line: "0.2 mi · 25 mph" on the way in. Inside a toll's zone it
+     * is the toll's name or how it bills, the same as the phone's bar: "Now" under a toll says
+     * nothing, least of all when the first fix of a trip is already under the gantry.
+     */
     fun carSubtitle(usesMiles: Boolean): String {
         val first = when {
             level == Level.APPROACHING -> distanceText(distanceMeters, usesMiles)
-            camera.type.isToll -> camera.name ?: "Now"
+            camera.type.isToll -> return camera.name ?: TOLL_BILLING
             else -> "Now"
         }
-        return listOfNotNull(first, camera.formattedLimit(usesMiles)).joinToString(" · ")
+        return listOfNotNull(first, camera.formattedLimit(usesMiles).takeIf { !camera.type.isToll }).joinToString(" · ")
     }
 
     companion object {
+        const val TOLL_BILLING = "Billed by tag or plate"
+
+        /** [distanceText] for a voice: the same rounding, the unit as a word. */
+        fun spokenDistance(metres: Double, usesMiles: Boolean): String {
+            val text = distanceText(metres, usesMiles)
+            val number = text.substringBefore(' ')
+            val one = number == "1" || number == "1.0"
+            val unit = when (text.substringAfter(' ')) {
+                "ft" -> if (one) "foot" else "feet"
+                "mi" -> if (one) "mile" else "miles"
+                "m" -> if (one) "meter" else "meters"
+                else -> if (one) "kilometer" else "kilometers"
+            }
+            return "${number.removeSuffix(".0")} $unit"
+        }
+
         /** Feet to the nearest 50 (metres to the nearest 10), then miles or kilometres to one decimal. */
         fun distanceText(metres: Double, usesMiles: Boolean): String {
             if (usesMiles) {

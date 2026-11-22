@@ -36,7 +36,10 @@ data class TrafficSignal(val id: Long, val coordinate: LatLng, val kind: Kind) {
  *
  * From OpenStreetMap through Overpass, a 3×3 block of tiles at a time, kept on disk for a month:
  * lights move about as often as roads do. Only the ones on the route are offered, and only the
- * few nearest the car: a light on a side street is noise. Main thread only.
+ * few nearest the car: a light on a side street is noise.
+ *
+ * A reply that fills the question's element cap is not the whole block: the block is asked for
+ * again in quarters, and only a whole answer is kept on disk. Main thread only.
  */
 class TrafficSignalService(
     private val scope: CoroutineScope,
@@ -46,6 +49,8 @@ class TrafficSignalService(
     private val working: CoroutineDispatcher = Dispatchers.Default,
     private val cache: DiskCache<List<TrafficSignal>> =
         DiskCache(File(cacheDir, "traffic-signals"), ListSerializer(TrafficSignal.serializer()), 30 * DAY_MS),
+    /** The most elements one question may bring back. A reply with this many was cut off. */
+    private val elementCap: Int = ELEMENT_CAP,
 ) {
     private class Area(val key: String, val signals: List<TrafficSignal>)
 
@@ -105,7 +110,14 @@ class TrafficSignalService(
         if (cached != null && cached.isFresh) return remember(cached.value, key)
         val fetched = fetch(key)
         when {
-            fetched != null -> { cache.store(fetched, key); failedAt.remove(key); remember(fetched, key) }
+            // Whole: good for the month.
+            fetched != null && !fetched.capped -> { cache.store(fetched.signals, key); failedAt.remove(key); remember(fetched.signals, key) }
+            // Still cut off after splitting: shown for this drive, never filed as the block's
+            // lights, and asked for again once the block has dropped out of memory.
+            fetched != null -> {
+                failedAt.remove(key)
+                remember((fetched.signals + cached?.value.orEmpty()).distinctBy { it.id }, key)
+            }
             cached != null -> remember(cached.value, key)
             else -> failedAt[key] = now()
         }
@@ -118,19 +130,44 @@ class TrafficSignalService(
         version++
     }
 
-    private suspend fun fetch(key: String): List<TrafficSignal>? {
+    private suspend fun fetch(key: String): Reply? {
         val parts = key.split(',').mapNotNull { it.toIntOrNull() }
         if (parts.size != 2) return null
-        val box = "${(parts[0] - 1) * TILE_DEGREES},${(parts[1] - 1) * TILE_DEGREES},${(parts[0] + 2) * TILE_DEGREES},${(parts[1] + 2) * TILE_DEGREES}"
-        val query = "[out:json][timeout:25];node[\"highway\"~\"^(traffic_signals|stop)$\"]($box);out body $ELEMENT_CAP;"
-        return Overpass.ask(http, query) { text -> withContext(working) { parseOverpass(text) } }
+        return fetch((parts[0] - 1) * TILE_DEGREES, (parts[1] - 1) * TILE_DEGREES, (parts[0] + 2) * TILE_DEGREES, (parts[1] + 2) * TILE_DEGREES, MAX_SPLITS)
     }
+
+    /**
+     * The lights in one box, or null when no server answered. A reply that fills the cap was cut
+     * off wherever the server stopped, so the box is asked for again as four quarters (and those
+     * once more): a city centre has more lights than one question may bring back. A quarter with
+     * no answer fails the box, so what is kept as the box's lights never has a hole in it.
+     */
+    private suspend fun fetch(south: Double, west: Double, north: Double, east: Double, splitsLeft: Int): Reply? {
+        val query = "[out:json][timeout:25];node[\"highway\"~\"^(traffic_signals|stop)$\"]($south,$west,$north,$east);out body $elementCap;"
+        val reply = Overpass.ask(http, query) { text -> withContext(working) { parseReply(text, elementCap) } } ?: return null
+        if (!reply.capped || splitsLeft == 0) return reply
+        val midLat = (south + north) / 2
+        val midLon = (west + east) / 2
+        val quarters = listOf(
+            fetch(south, west, midLat, midLon, splitsLeft - 1) ?: return null,
+            fetch(south, midLon, midLat, east, splitsLeft - 1) ?: return null,
+            fetch(midLat, west, north, midLon, splitsLeft - 1) ?: return null,
+            fetch(midLat, midLon, north, east, splitsLeft - 1) ?: return null,
+        )
+        // A light on a shared edge comes back from both sides of it.
+        return Reply(quarters.flatMap { it.signals }.distinctBy { it.id }, capped = quarters.any { it.capped })
+    }
+
+    /** One answer, and whether it sat on the cap: then it is only part of what is there. */
+    class Reply(val signals: List<TrafficSignal>, val capped: Boolean)
 
     companion object {
         private const val DAY_MS = 24L * 3600 * 1000
         const val TILE_DEGREES = 0.03
         private const val MAX_REMEMBERED_AREAS = 3
-        private const val ELEMENT_CAP = 6_000
+        const val ELEMENT_CAP = 6_000
+        /** A capped block is quartered, and a capped quarter once more: sixteen pieces at most. */
+        private const val MAX_SPLITS = 2
         const val RETRY_AFTER_MS = 90_000L
         /** A light is mapped on the junction's node, so on the route it is within a road's width; a stop sign sits a little before the line. */
         const val ON_ROUTE_METRES = 18.0
@@ -139,6 +176,12 @@ class TrafficSignalService(
         private const val REPICK_METRES = 80.0
 
         fun tileKey(c: LatLng): String = "${floor(c.latitude / TILE_DEGREES).toInt()},${floor(c.longitude / TILE_DEGREES).toInt()}"
+
+        /** [parseOverpass], and whether the reply came back with as many elements as were allowed. */
+        fun parseReply(text: String, cap: Int = ELEMENT_CAP): Reply? {
+            val count = Overpass.elements(text)?.size ?: return null
+            return Reply(parseOverpass(text) ?: return null, capped = count >= cap)
+        }
 
         /** Overpass's reply as lights and stop signs, or null when it is no answer. */
         fun parseOverpass(text: String): List<TrafficSignal>? = Overpass.elements(text)?.mapNotNull { element ->

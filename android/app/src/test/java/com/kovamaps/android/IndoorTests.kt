@@ -1066,6 +1066,8 @@ class IndoorTests {
         venues: String? = null,
         val allowed: () -> Boolean = { true },
         googleWaitMs: Long = 300,
+        /** How long the camera must rest before the network is asked. Short, so tests that wait for it are quick. */
+        settleMs: Long = 60,
     ) {
         private val executor = Executors.newSingleThreadExecutor()
         val main = executor.asCoroutineDispatcher()
@@ -1077,7 +1079,7 @@ class IndoorTests {
         val store = IndoorCellStore(Files.createTempDirectory("indoor").toFile(), { name -> File(assets, "$name.json").takeIf { it.isFile }?.readText() }, network, allowed)
         val directory = VenueDirectory(null, venues?.let { text -> { venueFetches += 1; text } }, allowed)
         val state: IndoorState = runBlocking(main) {
-            IndoorState(scope, store, directory, search, allowed, switchChanges = switch, settleMs = 60, googleWaitMs = googleWaitMs)
+            IndoorState(scope, store, directory, search, allowed, switchChanges = switch, settleMs = settleMs, googleWaitMs = googleWaitMs)
         }
 
         fun <T> read(block: IndoorState.() -> T): T = runBlocking(main) { state.block() }
@@ -1354,7 +1356,9 @@ class IndoorTests {
     }
 
     @Test fun theNetworkWaitsForTheCameraToSettleAndAFailedCellIsNotAskedAgainOnAPanBack() {
-        val h = Harness(venues = "[${row("A", nowhereA, 200)}]")
+        // A settle time far longer than a step of the pan: at the default 60 ms, a 20 ms sleep
+        // that overran on a busy machine let a position settle and ask the network.
+        val h = Harness(venues = "[${row("A", nowhereA, 200)}]", settleMs = 600)
         try {
             h.await("the venue table") { h.directory.venues.value.any { it.shortName == "A" } }
             // A pan across the venue, each position shorter-lived than the settle time: nothing is asked.
@@ -1369,7 +1373,8 @@ class IndoorTests {
             // Away and straight back, inside the cell's pause: the sequence does not start again.
             h.look(LatLng(nowhereA.latitude + 0.02, nowhereA.longitude), 18f)
             h.look(nowhereA, 18f)
-            Thread.sleep(500)
+            // Longer than the settle time, so a sequence that was going to start has started.
+            Thread.sleep(1_200)
             assertEquals(1 + IndoorCellStore.OVERPASS_ENDPOINTS.size, h.network.calls)
         } finally { h.close() }
     }

@@ -43,25 +43,53 @@ object Overpass {
     }
 
     /**
+     * Which servers let a caller down lately. A server that timed out or turned a question down
+     * is asked last for [avoidForMs]: without this every question on a drive would wait out the
+     * same slow server before reaching one that answers.
+     */
+    class MirrorHealth(private val now: () -> Long = System::currentTimeMillis, private val avoidForMs: Long = AVOID_MS) {
+        private val failedAt = HashMap<String, Long>()
+
+        /** [endpoints] with the ones that failed lately moved to the end, each group in its own order. */
+        @Synchronized fun ordered(endpoints: List<String>): List<String> {
+            val time = now()
+            val (avoided, good) = endpoints.partition { endpoint -> failedAt[endpoint]?.let { time - it in 0L until avoidForMs } == true }
+            return good + avoided
+        }
+
+        @Synchronized fun failed(endpoint: String) { failedAt[endpoint] = now() }
+        @Synchronized fun answered(endpoint: String) { failedAt.remove(endpoint) }
+
+        companion object {
+            const val AVOID_MS = 5 * 60_000L
+        }
+    }
+
+    /**
      * Asks each server in turn and returns the first reply [parse] accepts, or null when none
      * gave one. A failed request, a non-2xx status and a reply [parse] turns down (null) all
-     * move on to the next server.
+     * move on to the next server, and are remembered in [health] when the caller keeps one, so
+     * its next question starts with a server that has not just failed.
      */
     suspend fun <T : Any> ask(
         http: HttpFetcher,
         query: String,
         timeoutMs: Long = 30_000,
         endpoints: List<String> = ENDPOINTS,
+        health: MirrorHealth? = null,
         parse: suspend (String) -> T?,
     ): T? {
         val body = body(query)
-        for (endpoint in endpoints) {
+        for (endpoint in health?.ordered(endpoints) ?: endpoints) {
             try {
-                parse(http.post(endpoint, body, FORM, HEADERS, timeoutMs))?.let { return it }
+                val answer = parse(http.post(endpoint, body, FORM, HEADERS, timeoutMs))
+                if (answer != null) { health?.answered(endpoint); return answer }
+                health?.failed(endpoint)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 // The next server gets its turn.
+                health?.failed(endpoint)
             }
         }
         return null

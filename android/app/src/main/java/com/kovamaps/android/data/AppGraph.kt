@@ -89,7 +89,7 @@ class AppGraph(context: Context) {
             tollsAllowed = { RemoteFlags.allows(RemoteConfig.Feature.TOLL_TRAFFIC_CAMERAS) },
         )
     }
-    val cameraAlerts by lazy { com.kovamaps.android.data.cameras.CameraAlertCenter(cameras, enabled = { settings.current.cameraAlerts }) }
+    val cameraAlerts by lazy { com.kovamaps.android.data.cameras.CameraAlertCenter(cameras, enabled = { settings.current.cameraAlerts }, usesMiles = { !com.kovamaps.android.ui.common.Format.usesMetric() }) }
     val trafficSignals by lazy { com.kovamaps.android.data.cameras.TrafficSignalService(driveScope, http, java.io.File(context.cacheDir, "cameras")) }
 
     /** The Transit map's network overlay. Kova Tower's switch off: nothing is fetched; bundled and cached data still draw. */

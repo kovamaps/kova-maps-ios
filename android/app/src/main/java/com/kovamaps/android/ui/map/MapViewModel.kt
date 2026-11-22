@@ -667,7 +667,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         NavigationService.update(getApplication(), "Navigating to ${destination.name}", route.steps.firstOrNull()?.instruction ?: "Starting route", starting = true)
         voice?.speak("Starting route to ${destination.name}. ${route.steps.firstOrNull()?.instruction ?: ""}")
         // Camera warnings are for drivers. They wait for the turn being spoken rather than cut it off.
-        if (mode == TravelMode.DRIVE) graph.cameraAlerts.attach(this, com.kovamaps.android.data.cameras.CameraAlertCenter.Surface.PHONE, speak = { voice?.speak(it, afterCurrent = true) })
+        if (mode == TravelMode.DRIVE) graph.cameraAlerts.attach(this, com.kovamaps.android.data.cameras.CameraAlertCenter.Surface.PHONE, speak = { text, heard -> voice?.speak(text, afterCurrent = true, onOutcome = heard) ?: heard(true) })
         else endCameras()
         _location.value?.let { followCamera(_navigation.value!!, it) }
         refreshIncidents(route.coordinates[route.coordinates.size / 2], radius = 0.4)

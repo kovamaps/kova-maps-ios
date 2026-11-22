@@ -172,7 +172,7 @@ class CameraTests {
         assertEquals(CameraType.TOLL_GANTRY, toll.camera.type)
         assertEquals(SpeedCameraAlert.Level.APPROACHING, toll.level)
         assertFalse(toll.isOverLimit)
-        assertEquals("Toll Camera ahead", toll.spokenWarning)
+        assertEquals("Toll Camera ahead", toll.headline)
         // 150 m to the pole, 60 m of reach: the zone starts 90 m on.
         assertEquals(90.0, toll.distanceMeters, 10.0)
     }
@@ -183,12 +183,13 @@ class CameraTests {
         assertEquals("500 ft", approaching.detail(usesMiles = true))
         assertEquals("150 m", approaching.detail(usesMiles = false))
         assertEquals("Toll Camera ahead" to "500 ft", com.kovamaps.android.car.cameraBanner(approaching, usesMiles = true))
+        assertEquals("Toll Camera ahead · 500 ft", approaching.warning(usesMiles = true))
 
         val inside = approaching.copy(level = SpeedCameraAlert.Level.IN_ZONE, distanceMeters = 0.0)
         assertEquals("Passing toll camera", inside.title)
         assertEquals("Verrazzano-Narrows Bridge", inside.detail(usesMiles = true))
         val unnamed = inside.copy(camera = camera(CameraType.TOLL_BOOTH))
-        assertEquals("Passing toll plaza", unnamed.title)
+        assertEquals("Passing toll camera", unnamed.title)
         assertEquals("Billed by tag or plate", unnamed.detail(usesMiles = true))
         for (alert in listOf(approaching, inside, unnamed)) for (miles in listOf(true, false)) {
             assertFalse(alert.detail(miles).contains("speed", ignoreCase = true))
@@ -205,6 +206,9 @@ class CameraTests {
 
     // MARK: One warning, one voice
 
+    /** A voice that says everything it is handed. */
+    private fun said(into: MutableList<String>): (String, (Boolean) -> Unit) -> Unit = { text, heard -> into += text; heard(true) }
+
     private class FakeCameras(vararg cameras: SpeedCamera) : CameraSource {
         override val cameras = MutableStateFlow(cameras.toList())
         val refreshed = ArrayList<LatLng>()
@@ -219,10 +223,10 @@ class CameraTests {
     @Test fun aTollIsSpokenOnceOnTheWayInThroughAndOut() {
         val phone = ArrayList<String>()
         val center = CameraAlertCenter(FakeCameras(camera(CameraType.TOLL_GANTRY, metresAhead = 400.0)))
-        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = { phone += it })
+        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = said(phone))
         // 600 m at 20 m a fix: up to the gantry, through its zone and out the far side.
         drive(center, fixes = 30)
-        assertEquals(listOf("Toll Camera ahead"), phone)
+        assertEquals(listOf("Toll Camera ahead, 0.2 miles"), phone)
         assertNull("past it, the warning is down", center.current.value)
     }
 
@@ -231,7 +235,7 @@ class CameraTests {
         var clock = 0L
         val source = FakeCameras(camera(CameraType.TOLL_GANTRY, metresAhead = 400.0))
         val center = CameraAlertCenter(source, now = { clock })
-        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = { phone += it })
+        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = said(phone))
         drive(center, fixes = 5)
         assertNotNull(center.current.value)
         // A bend: for a few fixes the course points away from the gantry.
@@ -239,23 +243,24 @@ class CameraTests {
         assertNull(center.current.value)
         drive(center, fixes = 5, from = 8)
         assertNotNull(center.current.value)
-        assertEquals(listOf("Toll Camera ahead"), phone)
+        assertEquals(listOf("Toll Camera ahead, 0.2 miles"), phone)
         // The drive home, long after: the same gantry is news again.
         clock = CameraAlertCenter.REANNOUNCE_AFTER_MS
         center.update(fix(time = 99_000))
-        assertEquals(listOf("Toll Camera ahead", "Toll Camera ahead"), phone)
+        assertEquals(listOf("Toll Camera ahead, 0.2 miles", "Toll Camera ahead, 0.2 miles"), phone)
     }
 
     @Test fun sevenLaneNodesOfOneGantryAreOneSpokenWarning() {
         val phone = ArrayList<String>()
         val gantry = parse(verrazzano).filter { it.coordinate.latitude < 40.61 }
         val center = CameraAlertCenter(FakeCameras(*gantry.toTypedArray()))
-        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = { phone += it })
+        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = said(phone))
         // Along the bridge from 500 m before the gantry to 300 m past it.
         val pole = gantry.single().coordinate
         val start = RadarGeometry.destination(pole, 180.0, 500.0)
         for (i in 0..40) center.update(SpeedCameraAlertEvaluator.Fix(RadarGeometry.destination(start, 0.0, i * 20.0), 0.0, 20.0, 1_000L * i))
-        assertEquals(listOf("Toll Camera ahead"), phone)
+        assertEquals(1, phone.size)
+        assertTrue(phone.single(), phone.single().startsWith("Toll Camera ahead, "))
     }
 
     @Test fun phoneAndCarTogetherSpeakOnceAndItIsTheCar() {
@@ -264,14 +269,14 @@ class CameraTests {
         val banners = ArrayList<String>()
         val source = FakeCameras(camera(CameraType.TOLL_GANTRY, metresAhead = 400.0))
         val center = CameraAlertCenter(source)
-        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = { phone += it }, onNewAlert = { banners += "phone" })
-        center.attach("car", CameraAlertCenter.Surface.CAR, speak = { car += it }, onNewAlert = { banners += "car" })
+        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = said(phone), onBanner = { banners += "phone" })
+        center.attach("car", CameraAlertCenter.Surface.CAR, speak = said(car), onBanner = { banners += "car" })
         // Both screens feed every fix.
         drive(center, fixes = 30, feeds = 2)
-        assertEquals(listOf("Toll Camera ahead"), car)
+        assertEquals(listOf("Toll Camera ahead, 0.2 miles"), car)
         assertEquals(emptyList<String>(), phone)
-        // Each screen hears of the camera once, for its own banner.
-        assertEquals(listOf("phone", "car"), banners)
+        // Each screen hears of the camera coming up, and of the car entering its zone, once each.
+        assertEquals(listOf("phone", "car", "phone", "car"), banners)
         // The area is asked for by every feed (it is a lookup once held); the judgment is per fix.
         assertEquals(60, source.refreshed.size)
     }
@@ -282,14 +287,16 @@ class CameraTests {
         val center = CameraAlertCenter(FakeCameras(
             camera(CameraType.TOLL_GANTRY, metresAhead = 400.0), camera(CameraType.FIXED_RADAR, metresAhead = 1_600.0, kph = 40),
         ))
-        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = { phone += it })
-        center.attach("car", CameraAlertCenter.Surface.CAR, speak = { car += it })
+        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = said(phone))
+        center.attach("car", CameraAlertCenter.Surface.CAR, speak = said(car))
         drive(center, fixes = 10, feeds = 2)
         center.detach("car")
         drive(center, fixes = 90, from = 10)
-        assertEquals(listOf("Toll Camera ahead"), car)
+        assertEquals(listOf("Toll Camera ahead, 0.2 miles"), car)
         // 72 km/h past a 40 km/h camera: its warning, then once that the car is over.
-        assertEquals(listOf("Fixed Radar ahead", "You're over the limit"), phone)
+        assertEquals(2, phone.size)
+        assertTrue(phone[0], Regex("Fixed Radar ahead, (\\d+ feet|0\\.\\d miles)").matches(phone[0]))
+        assertEquals("You're over the limit", phone[1])
         center.detach("phone")
         assertNull("no trip left: the warning comes down", center.current.value)
     }
@@ -299,7 +306,7 @@ class CameraTests {
         val source = FakeCameras(camera(CameraType.TOLL_GANTRY))
         var on = true
         val center = CameraAlertCenter(source, enabled = { on })
-        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = { phone += it })
+        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = said(phone))
         center.update(fix())
         assertNotNull(center.current.value)
         on = false
@@ -470,5 +477,269 @@ class CameraTests {
         assertTrue("the stretch judged is the one markers are shown on", line.size in 15..25)
         // 3 is a block east of the route; 4 is on it and 3 km ahead; 1 came twice.
         assertEquals(listOf(1L, 2L), TrafficSignalService.pick(all, here, line).map { it.id })
+    }
+
+    // MARK: Review fixes
+
+    @Test fun everyTollIsATollCameraAheadWithItsDistanceSpokenAndShown() {
+        for (type in listOf(CameraType.TOLL_GANTRY, CameraType.TOLL_BOOTH)) {
+            val alert = SpeedCameraAlert(camera(type), SpeedCameraAlert.Level.APPROACHING, 150.0, false)
+            assertEquals("Toll Camera ahead", alert.title)
+            assertEquals("Toll Camera ahead · 500 ft", alert.warning(usesMiles = true))
+            assertEquals("Toll Camera ahead · 150 m", alert.warning(usesMiles = false))
+            assertEquals("Toll Camera ahead, 500 feet", alert.spokenWarning(usesMiles = true))
+            assertEquals("Toll Camera ahead, 150 meters", alert.spokenWarning(usesMiles = false))
+            assertEquals("Toll Camera ahead" to "500 ft", com.kovamaps.android.car.cameraBanner(alert, usesMiles = true))
+        }
+        // The marker still tells a plaza from a gantry.
+        assertEquals("Toll Plaza", CameraType.TOLL_BOOTH.title)
+        // iOS's units: feet to the nearest 50 under 1,000 ft, then miles to a decimal; metres to the nearest 10, then kilometres.
+        assertEquals("950 feet", SpeedCameraAlert.spokenDistance(290.0, usesMiles = true))
+        assertEquals("0.2 miles", SpeedCameraAlert.spokenDistance(320.0, usesMiles = true))
+        assertEquals("1 mile", SpeedCameraAlert.spokenDistance(1_609.0, usesMiles = true))
+        assertEquals("1.2 kilometers", SpeedCameraAlert.spokenDistance(1_200.0, usesMiles = false))
+        // The voice is handed the distance in the driver's units.
+        val spoken = ArrayList<String>()
+        val center = CameraAlertCenter(FakeCameras(camera(CameraType.TOLL_BOOTH, metresAhead = 400.0)), usesMiles = { false })
+        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = said(spoken))
+        center.update(fix())
+        assertEquals(listOf("Toll Camera ahead, 330 meters"), spoken)
+    }
+
+    @Test fun aGantryMappedAsAWayAcrossTheLanesIsAToll() {
+        assertTrue("""way["highway"="toll_gantry"]""" in SpeedCameraService.query(40.0, -74.1, 40.1, -74.0))
+        assertFalse("toll" in SpeedCameraService.query(40.0, -74.1, 40.1, -74.0, tolls = false))
+        val cameras = parse("""{"elements":[
+            {"type":"way","id":77,"center":{"lat":40.70,"lon":-74.00},"nodes":[1,2],"tags":{"highway":"toll_gantry","name":"Turnpike"}},
+            {"type":"way","id":78,"center":{"lat":40.80,"lon":-74.00},"tags":{"highway":"motorway"}},
+            {"type":"way","id":79,"tags":{"highway":"toll_gantry"}}]}""")
+        val gantry = cameras.single()
+        assertEquals(CameraType.TOLL_GANTRY, gantry.type)
+        assertEquals(SpeedCamera.osmWayId(77), gantry.id)
+        assertEquals(LatLng(40.70, -74.00), gantry.coordinate)
+        assertEquals("Turnpike", gantry.name)
+        assertTrue(gantry.isOmnidirectional)
+        // The way and a lane node of the same gantry are still one toll.
+        assertEquals(1, parse("""{"elements":[
+            {"type":"node","id":5,"lat":40.7001,"lon":-74.00,"tags":{"highway":"toll_gantry"}},
+            {"type":"way","id":77,"center":{"lat":40.70,"lon":-74.00},"tags":{"highway":"toll_gantry"}}]}""").size)
+    }
+
+    @Test fun oneGantryHeldByTwoOverlappingAreasIsOneTollWithOneIdWhicheverCameLast() {
+        // Two lane nodes 60 m apart, either side of a tile edge: each area's reply holds one of them.
+        val edge = 2030 * SpeedCameraService.TILE_DEGREES
+        fun lane(id: Long, lat: Double) = """{"elements":[{"type":"node","id":$id,"lat":$lat,"lon":-74.05,"tags":{"highway":"toll_gantry"}}]}"""
+        val south = LatLng(edge - 0.01, -74.05)
+        val north = LatLng(edge + 0.01, -74.05)
+        var reply = ""
+        val service = service(FakeHttp { reply })
+        reply = lane(900, edge + 0.0003); service.refresh(north)
+        assertEquals(listOf("osm:n900:0"), service.cameras.value.map { it.id })
+        reply = lane(50, edge - 0.0003); service.refresh(south)
+        assertEquals("the two lanes are one toll, under the lower id", listOf("osm:n50:0"), service.cameras.value.map { it.id })
+        // Back and forth across the edge: the areas swap places, the toll's id does not move.
+        service.refresh(north)
+        assertEquals(listOf("osm:n50:0"), service.cameras.value.map { it.id })
+        service.refresh(south)
+        assertEquals(listOf("osm:n50:0"), service.cameras.value.map { it.id })
+    }
+
+    @Test fun theCarGetsABannerOnEnteringTheZoneAndATollIsNeverNow() {
+        val banners = ArrayList<Pair<String, String>>()
+        val source = FakeCameras(camera(CameraType.TOLL_BOOTH, metresAhead = 400.0))
+        val center = CameraAlertCenter(source)
+        center.attach("car", CameraAlertCenter.Surface.CAR, speak = said(ArrayList()), onBanner = { banners += com.kovamaps.android.car.cameraBanner(it, usesMiles = true) })
+        drive(center, fixes = 30)
+        assertEquals(listOf("Toll Camera ahead" to "0.2 mi", "Passing toll camera" to "Billed by tag or plate"), banners)
+
+        // A named toll shows its name in the zone.
+        banners.clear(); center.clear()
+        source.cameras.value = listOf(camera(CameraType.TOLL_GANTRY, metresAhead = 400.0, name = "Verrazzano-Narrows Bridge"))
+        drive(center, fixes = 30)
+        assertEquals("Passing toll camera" to "Verrazzano-Narrows Bridge", banners.last())
+
+        // The trip's first fix is already under an unnamed gantry: one banner, and not "Now".
+        banners.clear(); center.clear()
+        source.cameras.value = listOf(camera(CameraType.TOLL_GANTRY, metresAhead = 0.0))
+        drive(center, fixes = 2, metres = 5.0)
+        assertEquals(listOf("Passing toll camera" to "Billed by tag or plate"), banners)
+        for (type in listOf(CameraType.TOLL_GANTRY, CameraType.TOLL_BOOTH)) for (miles in listOf(true, false)) {
+            assertEquals("Billed by tag or plate", SpeedCameraAlert(camera(type), SpeedCameraAlert.Level.IN_ZONE, 0.0, false).carSubtitle(miles))
+        }
+        // A speed camera's zone banner is still "Now" and its limit.
+        assertEquals("Now · 25 mph", SpeedCameraAlert(camera(CameraType.FIXED_RADAR, kph = 40), SpeedCameraAlert.Level.IN_ZONE, 0.0, false).carSubtitle(true))
+    }
+
+    /** A voice whose queue can be swept: each thing handed to it waits to be told what became of it. */
+    private class QueuedVoice {
+        val texts = ArrayList<String>()
+        val waiting = ArrayList<(Boolean) -> Unit>()
+        val speak: (String, (Boolean) -> Unit) -> Unit = { text, heard -> texts += text; waiting += heard }
+        fun settle(heard: Boolean) { val all = waiting.toList(); waiting.clear(); all.forEach { it(heard) } }
+    }
+
+    @Test fun aWarningSweptFromTheQueueIsSaidAgainAndOneNeverSaidIsNotHeldAnnounced() {
+        val voice = QueuedVoice()
+        val center = CameraAlertCenter(FakeCameras(camera(CameraType.TOLL_GANTRY, metresAhead = 400.0)))
+        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = voice.speak)
+        drive(center, fixes = 3)
+        assertEquals("queued once, and not again while its fate is unknown", 1, voice.texts.size)
+        // "Arrived at stop 1" flushed the queue before the warning began.
+        voice.settle(heard = false)
+        drive(center, fixes = 1, from = 3)
+        assertEquals(2, voice.texts.size)
+        assertTrue("said again with the distance of the moment", voice.texts[1] != voice.texts[0] && voice.texts[1].startsWith("Toll Camera ahead, "))
+        // This time it is heard: that is the end of it.
+        voice.settle(heard = true)
+        drive(center, fixes = 26, from = 4)
+        assertEquals(2, voice.texts.size)
+
+        // A voice that never gets it out is asked a few times, not at every fix.
+        val mute = QueuedVoice()
+        val source = FakeCameras(camera(CameraType.TOLL_GANTRY, metresAhead = 400.0))
+        val second = CameraAlertCenter(source)
+        second.attach("phone", CameraAlertCenter.Surface.PHONE, speak = { text, heard -> mute.texts += text; heard(false) })
+        drive(second, fixes = 10)
+        assertEquals(CameraAlertCenter.MAX_ATTEMPTS, mute.texts.size)
+
+        // Swept away and then passed unheard: not announced, so it is said when it comes up again.
+        val third = CameraAlertCenter(source)
+        val lost = QueuedVoice()
+        third.attach("phone", CameraAlertCenter.Surface.PHONE, speak = lost.speak)
+        drive(third, fixes = 2)
+        lost.settle(heard = false)
+        // A bend takes the gantry out of the warning before it could be said again.
+        third.update(SpeedCameraAlertEvaluator.Fix(RadarGeometry.destination(here, 0.0, 40.0), 90.0, 20.0, 2_000))
+        assertNull(third.current.value)
+        drive(third, fixes = 1, from = 3)
+        assertEquals(2, lost.texts.size)
+        // A report that comes in after the trip is over is not acted on.
+        third.clear()
+        lost.settle(heard = false)
+        drive(third, fixes = 1, from = 4)
+        assertEquals(3, lost.texts.size)
+    }
+
+    @Test fun theVoiceReportsEachUtteranceOnceStartedIsHeardFlushedIsNot() {
+        val posted = ArrayList<() -> Unit>()
+        val outcomes = com.kovamaps.android.data.navigation.UtteranceOutcomes { posted += it }
+        val results = ArrayList<Pair<String, Boolean>>()
+        for (id in listOf("a", "b", "c", "d", "e")) outcomes.expect(id) { results += id to it }
+        outcomes.started("a"); outcomes.done("a")
+        // Flushed before it began (QUEUE_FLUSH by the next prompt), and cut off part-way.
+        outcomes.stopped("b", interrupted = false)
+        outcomes.stopped("c", interrupted = true)
+        outcomes.failed("d")
+        outcomes.started("unknown"); outcomes.done(null)
+        assertEquals("answers wait for the main thread", emptyList<Pair<String, Boolean>>(), results)
+        posted.toList().forEach { it() }; posted.clear()
+        assertEquals(listOf("a" to true, "b" to false, "c" to true, "d" to false), results)
+        // The engine shut down with one still queued.
+        outcomes.abandonAll()
+        posted.toList().forEach { it() }
+        assertEquals("e" to false, results.last())
+        assertEquals(5, results.size)
+    }
+
+    private fun signals(http: HttpFetcher, cap: Int, clock: () -> Long = { 1_000_000L }): TrafficSignalService {
+        val inPlace = Dispatchers.Unconfined
+        return TrafficSignalService(
+            CoroutineScope(Job() + inPlace), http, folder.root, clock, inPlace,
+            DiskCache(File(folder.root, "traffic-signals"), ListSerializer(TrafficSignal.serializer()), 3_600_000, now = clock, io = inPlace),
+            elementCap = cap,
+        )
+    }
+
+    private fun lights(vararg ids: Long) = """{"elements":[${ids.joinToString(",") { """{"type":"node","id":$it,"lat":${40.75 + it * 0.0009},"lon":-73.94,"tags":{"highway":"traffic_signals"}}""" }}]}"""
+    private val northward = (0..50).map { LatLng(40.75 + it * 0.0009, -73.94) }
+
+    @Test fun aReplyAtTheCapIsSplitAndNeverKeptAsTheWholeBlock() {
+        assertTrue(TrafficSignalService.parseReply(lights(1, 2), cap = 2)!!.capped)
+        assertFalse(TrafficSignalService.parseReply(lights(1, 2), cap = 3)!!.capped)
+        assertNull(TrafficSignalService.parseReply("<html>busy</html>"))
+
+        // The block's own reply sits on the cap; its quarters each come back under it.
+        var asked = 0
+        val http = FakeHttp { asked++; if (asked == 1) lights(1, 2) else lights(asked.toLong()) }
+        val service = signals(http, cap = 2)
+        service.onFix(here, northward, 0)
+        assertEquals("the block, then its four quarters", 5, asked)
+        assertTrue("out body 2;" in java.net.URLDecoder.decode(http.bodies.first(), "UTF-8"))
+        assertEquals(5, http.bodies.toSet().size)
+        assertEquals("what the quarters hold", listOf(2L, 3L, 4L, 5L), service.nearby.value.map { it.id })
+        // Whole now, so it is kept: a second instance asks nothing.
+        signals(http, cap = 2).onFix(here, northward, 0)
+        assertEquals(5, asked)
+    }
+
+    @Test fun aBlockStillAtTheCapAfterSplittingIsShownButNotCached() {
+        // Every question comes back full: 1 + 4 + 16 questions, then it gives up splitting.
+        var asked = 0
+        val http = FakeHttp { asked++; lights(1, 2) }
+        val service = signals(http, cap = 2)
+        service.onFix(here, northward, 0)
+        assertEquals(21, asked)
+        assertEquals(listOf(1L, 2L), service.nearby.value.map { it.id })
+        // Not filed as the block's lights for a month: the next run asks again.
+        signals(http, cap = 2).onFix(here, northward, 0)
+        assertEquals(42, asked)
+        // And a quarter nobody answers fails the block rather than leaving a hole in it.
+        var calls = 0
+        val holed = signals(FakeHttp { calls++; if (calls == 1) lights(1, 2) else throw HttpException(504, "") }, cap = 2)
+        holed.onFix(LatLng(10.0, 10.0), northward, 0)
+        assertEquals(emptyList<TrafficSignal>(), holed.nearby.value)
+    }
+
+    /** A server whose every reply waits to be let go, so a fetch can be caught in flight. */
+    private class HeldHttp : HttpFetcher {
+        val asked = ArrayList<String>()
+        val bodies = ArrayList<String>()
+        val replies = ArrayList<kotlinx.coroutines.CompletableDeferred<String>>()
+        override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String = error("not asked")
+        override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String {
+            asked += url; bodies += java.net.URLDecoder.decode(body, "UTF-8")
+            return kotlinx.coroutines.CompletableDeferred<String>().also { replies += it }.await()
+        }
+    }
+
+    @Test fun aFetchInFlightIsLeftToFinishAndTheNewTileIsAskedForAfterIt() {
+        val http = HeldHttp()
+        val service = service(http)
+        // A motorway in the middle of France: a new tile every few fixes, the first server slow.
+        val road = (0..5).map { LatLng(47.0 + it * SpeedCameraService.TILE_DEGREES, 2.005) }
+        road.forEach { service.refresh(it) }
+        assertEquals("one question out, not one per tile", 1, http.asked.size)
+        // The slow server times out: that is noted, and the same area goes to the next server.
+        http.replies[0].completeExceptionally(java.io.IOException("timeout"))
+        assertEquals(Overpass.ENDPOINTS.take(2), http.asked)
+        assertEquals("still the first tile's area", http.bodies[0], http.bodies[1])
+        http.replies[1].complete(oneToll)
+        // Done: now the tile the car has reached is asked for, starting with the server that answered.
+        assertEquals(3, http.asked.size)
+        assertEquals(Overpass.ENDPOINTS[1], http.asked[2])
+        assertTrue(http.bodies[2] != http.bodies[0])
+        assertTrue("${(47.0 + 4 * SpeedCameraService.TILE_DEGREES)}".take(5) in http.bodies[2])
+        assertEquals("the first area's cameras were published", 1, service.cameras.value.size)
+    }
+
+    @Test fun aFailedMirrorIsAskedLastForAWhileThenTakesItsPlaceAgain() = runBlocking {
+        var clock = 0L
+        val health = Overpass.MirrorHealth(now = { clock })
+        val http = FakeHttp { url -> if (url == Overpass.ENDPOINTS[0]) throw java.io.IOException("timeout") else oneToll }
+        assertNotNull(Overpass.ask(http, "q", health = health) { SpeedCameraService.parseOverpass(it) })
+        assertEquals(Overpass.ENDPOINTS.take(2), http.asked)
+        http.asked.clear()
+        assertNotNull(Overpass.ask(http, "q", health = health) { SpeedCameraService.parseOverpass(it) })
+        assertEquals("straight to the one that answers", listOf(Overpass.ENDPOINTS[1]), http.asked)
+        assertEquals(Overpass.ENDPOINTS.drop(1) + Overpass.ENDPOINTS[0], health.ordered(Overpass.ENDPOINTS))
+        // A reply that is no answer counts against its server too.
+        health.failed(Overpass.ENDPOINTS[2])
+        assertEquals(listOf(1, 3, 0, 2).map { Overpass.ENDPOINTS[it] }, health.ordered(Overpass.ENDPOINTS))
+        clock += Overpass.MirrorHealth.AVOID_MS
+        assertEquals(Overpass.ENDPOINTS, health.ordered(Overpass.ENDPOINTS))
+        // Every server down still asks them all, and with no record kept nothing changes.
+        http.asked.clear()
+        assertNull(Overpass.ask(FakeHttp { throw HttpException(429, "") }, "q", health = health) { SpeedCameraService.parseOverpass(it) })
+        assertEquals(Overpass.ENDPOINTS, health.ordered(Overpass.ENDPOINTS))
     }
 }
