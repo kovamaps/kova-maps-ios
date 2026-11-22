@@ -94,7 +94,7 @@ struct CarPlaySettingsView: View {
             Section {
                 NavigationLink("Navigation & Voice") { NavigationSettingsView() }
             } footer: {
-                Text("Voice, route options, lane guidance, camera and toll alerts and Auto-Zoom are shared with the phone, as are 3D Buildings and Trees in Settings → Map. The 3D buildings and trees take effect when the car's map next redraws its style (on connecting, or at the switch between day and night).")
+                Text("Voice, route options, lane guidance, camera and toll alerts and Auto-Zoom are shared with the phone, as are 3D Buildings and Trees in Settings → Map, which change on the car screen as soon as they're switched.")
             }
         }
         .navigationTitle("CarPlay")

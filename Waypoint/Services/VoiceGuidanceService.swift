@@ -44,9 +44,10 @@ final class VoiceGuidanceService {
     func speak(_ text: String, isAlert: Bool = false) {
         // Switched off from Kova Tower: nothing is spoken; the banner and the map carry on.
         guard RemoteFlags.allows(.voiceGuidance) else { return }
-        guard !isMuted, !alertsOnly || isAlert else { return }
-        // A Settings voice sample never talks over a real prompt.
-        VoicePreview.cutOff()
+        let speaks = !isMuted && (!alertsOnly || isAlert)
+        // A Settings voice sample never talks over a real prompt, muted or not.
+        VoicePreview.cutOff(handingOver: speaks)
+        guard speaks else { return }
         let options = Self.sessionOptions(pausesSpokenAudio: Preferences.pausesSpokenAudio())
         sessionQueue.async {
             let session = AVAudioSession.sharedInstance()

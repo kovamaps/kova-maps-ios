@@ -32,7 +32,8 @@ final class NavigationNotificationService {
             // Two quick updates can come back from the check in either order; only the newest
             // posts, so an older instruction never replaces it.
             // Nor after the trip ended (`clear()` bumps the sequence) or the app came forward.
-            guard sequence == postSequence, UIApplication.shared.applicationState != .active else { return }
+            guard sequence == postSequence, Preferences.turnNotifications(),
+                  UIApplication.shared.applicationState != .active else { return }
             switch settings.authorizationStatus {
             case .authorized, .provisional, .ephemeral: Self.post(text)
             default: break
