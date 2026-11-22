@@ -95,7 +95,7 @@ class AppGraph(context: Context) {
         )
     }
     // Indoor maps. `allowed` is the remote switch: while it returns false nothing new is fetched.
-    val indoor by lazy { com.kovamaps.android.data.indoor.IndoorServices(context, http, config, places, allowed = { RemoteFlags.allows(RemoteConfig.Feature.INDOOR_MAPS) }) }
+    val indoor by lazy { com.kovamaps.android.data.indoor.IndoorServices(context, http, config, places, allowed = { RemoteFlags.allows(RemoteConfig.Feature.INDOOR_MAPS) }, switchChanges = RemoteFlags.changes) }
 }
 
 data class AppConfig(
