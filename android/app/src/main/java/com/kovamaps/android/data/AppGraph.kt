@@ -43,6 +43,8 @@ class AppGraph(context: Context) {
     val reports by lazy { TrafficReportsRepository(backend) }
     val gemini by lazy { GeminiClient(http, config.geminiApiKey) }
     val assistant by lazy { KovaAssistant(gemini, places, routes, store) }
+    // Indoor maps. `allowed` is the remote switch: while it returns false nothing new is fetched.
+    val indoor by lazy { com.kovamaps.android.data.indoor.IndoorServices(context, http, config, places, allowed = { true }) }
 }
 
 data class AppConfig(
