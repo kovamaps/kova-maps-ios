@@ -2,7 +2,7 @@ import SwiftUI
 
 /// The camera warning under the turn banner while driving: what kind of camera, how far until
 /// its coverage, and red once the car is inside it (or over its limit). Apple-plain on purpose:
-/// one line, no cone drawings, nothing to tap.
+/// one line, no cone drawings, nothing to tap. Tolls get their own wording.
 struct SpeedCameraAlertBar: View {
     let alert: SpeedCameraAlert
     var usesMiles = true
@@ -33,13 +33,18 @@ struct SpeedCameraAlertBar: View {
     }
 
     private var title: String {
-        switch alert.level {
+        if alert.camera.type.isToll {
+            return alert.level == .approaching ? "\(alert.camera.type.title) ahead" : "Passing \(alert.camera.type.title.lowercased())"
+        }
+        return switch alert.level {
         case .approaching: "\(alert.camera.type.title) ahead"
         case .inZone: alert.isOverLimit ? "Over the limit in a camera zone" : "In \(alert.camera.type.title.lowercased()) zone"
         }
     }
 
     private var detail: String {
+        // A toll bills the plate or tag whatever the speed: "hold your speed" means nothing there.
+        if alert.camera.type.isToll, alert.level == .inZone { return alert.camera.name ?? "Billed by tag or plate" }
         if alert.level == .inZone { return "Hold your speed" }
         let metres = alert.distanceMeters
         if usesMiles {

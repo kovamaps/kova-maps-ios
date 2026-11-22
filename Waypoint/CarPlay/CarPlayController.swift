@@ -152,6 +152,11 @@ final class CarPlayController: NSObject {
             guard failure.stopsRemoved > 0 else { return }
             self?.presentAlert("Couldn't add that stop right now.")
         }
+        // Speed, red-light and toll cameras, as a banner on the car's map. The voice comes
+        // from `CameraAlertCenter` through whoever owns the trip's voice.
+        CameraAlertCenter.shared.onNewAlert[ownerToken] = { [weak self] alert in
+            self?.showCameraBanner(alert)
+        }
         observeTrip()
         // A trip already under way on the phone when the car connects.
         syncWithTrip()
@@ -502,6 +507,7 @@ final class CarPlayController: NSObject {
             navigation.voiceOwner = nil
         }
         navigation.rerouter.failureHandlers[ownerToken] = nil
+        CameraAlertCenter.shared.onNewAlert[ownerToken] = nil
         arrivalTask?.cancel()
     }
 
@@ -555,6 +561,8 @@ final class CarPlayController: NSObject {
         navigation.update(with: location)
         follow(location)
         refreshSpeedLimit(at: location)
+        // The phone's screen may feed the same fix; the centre judges each fix once.
+        CameraAlertCenter.shared.update(with: location)
         refreshLanes(course: location.course >= 0 ? location.course : nil)
         // The line was sent to the map again on every fix: on a 40 mile trip, thousands of
         // points a second for a cut that moves a few metres. Every few seconds is enough; the
@@ -817,6 +825,36 @@ final class CarPlayController: NSObject {
             for: trip)
     }
 
+    /// "Toll Camera ahead · 0.2 mi", gone by itself after a few seconds: a glance, not a
+    /// dialog to dismiss at 60 mph.
+    private func showCameraBanner(_ alert: SpeedCameraAlert) {
+        guard !isTornDown, navigationSession != nil else { return }
+        let usesMiles = Preferences.usesMiles()
+        let metres = alert.distanceMeters
+        let distance: String
+        if alert.level == .inZone {
+            distance = alert.camera.type.isToll ? (alert.camera.name ?? "Now") : "Now"
+        } else if usesMiles {
+            let feet = metres * 3.28084
+            distance = feet < 1_000 ? "\(Int((feet / 50).rounded() * 50)) ft" : String(format: "%.1f mi", metres / 1_609.344)
+        } else {
+            distance = metres < 1_000 ? "\(Int((metres / 10).rounded() * 10)) m" : String(format: "%.1f km", metres / 1_000)
+        }
+        let title = CameraAlertCenter.spokenWarning(for: alert)
+        var subtitle = [distance]
+        if let limit = alert.camera.formattedLimit(usesMiles: usesMiles) { subtitle.append(limit) }
+        let banner = CPNavigationAlert(
+            titleVariants: [title],
+            subtitleVariants: [subtitle.joined(separator: " · ")],
+            image: UIImage(systemName: alert.camera.type.symbol),
+            primaryAction: CPAlertAction(title: "OK", style: .cancel) { _ in },
+            secondaryAction: nil,
+            duration: 6
+        )
+        if mapTemplate.currentNavigationAlert != nil { mapTemplate.dismissNavigationAlert(animated: false) { _ in } }
+        mapTemplate.present(navigationAlert: banner, animated: true)
+    }
+
     private func presentAlert(_ message: String) {
         guard !isTornDown else { return }
         let alert = CPAlertTemplate(
@@ -1058,6 +1096,8 @@ final class CarPlayController: NSObject {
         laneGuidance.reset()
         shownLanes = nil
         laneRow = nil
+        CameraAlertCenter.shared.clear()
+        if mapTemplate.currentNavigationAlert != nil { mapTemplate.dismissNavigationAlert(animated: false) { _ in } }
         navigationSession = nil
         setTripTracking(false)
         activeTrip = nil

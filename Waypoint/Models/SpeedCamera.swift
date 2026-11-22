@@ -18,6 +18,14 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
         /// Section control: one camera at each end, timing you between them.
         case averageSpeed
         case fixedRadar
+        /// A cashless toll gantry: cameras and tag readers over the lanes that bill the plate
+        /// (E-ZPass, Tolls by Mail, SunPass). OSM `highway=toll_gantry`, or `enforcement=toll`.
+        case tollGantry
+        /// A staffed or machine toll plaza across the road. OSM `barrier=toll_booth`.
+        case tollBooth
+        /// A traffic-watch camera (a DOT webcam). It sees the road but issues nothing, so it
+        /// is drawn on the map with its live picture and never alerts.
+        case trafficCamera
 
         var id: String { rawValue }
 
@@ -27,6 +35,9 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             case .redLight: "Red-Light Camera"
             case .averageSpeed: "Average Speed"
             case .fixedRadar: "Fixed Radar"
+            case .tollGantry: "Toll Camera"
+            case .tollBooth: "Toll Plaza"
+            case .trafficCamera: "Traffic Camera"
             }
         }
 
@@ -36,6 +47,9 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             case .redLight: "camera.fill"
             case .averageSpeed: "timer"
             case .fixedRadar: "dot.radiowaves.forward"
+            case .tollGantry: "dollarsign"
+            case .tollBooth: "dollarsign.square.fill"
+            case .trafficCamera: "video.fill"
             }
         }
 
@@ -47,6 +61,8 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             case .redLight: .green
             case .averageSpeed: .purple
             case .fixedRadar: .cyan
+            case .tollGantry, .tollBooth: .indigo
+            case .trafficCamera: .blue
             }
         }
 
@@ -57,6 +73,8 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             case .redLight: 60
             case .averageSpeed: 40
             case .fixedRadar: 40
+            // A gantry spans every lane and a plaza the whole road: no useful direction.
+            case .tollGantry, .tollBooth, .trafficCamera: 360
             }
         }
 
@@ -67,8 +85,19 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             case .redLight: 60
             case .averageSpeed: 90
             case .fixedRadar: 100
+            case .tollGantry: 60
+            case .tollBooth: 80
+            case .trafficCamera: 40
             }
         }
+
+        /// Whether the driver is warned about it. A traffic webcam fines nobody; warning about
+        /// one would teach drivers to tune the warnings out.
+        var alertsDriver: Bool { self != .trafficCamera }
+
+        /// Toll points bill the plate whatever the speed, so there is no limit to hold and no
+        /// "over the limit" to say.
+        var isToll: Bool { self == .tollGantry || self == .tollBooth }
     }
 
     let id: UUID
@@ -84,6 +113,10 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
     var maxSpeedKph: Int? = nil
     /// Set for driver reports, which expire; nil for fixed infrastructure.
     var reportedAt: Date? = nil
+    /// What the source calls it: "Verrazzano-Narrows Bridge", "QBB @ Crescent St".
+    var name: String? = nil
+    /// A live still from a traffic camera, refreshed by the source every few seconds.
+    var liveImageURL: URL? = nil
 
     var isOmnidirectional: Bool { beamAngle >= 360 }
 
@@ -104,6 +137,8 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
             && lhs.rangeMeters == rhs.rangeMeters
             && lhs.type == rhs.type
             && lhs.maxSpeedKph == rhs.maxSpeedKph
+            && lhs.name == rhs.name
+            && lhs.liveImageURL == rhs.liveImageURL
     }
 
     func hash(into hasher: inout Hasher) {

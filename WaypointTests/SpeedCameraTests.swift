@@ -229,7 +229,7 @@ final class SpeedCameraParsingTests: XCTestCase {
         XCTAssertEqual(SpeedCameraService.cameraType(forEnforcement: "maxspeed"), .fixedRadar)
         XCTAssertEqual(SpeedCameraService.cameraType(forEnforcement: "traffic_signals"), .redLight)
         XCTAssertEqual(SpeedCameraService.cameraType(forEnforcement: "average_speed"), .averageSpeed)
-        XCTAssertNil(SpeedCameraService.cameraType(forEnforcement: "toll"))
+        XCTAssertEqual(SpeedCameraService.cameraType(forEnforcement: "toll"), .tollGantry)
         XCTAssertNil(SpeedCameraService.cameraType(forEnforcement: "check"))
     }
 
@@ -395,5 +395,111 @@ final class DemoDriveTests: XCTestCase {
         XCTAssertEqual(DemoDrive.pickCamera(near: pole, from: [disc, cone])?.id, cone.id)
         XCTAssertEqual(DemoDrive.pickCamera(near: pole, from: [disc])?.id, disc.id)
         XCTAssertNil(DemoDrive.pickCamera(near: pole, from: []))
+    }
+}
+
+/// Tolls and traffic webcams: what the OSM and NYC DOT data turn into, and which of them the
+/// driver is warned about.
+final class TollAndTrafficCameraTests: XCTestCase {
+    private func parse(_ json: String) throws -> [SpeedCamera] {
+        try SpeedCameraService.parseOverpass(Data(json.utf8))
+    }
+
+    func testTollGantryIsACoverAllZoneWithNoLimit() throws {
+        // A gantry node on the Verrazzano with the road's maxspeed and a direction on it: the
+        // gantry enforces neither, so neither comes through.
+        let cameras = try parse("""
+        {"elements":[{"type":"node","id":7,"lat":40.6066,"lon":-74.0447,
+          "tags":{"highway":"toll_gantry","name":"Verrazzano-Narrows Bridge","maxspeed":"50 mph","direction":"90"}}]}
+        """)
+        XCTAssertEqual(cameras.count, 1)
+        let gantry = try XCTUnwrap(cameras.first)
+        XCTAssertEqual(gantry.type, .tollGantry)
+        XCTAssertTrue(gantry.isOmnidirectional)
+        XCTAssertNil(gantry.maxSpeedKph)
+        XCTAssertEqual(gantry.name, "Verrazzano-Narrows Bridge")
+    }
+
+    func testOneGantryMappedPerLaneIsOneToll() throws {
+        // The real Verrazzano gantry nodes, plus a plaza 3 km away that must stay separate.
+        let cameras = try parse("""
+        {"elements":[
+          {"type":"node","id":1934649422,"lat":40.6020839,"lon":-74.0635744,"tags":{"highway":"toll_gantry"}},
+          {"type":"node","id":5037335662,"lat":40.602423,"lon":-74.062665,"tags":{"highway":"toll_gantry"}},
+          {"type":"node","id":5621353068,"lat":40.6021539,"lon":-74.0627483,"tags":{"highway":"toll_gantry"}},
+          {"type":"node","id":5995466184,"lat":40.6023608,"lon":-74.0626905,"tags":{"highway":"toll_gantry"}},
+          {"type":"node","id":10566120938,"lat":40.6018819,"lon":-74.0636528,"tags":{"highway":"toll_gantry"}},
+          {"type":"node","id":10566120939,"lat":40.60179,"lon":-74.0636543,"tags":{"highway":"toll_gantry"}},
+          {"type":"node","id":10566120940,"lat":40.6017327,"lon":-74.0637003,"tags":{"highway":"toll_gantry","name":"Verrazzano"}},
+          {"type":"node","id":3,"lat":40.63,"lon":-74.06,"tags":{"highway":"toll_gantry"}}
+        ]}
+        """)
+        XCTAssertEqual(cameras.count, 2)
+        XCTAssertEqual(cameras.first { $0.coordinate.latitude < 40.61 }?.name, "Verrazzano")
+    }
+
+    func testTollBoothNodeAndWay() throws {
+        let cameras = try parse("""
+        {"elements":[
+          {"type":"node","id":8,"lat":40.80,"lon":-73.92,"tags":{"barrier":"toll_booth"}},
+          {"type":"way","id":8,"center":{"lat":40.81,"lon":-73.93},"tags":{"barrier":"toll_booth","name":"Plaza"}}
+        ]}
+        """)
+        XCTAssertEqual(cameras.map(\.type), [.tollBooth, .tollBooth])
+        // Node 8 and way 8 are different things and must not collapse into one marker.
+        XCTAssertEqual(Set(cameras.map(\.id)).count, 2)
+        XCTAssertEqual(cameras.last?.name, "Plaza")
+    }
+
+    func testTollEnforcementRelationDevice() throws {
+        let cameras = try parse("""
+        {"elements":[
+          {"type":"relation","id":1,"tags":{"type":"enforcement","enforcement":"toll"},
+           "members":[{"type":"node","ref":9,"role":"device"}]},
+          {"type":"node","id":9,"lat":40.7,"lon":-73.9,"tags":{}}
+        ]}
+        """)
+        XCTAssertEqual(cameras.map(\.type), [.tollGantry])
+    }
+
+    func testNYCListKeepsOnlyOnlineCamerasWithPictures() throws {
+        let json = """
+        [{"id":"1b3248f9-f26e-4f36-943f-b7a7731595fb","name":"QBB @ Crescent St","latitude":40.750889,"longitude":-73.940613,
+          "isOnline":"true","imageUrl":"https://webcams.nyctmc.org/api/cameras/1b3248f9-f26e-4f36-943f-b7a7731595fb/image"},
+         {"id":"8afc5cd6-f735-47e8-bd57-6e6d3b81b442","name":"Offline","latitude":40.71,"longitude":-73.96,
+          "isOnline":"false","imageUrl":"https://webcams.nyctmc.org/x"},
+         {"id":"not-a-uuid","name":"Bad","latitude":40.71,"longitude":-73.96,"isOnline":"true","imageUrl":"https://x"},
+         {"id":"09afb231-ef10-470f-bf54-0f44fc2dc18f","name":"Plain http","latitude":40.8,"longitude":-73.8,
+          "isOnline":"true","imageUrl":"http://insecure.example/x"}]
+        """
+        let cameras = try SpeedCameraService.parseNYCTrafficCameras(Data(json.utf8))
+        XCTAssertEqual(cameras.count, 1)
+        XCTAssertEqual(cameras.first?.type, .trafficCamera)
+        XCTAssertEqual(cameras.first?.name, "QBB @ Crescent St")
+        XCTAssertNotNil(cameras.first?.liveImageURL)
+    }
+
+    func testTrafficCameraNeverAlertsButATollDoes() {
+        let here = CLLocationCoordinate2D(latitude: 40.75, longitude: -73.94)
+        // Heading due north at 20 m/s, 150 m short of both.
+        let ahead = RadarGeometry.destination(from: here, bearingDegrees: 0, distanceMeters: 150)
+        let fix = CLLocation(coordinate: here, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                             course: 0, speed: 20, timestamp: Date())
+        func camera(_ type: SpeedCamera.CameraType) -> SpeedCamera {
+            SpeedCamera(id: UUID(), coordinate: ahead, headingDegrees: 0, beamAngle: 360,
+                        rangeMeters: type.defaultRangeMeters, type: type)
+        }
+        XCTAssertNil(SpeedCameraAlertEvaluator.evaluate(location: fix, cameras: [camera(.trafficCamera)]))
+        let toll = SpeedCameraAlertEvaluator.evaluate(location: fix, cameras: [camera(.trafficCamera), camera(.tollGantry)])
+        XCTAssertEqual(toll?.camera.type, .tollGantry)
+        XCTAssertEqual(toll?.level, .approaching)
+        XCTAssertEqual(toll?.isOverLimit, false)
+        XCTAssertEqual(toll.map(CameraAlertCenter.spokenWarning), "Toll Camera ahead")
+    }
+
+    func testAreaContainsItsThreeByThreeBlock() {
+        let key = SpeedCameraService.tileKey(for: CLLocationCoordinate2D(latitude: 40.75, longitude: -73.94))
+        XCTAssertTrue(SpeedCameraService.areaContains(key, CLLocationCoordinate2D(latitude: 40.765, longitude: -73.925)))
+        XCTAssertFalse(SpeedCameraService.areaContains(key, CLLocationCoordinate2D(latitude: 40.85, longitude: -73.94)))
     }
 }

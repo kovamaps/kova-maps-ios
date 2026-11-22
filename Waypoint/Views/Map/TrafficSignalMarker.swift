@@ -20,10 +20,18 @@ struct TrafficSignalMarker: View {
             .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
             .accessibilityLabel("Traffic light")
         case .stop:
-            Image(systemName: "octagon.fill")
-                .font(.system(size: 17))
-                .foregroundStyle(Color(red: 0.85, green: 0.12, blue: 0.12))
-                .overlay { Image(systemName: "octagon").font(.system(size: 17, weight: .bold)).foregroundStyle(.white) }
+            // A real octagon with STOP on it: the plain red shape read as a red dot at map size.
+            ZStack {
+                Image(systemName: "octagon.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(Color(red: 0.85, green: 0.12, blue: 0.12))
+                Image(systemName: "octagon")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+                Text("STOP")
+                    .font(.system(size: 6.5, weight: .heavy))
+                    .foregroundStyle(.white)
+            }
                 .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
                 .accessibilityLabel("Stop sign")
         }

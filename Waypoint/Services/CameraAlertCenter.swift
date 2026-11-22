@@ -1,0 +1,68 @@
+import CoreLocation
+import Observation
+
+/// The one camera warning for the trip, shared by the phone's screen and the car's.
+///
+/// Both screens feed it every fix. It speaks each camera once, through whichever screen owns
+/// the trip's voice (`NavigationViewModel.onAlert`), so the phone and CarPlay running together
+/// never say "Toll camera ahead" twice. Before this the warnings lived in the phone's map view:
+/// a trip started from the car with the phone in a pocket had no camera warnings at all.
+@Observable
+@MainActor
+final class CameraAlertCenter {
+    static let shared = CameraAlertCenter()
+
+    /// What to show right now, if anything.
+    private(set) var current: SpeedCameraAlert?
+
+    /// Called once when a camera first comes up, keyed by owner, so the car screen can show
+    /// its own banner.
+    @ObservationIgnored var onNewAlert: [UUID: (SpeedCameraAlert) -> Void] = [:]
+
+    @ObservationIgnored private var announcedCameraID: UUID?
+    @ObservationIgnored private var overLimitAnnounced: Set<UUID> = []
+    @ObservationIgnored private var lastFix: Date?
+
+    private let cameras: SpeedCameraService
+    private let navigation: NavigationViewModel
+
+    init(cameras: SpeedCameraService = .shared, navigation: NavigationViewModel = .shared) {
+        self.cameras = cameras
+        self.navigation = navigation
+    }
+
+    /// Fetches the area's cameras and re-judges the warning for this fix. The same fix from
+    /// both screens is judged once.
+    func update(with location: CLLocation) {
+        guard Preferences.speedCameraAlerts() else { clear(); return }
+        cameras.refresh(around: location.coordinate)
+        if lastFix == location.timestamp { return }
+        lastFix = location.timestamp
+        cameras.pruneExpiredReports()
+
+        let alert = SpeedCameraAlertEvaluator.evaluate(location: location, cameras: cameras.cameras)
+        if alert != current { current = alert }
+        guard let alert else { announcedCameraID = nil; return }
+        if announcedCameraID != alert.camera.id {
+            announcedCameraID = alert.camera.id
+            navigation.onAlert?(Self.spokenWarning(for: alert))
+            Haptics.tap()
+            for handler in onNewAlert.values { handler(alert) }
+        } else if alert.level == .inZone, alert.isOverLimit, !overLimitAnnounced.contains(alert.camera.id) {
+            overLimitAnnounced.insert(alert.camera.id)
+            navigation.onAlert?("You're over the limit")
+        }
+    }
+
+    /// End of a trip, or the setting switched off.
+    func clear() {
+        current = nil
+        announcedCameraID = nil
+        overLimitAnnounced = []
+        lastFix = nil
+    }
+
+    nonisolated static func spokenWarning(for alert: SpeedCameraAlert) -> String {
+        "\(alert.camera.type.title) ahead"
+    }
+}

@@ -122,15 +122,15 @@ struct MapScreen: View {
     @State private var roadwork = RoadworkService()
     /// Speed and red-light cameras from OpenStreetMap around the drive, plus the driver's own
     /// speed-trap reports; the alert is what's worth saying right now.
-    @State private var speedCameras = SpeedCameraService()
+    @State private var speedCameras = SpeedCameraService.shared
+    @State private var cameraAlerts = CameraAlertCenter.shared
+    /// The traffic camera whose live picture is open.
+    @State private var liveTrafficCamera: SpeedCamera?
     @State private var trafficSignals = TrafficSignalService()
     @State private var treeCover = TreeCoverService()
     @State private var greenCover = GreenCoverService()
     @State private var buildingFootprints = BuildingFootprintService()
     @State private var currentRoad = CurrentRoadService()
-    @State private var cameraAlert: SpeedCameraAlert?
-    @State private var announcedCameraID: UUID?
-    @State private var overLimitAnnounced: Set<UUID> = []
     /// A trip that was running when the app last went away, offered back on launch.
     @State private var resumableTrip: ActiveTripStore.SavedTrip?
     /// Set when a reroute couldn't be computed, so the retry can fire the moment the connection
@@ -516,10 +516,9 @@ struct MapScreen: View {
                         trafficSignals.refresh(around: location.coordinate)
                     }
                     if navigationViewModel.travelMode == .automobile, Preferences.speedCameraAlerts() {
-                        speedCameras.refresh(around: location.coordinate)
-                        updateCameraAlert(for: location)
-                    } else if cameraAlert != nil {
-                        cameraAlert = nil
+                        cameraAlerts.update(with: location)
+                    } else if cameraAlerts.current != nil {
+                        cameraAlerts.clear()
                     }
                     checkForFasterRouteIfDue(from: location)
                     finishRoadMatchingIfDue()
@@ -1310,7 +1309,7 @@ struct MapScreen: View {
         // "Couldn't add that stop" from the last one.
         // A new step is usually a new road: look it up at the next fix, not 70 m later.
         .onChange(of: navigationViewModel.currentStepIndex) { _, _ in currentRoad.roadChanged() }
-        .onChange(of: navigationViewModel.isActive) { _, active in if !active { cameraAlert = nil; announcedCameraID = nil; overLimitAnnounced = [] } }
+        .onChange(of: navigationViewModel.isActive) { _, active in if !active { cameraAlerts.clear() } }
         .onChange(of: wantsHorizontalStatusBar, initial: true) { _, horizontal in
             DuoStatusBar.set(horizontal: horizontal)
         }
@@ -1444,19 +1443,15 @@ struct MapScreen: View {
         }
         // Reported incidents — this driver's and, when signed in, everyone else's from
         // the last couple of hours.
-        // Cameras near the drive, Apple-style small badges: a pole icon in the camera's colour.
+        // Cameras near the drive, as small sign-like tiles (`CameraMarker`).
         // Only while driving a route, so the map at rest stays as clean as it was.
         if navigationViewModel.isActive, directionsViewModel.mode == .automobile, Preferences.speedCameraAlerts() {
             ForEvery(speedCameras.cameras) { camera in
                 MapViewAnnotation(coordinate: camera.coordinate) {
-                    Image(systemName: camera.type.symbol)
-                        .scaledFont(size: 12, weight: .bold, relativeTo: .caption)
-                        .foregroundStyle(.white)
-                        .padding(5)
-                        .background(camera.type.tint, in: Circle())
-                        .overlay { Circle().stroke(.white, lineWidth: 1.5) }
-                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                        .accessibilityLabel(camera.type.title)
+                    CameraMarker(camera: camera, usesMiles: Preferences.usesMiles())
+                        // A traffic camera opens its live picture; the rest are just markers.
+                        .onTapGesture { if camera.liveImageURL != nil { liveTrafficCamera = camera } }
+                        .accessibilityAddTraits(camera.liveImageURL != nil ? .isButton : [])
                 }
                 .allowOverlap(false)
             }
@@ -2008,6 +2003,11 @@ struct MapScreen: View {
         }
         .sheet(isPresented: $showsConnectionLab) {
             MapboxConnectionLabView(routes: directionsViewModel.routeOptions)
+        }
+        .sheet(item: $liveTrafficCamera) { camera in
+            TrafficCameraSheet(camera: camera)
+                .presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
         }
         .sheet(item: $stepsRoute) { route in
             // Transit has no `RouteStep` list by nature, so the generic steps sheet could
@@ -3097,25 +3097,6 @@ struct MapScreen: View {
         return screenHeight - covered
     }
 
-    /// Re-evaluates the camera warning for this fix and speaks it once per camera: on the
-    /// approach, and again only if the car is inside the zone over the camera's limit.
-    private func updateCameraAlert(for location: CLLocation) {
-        speedCameras.pruneExpiredReports()
-        let alert = SpeedCameraAlertEvaluator.evaluate(location: location, cameras: speedCameras.cameras)
-        if alert != cameraAlert {
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { cameraAlert = alert }
-        }
-        guard let alert else { announcedCameraID = nil; return }
-        if announcedCameraID != alert.camera.id {
-            announcedCameraID = alert.camera.id
-            voiceGuidance.speak("\(alert.camera.type.title) ahead", isAlert: true)
-            Haptics.tap()
-        } else if alert.level == .inZone, alert.isOverLimit, !overLimitAnnounced.contains(alert.camera.id) {
-            overLimitAnnounced.insert(alert.camera.id)
-            voiceGuidance.speak("You're over the limit", isAlert: true)
-        }
-    }
-
     /// A trap is both a local camera cone (so this phone warns on the way back) and a shared
     /// incident report, so everyone else driving the road gets the warning too. OpenStreetMap
     /// maps a fraction of real cameras; the shared reports are what make the layer useful.
@@ -3251,13 +3232,17 @@ struct MapScreen: View {
                             if !isStepListExpanded { navBannerHeight = $0 }
                         }
 
-                        if let cameraAlert, directionsViewModel.mode == .automobile {
-                            SpeedCameraAlertBar(alert: cameraAlert, usesMiles: Preferences.usesMiles())
-                                .padding(.top, 6)
-                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .transition(.move(edge: .top).combined(with: .opacity))
+                        // Slides in and out as the shared warning (`CameraAlertCenter`) changes.
+                        VStack(spacing: 0) {
+                            if let cameraAlert = cameraAlerts.current, directionsViewModel.mode == .automobile {
+                                SpeedCameraAlertBar(alert: cameraAlert, usesMiles: Preferences.usesMiles())
+                                    .padding(.top, 6)
+                                    .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .transition(.move(edge: .top).combined(with: .opacity))
+                            }
                         }
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: cameraAlerts.current)
 
                         // Which lane to be in, on the run-in to the junction — directly under the
                         // banner it belongs to, the way Apple stacks them.

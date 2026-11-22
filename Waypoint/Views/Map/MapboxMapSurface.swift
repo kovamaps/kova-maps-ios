@@ -474,6 +474,14 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
     }
 
+    /// The window's trailing safe inset (the Duo's status column; zero on other iPhones).
+    private static var trailingSafeInset: CGFloat {
+        let window = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+            .first
+        return window?.safeAreaInsets.right ?? 0
+    }
+
     private var ornaments: OrnamentOptions {
         var options = OrnamentOptions()
         options.compass.visibility = .hidden
@@ -483,10 +491,14 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         if puck?.isNavigating == true {
             // Bottom right, just above the trip bar, where nothing else sits during a trip. Bottom
             // left it crowded the recenter button and sat over the road ahead of the car.
+            // Measured from the screen's edge, not the safe area: on the iPhone Duo the trailing
+            // safe area is the status column down the right side, which only occupies the top,
+            // and it left the wordmark ~110pt in from an empty corner.
+            let trailing = Self.trailingSafeInset
             options.logo.position = .bottomRight
-            options.logo.margins = CGPoint(x: 44, y: bottomCoverage - 22)
+            options.logo.margins = CGPoint(x: 44 - trailing, y: bottomCoverage - 22)
             options.attributionButton.position = .bottomRight
-            options.attributionButton.margins = CGPoint(x: 14, y: bottomCoverage - 20)
+            options.attributionButton.margins = CGPoint(x: 14 - trailing, y: bottomCoverage - 20)
         } else {
             // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
             // Mapbox's terms, so they stay visible.
