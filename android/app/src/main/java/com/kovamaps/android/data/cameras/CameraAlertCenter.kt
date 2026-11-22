@@ -152,6 +152,10 @@ class CameraAlertCenter(
         published
             .filter { it.type == known.type && Geo.distance(it.coordinate, known.coordinate) <= SpeedCameraService.TOLL_MERGE_METERS }
             .minWithOrNull(SpeedCameraService.STABLE_ORDER)
+            // The merge keeps the first lane in that order, so only a toll ahead of the announced
+            // one could have taken it in. One behind it that turns up after the announced one's
+            // area was dropped is a toll of its own.
+            ?.takeIf { SpeedCameraService.STABLE_ORDER.compare(it, known) < 0 }
 
     /** The camera was never heard: nothing is held against saying it the next time it comes up. */
     private fun forget(id: String) {

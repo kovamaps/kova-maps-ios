@@ -45,4 +45,14 @@ class VoiceGuidanceTests {
         assertEquals(listOf(false), outcomes)
         assertNull(engine.lastSpokenText)
     }
+
+    @Test fun anEngineThatFailsToStartAnswersTheWaitingWarningAsNotHeard() {
+        val voice = VoiceGuidance(ApplicationProvider.getApplicationContext<Context>())
+        val engine = shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        val outcomes = ArrayList<Boolean>()
+        voice.speak("Toll Camera ahead, 500 feet", afterCurrent = true) { outcomes += it }
+        engine.onInitListener.onInit(android.speech.tts.TextToSpeech.ERROR)
+        assertEquals(listOf(false), outcomes)
+        assertNull(engine.lastSpokenText)
+    }
 }

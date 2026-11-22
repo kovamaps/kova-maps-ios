@@ -758,6 +758,21 @@ class CameraTests {
         assertEquals("the toll beyond it is its own warning", 2, phone.size)
     }
 
+    @Test fun aTollThatCouldNotHaveAbsorbedADroppedAnnouncedOneIsStillWarned() {
+        // Lane 50 is announced, then its area is dropped and another toll, 700, turns up 100 m
+        // on. 700 sorts after 50, so the merge could never have folded 50 into it: its own warning.
+        val phone = ArrayList<String>()
+        val announced = camera(CameraType.TOLL_GANTRY, metresAhead = 400.0, id = "osm:50")
+        val source = FakeCameras(announced)
+        val center = CameraAlertCenter(source)
+        center.attach("phone", CameraAlertCenter.Surface.PHONE, speak = said(phone))
+        drive(center, fixes = 3)
+        assertEquals(1, phone.size)
+        source.cameras.value = listOf(camera(CameraType.TOLL_GANTRY, metresAhead = 500.0, id = "osm:700"))
+        drive(center, fixes = 12, from = 3)
+        assertEquals(2, phone.size)
+    }
+
     @Test fun aWarningTheVoiceGaveUpOnIsNewsAgainTheNextTimeItComesUp() {
         // Every attempt is swept away: asked three times and then left alone while it is up.
         val voice = QueuedVoice()

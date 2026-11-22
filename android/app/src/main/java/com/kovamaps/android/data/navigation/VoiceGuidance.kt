@@ -74,6 +74,11 @@ class VoiceGuidance(context: Context) {
                 val outcome = pendingOutcome
                 pendingText = null; pendingOutcome = null
                 text?.let { speak(it, onOutcome = outcome) }
+            } else {
+                // No engine: what waited for it will not be said, and its caller may say it later.
+                val outcome = pendingOutcome
+                pendingText = null; pendingOutcome = null
+                outcome?.invoke(false)
             }
         }
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
