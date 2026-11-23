@@ -129,6 +129,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var flattenBuildings = false
     /// A venue is drawing its own named places; the style's place labels would double them up.
     var hidesStylePlaces = false
+    /// The style's own station labels off: at an airport ours name every stop (AirTrain, rail, bus)
+    /// once, where the style's label sometimes printed over ours and sometimes collided away.
+    var hidesStyleTransitLabels = false
     /// True while a trip is being followed. The camera and puck are then moved every frame along
     /// the predicted path instead of in a fresh ease per fix, which is what made the drive hitch.
     var glide = false
@@ -166,6 +169,13 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     let onSelectPlace: (MKMapItem) -> Void
     /// Floors and buildings of the airport floor plans on screen, read each time the map settles.
     var onIndoorData: (([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void)? = nil
+    /// A read of the indoor metadata failed: what Mapbox draws here is unknown until the next.
+    var onIndoorReadFailed: (() -> Void)? = nil
+    /// Points of our selected venue to ask about (see `MapboxIndoorProbe`), and where the answer
+    /// goes: true when Mapbox draws a room at any of them, false when at none, nil when none of
+    /// them is on screen or the query failed.
+    var indoorProbe: MapboxIndoorProbe? = nil
+    var onIndoorProbe: ((MapboxIndoorProbe, Bool?) -> Void)? = nil
     @MapboxMaps.MapContentBuilder var content: () -> Content
 
     /// All four screen corners projected onto the map. Mapbox's `coordinateBounds(for:)` uses
@@ -214,152 +224,164 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                                thermalState: ProcessInfo.processInfo.thermalState)
     }
 
+    /// The map's style for the mode, out of `body` so its long expression is type-checked on its own.
+    private var chosenStyle: MapboxMaps.MapStyle {
+        if mode == .satellite { return .standardSatellite(lightPreset: lightPreset) }
+        if mode == .driving {
+            // Driving is about the roads — transit labels off, highways picked
+            // out in gold — but not a bare one. Buildings, trees and landmarks stay
+            // up, as they do on Apple's driving map: with them flattened a suburb
+            // (no landmarks, no dense blocks) was grey footprints on a grey field.
+            // Places thin out rather than vanish, so a gas station or the shop
+            // you're turning in at is still there to steer by.
+            return .standard(theme: .default,
+                             lightPreset: lightPreset,
+                             showPointOfInterestLabels: !flattenBuildings && !hidesStylePlaces,
+                             showTransitLabels: false,
+                             show3dObjects: !flattenBuildings,
+                             colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
+                             colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)),
+                             densityPointOfInterestLabels: Self.drivingPlaceDensity,
+                             // Night roads a step brighter than Standard's 0.4, so
+                             // the street grid reads at a glance after dark.
+                             roadsBrightness: 0.6,
+                             show3dBuildings: true,
+                             show3dFacades: fineDetail,
+                             show3dLandmarks: true,
+                             show3dTrees: true,
+                             showLandmarkIcons: fineDetail)
+        }
+        // Transit takes the faded theme (Apple's muted transit base) and keeps
+        // whatever light you picked — it no longer snaps to day.
+        return .standard(theme: mode == .transit ? .faded : .default,
+                         lightPreset: lightPreset,
+                         showPointOfInterestLabels: mode != .transit && !flattenBuildings && !hidesStylePlaces,
+                         showTransitLabels: mode != .transit && !hidesStyleTransitLabels,
+                         show3dObjects: mode != .transit && !flattenBuildings,
+                         // Windows and doors on the buildings and the drawn
+                         // landmark icons, where Mapbox has them: the difference
+                         // between blank blocks and a street you recognise.
+                         show3dFacades: fineDetail,
+                         showLandmarkIcons: fineDetail)
+    }
+
+    /// The map itself with its own (Mapbox) modifiers. Split from `body` so neither half is too
+    /// long a single expression for the type checker.
+    @ViewBuilder
+    private func mapLayer(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) -> some View {
+        // Opens where the phone is when that is known, not on a fixed spot. The map is
+        // built afresh when the car hands it back after a trip, and it reopened over
+        // lower Manhattan from Florida (builds 31 to 33, seen on the CarPlay Simulator).
+        MapboxMaps.Map(initialViewport: .camera(
+            center: puck?.coordinate ?? CLLocationCoordinate2D(latitude: 40.7128, longitude: -74.006),
+            zoom: puck == nil ? 13 : 15
+        )) {
+            content()
+            TapInteraction(.standardPoi) { poi, _ in
+                let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude,
+                                                          longitude: poi.coordinate.longitude), address: nil)
+                item.name = poi.name
+                onSelectPlace(item)
+                return true
+            }
+            // Hit-test the rendered indoor layers, so hidden floors cannot be selected.
+            TapInteraction(.layer("waypoint-indoor-names"), action: selectIndoorPlace)
+            TapInteraction(.layer("waypoint-indoor-dots"), action: selectIndoorPlace)
+            TapInteraction(.layer("waypoint-indoor-connectors"), action: selectIndoorPlace)
+            TapInteraction(.layer("waypoint-indoor-gates"), action: selectIndoorPlace)
+        }
+        .mapStyle(chosenStyle)
+        // Ask for the display's full rate; the system picks what it can give. Everything
+        // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
+        // and a 120Hz ProMotion one cover the same ground per second. Low Power Mode and
+        // a hot phone ask for 60 instead — see `MapboxFrameRate`.
+        .frameRate(range: CarScreen.shared.isDrawingOnCar ? 20...30 : 30...120,
+                   preferred: MapboxFrameRate.current(following: glide))
+        .ornamentOptions(ornaments)
+        .onMapLoadingError { error in
+            // Only imagery matters here; a stray vector tile miss elsewhere isn't news.
+            guard mode == .satellite, error.type == .tile || error.type == .source,
+                  MapboxImageryError.indicatesLostImagery(sourceId: error.sourceId, message: error.message)
+            else { return }
+            DispatchQueue.main.async { onImageryUnavailable() }
+        }
+        .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
+        .onStyleLoaded { _ in
+            // A style reload (mode or light change) drops every layer added by hand,
+            // so traffic is re-added whenever the style comes back.
+            if let map = proxy.map {
+                MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
+                MapboxTreeLayers.sync(on: map, cover: trees)
+                MapboxGreenLayers.sync(on: map, cover: greenery)
+                MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
+                syncWideRoads(on: map)
+            }
+            puckFeed.routeLine.styleReloaded()
+        }
+        .onMapLoaded { _ in
+            if let map = proxy.map {
+                MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
+                MapboxTreeLayers.sync(on: map, cover: trees)
+                MapboxGreenLayers.sync(on: map, cover: greenery)
+                MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
+                syncWideRoads(on: map)
+            }
+            // Hold more decoded tiles in memory than the default screen-sized budget, so
+            // zooming back out or swinging the map around after a fold/unfold redraws
+            // from memory instead of re-parsing tiles and flashing blank squares.
+            // Sized to the phone's memory: a 4 GB iPhone keeps half what a 12 GB one does.
+            Self.setTileCache(on: proxy.map, megabytes: DeviceCapacity.tileCacheMegabytes())
+            puckFeed.install(on: proxy)
+            puckFeed.push(puck)
+            puckFeed.routeLine.set(liveRoute)
+            if !reduceMotion, scenePhase == .active, let map = proxy.map {
+                glideDriver.start(map: map, feed: puckFeed, fix: puck)
+                glideDriver.followsCamera = glide
+                glideDriver.courseUp = courseUp
+                if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+            }
+            guard !appliedInitialCamera else { return }
+            appliedInitialCamera = true
+            apply(position, proxy: proxy, height: geometry.size.height, animated: false)
+            // A position that names no place ("automatic") leaves a new map on its
+            // built-in starting point, lower Manhattan. Seen twice on 2026-11-15 when
+            // the car handed the map back after a trip in Florida. Open on the phone.
+            if position.camera == nil, position.region == nil, position.rect == nil,
+               let puck, let map = proxy.map {
+                map.setCamera(to: CameraOptions(center: puck.coordinate, zoom: 15, bearing: 0, pitch: 0))
+            }
+        }
+        .onMapIdle { _ in
+            guard let map = proxy.map else { return }
+            if let onIndoorData {
+                Self.readIndoor(from: map, zoom: map.cameraState.zoom, report: onIndoorData, failed: onIndoorReadFailed)
+            }
+            Self.probeAtIdle(indoorProbe, on: map, size: geometry.size, answer: onIndoorProbe)
+            reportCamera(map, size: geometry.size)
+        }
+        // The map only goes idle when nothing on it is moving, and the dot gliding along
+        // a drive counts as moving. So for the whole of a drive the screen was never told
+        // which way the map had turned: the compass stayed up (or hidden) for however the
+        // map was facing when you set off. Only the bearing is reported live; zoom and
+        // centre still wait for idle, because the follow camera reuses "the current
+        // zoom" and a value caught halfway through an ease would stick.
+        .onCameraChanged { event in
+            let bearing = event.cameraState.bearing
+            // Handed over on the next turn of the run loop. The map reports a camera
+            // change from inside the very update that moved it, and writing view state
+            // there is the "modifying state during view update" fault SwiftUI logs.
+            if cameraReports.shouldReport(bearing: bearing) {
+                DispatchQueue.main.async { onBearingChange(bearing) }
+            }
+        }
+        // iOS says memory is short: hand back what the map can spare at once, rather
+        // than wait to be closed. The cache refills as the map is used.
+    }
+
     var body: some View {
         GeometryReader { geometry in
             MapReader { proxy in
-                // Opens where the phone is when that is known, not on a fixed spot. The map is
-                // built afresh when the car hands it back after a trip, and it reopened over
-                // lower Manhattan from Florida (builds 31 to 33, seen on the CarPlay Simulator).
-                MapboxMaps.Map(initialViewport: .camera(
-                    center: puck?.coordinate ?? CLLocationCoordinate2D(latitude: 40.7128, longitude: -74.006),
-                    zoom: puck == nil ? 13 : 15
-                )) {
-                    content()
-                    TapInteraction(.standardPoi) { poi, _ in
-                        let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude,
-                                                                  longitude: poi.coordinate.longitude), address: nil)
-                        item.name = poi.name
-                        onSelectPlace(item)
-                        return true
-                    }
-                    // Hit-test the rendered indoor layers, so hidden floors cannot be selected.
-                    TapInteraction(.layer("waypoint-indoor-names"), action: selectIndoorPlace)
-                    TapInteraction(.layer("waypoint-indoor-dots"), action: selectIndoorPlace)
-                    TapInteraction(.layer("waypoint-indoor-connectors"), action: selectIndoorPlace)
-                    TapInteraction(.layer("waypoint-indoor-gates"), action: selectIndoorPlace)
-                }
-                .mapStyle(mode == .satellite
-                          ? .standardSatellite(lightPreset: lightPreset)
-                          : mode == .driving
-                          // Driving is about the roads — transit labels off, highways picked
-                          // out in gold — but not a bare one. Buildings, trees and landmarks stay
-                          // up, as they do on Apple's driving map: with them flattened a suburb
-                          // (no landmarks, no dense blocks) was grey footprints on a grey field.
-                          // Places thin out rather than vanish, so a gas station or the shop
-                          // you're turning in at is still there to steer by.
-                          ? .standard(theme: .default,
-                                      lightPreset: lightPreset,
-                                      showPointOfInterestLabels: !flattenBuildings && !hidesStylePlaces,
-                                      showTransitLabels: false,
-                                      show3dObjects: !flattenBuildings,
-                                      colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
-                                      colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)),
-                                      densityPointOfInterestLabels: Self.drivingPlaceDensity,
-                                      // Night roads a step brighter than Standard's 0.4, so
-                                      // the street grid reads at a glance after dark.
-                                      roadsBrightness: 0.6,
-                                      show3dBuildings: shows3DBuildings,
-                                      show3dFacades: fineDetail,
-                                      show3dLandmarks: shows3DBuildings,
-                                      show3dTrees: showsStyleTrees,
-                                      showLandmarkIcons: fineDetail)
-                          // Transit takes the faded theme (Apple's muted transit base) and keeps
-                          // whatever light you picked — it no longer snaps to day.
-                          : .standard(theme: mode == .transit ? .faded : .default,
-                                      lightPreset: lightPreset,
-                                      showPointOfInterestLabels: mode != .transit && !flattenBuildings && !hidesStylePlaces,
-                                      showTransitLabels: mode != .transit,
-                                      show3dObjects: mode != .transit && !flattenBuildings,
-                                      // Windows and doors on the buildings and the drawn
-                                      // landmark icons, where Mapbox has them: the difference
-                                      // between blank blocks and a street you recognise.
-                                      show3dBuildings: shows3DBuildings,
-                                      show3dFacades: fineDetail,
-                                      show3dLandmarks: shows3DBuildings,
-                                      show3dTrees: showsStyleTrees,
-                                      showLandmarkIcons: fineDetail))
-                // Ask for the display's full rate; the system picks what it can give. Everything
-                // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
-                // and a 120Hz ProMotion one cover the same ground per second. Low Power Mode and
-                // a hot phone ask for 60 instead — see `MapboxFrameRate`.
-                .frameRate(range: CarScreen.shared.isDrawingOnCar ? 20...30 : 30...120,
-                           preferred: MapboxFrameRate.current(following: glide))
-                .ornamentOptions(ornaments)
-                .onMapLoadingError { error in
-                    // Only imagery matters here; a stray vector tile miss elsewhere isn't news.
-                    guard mode == .satellite, error.type == .tile || error.type == .source,
-                          MapboxImageryError.indicatesLostImagery(sourceId: error.sourceId, message: error.message)
-                    else { return }
-                    DispatchQueue.main.async { onImageryUnavailable() }
-                }
-                .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
-                .onStyleLoaded { _ in
-                    // A style reload (mode or light change) drops every layer added by hand,
-                    // so traffic is re-added whenever the style comes back.
-                    if let map = proxy.map {
-                        MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
-                        MapboxTreeLayers.sync(on: map, cover: trees)
-                        MapboxGreenLayers.sync(on: map, cover: greenery)
-                        MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
-                        syncWideRoads(on: map)
-                    }
-                    puckFeed.routeLine.styleReloaded()
-                }
-                .onMapLoaded { _ in
-                    if let map = proxy.map {
-                        MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
-                        MapboxTreeLayers.sync(on: map, cover: trees)
-                        MapboxGreenLayers.sync(on: map, cover: greenery)
-                        MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
-                        syncWideRoads(on: map)
-                    }
-                    // Hold more decoded tiles in memory than the default screen-sized budget, so
-                    // zooming back out or swinging the map around after a fold/unfold redraws
-                    // from memory instead of re-parsing tiles and flashing blank squares.
-                    // Sized to the phone's memory: a 4 GB iPhone keeps half what a 12 GB one does.
-                    Self.setTileCache(on: proxy.map, megabytes: DeviceCapacity.tileCacheMegabytes())
-                    puckFeed.install(on: proxy)
-                    puckFeed.push(puck)
-                    puckFeed.routeLine.set(liveRoute)
-                    if !reduceMotion, scenePhase == .active, let map = proxy.map {
-                        glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                        glideDriver.followsCamera = glide
-                        glideDriver.courseUp = courseUp
-                        if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
-                    }
-                    guard !appliedInitialCamera else { return }
-                    appliedInitialCamera = true
-                    apply(position, proxy: proxy, height: geometry.size.height, animated: false)
-                    // A position that names no place ("automatic") leaves a new map on its
-                    // built-in starting point, lower Manhattan. Seen twice on 2026-11-15 when
-                    // the car handed the map back after a trip in Florida. Open on the phone.
-                    if position.camera == nil, position.region == nil, position.rect == nil,
-                       let puck, let map = proxy.map {
-                        map.setCamera(to: CameraOptions(center: puck.coordinate, zoom: 15, bearing: 0, pitch: 0))
-                    }
-                }
-                .onMapIdle { _ in
-                    guard let map = proxy.map else { return }
-                    if let onIndoorData { Self.readIndoor(from: map, zoom: map.cameraState.zoom, report: onIndoorData) }
-                    reportCamera(map, size: geometry.size)
-                }
-                // The map only goes idle when nothing on it is moving, and the dot gliding along
-                // a drive counts as moving. So for the whole of a drive the screen was never told
-                // which way the map had turned: the compass stayed up (or hidden) for however the
-                // map was facing when you set off. Only the bearing is reported live; zoom and
-                // centre still wait for idle, because the follow camera reuses "the current
-                // zoom" and a value caught halfway through an ease would stick.
-                .onCameraChanged { event in
-                    let bearing = event.cameraState.bearing
-                    // Handed over on the next turn of the run loop. The map reports a camera
-                    // change from inside the very update that moved it, and writing view state
-                    // there is the "modifying state during view update" fault SwiftUI logs.
-                    if cameraReports.shouldReport(bearing: bearing) {
-                        DispatchQueue.main.async { onBearingChange(bearing) }
-                    }
-                }
-                // iOS says memory is short: hand back what the map can spare at once, rather
-                // than wait to be closed. The cache refills as the map is used.
+                mapLayer(proxy: proxy, geometry: geometry)
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     Self.setTileCache(on: proxy.map, megabytes: DeviceCapacity.tileCacheMegabytesUnderPressure)
                     proxy.map?.reduceMemoryUse()
@@ -432,6 +454,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                         else { apply(position, proxy: proxy, height: geometry.size.height, animated: !reduceMotion) }
                     }
                 }
+                // A new venue or another Mapbox floor: asked again once the map has drawn it.
+                .onChange(of: indoorProbe) { _, probe in
+                    Self.probeOnceDrawn(probe, proxy: proxy, size: geometry.size, answer: onIndoorProbe)
+                }
                 .onChange(of: flight) { _, value in
                     guard !followsPuck, let value, let map = proxy.map else { return }
                     let target = MapCamera(centerCoordinate: value.coordinate, distance: value.distance,
@@ -445,25 +471,136 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
     }
 
+    /// The venue or Mapbox's floors changed: the request changes now, not when the delayed query
+    /// starts, so any answer still on its way about the old venue or floors is dropped from here
+    /// on. Asked once the map has drawn the change. (Kept out of `body`, which the type checker
+    /// already finds heavy.)
+    @MainActor
+    private static func probeOnceDrawn(_ probe: MapboxIndoorProbe?, proxy: MapboxMaps.MapProxy, size: CGSize,
+                                       answer: ((MapboxIndoorProbe, Bool?) -> Void)?) {
+        IndoorProbeGeneration.current += 1
+        let generation = IndoorProbeGeneration.current
+        guard let probe, let answer else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            MainActor.assumeIsolated {
+                // A newer request (or an idle's probe) has taken over.
+                guard let map = proxy.map, generation == IndoorProbeGeneration.current else { return }
+                Self.probe(probe, on: map, size: size, generation: generation, answer: answer)
+            }
+        }
+    }
+
+    @MainActor
+    private static func probeAtIdle(_ probe: MapboxIndoorProbe?, on map: MapboxMap, size: CGSize,
+                                    answer: ((MapboxIndoorProbe, Bool?) -> Void)?) {
+        guard let probe, let answer else { return }
+        Self.probe(probe, on: map, size: size, answer: answer)
+    }
+
+    /// Asks the map whether Mapbox's floor plan draws a room at any of the probe's points on
+    /// screen, one point at a time, stopping at the first that does.
+    @MainActor
+    private static func probe(_ probe: MapboxIndoorProbe, on map: MapboxMap, size: CGSize, generation requested: Int? = nil,
+                              answer: @escaping (MapboxIndoorProbe, Bool?) -> Void) {
+        // Only the latest request answers: one asked on floor 1 that finishes after floor 2 was
+        // chosen is dropped. A delayed probe carries the generation its request took.
+        let generation: Int
+        if let requested {
+            generation = requested
+        } else {
+            IndoorProbeGeneration.current += 1
+            generation = IndoorProbeGeneration.current
+        }
+        let screen = CGRect(origin: .zero, size: size)
+        let rects = probe.points.map { map.point(for: $0) }.filter { screen.contains($0) }
+            .map { CGRect(x: $0.x - 3, y: $0.y - 3, width: 6, height: 6) }
+        guard !rects.isEmpty else {
+            if generation == IndoorProbeGeneration.current { answer(probe, nil) }
+            return
+        }
+        func finish(_ drawn: Bool?) {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard generation == IndoorProbeGeneration.current else { return }
+                    answer(probe, drawn)
+                }
+            }
+        }
+        func ask(_ remaining: ArraySlice<CGRect>, failed: Bool) {
+            guard let rect = remaining.first else { finish(failed ? nil : false); return }
+            map.queryRenderedFeatures(with: rect, options: RenderedQueryOptions(layerIds: [MapboxIndoor.floorplanLayerID], filter: nil)) { result in
+                switch result {
+                case .success(let features) where !features.isEmpty: finish(true)
+                case .success: ask(remaining.dropFirst(), failed: failed)
+                case .failure: ask(remaining.dropFirst(), failed: true)
+                }
+            }
+        }
+        ask(rects[...], failed: false)
+    }
+
     /// Indoor tiles only exist from zoom 14; below that there's nothing to read.
+    @MainActor
     private static func readIndoor(from map: MapboxMap, zoom: Double,
-                                   report: @escaping ([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void) {
+                                   report: @escaping ([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void,
+                                   failed: (() -> Void)? = nil, retries: Int = 1) {
+        IndoorReadGeneration.current += 1
+        let generation = IndoorReadGeneration.current
+        // The camera when the read started: if it has moved by the time both answers are in, the
+        // floors and buildings may come from different tile sets, and the next idle reads again.
+        let started = map.cameraState
         guard zoom >= 14 else { report([], []); return }
-        func query(_ layer: String, _ done: @escaping ([[String: Any]]) -> Void) {
+        // A failed query is not "Mapbox has nothing here": that would switch our plan on over a
+        // terminal whose tiles merely failed to read. Nor does the last report stand (it was for
+        // where the camera was): coverage goes back to unknown (`failed`), and the next idle reads
+        // again. (An empty answer at idle is a real one: the map only goes idle once its tiles
+        // have loaded.)
+        func fail() {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    // Like an answer: only about where the camera still is, and the latest read.
+                    let now = map.cameraState
+                    guard generation == IndoorReadGeneration.current,
+                          abs(now.center.latitude - started.center.latitude) < 1e-6,
+                          abs(now.center.longitude - started.center.longitude) < 1e-6,
+                          abs(now.zoom - started.zoom) < 1e-3 else { return }
+                    failed?()
+                    // The map may stay still now, with no idle to read again on: one retry.
+                    guard retries > 0 else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        MainActor.assumeIsolated {
+                            guard generation == IndoorReadGeneration.current else { return }
+                            readIndoor(from: map, zoom: map.cameraState.zoom, report: report, failed: failed, retries: retries - 1)
+                        }
+                    }
+                }
+            }
+        }
+        func query(_ layer: String, _ done: @escaping ([[String: Any]]?) -> Void) {
             map.querySourceFeatures(for: MapboxIndoor.sourceID,
                                     options: SourceQueryOptions(sourceLayerIds: [layer], filter: ["has", "id"])) { result in
-                let rows = (try? result.get())?.compactMap { feature -> [String: Any]? in
+                done((try? result.get())?.compactMap { feature -> [String: Any]? in
                     feature.queriedFeature.feature.properties?.compactMapValues { $0?.rawValue }
-                } ?? []
-                done(rows)
+                })
             }
         }
         query("indoor_floor_metadata") { floorRows in
+            guard let floorRows else { fail(); return }
             query("indoor_structure_metadata") { structureRows in
+                guard let structureRows else { fail(); return }
                 var seenFloors = Set<String>(), seenStructures = Set<String>()
                 let floors = floorRows.compactMap(MapboxIndoor.floor(from:)).filter { seenFloors.insert($0.id).inserted }
                 let structures = structureRows.compactMap(MapboxIndoor.structure(from:)).filter { seenStructures.insert($0.id).inserted }
-                DispatchQueue.main.async { report(floors, structures) }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        let now = map.cameraState
+                        guard generation == IndoorReadGeneration.current,
+                              abs(now.center.latitude - started.center.latitude) < 1e-6,
+                              abs(now.center.longitude - started.center.longitude) < 1e-6,
+                              abs(now.zoom - started.zoom) < 1e-3 else { return }
+                        report(floors, structures)
+                    }
+                }
             }
         }
     }
@@ -1271,4 +1408,19 @@ final class MapboxCameraReports {
         reportedBearing = bearing
         return true
     }
+}
+
+/// Bumped by every read of Mapbox's indoor metadata; a reply that comes back after a later read
+/// started is dropped, so metadata for where the camera was can't be reported as where it is now.
+/// One counter for the app: there is a single map surface (MapScreen's); a second one would need
+/// its own.
+@MainActor
+private enum IndoorReadGeneration {
+    static var current = 0
+}
+
+/// The same for the probes of our venue (`MapboxIndoorProbe`).
+@MainActor
+private enum IndoorProbeGeneration {
+    static var current = 0
 }

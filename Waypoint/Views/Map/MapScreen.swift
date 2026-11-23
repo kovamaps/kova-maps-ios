@@ -167,10 +167,15 @@ struct MapScreen: View {
     @State private var transit = TransitDirectory()
     @State private var streetPlaces = StreetPlacesViewModel()
     @State private var airportIndoor = MapboxIndoorViewModel()
+    /// The buildings in Mapbox's last indoor report (see `reportMapboxCoverage`).
+    @State private var mapboxStructures: [MapboxIndoorStructure] = []
     @State private var venueArrival = VenueArrival()
     @State private var airportFloorFollower = DeviceFloorFollower()
     @State private var venueFloorFollower = DeviceFloorFollower()
     @State private var isShowingVenueDirectory = false
+    /// The row last picked in a venue directory, marked on the map until the camera moves away
+    /// from it (`updateMapCamera`).
+    @State private var directoryPick: IndoorPOI?
     @Environment(\.colorScheme) private var colorScheme
     /// Set when the driver taps the compass mid-trip to stop the map spinning. Apple navigates
     /// course-up by default and keeps north-up only until you ask to be recentred, so this resets
@@ -1265,7 +1270,10 @@ struct MapScreen: View {
             puck: puckState,
             liveRoute: liveRoute,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
+            // Not the airport's ground labels: the hotels and gas stations around an airport keep
+            // theirs, at the cost of the odd parking label shown by both.
             hidesStylePlaces: drawsVenuePlaces || drawsStreetPlaces,
+            hidesStyleTransitLabels: drawsAirportGround,
             glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion,
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
@@ -1304,6 +1312,15 @@ struct MapScreen: View {
             onSelectPlace: { searchViewModel.selectMapItem($0) },
             onIndoorData: { floors, structures in
                 airportIndoor.update(floors: floors, structures: structures, center: mapCenter)
+                mapboxStructures = structures
+                // Only while the camera is close enough for floor tiles; further out an empty list
+                // would read as "Mapbox has nothing here".
+                if (currentCamera?.distance ?? .infinity) <= IndoorViewModel.maxCameraDistance {
+                    reportMapboxCoverage()
+                    if let mapCenter, indoor.mapboxReportCenter.map({ $0.latitude != mapCenter.latitude || $0.longitude != mapCenter.longitude }) ?? true {
+                        indoor.mapboxReportCenter = mapCenter
+                    }
+                }
                 // Any airport Mapbox maps inside gets a directory and a Browse button, listed
                 // or not: the building names carry the airport code.
                 indoor.airportHint = airportIndoor.structure.flatMap {
@@ -1312,7 +1329,13 @@ struct MapScreen: View {
                 // The terminal may only become known once its tiles load, after the fix that
                 // put us in it.
                 if let location = viewModel.currentLocation { openVenueIfArrived(location) }
-            }
+            },
+            onIndoorReadFailed: {
+                // Unknown again: at an airport our plan waits rather than risk drawing over Mapbox's.
+                indoor.mapboxStructureCenters = nil
+            },
+            indoorProbe: indoor.mapboxProbe(floorIDs: airportIndoor.visibleFloorIDs),
+            onIndoorProbe: { probe, drawn in indoor.mapboxProbeAnswered(probe, drawn: drawn) }
         ) {
             mapOverlays
         }
@@ -1327,7 +1350,15 @@ struct MapScreen: View {
         // root is where SwiftUI reads this from; the sheet carries its own copy below.
         .horizontalStatusBarOnDuo(wantsHorizontalStatusBar)
         .task { await VenueDirectory.shared.refreshIfNeeded() }
+        .onChange(of: airportIndoor.visibleFloorIDs, initial: true) { _, floorIDs in
+            indoor.mapboxFloorsChanged(to: floorIDs)
+            if indoor.mapboxStructureCenters != nil { reportMapboxCoverage() }
+        }
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { trafficSignals.setRoute(id: nil, coordinates: []) } }
+        // Another place picked, directions or a trip: the directory's pick is done with.
+        .onChange(of: searchViewModel.selectedResult?.id) { _, id in if id != nil { directoryPick = nil } }
+        .onChange(of: directionsViewModel.isActive) { _, active in if active { directoryPick = nil } }
+        .onChange(of: navigationViewModel.isActive) { _, active in if active { directoryPick = nil } }
         .onChange(of: navigationViewModel.isActive) { _, active in if !active { currentRoad.reset() } }
         // A notice belongs to the trip it happened on. Left set, the next trip opened with
         // "Couldn't add that stop" from the last one.
@@ -1339,8 +1370,12 @@ struct MapScreen: View {
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { DuoStatusBar.reassert() } }
         .sheet(isPresented: $isShowingVenueDirectory) {
-            IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.pois) { poi in
-                if !poi.floors.contains(indoor.selectedLevel ?? .nan), let level = poi.floors.first { indoor.selectedLevel = level }
+            IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs) { poi in
+                indoor.focus(on: poi)
+                directoryPick = poi
+                // Where Mapbox draws the terminal, its floor is Mapbox's to change.
+                airportIndoor.focus(at: poi.coordinate, floors: poi.floors,
+                                    match: indoor.mapboxBuildingTest(for: poi.coordinate))
                 flyCamera(to: poi.coordinate, distance: 220)
             }
         }
@@ -1352,8 +1387,11 @@ struct MapScreen: View {
         // from street-level zoom, and floors are found by reading them.
         MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: colorScheme == .dark)
         if indoor.drawsOwnFloorPlan {
-            IndoorMapLayers(features: indoor.visibleFeatures, badges: indoor.visibleLabels.badges,
-                            dots: indoor.visibleLabels.dots, isDark: colorScheme == .dark) { poi in
+            // The directory's pick is named by its marker; not a second time by its own tag.
+            IndoorMapLayers(features: indoor.visibleFeatures,
+                            badges: indoor.visibleLabels.badges.filter { $0.id != directoryPick?.id },
+                            dots: indoor.visibleLabels.dots.filter { $0.id != directoryPick?.id },
+                            isDark: colorScheme == .dark) { poi in
                 let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
                 item.name = poi.name
                 searchViewModel.selectMapItem(item)
@@ -1363,6 +1401,28 @@ struct MapScreen: View {
             // A mall, a district, a park: no floor plan, so its places are named on the map.
             IndoorMapLayers(features: [], badges: indoor.venuePlaceLabels.badges,
                             dots: indoor.venuePlaceLabels.dots, isDark: colorScheme == .dark) { poi in
+                let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
+                item.name = poi.name
+                searchViewModel.selectMapItem(item)
+            }
+        }
+        if let pick = directoryPick, !navigationViewModel.isActive, !directionsViewModel.isActive {
+            // The row picked in the directory, named where it is. A gate mapped without a floor
+            // (JFK's B30) gives no floor to switch to, and the camera landing on it must still
+            // say which one it is.
+            MapViewAnnotation(coordinate: pick.coordinate) {
+                // A tap on it puts it away.
+                Button { directoryPick = nil } label: { DirectoryPickMarker(poi: pick) }.buttonStyle(.plain)
+            }
+            .allowOverlap(true)
+            .variableAnchors([ViewAnnotationAnchorConfig(anchor: .bottom)])
+            .priority(100)
+        }
+        if drawsAirportGround {
+            // Outside the terminals: garages, AirTrain stops, pick-up curbs and rental cars,
+            // named the way Apple Maps names them around an airport.
+            let labels = indoor.groundPlaceLabels
+            IndoorMapLayers(features: [], badges: labels.badges, dots: labels.dots, isDark: colorScheme == .dark) { poi in
                 let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
                 item.name = poi.name
                 searchViewModel.selectMapItem(item)
@@ -1717,6 +1777,13 @@ struct MapScreen: View {
         mapCenter = context.region.center
         // The whole visible area for Settings → Offline Maps, ahead of a tilted camera included.
         OfflineMapsService.shared.lastMapBounds = context.visibleBounds
+        // The directory's pick is let go once the camera has moved on from it (after its flight):
+        // panned 400 m away, or zoomed out past where floor plans show.
+        if let pick = directoryPick, Date() >= cameraFlightEndsAt,
+           IndoorViewModel.metres(from: pick.coordinate, to: context.region.center) > 400
+            || context.camera.distance > IndoorViewModel.maxCameraDistance {
+            directoryPick = nil
+        }
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
         transit.cameraChanged(center: context.region.center, distance: context.camera.distance,
                               enabled: drawsSystemwideTransit)
@@ -1817,6 +1884,29 @@ struct MapScreen: View {
             && !navigationViewModel.isActive && !directionsViewModel.isActive
             // The Transit map is for stops and lines; a mall's shops come back with Explore.
             && mapMode != .transit
+    }
+
+    /// Tells the indoor model which buildings Mapbox draws a floor of right now. Run on each
+    /// indoor report and whenever the chosen Mapbox floor changes, since that changes which
+    /// buildings' floors are on screen.
+    private func reportMapboxCoverage() {
+        let shownFloors = Set(airportIndoor.visibleFloorIDs)
+        let drawn = Set(airportIndoor.floors.filter { shownFloors.contains($0.id) }.flatMap(\.structureIDs))
+        // A Mapbox car park isn't a reason to hide our terminal's plan.
+        let centers = mapboxStructures.filter { drawn.contains($0.id) && !$0.name.localizedCaseInsensitiveContains("parking") }
+            .map(\.center)
+        let known = indoor.mapboxStructureCenters
+        if known == nil || centers.map(\.latitude) != known!.map(\.latitude)
+            || centers.map(\.longitude) != known!.map(\.longitude) {
+            indoor.mapboxStructureCenters = centers
+        }
+    }
+
+    /// An airport's garages, stations and pick-up points: not over a route or a trip, and not on
+    /// the Transit or Satellite maps, which carry no place labels.
+    private var drawsAirportGround: Bool {
+        indoor.isNearAirport && !indoor.groundPlaces.isEmpty && !navigationViewModel.isActive
+            && !directionsViewModel.isActive && mapMode != .transit && mapMode != .satellite
     }
 
     /// Whether the map may name storefronts itself: not in a venue (which names its own), not
@@ -2704,11 +2794,13 @@ struct MapScreen: View {
                         VStack(spacing: 4) {
                             // Same choice as the narrow layout: Mapbox's airport floors first,
                             // then our own plan. The unfolded Duo used to offer neither at airports.
-                            if airportIndoor.levels.count > 1 {
-                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.selectedLevel)
-                                    .transition(.scale.combined(with: .opacity))
-                            } else if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
+                            // The floors of the plan that's drawn: ours when it draws (a terminal
+                            // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
+                            if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
                                 IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
+                                    .transition(.scale.combined(with: .opacity))
+                            } else if airportIndoor.levels.count > 1 {
+                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel)
                                     .transition(.scale.combined(with: .opacity))
                             }
                             ClearMapButton {
@@ -2784,11 +2876,13 @@ struct MapScreen: View {
                     GlassEffectContainer(spacing: 4) {
                         VStack(spacing: 4) {
                             // Apple stacks the floor above 3D and Look Around inside a venue.
-                            if airportIndoor.levels.count > 1 {
-                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.selectedLevel)
-                                    .transition(.scale.combined(with: .opacity))
-                            } else if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
+                            // The floors of the plan that's drawn: ours when it draws (a terminal
+                            // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
+                            if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
                                 IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
+                                    .transition(.scale.combined(with: .opacity))
+                            } else if airportIndoor.levels.count > 1 {
+                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel)
                                     .transition(.scale.combined(with: .opacity))
                             }
                             ClearMapButton {

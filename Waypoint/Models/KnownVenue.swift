@@ -47,6 +47,21 @@ struct KnownVenue: Equatable {
             .min { $0.radius < $1.radius }
     }
 
+    /// The listed airport whose radius plus `reach` covers `coordinate`, nearest first.
+    @MainActor
+    static func airport(near coordinate: CLLocationCoordinate2D, reach: CLLocationDistance) -> KnownVenue? {
+        airport(near: coordinate, reach: reach, in: VenueDirectory.shared.venues)
+    }
+
+    nonisolated static func airport(near coordinate: CLLocationCoordinate2D, reach: CLLocationDistance,
+                                    in venues: [KnownVenue]) -> KnownVenue? {
+        let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+        func distance(_ venue: KnownVenue) -> CLLocationDistance {
+            CLLocation(latitude: venue.center.latitude, longitude: venue.center.longitude).distance(from: here)
+        }
+        return venues.filter { $0.isAirport && distance($0) <= $0.radius + reach }.min { distance($0) < distance($1) }
+    }
+
     /// An airport the map itself has found: Mapbox names its buildings "MCO Terminal C",
     /// "ATL Concourse D", so the airport code is the first word. Used where the directory has
     /// no entry, so every airport Mapbox maps inside gets a "Browse" button and a directory.
@@ -60,13 +75,34 @@ struct KnownVenue: Equatable {
         KnownVenue(name: "John F. Kennedy International Airport", shortName: "JFK",
                    center: CLLocationCoordinate2D(latitude: 40.6440, longitude: -73.7830), radius: 1_500, kind: .airport),
         KnownVenue(name: "LaGuardia Airport", shortName: "LGA",
-                   center: CLLocationCoordinate2D(latitude: 40.7740, longitude: -73.8720), radius: 1_300, kind: .airport),
+                   center: CLLocationCoordinate2D(latitude: 40.7740, longitude: -73.8720), radius: 1_500, kind: .airport),
         KnownVenue(name: "Newark Liberty International Airport", shortName: "EWR",
-                   center: CLLocationCoordinate2D(latitude: 40.6900, longitude: -74.1790), radius: 1_300, kind: .airport),
+                   center: CLLocationCoordinate2D(latitude: 40.6900, longitude: -74.1790), radius: 1_500, kind: .airport),
         // Outside New York, but mapped inside by Mapbox and OpenStreetMap alike (every airside,
         // the gates and the eateries), so it gets the same treatment as the three home airports.
         KnownVenue(name: "Orlando International Airport", shortName: "MCO",
-                   center: CLLocationCoordinate2D(latitude: 28.4265, longitude: -81.3085), radius: 2_000, kind: .airport),
+                   center: CLLocationCoordinate2D(latitude: 28.4265, longitude: -81.3085), radius: 2_300, kind: .airport),
+        // The other big US airports with OpenStreetMap coverage bundled (Scripts/fetch_indoor_venues.py).
+        // Radii reach every passenger terminal outline plus ~200 m (checked by AirportIndoorTests).
+        // Mapbox draws ATL, LAX, ORD, MIA and DFW inside, and (seen on 2026-11-22) SFO and BOS
+        // too, though they were listed without. Which plan draws is decided at runtime, per
+        // building (`IndoorViewModel.mapboxDrawsPlan`).
+        KnownVenue(name: "Hartsfield-Jackson Atlanta International Airport", shortName: "ATL",
+                   center: CLLocationCoordinate2D(latitude: 33.6400, longitude: -84.4325), radius: 1_700, kind: .airport),
+        KnownVenue(name: "Los Angeles International Airport", shortName: "LAX",
+                   center: CLLocationCoordinate2D(latitude: 33.9435, longitude: -118.4035), radius: 1_400, kind: .airport),
+        KnownVenue(name: "O'Hare International Airport", shortName: "ORD",
+                   center: CLLocationCoordinate2D(latitude: 41.9785, longitude: -87.8995), radius: 1_700, kind: .airport),
+        KnownVenue(name: "Miami International Airport", shortName: "MIA",
+                   center: CLLocationCoordinate2D(latitude: 25.7955, longitude: -80.2830), radius: 1_300, kind: .airport),
+        KnownVenue(name: "Dallas Fort Worth International Airport", shortName: "DFW",
+                   center: CLLocationCoordinate2D(latitude: 32.8985, longitude: -97.0390), radius: 1_750, kind: .airport),
+        KnownVenue(name: "San Francisco International Airport", shortName: "SFO",
+                   center: CLLocationCoordinate2D(latitude: 37.6155, longitude: -122.3880), radius: 1_300, kind: .airport,
+                   hasMapboxPlan: false),
+        KnownVenue(name: "Boston Logan International Airport", shortName: "BOS",
+                   center: CLLocationCoordinate2D(latitude: 42.3650, longitude: -71.0230), radius: 1_300, kind: .airport,
+                   hasMapboxPlan: false),
         KnownVenue(name: "Grand Central Terminal", shortName: "Grand Central",
                    center: CLLocationCoordinate2D(latitude: 40.7527, longitude: -73.9772), radius: 230, kind: .station),
         KnownVenue(name: "Penn Station", shortName: "Penn Station",

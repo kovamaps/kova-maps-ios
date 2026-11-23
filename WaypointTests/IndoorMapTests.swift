@@ -171,7 +171,7 @@ final class BundledIndoorVenueTests: XCTestCase {
             let venue = try XCTUnwrap(IndoorViewModel.selectVenue(in: features,
                 around: .init(latitude: latitude, longitude: longitude), radius: 220), "Missing venue: \(name)")
             XCTAssertEqual(venue.footprint.name, name)
-            XCTAssertTrue(venue.contents.allSatisfy { IndoorViewModel.contains(venue.footprint.coordinates, $0.centroid) })
+            XCTAssertTrue(venue.contents.allSatisfy { IndoorViewModel.isInside(venue.footprint.coordinates, $0) })
         }
     }
 }

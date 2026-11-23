@@ -30,8 +30,35 @@ struct MapboxIndoorStructure: Equatable, Identifiable, Sendable {
     static func == (a: Self, b: Self) -> Bool { a.id == b.id }
 }
 
+/// Points inside our selected venue, asked of the map: does Mapbox draw a floor there? A
+/// building mapped by OpenStreetMap as several touching outlines (LGA's Terminal B headhouse and
+/// its two concourses) is one Mapbox building with one centre, which a centre rule gives to only
+/// one of them; what Mapbox actually draws under the venue settles it.
+struct MapboxIndoorProbe: Equatable {
+    let venueID: Int64
+    let points: [CLLocationCoordinate2D]
+    /// The Mapbox floors drawn when asked: another floor draws other rooms.
+    let floorIDs: [String]
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.venueID == b.venueID && a.floorIDs == b.floorIDs
+            && a.points.map(\.latitude) == b.points.map(\.latitude) && a.points.map(\.longitude) == b.points.map(\.longitude)
+    }
+}
+
+/// How a Mapbox building stands to the outline of ours a directory row is in.
+enum MapboxBuildingMatch: Sendable {
+    /// Its centre is in the row's own outline.
+    case exact
+    /// Its centre is in an outline touching the row's (LGA's Terminal B: one Mapbox building,
+    /// a headhouse and two concourses in OpenStreetMap). Likely the same building, not certain.
+    case part
+}
+
 enum MapboxIndoor {
     static let sourceID = "waypoint-indoor"
+    /// The layer drawing the rooms of Mapbox's chosen floors (`MapboxIndoorLayers`).
+    static let floorplanLayerID = "waypoint-indoor-floorplan"
     static let tilesetURL = "mapbox://mapbox.indoor-v3"
 
     /// Floors to draw: every building's default floor, except where the chosen floor (and the
@@ -67,6 +94,13 @@ enum MapboxIndoor {
     /// The building's floors, lowest first.
     static func floors(of structure: MapboxIndoorStructure, in floors: [MapboxIndoorFloor]) -> [MapboxIndoorFloor] {
         floors.filter { $0.structureIDs.contains(structure.id) }.sorted { $0.zIndex < $1.zIndex }
+    }
+
+    /// The building's floor showing one of `levels` (the floor button's numbers), the first of
+    /// them it has.
+    static func floor(in structure: MapboxIndoorStructure, matching levels: [Double], among floors: [MapboxIndoorFloor]) -> MapboxIndoorFloor? {
+        let own = Self.floors(of: structure, in: floors)
+        return levels.lazy.compactMap { level in own.first { levelValue(of: $0) == level } }.first
     }
 
     /// The floor button's number for a floor: its name when that's a number, otherwise its order.
@@ -109,6 +143,42 @@ final class MapboxIndoorViewModel {
     private(set) var structure: MapboxIndoorStructure?
     /// Chosen floor per building, so panning to the next terminal and back keeps your floor.
     private var selection: [String: String] = [:]
+    /// Every building in the loaded tiles, for finding the one a directory row is in.
+    @ObservationIgnored private var structures: [MapboxIndoorStructure] = []
+    /// A directory row whose building's tiles hadn't loaded when it was tapped: its floor is
+    /// chosen when they do (`update`). Forgotten after 15 s, like the floor plan's own.
+    @ObservationIgnored private var pendingFocus: Focus?
+    /// The building a directory row was found in, and where the row is. While the camera is at
+    /// the row (within `anchorReach`), that building is the one whose floors are shown and
+    /// picked, even when another building's centre is nearer: a gate at the end of a long pier
+    /// is often closer to the next terminal's centre than to its own. Let go once the camera
+    /// has been there (within `arrivalReach`, where the flight lands) and left, or after 15 s if
+    /// it never arrives.
+    @ObservationIgnored private var anchor: Anchor?
+    @ObservationIgnored private var lastCenter: CLLocationCoordinate2D?
+    static let anchorReach = 120.0
+    static let arrivalReach = 50.0
+    static let partReach = 500.0
+    /// A touching part's floor, chosen while a row's own building may still load: which building,
+    /// the floor chosen, and what that building showed before, put back if the row's own building
+    /// takes over (and the floor wasn't changed by hand meanwhile).
+    @ObservationIgnored private var provisional: (structureID: String, floorID: String?, previous: String?)?
+
+    struct Anchor {
+        let structureID: String
+        let coordinate: CLLocationCoordinate2D
+        var arrived: Bool
+        let expires: Date
+    }
+
+    /// A directory row to show: where it is, its floors, and (when our outlines know which
+    /// building it's in) how each Mapbox building stands to it.
+    struct Focus {
+        let coordinate: CLLocationCoordinate2D
+        let floors: [Double]
+        let match: (@Sendable (MapboxIndoorStructure) -> MapboxBuildingMatch?)?
+        let expires: Date
+    }
 
     /// True while the camera is close enough over an airport for its floor plans to draw.
     var isShowing: Bool { !floors.isEmpty }
@@ -142,9 +212,131 @@ final class MapboxIndoorViewModel {
         }
     }
 
+    /// The floor button's binding: a floor picked by hand, which also ends a tapped row's wait so
+    /// it isn't switched back. (The device's floor follower sets `selectedLevel` and leaves it.)
+    var pickedLevel: Double? {
+        get { selectedLevel }
+        set {
+            selectedLevel = newValue
+            pendingFocus = nil
+            provisional = nil
+        }
+    }
+
     func update(floors: [MapboxIndoorFloor], structures: [MapboxIndoorStructure], center: CLLocationCoordinate2D?) {
         if floors != self.floors { self.floors = floors }
-        let nearest = center.flatMap { MapboxIndoor.structure(near: $0, in: structures) }
-        if nearest != structure { structure = nearest }
+        self.structures = structures
+        lastCenter = center
+        // Arrival and departure first: leaving the row after arriving ends its wait, so a building
+        // loading on this same report can't switch floors behind the camera.
+        _ = anchored(at: center)
+        if let pending = pendingFocus {
+            if Date() >= pending.expires || choose(pending) { pendingFocus = nil }
+        }
+        let shown = anchored(at: center) ?? center.flatMap { MapboxIndoor.structure(near: $0, in: structures) }
+        if shown != structure { structure = shown }
+    }
+
+    /// The anchored building, while the camera is at its row; drops the anchor once it no longer applies.
+    private func anchored(at center: CLLocationCoordinate2D?) -> MapboxIndoorStructure? {
+        guard var current = anchor, let center else { return nil }
+        let distance = CLLocation(latitude: center.latitude, longitude: center.longitude)
+            .distance(from: CLLocation(latitude: current.coordinate.latitude, longitude: current.coordinate.longitude))
+        guard distance <= Self.anchorReach else {
+            if current.arrived || Date() >= current.expires {
+                anchor = nil
+                // Left the row after getting there: a provisional choice isn't waited on any more,
+                // and the part gets back the floor it showed before (unless changed by hand).
+                if current.arrived {
+                    pendingFocus = nil
+                    if let earlier = provisional, selection[earlier.structureID] == earlier.floorID {
+                        selection[earlier.structureID] = earlier.previous
+                    }
+                    provisional = nil
+                }
+            }
+            return nil
+        }
+        if !current.arrived, distance <= Self.arrivalReach { current.arrived = true; anchor = current }
+        // Settled 50–120 m from the row and never closer: the hold lasts its 15 s, not for good.
+        if !current.arrived, Date() >= current.expires { anchor = nil; return nil }
+        return structures.first { $0.id == current.structureID }
+    }
+
+    /// A directory row was tapped where Mapbox draws the plan: show the row's floor in its
+    /// building, so the camera lands on the place rather than on whatever floor was showing.
+    /// Floors are matched by the number the floor button shows; a row whose floor Mapbox
+    /// doesn't have leaves the building as it is rather than guessing.
+    func focus(at coordinate: CLLocationCoordinate2D, floors wanted: [Double],
+               match: (@Sendable (MapboxIndoorStructure) -> MapboxBuildingMatch?)? = nil) {
+        // A new tap replaces the last one entirely: its building no longer holds the floor button.
+        anchor = nil
+        provisional = nil
+        guard !wanted.isEmpty else { pendingFocus = nil; return }
+        let focus = Focus(coordinate: coordinate, floors: wanted, match: match, expires: Date().addingTimeInterval(15))
+        pendingFocus = choose(focus) ? nil : focus
+    }
+
+    /// Picks the row's building and floor. True once that's settled: its own building (by our
+    /// outline) has loaded. With only a touching part to go by, the part's floor is chosen but the
+    /// request stays open until its 15 s are up, so the row's own building, loading later (even
+    /// after the camera has arrived), overrides it; a new tap, a floor picked by hand, or leaving
+    /// the row after arriving ends the wait. A neighbouring concourse arriving first never uses
+    /// the request up.
+    private func choose(_ focus: Focus) -> Bool {
+        let here = CLLocation(latitude: focus.coordinate.latitude, longitude: focus.coordinate.longitude)
+        func nearest(_ candidates: [MapboxIndoorStructure]) -> MapboxIndoorStructure? {
+            candidates.min {
+                CLLocation(latitude: $0.center.latitude, longitude: $0.center.longitude).distance(from: here)
+                    < CLLocation(latitude: $1.center.latitude, longitude: $1.center.longitude).distance(from: here)
+            }
+        }
+        let loaded = structures.filter { !MapboxIndoor.floors(of: $0, in: floors).isEmpty }
+        let building: MapboxIndoorStructure?
+        let settled: Bool
+        if let match = focus.match {
+            let graded = loaded.map { ($0, match($0)) }
+            if let own = nearest(graded.filter { $0.1 == .exact }.map { $0.0 }) {
+                // The building our outline says it's in, however far its centre is (a long pier).
+                // A part's floor chosen meanwhile is put back.
+                if let earlier = provisional, earlier.structureID != own.id,
+                   selection[earlier.structureID] == earlier.floorID {
+                    selection[earlier.structureID] = earlier.previous
+                }
+                provisional = nil
+                building = own
+                settled = true
+            } else if let part = nearest(graded.filter { $0.1 == .part }.map { $0.0 }.filter {
+                // A part only near the row (its centre within 500 m), and only once the camera is
+                // there: until then the floor on screen isn't touched on a guess.
+                CLLocation(latitude: $0.center.latitude, longitude: $0.center.longitude).distance(from: here) <= Self.partReach
+            }), lastCenter.map({ CLLocation(latitude: $0.latitude, longitude: $0.longitude).distance(from: here) <= Self.anchorReach }) == true {
+                // One provisional choice per tap: later reports while the request waits don't choose
+                // again (another part loading nearer, or this one), undo a floor picked meanwhile,
+                // or push the anchor's deadline back. Only the row's own building replaces it.
+                if provisional != nil { return false }
+                let floor = MapboxIndoor.floor(in: part, matching: focus.floors, among: floors)
+                provisional = (part.id, floor?.id, selection[part.id])
+                building = part
+                settled = false
+            } else {
+                return false
+            }
+        } else {
+            // No outline of ours to go by: the nearest building, as far as a long concourse reaches.
+            building = MapboxIndoor.structure(near: focus.coordinate, in: loaded, within: 700)
+            settled = building != nil
+        }
+        guard let building else { return false }
+        let floor = MapboxIndoor.floor(in: building, matching: focus.floors, among: floors)
+        if let floor { selection[building.id] = floor.id }
+        anchor = Anchor(structureID: building.id, coordinate: focus.coordinate, arrived: false,
+                        expires: Date().addingTimeInterval(15))
+        // Shown at once if the camera is already at the row (a tap in the building on screen).
+        if let shown = anchored(at: lastCenter), shown != structure { structure = shown }
+        // Settled only once the row's floor is there: a building's floors can arrive over more than
+        // one report (floor 1 first, floor 2 on the next idle). A floor it never has just waits
+        // out the 15 s.
+        return settled && floor != nil
     }
 }

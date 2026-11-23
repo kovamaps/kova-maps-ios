@@ -18,6 +18,13 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         }
     }
 
+    /// Indoor places fade in from zoom 15: at an airport-wide view a dot for every carousel and
+    /// restroom of every terminal was a speckle over the map (the circles don't collide away as
+    /// names do), and the terminals and the ways in are what that view is for.
+    private var placeOpacity: Exp {
+        Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 0; 15.75; 1 }
+    }
+
     var body: some MapboxMaps.MapContent {
         VectorSource(id: MapboxIndoor.sourceID)
             .url(MapboxIndoor.tilesetURL)
@@ -31,7 +38,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .slot(.middle)
 
         // Concourses, then the rooms along them, then baggage carousels on top.
-        FillLayer(id: "waypoint-indoor-floorplan", source: MapboxIndoor.sourceID)
+        FillLayer(id: MapboxIndoor.floorplanLayerID, source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_floorplan")
             .filter(onFloor)
             .fillSortKey(Exp(.match) {
@@ -66,14 +73,18 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
         // A dot for every named place, coloured by kind; Mapbox hides the names that collide.
         CircleLayer(id: "waypoint-indoor-dots", source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_label")
+            // Gone, not just faded, below 15: an invisible restroom mustn't take a tap.
+            .minZoom(15)
             .filter(Exp(.all) {
                 placeFilter
                 Exp(.neq) { Exp(.get) { "class" }; "connector" }
             })
             .circleColor(categoryColor)
             .circleRadius(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; 3; 18; 5.5 })
+            .circleOpacity(placeOpacity)
             .circleStrokeColor(UIColor.white)
             .circleStrokeWidth(1.2)
+            .circleStrokeOpacity(placeOpacity)
             .circleEmissiveStrength(1)
             .slot(.top)
 
@@ -95,6 +106,7 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
 
         SymbolLayer(id: "waypoint-indoor-names", source: MapboxIndoor.sourceID)
             .sourceLayer("indoor_label")
+            .minZoom(15)
             .filter(Exp(.all) {
                 placeFilter
                 // Lifts and stairs keep their dot but not a name, as in Apple Maps.
@@ -103,11 +115,14 @@ struct MapboxIndoorLayers: MapboxMaps.MapContent {
             .textField(Exp(.get) { "name" })
             .textFont(["DIN Pro Medium", "Arial Unicode MS Regular"])
             .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 16; 10.5; 19; 13 })
-            .textAnchor(.left)
-            .textOffset(x: 0.7, y: 0)
+            // Beside the dot on whichever side has room: always on the right, names ran off the
+            // right edge of the screen and into the floor and 3D buttons.
+            .textVariableAnchor([.left, .right])
+            .textRadialOffset(0.7)
             .textMaxWidth(7)
-            .textJustify(.left)
+            .textJustify(.auto)
             .textColor(labelColor)
+            .textOpacity(placeOpacity)
             .textHaloColor(palette.halo)
             .textHaloWidth(1.4)
             .textOptional(true)
