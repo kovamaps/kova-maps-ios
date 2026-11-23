@@ -397,11 +397,16 @@ struct IndoorDirectoryView: View {
     let onSelect: (IndoorPOI) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    /// What a "Report a problem" send came to, shown in an alert.
+    @State private var reportOutcome: String?
+    /// "Report a Missing Place" asks which place first: a report naming nothing can't be acted on.
+    @State private var isAskingForMissingPlace = false
+    @State private var missingName = ""
 
-    private var countsFromZero: Bool { StatedFloor.countsFromZero(pois.map(\.floors)) }
+    private var countsFromZero: Bool { StatedFloor.countsFromZero(pois.filter { !$0.floorIsGuess }.map(\.floors)) }
 
     private var grouped: [(IndoorPOI.Category, [IndoorPOI])] {
-        let matching = pois.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+        let matching = pois.filter { $0.matches(query: query) }
         return IndoorPOI.Category.allCases.compactMap { category in
             let items = matching.filter { $0.category == category }
                 .sorted { $0.name < $1.name }
@@ -427,7 +432,8 @@ struct IndoorDirectoryView: View {
                                         .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
                                     Text(poi.name).foregroundStyle(.primary)
                                     Spacer()
-                                    if let floor = StatedFloor.label(for: poi.floors, countsFromZero: countsFromZero) {
+                                    // A floor only guessed isn't stated: a wrong "Level 2" sends people upstairs.
+                                    if let floor = floorLabel(for: poi) {
                                         Text(floor)
                                             .font(.subheadline)
                                             .foregroundStyle(.secondary)
@@ -438,8 +444,22 @@ struct IndoorDirectoryView: View {
                             // Plain, or List tints the whole row like a link and swallows the tap.
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("indoorDirectoryRow")
+                            .contextMenu {
+                                Menu("Report a Problem") {
+                                    ForEach(IndoorPlaceReport.Issue.aboutAPlace) { issue in
+                                        Button(issue.rawValue) { send(issue, about: poi) }
+                                    }
+                                }
+                            }
                         }
                     }
+                }
+                Section {
+                    Button("Report a Missing Place") {
+                        missingName = ""
+                        isAskingForMissingPlace = true
+                    }
+                    .accessibilityIdentifier("indoorReportMissing")
                 }
                 // ODbL asks for visible credit wherever the floor plans are shown.
                 Section {
@@ -451,6 +471,17 @@ struct IndoorDirectoryView: View {
             .searchable(text: $query, prompt: "Search \(IndoorBrowseButton.shortName(venueName))")
             .navigationTitle(venueName)
             .navigationBarTitleDisplayMode(.inline)
+            .alert("Report a Missing Place", isPresented: $isAskingForMissingPlace) {
+                TextField("Name of the place", text: $missingName)
+                Button("Send") { send(.missing, about: nil, missingName: missingName) }
+                    .disabled(missingName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Which place is missing from \(IndoorBrowseButton.shortName(venueName))?")
+            }
+            .alert(reportOutcome ?? "", isPresented: Binding(get: { reportOutcome != nil }, set: { if !$0 { reportOutcome = nil } })) {
+                Button("OK", role: .cancel) {}
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
@@ -458,5 +489,26 @@ struct IndoorDirectoryView: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func floorLabel(for poi: IndoorPOI) -> String? {
+        poi.floorIsGuess ? nil : StatedFloor.label(for: poi.floors, countsFromZero: countsFromZero)
+    }
+
+    /// Sent as map-data feedback (`IndoorPlaceReport`): the venue and the place as shown, never
+    /// the person's location.
+    private func send(_ issue: IndoorPlaceReport.Issue, about poi: IndoorPOI?, missingName: String? = nil) {
+        let service = FeedbackService.shared
+        let report = IndoorPlaceReport.report(issue: issue, venue: venueName, place: poi,
+                                              floorLabel: poi.flatMap(floorLabel(for:)), missingName: missingName,
+                                              diagnostics: service.diagnostics(includeLocation: false))
+        Task {
+            reportOutcome = switch await service.submit(report) {
+            case .sent: "Thanks — the map will be checked."
+            case .queued: "Thanks — it'll be sent when you're back online."
+            case .rateLimited(let seconds): "Please wait \(seconds) s before sending another report."
+            case .failed(let reason): reason
+            }
+        }
     }
 }
