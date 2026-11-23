@@ -991,7 +991,13 @@ final class LaneGuidanceService {
             let active: Bool?
             let indications: [String]
         }
-        struct Tracepoint: Decodable { let location: [Double] }
+        struct Tracepoint: Decodable {
+            let location: [Double]
+            /// Which matching the point fell in: a trace Mapbox split in two is two matchings,
+            /// and a point in the other one says nothing about this junction's arm.
+            var matchingsIndex: Int? = nil
+            enum CodingKeys: String, CodingKey { case location, matchingsIndex = "matchings_index" }
+        }
         let code: String
         let matchings: [Matching]?
         /// Where each trace point was matched, in trace order (nil for points dropped).
@@ -1039,23 +1045,25 @@ final class LaneGuidanceService {
             let location: CLLocation
             let intersection: MapboxMatching.Intersection
             let along: Double?
+            let matching: Int
         }
         let path = trace?.path ?? []
+        // Built once, not for every intersection node.
+        let pathGeometry = path.count > 1 ? RouteGeometry(path) : nil
         func along(_ c: CLLocationCoordinate2D) -> Double? {
-            guard path.count > 1 else { return nil }
-            let geometry = RouteGeometry(path)
+            guard let geometry = pathGeometry else { return nil }
             guard let candidate = geometry.bestCandidate(for: c), candidate.offset < 25 else { return nil }
             return candidate.along
         }
         // In trace order, so "before the junction" means something.
         var all: [Node] = []
-        for matching in decoded.matchings ?? [] {
+        for (matchingIndex, matching) in (decoded.matchings ?? []).enumerated() {
             for leg in matching.legs {
                 for step in leg.steps {
                     for intersection in step.intersections ?? [] where intersection.location.count == 2 {
                         let here = CLLocation(latitude: intersection.location[1], longitude: intersection.location[0])
                         all.append(Node(distance: here.distance(from: target), location: here, intersection: intersection,
-                                        along: along(here.coordinate)))
+                                        along: along(here.coordinate), matching: matchingIndex))
                     }
                 }
             }
@@ -1073,8 +1081,11 @@ final class LaneGuidanceService {
         // Past the junction, every trace point must have been matched onto the route's own arm:
         // at a shallow fork both arms fit the bearing check, and a point snapped more than 12 m
         // from where it was sent means Mapbox followed the other one (whose lanes these are).
-        if let trace, let points = decoded.tracepoints {
-            guard points.count == trace.path.count else { throw MapboxLaneError.inconclusive }
+        if let trace {
+            // Sent with the route's own trace, the arm is verified or nothing is shown: an answer
+            // without tracepoints cannot be checked.
+            guard let points = decoded.tracepoints, points.count == trace.path.count else { throw MapboxLaneError.inconclusive }
+            let junctionMatching = all[k].matching
             let geometry = RouteGeometry(trace.path)
             // How far, and to which side, each point was moved when matched. The route's own line
             // can sit 8-15 m from Mapbox's road all along a wide road, so the test is relative and
@@ -1084,10 +1095,19 @@ final class LaneGuidanceService {
             var before: [Double] = [], after: [Double] = [], early: [(index: Int, value: Double)] = []
             var earlyAlong: [Int: Double] = [:]
             var sentAfter = 0
+            // Probes sent where the arms part (the window the arm is judged over), whatever came
+            // back for them.
+            let earlyFrom = angleDifference(trace.inBearing, trace.sideBearing) > 45 ? 35.0 : 20.0
+            var sentEarly = 0
             for (index, sent) in trace.path.enumerated() {
                 guard let candidate = geometry.bestCandidate(for: sent) else { continue }
                 if candidate.along > trace.pivotAlong + 20 { sentAfter += 1 }
-                guard let matched = points[index], matched.location.count == 2 else { continue }
+                if candidate.along > trace.pivotAlong + earlyFrom, candidate.along <= trace.pivotAlong + 170 { sentEarly += 1 }
+                // A point in another matching (Mapbox split the trace) is as good as dropped; with
+                // more than one matching, so is a point that does not say which it is in.
+                let split = (decoded.matchings?.count ?? 0) > 1
+                guard let matched = points[index], matched.location.count == 2,
+                      (matched.matchingsIndex ?? (split ? -1 : junctionMatching)) == junctionMatching else { continue }
                 let snapped = CLLocationCoordinate2D(latitude: matched.location[1], longitude: matched.location[0])
                 let moved = CLLocation(latitude: snapped.latitude, longitude: snapped.longitude)
                     .distance(from: CLLocation(latitude: sent.latitude, longitude: sent.longitude))
@@ -1100,7 +1120,7 @@ final class LaneGuidanceService {
                     after.append(signed)
                     // A sharp turn's corner is cut by the route's line at a wide junction: judged
                     // from 35 m on there.
-                    let from = angleDifference(trace.inBearing, trace.sideBearing) > 45 ? 35.0 : 20.0
+                    let from = earlyFrom
                     if candidate.along > trace.pivotAlong + from, candidate.along <= trace.pivotAlong + 170 {
                         early.append((index, signed))
                         earlyAlong[index] = candidate.along
@@ -1110,6 +1130,9 @@ final class LaneGuidanceService {
             // Points dropped where the arms part prove nothing either way; a junction just before
             // the route ends (fewer than two points sent past it) is judged on the node alone.
             if sentAfter >= 2, after.count < 2 { throw MapboxLaneError.inconclusive }
+            // And where the arms part: points matched only further on (after the arms rejoin, or
+            // past a gap) say nothing about which arm Mapbox took.
+            if sentEarly >= 2, early.count < 2 { throw MapboxLaneError.inconclusive }
             // Judged over the first 150 m past the junction, where the arms part, and only on two
             // points in a row: one noisy match on a curve is not the other arm.
             let baseline = before.isEmpty ? 0 : before.sorted()[before.count / 2]
@@ -1141,7 +1164,13 @@ final class LaneGuidanceService {
         }
         var chosen = k
         if node.lanes == nil {
-            chosen = entryNode(before: k, in: all.map { ($0.location, $0.intersection) }, verified: trace != nil) ?? k
+            // Only from the junction's own matching: a node at the end of the matching before a
+            // split is a different stretch of the drive, whatever its bearings say.
+            let same = all.indices.filter { all[$0].matching == all[k].matching }
+            if let at = same.firstIndex(of: k),
+               let lender = entryNode(before: at, in: same.map { (all[$0].location, all[$0].intersection) }, verified: trace != nil) {
+                chosen = same[lender]
+            }
         }
         guard let lanes = all[chosen].intersection.lanes, lanes.count >= 2 else {
             // Lanes on a node nearby but not on this one: the data is there and was not
@@ -1374,9 +1403,11 @@ final class LaneGuidanceService {
             // How far the junction is from where this way finishes in the direction of travel.
             // The approach ends at the junction; the road out of it starts there and runs away.
             let score = junction.distance(to: directed[directed.count - 1])
-            // A way that ends well away from the junction is the road out of it (or another
-            // road), and its markings are for the next junction, not this one.
-            guard score <= 25 else { continue }
+            // OSM's turn:lanes apply where the way ends (in the direction of travel): it must end
+            // at this junction. One that passes through it and ends 20 m on, at the next
+            // junction, carries that junction's paint; one that ends well away from it is the
+            // road out (or another road).
+            guard score <= 8 else { continue }
             // A short link across a divided road's median (a few metres between the two
             // carriageways) carries its own arrows for the second half of the turn: not the
             // approach.

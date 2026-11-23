@@ -39,6 +39,7 @@ struct NavigationBanner: View {
                             .foregroundStyle(.white)
                     }
                     Text(currentInstruction)
+                        .accessibilityIdentifier("currentNavigationInstruction")
                         .font(distanceToNextStepText == nil
                               ? .system(size: isCompact ? 21 : 26, weight: .semibold)
                               : .system(size: isCompact ? 17 : 19, weight: .regular))
@@ -142,7 +143,6 @@ struct NavigationBanner: View {
         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: currentInstruction)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: nextInstruction)
-        .accessibilityIdentifier("navigationBanner")
     }
 }
 

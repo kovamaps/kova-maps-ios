@@ -162,10 +162,14 @@ final class LocationManager: NSObject {
 
     enum Verdict: Equatable { case accept, invalid, stale, outOfOrder, jump }
 
+    /// Off a trip: an airliner's speed, so the dot follows a phone on a plane.
+    nonisolated static let maximumScreenedSpeed: Double = 250
+
     /// The rules a fix has to pass. Stale: over ten seconds old (the cached fix iOS hands out
     /// first after a cold start is often minutes old and miles away, and must not be the first
     /// thing the map believes). Out of order: no newer than the last one taken. A jump: further
-    /// than 70 m/s could have carried the car, plus both fixes' own doubt; believed anyway when
+    /// than 250 m/s could have carried the phone (off a trip it may be on a plane; the trip
+    /// screens its own fixes at a car's 70 m/s), plus both fixes' own doubt; believed anyway when
     /// it agrees with the fix refused just before it (two fixes saying the same thing are the
     /// real position) or after a ten-second outage, so one bad fix can never lock it out.
     nonisolated static func screen(_ location: CLLocation, previous: CLLocation?, now: Date, lastRejected: CLLocation?,
@@ -176,10 +180,13 @@ final class LocationManager: NSObject {
         guard let previous else { return .accept }
         let elapsed = location.timestamp.timeIntervalSince(previous.timestamp)
         guard elapsed > 0 else { return .outOfOrder }
-        guard screensJumps, elapsed < 10, NavigationViewModel.isJump(location, from: previous, seconds: elapsed) else { return .accept }
+        func isJump(_ a: CLLocation, from b: CLLocation, seconds: TimeInterval) -> Bool {
+            let doubt = max(a.horizontalAccuracy, 0) + max(b.horizontalAccuracy, 0) + 25
+            return a.distance(from: b) > maximumScreenedSpeed * max(seconds, 0) + doubt
+        }
+        guard screensJumps, elapsed < 10, isJump(location, from: previous, seconds: elapsed) else { return .accept }
         // Agreeing means the same new place seen again, not one cached coordinate twice.
-        if let lastRejected, !NavigationViewModel.isJump(location, from: lastRejected,
-                                                         seconds: location.timestamp.timeIntervalSince(lastRejected.timestamp)),
+        if let lastRejected, !isJump(location, from: lastRejected, seconds: location.timestamp.timeIntervalSince(lastRejected.timestamp)),
            !(lastRejected.coordinate.latitude == location.coordinate.latitude && lastRejected.coordinate.longitude == location.coordinate.longitude) {
             return .accept
         }

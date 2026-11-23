@@ -51,6 +51,8 @@ final class SpeedLimitService {
     /// A live lookup is running. One at a time, for every caller: answers arriving out of order
     /// could put a limit back after the trip had cleared it (the car used to keep this itself).
     @ObservationIgnored private var refreshInProgress = false
+    /// Live lookups started, for tests and diagnostics.
+    @ObservationIgnored private(set) var lookupsStarted = 0
 
     /// Counts driven distance and takes down a limit nobody has confirmed for a while. Cheap
     /// and synchronous, for every fix, so a lookup that hangs cannot hold an old number up.
@@ -172,12 +174,25 @@ final class SpeedLimitService {
 
     /// Over 400 m and 25 s since the limit was asked for, or over 60 s and 200 m: by time as
     /// well as distance, so braking for an exit does not clear the sign, a crawl still clears
-    /// it eventually, and two lookups (80 m apart) get their chance first.
+    /// it eventually, and two lookups (80 m apart) get their chance first. And past
+    /// `confirmationCeiling` once the car has moved at all (more than `stillMetres`): one
+    /// crawling onto another road while every lookup fails does not keep the old number. A car
+    /// that has not moved since is still on the road that was confirmed.
     private func isStale(askedAt travel: Double, at time: Date) -> Bool {
         let seconds = now().timeIntervalSince(time)
         let metres = travelled - travel
         return (metres > 400 && seconds > 25) || (seconds > 60 && metres > 200)
+            || (seconds > Self.confirmationCeiling && metres > Self.stillMetres)
     }
+
+    /// The longest a limit stands unconfirmed once the car has moved, however little.
+    nonisolated static let confirmationCeiling: TimeInterval = 150
+    /// Past this, a car that has moved (but less than 80 m) is looked up again, so a crawl is
+    /// confirmed before the ceiling takes its sign down. A car standing still is not: it asks
+    /// nothing of the shared servers while it waits.
+    nonisolated static let reconfirmAfter: TimeInterval = 60
+    /// Within this of where the limit was confirmed, the car has not left that road.
+    nonisolated static let stillMetres: Double = 30
 
     #if DEBUG
     var jumpReaskPendingForTesting: Bool { jumpReaskPending }
@@ -460,10 +475,13 @@ final class SpeedLimitService {
     /// Overpass is a free, shared, community-run endpoint, so this is deliberately gentle with
     /// it: at most one request every 10s, and only after moving 80m — about one city block, so a
     /// turn onto a new street resolves quickly without firing on every GPS tick.
-    func refreshIfNeeded(at location: CLLocation, onTrustedRoad: Bool = true) async {
+    /// `mayLookUp`: false while a trip draws the car on its route but this fix did not match
+    /// it (a frontage road beside a held puck): the sign's clock runs, but no source (the table
+    /// or a live lookup from the fix) may confirm a limit from it.
+    func refreshIfNeeded(at location: CLLocation, onTrustedRoad: Bool = true, mayLookUp: Bool = true) async {
         guard RemoteFlags.allows(.speedLimits) else { return }
         // A rejected fix (older, or poor) neither confirms a limit nor starts a lookup.
-        guard expireIfUnconfirmed(at: location) else { return }
+        guard expireIfUnconfirmed(at: location), mayLookUp else { return }
         // The prefetched table answers instantly and works with no signal, so it goes first and
         // short-circuits everything below — including the throttle, since there's nothing to be
         // gentle with. Only for a car matched onto its route: a raw fix beside it may be on the
@@ -480,9 +498,11 @@ final class SpeedLimitService {
         guard current.timeIntervalSince(lastFetch) >= 10 else { return }
         if let last = lastCoordinate {
             let moved = location.distance(from: CLLocation(latitude: last.latitude, longitude: last.longitude))
-            guard moved >= 80 else { return }
+            guard moved >= 80 || (speedLimitKph != nil && current.timeIntervalSince(confirmedAt) >= Self.reconfirmAfter
+                                  && travelled - confirmedTravel > Self.stillMetres) else { return }
         }
         lastFetch = current
+        lookupsStarted += 1
         // A lookup from where the car is now pays any re-ask a jump was owed.
         jumpReaskPending = false
         lastCoordinate = location.coordinate

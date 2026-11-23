@@ -13,6 +13,14 @@ enum UserTrackingMode {
     /// you, filled once it is, and the compass needle when the map is turning to face the way
     /// you are. Same symbols `MKUserTrackingButton` uses, so the button reads the way a
     /// tracking button is supposed to read.
+    var locationAccessibilityLabel: String {
+        switch self {
+        case .off: "Recenter on my location"
+        case .follow: "Following my location"
+        case .followHeading: "Following my location and heading"
+        }
+    }
+
     var locationSymbol: String {
         switch self {
         case .off: "location"
@@ -337,7 +345,8 @@ struct MapScreen: View {
                             routesToNextSelection = false
                             directionsViewModel.start(destination: result.mapItem, from: viewModel.currentLocation)
                         },
-                        isWideLayout: isWideLayout
+                        isWideLayout: isWideLayout,
+                        duoSearchTopInset: hasStatusRail ? topSafeArea : 0
                     )
                     // On a wide window (iPhone Duo on its side, a big iPhone in landscape) the
                     // page becomes a panel down the leading edge and the map stays live beside it.
@@ -500,11 +509,13 @@ struct MapScreen: View {
                         // Looked up where the car is on the route, not at the raw fix: the limits
                         // are stored along the road's centreline, and a fix two lanes over on a
                         // wide road fell outside the match distance and blanked the sign.
-                        let onRoad = navigationViewModel.matchedCoordinate.map {
-                            CLLocation(coordinate: $0, altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp)
-                        } ?? location
-                        let trusted = navigationViewModel.isMeasuredOnRoute
-                        Task { await speedLimitService.refreshIfNeeded(at: onRoad, onTrustedRoad: trusted) }
+                        // Only when this fix itself matched the route: a puck held on the highway
+                        // while the car is on the frontage road looks up (and confirms) nothing
+                        // for the highway.
+                        let onRoad = navigationViewModel.speedLimitPosition(for: location)
+                        let trusted = navigationViewModel.isFixMeasuredOnRoute
+                        let mayLookUp = navigationViewModel.speedLimitMayLookUp
+                        Task { await speedLimitService.refreshIfNeeded(at: onRoad, onTrustedRoad: trusted, mayLookUp: mayLookUp) }
                     }
                     if navigationViewModel.travelMode == .automobile {
                         currentRoad.refresh(at: navigationViewModel.matchedCoordinate ?? location.coordinate)
@@ -527,7 +538,9 @@ struct MapScreen: View {
                     // Traffic webcams are drawn on their own terms (Tower's switch), not the
                     // enforcement-alert setting, so their area is loaded either way.
                     if navigationViewModel.travelMode == .automobile {
-                        speedCameras.refresh(around: navigationViewModel.matchedCoordinate ?? location.coordinate)
+                        // The raw fix, as the alert centre uses: two positions either side of a tile edge
+                        // reordered the held areas twice a fix.
+                        speedCameras.refresh(around: location.coordinate)
                     }
                     checkForFasterRouteIfDue(from: location)
                     finishRoadMatchingIfDue()
@@ -2722,7 +2735,7 @@ struct MapScreen: View {
                         HomeGlassCircleButton(
                             systemName: trackingMode.locationSymbol,
                             tint: trackingMode == .off ? .primary : .accentColor,
-                            accessibilityLabel: trackingMode == .off ? "Recenter on my location" : "Following my location",
+                            accessibilityLabel: trackingMode.locationAccessibilityLabel,
                             action: handleLocationButtonTap
                         )
                         .accessibilityIdentifier("locationButton")
@@ -2977,7 +2990,8 @@ struct MapScreen: View {
             headingAccuracy: viewModel.currentHeadingAccuracy ?? 30,
             accuracyMetres: viewModel.horizontalAccuracy,
             timestamp: vehicle?.timestamp ?? location.timestamp, speed: vehicle?.speed ?? location.speed,
-            predictionPath: vehicle?.isSnapped == true ? Array(navigationViewModel.remainingCoordinates.prefix(64)) : []
+            predictionPath: vehicle?.isSnapped == true ? Array(navigationViewModel.remainingCoordinates.prefix(64)) : [],
+            isStopped: MapboxPuckState.stopEvidence(location, shownAt: vehicle?.timestamp ?? location.timestamp)
         )
     }
 
@@ -3321,7 +3335,7 @@ struct MapScreen: View {
                     .accessibilityHidden(isTripListExpanded)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: isTripListExpanded)
 
-                    VStack {
+                    VStack(spacing: 0) {
                         Spacer()
                         if let offer = fasterRoute {
                             FasterRouteCard(offer: offer) {
@@ -3340,7 +3354,7 @@ struct MapScreen: View {
                                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { fasterRoute = nil }
                             }
                             .padding(.horizontal, 12)
-                            .padding(.bottom, 8)
+                            .padding(.bottom, 16)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                         // The road being driven, under the car. Gone while the map is being
@@ -3348,8 +3362,10 @@ struct MapScreen: View {
                         if directionsViewModel.mode == .automobile, !isCameraUserControlled, fasterRoute == nil,
                            !isTripListExpanded, let road = currentRoad.name {
                             RoadNamePill(name: road)
-                                // Clear of the Mapbox wordmark and (i), which sit just above the bar.
-                                .padding(.bottom, 50)
+                                // Center above the trip bar. Equal insets keep long names
+                                // clear of the recenter button and Mapbox credits on phones.
+                                .padding(.horizontal, isWideLayout ? 0 : 112)
+                                .padding(.bottom, 8)
                                 .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .transition(.opacity)
@@ -3647,13 +3663,7 @@ private struct FusedRightControls: View {
                 .accessibilityIdentifier("locationButton")
                 // VoiceOver gets the state as words, since the only other cue is which of three
                 // near-identical arrow glyphs is showing.
-                .accessibilityLabel({
-                    switch trackingMode {
-                    case .off: "Recenter on my location"
-                    case .follow: "Following my location"
-                    case .followHeading: "Following my location and heading"
-                    }
-                }())
+                .accessibilityLabel(trackingMode.locationAccessibilityLabel)
 
                 Divider()
                     .frame(width: 30)

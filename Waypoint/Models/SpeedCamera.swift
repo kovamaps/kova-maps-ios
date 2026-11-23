@@ -117,8 +117,24 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
     var name: String? = nil
     /// A live still from a traffic camera, refreshed by the source every few seconds.
     var liveImageURL: URL? = nil
+    /// The other toll points merged into this one (one per lane or carriageway of the same
+    /// gantry or plaza). The representative can be the far carriageway's node; the route is
+    /// judged against all of them.
+    var members: [CLLocationCoordinate2D] = []
 
     var isOmnidirectional: Bool { beamAngle >= 360 }
+
+    /// Where it is: its own point, then any merged into it.
+    var points: [CLLocationCoordinate2D] { [coordinate] + members }
+
+    /// The same camera (same id, so said once) drawn and judged at another of its points.
+    func relocated(to point: CLLocationCoordinate2D) -> SpeedCamera {
+        var moved = SpeedCamera(id: id, coordinate: point, headingDegrees: headingDegrees, beamAngle: beamAngle,
+                                rangeMeters: rangeMeters, type: type, maxSpeedKph: maxSpeedKph, reportedAt: reportedAt,
+                                name: name, liveImageURL: liveImageURL)
+        moved.members = points.filter { $0.latitude != point.latitude || $0.longitude != point.longitude }
+        return moved
+    }
 
     /// "25 mph" / "40 km/h", when the limit is known.
     func formattedLimit(usesMiles: Bool) -> String? {

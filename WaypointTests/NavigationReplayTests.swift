@@ -1487,7 +1487,7 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         navigation.start(route: r, destinationName: "End", destinationCoordinate: at(4_000, 0))
         navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
                                            course: 90, speed: 20, timestamp: now))
-        // Stuck at ~560 m; vague fixes there, 100 m accuracy.
+        // Stuck at ~560 m; vague fixes there, 100 m accuracy, wandering a metre or two.
         for t in 1...30 {
             now = base.addingTimeInterval(Double(t))
             navigation.update(with: CLLocation(coordinate: at(560 + Double(Int(t) % 3), 10), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
@@ -1586,5 +1586,497 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         let (outcome, _) = replay(r, fixes)
         XCTAssertEqual(outcome.reroutes, 0)
         XCTAssertEqual(outcome.steps, [0, 1, 2])
+    }
+
+    // MARK: Review round 8 (Opus, Fable)
+
+    /// Straight on where the route turns right, at city speed: the nearest point on the route
+    /// stays the corner, so only the growing gap shows it. Caught within a few seconds of the
+    /// corner, before the next block.
+    func testMissedRightTurnAtCitySpeedReroutesQuickly() {
+        let path = Path([(0, 0), (500, 0), (500, -1_000)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 500, "TURN_RIGHT"), ("Arrive", 1_500, nil)])
+        let drive = Path([(0, 0), (500, 0), (1_500, 0)])
+        let fixes = trace(drive, speed: { _ in 10 }, hz: 1, duration: 80)
+        var firstReroute: Double?
+        _ = replay(r, fixes) { t, navigation in
+            if firstReroute == nil, navigation.offRouteRerouteCount > 0 { firstReroute = t }
+        }
+        XCTAssertNotNil(firstReroute)
+        XCTAssertLessThanOrEqual((firstReroute ?? 99) - 50, 7, "within a few seconds of the corner at 50 s")
+    }
+
+    /// Driving the turn as routed is never mistaken for a missed one.
+    func testRightTurnAsRoutedDoesNotReroute() {
+        let path = Path([(0, 0), (500, 0), (500, -1_000)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 500, "TURN_RIGHT"), ("Arrive", 1_500, nil)])
+        for hz in [1.0, 5.0] {
+            let fixes = trace(path, speed: { _ in 10 }, hz: hz, duration: 160, faults: Faults(accuracy: { _ in 10 }))
+            let (outcome, _) = replay(r, fixes)
+            XCTAssertEqual(outcome.reroutes, 0, "\(hz) Hz")
+        }
+    }
+
+    /// After a jam in a tunnel the receiver repeats the mouth's position (a metre or so apart)
+    /// while traffic moves on; the first good fix past the exit, inside the ten-second outage
+    /// window, is found on the route and not taken as leaving it.
+    func testTunnelExitAfterJamIsFoundOnTheRoute() {
+        let path = Path([(0, 0), (4_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 4_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        var reroutes = 0
+        navigation.rerouter.fetch = { _ in reroutes += 1; return nil }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(4_000, 0))
+        navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: now))
+        // Jam: vague fixes behind the dead-reckoned position, then the mouth repeated.
+        for t in 1...7 {
+            now = base.addingTimeInterval(Double(t))
+            let east = t <= 4 ? 505 + Double(t % 2) * 5 : 520 + Double(t % 2)
+            navigation.update(with: CLLocation(coordinate: at(east, 5), altitude: 0, horizontalAccuracy: 70, verticalAccuracy: 50,
+                                               course: -1, speed: -1, timestamp: now))
+            navigation.coast(at: now.addingTimeInterval(0.5))
+        }
+        // Out of the tunnel 9 s after the last good fix, 300 m on, moving at 15 m/s.
+        for t in 9...14 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(800 + Double(t - 9) * 15, 0), altitude: 0,
+                                               horizontalAccuracy: 8, verticalAccuracy: 5, course: 90, speed: 15, timestamp: now))
+        }
+        XCTAssertEqual(4_000 - navigation.remainingDistance, 875, accuracy: 40, "placed where the car came out")
+        XCTAssertEqual(navigation.offRouteRerouteCount, 0)
+        XCTAssertTrue(navigation.isMeasuredOnRoute)
+    }
+
+    /// Correlated drift running into an ordinary turn: 55 m off, claiming 10 m accuracy, with
+    /// the route's course and pace, from 72 m before the corner to 12 m before it (the fixes
+    /// at 44-49 s; bounds on the half second, as the trace's clock steps 0.05 s and a fix at
+    /// the corner itself, thrown 55 m "left" of the next leg, is a missed turn). Not a missed turn
+    /// (that crosses or grows from the corner with the match stalled there): no reroute, and
+    /// the turn is taken as routed.
+    func testOverconfidentBiasIntoAnOrdinaryTurnDoesNotReroute() {
+        let path = Path([(0, 0), (600, 0), (600, -900)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 600, "TURN_RIGHT"), ("Arrive", 1_500, nil)])
+        let fixes = trace(path, speed: { _ in 12 }, hz: 1, duration: 140, faults: Faults(
+            offset: { $0 >= 43.5 && $0 < 49.5 ? 55 : 0 }, accuracy: { _ in 10 }))
+        let (outcome, _) = replay(r, fixes)
+        XCTAssertEqual(outcome.reroutes, 0)
+        XCTAssertEqual(outcome.steps, [0, 1, 2])
+    }
+
+    /// Drift growing (50 m, then 8 m more each second) over the last 40 m before an ordinary
+    /// turn, the turn then driven as routed: the gap grows, but the match keeps the route's
+    /// pace and the turn is still ahead, so it is not taken for a missed turn.
+    func testGrowingDriftJustBeforeATurnDoesNotReroute() {
+        let path = Path([(0, 0), (600, 0), (600, -900)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 600, "TURN_RIGHT"), ("Arrive", 1_500, nil)])
+        let fixes = trace(path, speed: { _ in 12 }, hz: 1, duration: 140, faults: Faults(
+            offset: { $0 >= 46.5 && $0 < 49.5 ? 50 + ($0.rounded() - 47) * 8 : 0 }, accuracy: { _ in 10 }))
+        let (outcome, _) = replay(r, fixes)
+        XCTAssertEqual(outcome.reroutes, 0)
+        XCTAssertEqual(outcome.steps, [0, 1, 2])
+    }
+
+    /// Stopped near the end, then twelve seconds of silence, then stopped again: not ten
+    /// seconds stopped. Arrival waits for a run of its own.
+    func testGarageDwellDoesNotBridgeASilence() {
+        let path = Path([(0, 0), (500, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 500, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "Garage", destinationCoordinate: at(500, 0))
+        func fix(_ e: Double, at t: Double, accuracy: Double, speed: Double) {
+            now = base.addingTimeInterval(t)
+            navigation.update(with: CLLocation(coordinate: at(e, 0), altitude: 0, horizontalAccuracy: accuracy, verticalAccuracy: 5,
+                                               course: 90, speed: speed, timestamp: now))
+        }
+        fix(400, at: 0, accuracy: 5, speed: 10)
+        fix(480, at: 8, accuracy: 55, speed: 0)
+        fix(481, at: 20, accuracy: 60, speed: 0)
+        XCTAssertFalse(navigation.hasAnnouncedArrival, "a stop either side of 12 s of silence")
+        fix(481, at: 26, accuracy: 60, speed: 0)
+        fix(481, at: 31, accuracy: 60, speed: 0)
+        XCTAssertTrue(navigation.hasAnnouncedArrival, "ten seconds of its own")
+    }
+}
+
+// MARK: - The blue dot, replayed through the trip
+
+/// Drives replayed through the trip itself (fixes into `NavigationViewModel.update`, its coast
+/// timer every half second, dead reckoning and jams included) and on into the dot exactly as
+/// the maps draw it: the puck state built as `MapScreen.puckState` (phone) or
+/// `CarPlayMapViewController` (car, held to `CarPlayController.pathAhead`) builds it, through
+/// `BlueDot`, which `MapboxGlideDriver` runs, sixty frames a second. The dot must never go
+/// back while the car may be moving, and behind a car known to be stopped it settles slowly.
+extension NavigationReplayTests {
+    struct DotFix {
+        var t: Double
+        /// Metres along the drive.
+        var s: Double
+        /// Reported speed; negative: the fix has none.
+        var speed: Double
+        var accuracy = 5.0
+        /// Metres to the left of the road.
+        var side = 0.0
+    }
+
+    struct DotOutcome {
+        /// Metres the dot went back along the drive before the car was known to have stopped.
+        var backWhileMoving = 0.0
+        /// The fastest it went back afterwards, metres a second.
+        var fastestBack = 0.0
+        /// The furthest it was drawn from where the car really was, along the drive.
+        var furthestLag = 0.0
+        /// The furthest it was drawn from the road driven, glides included.
+        var furthestOff = 0.0
+        var finalAlong = 0.0
+        var drawnFrames = 0
+        /// Times the dot was put somewhere at once (over 30 m in one frame) rather than moved:
+        /// a correction, not counted as going back.
+        var cuts = 0
+    }
+
+    private func location(_ fix: DotFix, on path: Path) -> CLLocation {
+        let p = path.position(at: fix.s)
+        let radians = p.bearing * .pi / 180
+        let e = p.e - cos(radians) * fix.side, n = p.n + sin(radians) * fix.side
+        let hasSpeed = fix.speed >= 0
+        return CLLocation(coordinate: at(e, n), altitude: 0, horizontalAccuracy: fix.accuracy, verticalAccuracy: 5,
+                          course: hasSpeed ? p.bearing : -1, courseAccuracy: hasSpeed ? 5 : -1,
+                          speed: hasSpeed ? fix.speed : -1, speedAccuracy: hasSpeed ? 0.5 : -1,
+                          timestamp: base.addingTimeInterval(fix.t))
+    }
+
+    /// The puck state as the phone's map (`MapScreen.puckState`) or the car's
+    /// (`CarPlayMapViewController.follow`) builds it from the trip.
+    private func puckState(_ navigation: NavigationViewModel, location: CLLocation, onCar: Bool) -> MapboxPuckState {
+        let vehicle = navigation.vehicle
+        let shownAt = vehicle?.timestamp ?? location.timestamp
+        let snapped = vehicle?.isSnapped == true
+        let speed = onCar ? ((vehicle?.speed ?? -1) >= 0 ? vehicle!.speed : location.speed) : (vehicle?.speed ?? location.speed)
+        return MapboxPuckState(coordinate: vehicle?.coordinate ?? location.coordinate, bearing: navigation.travelCourse,
+                               isNavigating: true, isLockedUpright: true, headingAccuracy: 30,
+                               accuracyMetres: max(location.horizontalAccuracy, 0), timestamp: shownAt, speed: speed,
+                               predictionPath: snapped ? (onCar ? CarPlayController.pathAhead(navigation)
+                                                                : Array(navigation.remainingCoordinates.prefix(64))) : [],
+                               isStopped: MapboxPuckState.stopEvidence(location, shownAt: shownAt))
+    }
+
+    /// `truth(t)`: metres along `drive` the car really is. Back movement counts until
+    /// `stoppedFrom`; the lag is measured inside `lagWindow`.
+    private func replayDot(_ r: RouteOption, drive: Path, fixes: [DotFix], truth: (Double) -> Double, duration: Double,
+                           onCar: Bool, latency: Double = 0.2, stoppedFrom: Double = .infinity,
+                           lagWindow: ClosedRange<Double> = 3...1e9,
+                           events: [(time: Double, act: (NavigationViewModel) -> Void)] = []) -> DotOutcome {
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.rerouter.fetch = { _ in nil }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        let reference = MeasuredPath(stride(from: 0.0, through: drive.length, by: 5).map { s -> CLLocationCoordinate2D in
+            let p = drive.position(at: s)
+            return at(p.e, p.n)
+        })!
+        var dot = BlueDot(keepsToPath: onCar)
+        var lastState: MapboxPuckState?
+        var lastLocation: CLLocation?
+        var next = 0
+        var pending = events.sorted { $0.time < $1.time }
+        var nextCoast = 0.5
+        var outcome = DotOutcome()
+        var lastAlong: Double?
+        let frame = 1.0 / 60
+        var t = 0.0
+        while t < duration {
+            now = base.addingTimeInterval(t)
+            while let event = pending.first, event.time <= t {
+                event.act(navigation)
+                pending.removeFirst()
+            }
+            while next < fixes.count, fixes[next].t + latency <= t {
+                let fix = location(fixes[next], on: drive)
+                navigation.update(with: fix)
+                lastLocation = fix
+                next += 1
+            }
+            if t >= nextCoast {
+                navigation.coast(at: now)
+                nextCoast += 0.5
+            }
+            if let lastLocation {
+                let state = puckState(navigation, location: lastLocation, onCar: onCar)
+                if state != lastState {
+                    dot.setFix(state, now: t)
+                    lastState = state
+                }
+            }
+            if let drawn = dot.frame(at: now, now: t, dt: frame),
+               let along = reference.project(drawn.coordinate, near: lastAlong ?? 0, window: 400) {
+                outcome.drawnFrames += 1
+                if let lastAlong {
+                    let back = max(0, lastAlong - along.distance)
+                    if back > 30 {
+                        outcome.cuts += 1
+                    } else if t < stoppedFrom {
+                        outcome.backWhileMoving += back
+                    } else {
+                        outcome.fastestBack = max(outcome.fastestBack, back / frame)
+                    }
+                }
+                if lagWindow.contains(t) { outcome.furthestLag = max(outcome.furthestLag, abs(along.distance - truth(t))) }
+                outcome.furthestOff = max(outcome.furthestOff, along.off)
+                outcome.finalAlong = along.distance
+                lastAlong = along.distance
+            }
+            t += frame
+        }
+        return outcome
+    }
+
+    /// Distance along the drive by time, from a speed over time.
+    private func integrate(_ speed: (Double) -> Double, duration: Double) -> (Double) -> Double {
+        let step = 0.01
+        var table: [Double] = [0]
+        var s = 0.0
+        for i in 0..<Int(duration / step) + 2 {
+            s += speed(Double(i) * step) * step
+            table.append(s)
+        }
+        return { t in table[min(max(Int(t / step), 0), table.count - 1)] }
+    }
+
+    /// A seeded wobble in [-1, 1].
+    private func wobble(_ i: Int) -> Double {
+        var x = UInt64(truncatingIfNeeded: i) &* 0x9E3779B97F4A7C15
+        x ^= x >> 29
+        x = x &* 0xBF58476D1CE4E5B9
+        return Double(x >> 11) / Double(1 << 53) * 2 - 1
+    }
+
+    // MARK: Straight highway
+
+    /// 30 m/s, a fix a second up to 3 m ahead or behind the car, its speed off by up to 1 m/s.
+    func testDotOnAStraightHighway() {
+        let drive = straight
+        let r = route(drive, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let truth = integrate({ _ in 30 }, duration: 70)
+        let fixes = (0..<70).map { i in DotFix(t: Double(i), s: truth(Double(i)) + 3 * wobble(i), speed: 30 + wobble(i + 99)) }
+        for onCar in [false, true] {
+            let dot = replayDot(r, drive: drive, fixes: fixes, truth: truth, duration: 70, onCar: onCar)
+            XCTAssertGreaterThan(dot.drawnFrames, 3_000)
+            XCTAssertLessThan(dot.backWhileMoving, 0.01, onCar ? "car" : "phone")
+            XCTAssertLessThan(dot.furthestLag, 12, onCar ? "car" : "phone")
+            XCTAssertLessThan(dot.furthestOff, 2, onCar ? "car" : "phone")
+        }
+    }
+
+    // MARK: A junction
+
+    /// Slowing from 15 to 6 m/s for a right turn and away again, fixes a second, 4 m of
+    /// sideways scatter: on the road through the corner, never back.
+    func testDotThroughARightTurn() {
+        let drive = Path([(0, 0), (600, 0), (600, -900)])
+        let r = route(drive, steps: [("Head east", 0, nil), ("Turn right", 600, "TURN_RIGHT"), ("Arrive", 1_500, nil)])
+        let speed = { (t: Double) -> Double in
+            if t < 30 { return 15 }
+            if t < 36 { return 15 - 1.5 * (t - 30) }
+            if t < 46 { return 6 }
+            return min(15, 6 + (t - 46))
+        }
+        let truth = integrate(speed, duration: 120)
+        let fixes = (0..<110).map { i in DotFix(t: Double(i), s: truth(Double(i)), speed: speed(Double(i)), side: 4 * wobble(i)) }
+        for onCar in [false, true] {
+            let dot = replayDot(r, drive: drive, fixes: fixes, truth: truth, duration: 110, onCar: onCar)
+            XCTAssertLessThan(dot.backWhileMoving, 0.01, onCar ? "car" : "phone")
+            XCTAssertLessThan(dot.furthestOff, 8, onCar ? "car" : "phone")
+        }
+    }
+
+    // MARK: A red light after braking
+
+    /// 15 m/s, braking at 5 m/s² to a stop, the fix in the middle of the braking lost, and the
+    /// GPS speed a second behind the braking. The dot runs on past the stop line; it stays put
+    /// a moment, then settles back to the car at walking pace, never in a snap.
+    func testDotStopsAtARedLightAfterBraking() {
+        let drive = straight
+        let r = route(drive, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let speed = { (t: Double) -> Double in t < 20 ? 15 : max(0, 15 - 5 * (t - 20)) }
+        let truth = integrate(speed, duration: 50)
+        let stopAt = truth(30)
+        let fixes = (0..<50).compactMap { i -> DotFix? in
+            if i == 22 { return nil }
+            let t = Double(i)
+            let reported = speed(max(0, t - 1))
+            return DotFix(t: t, s: truth(t) + (reported == 0 ? 1.5 * wobble(i) : 0), speed: reported, accuracy: 4)
+        }
+        // The first fix to say stopped is at 24 s (the car stopped at 23).
+        for onCar in [false, true] {
+            let dot = replayDot(r, drive: drive, fixes: fixes, truth: truth, duration: 50, onCar: onCar, stoppedFrom: 24.2)
+            XCTAssertLessThan(dot.backWhileMoving, 0.01, onCar ? "car" : "phone")
+            XCTAssertLessThanOrEqual(dot.fastestBack, 2.05, onCar ? "car" : "phone")
+            XCTAssertEqual(dot.finalAlong, stopAt, accuracy: 5, onCar ? "car" : "phone")
+        }
+    }
+
+    // MARK: A tunnel, a jam, a garage
+
+    /// 20 m/s into a tunnel with no fixes for twelve seconds, slowing to 12 m/s inside; the
+    /// trip dead-reckons on at the entry speed, so the first fix out lands behind the dot. The
+    /// dot waits for the car; it does not go back to the fix.
+    func testDotThroughATunnelWithoutFixes() {
+        let drive = straight
+        let r = route(drive, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let speed = { (t: Double) -> Double in t < 15 ? 20 : (t < 20 ? 20 - 1.6 * (t - 15) : 12) }
+        let truth = integrate(speed, duration: 60)
+        let fixes = (0..<60).compactMap { i -> DotFix? in
+            let t = Double(i)
+            guard t <= 12 || t >= 25 else { return nil }
+            return DotFix(t: t, s: truth(t), speed: speed(t), accuracy: t == 25 ? 25 : 5)
+        }
+        for onCar in [false, true] {
+            let dot = replayDot(r, drive: drive, fixes: fixes, truth: truth, duration: 60, onCar: onCar)
+            XCTAssertLessThan(dot.backWhileMoving, 0.01, onCar ? "car" : "phone")
+            XCTAssertEqual(dot.finalAlong, truth(59.8), accuracy: 25, onCar ? "with the car again" : "phone")
+        }
+    }
+
+    /// A longer tunnel with no fixes at all while traffic slows from 15 to 5 m/s: dead
+    /// reckoning runs on at the entry speed and the dot ends up some 200 m past the car. At the
+    /// exit it is put back with the car at once (one cut), never slid back while the car
+    /// drives forward, and then follows the car.
+    func testDotAfterALongTunnelOverrunIsCutNotSlidBack() {
+        let drive = straight
+        let r = route(drive, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let speed = { (t: Double) -> Double in t < 10 ? 15 : (t < 15 ? 15 - 2 * (t - 10) : 5) }
+        let truth = integrate(speed, duration: 70)
+        let fixes = (0..<70).compactMap { i -> DotFix? in
+            let t = Double(i)
+            guard t <= 10 || t >= 40 else { return nil }
+            return DotFix(t: t, s: truth(t), speed: speed(t), accuracy: t == 40 ? 20 : 5)
+        }
+        for onCar in [false, true] {
+            let dot = replayDot(r, drive: drive, fixes: fixes, truth: truth, duration: 70, onCar: onCar)
+            XCTAssertLessThan(dot.backWhileMoving, 0.01, onCar ? "car" : "phone")
+            XCTAssertLessThanOrEqual(dot.cuts, 1, onCar ? "car" : "phone")
+            XCTAssertEqual(dot.finalAlong, truth(69.8), accuracy: 20, onCar ? "with the car again" : "phone")
+        }
+    }
+
+    /// A jam in a tunnel: 20 m/s in, stopped from 14 s to 40 s, the only fixes vague (100 m),
+    /// speedless and a metre or two apart. The trip stops dead-reckoning; nothing measured a
+    /// stop, so nothing pulls the dot back either; it is not carried far past the jam.
+    func testDotInATunnelJam() {
+        let drive = straight
+        let r = route(drive, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let speed = { (t: Double) -> Double in t < 10 ? 20 : (t < 14 ? 20 - 5 * (t - 10) : 0) }
+        let truth = integrate(speed, duration: 40)
+        let fixes = (0..<40).map { i -> DotFix in
+            let t = Double(i)
+            return t <= 10 ? DotFix(t: t, s: truth(t), speed: 20) : DotFix(t: t, s: truth(t) + Double(i % 3), speed: -1, accuracy: 100, side: 10)
+        }
+        for onCar in [false, true] {
+            let dot = replayDot(r, drive: drive, fixes: fixes, truth: truth, duration: 40, onCar: onCar)
+            XCTAssertLessThan(dot.backWhileMoving, 0.01, onCar ? "car" : "phone")
+            XCTAssertLessThan(dot.finalAlong - truth(39), 250, onCar ? "car" : "phone")
+        }
+    }
+
+    /// Into a garage near the end of the route: 5 m/s on good fixes, then stopping inside with
+    /// fixes vague (20 m), speedless and wandering 15 m either way, for half a minute. Nothing
+    /// measured a stop, so the dot is not pulled back, and it does not run off on the wander.
+    func testDotInAGarage() {
+        let drive = Path([(0, 0), (400, 0)])
+        let r = route(drive, steps: [("Head east", 0, nil), ("Arrive", 400, nil)])
+        let speed = { (t: Double) -> Double in t < 60 ? 5 : max(0, 5 - (t - 60)) }
+        let truth = integrate(speed, duration: 100)
+        let fixes = (0..<100).map { i -> DotFix in
+            let t = Double(i)
+            return t < 62 ? DotFix(t: t, s: truth(t), speed: speed(t)) : DotFix(t: t, s: truth(t) + 15 * wobble(i), speed: -1, accuracy: 20)
+        }
+        for onCar in [false, true] {
+            let dot = replayDot(r, drive: drive, fixes: fixes, truth: truth, duration: 100, onCar: onCar)
+            XCTAssertLessThan(dot.backWhileMoving, 0.01, onCar ? "car" : "phone")
+            XCTAssertLessThan(dot.finalAlong, truth(99) + 25, onCar ? "car: no run-off" : "phone: no run-off")
+        }
+    }
+
+    // MARK: A reroute
+
+    /// The route turns left at 600 m; the car goes straight on at 12 m/s. Six seconds past
+    /// the corner a new route along the road actually taken is adopted (new geometry, the trip
+    /// re-matched). The dot leaves the old line and joins the new one without going back
+    /// along the road driven.
+    func testDotThroughAMissedTurnAndReroute() {
+        let drive = straight
+        let r = route(Path([(0, 0), (600, 0), (600, 900)]), steps: [("Head east", 0, nil), ("Turn left", 600, "TURN_LEFT"), ("Arrive", 1_500, nil)])
+        let truth = integrate({ _ in 12 }, duration: 100)
+        let fixes = (0..<100).map { i in DotFix(t: Double(i), s: truth(Double(i)), speed: 12, side: 2 * wobble(i)) }
+        let corner = 600.0 / 12
+        for onCar in [false, true] {
+            let dot = replayDot(r, drive: drive, fixes: fixes, truth: truth, duration: 100, onCar: onCar,
+                                lagWindow: (corner + 15)...100,
+                                events: [(time: corner + 6, act: { navigation in
+                                    let from = truth(corner + 6)
+                                    let rest = Path([(from, 0), (3_000, 0)])
+                                    navigation.reroute(to: self.route(rest, steps: [("Head east", 0, nil), ("Arrive", rest.length, nil)]))
+                                })])
+            XCTAssertLessThan(dot.backWhileMoving, 0.01, onCar ? "car" : "phone")
+            XCTAssertLessThan(dot.furthestLag, 15, onCar ? "car: with the car on the new route" : "phone")
+        }
+    }
+
+    /// Backing out slowly (1.5 m/s, 1.5 m a fix) after driving in, with the bearing still
+    /// pointing forward: the steps add up from the anchor, the course turns round, and the
+    /// dot follows the car back instead of freezing or trailing 20 m behind.
+    func testDotFollowsASlowReverse() {
+        for navigating in [false, true] {
+            var dot = BlueDot()
+            func state(_ east: Double, t: Double, speed: Double) -> MapboxPuckState {
+                MapboxPuckState(coordinate: at(east, 0), bearing: 90, isNavigating: navigating, isLockedUpright: true,
+                                headingAccuracy: 30, accuracyMetres: 5, timestamp: base.addingTimeInterval(t), speed: speed,
+                                isStopped: speed == 0)
+            }
+            var position = 0.0
+            var drawnEast = 0.0
+            var t = 0.0
+            let frame = 1.0 / 60
+            var nextFix = 0.0
+            while t < 32 {
+                if t >= nextFix {
+                    let speed: Double
+                    if nextFix < 6 { speed = 10; position = nextFix * 10 } else if nextFix < 8 { speed = 0 } else {
+                        speed = 1.5; position = 50 - (nextFix - 7) * 1.5
+                    }
+                    dot.setFix(state(position, t: nextFix, speed: speed), now: t)
+                    nextFix += 1
+                }
+                if let drawn = dot.frame(at: base.addingTimeInterval(t), now: t, dt: frame) {
+                    drawnEast = (drawn.coordinate.longitude - at(0, 0).longitude) * 111_320 * cos(at(0, 0).latitude * .pi / 180)
+                }
+                t += frame
+            }
+            XCTAssertEqual(drawnEast, position, accuracy: 6, navigating ? "on a trip" : "browsing")
+        }
+    }
+
+    /// A collector settling 25 m off just past a fork, with 20 m fixes: beyond the fork's 20 m
+    /// trust radius but never 40 m (the fixes' doubt) further, so it never reads as leaving.
+    /// It earns no progress: the trip does not run on along the main road while the car is
+    /// on the collector.
+    func testCollectorJustOutsideTheForkRadiusEarnsNoProgress() {
+        let path = Path([(0, 0), (3_000, 0)])
+        let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil), ("Arrive", 3_000, nil)])
+        let drive = Path([(0, 0), (800, 0), (900, -25), (3_000, -25)])
+        let fixes = trace(drive, speed: { _ in 20 }, hz: 1, duration: 55, faults: Faults(accuracy: { _ in 20 }))
+        let (_, navigation) = replay(r, fixes)
+        // 55 s at 20 m/s is some 1,100 m. Inside the fork's 400 m regime the trip stays about
+        // where the collector left the trust radius (~840 m), not carried along the main road.
+        XCTAssertLessThan(3_000 - navigation.remainingDistance, 950)
     }
 }

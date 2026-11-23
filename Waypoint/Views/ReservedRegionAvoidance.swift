@@ -96,28 +96,17 @@ private struct ClearsReservedRegions: ViewModifier {
             .background {
                 GeometryReader { proxy in
                     Color.clear
-                        .onChange(of: isEnabled ? Self.inset(in: proxy, applied: trailingInset) : 0, initial: true) { _, inset in
-                            if abs(inset - trailingInset) > 0.5 { trailingInset = inset }
-                        }
-                        // The status pill comes and goes on its own clock (a card rising, a
-                        // fold, the bar switching between rail and pill) without this view's
-                        // frame changing, so nothing above re-measures. A measurement taken in
-                        // the moment the pill was away then stuck: buttons parked in the middle
-                        // of the map, or a banner run under the clock, until the app was killed.
-                        // Looking again once a second while it matters lets it correct itself.
-                        // Stepping aside happens at once; moving back under where the pill was
-                        // waits for three readings in a row, because on a real phone a single
-                        // reading sometimes comes back empty with the pill still on screen, and
-                        // the view then flipped between its two widths every second.
+                        // Query UIKit's reserved regions outside SwiftUI's layout pass. During a
+                        // rail transition the query can ask SwiftUI for the frame being laid out,
+                        // and doing that in an onChange value re-enters layout.
                         .task(id: isEnabled) {
-                            guard isEnabled else { return }
+                            guard isEnabled else {
+                                trailingInset = 0
+                                return
+                            }
                             var smallerReadings = 0
+                            await Task.yield()
                             while !Task.isCancelled {
-                                try? await Task.sleep(for: .seconds(1))
-                                // A cancelled sleep returns at once. Measuring then, after the
-                                // switch-off had already cleared the padding, put it back for
-                                // good: the turn banner stayed at half its width beside the rail.
-                                guard !Task.isCancelled else { return }
                                 let inset = Self.inset(in: proxy, applied: trailingInset)
                                 if inset > trailingInset + 0.5 {
                                     smallerReadings = 0
@@ -128,6 +117,7 @@ private struct ClearsReservedRegions: ViewModifier {
                                 } else {
                                     smallerReadings = 0
                                 }
+                                try? await Task.sleep(for: .seconds(1))
                             }
                         }
                 }

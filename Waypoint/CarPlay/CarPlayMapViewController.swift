@@ -442,6 +442,20 @@ final class CarPlayMapViewController: UIViewController {
         CarScreen.shared.routeCoordinates = []
     }
 
+    /// A new trip (a new generation, not a reroute of the same one) starts from nothing: the
+    /// glide ends, so the next `follow` sets the dot, the automatic zoom and the turn hold
+    /// afresh. One trip replacing another directly (started from the car over a running one)
+    /// otherwise carried the old trip's dot, zoom offset and turn hold into the new one.
+    func beginTrip() {
+        glide.stop()
+        isGliding = false
+        tripZoomOffset = 0
+        lastTripCamera = nil
+        lastToTurn = nil
+        turnHoldUntil = nil
+        turnHoldDistance = nil
+    }
+
     /// Called when the car disconnects.
     func tearDown() {
         isTornDown = true
@@ -603,7 +617,8 @@ final class CarPlayMapViewController: UIViewController {
         let state = MapboxPuckState(coordinate: onRoad, bearing: bearing, isNavigating: true, isLockedUpright: true,
                                     headingAccuracy: 30, accuracyMetres: max(location.horizontalAccuracy, 0),
                                     timestamp: vehicle?.timestamp ?? location.timestamp, speed: lastSpeed,
-                                    predictionPath: snapped ? path : [])
+                                    predictionPath: snapped ? path : [],
+                                    isStopped: MapboxPuckState.stopEvidence(location, shownAt: vehicle?.timestamp ?? location.timestamp))
         let camera = CameraOptions(center: onRoad,
                                    padding: Self.followPadding(safe: safeInsets, height: view.bounds.height,
                                                                width: view.bounds.width),
@@ -679,7 +694,8 @@ final class CarPlayMapViewController: UIViewController {
                                     accuracyMetres: max(location.horizontalAccuracy, 0), timestamp: location.timestamp,
                                     // No speed (indoors, a fix not from GPS) counts as stopped, so the
                                     // glide holds still and rests instead of chasing GPS wander.
-                                    speed: location.speed >= 0 ? location.speed : 0)
+                                    speed: location.speed >= 0 ? location.speed : 0,
+                                    isStopped: MapboxPuckState.stopEvidence(location, shownAt: location.timestamp))
         lastPuck = state
         // Glided every frame, as on a trip. A placed dot and a 0.4 s ease per fix moved the
         // dot ahead of the centre once a second and then held still: a step a second.

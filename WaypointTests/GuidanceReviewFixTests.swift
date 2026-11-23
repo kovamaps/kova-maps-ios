@@ -35,9 +35,14 @@ final class LaneVerificationTests: XCTestCase {
         return (approach + exit, 15, at(0, 300))
     }
 
-    private func response(_ intersections: [String]) -> Data {
-        Data("""
-        {"code":"Ok","matchings":[{"legs":[{"steps":[{"intersections":[\(intersections.joined(separator: ","))]}]}]}]}
+    /// With a trace, every point matched where it was sent, in one matching.
+    private func response(trace: LaneGuidanceService.Trace? = nil, _ intersections: [String]) -> Data {
+        let tracepoints = trace.map { trace in
+            #","tracepoints":["# + trace.path.map { #"{"location":[\#($0.longitude),\#($0.latitude)],"matchings_index":0}"# }
+                .joined(separator: ",") + "]"
+        } ?? ""
+        return Data("""
+        {"code":"Ok","matchings":[{"legs":[{"steps":[{"intersections":[\(intersections.joined(separator: ","))]}]}]}]\(tracepoints)}
         """.utf8)
     }
 
@@ -52,7 +57,7 @@ final class LaneVerificationTests: XCTestCase {
     func testNodeWhoseWaysMatchTheRouteGivesItsLanes() throws {
         let turn = rightTurn
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
-        let data = response([node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes)])
+        let data = response(trace: trace, [node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes)])
         XCTAssertEqual(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace), "mapbox:straight|right*")
     }
 
@@ -61,7 +66,7 @@ final class LaneVerificationTests: XCTestCase {
     func testNodeWhoseWayOutIsNotTheRoutesIsNotMatched() throws {
         let turn = rightTurn
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
-        let data = response([node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 3, lanes: rightLanes)])
+        let data = response(trace: trace, [node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 3, lanes: rightLanes)])
         XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace)) {
             XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .notMatched)
         }
@@ -76,11 +81,41 @@ final class LaneVerificationTests: XCTestCase {
         let junction = at(0, 300)
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
         let leftLanes = #"[{"valid":true,"indications":["left"]},{"valid":false,"indications":["straight"]}]"#
-        let data = response([
+        let data = response(trace: trace, [
             node(at(0, 280), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: leftLanes, entry: [true, true, false, false]),
             node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [false, false, false, true]),
         ])
         XCTAssertEqual(try LaneGuidanceService.mapboxRaw(from: data, at: junction, trace: trace), "mapbox:left*|straight")
+    }
+
+    /// The same divided crossing, but Mapbox split the trace just before the turn: the lender
+    /// is the last node of the first matching, the turn (verified, every point matched in the
+    /// second) has no row of its own. The row is not borrowed across the split.
+    func testNoRowIsBorrowedFromTheMatchingBeforeASplit() throws {
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let exit = (1...15).map { at(-Double($0) * 20, 300) }
+        let junction = at(0, 300)
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
+        let leftLanes = #"[{"valid":true,"indications":["left"]},{"valid":false,"indications":["straight"]}]"#
+        let lender = node(at(0, 280), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: leftLanes, entry: [true, true, false, false])
+        let turnNode = node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [false, false, false, true])
+        let points = trace.path.map { #"{"location":[\#($0.longitude),\#($0.latitude)],"matchings_index":1}"# }.joined(separator: ",")
+        let data = Data(#"{"code":"Ok","matchings":[{"legs":[{"steps":[{"intersections":[\#(lender)]}]}]},{"legs":[{"steps":[{"intersections":[\#(turnNode)]}]}]}],"tracepoints":[\#(points)]}"#.utf8)
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive)
+        }
+    }
+
+    /// With two matchings, a point that does not say which one it is in verifies nothing.
+    func testUnlabelledPointsInASplitAnswerVerifyNothing() throws {
+        let turn = rightTurn
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
+        let points = trace.path.map { #"{"location":[\#($0.longitude),\#($0.latitude)]}"# }.joined(separator: ",")
+        let junctionNode = node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes)
+        let data = Data(#"{"code":"Ok","matchings":[{"legs":[{"steps":[{"intersections":[\#(junctionNode)]}]}]},{"legs":[{"steps":[{"intersections":[]}]}]}],"tracepoints":[\#(points)]}"#.utf8)
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive)
+        }
     }
 
     /// Two ordinary two-way streets 25 m apart (both directions enterable): separate junctions,
@@ -89,7 +124,7 @@ final class LaneVerificationTests: XCTestCase {
         let turn = rightTurn
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
         let throughRight = #"[{"valid":false,"indications":["straight"]},{"valid":true,"active":true,"indications":["straight","right"]}]"#
-        let data = response([
+        let data = response(trace: trace, [
             node(at(0, 275), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: throughRight, entry: [true, true, false, true]),
             node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, entry: [true, true, false, true]),
         ])
@@ -101,7 +136,7 @@ final class LaneVerificationTests: XCTestCase {
     func testSeparateJunctionBehindDoesNotLendItsRow() throws {
         let turn = rightTurn
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
-        let data = response([
+        let data = response(trace: trace, [
             node(at(0, 275), bearings: [0, 45, 180], into: 2, out: 0, lanes: rightLanes),
             node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1),
         ])
@@ -115,7 +150,7 @@ final class LaneVerificationTests: XCTestCase {
         let turn = rightTurn
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
         let bare = #"{"location":[\#(turn.junction.longitude),\#(turn.junction.latitude)],"lanes":\#(rightLanes)}"#
-        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: response([bare]), at: turn.junction, trace: trace)) {
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: response(trace: trace, [bare]), at: turn.junction, trace: trace)) {
             XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .notMatched)
         }
     }
@@ -125,7 +160,7 @@ final class LaneVerificationTests: XCTestCase {
     func testNoBorrowingAcrossAStreetInBetween() throws {
         let turn = rightTurn
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
-        let data = response([
+        let data = response(trace: trace, [
             node(at(0, 265), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: rightLanes),
             node(at(0, 282), bearings: [0, 45, 180, 225], into: 2, out: 0),
             node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1),
@@ -141,7 +176,7 @@ final class LaneVerificationTests: XCTestCase {
         let junction = at(0, 300)
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
         let lanes = #"[{"valid":true,"active":true,"indications":["straight","left"]},{"valid":true,"indications":["straight"]}]"#
-        let data = response([
+        let data = response(trace: trace, [
             node(at(0, 275), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: lanes, entry: [true, true, false, false]),
             node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [true, true, false, true]),
         ])
@@ -172,7 +207,7 @@ final class LaneVerificationTests: XCTestCase {
         let junction = at(0, 300)
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
         let leftLanes = #"[{"valid":true,"indications":["left"]},{"valid":false,"indications":["straight"]}]"#
-        let data = response([
+        let data = response(trace: trace, [
             node(at(0, 280), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: leftLanes, entry: [true, true, false, false]),
             node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [true, false, false, true]),
         ])
@@ -244,7 +279,7 @@ final class LaneVerificationTests: XCTestCase {
         let junction = at(0, 300)
         let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
         let shared = #"[{"valid":true,"active":true,"indications":["straight","left"]},{"valid":true,"indications":["straight"]}]"#
-        let data = response([
+        let data = response(trace: trace, [
             node(at(0, 280), bearings: [0, 90, 180, 270], into: 2, out: 0, lanes: shared, entry: [true, true, false, false]),
             node(junction, bearings: [0, 90, 180, 270], into: 2, out: 3, entry: [false, false, false, true]),
         ])
@@ -266,6 +301,52 @@ final class LaneVerificationTests: XCTestCase {
     @MainActor func testSlightTurnKeepsMapboxActiveLanes() {
         let raw = LaneGuidanceService.mapboxPrefix + "straight|straight*|straight;merge right"
         XCTAssertFalse(LaneGuidanceService.parse(raw, for: "TURN_SLIGHT_RIGHT").isEmpty)
+    }
+
+    /// Sent with the route's trace, an answer without tracepoints cannot have its arm checked:
+    /// no strip (retried), never one taken on the node's bearings alone.
+    func testAnswerWithoutTracepointsIsInconclusive() throws {
+        let turn = rightTurn
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
+        let data = response([node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes)])
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive)
+        }
+    }
+
+    /// Mapbox split the trace at the junction: the points past it are in another matching and
+    /// say nothing about this junction's arm. No strip.
+    func testPointsInAnotherMatchingDoNotVerifyTheArm() throws {
+        let turn = rightTurn
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
+        let geometry = RouteGeometry(trace.path)
+        let points = trace.path.map { c -> String in
+            let past = (geometry.bestCandidate(for: c)?.along ?? 0) > trace.pivotAlong + 5
+            return #"{"location":[\#(c.longitude),\#(c.latitude)],"matchings_index":\#(past ? 1 : 0)}"#
+        }.joined(separator: ",")
+        let junctionNode = node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes)
+        let data = Data(#"{"code":"Ok","matchings":[{"legs":[{"steps":[{"intersections":[\#(junctionNode)]}]}]},{"legs":[{"steps":[{"intersections":[]}]}]}],"tracepoints":[\#(points)]}"#.utf8)
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive)
+        }
+    }
+
+    /// Every probe where the arms part was dropped; two further on (where the arms have
+    /// rejoined) matched in place. Nothing says which arm Mapbox took there: no strip.
+    func testDroppedProbesWhereTheArmsPartAreInconclusive() throws {
+        let turn = rightTurn
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(turn.route, pivot: turn.pivot, around: turn.junction))
+        let geometry = RouteGeometry(trace.path)
+        let points = trace.path.map { c -> String in
+            let along = geometry.bestCandidate(for: c)?.along ?? 0
+            let dropped = along > trace.pivotAlong + 10 && along <= trace.pivotAlong + 170
+            return dropped ? "null" : #"{"location":[\#(c.longitude),\#(c.latitude)],"matchings_index":0}"#
+        }.joined(separator: ",")
+        let junctionNode = node(turn.junction, bearings: [0, 90, 180, 270], into: 2, out: 1, lanes: rightLanes)
+        let data = Data(#"{"code":"Ok","matchings":[{"legs":[{"steps":[{"intersections":[\#(junctionNode)]}]}]}],"tracepoints":[\#(points)]}"#.utf8)
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: turn.junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive)
+        }
     }
 
     /// A row with a blank or unknown lit lane is not drawn or stored.
@@ -390,6 +471,51 @@ final class CameraReviewFixTests: XCTestCase {
         }
     }
 
+    /// Two overlapping areas hold the same gantry under the same lowest id, each with its own
+    /// share of the lanes (the booth on the driven carriageway only in the second). Both shares
+    /// survive whichever area comes first, a lane bridging two groups joins them, and the
+    /// warning is said once as the areas load and reorder.
+    func testOverlappingAreasPoolAGantrysLanesAndSayItOnce() {
+        func north(_ metres: Double) -> (Double, Double) { (40.60 + metres / 111_320, -74.05) }
+        let a = SpeedCameraService.mergingTollLanes([toll(1, north(0).0, north(0).1), toll(5, north(100).0, north(100).1)])
+        let b = SpeedCameraService.mergingTollLanes([toll(1, north(0).0, north(0).1), toll(7, north(-120).0, north(-120).1)])
+        let booth = CLLocationCoordinate2D(latitude: north(-120).0, longitude: north(-120).1)
+        for areas in [[a, b], [b, a]] {
+            let shown = SpeedCameraService.combined(reports: [], areas: areas, traffic: [], trafficAreas: [], tollsAndTraffic: true)
+            XCTAssertEqual(shown.map(\.id), [SpeedCamera.stableID(osmNodeID: 1)])
+            XCTAssertTrue(shown.first?.points.contains { RadarGeometry.distance(from: $0, to: booth) < 1 } ?? false,
+                          "the driven carriageway's booth is kept")
+        }
+        // Three groups in a row, 140 m apart: the middle one bridges the other two.
+        let chain = SpeedCameraService.mergingTollLanes([toll(3, north(0).0, north(0).1), toll(4, north(280).0, north(280).1),
+                                                         toll(9, north(140).0, north(140).1)])
+        XCTAssertEqual(chain.map(\.id), [SpeedCamera.stableID(osmNodeID: 3)])
+
+        let service = SpeedCameraService(session: OfflineURLProtocol.session, reportStore: MemoryStore())
+        let here = CLLocationCoordinate2D(latitude: north(-30).0, longitude: north(-30).1)
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        let center = CameraAlertCenter(cameras: service, navigation: navigation)
+        var said: [String] = []
+        navigation.onAlert = { said.append($0) }
+        var t = Date()
+        func fix() {
+            t = t.addingTimeInterval(1)
+            center.update(with: CLLocation(coordinate: here, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 0, speed: 10, timestamp: t))
+        }
+        let keyA = SpeedCameraService.tileKey(for: here)
+        let keyB = SpeedCameraService.tileKey(for: CLLocationCoordinate2D(latitude: here.latitude + 0.05, longitude: here.longitude))
+        service.holdAreaForTesting(a, key: keyA)
+        fix()
+        service.holdAreaForTesting(b, key: keyB)
+        fix()
+        service.holdAreaForTesting(a, key: keyA)
+        fix()
+        XCTAssertEqual(service.cameras.filter(\.type.isToll).count, 1)
+        XCTAssertEqual(said.count, 1, "one gantry, one warning")
+    }
+
     func testTowerSwitchHidesTollsAndTrafficCameras() {
         let traffic = SpeedCamera(id: UUID(), coordinate: .init(latitude: 40.70, longitude: -73.95), headingDegrees: 0, beamAngle: 360,
                                   rangeMeters: 0, type: .trafficCamera)
@@ -492,6 +618,100 @@ final class CameraReviewFixTests: XCTestCase {
         let alertable = CameraAlertCenter.alertable([ahead, beside, behind, radar], navigation: navigation, speed: 20)
         XCTAssertEqual(alertable.map(\.id), [ahead.id, radar.id])
     }
+
+    /// A wide gantry whose lowest id is the far carriageway's booth, 60 m off the route, with a
+    /// lane of it on the route: merged (through `combined`, as on the map) it still warns, from
+    /// the lane on the route, under the group's id.
+    func testMergedTollWarnsFromItsLaneOnTheRoute() {
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        let start = CLLocationCoordinate2D(latitude: 40.60, longitude: -74.05)
+        func east(_ metres: Double, north: Double = 0) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(latitude: start.latitude + north / 111_320,
+                                   longitude: start.longitude + metres / (111_320 * cos(start.latitude * .pi / 180)))
+        }
+        var now = Date()
+        navigation.clock = { now }
+        navigation.start(route: RouteOption(coordinates: [start, east(3_000)], travelTime: 200, distanceMeters: 3_000, summary: "", transitSteps: []),
+                         destinationName: "x", destinationCoordinate: east(3_000))
+        navigation.update(with: CLLocation(coordinate: east(500), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: now))
+        now = now.addingTimeInterval(0.1)
+        let farBooth = toll(1, east(800, north: 60).latitude, east(800, north: 60).longitude)
+        let laneOnRoute = toll(2, east(805).latitude, east(805).longitude)
+        let shown = SpeedCameraService.combined(reports: [], areas: [[laneOnRoute], [farBooth]], traffic: [], trafficAreas: [], tollsAndTraffic: true)
+        XCTAssertEqual(shown.map(\.id), [farBooth.id], "one toll, the lowest id")
+        let alertable = CameraAlertCenter.alertable(shown, navigation: navigation, speed: 20)
+        XCTAssertEqual(alertable.map(\.id), [farBooth.id])
+        XCTAssertEqual(alertable.first.map { RadarGeometry.distance(from: $0.coordinate, to: east(805)) } ?? .infinity, 0, accuracy: 1,
+                       "judged from the lane on the route")
+    }
+
+    /// Two halves of a gantry held in two areas whose representatives are 180 m apart, but
+    /// whose lanes are 80 m apart: one toll.
+    func testGantryHalvesMeetThroughTheirLanes() {
+        func north(_ metres: Double) -> (Double, Double) { (40.60 + metres / 111_320, -74.05) }
+        let a = SpeedCameraService.mergingTollLanes([toll(1, north(0).0, north(0).1), toll(5, north(100).0, north(100).1)])
+        let b = SpeedCameraService.mergingTollLanes([toll(3, north(180).0, north(180).1)])
+        let shown = SpeedCameraService.combined(reports: [], areas: [a, b], traffic: [], trafficAreas: [], tollsAndTraffic: true)
+        XCTAssertEqual(shown.map(\.id), [SpeedCamera.stableID(osmNodeID: 1)])
+    }
+
+    /// Gantries every 140 m along a ramp each touch the next, but are not one toll: a group
+    /// never spreads more than 400 m from its representative.
+    func testTollsAlongARampDoNotChainIntoOne() {
+        let gantries = (0..<8).map { toll(Int64($0 + 1), 40.60 + Double($0) * 140 / 111_320, -74.05) }
+        let merged = SpeedCameraService.mergingTollLanes(gantries)
+        XCTAssertGreaterThan(merged.count, 1)
+        XCTAssertTrue(merged.allSatisfy { camera in
+            camera.members.allSatisfy { RadarGeometry.distance(from: camera.coordinate, to: $0) <= SpeedCameraService.tollGroupMetres }
+        })
+    }
+
+    /// The car's banner path: with Tower's switch off no toll may warn, on a trip or off one.
+    func testAlertableDropsTollsWithTheSwitchOff() throws {
+        let saved = RemoteFlags.config
+        defer { RemoteFlags.set(saved) }
+        RemoteFlags.set(try XCTUnwrap(RemoteConfig.parse(Data(#"[{"key":"features","value":{"toll_traffic_cameras":false}}]"#.utf8))))
+        let navigation = NavigationViewModel()
+        let radar = SpeedCamera(id: UUID(), coordinate: .init(latitude: 40.7, longitude: -73.9), headingDegrees: 0, beamAngle: 360,
+                                rangeMeters: 200, type: .fixedRadar)
+        let alertable = CameraAlertCenter.alertable([toll(1, 40.7, -73.9), radar], navigation: navigation, speed: 10)
+        XCTAssertEqual(alertable.map(\.type), [.fixedRadar])
+    }
+
+    /// A toll warning up when Tower turns the switch off goes on the next fix, and the toll
+    /// leaves the map list then too, not when the car next changes area.
+    func testSwitchTurnedOffTakesDownAnActiveTollWarning() throws {
+        let saved = RemoteFlags.config
+        defer { RemoteFlags.set(saved) }
+        RemoteFlags.set(.normal)
+        let service = SpeedCameraService(session: OfflineURLProtocol.session, reportStore: MemoryStore())
+        let gantry = toll(1, 40.70, -73.90)
+        let here = CLLocationCoordinate2D(latitude: 40.70, longitude: -73.9006)
+        service.holdAreaForTesting([gantry], key: SpeedCameraService.tileKey(for: here))
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        let center = CameraAlertCenter(cameras: service, navigation: navigation)
+        var t = Date()
+        func fix() {
+            t = t.addingTimeInterval(1)
+            center.update(with: CLLocation(coordinate: here, altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 10, timestamp: t))
+        }
+        fix()
+        XCTAssertEqual(center.current?.camera.type, .tollGantry)
+        RemoteFlags.set(try XCTUnwrap(RemoteConfig.parse(Data(#"[{"key":"features","value":{"toll_traffic_cameras":false}}]"#.utf8))))
+        XCTAssertFalse(service.cameras.contains { $0.type.isToll }, "gone at once, parked, before any fix")
+        XCTAssertNil(center.current, "the banner too, before any fix")
+        fix()
+        XCTAssertNil(center.current)
+        XCTAssertFalse(service.cameras.contains { $0.type.isToll })
+        RemoteFlags.set(.normal)
+        fix()
+        XCTAssertTrue(service.cameras.contains { $0.type.isToll }, "back on the next fix")
+    }
+
 }
 
 // MARK: - Traffic signals
@@ -502,10 +722,14 @@ final class TrafficSignalCapTests: XCTestCase {
         (0..<count).map { TrafficSignal(id: start + Int64($0), latitude: 40.7, longitude: -73.9, kind: .light, isAllWay: nil) }
     }
 
+    private func answer(_ count: Int, from start: Int64 = 0) -> TrafficSignalService.Answer {
+        TrafficSignalService.Answer(signals: signals(count, from: start), elements: count)
+    }
+
     private let box = TrafficSignalService.Box(south: 40.6, west: -74.0, north: 40.9, east: -73.7)
 
     func testAnswerUnderTheCapIsComplete() async throws {
-        let collected = await TrafficSignalService.collect(box, cap: 100) { _ in self.signals(40) }
+        let collected = await TrafficSignalService.collect(box, cap: 100) { _ in self.answer(40) }
         let result = try XCTUnwrap(collected)
         XCTAssertTrue(result.complete)
         XCTAssertEqual(result.signals.count, 40)
@@ -517,7 +741,7 @@ final class TrafficSignalCapTests: XCTestCase {
         var asked: [TrafficSignalService.Box] = []
         let collected = await TrafficSignalService.collect(box, cap: 100) { part in
             asked.append(part)
-            return part == self.box ? self.signals(100) : self.signals(30, from: Int64(asked.count) * 1_000)
+            return part == self.box ? self.answer(100) : self.answer(30, from: Int64(asked.count) * 1_000)
         }
         let result = try XCTUnwrap(collected)
         XCTAssertEqual(asked.count, 5, "the box, then its four quarters")
@@ -525,17 +749,92 @@ final class TrafficSignalCapTests: XCTestCase {
         XCTAssertEqual(result.signals.count, 120)
     }
 
-    /// A quarter still at the cap: what there is is shown, but it is not the whole area and is
-    /// not written down as such.
-    func testQuarterStillAtTheCapIsIncomplete() async throws {
-        var first = true
+    /// One quarter fails: the three that came back are kept, with the capped first answer for
+    /// the rest, and the whole is marked incomplete (shown, not stored as the area).
+    func testAFailedQuarterKeepsTheOthers() async throws {
+        var asked = 0
         let collected = await TrafficSignalService.collect(box, cap: 100) { part in
-            if part == self.box { return self.signals(100) }
-            defer { first = false }
-            return first ? self.signals(100, from: 10_000) : self.signals(10, from: 20_000)
+            asked += 1
+            if part == self.box { return self.answer(100) }
+            return asked == 2 ? nil : self.answer(30, from: Int64(asked) * 1_000)
         }
         let result = try XCTUnwrap(collected)
         XCTAssertFalse(result.complete)
+        XCTAssertEqual(result.signals.count, 90 + 100, "three quarters and the first answer")
+    }
+
+    /// A quarter still at the cap is split once more; its sixteenths fit, so the whole is
+    /// complete.
+    func testQuarterAtTheCapIsSplitAgain() async throws {
+        let firstQuarter = box.quarters[0]
+        var asked = 0
+        let collected = await TrafficSignalService.collect(box, cap: 100) { part in
+            asked += 1
+            if part == self.box || part == firstQuarter { return self.answer(100, from: Int64(asked) * 10_000) }
+            return self.answer(10, from: Int64(asked) * 10_000)
+        }
+        let result = try XCTUnwrap(collected)
+        XCTAssertEqual(asked, 1 + 4 + 4)
+        XCTAssertTrue(result.complete)
+        XCTAssertEqual(result.signals.count, 3 * 10 + 4 * 10)
+    }
+
+    /// Still at the cap two splits down: what there is is shown, but it is not the whole area
+    /// and is not written down as such.
+    func testSixteenthStillAtTheCapIsIncomplete() async throws {
+        let collected = await TrafficSignalService.collect(box, cap: 100) { _ in self.answer(100) }
+        let result = try XCTUnwrap(collected)
+        XCTAssertFalse(result.complete)
+    }
+
+    /// A quarter that fails on the network is a failure to ask again soon, not an answer still
+    /// at the cap (which waits long): the result says which.
+    func testFailedQuarterIsReportedApartFromTheCap() async throws {
+        let failing = box.quarters[2]
+        let collected = await TrafficSignalService.collect(box, cap: 100) { part in
+            if part == self.box { return self.answer(100) }
+            return part == failing ? nil : self.answer(10, from: Int64(part.south * 1_000_000 + part.west * 1_000))
+        }
+        let result = try XCTUnwrap(collected)
+        XCTAssertFalse(result.complete)
+        XCTAssertTrue(result.partFailed)
+        XCTAssertTrue(result.overCap)
+        let cappedResult = await TrafficSignalService.collect(box, cap: 100) { _ in self.answer(100) }
+        let capped = try XCTUnwrap(cappedResult)
+        XCTAssertFalse(capped.partFailed, "still at the cap two splits down: not a failure")
+    }
+
+    /// Known to be over the cap: the quarters are asked for straight away, not the whole box
+    /// again first.
+    func testAreaKnownOverTheCapStartsFromItsQuarters() async throws {
+        var asked: [TrafficSignalService.Box] = []
+        let collected = await TrafficSignalService.collect(box, cap: 100, startSplit: true) { part in
+            asked.append(part)
+            return self.answer(10, from: Int64(asked.count) * 1_000)
+        }
+        let result = try XCTUnwrap(collected)
+        XCTAssertFalse(asked.contains(box))
+        XCTAssertEqual(asked.count, 4)
+        XCTAssertTrue(result.complete)
+    }
+
+    /// The cap is judged on the elements Overpass sent: one it sent without a position (and so
+    /// dropped) still counts, or a cut answer would pass for complete.
+    func testCapCountsElementsBeforeAnyAreDropped() throws {
+        var elements = (0..<99).map { #"{"type":"node","id":\#($0),"lat":40.7,"lon":-73.9,"tags":{"highway":"traffic_signals"}}"# }
+        elements.append(#"{"type":"node","id":999}"#)
+        let reply = Data(#"{"elements":[\#(elements.joined(separator: ","))]}"#.utf8)
+        let answer = try XCTUnwrap(TrafficSignalService.parseAnswer(reply))
+        XCTAssertEqual(answer.signals.count, 99)
+        XCTAssertEqual(answer.elements, 100)
+    }
+
+    /// Overpass failing partway answers 200 with what it had and an error remark: a failed
+    /// fetch, never the area.
+    func testErrorRemarkIsAFailedFetch() {
+        let reply = Data(#"{"elements":[{"type":"node","id":1,"lat":40.7,"lon":-73.9}],"remark":"runtime error: Query timed out in \"query\" at line 1 after 26 seconds."}"#.utf8)
+        XCTAssertNil(TrafficSignalService.parseAnswer(reply))
+        XCTAssertNotNil(TrafficSignalService.parseAnswer(Data(#"{"elements":[]}"#.utf8)))
     }
 
     func testQuartersCoverTheBox() {
@@ -568,6 +867,89 @@ final class SpeedLimitClockTests: XCTestCase {
         XCTAssertNil(service.speedLimitKph)
         XCTAssertTrue(told)
     }
+
+    /// Accurate fixes keep coming while the car sits (or crawls) on a road no lookup confirms:
+    /// the sign still comes down, at the confirmation ceiling.
+    func testUnconfirmedLimitComesDownWhileCrawlingWithGoodFixes() {
+        let service = SpeedLimitService()
+        let start = Date()
+        var now = start
+        service.now = { now }
+        service.setLimitForTesting(80)
+        // 1.2 m/s: 180 m in 150 s, under the 200 m the distance rule needs.
+        let step = 1.2 / (111_320 * cos(40.7 * .pi / 180))
+        for t in stride(from: 1.0, through: 160, by: 1) {
+            now = start.addingTimeInterval(t)
+            service.expireIfUnconfirmed(at: CLLocation(coordinate: .init(latitude: 40.7, longitude: -73.9 + t * step), altitude: 0,
+                                                       horizontalAccuracy: 5, verticalAccuracy: 5, course: 90, speed: 1.2,
+                                                       timestamp: now))
+            if t == 100 { XCTAssertEqual(service.speedLimitKph, 80, "up while it might still be right") }
+        }
+        XCTAssertNil(service.speedLimitKph, "the ceiling, once the car has moved")
+    }
+
+    /// Standing still for five minutes (a long light, a jam) with good fixes: the car has not
+    /// left the road that was confirmed. The sign stays, and the shared servers are not polled.
+    func testStoppedCarKeepsItsSignWithoutPolling() async {
+        let service = SpeedLimitService(session: OfflineURLProtocol.session)
+        let start = Date()
+        var now = start
+        service.now = { now }
+        // Mid-Atlantic: no cached road data on the simulator to answer from.
+        let here = CLLocation(latitude: 30.0, longitude: -60.0)
+        // Confirmed here (the first call may look up once).
+        service.setLimitForTesting(80)
+        for t in stride(from: 1.0, through: 300, by: 1) {
+            now = start.addingTimeInterval(t)
+            await service.refreshIfNeeded(at: CLLocation(coordinate: here.coordinate, altitude: 0, horizontalAccuracy: 5,
+                                                         verticalAccuracy: 5, course: -1, speed: 0, timestamp: now))
+        }
+        XCTAssertEqual(service.speedLimitKph, 80)
+        XCTAssertLessThanOrEqual(service.lookupsStarted, 1)
+    }
+
+    /// A fix that may not confirm (the puck held on the route, the fix beside it) starts no
+    /// lookup of any kind.
+    func testFixThatMayNotConfirmStartsNoLookup() async {
+        let service = SpeedLimitService(session: OfflineURLProtocol.session)
+        await service.refreshIfNeeded(at: CLLocation(coordinate: .init(latitude: 30.0, longitude: -60.0), altitude: 0, horizontalAccuracy: 5,
+                                                     verticalAccuracy: 5, course: 90, speed: 20, timestamp: Date()),
+                                      onTrustedRoad: false, mayLookUp: false)
+        XCTAssertEqual(service.lookupsStarted, 0)
+    }
+}
+
+/// The speed sign is confirmed by a fix that itself matched the route, not by the grace a
+/// lane strip gets for one outlier.
+@MainActor
+final class SpeedLimitPositionTests: XCTestCase {
+    func testFrontageRoadFixDoesNotConfirmTheHighway() {
+        let start = CLLocationCoordinate2D(latitude: 40.60, longitude: -74.05)
+        func east(_ metres: Double, north: Double = 0) -> CLLocationCoordinate2D {
+            CLLocationCoordinate2D(latitude: start.latitude + north / 111_320,
+                                   longitude: start.longitude + metres / (111_320 * cos(start.latitude * .pi / 180)))
+        }
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = Date()
+        navigation.clock = { now }
+        navigation.start(route: RouteOption(coordinates: [start, east(3_000)], travelTime: 200, distanceMeters: 3_000, summary: "", transitSteps: []),
+                         destinationName: "x", destinationCoordinate: east(3_000))
+        for t in 0...4 {
+            now = now.addingTimeInterval(1)
+            navigation.update(with: CLLocation(coordinate: east(500 + Double(t) * 20), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: 20, timestamp: now))
+        }
+        XCTAssertTrue(navigation.isFixMeasuredOnRoute)
+        now = now.addingTimeInterval(1)
+        let frontage = CLLocation(coordinate: east(600, north: 45), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                  course: 90, speed: 20, timestamp: now)
+        navigation.update(with: frontage)
+        XCTAssertFalse(navigation.isFixMeasuredOnRoute)
+        XCTAssertFalse(navigation.speedLimitMayLookUp, "the puck is on the highway; nothing is confirmed from the frontage road")
+        let position = navigation.speedLimitPosition(for: frontage)
+        XCTAssertEqual(position.coordinate.latitude, frontage.coordinate.latitude, accuracy: 1e-9, "looked up where the fix is")
+    }
 }
 
 final class OrnamentAndFixScreeningTests: XCTestCase {
@@ -576,7 +958,7 @@ final class OrnamentAndFixScreeningTests: XCTestCase {
         XCTAssertEqual(Surface.statusColumnInset(safeTrailing: 64, size: CGSize(width: 400, height: 860)), 64)
         XCTAssertEqual(Surface.statusColumnInset(safeTrailing: 59, size: CGSize(width: 860, height: 400)), 0, "a notch in landscape")
         XCTAssertEqual(Surface.statusColumnInset(safeTrailing: 0, size: CGSize(width: 400, height: 860)), 0)
-        XCTAssertEqual(Surface.ornamentMargin(44, statusColumn: 64), 8, "never closer than 8 pt")
+        XCTAssertEqual(64 + Surface.ornamentMargin(8, statusColumn: 64), 8, "eight points from the screen edge")
         XCTAssertEqual(Surface.ornamentMargin(44, statusColumn: 0), 44)
     }
 
@@ -590,9 +972,11 @@ final class OrnamentAndFixScreeningTests: XCTestCase {
                        "a cached first fix minutes old is not the first thing believed")
         XCTAssertEqual(LocationManager.screen(fix(0, age: 1), previous: nil, now: now, lastRejected: nil), .accept)
         XCTAssertEqual(LocationManager.screen(fix(10, age: 2), previous: fix(0, age: 1), now: now, lastRejected: nil), .outOfOrder)
-        XCTAssertEqual(LocationManager.screen(fix(500, age: 0), previous: fix(0, age: 2), now: now, lastRejected: nil), .jump)
-        XCTAssertEqual(LocationManager.screen(fix(500, age: 0), previous: fix(0, age: 2), now: now, lastRejected: fix(490, age: 1)), .accept,
+        XCTAssertEqual(LocationManager.screen(fix(1_500, age: 0), previous: fix(0, age: 2), now: now, lastRejected: nil), .jump)
+        XCTAssertEqual(LocationManager.screen(fix(1_500, age: 0), previous: fix(0, age: 2), now: now, lastRejected: fix(1_490, age: 1)), .accept,
                        "a jump that agrees with the fix refused before it is believed")
+        XCTAssertEqual(LocationManager.screen(fix(460, age: 0), previous: fix(0, age: 2), now: now, lastRejected: nil), .accept,
+                       "a phone on a plane (230 m/s) is followed off a trip")
         XCTAssertEqual(LocationManager.screen(fix(300, age: 0, accuracy: 300), previous: fix(0, age: 1), now: now, lastRejected: nil),
                        .accept, "within the two fixes' own doubt")
     }

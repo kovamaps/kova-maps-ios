@@ -49,8 +49,9 @@ final class SpeedCameraService {
     /// Cameras get added and removed on the scale of months, so a week-old answer is still a
     /// good one, and a two-month-old one beats a blank map in a dead zone.
     /// v2: tolls joined the query; caches from before them would hide every toll for a week.
+    /// v3: merged tolls keep their lanes' points (route checks and cross-area merging use them).
     private static let cache = DiskCache<[StoredCamera]>(
-        name: "speed-cameras-v2",
+        name: "speed-cameras-v3",
         ttl: 7 * 24 * 3600,
         retention: 60 * 24 * 3600
     )
@@ -104,6 +105,20 @@ final class SpeedCameraService {
         self.now = now
         reports = Self.loadReports(from: reportStore, now: now())
         publish()
+        // Tower's switch flipped: the list made again at once, so tolls and webcams go (or come
+        // back) while parked too, not on the next fix.
+        flagObserver = NotificationCenter.default.addObserver(forName: RemoteFlags.didChange, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.publishedTollsAndTraffic != RemoteFlags.allows(.tollTrafficCameras) else { return }
+                self.publish()
+            }
+        }
+    }
+
+    @ObservationIgnored nonisolated(unsafe) private var flagObserver: NSObjectProtocol?
+
+    deinit {
+        if let flagObserver { NotificationCenter.default.removeObserver(flagObserver) }
     }
 
     // MARK: Mapped cameras
@@ -118,6 +133,9 @@ final class SpeedCameraService {
     /// call on every fix and every camera settle: moving within the same tile is a dictionary
     /// lookup.
     func refresh(around coordinate: CLLocationCoordinate2D) {
+        // Tower's toll/traffic switch flipped since the list was made: made again now, so tolls
+        // come back (or go) on this fix, not when the car next crosses into a new area.
+        if publishedTollsAndTraffic != RemoteFlags.allows(.tollTrafficCameras) { publish() }
         let key = Self.tileKey(for: coordinate)
         if Self.isNearNewYorkCity(coordinate), RemoteFlags.allows(.tollTrafficCameras) {
             loadTrafficCamerasIfNeeded()
@@ -409,23 +427,55 @@ final class SpeedCameraService {
     /// camera ahead" over and over across one gantry. Points of the same toll kind this close
     /// are one toll; the first (lowest id, so stable between fetches) stands for the group.
     nonisolated static let tollMergeMeters: Double = 150
+    /// The furthest any point of a merged toll may be from its representative.
+    nonisolated static let tollGroupMetres: Double = 400
 
     nonisolated static func mergingTollLanes(_ cameras: [SpeedCamera]) -> [SpeedCamera] {
-        var kept: [SpeedCamera] = []
         // Tolls in OSM id order, so the group's representative is always its lowest id,
         // whichever areas are held and in whatever order they arrived.
         let tolls = cameras.filter(\.type.isToll).sorted { $0.osmOrder < $1.osmOrder }
-        let others = cameras.filter { !$0.type.isToll }
-        for camera in others + tolls {
-            if camera.type.isToll, let index = kept.firstIndex(where: {
-                $0.type == camera.type && RadarGeometry.distance(from: $0.coordinate, to: camera.coordinate) <= tollMergeMeters
-            }) {
-                if kept[index].name == nil, let name = camera.name { kept[index].name = name }
+        var kept = cameras.filter { !$0.type.isToll }
+        for camera in tolls {
+            // Judged on every point of both (a group from another area keeps its lanes as
+            // members): two halves of a gantry whose representatives are 180 m apart still meet
+            // where their lanes are 80 m apart.
+            let points = camera.points
+            // Never wider than `tollGroupMetres` from the group's representative: lanes 140 m
+            // apart chain, but a run of gantries along a ramp is not one toll.
+            func fits(_ more: [CLLocationCoordinate2D], into group: SpeedCamera) -> Bool {
+                more.allSatisfy { RadarGeometry.distance(from: group.coordinate, to: $0) <= tollGroupMetres }
+            }
+            let touching = kept.indices.filter { index in
+                kept[index].type == camera.type && fits(points, into: kept[index]) && kept[index].points.contains { a in
+                    points.contains { RadarGeometry.distance(from: a, to: $0) <= tollMergeMeters }
+                }
+            }
+            guard let first = touching.first else {
+                kept.append(camera)
                 continue
             }
-            kept.append(camera)
+            // Into the first group it meets (the lowest id, as tolls are taken in id order),
+            // and a toll that bridges two groups joins them: the gantry's lanes, however they
+            // arrived, end as one toll.
+            if kept[first].name == nil, let name = camera.name { kept[first].name = name }
+            kept[first].members += points
+            for other in touching.dropFirst().reversed() where fits(kept[other].points, into: kept[first]) {
+                if kept[first].name == nil, let name = kept[other].name { kept[first].name = name }
+                kept[first].members += kept[other].points
+                kept.remove(at: other)
+            }
         }
-        return kept
+        return kept.map { camera in
+            var camera = camera
+            camera.members = uniquePoints(camera.members, except: camera.coordinate)
+            return camera
+        }
+    }
+
+    /// The points once each, without the camera's own.
+    private nonisolated static func uniquePoints(_ points: [CLLocationCoordinate2D], except own: CLLocationCoordinate2D) -> [CLLocationCoordinate2D] {
+        var seen = Set<[Double]>([[own.latitude, own.longitude]])
+        return points.filter { seen.insert([$0.latitude, $0.longitude]).inserted }
     }
 
     private nonisolated static let wayIDIndex = 0x5741_5900
@@ -513,10 +563,21 @@ final class SpeedCameraService {
         reportStore.set(data, forKey: Self.reportsKey)
     }
 
+    /// The switch as it stood when `cameras` was last made.
+    private var publishedTollsAndTraffic = true
+
     private func publish() {
+        publishedTollsAndTraffic = RemoteFlags.allows(.tollTrafficCameras)
         cameras = Self.combined(reports: reports, areas: areas.map(\.cameras), traffic: trafficCameras,
-                                trafficAreas: trafficAreas, tollsAndTraffic: RemoteFlags.allows(.tollTrafficCameras))
+                                trafficAreas: trafficAreas, tollsAndTraffic: publishedTollsAndTraffic)
     }
+
+    #if DEBUG
+    /// Holds `cameras` as a fetched area, for tests.
+    func holdAreaForTesting(_ cameras: [SpeedCamera], key: String) {
+        remember(cameras, for: key)
+    }
+    #endif
 
     /// What to draw from what is held. Each area merges its own toll lanes, but a gantry on an
     /// area's edge has nodes in two areas, each with its own representative: merged again across
@@ -525,9 +586,19 @@ final class SpeedCameraService {
     /// York's at once. With Tower's switch off, no tolls and no traffic cameras.
     nonisolated static func combined(reports: [SpeedCamera], areas: [[SpeedCamera]], traffic: [SpeedCamera],
                                      trafficAreas: [String], tollsAndTraffic: Bool) -> [SpeedCamera] {
-        var seen = Set<UUID>()
-        let mapped = areas.flatMap { $0 }.filter { seen.insert($0.id).inserted }
-            .filter { tollsAndTraffic || !$0.type.isToll }
+        // Areas overlap: the same camera can be held twice. A toll held twice may carry different
+        // lanes in each (each area saw its own share of the gantry): its points are pooled, not
+        // the second copy dropped, whichever area came first.
+        var mapped: [SpeedCamera] = []
+        var index: [UUID: Int] = [:]
+        for camera in areas.flatMap({ $0 }) where tollsAndTraffic || !camera.type.isToll {
+            if let at = index[camera.id] {
+                if camera.type.isToll { mapped[at].members += camera.points }
+            } else {
+                index[camera.id] = mapped.count
+                mapped.append(camera)
+            }
+        }
         let nearby = tollsAndTraffic ? traffic.filter { camera in
             trafficAreas.contains { areaContains($0, camera.coordinate) }
         } : []
@@ -559,6 +630,8 @@ private struct StoredCamera: Codable {
     let reportedAt: Date?
     let name: String?
     let liveImageURL: URL?
+    /// A merged toll's other points as [latitude, longitude]; absent in caches from before.
+    let members: [[Double]]?
 
     init(_ camera: SpeedCamera) {
         id = camera.id
@@ -572,10 +645,11 @@ private struct StoredCamera: Codable {
         reportedAt = camera.reportedAt
         name = camera.name
         liveImageURL = camera.liveImageURL
+        members = camera.members.isEmpty ? nil : camera.members.map { [$0.latitude, $0.longitude] }
     }
 
     var camera: SpeedCamera {
-        SpeedCamera(
+        var camera = SpeedCamera(
             id: id,
             coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude),
             headingDegrees: headingDegrees,
@@ -587,5 +661,7 @@ private struct StoredCamera: Codable {
             name: name,
             liveImageURL: liveImageURL
         )
+        camera.members = (members ?? []).compactMap { $0.count == 2 ? CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) : nil }
+        return camera
     }
 }

@@ -7,16 +7,26 @@ struct NavigationMotionPredictor {
     private(set) var fix: MapboxPuckState?
     private var velocity = (lat: 0.0, lon: 0.0)
     private(set) var speed = 0.0
+    /// The way the car has been seen moving: the step between two fixes when it is longer than
+    /// their doubt, else a bearing that agreed with it. Kept through a stop or a short outage
+    /// (a stopped car still faces that way); nil after a jump, until movement shows it again.
+    private(set) var course: Double?
     /// The gap between the last two fixes. On the route, the dot is carried along it for up
     /// to a little more than that (2.5 seconds at most), so slow fix rates still glide; off the
     /// route, never past 1.6 s, where a straight-line guess turns into a wrong one.
     private var interval = 1.0
+    /// The fix the course was last measured from. Steps are measured from here, not only from
+    /// the fix before, so slow movement (backing out at 1.5 m/s, 1.5 m a fix) adds up past
+    /// the fixes' doubt and says which way the car is going.
+    private var anchor: MapboxPuckState?
 
     /// Returns true when a discontinuity needs an immediate visual reset.
     mutating func ingest(_ state: MapboxPuckState) -> Bool {
         guard let previous = fix else {
             fix = state
+            anchor = state
             speed = validSpeed(state.speed) ?? 0
+            course = nil
             return true
         }
         let interval = state.timestamp.timeIntervalSince(previous.timestamp)
@@ -31,13 +41,16 @@ struct NavigationMotionPredictor {
         let to = CLLocation(latitude: state.coordinate.latitude, longitude: state.coordinate.longitude)
         let metres = from.distance(from: to)
         let discontinuity = metres > max(120, interval * 60)
-        speed = validSpeed(state.speed) ?? (interval <= 3 && !discontinuity ? min(60, metres / interval) : 0)
+        speed = validSpeed(state.speed)
+            ?? (discontinuity ? 0 : Self.derivedSpeed(metres: metres, seconds: interval,
+                                                      doubt: max(state.accuracyMetres, 0) + max(previous.accuracyMetres, 0)))
         // Off a path, the dot runs on along the direction of travel, never along the step from
         // the last fix to this one: two fixes a few metres apart sideways (GPS wander) made
         // that step point across the road, and the dot slid sideways between fixes. A bearing
         // that disagrees with the movement by more than 60 degrees (a compass in a cup holder)
         // is no direction of travel, and the dot holds still instead.
         velocity = (0, 0)
+        if discontinuity { course = nil }
         if interval <= 3 && metres > 0.1 && !discontinuity, let bearing = state.bearing, bearing.isFinite {
             let lat1 = previous.coordinate.latitude * .pi / 180, lat2 = state.coordinate.latitude * .pi / 180
             let dLon = (state.coordinate.longitude - previous.coordinate.longitude) * .pi / 180
@@ -49,6 +62,47 @@ struct NavigationMotionPredictor {
                 let metresPerDegree = 111_320.0
                 let cosLat = max(cos(state.coordinate.latitude * .pi / 180), 0.01)
                 velocity = (speed * cos(radians) / metresPerDegree, speed * sin(radians) / (metresPerDegree * cosLat))
+                // Only from real movement: two fixes a few metres apart at a light say nothing.
+                if speed >= 0.5 { course = bearing }
+            }
+        }
+        // A step longer than the two fixes' own doubt is the way the car went, whatever any
+        // bearing says: kept through a gap of up to ten seconds, and turning with the car
+        // after a corner. Measured from the anchor (the fix the course was last measured
+        // from, up to fifteen seconds back), so slow movement adds up.
+        if discontinuity { anchor = state }
+        // The step from the fix before when that alone is longer than the doubt (it turns with
+        // the car right after a corner); the anchor only for movement too slow to show in one.
+        let stepDoubt = max(max(state.accuracyMetres, 0) + max(previous.accuracyMetres, 0), 2)
+        if !discontinuity, interval <= 10, metres > stepDoubt { anchor = previous }
+        if let from = anchor, !discontinuity {
+            let sinceAnchor = state.timestamp.timeIntervalSince(from.timestamp)
+            let start = CLLocation(latitude: from.coordinate.latitude, longitude: from.coordinate.longitude)
+            let metres = start.distance(from: to)
+            let doubt = max(max(state.accuracyMetres, 0) + max(from.accuracyMetres, 0), 2)
+            if sinceAnchor > 15 {
+                // Too long ago to measure a step from: start again here.
+                anchor = state
+            } else if sinceAnchor > 0, metres > doubt {
+                let lat1 = from.coordinate.latitude * .pi / 180, lat2 = state.coordinate.latitude * .pi / 180
+                let dLon = (state.coordinate.longitude - from.coordinate.longitude) * .pi / 180
+                let moved = (atan2(sin(dLon) * cos(lat2), cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dLon)) * 180 / .pi + 360)
+                    .truncatingRemainder(dividingBy: 360)
+                func apart(_ a: Double, _ b: Double) -> Double {
+                    let d = abs(a - b).truncatingRemainder(dividingBy: 360)
+                    return d > 180 ? 360 - d : d
+                }
+                // A step back against the course is one fix thrown backward (multipath) or the
+                // car reversing or turning round: with the fix's own bearing agreeing, the car
+                // turned; without, which way is forward is no longer known until the next step
+                // says (two steps back in a row: it is reversing).
+                let agrees = state.bearing.map { $0.isFinite && apart($0, moved) <= 60 } ?? false
+                if course.map({ apart($0, moved) <= 90 }) ?? true || agrees {
+                    course = moved
+                } else {
+                    course = nil
+                }
+                anchor = state
             }
         }
         fix = state
@@ -146,6 +200,14 @@ struct NavigationMotionPredictor {
             start = end
         }
         return start
+    }
+
+    /// A speed for fixes that carry none: the step between them, when they are close enough in
+    /// time to say anything and the step is more than the two fixes' own doubt. Vague fixes
+    /// wandering 30 m either way in a garage are not a car doing 30 m/s.
+    nonisolated static func derivedSpeed(metres: Double, seconds: Double, doubt: Double) -> Double {
+        guard seconds > 0, seconds <= 3, metres > doubt else { return 0 }
+        return min(60, metres / seconds)
     }
 
     private func validSpeed(_ value: Double) -> Double? {

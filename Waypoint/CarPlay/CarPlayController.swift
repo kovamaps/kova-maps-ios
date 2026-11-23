@@ -79,6 +79,9 @@ final class CarPlayController: NSObject {
     private var searchGeneration = 0
     private var isTornDown = false
     private var dashboardObserver: NSObjectProtocol?
+    private var flagObserver: NSObjectProtocol?
+    /// The toll banner on screen, if one is: taken down if Tower turns tolls off under it.
+    private var presentedTollBanner: CPNavigationAlert?
     private var limitGeneration = 0
     private var limitRequest: Task<Void, Never>?
     /// The car looks the posted limit up itself. It was read from the phone's screen, which
@@ -261,6 +264,11 @@ final class CarPlayController: NSObject {
     private func observeDashboardShortcuts() {
         // The car may have gone before the root template finished going up.
         guard !isTornDown else { return }
+        if flagObserver == nil {
+            flagObserver = NotificationCenter.default.addObserver(forName: RemoteFlags.didChange, object: nil, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.dismissTollBannerIfSwitchedOff() }
+            }
+        }
         dashboardObserver = NotificationCenter.default.addObserver(forName: CarDashboardShortcut.notification, object: nil,
                                                                    queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.takeDashboardShortcut() }
@@ -379,6 +387,7 @@ final class CarPlayController: NSObject {
         activeTrip = trip
         navigationSession = mapTemplate.startNavigationSession(for: trip)
         sessionTrip = navigation.tripGeneration
+        mapViewController.beginTrip()
         setTripTracking(true)
         isShowingOverview = false
         configureButtons()
@@ -444,9 +453,12 @@ final class CarPlayController: NSObject {
         // Where the car is on the route, not the raw fix: limits are stored along the road's
         // centreline.
         // The fix's accuracy, speed and time kept: the speed-limit expiry needs them.
-        let onRoad = navigation.matchedCoordinate.map { CLLocation(coordinate: $0, altitude: location.altitude, horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy, course: location.course, speed: location.speed, timestamp: location.timestamp) } ?? location
+        // Only when this fix itself matched the route (not a held puck or a grace for one
+        // outlier): otherwise the fix as it is, and the table is not asked.
+        let onRoad = navigation.speedLimitPosition(for: location)
         // Every fix, even while a lookup hangs: an unconfirmed limit comes down on time.
-        let trusted = navigation.isMeasuredOnRoute
+        let trusted = navigation.isFixMeasuredOnRoute
+        let mayLookUp = navigation.speedLimitMayLookUp
         speedLimits.confirmFromTable(at: onRoad, onTrustedRoad: trusted)
         // Number and unit together, from one reading, so a km/h value never shows as mph.
         let shown = speedLimits.display
@@ -461,7 +473,7 @@ final class CarPlayController: NSObject {
         let generation = limitGeneration
         limitRequest = Task { [weak self] in
             guard let self else { return }
-            await self.speedLimits.refreshIfNeeded(at: onRoad, onTrustedRoad: trusted)
+            await self.speedLimits.refreshIfNeeded(at: onRoad, onTrustedRoad: trusted, mayLookUp: mayLookUp)
             guard !Task.isCancelled, self.limitGeneration == generation, self.navigationSession != nil else { return }
             self.applySpeedLimit()
         }
@@ -491,7 +503,7 @@ final class CarPlayController: NSObject {
     }
 
     /// The next 64 points of the route, without copying the rest of it first.
-    private static func pathAhead(_ navigation: NavigationViewModel) -> [CLLocationCoordinate2D] {
+    static func pathAhead(_ navigation: NavigationViewModel) -> [CLLocationCoordinate2D] {
         guard let coordinates = navigation.route?.coordinates, coordinates.indices.contains(navigation.progressIndex) else { return [] }
         // From two points behind the car, so the corner it is in is rounded exactly as the drawn
         // line rounds it (rounding leaves the first and last corners of what it is given
@@ -512,6 +524,9 @@ final class CarPlayController: NSObject {
         isTornDown = true
         dashboardWait?.cancel()
         if let dashboardObserver { NotificationCenter.default.removeObserver(dashboardObserver) }
+        if let flagObserver { NotificationCenter.default.removeObserver(flagObserver) }
+        flagObserver = nil
+        presentedTollBanner = nil
         previewAsk += 1
         CarScreen.shared.speedLimit = nil
         CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
@@ -843,6 +858,9 @@ final class CarPlayController: NSObject {
     /// dialog to dismiss at 60 mph.
     private func showCameraBanner(_ alert: SpeedCameraAlert) {
         guard !isTornDown, navigationSession != nil else { return }
+        // Tower's switch is read again here: a toll warning held from before it went off (the
+        // car connecting mid-warning) is not shown.
+        guard !alert.camera.type.isToll || RemoteFlags.allows(.tollTrafficCameras) else { return }
         let usesMiles = Preferences.usesMiles()
         let metres = alert.distanceMeters
         let distance: String
@@ -867,16 +885,29 @@ final class CarPlayController: NSObject {
         )
         // A banner already up goes first; the new one is presented only once it has gone, or
         // CarPlay may refuse to show two at once.
+        let isToll = alert.camera.type.isToll
         if mapTemplate.currentNavigationAlert != nil {
             mapTemplate.dismissNavigationAlert(animated: false) { [weak self] _ in
                 Task { @MainActor in
-                    guard let self, !self.isTornDown, self.navigationSession != nil else { return }
+                    guard let self, !self.isTornDown, self.navigationSession != nil,
+                          !isToll || RemoteFlags.allows(.tollTrafficCameras) else { return }
                     self.mapTemplate.present(navigationAlert: banner, animated: true)
+                    self.presentedTollBanner = isToll ? banner : nil
                 }
             }
         } else {
             mapTemplate.present(navigationAlert: banner, animated: true)
+            presentedTollBanner = isToll ? banner : nil
         }
+    }
+
+    /// Tower turned tolls off while a toll banner is up: it goes now, not when its six seconds
+    /// run out.
+    private func dismissTollBannerIfSwitchedOff() {
+        guard !isTornDown, !RemoteFlags.allows(.tollTrafficCameras), let banner = presentedTollBanner else { return }
+        presentedTollBanner = nil
+        guard mapTemplate.currentNavigationAlert === banner else { return }
+        mapTemplate.dismissNavigationAlert(animated: true) { _ in }
     }
 
     private func presentAlert(_ message: String) {
@@ -936,6 +967,9 @@ final class CarPlayController: NSObject {
             destinationCoordinate: destination.placemark.coordinate,
             origin: .carPlay
         )
+        // A new generation, perhaps over a trip still gliding: its dot, zoom and turn hold are
+        // not carried into this one.
+        mapViewController.beginTrip()
         sessionTrip = navigation.tripGeneration
         shownStepIndex = nil; shownTripEstimate = nil; shownStepEstimate = nil
         mapViewController.draw(route: route.coordinates)
