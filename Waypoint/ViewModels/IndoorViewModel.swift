@@ -1228,7 +1228,11 @@ final class IndoorViewModel {
             let isServiceRoom = isRoom && [.restroom, .security, .checkIn, .baggage, .lounge].contains(roomCategory)
             // A room numbered "3" is a unit, not a name; an `indoor=area` is a hall, not a tenant.
             let isTenant = isMall && isRoom && feature.kind == .room && isTenantName(name)
-            if isTenant, roomCategory == .service { roomCategory = .shop }
+            // A tenant is a shop unless its name says otherwise: a room named "Restroom" is one.
+            if isTenant, roomCategory == .service {
+                let named = IndoorPOI.category(appleRawCategory: nil, name: name)
+                roomCategory = named == .service ? .shop : named
+            }
             guard feature.coordinates.count == 1 || feature.kind == .gate || feature.kind == .shop
                     || feature.kind == .amenity || isServiceRoom || isTenant else { return nil }
             guard feature.coordinates.count == 1 || feature.isArea else { return nil }
