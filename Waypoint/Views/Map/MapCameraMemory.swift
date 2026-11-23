@@ -19,6 +19,16 @@ struct RememberedMapCamera: Codable, Equatable, Sendable {
         self.pitch = pitch
     }
 
+    /// Heading and tilt may be missing from a stored value; it still opens, flat.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        latitude = try container.decode(Double.self, forKey: .latitude)
+        longitude = try container.decode(Double.self, forKey: .longitude)
+        zoom = try container.decode(Double.self, forKey: .zoom)
+        bearing = try container.decodeIfPresent(Double.self, forKey: .bearing) ?? 0
+        pitch = try container.decodeIfPresent(Double.self, forKey: .pitch) ?? 0
+    }
+
     /// Only a real place on Earth at a zoom the map can draw. A decoded value is from an older
     /// build or a damaged store until it passes this.
     var isUsable: Bool {
@@ -78,7 +88,9 @@ enum MapCameraMemory {
     private(set) static var session: RememberedMapCamera?
 
     static func remember(_ camera: RememberedMapCamera, defaults: UserDefaults = .standard) {
-        guard camera.isUsable, camera != session else { return }
+        // The fallback untouched is not a place anyone chose: kept, a map rebuilt later with no
+        // fix would pick it over the phone's last known location.
+        guard camera.isUsable, camera != session, camera != MapStartingCamera.fallback else { return }
         session = camera
         if let data = try? JSONEncoder().encode(camera) { defaults.set(data, forKey: storageKey) }
     }

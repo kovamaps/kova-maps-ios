@@ -417,8 +417,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         .onCameraChanged { event in
             // The first change is the starting camera going on: Mapbox has it, so the viewport
             // can let go now rather than wait for the style (which may never load offline).
-            // On the next turn: this is reported from inside a view update.
-            if viewport != .idle { DispatchQueue.main.async { releaseStartingViewport() } }
+            if viewport != .idle { releaseStartingViewport() }
             if let map = proxy.map {
                 baseMapQuery.cameraMoved(on: map, size: geometry.size, style: placeLabelsKey,
                                          gliding: glide, report: onBaseMapPlaces, streetCamera: onStreetCamera,
@@ -584,8 +583,16 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// Lets go of the starting camera. Called at the first camera change and, as backstops, when
     /// the style and the map load. Setting a camera also keeps Mapbox from applying the style's
     /// own default camera on load (see `ViewportManagerImpl`), so nothing moves when it's let go.
+    /// On the next turn of the run loop: camera changes can be reported from inside a view update.
+    ///
+    /// Checked against MapboxMaps 11.31.0: the coordinator wires the app's camera handlers only
+    /// after its first update has run the (immediate, synchronous) transition to the start, so no
+    /// release can come before the start camera is on. If an SDK update makes that transition
+    /// wait for layout, a release would cancel it and the map would open on the style's camera.
     private func releaseStartingViewport() {
-        if viewport != .idle { viewport = .idle }
+        DispatchQueue.main.async {
+            if viewport != .idle { viewport = .idle }
+        }
     }
 
     /// The venue or Mapbox's floors changed: the request changes now, not when the delayed query

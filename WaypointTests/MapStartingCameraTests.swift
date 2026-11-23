@@ -118,4 +118,20 @@ final class MapStartingCameraTests: XCTestCase {
         defaults.set(Data("not json".utf8), forKey: MapCameraMemory.storageKey)
         XCTAssertNil(MapCameraMemory.persisted(defaults: defaults))
     }
+
+    func testUntouchedFallbackIsNotRemembered() {
+        let defaults = freshMemory()
+        MapCameraMemory.remember(MapStartingCamera.fallback, defaults: defaults)
+        XCTAssertNil(MapCameraMemory.session)
+        XCTAssertNil(MapCameraMemory.persisted(defaults: defaults))
+    }
+
+    func testStoredCameraWithoutHeadingOrTiltStillOpens() {
+        let defaults = freshMemory()
+        defaults.set(Data(#"{"latitude":40.6782,"longitude":-73.9442,"zoom":14}"#.utf8), forKey: MapCameraMemory.storageKey)
+        let camera = MapCameraMemory.persisted(defaults: defaults)
+        XCTAssertEqual(camera?.zoom, 14)
+        XCTAssertEqual(camera?.bearing, 0)
+        XCTAssertEqual(camera?.pitch, 0)
+    }
 }
