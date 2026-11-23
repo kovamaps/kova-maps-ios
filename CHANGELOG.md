@@ -6,6 +6,13 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 78 - 2026-11-23
+
+- Updated Settings, including navigation, notifications, offline maps and cache controls.
+- Expanded airport and indoor maps and filled in storefront labels in Explore.
+- Improved GPS replay, lane guidance, rerouting and camera alerts on iPhone and CarPlay.
+- Refined the Duo driving layout and restored its search-area switch.
+
 ## [1.0.0] build 77 - 2026-11-22
 
 ### Added

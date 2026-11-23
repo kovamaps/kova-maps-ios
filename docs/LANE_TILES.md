@@ -7,8 +7,9 @@ files, so one download answers every junction in a 2 km square, with no shared s
 out. They are built by `supabase/imports/lanes_tile.py`.
 
 Status (2026-11-22): built for New York and Florida from Geofabrik's 2026-11-21 extracts
-(generation `g20261123T005328Z-f973af`) and checked. **Not uploaded, and the app does not read them
-yet.** Every figure and example below comes from that build.
+(generation `g20261123T005328Z-f973af`) and checked. **The tiles are staged locally and pending publication.**
+The iOS reader uses published tiles for usable lane rows and falls back to Overpass when
+a tile has no usable row. Tile-derived answers stay out of the persisted junction cache. Every figure and example below comes from that build.
 
 ## Where they live
 

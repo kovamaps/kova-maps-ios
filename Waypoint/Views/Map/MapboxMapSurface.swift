@@ -412,115 +412,123 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
     }
 
+    private func observeMap(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) -> some View {
+        mapLayer(proxy: proxy, geometry: geometry)
+        // iOS says memory is short: hand back what the map can spare at once, rather
+        // than wait to be closed. The cache refills as the map is used.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            Self.setTileCache(on: proxy.map, megabytes: DeviceCapacity.tileCacheMegabytesUnderPressure)
+            proxy.map?.reduceMemoryUse()
+        }
+        // Re-read the power and heat state when either changes, so the rate and the
+        // detail level above follow it without waiting for some other redraw.
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
+            .merge(with: NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange))
+            .receive(on: DispatchQueue.main)) { _ in powerStateTick += 1 }
+        .onChange(of: showsTraffic) { _, enabled in
+            if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && enabled) }
+        }
+        .onChange(of: liveRoute) { _, value in puckFeed.routeLine.set(value) }
+        // Street places turned off (directions, a venue, another mode) with the camera
+        // still: drop what's pending now rather than at the next camera move, so an owed
+        // read can't go out for a reader that's gone. Back on: read once, since no idle
+        // or camera move may come to do it.
+        .onChange(of: onBaseMapPlaces == nil) { _, off in
+            if off {
+                baseMapQuery.reset()
+            } else if let map = proxy.map {
+                let camera = map.cameraState
+                let distance = MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
+                                                           height: geometry.size.height)
+                onStreetCamera?(camera.center, distance)
+                // Standard's places were off until this update: only a frame drawn
+                // after now shows them.
+                baseMapQuery.readWhenDrawn(from: map, size: geometry.size, style: placeLabelsKey,
+                                           report: onBaseMapPlaces, afterNewFrame: true)
+            }
+        }
+        .onChange(of: trees) { _, value in
+            if let map = proxy.map { MapboxTreeLayers.sync(on: map, cover: value) }
+        }
+        // One observer for both: the body is at the limit of what the compiler will check.
+        .onChange(of: groundRevisions) { old, new in
+            guard let map = proxy.map else { return }
+            if old.first != new.first { MapboxGreenLayers.sync(on: map, cover: greenery) }
+            if old.last != new.last { MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings) }
+        }
+        .onChange(of: widensRoads) { _, _ in
+            if let map = proxy.map { syncWideRoads(on: map) }
+        }
+    }
+
+    private func observeCamera(_ map: some View, proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) -> some View {
+        map
+        .onChange(of: puck) { _, value in
+            if !reduceMotion { glideDriver.setFix(value) } else { puckFeed.push(value) }
+        }
+        .onChange(of: glide) { _, value in
+            if value, scenePhase == .active, let map = proxy.map {
+                glideDriver.start(map: map, feed: puckFeed, fix: puck)
+                glideDriver.courseUp = courseUp
+                if let camera = position.camera {
+                    glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)
+                }
+            } else {
+                glideDriver.followsCamera = false
+                if reduceMotion { glideDriver.stop() }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, !reduceMotion, let map = proxy.map {
+                glideDriver.start(map: map, feed: puckFeed, fix: puck)
+                glideDriver.followsCamera = glide
+                glideDriver.courseUp = courseUp
+                if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+            } else { glideDriver.stop() }
+        }
+        .onChange(of: reduceMotion) { _, value in
+            if value { glideDriver.stop(); puckFeed.push(puck) }
+            else if scenePhase == .active, let map = proxy.map {
+                glideDriver.start(map: map, feed: puckFeed, fix: puck)
+                glideDriver.followsCamera = glide
+                glideDriver.courseUp = courseUp
+                if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+            }
+        }
+        .onDisappear { glideDriver.stop() }
+        .onChange(of: position) { _, value in
+            if glide, let camera = value.camera {
+                glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)
+            } else {
+                apply(value, proxy: proxy, height: geometry.size.height, animated: !reduceMotion)
+            }
+        }
+        .onChange(of: courseUp) { _, value in glideDriver.courseUp = value }
+        .onChange(of: bottomCoverage) { _, _ in
+            if followsPuck, let camera = position.camera {
+                if glide { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+                else { apply(position, proxy: proxy, height: geometry.size.height, animated: !reduceMotion) }
+            }
+        }
+        // A new venue or another Mapbox floor: asked again once the map has drawn it.
+        .onChange(of: indoorProbe) { _, probe in
+            Self.probeOnceDrawn(probe, proxy: proxy, size: geometry.size, answer: onIndoorProbe)
+        }
+        .onChange(of: flight) { _, value in
+            guard !followsPuck, let value, let map = proxy.map else { return }
+            let target = MapCamera(centerCoordinate: value.coordinate, distance: value.distance,
+                                   heading: value.heading, pitch: value.pitch)
+            let duration = MapCameraFlightPlan.duration(travelMetres: MapCameraFlightPlan.travelMetres(
+                from: map.cameraState.center, to: value.coordinate))
+            proxy.camera?.fly(to: MapboxCameraBridge.options(target, height: geometry.size.height),
+                              duration: reduceMotion ? 0 : duration)
+        }
+    }
+
     var body: some View {
         GeometryReader { geometry in
             MapReader { proxy in
-                mapLayer(proxy: proxy, geometry: geometry)
-                // iOS says memory is short: hand back what the map can spare at once, rather
-                // than wait to be closed. The cache refills as the map is used.
-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-                    Self.setTileCache(on: proxy.map, megabytes: DeviceCapacity.tileCacheMegabytesUnderPressure)
-                    proxy.map?.reduceMemoryUse()
-                }
-                // Re-read the power and heat state when either changes, so the rate and the
-                // detail level above follow it without waiting for some other redraw.
-                .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
-                    .merge(with: NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange))
-                    .receive(on: DispatchQueue.main)) { _ in powerStateTick += 1 }
-                .onChange(of: showsTraffic) { _, enabled in
-                    if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && enabled) }
-                }
-                .onChange(of: liveRoute) { _, value in puckFeed.routeLine.set(value) }
-                // Street places turned off (directions, a venue, another mode) with the camera
-                // still: drop what's pending now rather than at the next camera move, so an owed
-                // read can't go out for a reader that's gone. Back on: read once, since no idle
-                // or camera move may come to do it.
-                .onChange(of: onBaseMapPlaces == nil) { _, off in
-                    if off {
-                        baseMapQuery.reset()
-                    } else if let map = proxy.map {
-                        let camera = map.cameraState
-                        let distance = MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
-                                                                   height: geometry.size.height)
-                        onStreetCamera?(camera.center, distance)
-                        // Standard's places were off until this update: only a frame drawn
-                        // after now shows them.
-                        baseMapQuery.readWhenDrawn(from: map, size: geometry.size, style: placeLabelsKey,
-                                                   report: onBaseMapPlaces, afterNewFrame: true)
-                    }
-                }
-                .onChange(of: trees) { _, value in
-                    if let map = proxy.map { MapboxTreeLayers.sync(on: map, cover: value) }
-                }
-                // One observer for both: the body is at the limit of what the compiler will check.
-                .onChange(of: groundRevisions) { old, new in
-                    guard let map = proxy.map else { return }
-                    if old.first != new.first { MapboxGreenLayers.sync(on: map, cover: greenery) }
-                    if old.last != new.last { MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings) }
-                }
-                .onChange(of: widensRoads) { _, _ in
-                    if let map = proxy.map { syncWideRoads(on: map) }
-                }
-                .onChange(of: puck) { _, value in
-                    if !reduceMotion { glideDriver.setFix(value) } else { puckFeed.push(value) }
-                }
-                .onChange(of: glide) { _, value in
-                    if value, scenePhase == .active, let map = proxy.map {
-                        glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                        glideDriver.courseUp = courseUp
-                        if let camera = position.camera {
-                            glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)
-                        }
-                    } else {
-                        glideDriver.followsCamera = false
-                        if reduceMotion { glideDriver.stop() }
-                    }
-                }
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active, !reduceMotion, let map = proxy.map {
-                        glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                        glideDriver.followsCamera = glide
-                        glideDriver.courseUp = courseUp
-                        if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
-                    } else { glideDriver.stop() }
-                }
-                .onChange(of: reduceMotion) { _, value in
-                    if value { glideDriver.stop(); puckFeed.push(puck) }
-                    else if scenePhase == .active, let map = proxy.map {
-                        glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                        glideDriver.followsCamera = glide
-                        glideDriver.courseUp = courseUp
-                        if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
-                    }
-                }
-                .onDisappear { glideDriver.stop() }
-                .onChange(of: position) { _, value in
-                    if glide, let camera = value.camera {
-                        glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)
-                    } else {
-                        apply(value, proxy: proxy, height: geometry.size.height, animated: !reduceMotion)
-                    }
-                }
-                .onChange(of: courseUp) { _, value in glideDriver.courseUp = value }
-                .onChange(of: bottomCoverage) { _, _ in
-                    if followsPuck, let camera = position.camera {
-                        if glide { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
-                        else { apply(position, proxy: proxy, height: geometry.size.height, animated: !reduceMotion) }
-                    }
-                }
-                // A new venue or another Mapbox floor: asked again once the map has drawn it.
-                .onChange(of: indoorProbe) { _, probe in
-                    Self.probeOnceDrawn(probe, proxy: proxy, size: geometry.size, answer: onIndoorProbe)
-                }
-                .onChange(of: flight) { _, value in
-                    guard !followsPuck, let value, let map = proxy.map else { return }
-                    let target = MapCamera(centerCoordinate: value.coordinate, distance: value.distance,
-                                           heading: value.heading, pitch: value.pitch)
-                    let duration = MapCameraFlightPlan.duration(travelMetres: MapCameraFlightPlan.travelMetres(
-                        from: map.cameraState.center, to: value.coordinate))
-                    proxy.camera?.fly(to: MapboxCameraBridge.options(target, height: geometry.size.height),
-                                      duration: reduceMotion ? 0 : duration)
-                }
+                observeCamera(observeMap(proxy: proxy, geometry: geometry), proxy: proxy, geometry: geometry)
             }
         }
     }

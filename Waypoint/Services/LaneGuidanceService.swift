@@ -227,12 +227,12 @@ final class LaneGuidanceService {
     }
 
     private enum Lookup {
-        case answered(String?)
+        case answered(String?, cacheOnDisk: Bool = true)
         case failed
 
         var summary: String {
             switch self {
-            case .answered(let raw): raw ?? "none"
+            case .answered(let raw, _): raw ?? "none"
             case .failed: "failed"
             }
         }
@@ -528,15 +528,22 @@ final class LaneGuidanceService {
             }
             SpeedLimitService.diag("lanes mapbox \(junction.cacheKey) unmatched=\(mapboxUnmatched) -> \(lookup.summary)")
         }
-        let usable: Bool = { if case .answered(.some) = lookup { true } else { false } }()
+        let usable: Bool = { if case .answered(.some, _) = lookup { true } else { false } }()
         if !usable, allowOverpass, Self.osmCanPaint(junction.maneuver), !Task.isCancelled {
+            if let ways = await LaneTileService.shared.ways(near: junction.coordinate),
+               !Task.isCancelled,
+               let raw = Self.approachLanes(in: ways, at: junction.coordinate,
+                                            travelling: junction.trace.inBearing, approach: junction.trace.approach),
+               !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty {
+                return .answered(raw, cacheOnDisk: false)
+            }
             await waitForOverpassSlot()
             // Left the route while waiting for the slot: nothing is sent.
             guard !Task.isCancelled else { return .failed }
             let osm = await fetch(at: junction.coordinate, bearing: junction.trace.inBearing, approach: junction.trace.approach)
             SpeedLimitService.diag("lanes osm \(junction.cacheKey) -> \(osm.summary)")
             switch (lookup, osm) {
-            case (_, .answered(.some)): lookup = osm
+            case (_, .answered(.some, _)): lookup = osm
             // Mapbox's own "no lanes here" stands only once OSM has answered too: a timed-out
             // Overpass leaves the question open, retried, never a month of "no lanes".
             case (_, .failed): lookup = .failed
@@ -544,17 +551,17 @@ final class LaneGuidanceService {
             case (.failed, _) where !mapboxUnmatched: lookup = .failed
             default: break
             }
-            if case .answered(let raw?) = lookup, Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty {
+            if case .answered(let raw?, _) = lookup, Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty {
                 // OSM's paint lights nothing for this turn either: no strip, not stored.
                 lookup = .failed
             }
         }
-        let answeredWithLanes: Bool = { if case .answered(.some) = lookup { true } else { false } }()
+        let answeredWithLanes: Bool = { if case .answered(.some, _) = lookup { true } else { false } }()
         if mapboxRowWrong, !answeredWithLanes { return .failed }
         if mapboxUnmatched, !usable {
             // Not matched (or a row for another turn) and nothing from OSM: remembered for a
             // week, never stored as "no lanes" for a month.
-            if case .answered(.some) = lookup {} else {
+            if case .answered(.some, _) = lookup {} else {
                 // Written only when Mapbox itself said so: re-writing it from the cached entry
                 // pushed the week's retry back on every commute, for ever.
                 if !unmatchedFromCache { await Self.notMatchedCache.store(true, forKey: junction.cacheKey) }
@@ -724,7 +731,7 @@ final class LaneGuidanceService {
             let lookup = await self.lookUpShared(junction, allowOverpass: true)
             // Only a real answer gets written down. A timed-out Overpass isn't evidence that a
             // junction has no lane markings.
-            guard case .answered(let raw) = lookup else {
+            guard case .answered(let raw, let cacheOnDisk) = lookup else {
                 if Task.isCancelled { return }
                 if self.loaded == key, self.lanes.isEmpty { self.loaded = nil }
                 // A stale strip stays up, and its refresh is retried after the wait.
@@ -738,7 +745,7 @@ final class LaneGuidanceService {
             let owns = !Task.isCancelled && self.inFlightToken == token && self.loadedGeometry == geometry
             if owns, self.staleRetry == key, self.loaded == key { self.staleRetry = nil }
             // An answer for a line no longer on show is not written down either.
-            if owns {
+            if owns, cacheOnDisk {
                 await Self.laneCache.store(CachedLanes(raw: raw, arm: [junction.trace.armPoint.latitude, junction.trace.armPoint.longitude]),
                                            forKey: cacheKey)
             }
@@ -1562,14 +1569,14 @@ final class LaneGuidanceService {
         return lanes.contains(where: \.isRecommended) ? lanes : []
     }
 
-    struct OverpassResponse: Decodable {
+    struct OverpassResponse: Decodable, Sendable {
         let elements: [Element]
         /// Overpass reports a query that ran out of time or memory here, with a 200.
         let remark: String?
-        struct Element: Decodable {
+        struct Element: Decodable, Sendable {
             let tags: [String: String]?
             let geometry: [Point]?
-            struct Point: Decodable {
+            struct Point: Decodable, Sendable {
                 let lat: Double
                 let lon: Double
             }
