@@ -71,6 +71,12 @@ enum MapStartingCamera {
         return fallback
     }
 
+    /// The fallback as the map reports it back, which may differ from it in the last bits.
+    static func isFallback(_ camera: RememberedMapCamera) -> Bool {
+        abs(camera.latitude - fallback.latitude) < 1e-6 && abs(camera.longitude - fallback.longitude) < 1e-6
+            && abs(camera.zoom - fallback.zoom) < 1e-3 && abs(camera.bearing) < 1e-3 && abs(camera.pitch) < 1e-3
+    }
+
     private static func located(_ coordinate: CLLocationCoordinate2D) -> RememberedMapCamera? {
         let camera = RememberedMapCamera(center: coordinate, zoom: locationZoom)
         return camera.isUsable ? camera : nil
@@ -90,7 +96,7 @@ enum MapCameraMemory {
     static func remember(_ camera: RememberedMapCamera, defaults: UserDefaults = .standard) {
         // The fallback untouched is not a place anyone chose: kept, a map rebuilt later with no
         // fix would pick it over the phone's last known location.
-        guard camera.isUsable, camera != session, camera != MapStartingCamera.fallback else { return }
+        guard camera.isUsable, camera != session, !MapStartingCamera.isFallback(camera) else { return }
         session = camera
         if let data = try? JSONEncoder().encode(camera) { defaults.set(data, forKey: storageKey) }
     }

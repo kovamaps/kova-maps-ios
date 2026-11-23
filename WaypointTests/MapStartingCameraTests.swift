@@ -126,6 +126,17 @@ final class MapStartingCameraTests: XCTestCase {
         XCTAssertNil(MapCameraMemory.persisted(defaults: defaults))
     }
 
+    func testFallbackReportedBackSlightlyOffIsNotRememberedEither() {
+        let defaults = freshMemory()
+        let reported = RememberedMapCamera(center: CLLocationCoordinate2D(latitude: 40.71280000001, longitude: -74.00599999999),
+                                           zoom: 13.0000001, bearing: 0, pitch: 0)
+        MapCameraMemory.remember(reported, defaults: defaults)
+        XCTAssertNil(MapCameraMemory.session)
+        // A real camera nearby still counts.
+        MapCameraMemory.remember(RememberedMapCamera(center: brooklyn, zoom: 13), defaults: defaults)
+        XCTAssertNotNil(MapCameraMemory.session)
+    }
+
     func testStoredCameraWithoutHeadingOrTiltStillOpens() {
         let defaults = freshMemory()
         defaults.set(Data(#"{"latitude":40.6782,"longitude":-73.9442,"zoom":14}"#.utf8), forKey: MapCameraMemory.storageKey)

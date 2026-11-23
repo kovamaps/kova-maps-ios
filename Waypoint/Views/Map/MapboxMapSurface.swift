@@ -555,7 +555,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     }
 
     /// The camera a newly built map opens on (`MapStartingCamera`). The screen's commanded
-    /// camera first, since `onMapLoaded` applies it anyway: the first frame is then the right one.
+    /// camera first, since `onMapLoaded` applies it anyway, so the first frames are close to what
+    /// the loaded map shows (a trip's follow padding still moves it a little at load).
     private func startingViewport(height: Double) -> Viewport {
         let commanded = position.camera.map { camera in
             RememberedMapCamera(center: camera.centerCoordinate,
