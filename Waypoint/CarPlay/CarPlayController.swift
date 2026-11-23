@@ -1156,6 +1156,7 @@ final class CarPlayController: NSObject {
         // Shared with the phone: reset only when the trip itself ends.
         laneGuidance.reset()
         CameraAlertCenter.shared.clear()
+        NavigationNotificationService.shared.clear()
     }
 
     /// Puts the car screen back to the plain map. Leaves the shared trip alone.
