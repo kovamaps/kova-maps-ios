@@ -42,6 +42,17 @@ final class SpeedLimitService {
 
     /// The clock, injectable so tests can step time.
     @ObservationIgnored var now: () -> Date = Date.init
+    /// When a fix was last judged (taken or not). The expiry timer takes the sign down when
+    /// fixes stop coming at all, which no per-fix check can do.
+    @ObservationIgnored private var lastJudgedAt: Date = .distantPast
+    @ObservationIgnored private var expiryTimer: Task<Void, Never>?
+    /// Told when the timer takes the sign down, for a screen that copies the limit (the car).
+    @ObservationIgnored var onExpire: (() -> Void)?
+    /// A live lookup is running. One at a time, for every caller: answers arriving out of order
+    /// could put a limit back after the trip had cleared it (the car used to keep this itself).
+    @ObservationIgnored private var refreshInProgress = false
+    /// Live lookups started, for tests and diagnostics.
+    @ObservationIgnored private(set) var lookupsStarted = 0
 
     /// Counts driven distance and takes down a limit nobody has confirmed for a while. Cheap
     /// and synchronous, for every fix, so a lookup that hangs cannot hold an old number up.
@@ -56,10 +67,12 @@ final class SpeedLimitService {
         // whole drive, since nothing ever confirmed or expired it.
         func reject() -> Bool {
             Self.diag("reject acc=\(location.horizontalAccuracy) age=\(now().timeIntervalSince(location.timestamp)) lim=\(speedLimitKph ?? -1)")
-            if speedLimitKph != nil, now().timeIntervalSince(confirmedAt) > Self.unjudgedFixExpiry { expire() }
+            if speedLimitKph != nil, now().timeIntervalSince(max(lastJudgedAt, confirmedAt)) > Self.unjudgedFixExpiry { expire() }
             return false
         }
-        guard location.horizontalAccuracy >= 0, location.horizontalAccuracy < 100 else { return reject() }
+        // Vague fixes (a tunnel's cell fixes) neither confirm nor keep the sign up: their clock is
+        // the last fix fit to judge by.
+        guard location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 65 else { return reject() }
         // Over 10 s old or 5 s in the future by the clock: not about where the car is now.
         let age = now().timeIntervalSince(location.timestamp)
         guard age < 10, age > -5 else { return reject() }
@@ -110,6 +123,7 @@ final class SpeedLimitService {
             lastCoordinate = nil
         }
         lastFix = location
+        lastJudgedAt = now()
         if speedLimitKph != nil, isStale(askedAt: confirmedTravel, at: confirmedAt) { expire() }
         return true
     }
@@ -132,14 +146,53 @@ final class SpeedLimitService {
     /// How long a limit stands while every fix is unfit to judge it by.
     nonisolated static let unjudgedFixExpiry: TimeInterval = 45
 
+    /// Checks the sign on a clock while one is up: with no fix judged for 45 s (GPS lost, the
+    /// app starved of updates) or a limit stale by time and distance, it comes down without
+    /// waiting for a fix that may never arrive.
+    private func startExpiryTimer() {
+        guard expiryTimer == nil else { return }
+        expiryTimer = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard let self, !Task.isCancelled else { return }
+                guard self.speedLimitKph != nil else { self.expiryTimer = nil; return }
+                self.expireByClock()
+            }
+        }
+    }
+
+    /// The timer's check, callable directly from tests.
+    func expireByClock() {
+        guard speedLimitKph != nil else { return }
+        let unjudged = now().timeIntervalSince(max(lastJudgedAt, confirmedAt)) > Self.unjudgedFixExpiry
+        if unjudged || isStale(askedAt: confirmedTravel, at: confirmedAt) {
+            Self.diag("expire by clock unjudged=\(unjudged) lim=\(speedLimitKph ?? -1)")
+            expire()
+            onExpire?()
+        }
+    }
+
     /// Over 400 m and 25 s since the limit was asked for, or over 60 s and 200 m: by time as
     /// well as distance, so braking for an exit does not clear the sign, a crawl still clears
-    /// it eventually, and two lookups (80 m apart) get their chance first.
+    /// it eventually, and two lookups (80 m apart) get their chance first. And past
+    /// `confirmationCeiling` once the car has moved at all (more than `stillMetres`): one
+    /// crawling onto another road while every lookup fails does not keep the old number. A car
+    /// that has not moved since is still on the road that was confirmed.
     private func isStale(askedAt travel: Double, at time: Date) -> Bool {
         let seconds = now().timeIntervalSince(time)
         let metres = travelled - travel
         return (metres > 400 && seconds > 25) || (seconds > 60 && metres > 200)
+            || (seconds > Self.confirmationCeiling && metres > Self.stillMetres)
     }
+
+    /// The longest a limit stands unconfirmed once the car has moved, however little.
+    nonisolated static let confirmationCeiling: TimeInterval = 150
+    /// Past this, a car that has moved (but less than 80 m) is looked up again, so a crawl is
+    /// confirmed before the ceiling takes its sign down. A car standing still is not: it asks
+    /// nothing of the shared servers while it waits.
+    nonisolated static let reconfirmAfter: TimeInterval = 60
+    /// Within this of where the limit was confirmed, the car has not left that road.
+    nonisolated static let stillMetres: Double = 30
 
     #if DEBUG
     var jumpReaskPendingForTesting: Bool { jumpReaskPending }
@@ -157,8 +210,11 @@ final class SpeedLimitService {
 
     /// Confirms the limit from the prefetched table, synchronously: the car calls this every
     /// fix, so a hanging live lookup cannot let a road the table knows go blank.
-    func confirmFromTable(at location: CLLocation) {
-        guard RemoteFlags.allows(.speedLimits), expireIfUnconfirmed(at: location) else { return }
+    /// `onTrustedRoad`: the position is the car matched onto its route. Off it (or not yet
+    /// snapped), the fix may be on the road beside the one in the table, so the table is not
+    /// asked; the clock still runs.
+    func confirmFromTable(at location: CLLocation, onTrustedRoad: Bool = true) {
+        guard RemoteFlags.allows(.speedLimits), expireIfUnconfirmed(at: location), onTrustedRoad else { return }
         let known = localLimit(at: location.coordinate)
         Self.diag("table at \(location.coordinate.latitude),\(location.coordinate.longitude) rows=\(table.count) -> \(known ?? -1)")
         guard let known else { return }
@@ -185,6 +241,7 @@ final class SpeedLimitService {
         if speedLimitKph != kph { speedLimitKph = kph }
         confirmedTravel = travel
         confirmedAt = askedTime
+        if kph != nil { startExpiryTimer() }
     }
 
     private let session: URLSession
@@ -395,6 +452,10 @@ final class SpeedLimitService {
     func reset() {
         inFlight?.cancel()
         inFlight = nil
+        refreshInProgress = false
+        expiryTimer?.cancel()
+        expiryTimer = nil
+        lastJudgedAt = .distantPast
         prefetchTask?.cancel()
         prefetchTask = nil
         table = []
@@ -414,26 +475,34 @@ final class SpeedLimitService {
     /// Overpass is a free, shared, community-run endpoint, so this is deliberately gentle with
     /// it: at most one request every 10s, and only after moving 80m — about one city block, so a
     /// turn onto a new street resolves quickly without firing on every GPS tick.
-    func refreshIfNeeded(at location: CLLocation) async {
+    /// `mayLookUp`: false while a trip draws the car on its route but this fix did not match
+    /// it (a frontage road beside a held puck): the sign's clock runs, but no source (the table
+    /// or a live lookup from the fix) may confirm a limit from it.
+    func refreshIfNeeded(at location: CLLocation, onTrustedRoad: Bool = true, mayLookUp: Bool = true) async {
         guard RemoteFlags.allows(.speedLimits) else { return }
         // A rejected fix (older, or poor) neither confirms a limit nor starts a lookup.
-        guard expireIfUnconfirmed(at: location) else { return }
+        guard expireIfUnconfirmed(at: location), mayLookUp else { return }
         // The prefetched table answers instantly and works with no signal, so it goes first and
         // short-circuits everything below — including the throttle, since there's nothing to be
-        // gentle with.
-        if let known = localLimit(at: location.coordinate) {
+        // gentle with. Only for a car matched onto its route: a raw fix beside it may be on the
+        // service road, whose limit is not the table's.
+        if onTrustedRoad, let known = localLimit(at: location.coordinate) {
             accept(known, askedAt: travelled, askedTime: now(), generation: answerGeneration, source: "refresh-table")
             lastCoordinate = location.coordinate
             return
         }
+        // One live lookup at a time, whoever asks (the phone and the car both do).
+        guard !refreshInProgress else { return }
 
         let current = self.now()
         guard current.timeIntervalSince(lastFetch) >= 10 else { return }
         if let last = lastCoordinate {
             let moved = location.distance(from: CLLocation(latitude: last.latitude, longitude: last.longitude))
-            guard moved >= 80 else { return }
+            guard moved >= 80 || (speedLimitKph != nil && current.timeIntervalSince(confirmedAt) >= Self.reconfirmAfter
+                                  && travelled - confirmedTravel > Self.stillMetres) else { return }
         }
         lastFetch = current
+        lookupsStarted += 1
         // A lookup from where the car is now pays any re-ask a jump was owed.
         jumpReaskPending = false
         lastCoordinate = location.coordinate
@@ -447,7 +516,11 @@ final class SpeedLimitService {
         inFlight = Task { [weak self] in
             await self?.fetch(around: location.coordinate, askedAt: askedAt, askedTime: askedTime, generation: generation)
         }
-        await inFlight?.value
+        refreshInProgress = true
+        let task = inFlight
+        await task?.value
+        // Only the lookup that holds the slot frees it; a reset may have handed it on.
+        if inFlight == task { refreshInProgress = false }
     }
 
     // MARK: Prefetching the road ahead

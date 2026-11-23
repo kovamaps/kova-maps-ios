@@ -10,7 +10,22 @@ enum RemoteFlags {
 
     static var config: RemoteConfig { current.withLock { $0 } }
     static func allows(_ feature: RemoteConfig.Feature) -> Bool { current.withLock { $0.allows(feature) } }
-    static func set(_ config: RemoteConfig) { current.withLock { $0 = config } }
+    /// Posted on the main thread after `set` changes the config, so what is already on screen
+    /// (a toll banner on the car, the camera markers while parked) can follow a switch at once.
+    static let didChange = Notification.Name("RemoteFlagsDidChange")
+
+    static func set(_ config: RemoteConfig) {
+        let changed = current.withLock { held -> Bool in
+            defer { held = config }
+            return held != config
+        }
+        guard changed else { return }
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: didChange, object: nil)
+        } else {
+            DispatchQueue.main.async { NotificationCenter.default.post(name: didChange, object: nil) }
+        }
+    }
 }
 
 /// Fetches Tower's switches and messages at launch and whenever the app comes back to the

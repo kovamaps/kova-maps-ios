@@ -19,9 +19,16 @@ final class CameraAlertCenter {
     /// its own banner.
     @ObservationIgnored var onNewAlert: [UUID: (SpeedCameraAlert) -> Void] = [:]
 
-    @ObservationIgnored private var announcedCameraID: UUID?
+    /// Every camera spoken this trip. A camera said once is never said again on the same trip:
+    /// stopping in its zone, or GPS wobbling the car in and out of its cone, used to clear a
+    /// single remembered id and say it again.
+    @ObservationIgnored private var announced: Set<UUID> = []
+    /// Where tolls were spoken, so a toll whose representative changes as areas load (one
+    /// gantry straddling two areas) is still said once.
+    @ObservationIgnored private var announcedTolls: [(point: CLLocationCoordinate2D, type: SpeedCamera.CameraType)] = []
     @ObservationIgnored private var overLimitAnnounced: Set<UUID> = []
     @ObservationIgnored private var lastFix: Date?
+    @ObservationIgnored private var trip = -1
 
     private let cameras: SpeedCameraService
     private let navigation: NavigationViewModel
@@ -29,38 +36,107 @@ final class CameraAlertCenter {
     init(cameras: SpeedCameraService = .shared, navigation: NavigationViewModel = .shared) {
         self.cameras = cameras
         self.navigation = navigation
+        // Tower's switch turned off: a toll warning on show goes at once (the phone draws
+        // `current` as it is), not on the next fix, which a tunnel or a parked car may not
+        // bring. What was said this trip is kept.
+        flagObserver = NotificationCenter.default.addObserver(forName: RemoteFlags.didChange, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.dropTollsIfSwitchedOff() }
+        }
+    }
+
+    deinit {
+        if let flagObserver { NotificationCenter.default.removeObserver(flagObserver) }
+    }
+
+    @ObservationIgnored nonisolated(unsafe) private var flagObserver: NSObjectProtocol?
+
+    private func dropTollsIfSwitchedOff() {
+        if let current, current.camera.type.isToll, !RemoteFlags.allows(.tollTrafficCameras) { self.current = nil }
     }
 
     /// Fetches the area's cameras and re-judges the warning for this fix. The same fix from
-    /// both screens is judged once.
+    /// both screens is judged once. Judged from the trip's own position, direction and speed
+    /// (on the route while matched), not the raw fix, so the phone and the car agree.
     func update(with location: CLLocation) {
-        // Fetched while any camera group is on: traffic cameras alone still want their markers,
-        // though the evaluator below only ever warns about the groups switched on.
-        guard Preferences.anyCameraAlerts() else { clear(); return }
+        // Alerts switched off: the banner goes, but what was already said this trip is kept,
+        // so switching them back on in a camera's zone does not say it again.
+        guard Preferences.anyCameraAlerts() else { hideCurrent(); return }
+        if trip != navigation.tripGeneration {
+            // A new trip hears its cameras afresh.
+            trip = navigation.tripGeneration
+            announced = []
+            announcedTolls = []
+            overLimitAnnounced = []
+        }
         cameras.refresh(around: location.coordinate)
-        if lastFix == location.timestamp { return }
+        // Tower's switch off: a toll warning up from before goes now, the same fix included.
+        dropTollsIfSwitchedOff()
+        if let lastFix, location.timestamp <= lastFix { return }
         lastFix = location.timestamp
         cameras.pruneExpiredReports()
 
-        let alert = SpeedCameraAlertEvaluator.evaluate(location: location, cameras: cameras.cameras,
+        let vehicle = navigation.isActive ? navigation.vehicle : nil
+        let judged = CLLocation(coordinate: vehicle?.coordinate ?? location.coordinate, altitude: location.altitude,
+                                horizontalAccuracy: location.horizontalAccuracy, verticalAccuracy: location.verticalAccuracy,
+                                course: navigation.travelCourse ?? location.course,
+                                speed: vehicle.map { $0.speed } ?? location.speed, timestamp: location.timestamp)
+        let alert = SpeedCameraAlertEvaluator.evaluate(location: judged, cameras: Self.alertable(cameras.cameras, navigation: navigation,
+                                                                                                   speed: max(judged.speed, 0)),
                                                        alerting: { Preferences.alerts(for: $0) })
         if alert != current { current = alert }
-        guard let alert else { announcedCameraID = nil; return }
-        if announcedCameraID != alert.camera.id {
-            announcedCameraID = alert.camera.id
+        guard let alert else { return }
+        let id = alert.camera.id
+        let points = alert.camera.points
+        // The same rule as the merge: the same kind of toll (a plaza and a gantry beside it
+        // are two warnings), with a point within the merge distance.
+        let sameTollSaid = alert.camera.type.isToll && announcedTolls.contains { said in
+            said.type == alert.camera.type
+                && points.contains { RadarGeometry.distance(from: said.point, to: $0) <= SpeedCameraService.tollMergeMeters }
+        }
+        if !announced.contains(id), !sameTollSaid {
+            announced.insert(id)
+            if alert.camera.type.isToll { announcedTolls += points.map { ($0, alert.camera.type) } }
             navigation.onAlert?(Self.spokenWarning(for: alert))
             Haptics.tap()
             for handler in onNewAlert.values { handler(alert) }
-        } else if alert.level == .inZone, alert.isOverLimit, !overLimitAnnounced.contains(alert.camera.id) {
-            overLimitAnnounced.insert(alert.camera.id)
+        } else if alert.level == .inZone, alert.isOverLimit, !overLimitAnnounced.contains(id) {
+            overLimitAnnounced.insert(id)
             navigation.onAlert?("You're over the limit")
         }
     }
 
-    /// End of a trip, or the setting switched off.
+    /// The cameras that may warn now. Tolls only with Tower's switch on, and during a trip
+    /// only on the road the trip takes: within 25 m of the route still ahead. A toll on the
+    /// expressway under a bridge, or on the parallel road, is not this trip's toll. A merged
+    /// toll counts when any of its points is on the route ahead, and is judged from the nearest
+    /// such point (its representative may be the other carriageway's booth).
+    static func alertable(_ cameras: [SpeedCamera], navigation: NavigationViewModel, speed: Double) -> [SpeedCamera] {
+        let tollsOn = RemoteFlags.allows(.tollTrafficCameras)
+        let lookahead = SpeedCameraAlertEvaluator.lookaheadMeters(speedMetersPerSecond: speed)
+        return cameras.compactMap { camera in
+            guard camera.type.isToll else { return camera }
+            guard tollsOn else { return nil }
+            guard navigation.isActive, navigation.route != nil else { return camera }
+            let ahead = camera.points.compactMap { point in
+                navigation.metresAheadOnRoute(to: point, within: 25, lookahead: lookahead + camera.rangeMeters).map { (point, $0) }
+            }
+            guard let nearest = ahead.min(by: { $0.1 < $1.1 }) else { return nil }
+            let point = nearest.0
+            return point.latitude == camera.coordinate.latitude && point.longitude == camera.coordinate.longitude
+                ? camera : camera.relocated(to: point)
+        }
+    }
+
+    /// Takes the banner down without forgetting what was said.
+    func hideCurrent() {
+        if current != nil { current = nil }
+    }
+
+    /// End of a trip.
     func clear() {
         current = nil
-        announcedCameraID = nil
+        announced = []
+        announcedTolls = []
         overLimitAnnounced = []
         lastFix = nil
     }

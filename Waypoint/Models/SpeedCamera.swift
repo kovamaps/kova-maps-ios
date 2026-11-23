@@ -117,8 +117,24 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
     var name: String? = nil
     /// A live still from a traffic camera, refreshed by the source every few seconds.
     var liveImageURL: URL? = nil
+    /// The other toll points merged into this one (one per lane or carriageway of the same
+    /// gantry or plaza). The representative can be the far carriageway's node; the route is
+    /// judged against all of them.
+    var members: [CLLocationCoordinate2D] = []
 
     var isOmnidirectional: Bool { beamAngle >= 360 }
+
+    /// Where it is: its own point, then any merged into it.
+    var points: [CLLocationCoordinate2D] { [coordinate] + members }
+
+    /// The same camera (same id, so said once) drawn and judged at another of its points.
+    func relocated(to point: CLLocationCoordinate2D) -> SpeedCamera {
+        var moved = SpeedCamera(id: id, coordinate: point, headingDegrees: headingDegrees, beamAngle: beamAngle,
+                                rangeMeters: rangeMeters, type: type, maxSpeedKph: maxSpeedKph, reportedAt: reportedAt,
+                                name: name, liveImageURL: liveImageURL)
+        moved.members = points.filter { $0.latitude != point.latitude || $0.longitude != point.longitude }
+        return moved
+    }
 
     /// "25 mph" / "40 km/h", when the limit is known.
     func formattedLimit(usesMiles: Bool) -> String? {
@@ -147,6 +163,22 @@ struct SpeedCamera: Identifiable, Hashable, Sendable {
 }
 
 extension SpeedCamera {
+    /// The OSM id and cone index a `stableID` was made from, for ordering a toll group by its
+    /// lowest id. Other ids sort after every OSM one.
+    var osmOrder: OSMOrder {
+        let b = id.uuid
+        guard b.6 == 0x50 else { return OSMOrder(node: .max, index: .max) }
+        let node = [b.8, b.9, b.10, b.11, b.12, b.13, b.14, b.15].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        let index = [b.0, b.1, b.2, b.3].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        return OSMOrder(node: Int64(bitPattern: node), index: index)
+    }
+
+    struct OSMOrder: Comparable {
+        let node: Int64
+        let index: UInt32
+        static func < (a: Self, b: Self) -> Bool { (a.node, a.index) < (b.node, b.index) }
+    }
+
     /// A stable id for a camera that came from OpenStreetMap.
     ///
     /// The map diffs annotations by id, so a random UUID per fetch would tear down and rebuild

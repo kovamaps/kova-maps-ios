@@ -631,15 +631,15 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
     }
 
-    /// The window's trailing safe inset (the Duo's status column; zero on other iPhones).
-    private static var trailingSafeInset: CGFloat {
-        let window = UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
-            .first
-        return window?.safeAreaInsets.right ?? 0
+    /// Mapbox anchors to UIKit's safe area. The SwiftUI map fills it, so its
+    /// GeometryReader no longer sees the Duo's status-column inset.
+    private static var trailingStatusColumnInset: CGFloat {
+        guard let window = UIApplication.shared.connectedScenes
+            .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return 0 }
+        return MapOrnamentLayout.statusColumnInset(safeTrailing: window.safeAreaInsets.right, size: window.bounds.size)
     }
 
-    private var ornaments: OrnamentOptions {
+    private func ornaments(trailing: CGFloat) -> OrnamentOptions {
         var options = OrnamentOptions()
         options.compass.visibility = .hidden
         // Hidden everywhere: on a narrow window it ran under the directions button and tab bar,
@@ -651,12 +651,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             // Measured from the screen's edge, not the safe area: on the iPhone Duo the trailing
             // safe area is the status column down the right side, which only occupies the top,
             // and it left the wordmark ~110pt in from an empty corner.
-            let trailing = Self.trailingSafeInset
             // Leave room for the 44-point attribution button and its full tap target.
             options.logo.position = .bottomRight
-            options.logo.margins = CGPoint(x: 54 - trailing, y: bottomCoverage - 22)
+            options.logo.margins = CGPoint(x: MapOrnamentLayout.ornamentMargin(54, statusColumn: trailing), y: bottomCoverage - 22)
             options.attributionButton.position = .bottomRight
-            options.attributionButton.margins = CGPoint(x: 8 - trailing, y: bottomCoverage - 24)
+            options.attributionButton.margins = CGPoint(x: MapOrnamentLayout.ornamentMargin(8, statusColumn: trailing), y: bottomCoverage - 24)
         } else {
             // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
             // Mapbox's terms, so they stay visible.
@@ -955,7 +954,9 @@ final class MapboxGlideDriver: NSObject {
     /// Holds the dot on the road it is following. The dot eases toward its predicted place
     /// in a straight line, which lags a few metres and cuts across the inside of a bend or a
     /// roundabout; with this on, it is put back on the path after each step.
-    var keepsToPath = false
+    var keepsToPath = false {
+        didSet { dot.setKeepsToPath(keepsToPath, now: CACurrentMediaTime()) }
+    }
     /// Degrees a second the map may turn. Unlimited on the phone; on the car's map a cap
     /// makes a roundabout one even sweep, where an uncapped ease swung fast and then crept.
     var maximumTurnRate = Double.infinity
@@ -970,8 +971,10 @@ final class MapboxGlideDriver: NSObject {
     private var map: MapboxMap?
     private var feed: MapboxPuckFeed?
 
-    private var fix: MapboxPuckState?
-    private var predictor = NavigationMotionPredictor()
+    /// The dot itself: the fix, the prediction, the road it is held to, and where it is drawn.
+    private var dot = BlueDot()
+    private var fix: MapboxPuckState? { dot.fix }
+    private var primed: Bool { dot.primed }
 
     private var target: CameraOptions?
     private var offset = (lat: 0.0, lon: 0.0)     // camera centre relative to the puck
@@ -989,15 +992,9 @@ final class MapboxGlideDriver: NSObject {
     /// The camera last handed to the map, so an unchanged one isn't sent again.
     private var applied: AppliedCamera?
     private var lastTick = 0.0
-    private var primed = false
-    private var measuredPath: MeasuredPath?
-    private var fixS = 0.0, shownS = 0.0
     /// Set while the zoom has a long way to go; held until it lands.
     private var settlesZoomFast = false
     private var turnsFast = false
-    private var motion = RouteDotMotion()
-    private var blendFrom: CLLocationCoordinate2D?
-    private var blendStart = 0.0
 
     func start(map: MapboxMap, feed: MapboxPuckFeed, fix: MapboxPuckState?, screen: UIScreen? = nil) {
         stop()
@@ -1009,7 +1006,7 @@ final class MapboxGlideDriver: NSObject {
         padding = camera.padding
         recenterOrigin = camera.center
         recenterTime = CACurrentMediaTime()
-        primed = false
+        dot = BlueDot(keepsToPath: keepsToPath)
         if let fix { setFix(fix) }
         lastTick = CACurrentMediaTime()
         // On the screen the map is on. A plain display link follows the phone's screen: for the
@@ -1089,66 +1086,24 @@ final class MapboxGlideDriver: NSObject {
         map = nil
         feed = nil
         target = nil
-        fix = nil
-        predictor = NavigationMotionPredictor()
+        // A new trip starts afresh: never drawn on the last one's road.
+        dot = BlueDot(keepsToPath: keepsToPath)
         offset = (0, 0)
         recenterOrigin = nil
-        primed = false
     }
 
     func setFix(_ state: MapboxPuckState?) {
         wake()
         guard let state else {
-            fix = nil
-            predictor = NavigationMotionPredictor()
-            primed = false
+            dot.setFix(nil, now: CACurrentMediaTime())
             feed?.push(nil)
             return
         }
-        // Where the dot is drawn now, before anything below moves it: a jump or a new road is
-        // glided to from here.
-        let hadDot = primed
-        let previous = CLLocationCoordinate2D(latitude: shownLat, longitude: shownLon)
-        if predictor.ingest(state) { primed = false }
-        guard let accepted = predictor.fix else { return }
-        fix = accepted
-        let wasPrimed = primed
-        if !primed {
-            shownLat = state.coordinate.latitude
-            shownLon = state.coordinate.longitude
+        if dot.setFix(state, now: CACurrentMediaTime()) {
+            shownLat = dot.shown.latitude
+            shownLon = dot.shown.longitude
             puckBearing = state.bearing ?? puckBearing
-            primed = true
         }
-        guard keepsToPath else { return }
-        // Measure the road ahead once per fix, and find the fix and the dot on it. The dot is
-        // looked for near the fix, so it cannot be matched to the far side of a roundabout.
-        guard let path = MeasuredPath(accepted.predictionPath), let onPath = path.project(accepted.coordinate), onPath.off < 40 else {
-            measuredPath = nil
-            blendFrom = nil
-            return
-        }
-        measuredPath = path
-        fixS = onPath.distance
-        let stopped = accepted.speed < 0.5
-        if wasPrimed, let dot = path.project(previous, near: fixS, window: 120), dot.off < 8,
-           // Well ahead of a car that turns out to be stopped (it coasted on through a tunnel):
-           // start again from the car and glide back, which takes half a second.
-           !(stopped && dot.distance - fixS > max(15, 1.5 * accepted.accuracyMetres)) {
-            // Already on this road: carry on from where the dot is, at the speed it had.
-            shownS = dot.distance
-        } else {
-            // Not on it (first fix, back on the route, a new route, a jump): start at the fix
-            // and glide across from where the dot was drawn. Too far to glide, appear there.
-            shownS = fixS
-            motion.rate = max(accepted.speed, 0)
-            if hadDot, MeasuredPath.metres(previous, accepted.coordinate) < 400 {
-                blendFrom = previous
-                blendStart = CACurrentMediaTime()
-            } else {
-                blendFrom = nil
-            }
-        }
-        motion.shownS = shownS
     }
 
     /// Takes the camera back after something else moved it (the whole-route view), easing
@@ -1185,48 +1140,21 @@ final class MapboxGlideDriver: NSObject {
         lastTick = now
 
         let presentationTime = Date().addingTimeInterval(min(max(now - CACurrentMediaTime(), 0), 0.05))
-        guard let predicted = predictor.coordinate(at: presentationTime) else { idle(link); return }
-        let predictedBearing = predictor.bearing(at: presentationTime)
-        var predictedLat = predicted.latitude
-        var predictedLon = predicted.longitude
-        // Stopped (a red light, a car park): GPS still wanders a metre or two a second, and
-        // chasing it kept the whole 3D map redrawing for a dot that isn't going anywhere.
-        // Hold still until the fix has really moved.
-        if Self.holdsStill(speed: fix.speed,
-                           metresOff: Self.metres(fromLat: shownLat, lon: shownLon, toLat: predictedLat, lon: predictedLon)) {
-            predictedLat = shownLat
-            predictedLon = shownLon
-        }
-        let follow = 1 - exp(-dt / 0.18)
         let before = (lat: shownLat, lon: shownLon, zoom: zoom, pitch: pitch, bearing: bearing,
                       puck: puckBearing, padding: padding)
+        // Where the dot goes this frame: `BlueDot` (held to the road on the car's map, chasing
+        // its prediction on the phone's; never back while the car may be moving).
+        guard let frame = dot.frame(at: presentationTime, now: now, dt: dt) else { idle(link); return }
+        let predictedBearing = dot.predictor.bearing(at: presentationTime)
+        shownLat = frame.coordinate.latitude
+        shownLon = frame.coordinate.longitude
         var pathBearing: Double?
-        if keepsToPath, let path = measuredPath {
-            // Along the road, by distance. Never backward: when a fix lands behind where the
-            // dot has got to, the dot slows to let the car catch up; it does not reverse.
-            let speed = max(fix.speed, 0)
-            let age = max(presentationTime.timeIntervalSince(fix.timestamp), 0)
-            motion.step(fixS: fixS, speed: speed, age: age, accuracy: fix.accuracyMetres, dt: dt, length: path.length)
-            shownS = motion.shownS
-            var point = path.point(at: shownS)
-            // Joining the path from somewhere else (back on the route, a new route, a jump):
-            // glide over, do not appear there.
-            if let from = blendFrom {
-                let t = min(1, max(0, (now - blendStart) / 0.5))
-                let eased = t * t * (3 - 2 * t)
-                point = CLLocationCoordinate2D(latitude: from.latitude + (point.latitude - from.latitude) * eased,
-                                               longitude: from.longitude + (point.longitude - from.longitude) * eased)
-                if t >= 1 { blendFrom = nil }
-            }
-            shownLat = point.latitude
-            shownLon = point.longitude
+        if let path = frame.path {
             // Crawling or stopped: straight ahead along the road, so a trip started at a
             // standstill faces the way it is about to go.
+            let speed = frame.speed
             let ahead = speed >= 1.5 ? min(max(speed * 1.2, 12), 35) : 12
-            pathBearing = path.bearing(from: shownS - (speed >= 1.5 ? 0.3 * ahead : 0), to: shownS + ahead) ?? bearing
-        } else {
-            shownLat += (predictedLat - shownLat) * follow
-            shownLon += (predictedLon - shownLon) * follow
+            pathBearing = path.bearing(from: frame.along - (speed >= 1.5 ? 0.3 * ahead : 0), to: frame.along + ahead) ?? bearing
         }
 
         if let target {
@@ -1249,7 +1177,7 @@ final class MapboxGlideDriver: NSObject {
             // Hold the route camera's commanded bearing until motion prediction has enough
             // signal to provide a stable course. Without this fallback, a fresh/slow GPS fix
             // could leave the map facing north while navigation was meant to be heading-up.
-            if let b = courseUp ? (pathBearing ?? predictor.cameraBearing(at: presentationTime) ?? predictedBearing ?? target.bearing) : target.bearing {
+            if let b = courseUp ? (pathBearing ?? dot.predictor.cameraBearing(at: presentationTime) ?? predictedBearing ?? target.bearing) : target.bearing {
                 if maximumTurnRate.isFinite {
                     let delta = (b - bearing).remainder(dividingBy: 360)
                     // Coming back from the whole-route view the map may be facing anywhere:
@@ -1304,7 +1232,10 @@ final class MapboxGlideDriver: NSObject {
         let moved = abs(shownLat - before.lat) + abs(shownLon - before.lon)
         let turned = abs(bearing - before.bearing) + abs(puckBearing - before.puck)
             + abs(zoom - before.zoom) + abs(pitch - before.pitch) + paddingMoved
-        if recenterOrigin == nil, Self.isStill(moved: moved, turned: turned) {
+        // Not while the dot is still on its way somewhere with no new fix to wake the link: the
+        // wait before settling back to a stopped car looks still, and a paused link would hold
+        // the dot past the car until the next fix.
+        if recenterOrigin == nil, !dot.isCorrecting, Self.isStill(moved: moved, turned: turned) {
             idle(link)
         } else {
             stillSeconds = 0
@@ -1423,4 +1354,22 @@ private enum IndoorReadGeneration {
 @MainActor
 private enum IndoorProbeGeneration {
     static var current = 0
+}
+
+/// Where the Mapbox wordmark and (i) sit during a trip.
+enum MapOrnamentLayout {
+    /// How much of the map view's own trailing inset is the iPhone Duo's status column: all of
+    /// it in portrait when it is that wide, none otherwise. In landscape the trailing inset is
+    /// a notch or the home indicator, which the wordmark must stay clear of. Read from the map
+    /// view's geometry, so it follows rotation and the column coming and going.
+    static func statusColumnInset(safeTrailing: CGFloat, size: CGSize) -> CGFloat {
+        size.height > size.width && safeTrailing > 20 ? safeTrailing : 0
+    }
+
+    /// Converts a screen-edge margin to Mapbox's safe-area coordinates. The bottom of the
+    /// Duo's status column is empty, so this can place an ornament inside the column.
+    static func ornamentMargin(_ wanted: CGFloat, statusColumn: CGFloat) -> CGFloat {
+        wanted - statusColumn
+    }
+
 }

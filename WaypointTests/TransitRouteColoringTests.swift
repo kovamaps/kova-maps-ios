@@ -127,9 +127,9 @@ final class TransitRouteColoringTests: XCTestCase {
         )
         navigation.start(route: route, destinationName: "Home", destinationCoordinate: coordinates[39])
 
-        navigation.update(with: CLLocation(latitude: coordinates[5].latitude, longitude: coordinates[5].longitude))
+        navigation.update(with: .fix(coordinates[5], secondsAgo: 9))
         let early = navigation.remainingDistance
-        navigation.update(with: CLLocation(latitude: coordinates[30].latitude, longitude: coordinates[30].longitude))
+        navigation.update(with: .fix(coordinates[30], secondsAgo: 0))
         let late = navigation.remainingDistance
 
         XCTAssertGreaterThan(early, late)

@@ -84,6 +84,9 @@ final class LocationManager: NSObject {
     /// regardless of this flag. Only turned on while a trip is actually active, and turned back
     /// off when it ends, so the app isn't tracking location in the background for no reason.
     func setBackgroundUpdatesEnabled(_ enabled: Bool) {
+        // On a trip the trip screens jumps itself, against one history for the phone and the
+        // car together; two filters with two histories disagreed about the same relocation.
+        screensJumps = !enabled
         manager.allowsBackgroundLocationUpdates = enabled
         manager.pausesLocationUpdatesAutomatically = !enabled
     }
@@ -148,12 +151,46 @@ final class LocationManager: NSObject {
     /// uncertain fix is shown as an uncertain fix (a wide halo), not hidden or smoothed into
     /// a position the phone never actually reported.
     private func accept(_ location: CLLocation) -> Bool {
-        guard location.horizontalAccuracy >= 0 else { return false }
-        guard let previous = currentLocation else { return true }
+        let verdict = Self.screen(location, previous: currentLocation, now: Date(), lastRejected: lastRejected, screensJumps: screensJumps)
+        lastRejected = verdict == .jump ? location : nil
+        return verdict == .accept
+    }
+
+    /// The last fix refused as a jump.
+    private var lastRejected: CLLocation?
+    private var screensJumps = true
+
+    enum Verdict: Equatable { case accept, invalid, stale, outOfOrder, jump }
+
+    /// Off a trip: an airliner's speed, so the dot follows a phone on a plane.
+    nonisolated static let maximumScreenedSpeed: Double = 250
+
+    /// The rules a fix has to pass. Stale: over ten seconds old (the cached fix iOS hands out
+    /// first after a cold start is often minutes old and miles away, and must not be the first
+    /// thing the map believes). Out of order: no newer than the last one taken. A jump: further
+    /// than 250 m/s could have carried the phone (off a trip it may be on a plane; the trip
+    /// screens its own fixes at a car's 70 m/s), plus both fixes' own doubt; believed anyway when
+    /// it agrees with the fix refused just before it (two fixes saying the same thing are the
+    /// real position) or after a ten-second outage, so one bad fix can never lock it out.
+    nonisolated static func screen(_ location: CLLocation, previous: CLLocation?, now: Date, lastRejected: CLLocation?,
+                                   screensJumps: Bool = true) -> Verdict {
+        guard location.horizontalAccuracy >= 0 else { return .invalid }
+        let age = now.timeIntervalSince(location.timestamp)
+        guard age <= 10, age >= -5 else { return .stale }
+        guard let previous else { return .accept }
         let elapsed = location.timestamp.timeIntervalSince(previous.timestamp)
-        guard elapsed > 0 else { return false }
-        let impliedSpeed = location.distance(from: previous) / elapsed
-        return impliedSpeed < 250
+        guard elapsed > 0 else { return .outOfOrder }
+        func isJump(_ a: CLLocation, from b: CLLocation, seconds: TimeInterval) -> Bool {
+            let doubt = max(a.horizontalAccuracy, 0) + max(b.horizontalAccuracy, 0) + 25
+            return a.distance(from: b) > maximumScreenedSpeed * max(seconds, 0) + doubt
+        }
+        guard screensJumps, elapsed < 10, isJump(location, from: previous, seconds: elapsed) else { return .accept }
+        // Agreeing means the same new place seen again, not one cached coordinate twice.
+        if let lastRejected, !isJump(location, from: lastRejected, seconds: location.timestamp.timeIntervalSince(lastRejected.timestamp)),
+           !(lastRejected.coordinate.latitude == location.coordinate.latitude && lastRejected.coordinate.longitude == location.coordinate.longitude) {
+            return .accept
+        }
+        return .jump
     }
 }
 

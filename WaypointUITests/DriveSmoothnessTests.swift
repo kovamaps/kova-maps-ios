@@ -21,7 +21,7 @@ final class DriveSmoothnessTests: XCTestCase {
         }
     }
 
-    func testDriveToMcDonalds() throws {
+    func testDriveToBarclaysCenter() throws {
         let text = try String(contentsOfFile: pathFile, encoding: .utf8)
         let path = text.split(separator: "\n").compactMap { line -> CLLocationCoordinate2D? in
             let parts = line.split(separator: ",").compactMap { Double($0) }
@@ -32,14 +32,17 @@ final class DriveSmoothnessTests: XCTestCase {
 
         let app = XCUIApplication()
         app.launch()
+        let searchPill = app.buttons["homeSearchPill"]
+        XCTAssertTrue(searchPill.waitForExistence(timeout: 20))
+        searchPill.tap()
         let searchField = app.textFields["searchField"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 20))
         searchField.tap()
-        searchField.typeText("McDonald")
-        Thread.sleep(forTimeInterval: 4)
-        try? app.debugDescription.write(toFile: "/tmp/simtools/tree.txt", atomically: true, encoding: .utf8)
-        let suggestion = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'McDonald' AND NOT (elementType == 49)")).element(boundBy: 1)
-        XCTAssertTrue(suggestion.waitForExistence(timeout: 15), "no McDonald's suggestion")
+        searchField.typeText("Barclays Center")
+        let suggestion = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS[c] %@", "Barclays Center")
+        ).firstMatch
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 15), "no Barclays Center suggestion")
         suggestion.tap()
         let directions = app.buttons["getDirectionsButton"]
         XCTAssertTrue(directions.waitForExistence(timeout: 15))
@@ -48,7 +51,7 @@ final class DriveSmoothnessTests: XCTestCase {
         XCTAssertTrue(go.waitForExistence(timeout: 30), "a driving route should come back")
         Thread.sleep(forTimeInterval: 2)
         go.tap()
-        XCTAssertTrue(app.staticTexts.matching(identifier: "navigationBanner").firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "currentNavigationInstruction").firstMatch.waitForExistence(timeout: 15))
         Thread.sleep(forTimeInterval: 3)
         try? "go".write(toFile: "/tmp/simtools/drive-started", atomically: true, encoding: .utf8)
 

@@ -73,20 +73,36 @@ final class LaneGuidanceTests: XCTestCase {
         XCTAssertEqual(value, "left|through")
     }
 
-    /// Two-way street, tagged per direction: driving south has to read the backward lanes.
+    /// Two-way street, tagged per direction. OSM's `turn:lanes:forward` apply where the way ends
+    /// and `:backward` where it starts, so each direction reads its own set only on the stretch
+    /// that leads into the junction.
     func testReadsTheLanesForTheDirectionOfTravel() {
         let junction = CLLocationCoordinate2D(latitude: 40.7000, longitude: -73.9500)
-        // OSM splits the street at the junction node, so each approach is its own way ending
-        // there; both halves run north, so southbound traffic is on the backward side.
         let tags = ["turn:lanes:forward": "through|right", "turn:lanes:backward": "left|through"]
-        let southHalf = way(tags: tags, from: CLLocationCoordinate2D(latitude: 40.6980, longitude: -73.9500), to: junction)
-        let northHalf = way(tags: tags, from: junction, to: CLLocationCoordinate2D(latitude: 40.7020, longitude: -73.9500))
+        // Drawn from the south up to the junction: driving north it ends here (forward lanes).
+        let south = way(tags: tags, from: CLLocationCoordinate2D(latitude: 40.6980, longitude: -73.9500), to: junction)
+        // Drawn from the junction north: driving south it starts here (backward lanes).
+        let north = way(tags: tags, from: junction, to: CLLocationCoordinate2D(latitude: 40.7020, longitude: -73.9500))
 
-        let southbound = LaneGuidanceService.approachLanes(in: [northHalf], at: junction, travelling: 180)
-        let northbound = LaneGuidanceService.approachLanes(in: [southHalf], at: junction, travelling: 0)
+        XCTAssertEqual(LaneGuidanceService.approachLanes(in: [north], at: junction, travelling: 180), "left|through")
+        XCTAssertEqual(LaneGuidanceService.approachLanes(in: [south], at: junction, travelling: 0), "through|right")
+        // Both held: each direction still finds its own approach.
+        XCTAssertEqual(LaneGuidanceService.approachLanes(in: [south, north], at: junction, travelling: 180), "left|through")
+        XCTAssertEqual(LaneGuidanceService.approachLanes(in: [south, north], at: junction, travelling: 0), "through|right")
+        // Leaving the junction on a way: its lanes are for the next junction.
+        XCTAssertNil(LaneGuidanceService.approachLanes(in: [north], at: junction, travelling: 0))
+    }
 
-        XCTAssertEqual(southbound, "left|through")
-        XCTAssertEqual(northbound, "through|right")
+    /// A way that passes through the junction and ends 20 m on, at the next one: its
+    /// turn:lanes are that junction's, not this one's.
+    func testWayEndingAtTheNextJunctionIsNotTheApproach() {
+        let junction = CLLocationCoordinate2D(latitude: 40.7000, longitude: -73.9500)
+        // A node at this junction, and the way's end at the next, 20 m on.
+        let street = way(tags: ["turn:lanes": "left|through", "oneway": "yes"], through: [
+            CLLocationCoordinate2D(latitude: 40.6980, longitude: -73.9500), junction,
+            CLLocationCoordinate2D(latitude: 40.70018, longitude: -73.9500),
+        ])
+        XCTAssertNil(LaneGuidanceService.approachLanes(in: [street], at: junction, travelling: 0))
     }
 
     /// Without a heading there's no way to tell which side of a two-way street's paint applies,
@@ -157,13 +173,15 @@ final class LaneGuidanceTests: XCTestCase {
         from: CLLocationCoordinate2D,
         to: CLLocationCoordinate2D
     ) -> LaneGuidanceService.OverpassResponse.Element {
+        way(tags: tags, through: [from, to])
+    }
+
+    private func way(tags: [String: String], through points: [CLLocationCoordinate2D]) -> LaneGuidanceService.OverpassResponse.Element {
+        let geometry = points.map { #"{"lat": \#($0.latitude), "lon": \#($0.longitude)}"# }.joined(separator: ", ")
         let json = """
         {
           "tags": \(jsonObject(tags)),
-          "geometry": [
-            {"lat": \(from.latitude), "lon": \(from.longitude)},
-            {"lat": \(to.latitude), "lon": \(to.longitude)}
-          ]
+          "geometry": [\(geometry)]
         }
         """
         // Decoded rather than constructed so the tests exercise the same shape Overpass returns.

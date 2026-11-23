@@ -13,12 +13,15 @@ final class LaneGuidanceMapboxTests: XCTestCase {
     }
 
     func testTargetWithoutLanesDoesNotBorrowNeighbour() throws {
-        // The junction itself has no lanes; one ~22 m north does.
+        // The junction itself has no lanes; one ~22 m north does. Not borrowed, and not "no
+        // lanes" either (data is right there): inconclusive, so it is never stored as blank.
         let data = response([
             #"{"location":[-81.3080,28.4400]}"#,
             #"{"location":[-81.3080,28.4402],"lanes":[{"valid":true,"indications":["left"]},{"valid":false,"indications":["straight"]}]}"#,
         ])
-        XCTAssertNil(try LaneGuidanceService.mapboxRaw(from: data, at: junction))
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: junction)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive)
+        }
     }
 
     func testSeparateJunctionBeforeDoesNotLendLanes() throws {
@@ -27,7 +30,21 @@ final class LaneGuidanceMapboxTests: XCTestCase {
             #"{"location":[-81.3080,28.4398],"lanes":[{"valid":true,"indications":["straight"]},{"valid":true,"indications":["straight","right"]}]}"#,
             #"{"location":[-81.3080,28.4400]}"#,
         ])
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: junction)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive)
+        }
+    }
+
+    func testJunctionWithNoLaneDataAnywhereIsNoLanes() throws {
+        let data = response([#"{"location":[-81.3080,28.4400]}"#, #"{"location":[-81.3080,28.4410]}"#])
         XCTAssertNil(try LaneGuidanceService.mapboxRaw(from: data, at: junction))
+    }
+
+    func testUnmatchedTraceIsNotMatchedNotNoLanes() {
+        let data = Data(#"{"code":"NoMatch","matchings":[]}"#.utf8)
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: junction)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .notMatched)
+        }
     }
 
     func testEntryNodeOfDividedJunctionLendsLanes() throws {
@@ -140,9 +157,11 @@ final class LaneGuidanceMapboxTests: XCTestCase {
         XCTAssertEqual(lanes.map(\.isRecommended), [false, false, true])
     }
 
-    @MainActor func testKeepWithNoSideLightsOnlyLanesThatCarryOn() {
-        // No side to go by: a lit slight-left lane might be the other arm.
-        XCTAssertTrue(LaneGuidanceService.parse(LaneGuidanceService.mapboxPrefix + "slight left*|straight|slight right", for: "KEEP").isEmpty)
+    @MainActor func testKeepTrustsMapboxActiveLanesFromTheVerifiedArm() {
+        // A derived KEEP has no side surer than Mapbox's own active lanes, which now come only
+        // from the node verified as the route's junction on the route's arm.
+        let lanes = LaneGuidanceService.parse(LaneGuidanceService.mapboxPrefix + "slight left*|straight|slight right", for: "KEEP")
+        XCTAssertEqual(lanes.map(\.isRecommended), [true, false, false])
         XCTAssertFalse(LaneGuidanceService.parse(LaneGuidanceService.mapboxPrefix + "straight*|straight*|slight right", for: "KEEP").isEmpty)
     }
 

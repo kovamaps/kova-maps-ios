@@ -40,7 +40,7 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(app.buttons["profileButton"].exists, "Profile should be in the pill")
         XCTAssertTrue(app.buttons["homeChip-Restaurants"].exists, "Category chips should show on the home screen")
         XCTAssertTrue(app.buttons["homeDirectionsButton"].exists, "Directions button should be on the map")
-        XCTAssertTrue(app.tabBars.buttons["You"].exists, "Tab bar should offer the You tab")
+        XCTAssertTrue(app.buttons["You"].exists, "Tab bar should offer the You tab")
         XCTAssertFalse(app.textFields["searchField"].exists, "Search sheet stays closed until the pill is tapped")
         attachScreenshot("01a-home-chrome")
     }
@@ -416,7 +416,7 @@ final class WaypointUITests: XCTestCase {
 
         // The identifier lands on the banner's text/image children rather than a single
         // container element, so match any element type instead of one specific query type.
-        let navigationBanner = app.staticTexts.matching(identifier: "navigationBanner").firstMatch
+        let navigationBanner = app.descendants(matching: .any).matching(identifier: "currentNavigationInstruction").firstMatch
         XCTAssertTrue(navigationBanner.waitForExistence(timeout: 10), "Navigation banner should appear once GO is tapped")
         attachScreenshot("10a-navigation-started")
 
@@ -494,7 +494,7 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(goButton.waitForExistence(timeout: 25))
         goButton.tap()
 
-        let navigationBanner = app.staticTexts.matching(identifier: "navigationBanner").firstMatch
+        let navigationBanner = app.descendants(matching: .any).matching(identifier: "currentNavigationInstruction").firstMatch
         XCTAssertTrue(navigationBanner.waitForExistence(timeout: 10), "Navigation should be active")
 
         // Searching along the route lives in the pulled-up trip card.
@@ -539,7 +539,7 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(goButton.waitForExistence(timeout: 25))
         goButton.tap()
 
-        let navigationBanner = app.staticTexts.matching(identifier: "navigationBanner").firstMatch
+        let navigationBanner = app.descendants(matching: .any).matching(identifier: "currentNavigationInstruction").firstMatch
         XCTAssertTrue(navigationBanner.waitForExistence(timeout: 10), "Navigation should be active")
 
         // Every button inside NavigationBottomBar reports the container's

@@ -19,14 +19,25 @@ struct MapboxPuckState: Equatable {
     var timestamp: Date = .distantPast
     var speed: Double = -1
     var predictionPath: [CLLocationCoordinate2D] = []
+    /// The car is known to be stopped: the latest fix measured its own speed, credibly, under
+    /// 0.5 m/s. Not inferred from `speed`, which on a trip is an estimate (it fades through a
+    /// tunnel, and reads 0 after a jam): only this lets the dot settle back to the car.
+    var isStopped = false
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.coordinate.latitude == rhs.coordinate.latitude && lhs.coordinate.longitude == rhs.coordinate.longitude
             && lhs.bearing == rhs.bearing && lhs.isNavigating == rhs.isNavigating
             && lhs.isLockedUpright == rhs.isLockedUpright
             && lhs.headingAccuracy == rhs.headingAccuracy && lhs.accuracyMetres == rhs.accuracyMetres
-            && lhs.timestamp == rhs.timestamp && lhs.speed == rhs.speed
+            && lhs.timestamp == rhs.timestamp && lhs.speed == rhs.speed && lhs.isStopped == rhs.isStopped
             && lhs.predictionPath.elementsEqual(rhs.predictionPath, by: { $0.latitude == $1.latitude && $0.longitude == $1.longitude })
+    }
+
+    /// Whether `fix` shows the car stopped, for a dot drawn as of `shownAt`: its own speed,
+    /// stated with a credible accuracy, under 0.5 m/s, and the fix no more than two seconds
+    /// older than the position drawn (dead reckoning running on from an old fix is not a stop).
+    static func stopEvidence(_ fix: CLLocation, shownAt: Date) -> Bool {
+        NavigationViewModel.hasCredibleSpeed(fix) && fix.speed < 0.5 && abs(shownAt.timeIntervalSince(fix.timestamp)) <= 2
     }
 
     /// Which artwork the puck shows.
