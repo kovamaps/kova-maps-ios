@@ -110,6 +110,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @State private var puckFeed = MapboxPuckFeed()
     @State private var glideDriver = MapboxGlideDriver()
     @State private var cameraReports = MapboxCameraReports()
+    @State private var baseMapQuery = MapboxBaseMapQuery()
     /// Bumped when Low Power Mode or the thermal state changes, to redraw with the new budget.
     @State private var powerStateTick = 0
     let position: MapCameraPosition
@@ -167,6 +168,17 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var onBearingChange: (Double) -> Void = { _ in }
     let onGesture: () -> Void
     let onSelectPlace: (MKMapItem) -> Void
+    /// The base map's place labels on screen and the stretch of map they were read over, each
+    /// time the map settles close enough for the street search, so it only adds the shops
+    /// Mapbox lacks instead of naming them twice. Nil where the street search is off.
+    var onBaseMapPlaces: MapboxBaseMapQuery.Report? = nil
+    /// Where the camera is while it glides after the dot (no idle then), for the street search.
+    var onStreetCamera: MapboxBaseMapQuery.StreetCamera? = nil
+    /// The map turned or tilted past what the latest read speaks for: fill-ins wait for a new one.
+    var onFillInsStale: MapboxBaseMapQuery.FillInsStale? = nil
+    /// An exact camera to open on in place of `position` (a debug zoom, `DebugCamera`), applied
+    /// once as the map loads, where it knows its own size.
+    var startingCamera: CameraOptions? = nil
     /// Floors and buildings of the airport floor plans on screen, read each time the map settles.
     var onIndoorData: (([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void)? = nil
     /// A read of the indoor metadata failed: what Mapbox draws here is unknown until the next.
@@ -206,6 +218,14 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
 
     /// How many place labels the driving map shows, on Standard's 1–5 scale (3 is its default).
     static var drivingPlaceDensity: Double { 2 }
+    /// Explore names every place Standard has, Apple- and Google-style: its default (3) left whole
+    /// blocks of shops and restaurants blank until the street search took over at zoom 17.
+    /// Standard still collides and thins them itself, so nothing overlaps.
+    static var explorePlaceDensity: Double { 5 }
+
+    /// Which place labels the style draws: base-map labels read under one key don't speak for
+    /// another (Driving's density 2 leaves out places Explore's 5 names).
+    private var placeLabelsKey: String { "\(mode.rawValue)|\(hidesStylePlaces)|\(flattenBuildings)|\(fineDetail)" }
 
     private func selectIndoorPlace(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
         guard let item = MapboxIndoorSelection.mapItem(for: feature.originalFeature) else { return false }
@@ -258,6 +278,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                          showPointOfInterestLabels: mode != .transit && !flattenBuildings && !hidesStylePlaces,
                          showTransitLabels: mode != .transit && !hidesStyleTransitLabels,
                          show3dObjects: mode != .transit && !flattenBuildings,
+                         densityPointOfInterestLabels: mode == .explore ? Self.explorePlaceDensity : nil,
                          // Windows and doors on the buildings and the drawn
                          // landmark icons, where Mapbox has them: the difference
                          // between blank blocks and a street you recognise.
@@ -297,7 +318,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // a hot phone ask for 60 instead — see `MapboxFrameRate`.
         .frameRate(range: CarScreen.shared.isDrawingOnCar ? 20...30 : 30...120,
                    preferred: MapboxFrameRate.current(following: glide))
-        .ornamentOptions(ornaments)
+        .ornamentOptions(ornaments(trailing: Self.trailingStatusColumnInset))
         .onMapLoadingError { error in
             // Only imagery matters here; a stray vector tile miss elsewhere isn't news.
             guard mode == .satellite, error.type == .tile || error.type == .source,
@@ -317,6 +338,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 syncWideRoads(on: map)
             }
             puckFeed.routeLine.styleReloaded()
+            baseMapQuery.reset()
         }
         .onMapLoaded { _ in
             if let map = proxy.map {
@@ -342,6 +364,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             }
             guard !appliedInitialCamera else { return }
             appliedInitialCamera = true
+            if let startingCamera, let map = proxy.map {
+                map.setCamera(to: startingCamera)
+                return
+            }
             apply(position, proxy: proxy, height: geometry.size.height, animated: false)
             // A position that names no place ("automatic") leaves a new map on its
             // built-in starting point, lower Manhattan. Seen twice on 2026-11-15 when
@@ -357,6 +383,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 Self.readIndoor(from: map, zoom: map.cameraState.zoom, report: onIndoorData, failed: onIndoorReadFailed)
             }
             Self.probeAtIdle(indoorProbe, on: map, size: geometry.size, answer: onIndoorProbe)
+            baseMapQuery.readAtIdle(from: map, size: geometry.size, style: placeLabelsKey, report: onBaseMapPlaces)
             reportCamera(map, size: geometry.size)
         }
         // The map only goes idle when nothing on it is moving, and the dot gliding along
@@ -365,7 +392,16 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // map was facing when you set off. Only the bearing is reported live; zoom and
         // centre still wait for idle, because the follow camera reuses "the current
         // zoom" and a value caught halfway through an ease would stick.
+        // Whether the labels a follow-mode read would see have finished drawing.
+        .onRenderFrameFinished { event in
+            baseMapQuery.frameFinished(full: event.renderMode == .full, placementChanged: event.placementChanged)
+        }
         .onCameraChanged { event in
+            if let map = proxy.map {
+                baseMapQuery.cameraMoved(on: map, size: geometry.size, style: placeLabelsKey,
+                                         gliding: glide, report: onBaseMapPlaces, streetCamera: onStreetCamera,
+                                         fillInsStale: onFillInsStale)
+            }
             let bearing = event.cameraState.bearing
             // Handed over on the next turn of the run loop. The map reports a camera
             // change from inside the very update that moved it, and writing view state
@@ -374,14 +410,14 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 DispatchQueue.main.async { onBearingChange(bearing) }
             }
         }
-        // iOS says memory is short: hand back what the map can spare at once, rather
-        // than wait to be closed. The cache refills as the map is used.
     }
 
     var body: some View {
         GeometryReader { geometry in
             MapReader { proxy in
                 mapLayer(proxy: proxy, geometry: geometry)
+                // iOS says memory is short: hand back what the map can spare at once, rather
+                // than wait to be closed. The cache refills as the map is used.
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     Self.setTileCache(on: proxy.map, megabytes: DeviceCapacity.tileCacheMegabytesUnderPressure)
                     proxy.map?.reduceMemoryUse()
@@ -395,6 +431,24 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && enabled) }
                 }
                 .onChange(of: liveRoute) { _, value in puckFeed.routeLine.set(value) }
+                // Street places turned off (directions, a venue, another mode) with the camera
+                // still: drop what's pending now rather than at the next camera move, so an owed
+                // read can't go out for a reader that's gone. Back on: read once, since no idle
+                // or camera move may come to do it.
+                .onChange(of: onBaseMapPlaces == nil) { _, off in
+                    if off {
+                        baseMapQuery.reset()
+                    } else if let map = proxy.map {
+                        let camera = map.cameraState
+                        let distance = MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
+                                                                   height: geometry.size.height)
+                        onStreetCamera?(camera.center, distance)
+                        // Standard's places were off until this update: only a frame drawn
+                        // after now shows them.
+                        baseMapQuery.readWhenDrawn(from: map, size: geometry.size, style: placeLabelsKey,
+                                                   report: onBaseMapPlaces, afterNewFrame: true)
+                    }
+                }
                 .onChange(of: trees) { _, value in
                     if let map = proxy.map { MapboxTreeLayers.sync(on: map, cover: value) }
                 }
@@ -1322,6 +1376,584 @@ enum MapboxTrafficLayers {
             }
         } catch {
             Logger.mapStyle.error("Traffic layers failed: \(error.localizedDescription)")
+        }
+    }
+}
+
+/// The two reads of one base-map read (POIs, landmark icons), sent together and answered
+/// once both are back. The POIs failing fails the read; the landmarks failing only says so
+/// (`landmarksRead`), so earlier landmark sightings aren't retired. Main actor only, where the
+/// map calls back.
+@MainActor
+final class MapboxQueryPair {
+    var first: Cancelable?
+    var second: Cancelable?
+    var pois: Result<[StreetPlaceStyle.BaseLabel], any Error>?
+    var landmarks: Result<[StreetPlaceStyle.BaseLabel], any Error>?
+    private(set) var cancelled = false
+    private var answered = false
+
+    func cancel() {
+        cancelled = true
+        first?.cancel()
+        second?.cancel()
+    }
+
+    /// Answers once both reads are in (and not after a cancel).
+    func finish(_ done: MapboxBaseMapQuery.Answer) {
+        guard !cancelled, !answered, let pois, let landmarks else { return }
+        answered = true
+        switch pois {
+        case let .failure(error): done(.failure(error))
+        case let .success(places):
+            switch landmarks {
+            case let .success(marks): done(.success(StreetPlaceStyle.BaseRead(labels: places + marks)))
+            case .failure: done(.success(StreetPlaceStyle.BaseRead(labels: places, landmarksRead: false)))
+            }
+        }
+    }
+}
+
+/// Reads the base map's place labels when the map settles, one read at a time. A read still out
+/// when the camera moves, the style reloads or a newer read starts is dropped; one that fails
+/// reports no ground (so earlier reads from further out stop counting) and no labels.
+@MainActor
+final class MapboxBaseMapQuery {
+    /// Told on the main actor, with plain values.
+    typealias Report = @MainActor @Sendable ([StreetPlaceStyle.BaseLabel], StreetPlaceStyle.Coverage) -> Void
+    /// The camera's centre and distance, for the street search while the camera glides.
+    typealias StreetCamera = @MainActor (CLLocationCoordinate2D, Double) -> Void
+    /// The map was turned or tilted past what the latest read speaks for.
+    typealias FillInsStale = @MainActor () -> Void
+    /// Starts a read that answers once (the map calls back on the main thread; the answer hops
+    /// to the main actor regardless) and returns how to cancel it.
+    typealias Answer = @Sendable (Result<StreetPlaceStyle.BaseRead, any Error>) -> Void
+    typealias Query = (@escaping Answer) -> (() -> Void)
+
+    private var cancelPending: (() -> Void)?
+    private var generation = 0
+    /// Where and when the last read was started, for reading now and then while the camera
+    /// follows the dot (the map never goes idle then).
+    private var lastReadCenter: CLLocationCoordinate2D?
+    private var lastReadZoom = 0.0
+    private var lastReadBearing = 0.0
+    private var lastReadPitch = 0.0
+    private var lastSeenZoom = 0.0
+    private var lastSeenBearing = 0.0
+    private var lastSeenPitch = 0.0
+    private var lastShapeChange: TimeInterval = -.greatestFiniteMagnitude
+    private var owesRead = false
+    private var latestContext: (size: CGSize, style: String, report: Report?, streetCamera: StreetCamera?,
+                                fillInsStale: FillInsStale?)?
+    /// The bearing and pitch of the last read that answered (what the fill-ins on show were
+    /// chosen for), not the last one sent, which may have been dropped.
+    private var answered: (bearing: Double, pitch: Double)?
+    private var staleReported = false
+
+    /// Bumped each time `answered` moves (a usable read landing, or a reset), so a stale signal
+    /// raised against the old baseline doesn't put away the fill-ins the new one just chose. A
+    /// failed read leaves it, so a stale signal it overtakes still lands.
+    private var answers = 0
+
+    /// Tells `deliver` (on the next turn, since the map reports from inside its own update) if
+    /// the map has turned or tilted past what's on show, unless a read answers in between.
+    func raiseStale(bearing: Double, pitch: Double, deliver: @escaping FillInsStale) {
+        guard needsStaleReport(bearing: bearing, pitch: pitch) else { return }
+        let token = answers
+        Task { @MainActor [weak self] in
+            guard let self, self.answers == token else { return }
+            deliver()
+        }
+    }
+
+    /// Whether the map is now turned or tilted past what the fill-ins on show were chosen for
+    /// (or tilted past any held ground), the first time it is since that read answered.
+    func needsStaleReport(bearing: Double, pitch: Double) -> Bool {
+        guard !staleReported, let answered else { return false }
+        let turn = abs((bearing - answered.bearing + 540).truncatingRemainder(dividingBy: 360) - 180)
+        guard pitch > Self.maxHeldPitch || turn > StreetPlaceStyle.Coverage.bearingReach
+                || abs(pitch - answered.pitch) > StreetPlaceStyle.Coverage.pitchReach else { return false }
+        staleReported = true
+        return true
+    }
+    private var lastMovingRead: TimeInterval = -.greatestFiniteMagnitude
+    /// Bumped when the map's style reloads or the reader goes away: a wake-up scheduled before
+    /// then belongs to a map that's gone.
+    private var lifecycle = 0
+
+    /// The camera moved. Moved by hand, a read still out describes a map that's gone. Gliding
+    /// after the dot, there's no idle to wait for, so the labels are read every 1.5 s or so once
+    /// the view has moved 40 pt, and a read in flight is let finish (it carries its own ground).
+    /// `isWake`: an owed read coming back for itself, not the camera moving.
+    func cameraMoved(on map: MapboxMap, size: CGSize, style: String, gliding: Bool, report: Report?,
+                     streetCamera: StreetCamera? = nil, fillInsStale: FillInsStale? = nil, isWake: Bool = false) {
+        let state = map.cameraState
+        if !isWake { noteCameraMoved() }
+        pitchChanged(to: state.pitch)
+        // Turned or tilted past what the latest read speaks for, the fill-ins it chose are put
+        // away at once (mid-gesture), not at the next read: Standard has laid its labels out
+        // afresh, and one it now draws could otherwise be named twice. The next read brings them
+        // back. (Zoom is handled by the layer's own zoom range.)
+        if report != nil, let fillInsStale { raiseStale(bearing: state.bearing, pitch: state.pitch, deliver: fillInsStale) }
+        guard report != nil else { reset(); return }
+        guard gliding else { invalidate(); cancelOwedWake(); return }
+        // What an owed wake-up uses when it comes: the latest, not what was current when it was set.
+        latestContext = (size, style, report, streetCamera, fillInsStale)
+        // System uptime: a clock change can't put off an owed read.
+        let now = clock()
+        // A zoom, turn or tilt on the way (a recentre, a follow-mode change) makes the read in
+        // flight describe another map: it's dropped, and a new one is owed once the camera has
+        // held still in those for a moment, wherever its centre is.
+        if Self.drawnDifferently(state, zoom: lastReadZoom, bearing: lastReadBearing, pitch: lastReadPitch) {
+            // Only the query out: a read still queued for the map to draw reads the live camera
+            // when it goes, so it is the very read this turn needs, not one to drop with it.
+            dropInFlight()
+            owesRead = true
+        }
+        // Frame to frame: a heading-up map turns a little all the time, so only real turning counts.
+        if Self.drawnDifferently(state, zoom: lastSeenZoom, bearing: lastSeenBearing, pitch: lastSeenPitch,
+                                 slack: 0.02, bearingSlack: 0.5, pitchSlack: 0.5) {
+            lastShapeChange = now
+        }
+        lastSeenZoom = state.zoom
+        lastSeenBearing = state.bearing
+        lastSeenPitch = state.pitch
+        let moved = lastReadCenter.map { last -> Double in
+            let at = map.point(for: last)
+            return hypot(at.x - size.width / 2, at.y - size.height / 2)
+        }
+        guard Self.readsWhileGliding(sinceLast: now - lastMovingRead, movedPoints: moved,
+                                     owed: owesRead, steadyFor: now - lastShapeChange) else {
+            // Owed but not yet due: come back for it then, in case the camera says nothing more
+            // (a short tilt, then only the dot's glide, which may not move the camera at all).
+            if owesRead {
+                wakeForOwedRead(at: min(max(lastMovingRead + 1.5, lastShapeChange + 0.3), max(lastMovingRead + 3, now)), map: map)
+            }
+            return
+        }
+        // Due, but the new ground's tiles are still coming in, or its labels are still being
+        // placed (and fading in): a read now would find Standard's places missing and let Apple
+        // name them, beside the labels that appear a moment later. Owed until the map has drawn.
+        // One read queued at a time: it reads the live camera when the map has drawn, so another
+        // request would only replace it with the same thing (and restart nothing).
+        guard pendingFrameRead == nil else { return }
+        owesRead = false
+        cancelOwedWake()
+        // The street search moves on with the camera too (it otherwise only hears at idle, which
+        // never comes while following), so there are Apple places for the new ground to read.
+        let distance = MapboxCameraBridge.distance(zoom: state.zoom, latitude: state.center.latitude, height: size.height)
+        // On the next turn: the map reports from inside the update that moved it.
+        if let streetCamera { Task { @MainActor in streetCamera(state.center, distance) } }
+        // Tilted past what any ground vouches for, a read would only be dropped (`pitchChanged`),
+        // which owes a fresh one on the way back down.
+        if state.pitch > Self.maxHeldPitch { return }
+        readWhenDrawn(from: map, size: size, style: style, report: report)
+    }
+
+    /// Comes back for an owed read at `due`, in case the camera says nothing more, with what's
+    /// current then (`latestContext`), not what was current now.
+    private func wakeForOwedRead(at due: TimeInterval, map: MapboxMap) {
+        let generation = lifecycle
+        scheduleOwedWake(at: due) { [weak self, weak map] in
+            guard let self, let map, self.lifecycle == generation, let context = self.latestContext else { return }
+            self.cameraMoved(on: map, size: context.size, style: context.style, gliding: true, report: context.report,
+                             streetCamera: context.streetCamera, fillInsStale: context.fillInsStale, isWake: true)
+        }
+    }
+
+    /// How long Standard's labels take to settle after their placement changes (placement, then
+    /// the fade-in), before a read can trust what it sees.
+    nonisolated static let placementSettle: TimeInterval = 0.35
+    /// A map that keeps re-placing its labels (a heading-up map turning slowly) is read anyway
+    /// after this long, as long as its tiles are all in.
+    nonisolated static let placementPatience: TimeInterval = 3
+    private var lastFrameFull = true
+    /// When frames last became whole: the first full frame on new ground may come before its
+    /// labels are placed, so it too has to be `placementSettle` old.
+    private var fullSince: TimeInterval = -.greatestFiniteMagnitude
+    private var lastPlacementChange: TimeInterval = -.greatestFiniteMagnitude
+    private var deferredSince: TimeInterval?
+    /// When the camera last moved, and when the map last finished a frame: a frame from before
+    /// the move says nothing about the ground the camera now shows.
+    private var lastCameraEvent: TimeInterval = -.greatestFiniteMagnitude
+    private var lastFrameAt: TimeInterval = -.greatestFiniteMagnitude
+    /// The read waiting for the map to draw what the camera now shows (`readWhenDrawn`).
+    private var pendingFrameRead: (@MainActor () -> Void)?
+    private var pendingSince: TimeInterval = 0
+    private var freshFrameAfter: TimeInterval = -.greatestFiniteMagnitude
+    private var settleWake: Task<Void, Never>?
+    /// System uptime (a clock change can't move it); tests pass their own.
+    var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+
+    func noteCameraMoved(at time: TimeInterval? = nil) { lastCameraEvent = time ?? clock() }
+
+    /// Each frame the map draws: whether it had all its data, and whether labels moved. A read
+    /// waiting for the map to draw goes out from here once it has.
+    func frameFinished(full: Bool, placementChanged: Bool, at time: TimeInterval? = nil) {
+        let now = time ?? clock()
+        // The first frame drawn after a change the read waits on (`afterNewFrame`) starts the
+        // wait afresh: whole before the change says nothing about after it.
+        let firstAfterChange = freshFrameAfter > -.greatestFiniteMagnitude
+            && lastFrameAt <= freshFrameAfter && now > freshFrameAfter
+        if full, !lastFrameFull || firstAfterChange { fullSince = now }
+        lastFrameFull = full
+        lastFrameAt = now
+        if placementChanged { lastPlacementChange = now }
+        firePendingFrameRead(at: now)
+    }
+
+    /// A read other than at idle (following, a retry, street places coming back on): sent once
+    /// a frame drawn after the latest camera move had all its data and its labels have settled
+    /// (`renderSettled`), so the read sees Standard's labels for the ground now on screen, not
+    /// tiles still loading or labels still being placed. A later request replaces it.
+    /// `afterNewFrame`: what's on screen is about to change with the camera still (Standard's
+    /// places just turned back on), so only a frame drawn after this request counts, and nothing
+    /// placed before it counts as settled.
+    func requestFrameRead(afterNewFrame: Bool = false, _ perform: @escaping @MainActor () -> Void) {
+        let now = clock()
+        pendingFrameRead = perform
+        pendingSince = now
+        if afterNewFrame {
+            freshFrameAfter = now
+            lastPlacementChange = now
+            deferredSince = nil
+        }
+        firePendingFrameRead(at: now)
+    }
+
+    /// The read at idle. Idle means drawn, except while Standard's places are just being turned
+    /// back on (`afterNewFrame` still waiting): an idle reported before that change has drawn
+    /// would read the old frame, so then it joins the wait instead of going ahead of it.
+    func readAtIdle(from map: MapboxMap, size: CGSize, style: String, report: Report?) {
+        if pendingFrameRead != nil, freshFrameAfter > -.greatestFiniteMagnitude {
+            pendingFrameRead = { [weak self, weak map] in
+                guard let self, let map else { return }
+                self.read(from: map, size: size, style: style, report: report)
+            }
+            firePendingFrameRead(at: clock())
+        } else {
+            read(from: map, size: size, style: style, report: report)
+        }
+    }
+
+    func readWhenDrawn(from map: MapboxMap, size: CGSize, style: String, report: Report?, isRetry: Bool = false,
+                       afterNewFrame: Bool = false) {
+        requestFrameRead(afterNewFrame: afterNewFrame) { [weak self, weak map] in
+            guard let self, let map else { return }
+            self.read(from: map, size: size, style: style, report: report, isRetry: isRetry)
+        }
+    }
+
+    private func firePendingFrameRead(at now: TimeInterval) {
+        guard let perform = pendingFrameRead else { return }
+        // Only a frame drawn after the move (or the change the request waits on) says anything
+        // about what's on screen now. With none, the read waits: the new ground goes without
+        // fill-ins rather than being judged from an old frame.
+        let drawnSince = max(lastCameraEvent, freshFrameAfter)
+        if lastFrameAt > drawnSince, renderSettled(at: now) {
+            cancelPendingFrameRead()
+            perform()
+            return
+        }
+        // A map that has stopped drawing (nothing moving, the labels just placed) sends no more
+        // frames to come back on: look again once placement should have settled, for a while.
+        // After that the read stays queued for the next frame.
+        guard settleWake == nil, now < pendingSince + 2 * Self.placementPatience else { return }
+        settleWake = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.placementSettle))
+            guard !Task.isCancelled, let self else { return }
+            self.settleWake = nil
+            self.firePendingFrameRead(at: self.clock())
+        }
+    }
+
+    private func cancelPendingFrameRead() {
+        pendingFrameRead = nil
+        freshFrameAfter = -.greatestFiniteMagnitude
+        deferredSince = nil
+        settleWake?.cancel()
+        settleWake = nil
+    }
+
+    /// Whether a follow-mode read can go out now: the last frame was drawn with all its data and
+    /// labels haven't moved for `placementSettle` (or have kept moving for `placementPatience`).
+    /// A partly drawn map is never read: new ground then simply gets no fill-ins yet.
+    func renderSettled(at now: TimeInterval) -> Bool {
+        // Patience runs only once the tiles are in: it's for labels that keep moving, not for
+        // a slow connection.
+        guard lastFrameFull else { deferredSince = nil; return false }
+        // Deadlines, not differences: `(t + 0.35) - t` can fall just short of 0.35.
+        // And a microsecond's grace, so a wake-up due at exactly the deadline can't miss it by a hair.
+        let at = now + 1e-6
+        guard at >= fullSince + Self.placementSettle else { return false }
+        if at >= lastPlacementChange + Self.placementSettle { deferredSince = nil; return true }
+        let since = deferredSince ?? now
+        deferredSince = since
+        if at >= since + Self.placementPatience { deferredSince = nil; return true }
+        return false
+    }
+
+    /// Whether the map is drawn differently from a given zoom, bearing and pitch (by more than
+    /// a tenth of a zoom level, 5° of turn or 5° of tilt, or `slack` of each for frame to frame).
+    nonisolated static func drawnDifferently(_ state: CameraState, zoom: Double, bearing: Double, pitch: Double,
+                                             slack: Double? = nil, bearingSlack: Double? = nil,
+                                             pitchSlack: Double? = nil) -> Bool {
+        let turn = abs((state.bearing - bearing + 540).truncatingRemainder(dividingBy: 360) - 180)
+        return abs(state.zoom - zoom) > (slack ?? 0.1) || turn > (bearingSlack ?? slack ?? 5)
+            || abs(state.pitch - pitch) > (pitchSlack ?? slack ?? 5)
+    }
+
+    private var owedWake: Task<Void, Never>?
+    private var owedWakeAt: TimeInterval?
+
+    /// One wake-up for an owed read; a later camera event that changes when it's due replaces it.
+    private func scheduleOwedWake(at due: TimeInterval, _ work: @escaping @MainActor () -> Void) {
+        if owedWake != nil, owedWakeAt == due { return }
+        owedWake?.cancel()
+        owedWakeAt = due
+        owedWake = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(max(due - (self?.clock() ?? due), 0.01)))
+            guard !Task.isCancelled, let self else { return }
+            self.owedWake = nil
+            self.owedWakeAt = nil
+            work()
+        }
+    }
+
+    private func cancelOwedWake() {
+        owedWake?.cancel()
+        owedWake = nil
+        owedWakeAt = nil
+    }
+
+    /// While gliding: a read at most every 1.5 s, and only once the view has moved 40 pt from
+    /// where the last one was taken (nil: no read yet), or when one is owed (a zoom, turn or
+    /// tilt dropped the last) and the camera has kept its zoom, turn and tilt for 0.3 s, or,
+    /// owed for 3 s, regardless (a heading-up map may never hold still that long).
+    nonisolated static func readsWhileGliding(sinceLast: TimeInterval, movedPoints: Double?,
+                                              owed: Bool = false, steadyFor: TimeInterval = .infinity) -> Bool {
+        guard sinceLast >= 1.5 else { return false }
+        if owed { return steadyFor >= 0.3 || sinceLast >= 3 || (movedPoints ?? .infinity) >= 40 }
+        return (movedPoints ?? .infinity) >= 40
+    }
+
+    private var aboveHeldPitch = false
+
+    /// Tilted past `maxHeldPitch`: a read in flight (or answered but not yet delivered) is
+    /// dropped whatever the glide tolerance, since no ground it saw vouches for fill-ins now.
+    /// Back at or below it, a fresh read is owed wherever the centre is.
+    func pitchChanged(to pitch: Double) {
+        let above = pitch > Self.maxHeldPitch
+        if above { invalidate() }
+        if aboveHeldPitch, !above { owesRead = true }
+        aboveHeldPitch = above
+    }
+
+    /// The style reloaded or the reader went away: everything pending (a read, an owed wake-up)
+    /// is dropped, and the next read starts from nothing.
+    func reset() {
+        lifecycle += 1
+        invalidate()
+        cancelOwedWake()
+        latestContext = nil
+        owesRead = false
+        answered = nil
+        answers += 1
+        staleReported = false
+        retries = 0
+        deferredSince = nil
+        pendingRetry = nil
+    }
+
+    /// Retries of a failed read at a camera that hasn't moved since, so one transient failure
+    /// can't leave the fill-ins away on a still map (no idle comes, and a follow camera that
+    /// holds its shape has no reason to read again). At most `maxRetries`, `retryDelay` doubling.
+    nonisolated static let maxRetries = 3
+    var retryDelay: TimeInterval = 1
+    private var retries = 0
+    private var retryTask: Task<Void, Never>?
+    private var pendingRetry: (@MainActor () -> Void)?
+
+    private func scheduleRetry(_ again: (@MainActor () -> Void)?) {
+        guard let again, retries < Self.maxRetries else { return }
+        let delay = retryDelay * pow(2, Double(retries))
+        retries += 1
+        retryTask?.cancel()
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.retryTask = nil
+            again()
+        }
+    }
+
+    private func cancelRetry() {
+        retryTask?.cancel()
+        retryTask = nil
+    }
+
+    /// The camera moved or the style changed: a read still out describes a map that's gone,
+    /// and so does a retry of one that failed.
+    func invalidate() {
+        cancelRetry()
+        cancelPendingFrameRead()
+        dropInFlight()
+    }
+
+    /// Just the query out (its camera no longer matches), not a read still waiting to be sent.
+    func dropInFlight() {
+        guard let cancel = cancelPending else { return }
+        cancelPending = nil
+        generation += 1
+        cancel()
+    }
+
+    /// `isRetry`: the same camera trying again after a failure (`scheduleRetry`); any other read
+    /// is a new camera and starts the retry count afresh.
+    func read(from map: MapboxMap, size: CGSize, style: String, report: Report?, isRetry: Bool = false) {
+        if !isRetry { retries = 0 }
+        // The follow path's cadence counts from when a read is actually sent.
+        lastMovingRead = clock()
+        let life = lifecycle
+        let camera = map.cameraState
+        lastReadCenter = camera.center
+        lastReadZoom = camera.zoom
+        lastReadBearing = camera.bearing
+        lastReadPitch = camera.pitch
+        owesRead = false
+        cancelOwedWake()
+        // The street search's own reach (`StreetPlacesViewModel.cameraChanged`), measured the
+        // way `reportCamera` measures it.
+        let distance = MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude, height: size.height)
+        let view = CGRect(origin: .zero, size: size)
+        let held = Self.heldGround(in: size, pitch: camera.pitch)
+        func ground(_ rect: CGRect?) -> [CLLocationCoordinate2D] {
+            guard let rect else { return [] }
+            return [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                    CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)].map { map.coordinate(for: $0) }
+        }
+        let reach = MapboxCameraBridge.zoom(distance: StreetPlacesViewModel.maxCameraDistance, latitude: camera.center.latitude,
+                                            height: size.height)
+        read(distance: distance, bearing: camera.bearing, pitch: camera.pitch, zoom: camera.zoom, reachZoom: reach,
+             style: style, report: report,
+             // The live camera when it fires (a newer read, a gesture or a reset cancels it first).
+             retry: { [weak self, weak map] in
+                 guard let self, let map, self.lifecycle == life else { return }
+                 self.readWhenDrawn(from: map, size: size, style: style, report: report, isRetry: true)
+             },
+             corners: { ground(held) },
+             // Everything the labels were read over: tilted past 60° the top reaches the horizon.
+             viewed: { ground(camera.pitch <= 60 ? view : held) },
+             query: { done in
+                 // Standard names places in two featuresets: its POIs, and the landmark buildings
+                 // Explore draws as icons (a library, a tower) that Apple also lists. Both are sent
+                 // in the same call, so both describe the same ground (the read's), and reported
+                 // together once both are back.
+                 let reads = MapboxQueryPair()
+                 reads.first = map.queryRenderedFeatures(with: view, featureset: .standardPoi) { result in
+                     reads.pois = result.map { pois in
+                         pois.compactMap { poi -> StreetPlaceStyle.BaseLabel? in
+                             guard let name = poi.name, !name.isEmpty else { return nil }
+                             return StreetPlaceStyle.BaseLabel(name: name, coordinate: poi.coordinate, category: poi.maki)
+                         }
+                     }
+                     reads.finish(done)
+                 }
+                 reads.second = map.queryRenderedFeatures(with: view, featureset: .standardLandmarkIcons) { result in
+                     reads.landmarks = result.map { landmarks in
+                         landmarks.compactMap { landmark -> StreetPlaceStyle.BaseLabel? in
+                             guard let name = landmark.name, !name.isEmpty,
+                                   let at = Self.anchor(of: landmark.geometry) else { return nil }
+                             return StreetPlaceStyle.BaseLabel(name: name, coordinate: at, isLandmark: true)
+                         }
+                     }
+                     reads.finish(done)
+                 }
+                 return { reads.cancel() }
+             })
+    }
+
+    /// Where a landmark stands: its point, or the middle of its outline.
+    nonisolated static func anchor(of geometry: Geometry) -> CLLocationCoordinate2D? {
+        switch geometry {
+        case let .point(point): return point.coordinates
+        case let .polygon(polygon):
+            guard var ring = polygon.coordinates.first, !ring.isEmpty else { return nil }
+            // A ring ends where it starts: count that corner once.
+            if ring.count > 1, let first = ring.first, let last = ring.last,
+               first.latitude == last.latitude, first.longitude == last.longitude { ring.removeLast() }
+            return CLLocationCoordinate2D(latitude: ring.map(\.latitude).reduce(0, +) / Double(ring.count),
+                                          longitude: ring.map(\.longitude).reduce(0, +) / Double(ring.count))
+        default: return nil
+        }
+    }
+
+    /// Tilted further than this, no ground vouches for fill-ins (`heldGround`), so none show.
+    nonisolated static let maxHeldPitch = 60.0
+
+    /// The part of the view whose labels a read vouches for. Tilted, the top of the screen
+    /// reaches far off where Standard thins its places to a few, so only the nearer part counts;
+    /// tilted further still, even that can reach past the horizon, where there's no ground to
+    /// project, so none does. Kept 30 pt in from the edges, so a shop whose Mapbox label sits
+    /// just off screen (and so went unread) isn't named by Apple until the map settles with it
+    /// in view.
+    nonisolated static func heldGround(in size: CGSize, pitch: Double) -> CGRect? {
+        if pitch > maxHeldPitch { return nil }
+        let view = pitch > 20
+            ? CGRect(x: 0, y: size.height * 0.35, width: size.width, height: size.height * 0.65)
+            : CGRect(origin: .zero, size: size)
+        let inset = view.insetBy(dx: min(30, view.width / 4), dy: min(30, view.height / 4))
+        return inset.isEmpty ? nil : inset
+    }
+
+    /// The read itself, with the map's parts passed in so it can be tested without one.
+    func read(distance: Double, bearing: Double = 0, pitch: Double = 0, zoom: Double = 17, reachZoom: Double = 0,
+              style: String, report: Report?, retry: (@MainActor () -> Void)? = nil,
+              corners: () -> [CLLocationCoordinate2D], viewed: (() -> [CLLocationCoordinate2D])? = nil, query: Query) {
+        invalidate()
+        generation += 1
+        pendingRetry = nil
+        guard let report, distance <= StreetPlacesViewModel.maxCameraDistance else { return }
+        // Kept here, not captured by the answer (which may run off the main actor and can't hold
+        // the map): only this read's answer gets past the generation check to use it.
+        pendingRetry = retry
+        let held = corners()
+        let sent = clock()
+        let seenGround = viewed?() ?? held
+        let area = StreetPlaceStyle.Coverage(corners: held, viewed: seenGround, distance: distance, bearing: bearing,
+                                             pitch: pitch, zoom: zoom, reachZoom: reachZoom, style: style, readAt: sent)
+        let areaWithoutLandmarks = StreetPlaceStyle.Coverage(
+            corners: held, viewed: seenGround, distance: distance, bearing: bearing, pitch: pitch, zoom: zoom,
+            reachZoom: reachZoom, style: style, landmarksRead: false, readAt: sent)
+        let failed = StreetPlaceStyle.Coverage(corners: [], distance: distance, bearing: bearing, pitch: pitch,
+                                               zoom: zoom, reachZoom: reachZoom, style: style, readAt: sent)
+        let mine = generation
+        // Held strongly until the read ends or is dropped: the query lives as long as the map.
+        cancelPending = query { @Sendable result in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard self.generation == mine else { return }
+                    self.cancelPending = nil
+                    // Only a read with ground to vouch for fill-ins sets what's on show; a failed
+                    // or groundless one leaves the earlier baseline (and any report owed on it).
+                    if case .success = result, area.corners.count >= 3 {
+                        self.answers += 1
+                        self.answered = (bearing, pitch)
+                        self.staleReported = false
+                    }
+                    switch result {
+                    case let .success(read):
+                        report(read.labels, read.landmarksRead ? area : areaWithoutLandmarks)
+                        // Only a whole read ends the retries. One whose landmark half failed still
+                        // names what it can, and tries again for the rest (landmark-like Apple
+                        // places wait on it).
+                        if read.landmarksRead { self.retries = 0 } else { self.scheduleRetry(self.pendingRetry) }
+                    case .failure:
+                        report([], failed)
+                        self.scheduleRetry(self.pendingRetry)
+                    }
+                }
+            }
         }
     }
 }
