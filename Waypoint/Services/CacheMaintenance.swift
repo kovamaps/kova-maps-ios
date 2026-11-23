@@ -28,8 +28,8 @@ enum CacheMaintenance {
         // cleared with the rest) or finds its file already gone; it can't load the old file
         // after the open ones were cleared and write it back.
         let opened = DiskCacheRegistry.registeredFileNames
-        await Task.detached(priority: .utility) {
-            guard let caches = cachesDirectory else { return }
+        let clearedIndoorMaps = await Task.detached(priority: .utility) {
+            guard let caches = cachesDirectory else { return false }
             // Caches not opened this launch: their files, by the name `DiskCache` gives them.
             // The photo folder is `PhotoCache`'s, removed by it below.
             let names = (try? FileManager.default.contentsOfDirectory(atPath: caches.path)) ?? []
@@ -38,7 +38,7 @@ enum CacheMaintenance {
             }
             // Indoor floor plans fetched from OpenStreetMap; the ones already drawn this launch
             // stay in memory, the rest load again when the map comes back to them.
-            _ = remove(caches.appendingPathComponent(indoorMapsFolder))
+            return remove(caches.appendingPathComponent(indoorMapsFolder))
         }.value
         // Caches open this launch forget their entries too, and each deletes its own file, so a
         // write one makes after clearing is its own and isn't swept away.
@@ -55,6 +55,7 @@ enum CacheMaintenance {
             deletedLocations().filter { !isEmptyRemnant($0) }.count
         }.value
         var problems: [String] = []
+        if !clearedIndoorMaps { problems.append("Downloaded indoor floor plans couldn't be cleared") }
         if leftover > 0 { problems.append("\(leftover) cached file\(leftover == 1 ? "" : "s") couldn't be removed") }
         if let mapboxError { problems.append("Mapbox's map tiles couldn't be cleared: \(mapboxError)") }
         return problems.isEmpty ? nil : problems.joined(separator: ". ") + "."
