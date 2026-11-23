@@ -137,13 +137,92 @@ app builds them (`mappedPlaces`, gate rows, `floorValues`, `resolvedFloors`):
 - **Ours not at Apple**: an OSM shop, eatery or lounge with no Apple place of that name within
   150 m: closed, renamed, or missing at Apple.
 
-*Interim: JFK and LGA ran on the data before the fixes (split depth 3); the rerun over every
-venue on the rebuilt data is pending the simulator.*
+Run on 2026-11-23 over all 43 venues on the rebuilt data (iPhone 17 simulator, iOS 27.2;
+3,325 MapKit searches, none failed; 85 minutes). The four venues whose floor calibration settles
+(ORD, Brickell City Centre, Mall of America, Columbus Circle) were run again on the final code;
+their numbers didn't change.
 
-| Venue | Apple places | Our places (+gates) | Matched (loose) | Apple-only shops/food | Ours not at Apple | Position > 25 m | Floor disagrees | Dupes | Apple places floored by: twin / stated / room / neighbour / guess |
+**Totals.** Apple: 22,257 places inside the venues. Ours: 3,140 places plus 1,734 gate rows.
+Matched: 2,750 by exact name and 441 loosely. 15,108 Apple places have no twin in OSM; 5,185
+of them are shops or eateries. 740 of our shops, eateries and lounges have no Apple place of
+that name nearby. 733 matches stand more than 25 m apart, 289 of them gates. Address floor
+against our floor: 9 disagree, against 11 under the old numbering rule. 53 duplicate pairs.
+
+How the app floors Apple's places, all venues: 2,603 from an OSM twin, 887 from the address,
+1,352 from the room they stand in, 4,880 from a neighbour within 25 m, 8,470 guessed (the
+venue's main floor, now shown without a floor in the directory), 107 with nothing to go by.
+
+**What the numbers say.**
+
+- **Coverage is Apple's, floors are ours.** OSM names a seventh of what Apple has. The app shows
+  Apple's places regardless; what OSM adds is the floor, and only where it maps the place, the
+  room it is in or a neighbour. Guessed floors are the bulk: 38 % of Apple's places.
+- **Gates sit about 35 m from Apple's, consistently** (MIA 92 of 129, DFW 52, FLL 43, JFK T4):
+  OSM puts `aeroway=gate` at the aircraft stand, Apple at the hold room. Not an error.
+- **Other position gaps.** At ORD most (23 of 36) involve a name Apple has more than once (two
+  Starbucks), matched to the nearer twin. At Mall of America that explains only 15 of 92; 28 of
+  its matches are 100 m or more apart, real candidates for a store mapped in the wrong unit in
+  OSM. The OSM ids are listed below; fixing them needs a look on the ground or at the mall's
+  own directory, not Apple's data.
+- **Floor numbering.** Every off-by-one between an address and OSM had the OSM level equal to
+  the address's number at venues with a floor 0 (ORD ×4, Fulton Center, Hudson Yards, Columbus
+  Circle), against the old rule that such venues count from zero. Fixed by per-venue
+  calibration (section 4); only ORD has enough evidence to settle (its 4 become 2), the others
+  keep the old rule until more of their places are mapped with floors.
+- **Point venues in Manhattan overcount.** Grand Central (1,738), Penn Station (1,025), the Oculus
+  and Brookfield Place search a circle that takes in the streets and office towers around them:
+  their Apple-only counts are mostly not in the station or mall.
+- **Thinnest OSM coverage** (ours against Apple's): SFB and DAB (no places), PBI (5 of 191),
+  Aventura Mall (10 of 1,046: its stores are mapped as unnamed rooms), Port Authority, Jamaica,
+  Macy's, TPA (8 matched of 426).
+- **Best**: Roosevelt Field, Staten Island Mall, Dolphin Mall, ORD, SFO, BOS, Mall of America:
+  most of Apple's stores have a floored OSM twin.
+
+| Venue | Apple places | Our places (+gates) | Matched (loose) | Apple-only shops/food | Ours not at Apple | Position > 25 m | Floor disagrees (old rule) | Dupes | Apple places floored by: twin / stated / room / neighbour / guess |
 |---|---|---|---|---|---|---|---|---|---|
-| JFK | 1129 | 136 (+133) | 134 (31) | 198 | 26 | 72 | 0 | 3 | 125 / 0 / 56 / 312 / 352 |
+| JFK | 1101 | 135 (+133) | 134 (31) | 189 | 26 | 72 | 0 | 2 | 125 / 0 / 56 / 308 / 335 |
 | LGA | 500 | 39 (+80) | 89 (2) | 93 | 2 | 6 | 0 | 0 | 87 / 2 / 0 / 99 / 194 |
+| EWR | 834 | 38 (+101) | 78 (6) | 173 | 0 | 8 | 0 | 2 | 76 / 1 / 0 / 156 / 345 |
+| MCO | 804 | 27 (+113) | 93 (5) | 154 | 0 | 9 | 0 | 3 | 93 / 3 / 56 / 169 / 306 |
+| ATL | 1465 | 32 (+201) | 214 (6) | 304 | 6 | 4 | 0 | 0 | 214 / 0 / 7 / 439 / 375 |
+| LAX | 1228 | 146 (+129) | 157 (15) | 141 | 36 | 19 | 0 | 3 | 154 / 1 / 11 / 257 / 309 |
+| ORD | 971 | 320 (+212) | 269 (58) | 68 | 69 | 36 | 2 (4) | 10 | 264 / 9 / 114 / 258 / 22 |
+| SFO | 425 | 272 (+109) | 171 (22) | 71 | 56 | 34 | 0 | 14 | 162 / 5 / 43 / 156 / 33 |
+| MIA | 984 | 88 (+121) | 157 (14) | 185 | 22 | 100 | 0 | 1 | 156 / 4 / 2 / 159 / 328 |
+| DFW | 1355 | 192 (+165) | 208 (24) | 204 | 52 | 63 | 0 | 3 | 196 / 4 / 0 / 491 / 288 |
+| BOS | 807 | 217 (+110) | 169 (44) | 71 | 52 | 49 | 0 | 3 | 156 / 0 / 248 / 85 / 35 |
+| FLL | 464 | 28 (+67) | 65 (0) | 90 | 0 | 43 | 0 | 1 | 65 / 0 / 0 / 80 / 166 |
+| JAX | 152 | 34 (+20) | 29 (3) | 11 | 7 | 1 | 0 | 5 | 29 / 0 / 0 / 24 / 58 |
+| PBI | 191 | 5 (+32) | 30 (0) | 30 | 0 | 0 | 0 | 1 | 30 / 0 / 0 / 21 / 66 |
+| RSW | 86 | 64 (+28) | 13 (13) | 18 | 24 | 14 | 0 | 2 | 11 / 0 / 0 / 61 / 5 |
+| SFB | 68 | 0 (+16) | 0 (0) | 23 | 0 | 0 | 0 | 0 | 0 / 0 / 0 / 0 / 0 |
+| SRQ | 49 | 21 (+18) | 4 (2) | 17 | 8 | 5 | 0 | 0 | 3 / 0 / 6 / 34 / 6 |
+| PIE | 37 | 19 (+12) | 4 (1) | 13 | 3 | 1 | 0 | 2 | 4 / 0 / 7 / 19 / 7 |
+| DAB | 48 | 0 (+7) | 0 (0) | 9 | 0 | 0 | 0 | 0 | 0 / 0 / 0 / 0 / 0 |
+| TPA | 426 | 57 (+60) | 5 (3) | 81 | 2 | 0 | 0 | 0 | 5 / 0 / 111 / 44 / 132 |
+| Dolphin Mall | 306 | 198 (+0) | 110 (36) | 93 | 51 | 13 | 0 | 0 | 107 / 0 / 13 / 140 / 21 |
+| Dadeland Mall | 308 | 55 (+0) | 41 (10) | 168 | 6 | 3 | 0 | 0 | 41 / 0 / 0 / 103 / 154 |
+| Brickell City Centre | 403 | 53 (+0) | 34 (2) | 142 | 15 | 21 | 1 (1) | 0 | 24 / 14 / 34 / 91 / 239 |
+| International Plaza | 263 | 41 (+0) | 30 (5) | 158 | 6 | 4 | 0 | 0 | 28 / 0 / 5 / 69 / 137 |
+| Altamonte Mall | 440 | 52 (+0) | 35 (11) | 195 | 12 | 9 | 0 | 0 | 34 / 6 / 70 / 78 / 227 |
+| Aventura Mall | 1046 | 10 (+0) | 6 (4) | 500 | 3 | 4 | 0 | 0 | 6 / 13 / 375 / 1 / 607 |
+| Mall of America | 516 | 274 (+0) | 159 (29) | 221 | 102 | 92 | 1 (1) | 0 | 121 / 14 / 26 / 212 / 143 |
+| King of Prussia | 528 | 75 (+0) | 56 (6) | 287 | 16 | 7 | 0 | 0 | 52 / 1 / 0 / 173 / 248 |
+| Grand Central | 1738 | 21 (+0) | 9 (9) | 266 | 3 | 11 | 0 | 0 | 7 / 230 / 32 / 235 / 1230 |
+| Oculus | 515 | 33 (+0) | 13 (5) | 120 | 13 | 6 | 0 | 0 | 12 / 89 / 0 / 98 / 243 |
+| Brookfield Place | 494 | 14 (+0) | 7 (4) | 81 | 3 | 1 | 0 | 0 | 7 / 167 / 1 / 11 / 263 |
+| Fulton Center | 213 | 9 (+0) | 6 (0) | 43 | 0 | 1 | 1 (1) | 0 | 6 / 26 / 0 / 95 / 56 |
+| Penn Station | 1025 | 33 (+0) | 11 (8) | 246 | 14 | 12 | 0 | 0 | 9 / 128 / 6 / 259 / 619 |
+| Moynihan Train Hall | 43 | 22 (+0) | 11 (2) | 10 | 8 | 9 | 0 | 0 | 6 / 2 / 0 / 8 / 26 |
+| Port Authority | 396 | 9 (+0) | 1 (1) | 102 | 5 | 0 | 0 | 0 | 1 / 27 / 0 / 21 / 347 |
+| Hudson Yards | 268 | 18 (+0) | 12 (1) | 113 | 2 | 4 | 1 (1) | 0 | 11 / 33 / 0 / 109 / 78 |
+| Staten Island Mall | 279 | 194 (+0) | 126 (24) | 68 | 51 | 27 | 0 | 0 | 118 / 0 / 90 / 30 / 18 |
+| Roosevelt Field | 382 | 226 (+0) | 158 (16) | 100 | 51 | 17 | 0 | 0 | 151 / 0 / 15 / 79 / 86 |
+| Newport Centre | 346 | 12 (+0) | 7 (13) | 61 | 3 | 12 | 1 (1) | 0 | 7 / 28 / 24 / 9 / 274 |
+| Jamaica Station | 101 | 4 (+0) | 0 (1) | 47 | 1 | 1 | 0 | 0 | 0 / 4 / 0 / 10 / 85 |
+| Atlantic Terminal | 197 | 8 (+0) | 4 (3) | 73 | 0 | 5 | 0 | 0 | 2 / 21 / 0 / 53 / 119 |
+| Macy's Herald Square | 230 | 2 (+0) | 0 (0) | 96 | 1 | 0 | 0 | 0 | 0 / 43 / 0 / 1 / 186 |
+| Columbus Circle | 225 | 43 (+0) | 25 (2) | 50 | 9 | 10 | 2 (2) | 1 | 23 / 12 / 0 / 135 / 54 |
 
 - **JFK**
   - 39 m from Apple's: our gate:4085519259 “B38”
@@ -156,7 +235,6 @@ venue on the rebuilt data is pending the simulator.*
   - 38 m from Apple's: our gate:4085507327 “B30”
   - duplicate: Restroom — osm:11104747056 and osm:4109992502, 19 m apart
   - duplicate: Elevator — osm:10570387347 and osm:10570387355, 24 m apart
-  - duplicate: Restroom — osm:11009135681 and osm:11009135683, 8 m apart
   - ours, not at Apple (closed or renamed?): Boulevard Bistro, La Brea Bakery, The Stacks, Camden Food Co., Turkish airways lounge, Korean  Lounge, TREA+, Lego, XpresSpa, XpresRecover, DFS Duty Free, Brooks Brothers …
 
 - **LGA**
@@ -167,6 +245,378 @@ venue on the rebuilt data is pending the simulator.*
   - 64 m from Apple's: our osm:11059543340 “Delta Sky Club”
   - 67 m from Apple's: our osm:7613111258 “Dunkin'”
   - ours, not at Apple (closed or renamed?): The Queen’s Corner, Sweetleaf Coffee Roasters
+
+- **EWR**
+  - 142 m from Apple's: our gate:10559608086 “A26”
+  - 45 m from Apple's: our gate:10559608090 “A24”
+  - 33 m from Apple's: our gate:10559608092 “A23”
+  - 62 m from Apple's: our gate:10559608094 “A22”
+  - 42 m from Apple's: our gate:10559608088 “A25”
+  - 29 m from Apple's: our gate:2401095538 “B68”
+  - 44 m from Apple's: our gate:2401095442 “B60”
+  - 25 m from Apple's: our gate:662007434 “C83”
+  - duplicate: Elevator — osm:10559608047 and osm:12219640437, 20 m apart
+  - duplicate: Elevator — osm:10559608049 and osm:12219640437, 17 m apart
+
+- **MCO**
+  - 111 m from Apple's: our osm:13469755336 “Starbucks”
+  - 102 m from Apple's: our osm:13469755337 “Starbucks”
+  - 52 m from Apple's: our osm:13469755337 “Starbucks”
+  - 56 m from Apple's: our osm:13469755337 “Starbucks”
+  - 37 m from Apple's: our osm:13469755337 “Starbucks”
+  - 30 m from Apple's: our gate:4661289167 “Gate 4”
+  - 39 m from Apple's: our gate:4661289168 “Gate 6”
+  - 35 m from Apple's: our gate:4661289403 “Gate 25”
+  - duplicate: Elevator — osm:11040030164 and osm:11040030181, 21 m apart
+  - duplicate: Elevator — osm:11040030164 and osm:11040030185, 21 m apart
+  - duplicate: Elevator — osm:11040030168 and osm:11040030173, 21 m apart
+
+- **ATL**
+  - 38 m from Apple's: our gate:7034630332 “E1”
+  - 25 m from Apple's: our gate:7034679063 “T16”
+  - 28 m from Apple's: our gate:2924175957 “E34”
+  - 26 m from Apple's: our gate:7034630334 “E3”
+  - ours, not at Apple (closed or renamed?): Admirals Club, Gordon Biersch Brewery Restaurant, The Beauty Lounge, Proof of the Pudding, Brookstone, Z Market
+
+- **LAX**
+  - 29 m from Apple's: our osm:13307072252 “Treat me Sweet”
+  - 99 m from Apple's: our osm:5338488654 “Starbucks”
+  - 32 m from Apple's: our gate:3268466358 “75A”
+  - 34 m from Apple's: our osm:13307072602 “Emirates Lounge”
+  - 84 m from Apple's: our osm:13307072602 “Emirates Lounge”
+  - 43 m from Apple's: our gate:13001956105 “Gate 61”
+  - 26 m from Apple's: our gate:3268466373 “Gate 131”
+  - 106 m from Apple's: our osm:13307072277 “Star Alliance Lounge”
+  - duplicate: Restroom — osm:3448133717 and osm:13307072238, 19 m apart
+  - duplicate: Elevator — osm:9976740315 and osm:9976740316, 21 m apart
+  - duplicate: Restroom — osm:10563199877 and osm:10563199878, 21 m apart
+  - ours, not at Apple (closed or renamed?): Duty Free, Centurion Lounge, Duty Free, CNN Newsstand Los Angeles, The Hollywood Reporter, Fan Shop, Burberry, Gucci, KAL Lounge, Playa Vista, To Centurion Lounge, oneWorld Alliance Lounge …
+
+- **ORD**
+  - 112 m from Apple's: our osm:6419715442 “Hudson News”
+  - 94 m from Apple's: our osm:6419715442 “Hudson News”
+  - 143 m from Apple's: our osm:6321771532 “Hudson”
+  - 141 m from Apple's: our osm:6321771532 “Hudson”
+  - 34 m from Apple's: our osm:2322673317 “"Nuts on Clark"”
+  - 67 m from Apple's: our osm:2322673352 “Starbucks”
+  - 133 m from Apple's: our osm:2322413115 “Brookstone”
+  - 89 m from Apple's: our osm:12793911315 “Air France”
+  - floor disagrees with its stated address: our osm:6071623298
+  - floor disagrees with its stated address: our osm:6391409138
+  - duplicate: Restroom — osm:682399129 and osm:682399130, 24 m apart
+  - duplicate: Restroom — osm:682476626 and osm:682476627, 18 m apart
+  - duplicate: Restroom — osm:682587963 and osm:682587964, 18 m apart
+  - duplicate: Restroom — osm:682587995 and osm:682587996, 19 m apart
+  - duplicate: Restroom — osm:682588016 and osm:682588018, 17 m apart
+  - ours, not at Apple (closed or renamed?): Goose Island, Home Run Inn, Hudson News, Half Moon Empanadas, Cubs Bar & Grill, Argo Tea, Hudson News, ICE Dishes and Drinks, McDonald's, Argo Tea, Hudson Nonstop, The Field Museum Store …
+
+- **SFO**
+  - 25 m from Apple's: our osm:1072444849 “Valencia St.”
+  - 33 m from Apple's: our osm:1072444856 “Gott's Roadside”
+  - 43 m from Apple's: our gate:8132837733 “B20”
+  - 29 m from Apple's: our gate:8132837732 “B19”
+  - 60 m from Apple's: our gate:8132837731 “B27”
+  - 38 m from Apple's: our osm:1162386900 “Gateside Market”
+  - 63 m from Apple's: our gate:6883873644 “B21”
+  - 31 m from Apple's: our osm:9508266006 “Black Point Cafe”
+  - duplicate: Restroom — osm:1165017651 and osm:1165017657, 19 m apart
+  - duplicate: Restroom — osm:9508266007 and osm:9508266008, 15 m apart
+  - duplicate: Restroom — osm:9508266008 and osm:9508266009, 17 m apart
+  - duplicate: Elevator — osm:10079956957 and osm:10079956987, 20 m apart
+  - duplicate: Restroom — osm:1162386925 and osm:1162386926, 18 m apart
+  - ours, not at Apple (closed or renamed?): Coach, New Stand, DFS Duty Free, Roasting Plant Coffee, Sky Terrace Cafe, TripTel, Drake's Brewing Co., DFS Watches, Saint Laurent, Burberry, The Manufactory, British Airways lounge …
+
+- **MIA**
+  - 41 m from Apple's: our gate:3342088835 “F18”
+  - 40 m from Apple's: our gate:2874230485 “G19”
+  - 35 m from Apple's: our gate:2874230477 “G16”
+  - 43 m from Apple's: our gate:2874230472 “G15”
+  - 45 m from Apple's: our gate:2874230473 “G10”
+  - 38 m from Apple's: our gate:2874230482 “G11”
+  - 33 m from Apple's: our gate:2874230487 “G8”
+  - 31 m from Apple's: our gate:1244362476 “H15”
+  - duplicate: Elevator — osm:10570222500 and osm:12847642818, 18 m apart
+  - ours, not at Apple (closed or renamed?): Guava and Java, Guava and Java, Quiznos, Tous, DFA, My Ceviche, Penguin, Fig and Fennel, Miami Inter CF, Books and Books, Corona Express, Juan Valdez Café …
+
+- **DFW**
+  - 45 m from Apple's: our gate:5943936738 “E31”
+  - 47 m from Apple's: our gate:4130873007 “E15”
+  - 45 m from Apple's: our gate:6538220033 “E14”
+  - 27 m from Apple's: our gate:9708475328 “D1”
+  - 34 m from Apple's: our gate:9708475327 “D2”
+  - 39 m from Apple's: our gate:6538220008 “E4”
+  - 32 m from Apple's: our gate:6538220052 “E2”
+  - 59 m from Apple's: our gate:6538220045 “E5”
+  - duplicate: Starbucks — osm:4612592668 and osm:4612592911, 24 m apart
+  - duplicate: Elevator — osm:10076713661 and osm:10076713663, 19 m apart
+  - duplicate: Starbucks — osm:3516114653 and osm:9216847294, 19 m apart
+  - ours, not at Apple (closed or renamed?): Pizzavino, Duty Free, Simply Books, CRÚ Food & Wine Bar, Stampede 66 Express, Reata Grill, Starbucks, Aveda, MAC Cosmetics, Sunglass Icon, Shinsei, Cool River Cafe …
+
+- **BOS**
+  - 77 m from Apple's: our gate:2687238421 “A13”
+  - 100 m from Apple's: our osm:4757969681 “Hudson News”
+  - 32 m from Apple's: our osm:4971417647 “Bank of America”
+  - 32 m from Apple's: our osm:13321821733 “United Club”
+  - 32 m from Apple's: our osm:2687238427 “NewsLink”
+  - 38 m from Apple's: our osm:1219851170 “Delta Sky Club - Gate A18”
+  - 35 m from Apple's: our osm:2687238417 “Boston Bruins”
+  - 29 m from Apple's: our osm:4757957508 “Starbucks”
+  - duplicate: Hudson — osm:5380535022 and osm:5380557021, 17 m apart
+  - duplicate: Restroom — osm:5380572922 and osm:9325687269, 16 m apart
+  - duplicate: Restroom — osm:1249779052 and osm:1249779054, 20 m apart
+  - ours, not at Apple (closed or renamed?): Legal Sea Foods, Hudson, Samuel Adams Brewhouse, Ozone, Temazcal Tacos & Tortas, Hudson, Hudson, InMotion, Dunkin', Ink by Hudson, 5th & Sunset Luxury Eyewear, Au Bon Pain …
+
+- **FLL**
+  - 31 m from Apple's: our gate:3395638169 “F10”
+  - 40 m from Apple's: our gate:3395638170 “F9”
+  - 34 m from Apple's: our gate:3395638168 “F8”
+  - 26 m from Apple's: our gate:3395638166 “F2”
+  - 39 m from Apple's: our gate:3395638167 “F4”
+  - 33 m from Apple's: our gate:3395638173 “F3”
+  - 40 m from Apple's: our gate:3395638165 “F6”
+  - 27 m from Apple's: our gate:3395638171 “F5”
+  - duplicate: Restroom — osm:5269856803 and osm:8270647031, 19 m apart
+
+- **JAX**
+  - 122 m from Apple's: our osm:4823139902 “Starbucks”
+  - duplicate: Restroom — osm:4600333436 and osm:4823139897, 22 m apart
+  - duplicate: Restroom — osm:4600333437 and osm:4600333438, 21 m apart
+  - duplicate: Restroom — osm:4823139898 and osm:4823139899, 20 m apart
+  - duplicate: Restroom — osm:4823139900 and osm:4823139901, 21 m apart
+  - duplicate: Elevator — osm:11778632917 and osm:12882726739, 21 m apart
+  - ours, not at Apple (closed or renamed?): River City Travel Mart, Firehouse Subs, PGA Tour Shops, Riverside Walk, Southern Grounds, The Catwalk, The Verdi Market
+
+- **PBI**
+  - duplicate: Elevator — osm:11639620172 and osm:11639620173, 19 m apart
+
+- **RSW**
+  - 72 m from Apple's: our osm:3646879846 “American Airlines”
+  - 28 m from Apple's: our osm:3646879803 “Palm City Market”
+  - 105 m from Apple's: our osm:3649443082 “Concourse D TSA Security Screening”
+  - 54 m from Apple's: our osm:3646879820 “Quiznos”
+  - 27 m from Apple's: our osm:3646879843 “United Airlines”
+  - 55 m from Apple's: our osm:3646879847 “Delta Airlines”
+  - 114 m from Apple's: our osm:3646879841 “Air Canada”
+  - 54 m from Apple's: our osm:3646879824 “Coastal News”
+  - duplicate: Restroom — osm:3649840771 and osm:3649840772, 19 m apart
+  - duplicate: Restroom — osm:3646879793 and osm:3646879794, 18 m apart
+  - ours, not at Apple (closed or renamed?): PGA Shop, Tropical Expressions, Dunkin', The Beaches Travelmart, Southwest Airlines, Great American Bagels, Island Paradise, Great American Bagel, Books & Sanibel Bean, Starbucks, Comfort Zone, The Beaches Travelmart …
+
+- **SRQ**
+  - 45 m from Apple's: our osm:9550976521 “Budget”
+  - 27 m from Apple's: our osm:1953651982 “Dewars Clubhouse”
+  - 62 m from Apple's: our osm:5474296673 “Alamo”
+  - 64 m from Apple's: our osm:5474296672 “National”
+  - 62 m from Apple's: our osm:1155575430 “Gulf Coast Express”
+  - ours, not at Apple (closed or renamed?): Dunkin', Starbucks, Gulf Breeze, Restaurant and Bar, CNBC Store SRQ, Kona Brewery, Jimmy John's, Dunkin', Anna Maria Oyster Bar
+
+- **PIE**
+  - 58 m from Apple's: our osm:1572271535 “Mazzaro's Italian Market”
+  - duplicate: Restroom — osm:1178026855 and osm:1195896319, 16 m apart
+  - duplicate: Enterprise — osm:1572271523 and osm:1572271524, 19 m apart
+  - ours, not at Apple (closed or renamed?): Sand and Sky Shoppe, The District Pub, Hudson
+
+- **TPA**
+  - ours, not at Apple (closed or renamed?): Beers Of The World, Delta Sky Club
+
+- **Dolphin Mall**
+  - 78 m from Apple's: our osm:12961687213 “Nicole Lee”
+  - 32 m from Apple's: our osm:12961587027 “Fragrance Market”
+  - 40 m from Apple's: our osm:6819328524 “Starbucks”
+  - 95 m from Apple's: our osm:12961587021 “Aldo”
+  - 96 m from Apple's: our osm:12961587021 “Aldo”
+  - 85 m from Apple's: our osm:11969044352 “Lids”
+  - 29 m from Apple's: our osm:1282621757 “Saks Off 5th”
+  - 40 m from Apple's: our osm:1282621766 “Burlington”
+  - ours, not at Apple (closed or renamed?): GameStop, Gap, Metropol Restaurant And Bar, Racing Miami, Envy, Aeropostale, Kay Jewelers, Baya, Torrid, Cilantro Fresh Mex, Charleys Philly Steaks, Ross …
+
+- **Dadeland Mall**
+  - 32 m from Apple's: our osm:12466215151 “west elm”
+  - 57 m from Apple's: our osm:12197880108 “Luli Fama Miami”
+  - 45 m from Apple's: our osm:9397969496 “JCPenney”
+  - ours, not at Apple (closed or renamed?): Starbucks, Steps New York, Chicken Guy!, UDON, Carrot Express, Rolex
+
+- **Brickell City Centre**
+  - 122 m from Apple's: our osm:11214375083 “Rhone”
+  - 42 m from Apple's: our osm:1178593088 “Saks Fifth Avenue”
+  - 52 m from Apple's: our osm:11214375098 “Ted Baker”
+  - 141 m from Apple's: our osm:1179066266 “Nike”
+  - 28 m from Apple's: our osm:11214375089 “Domain”
+  - 27 m from Apple's: our osm:11214375108 “Häagen-Dazs”
+  - 76 m from Apple's: our osm:11214375106 “Roy de France”
+  - 58 m from Apple's: our osm:11214375097 “Warby Parker”
+  - floor disagrees with its stated address: our osm:11214375088
+  - ours, not at Apple (closed or renamed?): Tumi, Azulu, Privé Porter, Apple Store, Jo Malone, Ché by Chelsey, Diptyque', Aesop, INTERMIX, Santa Maria Novella, Lululemon, Victoria's Secret …
+
+- **International Plaza**
+  - 121 m from Apple's: our osm:13988266517 “Robert Graham”
+  - 29 m from Apple's: our osm:524312554 “Dillard's”
+  - 26 m from Apple's: our osm:13338492682 “Blind Tiger”
+  - 107 m from Apple's: our osm:13988266516 “Vineyard Vines”
+  - ours, not at Apple (closed or renamed?): Build-A-Bear Workshop, Britto, AS Revival, Body and Sole Massage, Peloton, Diamond Nails and Lashes
+
+- **Altamonte Mall**
+  - 35 m from Apple's: our osm:1093360123 “Journeys Kidz”
+  - 30 m from Apple's: our osm:1093338157 “Shoe Carnival”
+  - 29 m from Apple's: our osm:1093338144 “David's Bridal”
+  - 45 m from Apple's: our osm:1093360092 “Sunglass Hut”
+  - 31 m from Apple's: our osm:1093360104 “JCPenney”
+  - 142 m from Apple's: our osm:1093360107 “Buckle”
+  - 27 m from Apple's: our osm:1093360109 “Champs Sports”
+  - 77 m from Apple's: our osm:1093360092 “Sunglass Hut”
+  - ours, not at Apple (closed or renamed?): Things Remembered, Aeropostale, GNC, Forever 21, Sunelli, Mr. Pet, T-Mobile, Emmanuel Mensware, H & Q Jewelers, Lovisa, AT&T, Monaco Heritage
+
+- **Aventura Mall**
+  - 40 m from Apple's: our osm:729423150 “Bloomingdales”
+  - 26 m from Apple's: our osm:729423146 “Nordstrom”
+  - 45 m from Apple's: our osm:729423146 “Nordstrom”
+  - 29 m from Apple's: our osm:729423147 “JCPenney”
+  - ours, not at Apple (closed or renamed?): AMC Theaters, Macy's, Ladurée - Aventura
+
+- **Mall of America**
+  - 86 m from Apple's: our osm:5739829638 “Famous Footwear”
+  - 89 m from Apple's: our osm:5739829703 “Sunglass Hut”
+  - 58 m from Apple's: our osm:5739830152 “UGG”
+  - 42 m from Apple's: our osm:5739829635 “Cadillac Ranch”
+  - 33 m from Apple's: our osm:5739829633 “Noodles & Company”
+  - 31 m from Apple's: our osm:5739830149 “Madewell”
+  - 47 m from Apple's: our osm:5739830046 “Brighton Collectibles”
+  - 105 m from Apple's: our osm:5739830055 “Carter's”
+  - floor disagrees with its stated address: our osm:5739830184
+  - ours, not at Apple (closed or renamed?): Holiday, MOA Transit Station, Huntington Bank Rotunda, Paddle North, Ruby Thai Cuisine, A&W, Baking Betty's, Love From Minnesota, I Love Minnesota, Lids, L.A. Nails, Sunglass Hut …
+
+- **King of Prussia**
+  - 95 m from Apple's: our osm:6618563921 “Intimissimi”
+  - 42 m from Apple's: our osm:11993052279 “Dick's Sporting Goods”
+  - 121 m from Apple's: our osm:6618563917 “Auntie Anne's”
+  - 51 m from Apple's: our osm:11993052276 “Primark”
+  - 74 m from Apple's: our osm:6618563919 “Abercrombie & Fitch”
+  - 41 m from Apple's: our osm:6618563923 “Sunglass Hut”
+  - 67 m from Apple's: our osm:9153322355 “Lids”
+  - ours, not at Apple (closed or renamed?): Starbucks, Rigby & Peller, Boss, Forever 21, Torrid, AT&T, Apple Store, Shake Shack, Pink's Hot Dogs, Gap Kids, Bose, Lolli and Pops …
+
+- **Grand Central**
+  - 76 m from Apple's: our osm:473560414 “Zaro's Family Bakery”
+  - 32 m from Apple's: our osm:13370072999 “Melba's American Comfort Food.”
+  - 119 m from Apple's: our osm:6615147359 “Grand Central”
+  - 147 m from Apple's: our osm:473560416 “Metro-North Railroad”
+  - 54 m from Apple's: our osm:473560414 “Zaro's Family Bakery”
+  - 34 m from Apple's: our osm:6615147359 “Grand Central”
+  - 146 m from Apple's: our osm:6615147359 “Grand Central”
+  - 47 m from Apple's: our osm:4035588419 “Shake Shack”
+  - ours, not at Apple (closed or renamed?): MTA Metro-North, Apple Store, Grand Central, Amazon Go
+
+- **Oculus**
+  - 54 m from Apple's: our osm:6422403985 “Under Armour”
+  - 31 m from Apple's: our osm:10281405382 “Épicerie Boulud”
+  - 29 m from Apple's: our osm:4397706291 “Eataly”
+  - 44 m from Apple's: our osm:1279337146 “World Trade Center”
+  - 102 m from Apple's: our osm:1279337146 “World Trade Center”
+  - 103 m from Apple's: our osm:10281405384 “Karma and Luck”
+  - ours, not at Apple (closed or renamed?): Michele Lopeiore, John Varvatos, Stuart Weltzman, Venus et Fleur, London Jewelers, Kingdom Of Sweets, COS, Kate Spade New York, The Canvas, Cole Haan, Rebag, Casper …
+
+- **Brookfield Place**
+  - 26 m from Apple's: our osm:311311054 “Hudson Eats”
+  - ours, not at Apple (closed or renamed?): Dig, Dos Dorros, Mah Ze Dahr
+
+- **Fulton Center**
+  - 33 m from Apple's: our osm:6121853241 “Shake Shack”
+  - floor disagrees with its stated address: our osm:6121853241
+
+- **Penn Station**
+  - 67 m from Apple's: our osm:12947494289 “Cha Cha Matcha”
+  - 45 m from Apple's: our osm:10000660281 “Vesuvio”
+  - 36 m from Apple's: our osm:12947534826 “La Durée”
+  - 34 m from Apple's: our osm:12947534827 “Davey’s Ice Cream”
+  - 141 m from Apple's: our osm:11865529110 “Starbucks”
+  - 51 m from Apple's: our osm:11865426867 “Chick-fil-A”
+  - 27 m from Apple's: our osm:11865529110 “Starbucks”
+  - 37 m from Apple's: our osm:12323976457 “Mas Tacos”
+  - ours, not at Apple (closed or renamed?): Pizza Suprema, Magnolia Bakery, 4 Boy 99¢ Pizza, Threes Brewing, Maman, H&H Bagels, Burger Joint, Chopt, Raising Cane's, Pastrami Queen, Alidoro, Yono Sushi …
+
+- **Moynihan Train Hall**
+  - 93 m from Apple's: our osm:10000660263 “Threes Brewing”
+  - 66 m from Apple's: our osm:10000660278 “Chopt”
+  - 58 m from Apple's: our osm:12947498608 “Pastrami Queen”
+  - 58 m from Apple's: our osm:12947498611 “Yono Sushi”
+  - 112 m from Apple's: our osm:12947498609 “Alidoro”
+  - 124 m from Apple's: our osm:9556861354 “Magnolia Bakery”
+  - 70 m from Apple's: our osm:10000660267 “Duane Reade”
+  - 30 m from Apple's: our osm:10000660273 “Moynihan Food Hall”
+  - ours, not at Apple (closed or renamed?): Blue Bottle Coffee, Jacob’s Pickles, Maman, H&H Bagels, Vesuvio, Cha Cha Matcha, The Corner Deli;La Esquina, Amtrak Metropolitan Lounge
+
+- **Port Authority**
+  - ours, not at Apple (closed or renamed?): Beer Authority, The Times Eatery, Chick-fil-A, Burger Mania, Fushimi Times Square
+
+- **Hudson Yards**
+  - 27 m from Apple's: our osm:10995386326 “Louis Vuitton”
+  - 65 m from Apple's: our osm:6407373286 “Mercado Little Spain”
+  - 33 m from Apple's: our osm:10995386321 “Shake Shack”
+  - 26 m from Apple's: our osm:9719135038 “Muji”
+  - floor disagrees with its stated address: our osm:7674767845
+  - ours, not at Apple (closed or renamed?): Kenzo, Kamasu By Kissaki
+
+- **Staten Island Mall**
+  - 45 m from Apple's: our osm:904206131 “Lidl”
+  - 37 m from Apple's: our osm:904436302 “JCPenney”
+  - 29 m from Apple's: our osm:904436302 “JCPenney”
+  - 106 m from Apple's: our osm:904169946 “Cosmo”
+  - 113 m from Apple's: our osm:8512192852 “Auntie Anne's”
+  - 131 m from Apple's: our osm:904169954 “Foot Locker”
+  - 61 m from Apple's: our osm:904169966 “Dave & Buster's”
+  - 25 m from Apple's: our osm:904169985 “Apple Staten Island”
+  - ours, not at Apple (closed or renamed?): Mon Cheri, Waffles N Crȇpes, Picture People, H&M, Against All Odds, Charleys Philly Steaks, Rȇver, Popeyes, Aeropostale, Chico's, Charlotte Russe, LED Neon Signs by Lightlab …
+
+- **Roosevelt Field**
+  - 81 m from Apple's: our osm:8783488123 “Adidas”
+  - 127 m from Apple's: our osm:12342378329 “Kara New York”
+  - 89 m from Apple's: our osm:12342378333 “GOAT USA”
+  - 106 m from Apple's: our osm:12344541976 “Roosevelt Field Dental”
+  - 59 m from Apple's: our osm:12344541977 “ClawCADE”
+  - 103 m from Apple's: our osm:12342378377 “Zagg”
+  - 118 m from Apple's: our osm:12342378340 “The North Face”
+  - 97 m from Apple's: our osm:12342378342 “Apple”
+  - ours, not at Apple (closed or renamed?): Dining District, Forever 21, LGX, Auntie Anne's, LensCrafters, MAC Cosmetics, Auntie Anne's, Hallmark, Kiehl's, Lego, A Sneaker City, minimL …
+
+- **Newport Centre**
+  - 114 m from Apple's: our osm:1293095286 “Newport”
+  - 54 m from Apple's: our osm:632347279 “LensCrafters”
+  - 63 m from Apple's: our osm:1293095286 “Newport”
+  - 69 m from Apple's: our osm:1293095286 “Newport”
+  - 69 m from Apple's: our osm:1293095286 “Newport”
+  - 97 m from Apple's: our osm:1293095286 “Newport”
+  - 65 m from Apple's: our osm:1293095286 “Newport”
+  - 65 m from Apple's: our osm:1293095286 “Newport”
+  - floor disagrees with its stated address: our osm:632347279
+  - ours, not at Apple (closed or renamed?): Kings of Kobe, Diamond Hut Jewlers, The Body Shop
+
+- **Jamaica Station**
+  - 91 m from Apple's: our osm:6624448793 “Jamaica”
+  - ours, not at Apple (closed or renamed?): Pizzería Cocoluah
+
+- **Atlantic Terminal**
+  - 46 m from Apple's: our osm:7087064771 “Atlantic Terminal”
+  - 69 m from Apple's: our osm:11152071680 “Wetzel's Pretzels”
+  - 61 m from Apple's: our osm:11152071680 “Wetzel's Pretzels”
+  - 42 m from Apple's: our osm:5106080553 “Atlantic Avenue–Barclays Center”
+  - 116 m from Apple's: our osm:11152084762 “Starbucks”
+
+- **Macy's Herald Square**
+  - ours, not at Apple (closed or renamed?): Hairroin Salon
+
+- **Columbus Circle**
+  - 44 m from Apple's: our osm:3248816726 “H&M”
+  - 44 m from Apple's: our osm:13231885813 “La Maison du Chocolat”
+  - 63 m from Apple's: our osm:10552745600 “BOGGI Milano”
+  - 52 m from Apple's: our osm:6392122786 “Dizzy’s Club”
+  - 33 m from Apple's: our osm:13231885812 “Therabody”
+  - 34 m from Apple's: our osm:6422307085 “Tartinery”
+  - 63 m from Apple's: our osm:999526102 “Whole Foods Market”
+  - 29 m from Apple's: our osm:3932353664 “Masa”
+  - floor disagrees with its stated address: our osm:3932353665
+  - floor disagrees with its stated address: our osm:6392122786
+  - duplicate: J.Crew — osm:3248816727 and osm:13232117763, 15 m apart
+  - ours, not at Apple (closed or renamed?): Vineyard Vines, Starbucks, Bluebird London NYC, Hugo Boss, J.Crew, Fleet Feet, MAC Cosmetics, Swarovski, Ladurée
 
 Apple-only places are counted, not named: their names and positions stay in the local
 report. The app shows them anyway, from Apple at run time.
@@ -217,6 +667,16 @@ Code (each with tests in `WaypointTests/IndoorVenueAuditFixTests.swift` unless n
     name or a closed place, and the directory has "Report a Missing Place" (section 6).
 13. `IndoorViewModel.resolvedFloors` / `mappedPlaces` are now static, so the audit grades places
     exactly as the app does.
+14. **Floor numbering per venue** (found by the audit). An address's "Level 2" was put on OSM
+    level 1 at any venue with a floor 0; at ORD, Fulton Center, Hudson Yards and Columbus Circle
+    OSM numbers floors like the signs. Now places with both an address floor and an OSM twin
+    vote (one vote per twin, at least two, two-to-one) and the venue's floors, the above-the-venue
+    check and the directory's "Level N" follow the result; without a clear vote the old rule
+    stands (`StatedFloor.calibratedOffset`, `IndoorViewModel.statedFloorOffset`).
+15. **Mall rooms by what their name says**: a bare room named "Restroom", "Toilets" or "WC" is a
+    restroom, "Information Desk" an info point, "Gate 3", "Entrance A" or "Escalator" other
+    (none of them tenants); the rest are shops, flagged as a guess so an Apple twin's own
+    category (a restaurant, a cinema) wins.
 
 Data, all through `Scripts/fetch_indoor_venues.py` (OSM API mode; the Overpass servers were at
 capacity all day), never by hand:
@@ -254,6 +714,10 @@ capacity all day), never by hand:
   only on the CDN has no mall outline until that job is updated (not in this repo).
 - **Airports outside NY/FL** with good OSM data (DEN, SEA, MSP, IAH…) are not bundled (section 2).
 - **CarPlay** shows no indoor maps (driving); nothing to change there.
+- **Floors stated in words** ("Upper Level", "Ground floor") vote in the floor calibration like
+  "Level 2" does; a UK-style "First floor" can split a vote. No bundled venue is affected today.
+- **One numbering per airport**: the calibration comes from the terminal showing, and labels the
+  directory's rows from other terminals too. Right while an airport numbers floors one way.
 - **Not verified on a device**: everything here ran in the simulator; see the list at the end.
 
 ## 6. Keeping the data improving (proposal)
@@ -294,3 +758,5 @@ Simulator-only so far. On the phone (Mapbox build):
 9. **FLL** (our plan): gates on every floor as outlined tags, floors 0 and 1; first visit
    doesn't wait on Overpass for the car parks (cells now carry the landside flag).
 10. **DFW Terminal**: one "Texas Rodeo Bar" in the directory, not two.
+11. **O'Hare** directory: a place whose address says "Level 1" sits on the floor button's 1 and
+    its row reads "Level 1" (it read "Level 2" before the calibration).
