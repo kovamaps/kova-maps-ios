@@ -547,10 +547,24 @@ final class IndoorViewModel {
         !name.allSatisfy { $0.isNumber || $0.isWhitespace }
     }
 
+    /// What a mall's bare named room is: a restroom or an information desk when its name says so
+    /// ("Restroom", "Family Restroom", "Toilets", "WC", "Information Desk"), otherwise a store.
+    /// Not a gate: a mall's "Gate 3" is an entrance.
+    nonisolated static func tenantCategory(named name: String) -> IndoorPOI.Category {
+        let lower = name.lowercased()
+        let words = Set(lower.split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init))
+        if IndoorPOI.category(appleRawCategory: nil, name: name) == .restroom
+            || lower.contains("toilet") || words.contains("wc") || lower.contains("men's room")
+            || words.contains("baños") || words.contains("baño") {
+            return .restroom
+        }
+        return lower.contains("information") ? .info : .shop
+    }
+
     /// A store, eatery or named room: not a lift, and not a station or taxi desk on a floor
     /// (Atlantic Terminal's mall holds the subway's and the LIRR's station nodes).
     nonisolated static func isMallTenant(_ feature: IndoorFeature) -> Bool {
-        if feature.kind == .room { return feature.name.map(isTenantName) ?? false }
+        if feature.kind == .room { return feature.name.map { isTenantName($0) && tenantCategory(named: $0) == .shop } ?? false }
         guard [.shop, .amenity].contains(feature.kind), feature.subtype != "elevator" else { return false }
         return IndoorMapParsing.Landside(rawValue: feature.subtype ?? "") == nil
     }
@@ -1201,7 +1215,7 @@ final class IndoorViewModel {
             // categories; a mapped twin that says "lounge" or "security" outranks Apple's "food".
             var category = isAirport && place.category == .service
                 ? IndoorPOI.category(appleRawCategory: place.hint, name: place.name, isAirport: true) : place.category
-            if let twin, ![.service, .other].contains(twin.category) { category = twin.category }
+            if let twin, ![.service, .other].contains(twin.category), !twin.categoryIsGuess { category = twin.category }
             var poi = IndoorPOI(id: place.id, name: place.name, category: category,
                                 level: floors.first, coordinate: place.coordinate, additionalLevels: floors,
                                 hint: place.hint ?? twin?.hint)
@@ -1228,11 +1242,9 @@ final class IndoorViewModel {
             let isServiceRoom = isRoom && [.restroom, .security, .checkIn, .baggage, .lounge].contains(roomCategory)
             // A room numbered "3" is a unit, not a name; an `indoor=area` is a hall, not a tenant.
             let isTenant = isMall && isRoom && feature.kind == .room && isTenantName(name)
-            // A tenant is a shop unless its name says otherwise: a room named "Restroom" is one.
-            if isTenant, roomCategory == .service {
-                let named = IndoorPOI.category(appleRawCategory: nil, name: name)
-                roomCategory = named == .service ? .shop : named
-            }
+            // A tenant is a shop unless its name says it's a restroom or an information desk.
+            let guessesCategory = isTenant && roomCategory == .service && tenantCategory(named: name) == .shop
+            if isTenant, roomCategory == .service { roomCategory = tenantCategory(named: name) }
             guard feature.coordinates.count == 1 || feature.kind == .gate || feature.kind == .shop
                     || feature.kind == .amenity || isServiceRoom || isTenant else { return nil }
             guard feature.coordinates.count == 1 || feature.isArea else { return nil }
@@ -1241,7 +1253,8 @@ final class IndoorViewModel {
                 name: name,
                 category: roomCategory,
                 level: feature.levels.first,
-                coordinate: feature.centroid, additionalLevels: feature.levels, hint: feature.subtype)
+                coordinate: feature.centroid, additionalLevels: feature.levels, hint: feature.subtype,
+                categoryIsGuess: guessesCategory)
         })
     }
 

@@ -136,6 +136,13 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         XCTAssertEqual(inMall.map(\.name), ["Bloomingdales", "Restroom"], "an anchor mapped as a bare room; not a unit number or a hall")
         XCTAssertEqual(inMall.map(\.category), [.shop, .restroom], "a room named for what it is keeps that kind")
         XCTAssertEqual(inMall.first?.floors, [1])
+        XCTAssertEqual(inMall.map(\.categoryIsGuess), [true, false],
+                       "a bare room's shop is a guess: an Apple twin's \"Restaurant\" wins over it")
+        let more = [room(5, "Gate 3"), room(6, "Toilets"), room(7, "Information Desk"), room(8, "Cheesecake Factory")]
+        XCTAssertEqual(IndoorViewModel.mappedPlaces(in: more, isAirport: false, isMall: true).map(\.category),
+                       [.shop, .restroom, .info, .shop], "a mall's Gate 3 is an entrance, not a gate")
+        XCTAssertFalse(IndoorViewModel.isMallTenant(room(9, "Restroom")), "a restroom doesn't make an outline a mall")
+        XCTAssertTrue(IndoorViewModel.isMallTenant(room(10, "Cheesecake Factory")))
         XCTAssertTrue(IndoorViewModel.mappedPlaces(in: rooms, isAirport: true).isEmpty,
                       "at an airport a named room is a vestibule or a meeting room")
     }

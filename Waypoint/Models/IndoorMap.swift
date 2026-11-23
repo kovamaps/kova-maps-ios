@@ -414,6 +414,9 @@ struct IndoorPOI: Identifiable, Sendable {
     /// so it isn't left off the plan (`IndoorViewModel.FloorSource.mainFloor` in a venue with
     /// more than one floor). The directory then states no floor, and picking it doesn't switch.
     var floorIsGuess = false
+    /// True when the category is the mall-tenant default (`.shop` for a bare named room): a
+    /// twin's real category (Apple's "Restaurant") is kept over it.
+    var categoryIsGuess = false
 
     /// Whether the directory's search finds this place: every word of the query in its name, its
     /// kind ("coffee", "restroom", "lounge") or its category. "gate b22" finds the gate labelled
