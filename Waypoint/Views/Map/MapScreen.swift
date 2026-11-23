@@ -399,6 +399,14 @@ struct MapScreen: View {
             needsRerouteRetry = false
             recomputeActiveRoute()
         }
+        // Off (a route, a venue, another mode): the street's fill-ins and what was read for them
+        // go at once, not at the next idle. Back on with the camera still (leaving a venue,
+        // dismissing directions), the map surface restarts the search from the live camera
+        // (`onStreetCamera`; `mapCenter` is only kept at idle, which following never reaches)
+        // and reads the labels once Standard has drawn them.
+        .onChange(of: allowsStreetPlaces) { _, allowed in
+            if !allowed { streetPlaces.stop() }
+        }
         .onChange(of: PendingIntent.shared.request) { _, newValue in
             guard newValue != nil else { return }
             Task { await handlePendingIntent() }
@@ -414,19 +422,16 @@ struct MapScreen: View {
             // before you touch anything. Ours centred on you but reported "not tracking", so the
             // button looked wrong from launch and the first tap appeared to do nothing.
             #if DEBUG
-            // `-WaypointDebugCamera "lat,lon,distance"` opens the map at a fixed spot, so a venue can
-            // be checked from `simctl launch` without the camera wandering off to follow the dot.
-            // A fourth value tilts the map, which is the only way trees are drawn.
-            if let raw = UserDefaults.standard.string(forKey: "WaypointDebugCamera") {
-                let parts = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-                if parts.count == 3 || parts.count == 4 {
-                    hasAppliedInitialTracking = true
-                    viewModel.skipInitialCentering()
-                    isCameraUserControlled = true
-                    trackingMode = .off
+            // `-WaypointDebugCamera "lat,lon,distance[,pitch]"` or `"lat,lon,z16.5"`: see `DebugCamera`.
+            if let debug = DebugCamera.launch {
+                hasAppliedInitialTracking = true
+                viewModel.skipInitialCentering()
+                isCameraUserControlled = true
+                trackingMode = .off
+                // A zoom is set by the map itself as it loads; a distance goes through the camera.
+                if let distance = debug.distance {
                     viewModel.cameraPosition = .camera(MapCamera(
-                        centerCoordinate: CLLocationCoordinate2D(latitude: parts[0], longitude: parts[1]),
-                        distance: parts[2], heading: 0, pitch: parts.count == 4 ? parts[3] : 0))
+                        centerCoordinate: debug.coordinate, distance: distance, heading: 0, pitch: debug.pitch))
                 }
             }
             // `-WaypointDebugMapMode transit` opens in that map mode, for screenshots.
@@ -1243,7 +1248,9 @@ struct MapScreen: View {
             puck: puckState,
             liveRoute: liveRoute,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
-            hidesStylePlaces: drawsVenuePlaces || drawsStreetPlaces,
+            // Venues replace the style's places with their own directory. On the street the
+            // style keeps its places and the street search only fills in around them.
+            hidesStylePlaces: drawsVenuePlaces,
             glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion,
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
@@ -1278,6 +1285,12 @@ struct MapScreen: View {
                 cameraFlightEndsAt = .distantPast
             },
             onSelectPlace: { searchViewModel.selectMapItem($0) },
+            onBaseMapPlaces: baseMapPlacesReader,
+            onStreetCamera: { center, distance in
+                streetPlaces.cameraChanged(center: center, distance: distance, enabled: allowsStreetPlaces)
+            },
+            onFillInsStale: { streetPlaces.setFillInsSuspended(true) },
+            startingCamera: Self.startingCamera,
             onIndoorData: { floors, structures in
                 airportIndoor.update(floors: floors, structures: structures, center: mapCenter)
                 // Any airport Mapbox maps inside gets a directory and a Browse button, listed
@@ -1344,12 +1357,13 @@ struct MapScreen: View {
                 searchViewModel.selectMapItem(item)
             }
         }
-        if drawsStreetPlaces {
-            // Anywhere else, at storefront zoom: every place on the street, named.
-            let labels = IndoorViewModel.venueLabels(streetPlaces.places, cameraDistance: currentCamera?.distance ?? 300)
-            IndoorMapLayers(features: [], badges: labels.badges, dots: labels.dots, isDark: colorScheme == .dark) { poi in
-                let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
-                item.name = poi.name
+        if allowsStreetPlaces {
+            // Anywhere else, at storefront zoom: the shops Mapbox's own labels leave out, from
+            // Apple's place search, drawn among them in the same style. Kept on the map while
+            // allowed, empty or not: adding and removing a layer re-lays every label.
+            // Coloured for the map's light (Profile → Map Light), not the phone's appearance.
+            StreetPlaceLayers(content: streetPlaces.layerContent(dark: mapLook.drawsDark(in: colorScheme)),
+                              zoomBand: streetPlaces.zoomBand) { item in
                 searchViewModel.selectMapItem(item)
             }
         }
@@ -1791,15 +1805,32 @@ struct MapScreen: View {
             && mapMode != .transit
     }
 
-    /// Whether the map may name storefronts itself: not in a venue (which names its own), not
-    /// over a route or a trip, and not on the maps that carry no place labels.
+    /// Whether the map may name storefronts itself: on Explore only (Driving keeps its sparse
+    /// labels, Transit and Satellite carry none), not in a venue (which names its own), and not
+    /// over a route or a trip.
     private var allowsStreetPlaces: Bool {
         indoor.knownVenue == nil && !indoor.isShowing && !airportIndoor.isShowing
             && !navigationViewModel.isActive && !directionsViewModel.isActive
-            && mapMode != .transit && mapMode != .satellite
+            && mapMode == .explore
     }
 
-    private var drawsStreetPlaces: Bool { allowsStreetPlaces && !streetPlaces.places.isEmpty }
+    /// `-WaypointDebugCamera lat,lon,z16.5` opens the map at that exact zoom (`DebugCamera`).
+    private static let startingCamera: CameraOptions? = {
+        #if DEBUG
+        if let debug = DebugCamera.launch, let zoom = debug.zoom {
+            return CameraOptions(center: debug.coordinate, zoom: zoom, bearing: 0, pitch: debug.pitch)
+        }
+        #endif
+        return nil
+    }()
+
+    /// Where the street search may draw, the map reads its own labels as it settles; elsewhere
+    /// nothing is queried.
+    private var baseMapPlacesReader: MapboxBaseMapQuery.Report? {
+        guard allowsStreetPlaces else { return nil }
+        let model = streetPlaces
+        return { labels, area in model.baseMapPlacesChanged(labels, over: area) }
+    }
 
     private var visibleRegionalLines: [TransitLine] {
         guard drawsSystemwideTransit, (currentCamera?.distance ?? .greatestFiniteMagnitude) <= TransitNetwork.lineMaxCameraDistance

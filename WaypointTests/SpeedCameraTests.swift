@@ -287,7 +287,7 @@ final class SpeedCameraParsingTests: XCTestCase {
     func testNonSpeedEnforcementIsDropped() throws {
         let cameras = try parse("""
         {"elements":[
-          {"type":"node","id":1,"lat":40.7,"lon":-73.9,"tags":{"highway":"speed_camera","enforcement":"toll"}},
+          {"type":"node","id":1,"lat":40.7,"lon":-73.9,"tags":{"highway":"speed_camera","enforcement":"mindistance"}},
           {"type":"node","id":2,"lat":40.7,"lon":-73.9},
           {"type":"relation","id":3,"members":[{"type":"node","ref":2,"role":"device"}],
             "tags":{"type":"enforcement","enforcement":"check"}}

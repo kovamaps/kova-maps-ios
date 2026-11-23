@@ -74,15 +74,28 @@ enum AppleIndoorPlacesService {
         return points.isEmpty ? [(center, 200)] : points.map { (coordinate: $0.0, radius: $0.1) }
     }
 
-    /// Apple's places around one point, for naming a street's storefronts outside any venue.
-    static func places(around point: CLLocationCoordinate2D, radius: Double) async -> [IndoorPOI] {
-        await search(at: point, radius: radius)
+    /// Apple's places around one point, for naming a street's storefronts outside any venue. Nil
+    /// when the search failed (refused, offline, throttled), so it can be tried again rather
+    /// than taken for a street with nothing on it.
+    static func places(around point: CLLocationCoordinate2D, radius: Double) async -> [IndoorPOI]? {
+        await searchOrFail(at: point, radius: radius)
     }
 
     private static func search(at point: CLLocationCoordinate2D, radius: Double) async -> [IndoorPOI] {
+        await searchOrFail(at: point, radius: radius) ?? []
+    }
+
+    private static func searchOrFail(at point: CLLocationCoordinate2D, radius: Double) async -> [IndoorPOI]? {
         let request = MKLocalPointsOfInterestRequest(center: point, radius: radius)
         // Converted here: MKMapItem isn't Sendable, the plain values are.
-        let items = (try? await MKLocalSearch(request: request).start().mapItems) ?? []
+        let items: [MKMapItem]
+        do {
+            items = try await MKLocalSearch(request: request).start().mapItems
+        } catch let error as MKError where error.code == .placemarkNotFound {
+            items = []          // MapKit's way of saying "nothing here", not a failure
+        } catch {
+            return nil
+        }
         return items.compactMap { item in
             guard let name = item.name, !name.isEmpty else { return nil }
             let coordinate = item.location.coordinate

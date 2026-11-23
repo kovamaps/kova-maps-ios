@@ -76,14 +76,14 @@ final class LaneGuidanceTests: XCTestCase {
     /// Two-way street, tagged per direction: driving south has to read the backward lanes.
     func testReadsTheLanesForTheDirectionOfTravel() {
         let junction = CLLocationCoordinate2D(latitude: 40.7000, longitude: -73.9500)
-        let street = way(
-            tags: ["turn:lanes:forward": "through|right", "turn:lanes:backward": "left|through"],
-            from: CLLocationCoordinate2D(latitude: 40.6980, longitude: -73.9500),
-            to: CLLocationCoordinate2D(latitude: 40.7020, longitude: -73.9500)
-        )
+        // OSM splits the street at the junction node, so each approach is its own way ending
+        // there; both halves run north, so southbound traffic is on the backward side.
+        let tags = ["turn:lanes:forward": "through|right", "turn:lanes:backward": "left|through"]
+        let southHalf = way(tags: tags, from: CLLocationCoordinate2D(latitude: 40.6980, longitude: -73.9500), to: junction)
+        let northHalf = way(tags: tags, from: junction, to: CLLocationCoordinate2D(latitude: 40.7020, longitude: -73.9500))
 
-        let southbound = LaneGuidanceService.approachLanes(in: [street], at: junction, travelling: 180)
-        let northbound = LaneGuidanceService.approachLanes(in: [street], at: junction, travelling: 0)
+        let southbound = LaneGuidanceService.approachLanes(in: [northHalf], at: junction, travelling: 180)
+        let northbound = LaneGuidanceService.approachLanes(in: [southHalf], at: junction, travelling: 0)
 
         XCTAssertEqual(southbound, "left|through")
         XCTAssertEqual(northbound, "through|right")
