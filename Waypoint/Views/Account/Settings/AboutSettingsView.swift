@@ -32,6 +32,7 @@ struct AboutSettingsView: View {
                 Link(destination: Self.websiteURL) {
                     Label("kovamaps.com", systemImage: "safari")
                 }
+                .tint(.settingsAction)
             } header: {
                 Text("Support")
             } footer: {
@@ -42,7 +43,9 @@ struct AboutSettingsView: View {
 
             Section("Legal") {
                 Link(destination: ProfileSheet.privacyPolicyURL) { Label("Privacy Policy", systemImage: "hand.raised") }
+                    .tint(.settingsAction)
                 Link(destination: ProfileSheet.termsURL) { Label("Terms of Use", systemImage: "doc.text") }
+                    .tint(.settingsAction)
                 NavigationLink { AcknowledgementsView() } label: {
                     Label("Acknowledgements", systemImage: "books.vertical")
                 }
@@ -94,9 +97,17 @@ struct AcknowledgementsView: View {
                 ForEach(Self.packages) { package in
                     if let url = URL(string: package.url) {
                         Link(destination: url) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(package.name).font(.subheadline.weight(.medium)).foregroundStyle(Color.primary)
-                                Text(package.license).font(.caption).foregroundStyle(Color.secondary)
+                            // Label colours, not the link tint; see `DataSourcesSection`.
+                            HStack(alignment: .firstTextBaseline) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(package.name).font(.subheadline.weight(.medium)).foregroundStyle(Color.primary)
+                                    Text(package.license).font(.caption).foregroundStyle(Color.secondary)
+                                }
+                                Spacer(minLength: 8)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.secondary)
+                                    .accessibilityHidden(true)
                             }
                         }
                     }

@@ -65,16 +65,16 @@ actor PhotoCache {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Bumped by `removeAll()`. A look-up or store that was decoding across a clear sees it has
-    /// changed and doesn't put its photo back.
-    private var generation = 0
+    /// Bumped by Clear Cache. A load or store that was decoding across a clear finds it changed
+    /// and keeps its photo out of the cache, so nothing from before the clear comes back.
+    private(set) var generation = 0
 
-    /// Settings' Clear Cache: every photo, decoded and on disk.
-    func removeAll() {
+    /// Settings' Clear Cache: every photo, decoded and on disk. False if the folder stayed.
+    func removeAll() -> Bool {
         generation += 1
         memory.removeAllObjects()
-        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
-        try? FileManager.default.removeItem(at: base.appendingPathComponent("waypoint-photos", isDirectory: true))
+        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return true }
+        return CacheMaintenance.remove(base.appendingPathComponent("waypoint-photos", isDirectory: true))
     }
 
     func image(for url: URL) async -> UIImage? {
@@ -88,22 +88,23 @@ actor PhotoCache {
               Date().timeIntervalSince(modified) < ttl,
               let data = try? Data(contentsOf: file),
               let image = UIImage(data: data) else { return nil }
-        let asked = generation
+        let started = generation
         let ready = await Self.decoded(image)
-        // Cleared while decoding: the photo is shown this once but not kept.
-        guard asked == generation else { return ready }
+        guard generation == started else { return ready }
         memory.setObject(ready, forKey: key as NSString, cost: Self.cost(of: ready))
         return ready
     }
 
     /// Returns the decoded image so the caller renders the same bitmap that got cached, rather
     /// than handing SwiftUI an undecoded one and paying for the decode on the main thread anyway.
+    /// `startedAt`: the `generation` when the photo was asked for, so one fetched across a clear
+    /// isn't kept. Defaults to now.
     @discardableResult
-    func store(_ data: Data, image: UIImage, for url: URL) async -> UIImage {
+    func store(_ data: Data, image: UIImage, for url: URL, startedAt: Int? = nil) async -> UIImage {
         let key = filename(for: url)
-        let asked = generation
+        let started = startedAt ?? generation
         let ready = await Self.decoded(image)
-        guard asked == generation else { return ready }
+        guard generation == started else { return ready }
         memory.setObject(ready, forKey: key as NSString, cost: Self.cost(of: ready))
         guard let directory else { return ready }
         try? data.write(to: directory.appendingPathComponent(key), options: .atomic)

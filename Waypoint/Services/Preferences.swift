@@ -154,12 +154,14 @@ enum Preferences {
         // Recorded on the first launch with these switches, fresh install or not: run again, a
         // new user who later turned speed cameras off would lose tolls they never touched.
         guard !defaults.bool(forKey: cameraSwitchesMigratedKey) else { return }
-        defaults.set(true, forKey: cameraSwitchesMigratedKey)
-        guard defaults.object(forKey: speedCameraAlertsKey) != nil else { return }
-        let old = speedCameraAlerts(defaults)
-        for key in [tollAlertsKey, showsTrafficCamerasKey] where defaults.object(forKey: key) == nil {
-            defaults.set(old, forKey: key)
+        if defaults.object(forKey: speedCameraAlertsKey) != nil {
+            let old = speedCameraAlerts(defaults)
+            for key in [tollAlertsKey, showsTrafficCamerasKey] where defaults.object(forKey: key) == nil {
+                defaults.set(old, forKey: key)
+            }
         }
+        // Marked last, so a launch cut short mid-way finishes the copy next time.
+        defaults.set(true, forKey: cameraSwitchesMigratedKey)
     }
     static func pausesSpokenAudio(_ defaults: UserDefaults = .standard) -> Bool { bool(pausesSpokenAudioKey, default: true, defaults) }
     static func laneGuidance(_ defaults: UserDefaults = .standard) -> Bool { bool(laneGuidanceKey, default: true, defaults) }

@@ -147,10 +147,9 @@ final class CarPlayController: NSObject {
                 voice.speak(text)
                 NavigationNotificationService.shared.postNextTurn(text)
             }
-            navigation.onAlert = { [voice] text in
-                voice.speak(text, isAlert: true)
-                NavigationNotificationService.shared.postNextTurn(text)
-            }
+            // Camera and speed warnings are spoken only: the notification is the next turn,
+            // and a warning posted under its identifier would replace the turn it shows.
+            navigation.onAlert = { [voice] text in voice.speak(text, isAlert: true) }
             ownsVoice = true
             navigation.voiceOwner = ownerToken
         }

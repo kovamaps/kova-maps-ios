@@ -689,10 +689,9 @@ struct MapScreen: View {
                 // NavigationNotificationService for why this isn't real push.
                 navigationNotifications.postNextTurn(text)
             }
-            navigationViewModel.onAlert = { text in
-                voiceGuidance.speak(text, isAlert: true)
-                navigationNotifications.postNextTurn(text)
-            }
+            // Spoken only, like CarPlay's: the notification is the next turn, and a camera or
+            // speed warning posted in its place would hide the turn still to come.
+            navigationViewModel.onAlert = { text in voiceGuidance.speak(text, isAlert: true) }
             // The view model can tell us we've drifted off the path, or that a stop was added
             // mid-trip via search-along-route — either way it doesn't fetch routes itself,
             // that's recomputeActiveRoute()'s job.
@@ -2925,8 +2924,9 @@ struct MapScreen: View {
         after progressIndex: Int? = nil,
         from carPoint: CLLocationCoordinate2D? = nil
     ) -> some MapboxMaps.MapContent {
-        // Switched off from Kova Tower: the route is drawn in its plain colour.
-        ForEvery(RemoteFlags.allows(.trafficColoring) ? route.congestionSpans : []) { span in
+        // Traffic off in Settings → Map, or switched off from Kova Tower: the route is drawn
+        // in its plain color.
+        ForEvery(showsTrafficSetting && RemoteFlags.allows(.trafficColoring) ? route.congestionSpans : []) { span in
             let ahead = RoundedPathCache.rounded(span.coordinates(after: progressIndex, startingAt: carPoint))
             if let color = span.level.overlayColor, ahead.count > 1 {
                 MapboxRouteLine(coordinates: ahead)
@@ -3007,7 +3007,7 @@ struct MapScreen: View {
         // Any trip on the road, a bicycle's included: `isDrivingTrip` is for the car's screen.
         guard let route = navigationViewModel.route, route.transitSteps.isEmpty, !navigationViewModel.isWalking,
               route.coordinates.count > 1 else { return nil }
-        let spans = RemoteFlags.allows(.trafficColoring)
+        let spans = showsTrafficSetting && RemoteFlags.allows(.trafficColoring)
             ? route.congestionSpans.map { MapboxLiveRoute.Span(start: $0.range.lowerBound, end: $0.range.upperBound - 1, level: $0.level) }
             : []
         return MapboxLiveRoute(routeID: route.id, coordinates: route.coordinates, spans: spans)

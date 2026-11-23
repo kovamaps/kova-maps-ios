@@ -63,6 +63,7 @@ struct NavigationSettingsView: View {
                     Toggle("Pause Spoken Audio", isOn: $pausesSpokenAudio)
                     Button("Play Sample", systemImage: "play.circle") { preview.speak() }
                         .disabled(!VoicePreview.isAvailable)
+                        .tint(.settingsAction)
                 }
                 .disabled(voiceMuted)
             } header: {
@@ -85,7 +86,7 @@ struct NavigationSettingsView: View {
 
             Section {
                 Toggle(isOn: $speedCameraAlerts) {
-                    Label("Speed & Red-Light Cameras", systemImage: "camera.fill")
+                    Label("Speed Cameras", systemImage: "camera.fill")
                 }
                 Toggle(isOn: $tollAlerts) {
                     Label("Tolls", systemImage: "dollarsign.circle.fill")
@@ -96,10 +97,10 @@ struct NavigationSettingsView: View {
             } header: {
                 Text("Alerts")
             } footer: {
-                Text("Speed cameras and tolls are spoken and shown as you approach them. Traffic cameras are only drawn along the drive, with their live picture a tap away.")
+                Text("Speed and red-light cameras and tolls are spoken and shown as you approach them. Traffic cameras are only drawn along the drive, with their live picture a tap away.")
             }
 
-            Section("Units") {
+            Section {
                 Picker("Distances", selection: $distanceUnit) {
                     ForEach(DistanceUnit.allCases) { Text($0.title).tag($0.rawValue) }
                 }
@@ -107,6 +108,10 @@ struct NavigationSettingsView: View {
                 Picker("Temperature", selection: $temperatureUnit) {
                     ForEach(TemperatureUnit.allCases) { Text($0.title).tag($0.rawValue) }
                 }
+            } header: {
+                Text("Units")
+            } footer: {
+                Text("Automatic follows your phone's region: miles and mph in the US, kilometers and km/h elsewhere.")
             }
 
             Section {
@@ -119,7 +124,7 @@ struct NavigationSettingsView: View {
             } header: {
                 Text("Parking")
             } footer: {
-                Text("Automatic units follow your phone's region: miles and mph in the US, kilometres and km/h elsewhere. When a drive ends, Kova Maps pins where you parked so you can walk back to it.")
+                Text("When a drive ends, Kova Maps pins where you parked so you can walk back to it.")
             }
         }
         .navigationTitle("Navigation & Voice")
@@ -134,7 +139,13 @@ struct NavigationSettingsView: View {
 /// trip is under way, since the trip's voice shares the session and hands it back itself.
 @MainActor
 final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
-    private let synthesizer = AVSpeechSynthesizer()
+    /// Made on first use: SwiftUI builds a `VoicePreview` each time the Profile list redraws the
+    /// row that opens this page, and only the first is kept.
+    private lazy var synthesizer: AVSpeechSynthesizer = {
+        let synthesizer = AVSpeechSynthesizer()
+        synthesizer.delegate = self
+        return synthesizer
+    }()
     /// Session calls can block, so they stay off the main thread, in order.
     private let sessionQueue = VoiceGuidanceService.audioSessionQueue
     private var holdsSession = false
@@ -146,11 +157,6 @@ final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
 
     /// The sample playing now, if any, so trip guidance can silence it (see `cutOff()`).
     private static weak var active: VoicePreview?
-
-    override init() {
-        super.init()
-        synthesizer.delegate = self
-    }
 
     /// Called by the trip's voice before each prompt: a sample still playing, or about to start,
     /// stops at once and leaves the audio session to the trip.
@@ -274,12 +280,14 @@ struct VoicePickerView: View {
         } label: {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
+                    // `Color.primary`/`Color.secondary`, not `.primary`/`.secondary`: inside a
+                    // Button those resolve against the tint and the rows read as faint teal.
                     Text(title).foregroundStyle(Color.primary)
                     Text(detail).font(.caption).foregroundStyle(Color.secondary)
                 }
                 Spacer()
                 if isSelected {
-                    Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityHidden(true)
+                    Image(systemName: "checkmark").foregroundStyle(Color.settingsAction).accessibilityHidden(true)
                 }
             }
             .contentShape(Rectangle())

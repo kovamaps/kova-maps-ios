@@ -48,10 +48,21 @@ struct DataSourcesSection: View {
             ForEach(sources) { source in
                 if let url = URL(string: source.url) {
                     Link(destination: url) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(source.name).font(.subheadline.weight(.medium))
-                            // A fixed grey: `.secondary` inside a Link took the link tint, a faint blue.
-                            Text(source.detail).font(.caption).foregroundStyle(Color.secondary)
+                        // Plain label colours, as Settings' own links to the web have: the tint
+                        // on a dark row read as faint teal. The arrow says it leaves the app.
+                        HStack(alignment: .firstTextBaseline) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(source.name).font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Color.primary)
+                                // `Color.secondary`, not `.secondary`: inside a Link the latter
+                                // dims the link tint rather than the label colour.
+                                Text(source.detail).font(.caption).foregroundStyle(Color.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Color.secondary)
+                                .accessibilityHidden(true)
                         }
                     }
                 }

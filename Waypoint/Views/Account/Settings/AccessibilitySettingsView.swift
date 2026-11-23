@@ -15,7 +15,7 @@ struct AccessibilitySettingsView: View {
                 Toggle("Haptics", isOn: $haptics)
                     .onChange(of: haptics) { _, on in if on { Haptics.tap() } }
             } footer: {
-                Text("A tap you can feel with each spoken turn, camera alert and button press, so a cue still registers over road noise.")
+                Text("A tap you can feel with each spoken turn, camera alert and some controls, so a cue still registers over road noise.")
             }
 
             Section {
@@ -31,6 +31,7 @@ struct AccessibilitySettingsView: View {
 
             Section {
                 Button("Open iOS Settings") { SystemSettings.open() }
+                    .tint(.settingsAction)
             }
         }
         .navigationTitle("Accessibility")

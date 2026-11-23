@@ -9,24 +9,29 @@ struct PrivacySettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Preferences.sharesUsageCountKey) private var sharesUsageCount = true
     @AppStorage(Preferences.mapboxTelemetryKey) private var mapboxTelemetry = true
-    @State private var location = LocationAccess.current()
+    /// Read in `.task`, not here: SwiftUI evaluates a `@State` default each time the Profile list
+    /// rebuilds the row that opens this page, and `LocationAccess.current()` makes a location manager.
+    @State private var location: LocationAccess?
     @State private var cacheBytes: Int64?
-    @State private var isClearingCache = false
+    @State private var clearing = CacheClearing.shared
     @State private var isConfirmingClearRecents = false
     @State private var isConfirmingClearCache = false
-    @State private var clearError: String?
 
     var body: some View {
         Form {
             Section {
-                LabeledContent("Location Access", value: location.accessTitle)
+                // The accessibility values stand in for "…", which VoiceOver reads as punctuation.
+                LabeledContent("Location Access", value: location?.accessTitle ?? "…")
+                    .accessibilityValue(location?.accessTitle ?? "Checking")
                     .accessibilityIdentifier("locationAccessRow")
-                LabeledContent("Precise Location", value: location.precise ? "On" : "Off")
+                LabeledContent("Precise Location", value: location.map { $0.precise ? "On" : "Off" } ?? "…")
+                    .accessibilityValue(location.map { $0.precise ? "On" : "Off" } ?? "Checking")
                 Button("Change in iOS Settings") { SystemSettings.open() }
+                    .tint(.settingsAction)
             } header: {
                 Text("Location")
             } footer: {
-                Text(location.footer)
+                Text(location?.footer ?? "")
             }
 
             if let recents {
@@ -46,30 +51,34 @@ struct PrivacySettingsView: View {
             }
 
             Section {
-                LabeledContent("Place Data & Photos", value: cacheBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "…")
+                LabeledContent("Place Data & Photos", value: clearing.isRunning
+                               ? "Clearing…"
+                               : cacheBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "…")
+                .accessibilityValue(clearing.isRunning
+                                    ? "Clearing"
+                                    : cacheBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Measuring")
                 Button(role: .destructive) { isConfirmingClearCache = true } label: {
                     HStack {
                         Text("Clear Cache")
-                        if isClearingCache { Spacer(); ProgressView() }
+                        if clearing.isRunning { Spacer(); ProgressView().accessibilityLabel("Clearing") }
                     }
                 }
                 // Not mid-trip: the live map would have to fetch every tile around the car again.
-                .disabled(isClearingCache || NavigationViewModel.shared.isActive)
+                .disabled(clearing.isRunning || NavigationViewModel.shared.isActive)
                 .confirmationDialog("Clear cached data?", isPresented: $isConfirmingClearCache, titleVisibility: .visible) {
                     Button("Clear Cache", role: .destructive) { clearCache() }
                 } message: {
                     Text("Place details, photos and map tiles you've already looked at will load again from the network. Offline maps, favorites and recents stay.")
                 }
-                if let clearError {
-                    Label(clearError, systemImage: "exclamationmark.triangle.fill")
+                if let problem = clearing.problem {
+                    Label(problem, systemImage: "exclamationmark.triangle.fill")
                         .font(.footnote)
                         .foregroundStyle(.orange)
                 }
             } header: {
                 Text("Storage")
             } footer: {
-                Text((NavigationViewModel.shared.isActive ? "Clear Cache is available once the trip ends. " : "")
-                     + "Clear Cache also empties the map tiles Mapbox keeps for areas you've browsed. Offline maps are managed in Settings → Map → Offline Maps.")
+                Text(storageFooter)
             }
 
             Section {
@@ -78,31 +87,51 @@ struct PrivacySettingsView: View {
             } header: {
                 Text("Sharing")
             } footer: {
-                Text("Share Install Count sends a random ID with the app and iOS version once a launch, so Kova can see how many people run each version. It isn't linked to you or your account. Mapbox, which draws the map, collects anonymous usage data to improve its maps unless this is off. Crash reports never leave the phone.")
+                Text("Share Install Count sends a random ID, not linked to you, with the app and iOS version once a launch. Help Improve Mapbox Maps lets Mapbox, which draws the map, collect anonymous usage data. Crash reports never leave the phone.")
             }
 
             Section {
                 Link(destination: ProfileSheet.privacyPolicyURL) {
                     Label("Privacy Policy", systemImage: "hand.raised")
                 }
+                .tint(.settingsAction)
             }
         }
         .navigationTitle("Privacy & Data")
         .navigationBarTitleDisplayMode(.inline)
-        .task { cacheBytes = await CacheMaintenance.size() }
+        .task {
+            location = LocationAccess.current()
+            cacheBytes = await CacheMaintenance.size()
+        }
+        // A clear finishing, whether started here or before this page was opened again. Measured
+        // twice: the URL caches can still be deleting files when the clear returns.
+        .onChange(of: clearing.isRunning) { _, running in
+            guard !running else { return }
+            Task {
+                cacheBytes = await CacheMaintenance.size()
+                try? await Task.sleep(for: .seconds(1))
+                cacheBytes = await CacheMaintenance.size()
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { location = LocationAccess.current() }
+            if phase == .active {
+                location = LocationAccess.current()
+                // Back from a drive or another app: the caches have grown since.
+                Task { cacheBytes = await CacheMaintenance.size() }
+            }
         }
     }
 
     private func clearCache() {
         guard !NavigationViewModel.shared.isActive else { return }
-        isClearingCache = true
-        Task {
-            clearError = await CacheMaintenance.clear()
-            cacheBytes = await CacheMaintenance.size()
-            isClearingCache = false
-        }
+        Task { await clearing.run() }
+    }
+
+    private var storageFooter: String {
+        var lines: [String] = []
+        if NavigationViewModel.shared.isActive { lines.append("Clear Cache is available once the trip ends.") }
+        lines.append("Clear Cache also empties the map tiles Mapbox keeps for areas you've browsed and the indoor floor plans already fetched. Offline maps are managed in Settings → Map → Offline Maps.")
+        return lines.joined(separator: " ")
     }
 }
 
@@ -136,7 +165,7 @@ struct LocationAccess: Equatable {
             "Kova Maps asks for your location the first time it needs it."
         default:
             precise
-                ? "Your location centres the map, finds places near you and guides your trips. \"Always\" lets a trip keep guiding while another app is open."
+                ? "Your location centers the map, finds places near you and guides your trips. \"Always\" lets a trip keep guiding while another app is open."
                 : "Precise Location is off, so the map only knows roughly where you are. Turn-by-turn directions need it on."
         }
     }

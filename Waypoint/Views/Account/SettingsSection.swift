@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The settings part of the Profile sheet: Home and Work, then one row per settings page, laid
 /// out the way the Settings app and Apple Maps' own settings are. Every page binds straight to
@@ -77,6 +78,17 @@ struct SettingsSection: View {
         .disabled(favorites.favorites.isEmpty)
         .accessibilityIdentifier("\(role.rawValue)ShortcutRow")
     }
+}
+
+extension Color {
+    /// Action text on the settings pages (Play Sample, Open iOS Settings, web links). The app's
+    /// teal in light mode, 4.6:1 on a white row; in dark mode that teal is about 3:1 on a sheet's
+    /// grouped rows, so a lighter teal there, about 5.5:1.
+    static let settingsAction = Color(UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.184, green: 0.690, blue: 0.800, alpha: 1)
+            : UIColor(red: 0.055, green: 0.502, blue: 0.612, alpha: 1)
+    })
 }
 
 /// A settings row title with its symbol on a coloured rounded square, as the Settings app draws

@@ -243,4 +243,16 @@ struct PreferencesTests {
         #expect(!CacheMaintenance.isEmptyRemnant(full))
         #expect(CacheMaintenance.isEmptyRemnant(dir.appendingPathComponent("missing.json")))
     }
+
+    /// The size after a clear is measured with the same URL as before it; a `URL` keeps the
+    /// resource values it read, so without a fresh read the row would show the old size.
+    @Test func cacheSizeIsReadFreshEachTime() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("waypoint-cache-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data((0..<(256 * 1024)).map { _ in UInt8.random(in: 0...255) }).write(to: file)
+        let before = CacheMaintenance.directorySize(file)
+        #expect(before >= 256 * 1024)
+        try Data("{}".utf8).write(to: file)
+        #expect(CacheMaintenance.directorySize(file) < before)
+    }
 }
