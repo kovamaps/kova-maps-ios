@@ -175,8 +175,10 @@ final class IndoorAppleAuditTests: XCTestCase {
             ours.first { IndoorViewModel.sameName($0.name.components(separatedBy: " · ").first ?? $0.name, place.name)
                 && Self.metres($0.coordinate, place.coordinate) < 60 }
         }
+        var voted = Set<String>()
         let offset = StatedFloor.calibratedOffset(apple.compactMap { place in
-            guard let stated = place.statedFloor, let twin = appTwin(of: place), !twin.floors.isEmpty else { return nil }
+            guard let stated = place.statedFloor, let twin = appTwin(of: place), !twin.floors.isEmpty,
+                  voted.insert(twin.id).inserted else { return nil }
             return (stated, twin.floors)
         })
         result.statedOffset = offset

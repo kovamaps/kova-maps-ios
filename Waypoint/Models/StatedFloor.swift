@@ -41,8 +41,9 @@ enum StatedFloor {
 
     /// How a venue's mapped levels relate to the floors addresses state (level = stated +
     /// offset, 0 or -1), voted by the places that have both: an Apple place's stated floor and
-    /// its OpenStreetMap twin's levels. Nil unless at least two places agree and the vote isn't
-    /// tied; the venue-wide rule above stands then.
+    /// its OpenStreetMap twin's levels (one pair per twin: the caller drops repeats). Nil unless
+    /// at least two places agree and outvote the other answer two to one; the venue-wide rule
+    /// above stands then. Floors stated in words ("Upper Level") vote like numbers do.
     static func calibratedOffset(_ pairs: [(stated: Int, levels: [Double])]) -> Double? {
         var same = 0, oneLower = 0
         for pair in pairs {
@@ -52,7 +53,8 @@ enum StatedFloor {
             if a && !b { same += 1 }
             if b && !a { oneLower += 1 }
         }
-        guard max(same, oneLower) >= 2, same != oneLower else { return nil }
+        let winner = max(same, oneLower), loser = min(same, oneLower)
+        guard winner >= 2, winner >= 2 * loser else { return nil }
         return same > oneLower ? 0 : -1
     }
 

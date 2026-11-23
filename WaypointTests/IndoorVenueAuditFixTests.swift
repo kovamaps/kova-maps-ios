@@ -129,6 +129,7 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         XCTAssertEqual(StatedFloor.calibratedOffset([(2, [1]), (1, [0])]), -1)
         XCTAssertNil(StatedFloor.calibratedOffset([(2, [2])]), "one place doesn't settle it")
         XCTAssertNil(StatedFloor.calibratedOffset([(2, [2]), (2, [1])]), "a tie doesn't")
+        XCTAssertNil(StatedFloor.calibratedOffset([(1, [1]), (1, [1]), (1, [1]), (1, [0]), (1, [0])]), "three to two isn't clear")
         XCTAssertNil(StatedFloor.calibratedOffset([(2, [1, 2]), (2, [1, 2])]), "a store on both floors says nothing")
         XCTAssertEqual(StatedFloor.level(forStatedFloor: 1, venueLevels: [-1, 0, 1, 2], offset: 0), 1)
         XCTAssertEqual(StatedFloor.level(forStatedFloor: 1, venueLevels: [-1, 0, 1, 2]), 0, "without evidence, the old rule")
@@ -151,7 +152,9 @@ final class IndoorVenueAuditFixTests: XCTestCase {
                        "a bare room's shop is a guess: an Apple twin's \"Restaurant\" wins over it")
         let more = [room(5, "Gate 3"), room(6, "Toilets"), room(7, "Information Desk"), room(8, "Cheesecake Factory")]
         XCTAssertEqual(IndoorViewModel.mappedPlaces(in: more, isAirport: false, isMall: true).map(\.category),
-                       [.shop, .restroom, .info, .shop], "a mall's Gate 3 is an entrance, not a gate")
+                       [.other, .restroom, .info, .shop], "a mall's Gate 3 is an entrance: not a gate, not a shop")
+        XCTAssertFalse(IndoorViewModel.isMallTenant(room(11, "Gate 3")))
+        XCTAssertEqual(IndoorViewModel.tenantCategory(named: "Toiletries Plus"), .shop)
         XCTAssertFalse(IndoorViewModel.isMallTenant(room(9, "Restroom")), "a restroom doesn't make an outline a mall")
         XCTAssertTrue(IndoorViewModel.isMallTenant(room(10, "Cheesecake Factory")))
         XCTAssertTrue(IndoorViewModel.mappedPlaces(in: rooms, isAirport: true).isEmpty,

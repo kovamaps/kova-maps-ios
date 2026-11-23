@@ -260,7 +260,9 @@ final class IndoorViewModel {
     var directoryTitle: String { knownVenue?.name ?? venueName ?? "Directory" }
 
     /// This venue's levels against the floors its addresses state (`StatedFloor.calibratedOffset`),
-    /// nil when its places don't settle it.
+    /// nil when its places don't settle it. Worked out from the building showing; at an airport
+    /// the directory's rows from other terminals are labelled by it too, which holds while an
+    /// airport numbers its floors one way throughout.
     private(set) var statedFloorOffset: Double?
 
     /// Whether the directory should read level 0 as the sign's "Level 1": settled by the venue's
@@ -557,16 +559,18 @@ final class IndoorViewModel {
 
     /// What a mall's bare named room is: a restroom or an information desk when its name says so
     /// ("Restroom", "Family Restroom", "Toilets", "WC", "Information Desk"), otherwise a store.
-    /// Not a gate: a mall's "Gate 3" is an entrance.
+    /// A way in or a way between floors ("Gate 3", "Entrance A", "Escalator") is neither: `.other`,
+    /// listed but no tenant.
     nonisolated static func tenantCategory(named name: String) -> IndoorPOI.Category {
         let lower = name.lowercased()
         let words = Set(lower.split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init))
         if IndoorPOI.category(appleRawCategory: nil, name: name) == .restroom
-            || lower.contains("toilet") || words.contains("wc") || lower.contains("men's room")
-            || words.contains("baños") || words.contains("baño") {
+            || !words.isDisjoint(with: ["toilet", "toilets", "wc", "baño", "baños"]) || lower.contains("men's room") {
             return .restroom
         }
-        return lower.contains("information") ? .info : .shop
+        if lower.contains("information") { return .info }
+        let passages: Set<String> = ["gate", "entrance", "exit", "door", "doors", "parking", "stairs", "escalator", "escalators", "elevator", "elevators"]
+        return words.isDisjoint(with: passages) ? .shop : .other
     }
 
     /// A store, eatery or named room: not a lift, and not a station or taxi desk on a floor
@@ -1218,8 +1222,10 @@ final class IndoorViewModel {
         }
         // How this venue numbers its floors against the addresses' "Level 2", from the places
         // that have both.
+        // One vote per mapped place: two Apple listings of one store are one piece of evidence.
+        var voted = Set<String>()
         let offset = StatedFloor.calibratedOffset(zip(applePlaces, twins).compactMap { place, twin in
-            guard let stated = place.statedFloor, let twin, !twin.floors.isEmpty else { return nil }
+            guard let stated = place.statedFloor, let twin, !twin.floors.isEmpty, voted.insert(twin.id).inserted else { return nil }
             return (stated, twin.floors)
         })
         statedFloorOffset = offset
@@ -1233,7 +1239,9 @@ final class IndoorViewModel {
             // categories; a mapped twin that says "lounge" or "security" outranks Apple's "food".
             var category = isAirport && place.category == .service
                 ? IndoorPOI.category(appleRawCategory: place.hint, name: place.name, isAirport: true) : place.category
-            if let twin, ![.service, .other].contains(twin.category), !twin.categoryIsGuess { category = twin.category }
+            // A twin's guessed shop doesn't override Apple's own category, only a generic one.
+            if let twin, ![.service, .other].contains(twin.category),
+               !twin.categoryIsGuess || [.service, .other].contains(category) { category = twin.category }
             var poi = IndoorPOI(id: place.id, name: place.name, category: category,
                                 level: floors.first, coordinate: place.coordinate, additionalLevels: floors,
                                 hint: place.hint ?? twin?.hint)
