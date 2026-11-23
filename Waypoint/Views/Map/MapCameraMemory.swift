@@ -28,8 +28,8 @@ struct RememberedMapCamera: Codable, Equatable, Sendable {
 }
 
 /// Where a newly built phone map opens. The map view is built afresh more than once in a run
-/// (the car hands it back after a trip, and SwiftUI may rebuild it), and Mapbox only takes a
-/// starting camera when the view is made. A map built before the first fix opened over lower
+/// (the car hands it back after a trip), and Mapbox only takes a starting camera when the view
+/// is made. A map built before the first fix opened over lower
 /// Manhattan whoever you were; this keeps that for the very first launch with no location at all.
 enum MapStartingCamera {
     /// Lower Manhattan: only when nothing else is known.
@@ -37,16 +37,21 @@ enum MapStartingCamera {
     /// Street level around the dot, as the first fix frames it.
     static let locationZoom: Double = 15
 
-    /// In order: what this run's map last showed (a rebuild carries on where it was), the live
-    /// dot, the phone's last known location, the camera the last run ended on, and only then
-    /// the fallback. Persisted and location starts open flat; this run's camera keeps its tilt.
+    /// In order: the camera the screen has already asked for (what the new map would be moved
+    /// to as soon as it loads), the live dot, what this run's map last showed, the phone's last
+    /// known location, the camera the last run ended on, and only then the fallback. The dot
+    /// comes before this run's camera: when the car hands the map back after a trip, that
+    /// camera is from before the trip (the car's map never writes it), and the phone opened at
+    /// the trip's start. Location and persisted starts open flat; the others keep their tilt.
     /// The later sources are only asked for when the earlier ones have nothing.
-    static func resolve(session: RememberedMapCamera?,
+    static func resolve(commanded: RememberedMapCamera? = nil,
                         puck: CLLocationCoordinate2D?,
+                        session: RememberedMapCamera?,
                         lastKnownLocation: @autoclosure () -> CLLocationCoordinate2D?,
                         persisted: @autoclosure () -> RememberedMapCamera?) -> RememberedMapCamera {
-        if let session, session.isUsable { return session }
+        if let commanded, commanded.isUsable { return commanded }
         if let puck, let start = located(puck) { return start }
+        if let session, session.isUsable { return session }
         if let known = lastKnownLocation(), let start = located(known) { return start }
         if var persisted = persisted(), persisted.isUsable {
             persisted.bearing = 0
@@ -94,8 +99,8 @@ enum MapCameraMemory {
     }
     private static var lastKnownManager: CLLocationManager?
 
-    static func startingCamera(puck: CLLocationCoordinate2D?) -> RememberedMapCamera {
-        MapStartingCamera.resolve(session: session, puck: puck,
+    static func startingCamera(commanded: RememberedMapCamera?, puck: CLLocationCoordinate2D?) -> RememberedMapCamera {
+        MapStartingCamera.resolve(commanded: commanded, puck: puck, session: session,
                                   lastKnownLocation: lastKnownLocation, persisted: persisted())
     }
 

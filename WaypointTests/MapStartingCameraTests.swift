@@ -23,21 +23,40 @@ final class MapStartingCameraTests: XCTestCase {
     }
 
     func testFallbackOnlyWhenNothingIsKnown() {
-        let start = MapStartingCamera.resolve(session: nil, puck: nil, lastKnownLocation: nil, persisted: nil)
+        let start = MapStartingCamera.resolve(puck: nil, session: nil, lastKnownLocation: nil, persisted: nil)
         XCTAssertEqual(start, MapStartingCamera.fallback)
         XCTAssertEqual(start.latitude, 40.7128, accuracy: 1e-6)
         XCTAssertEqual(start.zoom, 13)
     }
 
-    func testThisRunsCameraWinsSoARebuiltMapCarriesOn() {
+    func testCommandedCameraWinsSoTheFirstFrameIsTheOneLoadingApplies() {
+        let commanded = RememberedMapCamera(center: chicago, zoom: 14, bearing: 20, pitch: 30)
+        let start = MapStartingCamera.resolve(commanded: commanded, puck: miami,
+                                              session: RememberedMapCamera(center: brooklyn, zoom: 16),
+                                              lastKnownLocation: nil, persisted: nil)
+        XCTAssertEqual(start, commanded)
+    }
+
+    func testLiveDotBeforeThisRunsCameraAfterACarHandback() {
+        // The car had the map for a trip from Brooklyn to Miami; the phone's last idle camera
+        // is from before it. The rebuilt map opens on the dot, not at the trip's start.
         let session = RememberedMapCamera(center: brooklyn, zoom: 16.2, bearing: 30, pitch: 45)
-        let start = MapStartingCamera.resolve(session: session, puck: miami, lastKnownLocation: chicago,
+        let start = MapStartingCamera.resolve(puck: miami, session: session, lastKnownLocation: chicago,
                                               persisted: RememberedMapCamera(center: chicago, zoom: 9))
-        XCTAssertEqual(start, session, "tilt and heading kept too: it's the same map, rebuilt")
+        XCTAssertEqual(start.latitude, miami.latitude, accuracy: 1e-9)
+        XCTAssertEqual(start.longitude, miami.longitude, accuracy: 1e-9)
+        XCTAssertEqual(start.zoom, MapStartingCamera.locationZoom)
+    }
+
+    func testThisRunsCameraWithoutADotKeepsItsTilt() {
+        let session = RememberedMapCamera(center: brooklyn, zoom: 16.2, bearing: 30, pitch: 45)
+        let start = MapStartingCamera.resolve(puck: nil, session: session, lastKnownLocation: chicago,
+                                              persisted: RememberedMapCamera(center: chicago, zoom: 9))
+        XCTAssertEqual(start, session)
     }
 
     func testLiveDotBeforeLastKnownAndPersisted() {
-        let start = MapStartingCamera.resolve(session: nil, puck: miami, lastKnownLocation: chicago,
+        let start = MapStartingCamera.resolve(puck: miami, session: nil, lastKnownLocation: chicago,
                                               persisted: RememberedMapCamera(center: brooklyn, zoom: 11))
         XCTAssertEqual(start.latitude, miami.latitude, accuracy: 1e-9)
         XCTAssertEqual(start.longitude, miami.longitude, accuracy: 1e-9)
@@ -45,7 +64,7 @@ final class MapStartingCameraTests: XCTestCase {
     }
 
     func testLastKnownLocationBeforeTheLastRunsCamera() {
-        let start = MapStartingCamera.resolve(session: nil, puck: nil, lastKnownLocation: chicago,
+        let start = MapStartingCamera.resolve(puck: nil, session: nil, lastKnownLocation: chicago,
                                               persisted: RememberedMapCamera(center: brooklyn, zoom: 11))
         XCTAssertEqual(start.latitude, chicago.latitude, accuracy: 1e-9)
         XCTAssertEqual(start.zoom, MapStartingCamera.locationZoom)
@@ -53,7 +72,7 @@ final class MapStartingCameraTests: XCTestCase {
 
     func testTheLastRunsCameraOpensFlat() {
         let persisted = RememberedMapCamera(center: brooklyn, zoom: 14.5, bearing: 90, pitch: 60)
-        let start = MapStartingCamera.resolve(session: nil, puck: nil, lastKnownLocation: nil, persisted: persisted)
+        let start = MapStartingCamera.resolve(puck: nil, session: nil, lastKnownLocation: nil, persisted: persisted)
         XCTAssertEqual(start.latitude, brooklyn.latitude, accuracy: 1e-9)
         XCTAssertEqual(start.zoom, 14.5)
         XCTAssertEqual(start.bearing, 0)
@@ -63,7 +82,7 @@ final class MapStartingCameraTests: XCTestCase {
     func testLaterSourcesAreNotAskedWhenAnEarlierOneAnswers() {
         var asked = false
         func lastKnown() -> CLLocationCoordinate2D? { asked = true; return chicago }
-        _ = MapStartingCamera.resolve(session: nil, puck: brooklyn, lastKnownLocation: lastKnown(), persisted: nil)
+        _ = MapStartingCamera.resolve(puck: brooklyn, session: nil, lastKnownLocation: lastKnown(), persisted: nil)
         XCTAssertFalse(asked, "the system's location manager is only made when a map is built before the first fix")
     }
 
@@ -71,7 +90,7 @@ final class MapStartingCameraTests: XCTestCase {
         let nullIsland = RememberedMapCamera(center: CLLocationCoordinate2D(latitude: 0, longitude: 0), zoom: 12)
         let badZoom = RememberedMapCamera(center: brooklyn, zoom: .nan)
         let invalid = CLLocationCoordinate2D(latitude: 200, longitude: 0)
-        let start = MapStartingCamera.resolve(session: nullIsland, puck: invalid, lastKnownLocation: nil, persisted: badZoom)
+        let start = MapStartingCamera.resolve(commanded: badZoom, puck: invalid, session: nullIsland, lastKnownLocation: nil, persisted: badZoom)
         XCTAssertEqual(start, MapStartingCamera.fallback)
     }
 
@@ -82,8 +101,8 @@ final class MapStartingCameraTests: XCTestCase {
         MapCameraMemory.remember(camera, defaults: defaults)
         XCTAssertEqual(MapCameraMemory.session, camera)
         XCTAssertEqual(MapCameraMemory.persisted(defaults: defaults), camera)
-        // A rebuilt map opens on it, not on the dot.
-        XCTAssertEqual(MapCameraMemory.startingCamera(puck: miami), camera)
+        // A map rebuilt with no dot and nothing asked for opens on it.
+        XCTAssertEqual(MapCameraMemory.startingCamera(commanded: nil, puck: nil), camera)
     }
 
     func testUnusableCameraIsNotRemembered() {

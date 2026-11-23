@@ -107,8 +107,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var appliedInitialCamera = false
-    /// What the map's viewport is bound to: the starting camera, frozen on appear, then `.idle`
-    /// once the map is up. See `mapViewport`.
+    /// What the map's viewport is bound to: nil (the starting camera) until the map has taken
+    /// that camera, then `.idle` for good. See `mapViewport`. This lives exactly as long as the
+    /// Mapbox view does only because nothing in this view puts `Map` behind a condition or an
+    /// `.id`; if something ever does, reset this to nil with it, or the new map opens with no
+    /// starting camera.
     @State private var viewport: Viewport?
     @State private var puckFeed = MapboxPuckFeed()
     @State private var glideDriver = MapboxGlideDriver()
@@ -298,11 +301,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// long a single expression for the type checker.
     @ViewBuilder
     private func mapLayer(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) -> some View {
-        // Opens where this run's map last was, else where the phone is, not on a fixed spot
-        // (`MapCameraMemory`). The map is built afresh when the car hands it back after a
-        // trip, and it reopened over lower Manhattan from Florida (builds 31 to 33, seen on
-        // the CarPlay Simulator).
-        MapboxMaps.Map(viewport: mapViewport) {
+        // Opens on the camera already asked for, else where the phone is, else where it last
+        // was, not on a fixed spot (`MapStartingCamera`). The map is built afresh when the car
+        // hands it back after a trip, and it reopened over lower Manhattan from Florida
+        // (builds 31 to 33, seen on the CarPlay Simulator).
+        MapboxMaps.Map(viewport: mapViewport(height: geometry.size.height)) {
             content()
             TapInteraction(.standardPoi) { poi, _ in
                 let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude,
@@ -377,7 +380,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             }
             guard !appliedInitialCamera else { return }
             appliedInitialCamera = true
-            if let startingCamera, let map = proxy.map {
+            if var startingCamera, let map = proxy.map {
+                // Padding of its own: the viewport no longer adds the safe area to it.
+                if startingCamera.padding == nil { startingCamera.padding = .zero }
                 map.setCamera(to: startingCamera)
                 return
             }
@@ -387,7 +392,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             // the car handed the map back after a trip in Florida. Open on the phone.
             if position.camera == nil, position.region == nil, position.rect == nil,
                let puck, let map = proxy.map {
-                map.setCamera(to: CameraOptions(center: puck.coordinate, zoom: 15, bearing: 0, pitch: 0))
+                map.setCamera(to: CameraOptions(center: puck.coordinate, padding: .zero, zoom: 15, bearing: 0, pitch: 0))
             }
         }
         .onMapIdle { _ in
@@ -410,6 +415,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             baseMapQuery.frameFinished(full: event.renderMode == .full, placementChanged: event.placementChanged)
         }
         .onCameraChanged { event in
+            // The first change is the starting camera going on: Mapbox has it, so the viewport
+            // can let go now rather than wait for the style (which may never load offline).
+            // On the next turn: this is reported from inside a view update.
+            if viewport != .idle { DispatchQueue.main.async { releaseStartingViewport() } }
             if let map = proxy.map {
                 baseMapQuery.cameraMoved(on: map, size: geometry.size, style: placeLabelsKey,
                                          gliding: glide, report: onBaseMapPlaces, streetCamera: onStreetCamera,
@@ -544,14 +553,18 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 observeCamera(observeMap(proxy: proxy, geometry: geometry), proxy: proxy, geometry: geometry)
             }
         }
-        // Freezes the starting camera the first update already used, so a fix arriving before
-        // the map has loaded can't move it to a new start.
-        .onAppear { if viewport == nil { viewport = startingViewport } }
     }
 
-    /// The camera a newly built map opens on (`MapCameraMemory`).
-    private var startingViewport: Viewport {
-        let start = MapCameraMemory.startingCamera(puck: puck?.coordinate)
+    /// The camera a newly built map opens on (`MapStartingCamera`). The screen's commanded
+    /// camera first, since `onMapLoaded` applies it anyway: the first frame is then the right one.
+    private func startingViewport(height: Double) -> Viewport {
+        let commanded = position.camera.map { camera in
+            RememberedMapCamera(center: camera.centerCoordinate,
+                                zoom: MapboxCameraBridge.zoom(distance: camera.distance,
+                                                              latitude: camera.centerCoordinate.latitude, height: height),
+                                bearing: camera.heading, pitch: camera.pitch)
+        }
+        let start = MapCameraMemory.startingCamera(commanded: commanded, puck: puck?.coordinate)
         return .camera(center: start.center, zoom: start.zoom, bearing: start.bearing, pitch: start.pitch)
     }
 
@@ -560,14 +573,17 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// every safe-area change. Nothing else here moves the map through the viewport, so after
     /// a launch with no pan, closing a place card on iPhone Duo (the tab bar and the status rail
     /// come back) threw the map to where it had opened: lower Manhattan at zoom 13, the start
-    /// for a map built before the first fix. Seen on 2026-11-23. Once the map is up the viewport
-    /// is released to `.idle`, and every move after that is this view's own.
-    private var mapViewport: Binding<Viewport> {
-        Binding(get: { viewport ?? startingViewport }, set: { viewport = $0 })
+    /// for a map built before the first fix. Seen on 2026-11-23. As soon as the map has taken
+    /// the starting camera the viewport is released to `.idle`, and every move after that is
+    /// this view's own (or the user's). Until then the start may be worked out again (a fix
+    /// arriving first just moves it to the dot, with nothing else on screen yet).
+    private func mapViewport(height: Double) -> Binding<Viewport> {
+        Binding(get: { viewport ?? startingViewport(height: height) }, set: { viewport = $0 })
     }
 
-    /// Mapbox has applied the starting camera by the time its style loads; from here it only
-    /// moves when this view moves it (or the user does).
+    /// Lets go of the starting camera. Called at the first camera change and, as backstops, when
+    /// the style and the map load. Setting a camera also keeps Mapbox from applying the style's
+    /// own default camera on load (see `ViewportManagerImpl`), so nothing moves when it's let go.
     private func releaseStartingViewport() {
         if viewport != .idle { viewport = .idle }
     }
