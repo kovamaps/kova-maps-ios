@@ -85,6 +85,10 @@ NOISE_AMENITIES = {
 }
 
 
+# Cells whose OSM-API fallback couldn't complete a relation: written without the complete flag.
+INCOMPLETE = set()
+
+
 def cell(lat, lon):
     return math.floor(lat / CELL), math.floor(lon / CELL)
 
@@ -154,9 +158,19 @@ def rounded(points):
     return [{"lat": round(p["lat"], 6), "lon": round(p["lon"], 6)} for p in points]
 
 
+# Misspelt names in OpenStreetMap that would reach a label ("Gate 1 · Terminl 8"), corrected
+# here until they're fixed upstream: (type, id) -> name.
+NAME_FIXES = {
+    ("way", 284907690): "Terminal 8",  # JFK, the west half of Terminal 8's outline
+}
+
+
 def compact(element):
     """Only what the app decodes: type, id, kept tags, geometry or point, outline members."""
     tags = {k: v for k, v in (element.get("tags") or {}).items() if k in KEEP_TAGS}
+    fixed = NAME_FIXES.get((element["type"], element["id"]))
+    if fixed and "name" in tags:
+        tags["name"] = fixed
     kind = element["type"]
     if not tags or not wanted(kind, tags):
         return None
@@ -199,7 +213,8 @@ def overpass(q, timeout=180):
             try:
                 req = urllib.request.Request(endpoint, data=body, headers={"User-Agent": USER_AGENT})
                 data = json.loads(urllib.request.urlopen(req, timeout=timeout).read())
-                if "elements" not in data or "remark" in data and "error" in data["remark"].lower():
+                # Any remark means Overpass stopped early (time or memory): the answer is partial.
+                if "elements" not in data or "remark" in data:
                     raise ValueError(data.get("remark", "no elements"))
                 return data["elements"]
             except Exception as error:
@@ -237,6 +252,9 @@ def fetch_osm_api(row, col):
             try:
                 roots.append(get(f"relation/{rel.get('id')}/full"))
             except Exception as error:
+                # The cell is still written, but without the "landside" (complete) flag, so the
+                # app tops it up from Overpass instead of trusting it.
+                INCOMPLETE.add((row, col))
                 print(f"  relation {rel.get('id')} incomplete: {error}", file=sys.stderr)
     nodes, ways, elements, seen = {}, {}, [], set()
     for root in roots:
@@ -276,7 +294,12 @@ def write(row, col, elements, label):
     box = cell_box(row, col)
     kept = [c for c in (compact(e) for e in elements) if c and touches(c, box)]
     kept.sort(key=lambda c: ({"relation": 0, "way": 1, "node": 2}[c["type"]], c["id"]))
-    data = json.dumps({"version": 0.6, "generator": "Scripts/fetch_indoor_venues.py", "elements": kept},
+    # "landside": the cell answers the airport query too (parking, stations, pick-up), so the app
+    # doesn't ask Overpass for it again when the cell happens to have none.
+    header = {"version": 0.6, "generator": "Scripts/fetch_indoor_venues.py"}
+    if (row, col) not in INCOMPLETE:
+        header["landside"] = True
+    data = json.dumps({**header, "elements": kept},
                       separators=(",", ":"), ensure_ascii=False).encode()
     (OUT / f"indoor_{row}_{col}.json").write_bytes(data)
     print(f"{row},{col}: {len(kept)} elements, {len(data) // 1024}KB  ({label})")

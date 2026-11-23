@@ -210,6 +210,12 @@ struct OverpassIndoorResponse: Decodable {
         let members: [Member]?
     }
     let elements: [Element]
+    /// True in cells built with the airport (landside) query, written by the bundle script.
+    /// Absent in older and raw Overpass data; cells the app saves from such a query are marked by
+    /// their `_L` file name instead (`IndoorMapService.cacheURL`).
+    var landside: Bool? = nil
+    /// Overpass's note when a query ran out of time or memory: the elements are then partial.
+    var remark: String? = nil
 
     var features: [IndoorFeature] {
         elements.flatMap { element -> [IndoorFeature] in
@@ -296,6 +302,9 @@ struct OverpassIndoorResponse: Decodable {
     }
 
     private static func subtype(kind: IndoorFeature.Kind, tags: [String: String]) -> String? {
+        // Which kind of building: an airport terminal, or a station / transport hall (whose
+        // outline mustn't count as "inside the terminal" for a train stop).
+        if kind == .footprint { return tags["aeroway"] == "terminal" ? "terminal" : "station" }
         if kind == .landside || IndoorMapParsing.isIndoorLandside(tags) { return IndoorMapParsing.landside(for: tags)?.rawValue }
         if tags["highway"] == "elevator" { return "elevator" }
         return tags["shop"] ?? tags["amenity"] ?? tags["room"]
@@ -373,6 +382,11 @@ struct IndoorPOI: Identifiable, Sendable {
     var hint: String? = nil
     /// The floor the place's own address states ("Level 2"), counted from 1. See `StatedFloor`.
     var statedFloor: Int? = nil
+    /// A shorter name for the map where the full one repeats what's around it: "Pick-Up B" beside
+    /// Terminal 4 for "Terminal 4 Pick-Up B". The directory keeps `name`.
+    var label: String? = nil
+
+    var mapLabel: String { label ?? name }
 
     var floors: [Double] { Array(Set(additionalLevels + (level.map { [$0] } ?? []))).sorted() }
 

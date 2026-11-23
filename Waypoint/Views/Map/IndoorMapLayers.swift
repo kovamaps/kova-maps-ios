@@ -200,17 +200,70 @@ struct IndoorPOIBadge: View {
                 .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
                 .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 1.5))
                 .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
-            Text(poi.name)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(3)
-                .frame(maxWidth: 110, alignment: .leading)
-                .shadow(color: Color(.systemBackground), radius: 1.5)
-                .shadow(color: Color(.systemBackground), radius: 1.5)
+            WrappingLabelLayout(maxWidth: 110) {
+                Text(poi.mapLabel)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+            }
+            .shadow(color: Color(.systemBackground), radius: 1.5)
+            .shadow(color: Color(.systemBackground), radius: 1.5)
         }
-        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(poi.name)
+    }
+}
+
+/// Sizes text for a map annotation: its own width up to `maxWidth`, then as many lines as that
+/// width needs. A map annotation measures its view with no size proposed, and `frame(maxWidth:)`
+/// then reports the one-line height of the clamped text, so "Terminal 4 Pick-Up B" was cut to
+/// "Terminal 4 Pick-…" on one line instead of wrapping.
+struct WrappingLabelLayout: Layout {
+    let maxWidth: CGFloat
+
+    static func size(ideal: CGSize, wrapped: (CGFloat) -> CGSize, maxWidth: CGFloat) -> CGSize {
+        let width = min(ideal.width, maxWidth)
+        return CGSize(width: width, height: width < ideal.width ? wrapped(width).height : ideal.height)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let text = subviews.first else { return .zero }
+        return Self.size(ideal: text.sizeThatFits(.unspecified),
+                         wrapped: { text.sizeThatFits(ProposedViewSize(width: $0, height: nil)) },
+                         maxWidth: maxWidth)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                              proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+/// The place picked in a venue directory, marked where the camera lands: its name on a plate over
+/// a pin, above everything else, so a gate with no floor mapped is still found at a glance.
+struct DirectoryPickMarker: View {
+    let poi: IndoorPOI
+
+    var body: some View {
+        VStack(spacing: 3) {
+            Text(poi.name)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.78), in: Capsule())
+                .fixedSize()
+            Image(systemName: IndoorPOIStyle.symbol(for: poi))
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
+                .overlay(Circle().stroke(.white, lineWidth: 2))
+                .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Selected: \(poi.name)")
     }
 }
 
