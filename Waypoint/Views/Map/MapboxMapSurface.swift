@@ -265,10 +265,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                              // Night roads a step brighter than Standard's 0.4, so
                              // the street grid reads at a glance after dark.
                              roadsBrightness: 0.6,
-                             show3dBuildings: true,
+                             show3dBuildings: shows3DBuildings,
                              show3dFacades: fineDetail,
-                             show3dLandmarks: true,
-                             show3dTrees: true,
+                             show3dLandmarks: shows3DBuildings,
+                             show3dTrees: showsStyleTrees,
                              showLandmarkIcons: fineDetail)
         }
         // Transit takes the faded theme (Apple's muted transit base) and keeps
@@ -282,7 +282,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                          // Windows and doors on the buildings and the drawn
                          // landmark icons, where Mapbox has them: the difference
                          // between blank blocks and a street you recognise.
+                         show3dBuildings: shows3DBuildings,
                          show3dFacades: fineDetail,
+                         show3dLandmarks: shows3DBuildings,
+                         show3dTrees: showsStyleTrees,
                          showLandmarkIcons: fineDetail)
     }
 
