@@ -264,13 +264,14 @@ def apple_diff_summary(path):
     rows = json.loads(pathlib.Path(path).read_text())
     order = {name: i for i, name in enumerate(venue_areas())}
     rows.sort(key=lambda r: order.get(r["venue"], 999))
-    print("| Venue | Apple places | Our places (+gates) | Matched (loose) | Apple-only shops/food | Ours not at Apple | Position > 25 m | Floor disagrees | Dupes | Apple places floored by: twin / stated / room / neighbour / guess |")
+    print("| Venue | Apple places | Our places (+gates) | Matched (loose) | Apple-only shops/food | Ours not at Apple | Position > 25 m | Floor disagrees (old rule) | Dupes | Apple places floored by: twin / stated / room / neighbour / guess |")
     print("|---|---|---|---|---|---|---|---|---|---|")
     for r in rows:
         fs = r.get("floorSources", {})
         apple_only_sf = sum(1 for f in r["appleOnly"] if f["category"] in ("shop", "food"))
         print(f"| {r['venue']} | {r['applePlaces']} | {r['ourPlaces']} (+{r['ourGates']}) | {r['matched']} ({r['matchedLoosely']}) | "
-              f"{apple_only_sf} | {len(r['ourOnly'])} | {len(r['positionOff'])} | {len(r['floorDisagrees'])} | {len(r['duplicates'])} | "
+              f"{apple_only_sf} | {len(r['ourOnly'])} | {len(r['positionOff'])} | {len(r['floorDisagrees'])}"
+              f"{' (' + str(r['floorDisagreesByOldRule']) + ')' if 'floorDisagreesByOldRule' in r else ''} | {len(r['duplicates'])} | "
               f"{fs.get('twin', 0)} / {fs.get('stated', 0)} / {fs.get('room', 0)} / {fs.get('neighbour', 0)} / {fs.get('mainFloor', 0)} |")
     for r in rows:
         notes = []

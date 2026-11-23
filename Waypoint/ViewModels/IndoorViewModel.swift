@@ -259,6 +259,14 @@ final class IndoorViewModel {
 
     var directoryTitle: String { knownVenue?.name ?? venueName ?? "Directory" }
 
+    /// This venue's levels against the floors its addresses state (`StatedFloor.calibratedOffset`),
+    /// nil when its places don't settle it.
+    private(set) var statedFloorOffset: Double?
+
+    /// Whether the directory should read level 0 as the sign's "Level 1": settled by the venue's
+    /// own places when they can, else (nil) by whether it has a floor 0.
+    var directoryCountsFromZero: Bool? { statedFloorOffset.map { $0 == -1 } }
+
     /// Airport gates from OpenStreetMap, drawn as Apple's yellow tags over Apple's own venue:
     /// MapKit draws the terminal and its shops for apps, but not the gates.
     var gateTags: [IndoorPOI] {
@@ -1160,6 +1168,7 @@ final class IndoorViewModel {
         pois = []
         venueName = nil
         venueCenter = nil
+        statedFloorOffset = nil
     }
 
     private func loadApplePlacesIfNeeded(around center: CLLocationCoordinate2D) {
@@ -1198,18 +1207,27 @@ final class IndoorViewModel {
         let osm = gates + Self.mappedPlaces(in: mapped, isAirport: isAirport, isMall: isMall)
         var matchedOSM = Set<String>()
         var merged: [IndoorPOI] = []
-        for place in applePlaces {
+        let twins = applePlaces.map { place in
             let location = CLLocation(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude)
-            let twin = osm.first { candidate in
+            return osm.first { candidate in
                 // "Gate 1 · Terminal 7" is Apple's "Gate 1".
                 Self.sameName(candidate.name.components(separatedBy: " · ").first ?? candidate.name, place.name)
                     && CLLocation(latitude: candidate.coordinate.latitude, longitude: candidate.coordinate.longitude)
                         .distance(from: location) < 60
             }
-            if twin == nil, Self.isAboveVenue(place, venueLevels: venueLevels) { continue }
+        }
+        // How this venue numbers its floors against the addresses' "Level 2", from the places
+        // that have both.
+        let offset = StatedFloor.calibratedOffset(zip(applePlaces, twins).compactMap { place, twin in
+            guard let stated = place.statedFloor, let twin, !twin.floors.isEmpty else { return nil }
+            return (stated, twin.floors)
+        })
+        statedFloorOffset = offset
+        for (place, twin) in zip(applePlaces, twins) {
+            if twin == nil, Self.isAboveVenue(place, venueLevels: venueLevels, offset: offset) { continue }
             if let twin { matchedOSM.insert(twin.id) }
             let resolved = Self.resolvedFloors(for: place, twin: twin, mapped: mapped, osm: osm,
-                                               venueLevels: venueLevels, mainLevel: mainLevel)
+                                               venueLevels: venueLevels, mainLevel: mainLevel, statedOffset: offset)
             let floors = resolved.floors
             // At an airport Apple's parking, rental cars and named checkpoints get their traveller
             // categories; a mapped twin that says "lounge" or "security" outranks Apple's "food".
@@ -1280,10 +1298,10 @@ final class IndoorViewModel {
     /// An Apple place whose own address puts it well above every mapped floor: an office in the
     /// tower over the mall (a high floor over the Oculus, whose plan stops at 3). It isn't in the
     /// venue, and would otherwise be listed on a floor the plan doesn't have.
-    nonisolated static func isAboveVenue(_ place: IndoorPOI, venueLevels: [Double]) -> Bool {
+    nonisolated static func isAboveVenue(_ place: IndoorPOI, venueLevels: [Double], offset: Double? = nil) -> Bool {
         // A venue entirely underground (a station's platforms) says nothing about a building above.
         guard let stated = place.statedFloor, let top = venueLevels.max(), venueLevels.count > 1, top >= 0 else { return false }
-        return StatedFloor.level(forStatedFloor: stated, venueLevels: venueLevels) > top + 1
+        return StatedFloor.level(forStatedFloor: stated, venueLevels: venueLevels, offset: offset) > top + 1
     }
 
     /// Where a floor for one of Apple's places (which carry none) comes from, best first.
@@ -1307,10 +1325,10 @@ final class IndoorViewModel {
     /// Maps audit (`IndoorAppleAuditTests`) grades places exactly as the map places them.
     nonisolated static func resolvedFloors(for place: IndoorPOI, twin: IndoorPOI?, mapped: [IndoorFeature],
                                            osm: [IndoorPOI], venueLevels: [Double],
-                                           mainLevel: Double?) -> (floors: [Double], source: FloorSource) {
+                                           mainLevel: Double?, statedOffset: Double? = nil) -> (floors: [Double], source: FloorSource) {
         if let twin { return (twin.floors, .twin) }
         if let stated = place.statedFloor {
-            return ([StatedFloor.level(forStatedFloor: stated, venueLevels: venueLevels)], .stated)
+            return ([StatedFloor.level(forStatedFloor: stated, venueLevels: venueLevels, offset: statedOffset)], .stated)
         }
         let coordinate = place.coordinate
         let room = mapped

@@ -394,6 +394,8 @@ struct IndoorBrowseButton: View {
 struct IndoorDirectoryView: View {
     let venueName: String
     let pois: [IndoorPOI]
+    /// From the venue's own places when they settle it (`IndoorViewModel.directoryCountsFromZero`).
+    var countsFromZeroSettled: Bool? = nil
     let onSelect: (IndoorPOI) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -403,7 +405,9 @@ struct IndoorDirectoryView: View {
     @State private var isAskingForMissingPlace = false
     @State private var missingName = ""
 
-    private var countsFromZero: Bool { StatedFloor.countsFromZero(pois.filter { !$0.floorIsGuess }.map(\.floors)) }
+    private var countsFromZero: Bool {
+        countsFromZeroSettled ?? StatedFloor.countsFromZero(pois.filter { !$0.floorIsGuess }.map(\.floors))
+    }
 
     private var grouped: [(IndoorPOI.Category, [IndoorPOI])] {
         let matching = pois.filter { $0.matches(query: query) }

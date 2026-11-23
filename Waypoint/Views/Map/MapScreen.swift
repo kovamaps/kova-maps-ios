@@ -1359,7 +1359,8 @@ struct MapScreen: View {
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { DuoStatusBar.reassert() } }
         .sheet(isPresented: $isShowingVenueDirectory) {
-            IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs) { poi in
+            IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
+                                countsFromZeroSettled: indoor.directoryCountsFromZero) { poi in
                 indoor.focus(on: poi)
                 directoryPick = poi
                 // Where Mapbox draws the terminal, its floor is Mapbox's to change.

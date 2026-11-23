@@ -59,6 +59,11 @@ final class IndoorAppleAuditTests: XCTestCase {
         var matchedLoosely = 0
         var positionOff: [Finding] = []
         var floorDisagrees: [Finding] = []
+        /// The venue's stated-floor offset as the app calibrates it (nil: the old venue-wide rule).
+        var statedOffset: Double?
+        /// Stated floors the old rule (subtract one where a floor 0 exists) would have put on a
+        /// floor their mapped twin isn't on.
+        var floorDisagreesByOldRule = 0
         var appleOnly: [Finding] = []
         var ourOnly: [Finding] = []
         var duplicates: [Finding] = []
@@ -165,6 +170,16 @@ final class IndoorAppleAuditTests: XCTestCase {
         result.appleGates = apple.filter { $0.name.lowercased().hasPrefix("gate ") }.count
 
         var matchedOurs = Set<String>()
+        // The app's twin (same name within 60 m) and, from those, its floor calibration.
+        func appTwin(of place: IndoorPOI) -> IndoorPOI? {
+            ours.first { IndoorViewModel.sameName($0.name.components(separatedBy: " · ").first ?? $0.name, place.name)
+                && Self.metres($0.coordinate, place.coordinate) < 60 }
+        }
+        let offset = StatedFloor.calibratedOffset(apple.compactMap { place in
+            guard let stated = place.statedFloor, let twin = appTwin(of: place), !twin.floors.isEmpty else { return nil }
+            return (stated, twin.floors)
+        })
+        result.statedOffset = offset
         // Restrooms, lifts and "Information" are many of a kind: no use matching one to another.
         for place in apple where !IndoorAppleAudit.isGeneric(place.name) {
             let candidates = ours.filter { Self.metres($0.coordinate, place.coordinate) < Self.twinReach }
@@ -172,9 +187,8 @@ final class IndoorAppleAuditTests: XCTestCase {
             let loose = exact.isEmpty ? candidates.filter { Self.looselySame($0.name, place.name) } : []
             let twin = (exact.isEmpty ? loose : exact).min { Self.metres($0.coordinate, place.coordinate) < Self.metres($1.coordinate, place.coordinate) }
             // As the app floors it: a twin within 60 m, then the stated floor, room, neighbour, guess.
-            let appTwin = exact.first { Self.metres($0.coordinate, place.coordinate) < 60 }
-            let resolved = IndoorViewModel.resolvedFloors(for: place, twin: appTwin, mapped: mapped, osm: ours,
-                                                         venueLevels: venueLevels, mainLevel: mainLevel)
+            let resolved = IndoorViewModel.resolvedFloors(for: place, twin: appTwin(of: place), mapped: mapped, osm: ours,
+                                                         venueLevels: venueLevels, mainLevel: mainLevel, statedOffset: offset)
             result.floorSources[resolved.source.rawValue, default: 0] += 1
             let finding = { (note: String) in
                 Finding(name: place.name, category: place.category.rawValue, latitude: place.coordinate.latitude,
@@ -192,7 +206,10 @@ final class IndoorAppleAuditTests: XCTestCase {
                 result.positionOff.append(finding("\(Int(off)) m from our \(twin.id) “\(twin.name)”"))
             }
             if let stated = place.statedFloor, !twin.floors.isEmpty {
-                let level = StatedFloor.level(forStatedFloor: stated, venueLevels: venueLevels)
+                if !twin.floors.contains(StatedFloor.level(forStatedFloor: stated, venueLevels: venueLevels)) {
+                    result.floorDisagreesByOldRule += 1
+                }
+                let level = StatedFloor.level(forStatedFloor: stated, venueLevels: venueLevels, offset: offset)
                 if !twin.floors.contains(level) {
                     result.floorDisagrees.append(finding("Apple's address says floor \(stated) (our level \(level)); "
                         + "we have \(twin.floors.map { IndoorLevel(value: $0).label }.joined(separator: ",")) on \(twin.id)"))

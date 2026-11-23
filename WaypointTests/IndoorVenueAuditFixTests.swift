@@ -123,6 +123,17 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         XCTAssertEqual(IndoorViewModel.floorValues(in: [outline]), [], "an outline alone has no floors")
     }
 
+    func testAVenuesOwnPlacesSettleHowItNumbersItsFloors() {
+        // O'Hare: a floor 0 is mapped, yet places whose address says "Level 1" are on level 1.
+        XCTAssertEqual(StatedFloor.calibratedOffset([(1, [1]), (1, [1]), (2, [2])]), 0)
+        XCTAssertEqual(StatedFloor.calibratedOffset([(2, [1]), (1, [0])]), -1)
+        XCTAssertNil(StatedFloor.calibratedOffset([(2, [2])]), "one place doesn't settle it")
+        XCTAssertNil(StatedFloor.calibratedOffset([(2, [2]), (2, [1])]), "a tie doesn't")
+        XCTAssertNil(StatedFloor.calibratedOffset([(2, [1, 2]), (2, [1, 2])]), "a store on both floors says nothing")
+        XCTAssertEqual(StatedFloor.level(forStatedFloor: 1, venueLevels: [-1, 0, 1, 2], offset: 0), 1)
+        XCTAssertEqual(StatedFloor.level(forStatedFloor: 1, venueLevels: [-1, 0, 1, 2]), 0, "without evidence, the old rule")
+    }
+
     // MARK: Places
 
     @MainActor
