@@ -30,6 +30,14 @@ struct PlaceDetailContent: View {
     @State private var isResolvingAppleCard = false
     /// Which of the place's photos read as menu pages — see `MenuPhotoDetector`.
     @State private var menuPhotoNames: Set<String> = []
+    /// Where the floating share button and the star/close pair sit, in `cardSurface` space.
+    /// The hero photo is a button too, and it leaves these patches out of its tap area.
+    @State private var leadingControlsFrame: CGRect = .null
+    @State private var trailingControlsFrame: CGRect = .null
+
+    /// The card's own coordinate space, shared by the floating controls (outside the scroll view)
+    /// and the hero (inside it), so one can be measured against the other.
+    private static let cardSurface = "placeCardSurface"
 
     var body: some View {
         if isCollapsed {
@@ -154,6 +162,7 @@ struct PlaceDetailContent: View {
             floatingHeaderControls
                 .clearsReservedRegions()
         }
+        .coordinateSpace(name: Self.cardSurface)
         .task(id: result.id) {
             let request = MKLookAroundSceneRequest(coordinate: result.coordinate)
             let isKnown = knownPlace?.isFromGoogle == true
@@ -183,8 +192,12 @@ struct PlaceDetailContent: View {
                             .font(.title)
                             .foregroundStyle(.white, .black.opacity(0.4))
                             .padding()
+                            // The padding is part of the target: without a shape only the glyph
+                            // answered, and a near miss went to the street view underneath.
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel("Close Look Around")
+                    .accessibilityIdentifier("closeLookAroundButton")
                 }
             }
         }
@@ -197,25 +210,44 @@ struct PlaceDetailContent: View {
     // MARK: Apple-style header
 
     /// Floating share/close buttons that sit over the hero photo, always reachable.
+    ///
+    /// The hero photo under them is itself a button (it opens the photo viewer), and on a phone
+    /// a tap on the star or X landed on the photo instead. So each control answers a full 44pt
+    /// square, and the hero leaves the patches measured here out of its own tap area — under a
+    /// control there is nothing else to win the tap.
     private var floatingHeaderControls: some View {
         HStack {
             ShareLink(item: shareText) {
                 floatingCircle("square.and.arrow.up")
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("shareDetailButton")
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.cardSurface)) } action: {
+                // The collapsed peek has no hero and isn't inside the card's space.
+                if !isCollapsed { leadingControlsFrame = $0 }
+            }
             if !isCollapsed { Spacer() }
-            Button {
-                favoritesStore.toggle(result)
-            } label: {
-                floatingCircle(isFavorite ? "star.fill" : "star", tint: isFavorite ? .yellow : .primary)
+            // Default spacing (8pt) is less than the two targets' 10pt of bleed, so they share a
+            // 2pt sliver, which the X (drawn later) wins. Wider spacing would move the star.
+            HStack {
+                Button {
+                    favoritesStore.toggle(result)
+                } label: {
+                    floatingCircle(isFavorite ? "star.fill" : "star", tint: isFavorite ? .yellow : .primary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isFavorite ? "Remove from Favorites" : "Add to Favorites")
+                .accessibilityIdentifier("favoriteButton")
+                Button(action: onClose) {
+                    floatingCircle("xmark")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("closeDetailButton")
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("favoriteButton")
-            Button(action: onClose) {
-                floatingCircle("xmark")
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.cardSurface)) } action: {
+                if !isCollapsed { trailingControlsFrame = $0 }
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("closeDetailButton")
         }
         // Right in the corners, the way Apple's close button sits: the card already measures the
         // status rail, and with the bar back to horizontal there's nothing in the corner to avoid.
@@ -227,12 +259,38 @@ struct PlaceDetailContent: View {
         favoritesStore.isFavorite(result)
     }
 
+    /// A 34pt circle that answers taps across a 44pt square. The negative padding hands the
+    /// layout back its 34pt, so the buttons sit exactly where they always did (and nothing moves
+    /// on iPhone Duo, whose corners are measured to the point).
     private func floatingCircle(_ systemName: String, tint: Color = .primary) -> some View {
         Image(systemName: systemName)
             .scaledFont(size: 15, weight: .bold, relativeTo: .subheadline)
             .foregroundStyle(tint)
             .frame(width: 34, height: 34)
             .background(.regularMaterial, in: Circle())
+            .frame(width: Self.controlHitSide, height: Self.controlHitSide)
+            .contentShape(Rectangle())
+            .padding(-(Self.controlHitSide - 34) / 2)
+    }
+
+    /// Apple's minimum tap target. The extra 5pt on each side isn't part of the layout, so on
+    /// iPhone Duo `clearsReservedRegions` still steps the 34pt circles clear of the clock and the
+    /// invisible edge of a target may reach into the reserved region, which costs nothing.
+    private static let controlHitSide: CGFloat = 44
+    private static let heroExclusionMargin: CGFloat = 14
+
+    /// The patches the hero leaves untappable: each control cluster's 44pt hit area plus a
+    /// margin about a fingertip's radius wide, so a touch on a control's edge isn't shared
+    /// with the photo either. A tap in the margin, off the controls, does nothing.
+    private var heroExcludedRegions: [CGRect] {
+        let grow = (Self.controlHitSide - 34) / 2 + Self.heroExclusionMargin
+        let regions = [leadingControlsFrame, trailingControlsFrame]
+            .filter { !$0.isNull && !$0.isEmpty }
+            .map { $0.insetBy(dx: -grow, dy: -grow) }
+        // Merged when they touch (a very narrow card): the hero's shape is even-odd filled, and
+        // an overlap would read as photo again.
+        if regions.count == 2, regions[0].intersects(regions[1]) { return [regions[0].union(regions[1])] }
+        return regions
     }
 
     private var shareText: String {
@@ -253,6 +311,11 @@ struct PlaceDetailContent: View {
         if let photo = place.photos?.first {
             GeometryReader { proxy in
                 let stretch = max(0, proxy.frame(in: .named("placeDetailScroll")).minY)
+                // The label's top-left in card space: the header's frame, lifted by the stretch.
+                // The holes are in the label's own space, which relies on `.offset(y: -stretch)`
+                // staying on the Button, outside the label's `contentShape`.
+                let onCard = proxy.frame(in: .named(Self.cardSurface))
+                let holes = heroExcludedRegions.map { $0.offsetBy(dx: -onCard.minX, dy: -(onCard.minY - stretch)) }
                 Button {
                     openLightbox(place.photos ?? [], at: 0)
                 } label: {
@@ -269,8 +332,15 @@ struct PlaceDetailContent: View {
                             )
                             .frame(height: 90)
                         }
+                        // The tap area is the visible photo minus the floating controls. Without
+                        // a shape the hit area was the image's own frame, which `.fill` grows
+                        // past the clip on every side.
+                        .contentShape(.interaction, HeroTapShape(holes: holes), eoFill: true)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Photos")
+                .accessibilityHint("Opens the photo viewer")
+                .accessibilityIdentifier("placeHeroPhoto")
                 .offset(y: -stretch)
             }
             .frame(height: 230)
@@ -449,6 +519,9 @@ struct PlaceDetailContent: View {
                         photoImage(photo, contentMode: .fill)
                             .frame(width: 200, height: 150)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
+                            // Clipping doesn't trim the hit area: a `.fill` photo answered taps
+                            // well outside its card. The shape keeps the tap to what's visible.
+                            .contentShape(.interaction, RoundedRectangle(cornerRadius: 14))
                             .overlay(alignment: .topLeading) {
                                 if index == 0 {
                                     Text("All Photos")
@@ -508,6 +581,7 @@ struct PlaceDetailContent: View {
                                     photoImage(photo, contentMode: .fill)
                                         .frame(width: 150, height: 200)
                                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                        .contentShape(.interaction, RoundedRectangle(cornerRadius: 16, style: .continuous))
                                         .overlay {
                                             RoundedRectangle(cornerRadius: 16, style: .continuous)
                                                 .strokeBorder(.white.opacity(0.35), lineWidth: 0.5)
@@ -776,6 +850,21 @@ struct PlaceDetailContent: View {
     }
 }
 
+
+/// The hero photo's tap area: its whole frame, with holes where the floating controls sit.
+/// Filled even-odd, so each hole (kept inside the frame and apart from the others) is cut out.
+private struct HeroTapShape: Shape {
+    var holes: [CGRect]
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        for hole in holes {
+            let clipped = hole.intersection(rect)
+            if !clipped.isNull, !clipped.isEmpty { path.addRect(clipped) }
+        }
+        return path
+    }
+}
 
 /// iOS 26 Maps-style action chip: soft rounded-rect card, icon in a tinted circle up top,
 /// label below, evenly filling the row rather than floating bare circles.
