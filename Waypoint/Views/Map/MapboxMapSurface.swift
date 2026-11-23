@@ -107,6 +107,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var appliedInitialCamera = false
+    /// What the map's viewport is bound to: the starting camera, frozen on appear, then `.idle`
+    /// once the map is up. See `mapViewport`.
+    @State private var viewport: Viewport?
     @State private var puckFeed = MapboxPuckFeed()
     @State private var glideDriver = MapboxGlideDriver()
     @State private var cameraReports = MapboxCameraReports()
@@ -201,6 +204,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
 
     private func reportCamera(_ map: MapboxMap, size: CGSize) {
         let camera = map.cameraState
+        MapCameraMemory.remember(RememberedMapCamera(center: camera.center, zoom: camera.zoom,
+                                                     bearing: camera.bearing, pitch: camera.pitch))
         let bounds = map.coordinateBounds(for: CGRect(origin: .zero, size: size))
         let longitudeDelta = (bounds.northeast.longitude - bounds.southwest.longitude + 360)
             .truncatingRemainder(dividingBy: 360)
@@ -293,13 +298,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// long a single expression for the type checker.
     @ViewBuilder
     private func mapLayer(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) -> some View {
-        // Opens where the phone is when that is known, not on a fixed spot. The map is
-        // built afresh when the car hands it back after a trip, and it reopened over
-        // lower Manhattan from Florida (builds 31 to 33, seen on the CarPlay Simulator).
-        MapboxMaps.Map(initialViewport: .camera(
-            center: puck?.coordinate ?? CLLocationCoordinate2D(latitude: 40.7128, longitude: -74.006),
-            zoom: puck == nil ? 13 : 15
-        )) {
+        // Opens where this run's map last was, else where the phone is, not on a fixed spot
+        // (`MapCameraMemory`). The map is built afresh when the car hands it back after a
+        // trip, and it reopened over lower Manhattan from Florida (builds 31 to 33, seen on
+        // the CarPlay Simulator).
+        MapboxMaps.Map(viewport: mapViewport) {
             content()
             TapInteraction(.standardPoi) { poi, _ in
                 let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude,
@@ -315,6 +318,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             TapInteraction(.layer("waypoint-indoor-gates"), action: selectIndoorPlace)
         }
         .mapStyle(chosenStyle)
+        // Every camera this app sets carries its own padding (`MapboxCameraBridge`, the glide,
+        // the route fit). Left on, Mapbox also folded each safe-area change into the padding
+        // while idle, so the tab bar or iPhone Duo's status rail coming back as a card closed
+        // nudged the map sideways and up.
+        .usesSafeAreaInsetsAsPadding(false)
         // Ask for the display's full rate; the system picks what it can give. Everything
         // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
         // and a 120Hz ProMotion one cover the same ground per second. Low Power Mode and
@@ -331,6 +339,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
         .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
         .onStyleLoaded { _ in
+            releaseStartingViewport()
             // A style reload (mode or light change) drops every layer added by hand,
             // so traffic is re-added whenever the style comes back.
             if let map = proxy.map {
@@ -344,6 +353,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             baseMapQuery.reset()
         }
         .onMapLoaded { _ in
+            releaseStartingViewport()
             if let map = proxy.map {
                 MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
                 MapboxTreeLayers.sync(on: map, cover: trees)
@@ -534,6 +544,32 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 observeCamera(observeMap(proxy: proxy, geometry: geometry), proxy: proxy, geometry: geometry)
             }
         }
+        // Freezes the starting camera the first update already used, so a fix arriving before
+        // the map has loaded can't move it to a new start.
+        .onAppear { if viewport == nil { viewport = startingViewport } }
+    }
+
+    /// The camera a newly built map opens on (`MapCameraMemory`).
+    private var startingViewport: Viewport {
+        let start = MapCameraMemory.startingCamera(puck: puck?.coordinate)
+        return .camera(center: start.center, zoom: start.zoom, bearing: start.bearing, pitch: start.pitch)
+    }
+
+    /// Bound rather than `Map(initialViewport:)`. Mapbox holds a starting camera as a viewport
+    /// *state*, which stays in charge of the camera until a pan, and puts that camera back on
+    /// every safe-area change. Nothing else here moves the map through the viewport, so after
+    /// a launch with no pan, closing a place card on iPhone Duo (the tab bar and the status rail
+    /// come back) threw the map to where it had opened: lower Manhattan at zoom 13, the start
+    /// for a map built before the first fix. Seen on 2026-11-23. Once the map is up the viewport
+    /// is released to `.idle`, and every move after that is this view's own.
+    private var mapViewport: Binding<Viewport> {
+        Binding(get: { viewport ?? startingViewport }, set: { viewport = $0 })
+    }
+
+    /// Mapbox has applied the starting camera by the time its style loads; from here it only
+    /// moves when this view moves it (or the user does).
+    private func releaseStartingViewport() {
+        if viewport != .idle { viewport = .idle }
     }
 
     /// The venue or Mapbox's floors changed: the request changes now, not when the delayed query
