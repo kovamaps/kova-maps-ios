@@ -1,0 +1,110 @@
+import SwiftUI
+import UserNotifications
+
+/// Whether iOS lets Kova Maps notify, and the one notification it posts: the next turn while
+/// the app is in the background on a trip. There is no push, so nothing else to switch.
+struct NotificationSettingsView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(Preferences.turnNotificationsKey) private var turnNotifications = true
+    @State private var status: UNAuthorizationStatus?
+    /// iOS hadn't answered after a few seconds. It normally answers at once; shown rather than
+    /// "…" for good, and cleared if the answer does come.
+    @State private var isUnavailable = false
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Notifications", value: statusTitle)
+                    // VoiceOver would read the "…" placeholder out as punctuation.
+                    .accessibilityValue(statusTitle == "…" ? "Checking" : statusTitle)
+                    .accessibilityIdentifier("notificationStatusRow")
+                switch status {
+                case nil where isUnavailable:
+                    Button("Open iOS Settings") { SystemSettings.open() }
+                        .tint(.settingsAction)
+                case .notDetermined:
+                    Button("Allow Notifications") {
+                        Task {
+                            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+                            await refresh()
+                        }
+                    }
+                    .tint(.settingsAction)
+                case .denied:
+                    Button("Open iOS Settings") { SystemSettings.open() }
+                        .tint(.settingsAction)
+                default:
+                    EmptyView()
+                }
+            } header: {
+                Text("iOS Permission")
+            } footer: {
+                Text(permissionFooter)
+            }
+
+            Section {
+                Toggle("Next Turn in Background", isOn: $turnNotifications)
+                    .disabled(status == .denied)
+                    .onChange(of: turnNotifications) { _, on in
+                        // Off mid-trip: the turn already on the Lock Screen goes too.
+                        if !on { NavigationNotificationService.shared.clear() }
+                    }
+            } footer: {
+                Text("While you navigate with another app open or the phone locked, the next turn appears as a notification. Trips started from CarPlay use the permission given here. The Live Activity on the Lock Screen shows the trip either way.")
+            }
+        }
+        .navigationTitle("Notifications")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await refresh() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await refresh() } }
+        }
+    }
+
+    private var statusTitle: String {
+        status == nil && isUnavailable ? "Unavailable" : Self.title(for: status)
+    }
+
+    private var permissionFooter: String {
+        switch status {
+        case .denied:
+            "Notifications are off for Kova Maps in iOS Settings, so the switch below can't take effect until they're allowed there."
+        case .notDetermined:
+            "Allow notifications above for Next Turn in Background to work. Kova Maps only notifies on a trip; nothing is sent from a server."
+        case nil where isUnavailable:
+            "iOS hasn't said whether Kova Maps may notify. You can check in iOS Settings."
+        default:
+            "Kova Maps only notifies on a trip. Nothing is sent from a server."
+        }
+    }
+
+    private func refresh() async {
+        // Gives up waiting after 3 seconds, but keeps the answer if it comes later.
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled, status == nil { isUnavailable = true }
+        }
+        let answer = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        timeout.cancel()
+        status = answer
+        isUnavailable = false
+    }
+
+    static func title(for status: UNAuthorizationStatus?) -> String {
+        switch status {
+        case .authorized, .provisional, .ephemeral: "Allowed"
+        case .denied: "Off"
+        case .notDetermined: "Not Asked Yet"
+        case nil: "…"
+        @unknown default: "Unknown"
+        }
+    }
+}
+
+/// The app's own page in the Settings app, where location, notifications and the rest are set.
+enum SystemSettings {
+    @MainActor static func open() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+    }
+}

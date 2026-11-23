@@ -257,7 +257,8 @@ final class LaneGuidanceService {
         route: [CLLocationCoordinate2D],
         pivotIndex: Int?
     ) async {
-        guard let tripID, let maneuverCoordinate, let distanceToManeuver else {
+        // Lane Guidance off in Settings: nothing fetched, nothing shown.
+        guard Preferences.laneGuidance(), let tripID, let maneuverCoordinate, let distanceToManeuver else {
             clearIfShowing()
             return
         }
@@ -297,7 +298,8 @@ final class LaneGuidanceService {
     }
 
     func isVisible(distanceToManeuver: Double?, metresPerSecond speed: Double? = nil) -> Bool {
-        guard let distanceToManeuver else { return false }
+        // Off in Settings: no arrows on the phone or the car.
+        guard Preferences.laneGuidance(), let distanceToManeuver else { return false }
         return distanceToManeuver <= Self.showWithinMetres(metresPerSecond: speed)
     }
 

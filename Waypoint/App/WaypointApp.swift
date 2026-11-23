@@ -13,6 +13,7 @@ struct WaypointApp: App {
     private let network = NetworkMonitor.shared
 
     init() {
+        Preferences.migrate()
         // Mapbox keeps downloaded tiles on disk in a shared tile store, 50 MB by default — about
         // one borough at street zoom, so panning back to a neighbourhood from yesterday
         // re-downloaded it and drew blank tiles first. 500 MB keeps a city's worth warm across

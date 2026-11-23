@@ -24,7 +24,10 @@ final class VoiceGuidanceService {
     /// Every audio-session call goes through this one queue: `setActive` can block (so it stays
     /// off the main thread), and a serial queue keeps "activate for the next prompt" strictly
     /// after "deactivate for the last one" when prompts come back to back.
-    @ObservationIgnored private let sessionQueue = DispatchQueue(label: "app.kova.voice-session", qos: .userInitiated)
+    @ObservationIgnored private let sessionQueue = VoiceGuidanceService.audioSessionQueue
+    /// The one queue for every audio-session call in the app, trip voice and Settings' sample
+    /// alike, so a sample's hand-back can never land after a trip prompt's activation.
+    nonisolated static let audioSessionQueue = DispatchQueue(label: "app.kova.voice-session", qos: .userInitiated)
     var alertsOnly = false
 
     init() {
@@ -41,25 +44,51 @@ final class VoiceGuidanceService {
     func speak(_ text: String, isAlert: Bool = false) {
         // Switched off from Kova Tower: nothing is spoken; the banner and the map carry on.
         guard RemoteFlags.allows(.voiceGuidance) else { return }
-        guard !isMuted, !alertsOnly || isAlert else { return }
+        let speaks = !isMuted && (!alertsOnly || isAlert)
+        // A Settings voice sample never talks over a real prompt, muted or not.
+        VoicePreview.cutOff(handingOver: speaks)
+        guard speaks else { return }
+        let options = Self.sessionOptions(pausesSpokenAudio: Preferences.pausesSpokenAudio())
         sessionQueue.async {
             let session = AVAudioSession.sharedInstance()
-            // Duck music while the prompt plays, and pause spoken audio (podcasts, audiobooks)
-            // rather than talk over it — the same thing Apple Maps does.
-            try? session.setCategory(
-                .playback, mode: .voicePrompt,
-                options: [.duckOthers, .interruptSpokenAudioAndMixWithOthers]
-            )
+            try? session.setCategory(.playback, mode: .voicePrompt, options: options)
             try? session.setActive(true)
         }
+        synthesizer.speak(Self.utterance(for: text))
+    }
 
+    /// Music is always ducked under a prompt. Spoken audio (podcasts, audiobooks) is paused
+    /// rather than talked over, as Apple Maps does, unless that's switched off in Settings.
+    nonisolated static func sessionOptions(pausesSpokenAudio: Bool) -> AVAudioSession.CategoryOptions {
+        pausesSpokenAudio ? [.duckOthers, .interruptSpokenAudioAndMixWithOthers] : [.duckOthers]
+    }
+
+    /// A prompt in the chosen voice at the chosen volume. Also what Settings' preview speaks.
+    static func utterance(for text: String, defaults: UserDefaults = .standard) -> AVSpeechUtterance {
         let utterance = AVSpeechUtterance(string: text)
-        // `Locale.current.identifier` is underscore-separated ("en_US") and doesn't reliably
-        // match a voice; `currentLanguageCode()` returns the properly formatted BCP-47 tag
-        // ("en-US") for the device's active speech language.
-        utterance.voice = AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
+        utterance.voice = voice(defaults)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-        synthesizer.speak(utterance)
+        utterance.volume = Preferences.voiceVolume(defaults).utteranceVolume
+        return utterance
+    }
+
+    /// The voice picked in Settings while it's still installed and speaks the phone's language
+    /// (a phone switched to Spanish shouldn't read Spanish street names in an English voice), else
+    /// the phone's voice for its speech language. `Locale.current.identifier` is
+    /// underscore-separated ("en_US") and doesn't reliably match a voice; `currentLanguageCode()`
+    /// is the BCP-47 tag ("en-US").
+    static func voice(_ defaults: UserDefaults = .standard) -> AVSpeechSynthesisVoice? {
+        let language = AVSpeechSynthesisVoice.currentLanguageCode()
+        if let id = Preferences.voiceIdentifier(defaults), let chosen = AVSpeechSynthesisVoice(identifier: id),
+           sameLanguage(chosen.language, language) {
+            return chosen
+        }
+        return AVSpeechSynthesisVoice(language: language)
+    }
+
+    /// "en-GB" and "en-US" are both English.
+    nonisolated static func sameLanguage(_ a: String, _ b: String) -> Bool {
+        a.split(separator: "-").first == b.split(separator: "-").first
     }
 
     /// Ducking lasts for as long as this app's session is active, not for as long as it is

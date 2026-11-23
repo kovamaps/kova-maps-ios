@@ -1,0 +1,324 @@
+import AVFoundation
+import SwiftUI
+
+/// How trips start and what they say and show: route options, the voice, the driving screen,
+/// camera and toll alerts, units, and parking. Each row is the default for every trip; the
+/// speaker button and Options menu on a trip still change it for that trip only.
+struct NavigationSettingsView: View {
+    @AppStorage(Preferences.preferredTravelModeKey) private var preferredTravelMode = DirectionsViewModel.Mode.automobile.rawValue
+    @AppStorage(Preferences.avoidTollsKey) private var avoidTolls = false
+    @AppStorage(Preferences.avoidHighwaysKey) private var avoidHighways = false
+
+    @AppStorage(Preferences.voiceMutedKey) private var voiceMuted = false
+    @AppStorage(Preferences.voiceVolumeKey) private var voiceVolume = VoiceVolume.normal.rawValue
+    @AppStorage(Preferences.voiceIdentifierKey) private var voiceIdentifier = ""
+    @AppStorage(Preferences.pausesSpokenAudioKey) private var pausesSpokenAudio = true
+
+    @AppStorage(Preferences.showsSpeedLimitKey) private var showsSpeedLimit = true
+    @AppStorage(Preferences.laneGuidanceKey) private var laneGuidance = true
+    @AppStorage(Preferences.autoZoomKey) private var autoZoom = true
+    @AppStorage(Preferences.navigationNorthUpKey) private var navigationNorthUp = false
+    @AppStorage(Preferences.keepsScreenAwakeKey) private var keepsScreenAwake = true
+
+    @AppStorage(Preferences.speedCameraAlertsKey) private var speedCameraAlerts = true
+    @AppStorage(Preferences.tollAlertsKey) private var tollAlerts = true
+    @AppStorage(Preferences.showsTrafficCamerasKey) private var showsTrafficCameras = true
+
+    @AppStorage(Preferences.distanceUnitKey) private var distanceUnit = DistanceUnit.automatic.rawValue
+    @AppStorage(Preferences.temperatureUnitKey) private var temperatureUnit = TemperatureUnit.automatic.rawValue
+
+    @AppStorage(ParkedCarStore.rememberParkingKey) private var rememberParking = true
+    private let parkedCar = ParkedCarStore.shared
+
+    @State private var preview = VoicePreview()
+
+    var body: some View {
+        Form {
+            Section {
+                Picker("Preferred Travel", selection: $preferredTravelMode) {
+                    ForEach(DirectionsViewModel.Mode.allCases, id: \.rawValue) { mode in
+                        Label(mode.label, systemImage: mode.symbolName).tag(mode.rawValue)
+                    }
+                }
+                Toggle("Avoid Tolls", isOn: $avoidTolls)
+                Toggle("Avoid Highways", isOn: $avoidHighways)
+            } header: {
+                Text("Directions")
+            } footer: {
+                Text("Which way the directions card opens, and the roads every drive starts out avoiding. The Avoid menu on a route changes them too.")
+            }
+
+            Section {
+                Toggle("Voice Guidance", isOn: Binding(get: { !voiceMuted }, set: { voiceMuted = !$0 }))
+                    .accessibilityIdentifier("voiceGuidanceToggle")
+                Group {
+                    Picker("Volume", selection: $voiceVolume) {
+                        ForEach(VoiceVolume.allCases) { Text($0.title).tag($0.rawValue) }
+                    }
+                    NavigationLink {
+                        VoicePickerView(selection: $voiceIdentifier, preview: preview)
+                    } label: {
+                        LabeledContent("Voice", value: VoicePickerView.name(for: voiceIdentifier))
+                    }
+                    Toggle("Pause Spoken Audio", isOn: $pausesSpokenAudio)
+                    Button("Play Sample", systemImage: "play.circle") { preview.speak() }
+                        .disabled(!VoicePreview.isAvailable)
+                        .tint(.settingsAction)
+                }
+                .disabled(voiceMuted)
+            } header: {
+                Text("Voice")
+            } footer: {
+                Text("Music is turned down under each prompt. Pause Spoken Audio also pauses podcasts and audiobooks until the prompt ends. Volume is relative to your phone's volume; use its volume buttons during a prompt for louder. Samples play when no trip is under way.")
+            }
+
+            Section {
+                Toggle("Speed Limit", isOn: $showsSpeedLimit)
+                Toggle("Lane Guidance", isOn: $laneGuidance)
+                Toggle("Auto-Zoom", isOn: $autoZoom)
+                Toggle("Keep Map North Up", isOn: $navigationNorthUp)
+                Toggle("Keep Screen Awake", isOn: $keepsScreenAwake)
+            } header: {
+                Text("While Driving")
+            } footer: {
+                Text("Auto-Zoom pulls the map back as you speed up and in as a turn nears; off, it holds one distance. Speed Limit, Lane Guidance and Auto-Zoom apply in CarPlay too.")
+            }
+
+            Section {
+                Toggle(isOn: $speedCameraAlerts) {
+                    Label("Speed Cameras", systemImage: "camera.fill")
+                }
+                Toggle(isOn: $tollAlerts) {
+                    Label("Tolls", systemImage: "dollarsign.circle.fill")
+                }
+                Toggle(isOn: $showsTrafficCameras) {
+                    Label("Traffic Cameras on Map", systemImage: "video.fill")
+                }
+            } header: {
+                Text("Alerts")
+            } footer: {
+                Text("Speed and red-light cameras and tolls are spoken and shown as you approach them. Traffic cameras are only drawn along the drive, with their live picture a tap away.")
+            }
+
+            Section {
+                Picker("Distances", selection: $distanceUnit) {
+                    ForEach(DistanceUnit.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+                .accessibilityIdentifier("distanceUnitPicker")
+                Picker("Temperature", selection: $temperatureUnit) {
+                    ForEach(TemperatureUnit.allCases) { Text($0.title).tag($0.rawValue) }
+                }
+            } header: {
+                Text("Units")
+            } footer: {
+                Text("Automatic follows your phone's region: miles and mph in the US, kilometers and km/h elsewhere.")
+            }
+
+            Section {
+                Toggle("Remember Where I Park", isOn: $rememberParking)
+                if let car = parkedCar.parkedCar {
+                    Button(role: .destructive) { parkedCar.forget() } label: {
+                        LabeledContent("Forget Parked Car", value: car.parkedText)
+                    }
+                }
+            } header: {
+                Text("Parking")
+            } footer: {
+                Text("When a drive ends, Kova Maps pins where you parked so you can walk back to it.")
+            }
+        }
+        .navigationTitle("Navigation & Voice")
+        .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { preview.stop() }
+    }
+}
+
+/// Speaks a sample prompt with the voice, volume and audio choices as they stand, on its own
+/// synthesizer so a trip's queue is never cut off. The audio session is handed back when the
+/// sample ends or is cut short, as the trip's voice does, so music comes back up; never while a
+/// trip is under way, since the trip's voice shares the session and hands it back itself.
+@MainActor
+final class VoicePreview: NSObject, AVSpeechSynthesizerDelegate {
+    /// Made on first use: SwiftUI builds a `VoicePreview` each time the Profile list redraws the
+    /// row that opens this page, and only the first is kept.
+    private lazy var synthesizer: AVSpeechSynthesizer = {
+        let synthesizer = AVSpeechSynthesizer()
+        synthesizer.delegate = self
+        return synthesizer
+    }()
+    /// Session calls can block, so they stay off the main thread, in order.
+    private let sessionQueue = VoiceGuidanceService.audioSessionQueue
+    private var holdsSession = false
+    /// Bumped by each tap and by `stop()`, so a sample asked for and then abandoned never plays.
+    private var generation = 0
+    /// Between a tap and the sample starting, while the session is being set up. The cancel of
+    /// the sample it replaces must not hand the session back in that gap.
+    private var isStarting = false
+
+    /// The sample playing now, if any, so trip guidance can silence it (see `cutOff()`).
+    private static weak var active: VoicePreview?
+
+    /// Called by the trip's voice before each prompt: a sample still playing, or about to start,
+    /// stops at once and leaves the audio session to the trip.
+    /// `handingOver`: a trip prompt is about to speak and takes the session as it is. Otherwise
+    /// (a trip starting muted, say) the sample hands the session back itself, or music would
+    /// stay ducked: its own cancel skips that once a trip is under way.
+    static func cutOff(handingOver: Bool = true) {
+        guard let active, active.holdsSession || active.isStarting || active.synthesizer.isSpeaking else { return }
+        active.generation += 1
+        active.isStarting = false
+        let held = active.holdsSession
+        active.holdsSession = false
+        active.synthesizer.stopSpeaking(at: .immediate)
+        if held, !handingOver {
+            active.sessionQueue.async {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
+    }
+
+    static var sampleText: String {
+        "In \(Units.spokenDistance(meters: 150)), turn right onto Main Street."
+    }
+
+    /// Not during a trip: the sample would talk over a turn and fight the trip's voice for the
+    /// shared audio session.
+    static var isAvailable: Bool { !NavigationViewModel.shared.isActive }
+
+    func speak() {
+        guard Self.isAvailable else { return }
+        synthesizer.stopSpeaking(at: .immediate)
+        let options = VoiceGuidanceService.sessionOptions(pausesSpokenAudio: Preferences.pausesSpokenAudio())
+        holdsSession = true
+        isStarting = true
+        Self.active = self
+        generation += 1
+        let asked = generation
+        // Spoken only once the session is set up, so the first sample ducks music instead of
+        // starting under the default category, which would stop it.
+        sessionQueue.async { [weak self] in
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .voicePrompt, options: options)
+            try? session.setActive(true)
+            DispatchQueue.main.async {
+                guard let self, self.generation == asked else { return }
+                self.isStarting = false
+                guard Self.isAvailable else { self.release(); return }
+                self.synthesizer.speak(VoiceGuidanceService.utterance(for: Self.sampleText))
+            }
+        }
+    }
+
+    /// Leaving the page. The cancel arrives through `didCancel`, which releases the session.
+    func stop() {
+        generation += 1
+        isStarting = false
+        if synthesizer.isSpeaking {
+            synthesizer.stopSpeaking(at: .immediate)
+        } else {
+            release()
+        }
+    }
+
+    private func release() {
+        guard holdsSession else { return }
+        holdsSession = false
+        guard !NavigationViewModel.shared.isActive else { return }
+        sessionQueue.async {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.releaseIfIdle() }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        Task { @MainActor in self.releaseIfIdle() }
+    }
+
+    /// A sample replaced by the next one (another voice tapped) cancels the first: only the
+    /// last one to end hands the session back.
+    private func releaseIfIdle() {
+        guard !synthesizer.isSpeaking, !isStarting else { return }
+        release()
+    }
+}
+
+/// The voices installed for the phone's speech language, best quality first. Enhanced and
+/// Premium voices are downloaded in the Settings app (Accessibility → Spoken Content → Voices).
+struct VoicePickerView: View {
+    @Binding var selection: String
+    let preview: VoicePreview
+
+    /// Listed once: `speechVoices()` walks every installed voice and is slow to call per render.
+    @State private var voices: [AVSpeechSynthesisVoice] = []
+
+    var body: some View {
+        List {
+            Section {
+                row(title: "Automatic", detail: "Your phone's voice for its language", id: "",
+                    isSelected: Self.name(for: selection) == "Automatic" && !voices.contains { $0.identifier == selection })
+                ForEach(voices, id: \.identifier) { voice in
+                    row(title: voice.name, detail: Self.detail(for: voice), id: voice.identifier,
+                        isSelected: selection == voice.identifier)
+                }
+            } footer: {
+                Text("More natural Enhanced and Premium voices can be downloaded in the Settings app under Accessibility → Spoken Content → Voices.")
+            }
+        }
+        .navigationTitle("Voice")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { if voices.isEmpty { voices = Self.availableVoices() } }
+        .onDisappear { preview.stop() }
+    }
+
+    private func row(title: String, detail: String, id: String, isSelected: Bool) -> some View {
+        Button {
+            selection = id
+            preview.speak()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    // `Color.primary`/`Color.secondary`, not `.primary`/`.secondary`: inside a
+                    // Button those resolve against the tint and the rows read as faint teal.
+                    Text(title).foregroundStyle(Color.primary)
+                    Text(detail).font(.caption).foregroundStyle(Color.secondary)
+                }
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark").foregroundStyle(Color.settingsAction).accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        // Names in the label colour, as Settings' own voice lists draw them, not the link tint.
+        .foregroundStyle(Color.primary)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    static func availableVoices(language: String = AVSpeechSynthesisVoice.currentLanguageCode()) -> [AVSpeechSynthesisVoice] {
+        let prefix = language.split(separator: "-").first.map(String.init) ?? language
+        return AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix(prefix) && !$0.voiceTraits.contains(.isNoveltyVoice) }
+            .sorted { ($0.quality.rawValue, $1.name) > ($1.quality.rawValue, $0.name) }
+    }
+
+    static func detail(for voice: AVSpeechSynthesisVoice) -> String {
+        let region = Locale.current.localizedString(forIdentifier: voice.language) ?? voice.language
+        switch voice.quality {
+        case .premium: return "\(region) · Premium"
+        case .enhanced: return "\(region) · Enhanced"
+        default: return region
+        }
+    }
+
+    /// What trips will actually speak in: "Automatic" when the stored voice is gone or is for
+    /// another language than the phone's now (see `VoiceGuidanceService.voice`).
+    static func name(for identifier: String) -> String {
+        guard !identifier.isEmpty, let voice = AVSpeechSynthesisVoice(identifier: identifier),
+              VoiceGuidanceService.sameLanguage(voice.language, AVSpeechSynthesisVoice.currentLanguageCode())
+        else { return "Automatic" }
+        return voice.name
+    }
+}

@@ -14,6 +14,9 @@ enum Haptics {
     private static let selection = UISelectionFeedbackGenerator()
     private static let notification = UINotificationFeedbackGenerator()
 
+    /// Off from Settings → Accessibility. Read on every call, so the switch takes hold at once.
+    static var isEnabled: Bool { Preferences.haptics() }
+
     /// Call when a press becomes likely (e.g. a sheet is about to open) so the engine is warm.
     static func prepare() {
         light.prepare()
@@ -23,27 +26,32 @@ enum Haptics {
 
     /// Moving between options — direction modes, map styles, tracking states.
     static func select() {
+        guard isEnabled else { return }
         selection.selectionChanged()
         selection.prepare()
     }
 
     /// Opening a card or committing a small action.
     static func tap() {
+        guard isEnabled else { return }
         light.impactOccurred()
         light.prepare()
     }
 
     /// Weightier commitments — starting navigation, saving a favourite.
     static func commit() {
+        guard isEnabled else { return }
         medium.impactOccurred()
         medium.prepare()
     }
 
     static func success() {
+        guard isEnabled else { return }
         notification.notificationOccurred(.success)
     }
 
     static func warning() {
+        guard isEnabled else { return }
         notification.notificationOccurred(.warning)
     }
 }

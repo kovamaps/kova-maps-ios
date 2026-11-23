@@ -18,6 +18,25 @@ final class DiskCacheTests: XCTestCase {
         XCTAssertEqual(value, ["a", "b"], "Cache must survive a relaunch, not just the session")
     }
 
+    /// Clear Cache empties every open cache, and the background flush that follows must not
+    /// write each one back as a `{}` file that Cached Data would count.
+    func testClearedCacheLeavesNoFileBehind() async throws {
+        let name = "test-\(UUID().uuidString)"
+        let cache = DiskCache<[String]>(name: name, ttl: 3600)
+        await cache.store(["a"], forKey: "k")
+        await cache.flush()
+        let caches = try XCTUnwrap(FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first)
+        let file = caches.appendingPathComponent(DiskCache<[String]>.fileName(for: name))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+
+        let removed = await cache.removeAll()
+        XCTAssertTrue(removed)
+        await cache.flush()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path), "An empty cache has no file")
+        let value = await DiskCache<[String]>(name: name, ttl: 3600).value(forKey: "k")
+        XCTAssertNil(value)
+    }
+
     func testExpiredEntriesAreNotReturned() async {
         let name = "test-\(UUID().uuidString)"
         let writer = DiskCache<[String]>(name: name, ttl: 3600)

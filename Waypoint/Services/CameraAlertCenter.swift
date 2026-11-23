@@ -34,13 +34,16 @@ final class CameraAlertCenter {
     /// Fetches the area's cameras and re-judges the warning for this fix. The same fix from
     /// both screens is judged once.
     func update(with location: CLLocation) {
-        guard Preferences.speedCameraAlerts() else { clear(); return }
+        // Fetched while any camera group is on: traffic cameras alone still want their markers,
+        // though the evaluator below only ever warns about the groups switched on.
+        guard Preferences.anyCameraAlerts() else { clear(); return }
         cameras.refresh(around: location.coordinate)
         if lastFix == location.timestamp { return }
         lastFix = location.timestamp
         cameras.pruneExpiredReports()
 
-        let alert = SpeedCameraAlertEvaluator.evaluate(location: location, cameras: cameras.cameras)
+        let alert = SpeedCameraAlertEvaluator.evaluate(location: location, cameras: cameras.cameras,
+                                                       alerting: { Preferences.alerts(for: $0) })
         if alert != current { current = alert }
         guard let alert else { announcedCameraID = nil; return }
         if announcedCameraID != alert.camera.id {

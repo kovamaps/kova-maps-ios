@@ -10,6 +10,9 @@ import SwiftUI
 struct MapboxCameraContext {
     let region: MKCoordinateRegion
     let camera: MapCamera
+    /// Everything on screen, corner to corner. Not centred on the camera target: tilted, the
+    /// view reaches much farther ahead than behind, which `region` (centred) can't say.
+    var visibleBounds: OfflineMapBounds? = nil
 }
 
 enum MapboxCameraBridge {
@@ -139,6 +142,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var greenery: GreenCover?
     /// The buildings Mapbox lacks, standing among its own; nil where there are none.
     var extraBuildings: ExtraBuildings?
+    /// Mapbox's 3D buildings and landmarks (Settings → Map). Off leaves flat footprints.
+    var shows3DBuildings = true
+    /// Mapbox's own 3D trees in its parks (Settings → Map); ours come through `trees`.
+    var showsStyleTrees = true
     /// Roads drawn wider, for a drive (see `MapboxWideRoadLayers`).
     var widensRoads = false
     var topCoverage: CGFloat = 0
@@ -161,6 +168,15 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var onIndoorData: (([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void)? = nil
     @MapboxMaps.MapContentBuilder var content: () -> Content
 
+    /// All four screen corners projected onto the map. Mapbox's `coordinateBounds(for:)` uses
+    /// two, which misses ground on a rotated map; a tilted map's far edge is wider than its near
+    /// one, so every corner counts.
+    private static func visibleBounds(_ map: MapboxMap, size: CGSize) -> OfflineMapBounds? {
+        let corners = [CGPoint.zero, CGPoint(x: size.width, y: 0),
+                       CGPoint(x: 0, y: size.height), CGPoint(x: size.width, y: size.height)]
+        return OfflineMapBounds.visible(corners: corners.map { map.coordinate(for: $0) }, center: map.cameraState.center)
+    }
+
     private func reportCamera(_ map: MapboxMap, size: CGSize) {
         let camera = map.cameraState
         let bounds = map.coordinateBounds(for: CGRect(origin: .zero, size: size))
@@ -174,7 +190,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             camera: MapCamera(centerCoordinate: camera.center,
                               distance: MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
                                                                   height: size.height),
-                              heading: camera.bearing, pitch: camera.pitch)))
+                              heading: camera.bearing, pitch: camera.pitch),
+            visibleBounds: Self.visibleBounds(map, size: size)))
     }
 
     /// How many place labels the driving map shows, on Standard's 1–5 scale (3 is its default).
@@ -241,10 +258,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                       // Night roads a step brighter than Standard's 0.4, so
                                       // the street grid reads at a glance after dark.
                                       roadsBrightness: 0.6,
-                                      show3dBuildings: true,
+                                      show3dBuildings: shows3DBuildings,
                                       show3dFacades: fineDetail,
-                                      show3dLandmarks: true,
-                                      show3dTrees: true,
+                                      show3dLandmarks: shows3DBuildings,
+                                      show3dTrees: showsStyleTrees,
                                       showLandmarkIcons: fineDetail)
                           // Transit takes the faded theme (Apple's muted transit base) and keeps
                           // whatever light you picked — it no longer snaps to day.
@@ -256,7 +273,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                       // Windows and doors on the buildings and the drawn
                                       // landmark icons, where Mapbox has them: the difference
                                       // between blank blocks and a street you recognise.
+                                      show3dBuildings: shows3DBuildings,
                                       show3dFacades: fineDetail,
+                                      show3dLandmarks: shows3DBuildings,
+                                      show3dTrees: showsStyleTrees,
                                       showLandmarkIcons: fineDetail))
                 // Ask for the display's full rate; the system picks what it can give. Everything
                 // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone

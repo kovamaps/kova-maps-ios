@@ -139,7 +139,16 @@ final class CarPlayController: NSObject {
         // The phone's screen wires up the voice when it's running; plugged into a car with the
         // phone screen never opened, nothing would speak the turns.
         if navigation.onAnnouncement == nil {
-            navigation.onAnnouncement = { [voice] text in voice.speak(text) }
+            // The notification too, through the same service as the phone's screen (Settings →
+            // Notifications → Next Turn in Background). It posts only while the app is not
+            // active; with the car screen in front iOS may count the app active, and then the
+            // car's own guidance card is what shows the turn.
+            navigation.onAnnouncement = { [voice] text in
+                voice.speak(text)
+                NavigationNotificationService.shared.postNextTurn(text)
+            }
+            // Camera and speed warnings are spoken only: the notification is the next turn,
+            // and a warning posted under its identifier would replace the turn it shows.
             navigation.onAlert = { [voice] text in voice.speak(text, isAlert: true) }
             ownsVoice = true
             navigation.voiceOwner = ownerToken
@@ -606,7 +615,7 @@ final class CarPlayController: NSObject {
         // not take the arrows away just when they matter.
         let metres = navigation.distanceToNextManeuver ?? .infinity
         let onShow = laneRow != nil && shownLanes?.step == step
-        let near = onShow ? metres <= 850
+        let near = onShow ? metres <= 850 && Preferences.laneGuidance()
             : laneGuidance.isVisible(distanceToManeuver: metres, metresPerSecond: navigation.currentSpeed)
         let lanes = near ? laneGuidance.lanes(forTrip: navigation.route?.id, step: step + 1) : nil
         let signature = lanes == nil ? "" : laneGuidance.signature
@@ -1097,6 +1106,7 @@ final class CarPlayController: NSObject {
         shownLanes = nil
         laneRow = nil
         CameraAlertCenter.shared.clear()
+        NavigationNotificationService.shared.clear()
         if mapTemplate.currentNavigationAlert != nil { mapTemplate.dismissNavigationAlert(animated: false) { _ in } }
         navigationSession = nil
         setTripTracking(false)

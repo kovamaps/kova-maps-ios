@@ -130,6 +130,16 @@ final class SpeedCameraAlertTests: XCTestCase {
         )
     }
 
+    /// Settings' Tolls switch off: a toll gantry ahead says nothing, a speed camera still does.
+    func testSwitchedOffGroupIsNeverAlerted() {
+        let toll = southFacingCamera(type: .tollGantry)
+        let speed = southFacingCamera(type: .fixedRadar)
+        let noTolls: (SpeedCamera.CameraType) -> Bool = { CameraAlertGroup($0) != .tolls }
+        XCTAssertNil(SpeedCameraAlertEvaluator.evaluate(location: car(metresSouthOfPole: 150), cameras: [toll], alerting: noTolls))
+        XCTAssertNotNil(SpeedCameraAlertEvaluator.evaluate(location: car(metresSouthOfPole: 150), cameras: [speed], alerting: noTolls))
+        XCTAssertNotNil(SpeedCameraAlertEvaluator.evaluate(location: car(metresSouthOfPole: 150), cameras: [toll]))
+    }
+
     func testLookaheadScalesWithSpeedWithinBounds() {
         XCTAssertEqual(SpeedCameraAlertEvaluator.lookaheadMeters(speedMetersPerSecond: 0), 250)
         XCTAssertEqual(SpeedCameraAlertEvaluator.lookaheadMeters(speedMetersPerSecond: 20), 400)
@@ -287,7 +297,7 @@ final class SpeedCameraParsingTests: XCTestCase {
     func testNonSpeedEnforcementIsDropped() throws {
         let cameras = try parse("""
         {"elements":[
-          {"type":"node","id":1,"lat":40.7,"lon":-73.9,"tags":{"highway":"speed_camera","enforcement":"toll"}},
+          {"type":"node","id":1,"lat":40.7,"lon":-73.9,"tags":{"highway":"speed_camera","enforcement":"mindistance"}},
           {"type":"node","id":2,"lat":40.7,"lon":-73.9},
           {"type":"relation","id":3,"members":[{"type":"node","ref":2,"role":"device"}],
             "tags":{"type":"enforcement","enforcement":"check"}}

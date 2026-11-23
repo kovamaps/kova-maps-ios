@@ -24,9 +24,10 @@ enum CarPlayMapStyle {
                   colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
                   colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)),
                   roadsBrightness: 0.6,
-                  show3dBuildings: true,
-                  show3dLandmarks: true,
-                  show3dTrees: true)
+                  // Settings → Map's switches, read whenever the car's style is (re)built.
+                  show3dBuildings: Preferences.shows3DBuildings(),
+                  show3dLandmarks: Preferences.shows3DBuildings(),
+                  show3dTrees: Preferences.showsTrees())
     }
 }
 
@@ -114,6 +115,10 @@ final class CarPlayMapViewController: UIViewController {
         mapView.frame = view.bounds
         mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         mapView.mapboxMap.mapStyle = CarPlayMapStyle.style(for: .light)
+        // Settings → Map's Trees and 3D Buildings switches, flipped on the phone with the car
+        // screen up, take hold here at once rather than at the next day/night restyle.
+        NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged),
+                                               name: UserDefaults.didChangeNotification, object: nil)
         // The dot is ours (`puckFeed`), not Mapbox's.
         mapView.location.options.puckType = nil
         puckFeed.install(on: mapView.mapboxMap)
@@ -170,7 +175,9 @@ final class CarPlayMapViewController: UIViewController {
         // so no "style loaded" follows. The layers that carry their own colour are recoloured
         // here, or the day's pale buildings glowed on the night map until the next tile.
         // Colour only: the shapes themselves have not changed.
-        MapboxBuildingShapes.sync(on: mapView.mapboxMap, enabled: showsDetail && RemoteFlags.allows(.mapTrees), night: style == .dark)
+        MapboxBuildingShapes.sync(on: mapView.mapboxMap,
+                                  enabled: showsDetail && RemoteFlags.allows(.mapTrees) && Preferences.shows3DBuildings(),
+                                  night: style == .dark)
         MapboxExtraBuildingLayers.recolor(on: mapView.mapboxMap, night: style == .dark)
         syncWideRoads()
     }
@@ -310,8 +317,23 @@ final class CarPlayMapViewController: UIViewController {
         }
     }
 
+    /// The Map switches as last applied, so the many unrelated defaults writes do nothing.
+    private var appliedMapSwitches = (trees: Preferences.showsTrees(), buildings: Preferences.shows3DBuildings())
+
+    @objc private func defaultsChanged() {
+        let now = (trees: Preferences.showsTrees(), buildings: Preferences.shows3DBuildings())
+        guard now != appliedMapSwitches else { return }
+        appliedMapSwitches = now
+        // Mapbox's own 3D buildings and trees are style settings; ours are layers.
+        mapView.mapboxMap.mapStyle = CarPlayMapStyle.style(for: appliedInterfaceStyle)
+        syncTrees()
+        syncBuildings()
+        syncGreen()
+    }
+
     private func syncGreen() {
-        MapboxGreenLayers.sync(on: mapView.mapboxMap, cover: RemoteFlags.allows(.mapTrees) ? green.cover : nil)
+        MapboxGreenLayers.sync(on: mapView.mapboxMap,
+                               cover: RemoteFlags.allows(.mapTrees) && Preferences.showsTrees() ? green.cover : nil)
         raiseBuildingsAboveGreen()
     }
 
@@ -329,7 +351,7 @@ final class CarPlayMapViewController: UIViewController {
         // Build 48 drew them always, and froze on a real car screen within seconds (iOS 27.3
         // beta 1): they add a second full set of Mapbox street tiles and thousands of shapes to a
         // map the car's own freeze fix had kept light. Off until proven on a car.
-        let allowed = showsDetail && RemoteFlags.allows(.mapTrees)
+        let allowed = showsDetail && RemoteFlags.allows(.mapTrees) && Preferences.shows3DBuildings()
         MapboxBuildingShapes.sync(on: mapView.mapboxMap, enabled: allowed, night: appliedInterfaceStyle == .dark)
         MapboxExtraBuildingLayers.sync(on: mapView.mapboxMap, buildings: allowed ? footprints.buildings : nil,
                                        car: true, night: appliedInterfaceStyle == .dark)
@@ -351,7 +373,7 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     private func syncTrees() {
-        MapboxTreeLayers.sync(on: mapView.mapboxMap, cover: showsDetail && RemoteFlags.allows(.mapTrees) ? trees.cover : nil,
+        MapboxTreeLayers.sync(on: mapView.mapboxMap, cover: showsDetail && RemoteFlags.allows(.mapTrees) && Preferences.showsTrees() ? trees.cover : nil,
                               minimumZoom: Self.treesMinimumZoom)
     }
 
@@ -378,7 +400,7 @@ final class CarPlayMapViewController: UIViewController {
     }
 
     private func plantTrees(around coordinate: CLLocationCoordinate2D) {
-        guard showsDetail, RemoteFlags.allows(.mapTrees) else { return }
+        guard showsDetail, RemoteFlags.allows(.mapTrees), Preferences.showsTrees() else { return }
         trees.refresh(around: coordinate)
     }
 
@@ -472,6 +494,8 @@ final class CarPlayMapViewController: UIViewController {
     /// map. Wider than the phone's: a car screen is short and glanced at, and at 500 m a
     /// country road filled it with nothing.
     static let followDistance: CLLocationDistance = 1_100
+    /// What the car's camera holds with Auto-Zoom off: between the town and highway views.
+    static let fixedFollowDistance: CLLocationDistance = 800
 
     /// Closer in town, wider at speed, as Apple's and Google's car maps both do. In town the
     /// next turn is a block away and the buildings are worth seeing, which Mapbox only draws
@@ -548,12 +572,13 @@ final class CarPlayMapViewController: UIViewController {
         // A speed is shown only while fixes are coming. This is called again for the same fix
         // (recentre, back from the whole route), and brought an expired speed back.
         if Date().timeIntervalSince(fixReceivedAt) > 3 { metresPerSecond = -1 }
-        let speed = Self.shownSpeed(metresPerSecond: metresPerSecond,
+        // Settings → CarPlay can take the car's own speed off; the limit stays.
+        let speed = !Preferences.carShowsSpeed() ? nil : Self.shownSpeed(metresPerSecond: metresPerSecond,
                                     miles: CarScreen.shared.speedLimit == nil ? Preferences.usesMiles() : CarScreen.shared.speedLimitUnit == "mph")
         if speed != shownSpeed { shownSpeed = speed; syncSpeedLimit() }
         plantTrees(around: location.coordinate)
         green.refresh(around: location.coordinate)
-        if showsDetail, RemoteFlags.allows(.mapTrees) { footprints.refresh(around: location.coordinate) }
+        if showsDetail, RemoteFlags.allows(.mapTrees), Preferences.shows3DBuildings() { footprints.refresh(around: location.coordinate) }
         // Held until it would change by a tenth, so the map is not zooming on every fix.
         // Through the turn: the step moves on 15 m before the corner, and the distance to the
         // next turn jumps up then. The close view is held 6 s so the map does not pull
@@ -570,7 +595,9 @@ final class CarPlayMapViewController: UIViewController {
             turnHoldUntil = nil
         }
         lastToTurn = distanceToTurn
-        let wanted = Self.followDistance(metresPerSecond: max(lastSpeed, 0), toTurn: toTurn)
+        let wanted = Preferences.autoZoom()
+            ? Self.followDistance(metresPerSecond: max(lastSpeed, 0), toTurn: toTurn)
+            : Self.fixedFollowDistance
         if abs(wanted - heldFollowDistance) > heldFollowDistance * 0.1 { heldFollowDistance = wanted }
         let zoom = MapboxCameraBridge.zoom(distance: heldFollowDistance,
                                            latitude: location.coordinate.latitude,
@@ -648,7 +675,7 @@ final class CarPlayMapViewController: UIViewController {
         setDriving(false)
         plantTrees(around: location.coordinate)
         green.refresh(around: location.coordinate)
-        if showsDetail, RemoteFlags.allows(.mapTrees) { footprints.refresh(around: location.coordinate) }
+        if showsDetail, RemoteFlags.allows(.mapTrees), Preferences.shows3DBuildings() { footprints.refresh(around: location.coordinate) }
         let state = MapboxPuckState(coordinate: location.coordinate, bearing: location.course >= 0 ? location.course : nil,
                                     isNavigating: false, headingAccuracy: 30,
                                     accuracyMetres: max(location.horizontalAccuracy, 0), timestamp: location.timestamp,

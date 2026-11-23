@@ -4,6 +4,7 @@ import SwiftUI
 struct OfflineMapsSection: View {
     var currentBounds: OfflineMapBounds? = nil
     @State private var service = OfflineMapsService.shared
+    @State private var pendingDownload: OfflineMapBounds?
 
     var body: some View {
         List {
@@ -28,15 +29,29 @@ struct OfflineMapsSection: View {
                 }
                 if service.regions.isEmpty { Text("No downloaded maps").foregroundStyle(.secondary) }
             } footer: {
-                Text("Downloaded maps include the Standard map. Satellite imagery, live traffic and new route calculations need a connection. Downloads continue while Waypoint is open.")
+                Text("Downloaded maps include the Standard map. Satellite imagery, live traffic and new route calculations need a connection. Downloads continue while Kova Maps is open.")
             }
-            if let currentBounds {
+            if let currentBounds = currentBounds ?? service.lastMapBounds {
                 Section {
-                    Button("Download this area", systemImage: "arrow.down.circle") {
-                        Task { await service.download(name: "Current area", bounds: currentBounds) }
+                    Button("Download Map Area", systemImage: "arrow.down.circle") {
+                        pendingDownload = currentBounds
                     }
                     .disabled(service.isDownloading)
-                } footer: { Text(OfflineMapsService.estimate(for: currentBounds)) }
+                    // Asked first: a zoomed-out map is a large download, maybe over cellular, and
+                    // a download in progress can't be stopped.
+                    .confirmationDialog("Download this map area?",
+                                        isPresented: Binding(get: { pendingDownload != nil }, set: { if !$0 { pendingDownload = nil } }),
+                                        titleVisibility: .visible, presenting: pendingDownload) { bounds in
+                        Button("Download") { Task { await service.download(name: "Current area", bounds: bounds) } }
+                        Button("Cancel", role: .cancel) {}
+                    } message: { bounds in
+                        Text(OfflineMapsService.estimate(for: bounds)
+                             + ". Large areas can take hundreds of megabytes; Wi-Fi is best. A download can't be stopped once started, but the map can be deleted after.")
+                    }
+                } footer: {
+                    Text((self.currentBounds == nil ? "The area the map last showed. " : "")
+                         + OfflineMapsService.estimate(for: currentBounds))
+                }
             }
             if let error = service.errorMessage {
                 Section { Text(error).foregroundStyle(.red) }

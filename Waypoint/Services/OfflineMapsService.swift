@@ -17,6 +17,22 @@ struct OfflineMapBounds: Codable, Equatable, Sendable {
                     north: coordinates.map(\.latitude).max()!, east: longitudes.max()!)
     }
 
+    /// The box around a view's projected corners. Longitudes are unwrapped around the camera's
+    /// centre, which is always inside the view: a world-wide view through Greenwich stays there,
+    /// and one across the antimeridian gives a box running past ±180, put on the west side,
+    /// where `geometry` splits it in two.
+    static func visible(corners: [CLLocationCoordinate2D], center: CLLocationCoordinate2D) -> Self? {
+        guard !corners.isEmpty, corners.allSatisfy(CLLocationCoordinate2DIsValid), CLLocationCoordinate2DIsValid(center)
+        else { return nil }
+        let longitudes = corners.map { center.longitude + longitude($0.longitude - center.longitude) }
+        var box = Self(south: corners.map(\.latitude).min()!, west: longitudes.min()!,
+                       north: corners.map(\.latitude).max()!, east: longitudes.max()!)
+        // Shifted whole, so a wide view (say -5° to 195°) keeps its width: `clamped` cuts it to
+        // the download size around its middle, and `geometry` splits what crosses ±180.
+        if box.east > 180 { box.west -= 360; box.east -= 360 }
+        return box.isValid ? box : nil
+    }
+
     static func longitude(_ value: Double) -> Double {
         (value + 540).truncatingRemainder(dividingBy: 360) - 180
     }
@@ -87,6 +103,9 @@ final class OfflineMapsService {
     private(set) var regions: [OfflineMapRegion] = []
     private(set) var isDownloading = false
     var errorMessage: String?
+    /// The area the map last settled on, so Settings → Offline Maps can offer to download it
+    /// wherever the sheet was opened from. Not observed: it changes with every pan.
+    @ObservationIgnored var lastMapBounds: OfflineMapBounds?
     private let manager = OfflineManager()
     private let store = TileStore.default
     private var styleReady = false
