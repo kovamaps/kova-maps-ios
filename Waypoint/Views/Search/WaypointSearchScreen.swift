@@ -18,6 +18,7 @@ struct WaypointSearchScreen: View {
     let onRoute: (SearchResult) -> Void
 
     var isWideLayout = false
+    var duoSearchTopInset: CGFloat = 0
 
     @ScaledMetric(relativeTo: .subheadline) private var contextChipHeight: CGFloat = 50
     @FocusState private var isFieldFocused: Bool
@@ -62,20 +63,20 @@ struct WaypointSearchScreen: View {
     /// this proxy's coordinates, so the status pill above the page has a negative y origin.
     private var searchAreaChip: some View {
         GeometryReader { proxy in
-            if #available(iOS 27.1, *), !isWideLayout,
-               let cluster = proxy.reservedRegions(kind: .occlusion)
-                .map(\.frame)
-                .filter({ $0.minY < 0 && $0.maxY <= 8 && $0.minX > proxy.size.width / 2 })
-                .min(by: { $0.minX < $1.minX }) {
-                let width = min(240, cluster.minX - 16 - 12)
-                // At larger text sizes or with a central camera island, leave the system's
-                // space alone. The normal search controls below remain fully accessible.
-                if width >= 200 && cluster.height >= contextChipHeight {
+            if #available(iOS 27.1, *), !isWideLayout, duoSearchTopInset >= contextChipHeight + 12 {
+                let cluster = proxy.reservedRegions(kind: .occlusion)
+                    .map(\.frame)
+                    .filter { $0.minY < 0 && $0.minX > proxy.size.width / 2 }
+                    .min { $0.minX < $1.minX }
+                // The horizontal status bar may report only its hardware occlusion.
+                // Reserve the right half for the clock and signal in that case.
+                let width = min(240, (cluster?.minX ?? proxy.size.width / 2) - 28)
+                if width >= 180 {
                     let nearMe = viewModel.searchesNearMe
                     Button {
                         viewModel.setSearchesNearMe(!nearMe, location: currentLocation?.coordinate)
                     } label: {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             Image(systemName: nearMe ? "location.fill" : "map")
                                 .font(.body.weight(.medium))
                                 .foregroundStyle(.teal)
@@ -88,12 +89,13 @@ struct WaypointSearchScreen: View {
                                     .font(.subheadline.weight(.semibold))
                             }
                             .lineLimit(1)
+                            .layoutPriority(1)
                             Spacer(minLength: 0)
                             Image(systemName: "arrow.left.arrow.right")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, 12)
                         .frame(width: width, height: contextChipHeight)
                         .contentShape(Capsule())
                     }
@@ -103,7 +105,7 @@ struct WaypointSearchScreen: View {
                     .accessibilityLabel(nearMe ? "Search area: near you" : "Search area: around this map")
                     .accessibilityHint(nearMe ? "Switches to searching around the map" : "Switches to searching near you")
                     .accessibilityIdentifier("searchAreaChip")
-                    .position(x: 16 + width / 2, y: cluster.midY)
+                    .position(x: 16 + width / 2, y: -duoSearchTopInset / 2)
                 }
             }
         }

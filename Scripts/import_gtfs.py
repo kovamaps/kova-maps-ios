@@ -12,12 +12,14 @@ A stop row carries the routes that call there, so the map can label it without a
 Lines are kept for rail only (trains, metro, streetcars, people movers): bus routes are drawn
 nowhere in the app, and their shapes are most of a feed's size.
 """
-import csv, io, json, os, sys, urllib.request, zipfile, collections, math
+import argparse, csv, io, json, os, urllib.request, zipfile, collections, math
 
 # agency key, region, display name, feed URL. Add a line here to add an agency.
 # storage.googleapis.com/…/mdb-latest links are the Mobility Database's daily mirror, used where
 # the agency's own link is dead or refuses scripts.
 FEEDS = [
+    ("mbta", "MA", "MBTA", "https://cdn.mbta.com/MBTA_GTFS.zip"),
+    ("cta", "IL", "Chicago Transit Authority", "https://www.transitchicago.com/downloads/sch_data/google_transit.zip"),
     ("sunrail", "FL", "SunRail", "https://corporate.sunrail.com/gtfs/google_transit.zip"),
     ("lynx", "FL", "LYNX", "http://gtfsrt.golynx.com/gtfsrt/google_transit.zip"),
     ("hart", "FL", "HART", "http://www.gohart.org/google/google_transit.zip"),
@@ -136,19 +138,28 @@ def process(key, region, agency, data):
                           "south": min(lats), "west": min(lons), "north": max(lats), "east": max(lons)})
     return stops, lines
 
-def build(out):
+def build(out, agencies=()):
     os.makedirs(out, exist_ok=True)
+    failed = False
     for key, region, agency, url in FEEDS:
+        if agencies and key not in agencies:
+            continue
         try:
             request = urllib.request.Request(url, headers={"User-Agent": "gtfs-import/1.0"})
             data = urllib.request.urlopen(request, timeout=120).read()
             stops, lines = process(key, region, agency, data)
         except Exception as error:
-            print(f"{key:12} FAILED: {error}"); continue
+            print(f"{key:12} FAILED: {error}")
+            failed = True
+            continue
         if not stops:
-            print(f"{key:12} no served stops; skipped"); continue
+            print(f"{key:12} no served stops; skipped")
+            failed = True
+            continue
         json.dump({"stops": stops, "lines": lines}, open(os.path.join(out, key + ".json"), "w"), separators=(",", ":"))
         print(f"{key:12} {len(stops):6} stops {len(lines):3} lines  {collections.Counter(s['mode'] for s in stops).most_common()}")
+
+    return failed
 
 def call(method, path, body=None, prefer=None):
     base, service = os.environ["SUPABASE_URL"].rstrip("/"), os.environ["SUPABASE_SERVICE_KEY"]
@@ -170,4 +181,13 @@ def upload(out):
         print(f"{key:12} uploaded {len(data['stops'])} stops, {len(data['lines'])} lines")
 
 if __name__ == "__main__":
-    {"build": build, "upload": upload}[sys.argv[1]](sys.argv[2])
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    build_command = commands.add_parser("build")
+    build_command.add_argument("out")
+    build_command.add_argument("--agency", action="append", choices=[feed[0] for feed in FEEDS], default=[])
+    commands.add_parser("upload").add_argument("out")
+    args = parser.parse_args()
+    if args.command == "build":
+        raise SystemExit(int(build(args.out, args.agency)))
+    upload(args.out)

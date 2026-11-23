@@ -336,7 +336,8 @@ struct MapScreen: View {
                             routesToNextSelection = false
                             directionsViewModel.start(destination: result.mapItem, from: viewModel.currentLocation)
                         },
-                        isWideLayout: isWideLayout
+                        isWideLayout: isWideLayout,
+                        duoSearchTopInset: hasStatusRail ? topSafeArea : 0
                     )
                     // On a wide window (iPhone Duo on its side, a big iPhone in landscape) the
                     // page becomes a panel down the leading edge and the map stays live beside it.
@@ -1085,10 +1086,6 @@ struct MapScreen: View {
 
     /// Wide enough for the search page to sit beside the map rather than over it.
     private var isWideLayout: Bool { screenWidth >= 600 }
-
-    /// Room kept right of the road-name pill on a phone for the Mapbox wordmark (about 85pt,
-    /// 44pt in from the edge during a trip) and a small gap.
-    private static let roadPillLogoClearance: CGFloat = 136
 
     /// Edge margin for floating controls on a wide window, clear of the display's rounded corners.
     private static let wideCornerInset: CGFloat = 28
@@ -3305,7 +3302,7 @@ struct MapScreen: View {
                     .accessibilityHidden(isTripListExpanded)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: isTripListExpanded)
 
-                    VStack {
+                    VStack(spacing: 0) {
                         Spacer()
                         if let offer = fasterRoute {
                             FasterRouteCard(offer: offer) {
@@ -3324,7 +3321,7 @@ struct MapScreen: View {
                                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.3)) { fasterRoute = nil }
                             }
                             .padding(.horizontal, 12)
-                            .padding(.bottom, 8)
+                            .padding(.bottom, 16)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                         // The road being driven, under the car. Gone while the map is being
@@ -3332,13 +3329,10 @@ struct MapScreen: View {
                         if directionsViewModel.mode == .automobile, !isCameraUserControlled, fasterRoute == nil,
                            !isTripListExpanded, let road = currentRoad.name {
                             RoadNamePill(name: road)
-                                // Down by the trip bar. The Mapbox wordmark and (i) sit in the
-                                // bottom-right corner during a trip, so on a phone the pill
-                                // centres in the space left of them; on a wide window it is in
-                                // the leading column, nowhere near them.
+                                // Center above the trip bar. Equal insets keep long names
+                                // clear of the recenter button and Mapbox credits on phones.
+                                .padding(.horizontal, isWideLayout ? 0 : 112)
                                 .padding(.bottom, 8)
-                                .padding(.leading, isWideLayout ? 0 : 12)
-                                .padding(.trailing, isWideLayout ? 0 : Self.roadPillLogoClearance)
                                 .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .transition(.opacity)

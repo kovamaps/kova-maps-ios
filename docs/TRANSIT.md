@@ -30,7 +30,8 @@ array of route short names, shortest first, at most 12). Unique on `(agency, sto
 ## Filling them (Scripts/import_gtfs.py, supabase/imports/transit.sql)
 
 1. Add a line to `FEEDS` in the script (agency key, region, name, GTFS zip URL).
-2. `python3 Scripts/import_gtfs.py build OUT_DIR`
+2. `python3 Scripts/import_gtfs.py build OUT_DIR`. Use repeatable `--agency KEY` options to
+   build selected feeds into a fresh directory. A failed feed gives a nonzero exit status.
 3. Copy `OUT_DIR/*.json` into the waypoint-site repo's `transit/` folder and update its
    `index.json`; they are then served at `https://kovamaps.com/transit/<agency>.json`.
 4. Run `supabase/imports/transit.sql` in the Supabase SQL editor. The database downloads the
@@ -42,6 +43,19 @@ Florida: 23 agencies, 37,341 stops (159 rail, metro, tram or ferry), 32 line sha
 LYNX, HART, PSTA, Miami-Dade Transit, Tri-Rail, Brightline, Broward, Palm Tran, JTA, Miami
 Beach, Votran, LeeTran, Manatee, StarMetro, Gainesville RTS, ECAT, Key West, Space Coast,
 SunTran, Sunshine Bus, LakeXpress, Collier. GoPasco's feed had no served stops and is not in.
+
+## Boston and Chicago import candidates (2026-11-22)
+
+The official MBTA and CTA feeds build with the existing table schema. These local outputs
+have been checked for unique IDs, service modes and geographic bounds.
+
+| Area | Agency | Stop records | Non-bus shapes |
+|---|---|---:|---:|
+| Boston | MBTA | 7,618 | 85 |
+| Chicago | CTA | 10,937 | 23 |
+
+Chicago suburban bus and commuter rail require separate feeds. The counts include platforms
+and bus stops, and the shapes are display geometry. The two agency imports are pending deployment.
 
 ## Known gaps
 

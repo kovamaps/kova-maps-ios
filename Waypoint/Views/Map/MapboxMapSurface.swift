@@ -495,10 +495,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             // safe area is the status column down the right side, which only occupies the top,
             // and it left the wordmark ~110pt in from an empty corner.
             let trailing = Self.trailingSafeInset
+            // Leave room for the 44-point attribution button and its full tap target.
             options.logo.position = .bottomRight
-            options.logo.margins = CGPoint(x: 44 - trailing, y: bottomCoverage - 22)
+            options.logo.margins = CGPoint(x: 54 - trailing, y: bottomCoverage - 22)
             options.attributionButton.position = .bottomRight
-            options.attributionButton.margins = CGPoint(x: 14 - trailing, y: bottomCoverage - 20)
+            options.attributionButton.margins = CGPoint(x: 8 - trailing, y: bottomCoverage - 24)
         } else {
             // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
             // Mapbox's terms, so they stay visible.
