@@ -1,6 +1,6 @@
 import CoreLocation
 
-/// The New York venues Apple Maps has mapped inside, named the way its "Browse" button names them.
+/// The venues Apple Maps has mapped inside, named the way its "Browse" button names them.
 ///
 /// MapKit draws these venues itself, but it doesn't tell an app that the camera is over one. The
 /// OpenStreetMap outlines that used to decide this are missing or untagged at half of them
@@ -103,6 +103,10 @@ struct KnownVenue: Equatable {
         KnownVenue(name: "Boston Logan International Airport", shortName: "BOS",
                    center: CLLocationCoordinate2D(latitude: 42.3650, longitude: -71.0230), radius: 1_300, kind: .airport,
                    hasMapboxPlan: false),
+        // Tampa: Mapbox draws its plan; its bundled cells (added by the 2026-11-23 indoor audit)
+        // give the directory the airsides' gates. Radius: every terminal outline and gate + ~200 m.
+        KnownVenue(name: "Tampa International Airport", shortName: "TPA",
+                   center: CLLocationCoordinate2D(latitude: 27.9793, longitude: -82.5351), radius: 800, kind: .airport),
         KnownVenue(name: "Grand Central Terminal", shortName: "Grand Central",
                    center: CLLocationCoordinate2D(latitude: 40.7527, longitude: -73.9772), radius: 230, kind: .station),
         KnownVenue(name: "Penn Station", shortName: "Penn Station",
@@ -133,5 +137,11 @@ struct KnownVenue: Equatable {
                    center: CLLocationCoordinate2D(latitude: 40.7395, longitude: -73.6130), radius: 320, kind: .mall),
         KnownVenue(name: "Staten Island Mall", shortName: "SI Mall",
                    center: CLLocationCoordinate2D(latitude: 40.5810, longitude: -74.1660), radius: 320, kind: .mall),
+        // The two largest US malls with their stores mapped on floors in OpenStreetMap (bundled
+        // by the 2026-11-23 indoor audit); their `shop=mall` outlines draw our plan.
+        KnownVenue(name: "Mall of America", shortName: "Mall of America",
+                   center: CLLocationCoordinate2D(latitude: 44.8549, longitude: -93.2422), radius: 380, kind: .mall),
+        KnownVenue(name: "King of Prussia", shortName: "King of Prussia",
+                   center: CLLocationCoordinate2D(latitude: 40.0880, longitude: -75.3920), radius: 500, kind: .mall),
     ]
 }

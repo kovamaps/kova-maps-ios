@@ -1359,11 +1359,13 @@ struct MapScreen: View {
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { DuoStatusBar.reassert() } }
         .sheet(isPresented: $isShowingVenueDirectory) {
-            IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs) { poi in
+            IndoorDirectoryView(venueName: indoor.directoryTitle, pois: indoor.directoryPOIs,
+                                countsFromZeroSettled: indoor.directoryCountsFromZero) { poi in
                 indoor.focus(on: poi)
                 directoryPick = poi
                 // Where Mapbox draws the terminal, its floor is Mapbox's to change.
-                airportIndoor.focus(at: poi.coordinate, floors: poi.floors,
+                // A floor only guessed (`floorIsGuess`) isn't switched to.
+                airportIndoor.focus(at: poi.coordinate, floors: poi.floorIsGuess ? [] : poi.floors,
                                     match: indoor.mapboxBuildingTest(for: poi.coordinate))
                 flyCamera(to: poi.coordinate, distance: 220)
             }

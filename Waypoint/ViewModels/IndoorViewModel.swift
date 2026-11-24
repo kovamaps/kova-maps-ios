@@ -259,6 +259,16 @@ final class IndoorViewModel {
 
     var directoryTitle: String { knownVenue?.name ?? venueName ?? "Directory" }
 
+    /// This venue's levels against the floors its addresses state (`StatedFloor.calibratedOffset`),
+    /// nil when its places don't settle it. Worked out from the building showing; at an airport
+    /// the directory's rows from other terminals are labelled by it too, which holds while an
+    /// airport numbers its floors one way throughout.
+    private(set) var statedFloorOffset: Double?
+
+    /// Whether the directory should read level 0 as the sign's "Level 1": settled by the venue's
+    /// own places when they can, else (nil) by whether it has a floor 0.
+    var directoryCountsFromZero: Bool? { statedFloorOffset.map { $0 == -1 } }
+
     /// Airport gates from OpenStreetMap, drawn as Apple's yellow tags over Apple's own venue:
     /// MapKit draws the terminal and its shops for apps, but not the gates.
     var gateTags: [IndoorPOI] {
@@ -405,12 +415,14 @@ final class IndoorViewModel {
     }
 
     private static func priority(_ poi: IndoorPOI) -> Int {
-        switch poi.category {
+        let rank = switch poi.category {
         case .food, .shop, .attraction, .lounge: poi.isProminent ? 0 : 2
         case .transit, .security, .baggage, .checkIn, .ground, .parking: 1
         case .restroom, .info: 3
         default: 4
         }
+        // Within a rank, a place known to be on this floor is named before one only guessed to be.
+        return rank * 2 + (poi.floorIsGuess ? 1 : 0)
     }
 
     var currentLevel: IndoorLevel? { selectedLevel.map(IndoorLevel.init(value:)) }
@@ -521,12 +533,68 @@ final class IndoorViewModel {
 
     /// Every outline with enough inside it to be a venue, with what's inside.
     nonisolated static func venueOutlines(in all: [IndoorFeature]) -> [(footprint: IndoorFeature, contents: [IndoorFeature])] {
-        all.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }.compactMap { footprint in
+        let footprints = withoutMallCopies(all.filter { $0.kind == .footprint && $0.coordinates.count >= 4 })
+        return footprints.compactMap { footprint in
             let contents = all.filter { $0.kind != .footprint && $0.kind != .landside && isInside(footprint.coordinates, $0) }
             // Lifts are mapped on every floor of every building; they don't make one a venue.
             guard contents.filter({ $0.subtype != "elevator" }).count >= minimumFeatures else { return nil }
+            // A mall is a venue for its stores. One holding only a station's stairs and lifts and a
+            // coffee stand (Atlantic Terminal's mall, over the LIRR station) would take the
+            // station's place and floors.
+            if footprint.subtype == "mall",
+               contents.filter({ isMallTenant($0) }).count < minimumMallTenants {
+                return nil
+            }
             return (footprint, contents)
         }
+    }
+
+    /// Places a mall outline must hold to be a venue (`venueOutlines`).
+    nonisolated static let minimumMallTenants = 3
+
+    /// A room's name that names someone: not a unit number ("3").
+    nonisolated static func isTenantName(_ name: String) -> Bool {
+        !name.allSatisfy { $0.isNumber || $0.isWhitespace }
+    }
+
+    /// What a mall's bare named room is: a restroom or an information desk when its name says so
+    /// ("Restroom", "Family Restroom", "Toilets", "WC", "Information Desk"), otherwise a store.
+    /// A way in or a way between floors ("Gate 3", "Entrance A", "Escalator") is neither: `.other`,
+    /// listed but no tenant.
+    nonisolated static func tenantCategory(named name: String) -> IndoorPOI.Category {
+        let lower = name.lowercased()
+        let words = Set(lower.split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init))
+        if IndoorPOI.category(appleRawCategory: nil, name: name) == .restroom
+            || !words.isDisjoint(with: ["toilet", "toilets", "wc", "baño", "baños"]) || lower.contains("men's room") {
+            return .restroom
+        }
+        if lower.contains("information") { return .info }
+        let passages: Set<String> = ["gate", "entrance", "exit", "door", "doors", "parking", "stairs", "escalator", "escalators", "elevator", "elevators"]
+        return words.isDisjoint(with: passages) ? .shop : .other
+    }
+
+    /// A store, eatery or named room: not a lift, and not a station or taxi desk on a floor
+    /// (Atlantic Terminal's mall holds the subway's and the LIRR's station nodes).
+    nonisolated static func isMallTenant(_ feature: IndoorFeature) -> Bool {
+        if feature.kind == .room { return feature.name.map { isTenantName($0) && tenantCategory(named: $0) == .shop } ?? false }
+        guard [.shop, .amenity].contains(feature.kind), feature.subtype != "elevator" else { return false }
+        return IndoorMapParsing.Landside(rawValue: feature.subtype ?? "") == nil
+    }
+
+    /// Mall outlines that repeat a terminal's or station's exact outline: Westfield WTC's relation
+    /// takes Fulton Center's building as one of its rings, and the copy, first in the cell, won
+    /// the tie for the venue. The station's own outline is kept.
+    nonisolated static func withoutMallCopies(_ footprints: [IndoorFeature]) -> [IndoorFeature] {
+        // By its set of corners: the copy at Fulton runs the other way round from another start.
+        // Only exact copies; a near-copy (an extra corner) is left to `selectVenue`'s tie-break.
+        func ring(_ feature: IndoorFeature) -> String {
+            let points = feature.coordinates.count > 1 && feature.coordinates.first.map({ first in
+                feature.coordinates.last.map { $0.latitude == first.latitude && $0.longitude == first.longitude } ?? false
+            }) == true ? Array(feature.coordinates.dropLast()) : feature.coordinates
+            return points.map { String(format: "%.6f,%.6f", $0.latitude, $0.longitude) }.sorted().joined(separator: ";")
+        }
+        let others = Set(footprints.filter { $0.subtype != "mall" }.map(ring))
+        return footprints.filter { $0.subtype != "mall" || !others.contains(ring($0)) }
     }
 
     /// What the loaded cells around the camera hold that doesn't depend on where the camera is:
@@ -567,7 +635,7 @@ final class IndoorViewModel {
         var seen = Set<Int64>()
         let unique = all.filter { seen.insert($0.id).inserted }
         let venues = venueOutlines(in: unique)
-        let buildings = unique.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
+        let buildings = withoutMallCopies(unique.filter { $0.kind == .footprint && $0.coordinates.count >= 4 })
         // Gates on a terminal's piers, drawn outside its outline but nearest its wall (ORD B22,
         // 55 m out), are its gates too: on its plan and its floor list. Only buildings that can be
         // the venue own them.
@@ -619,9 +687,21 @@ final class IndoorViewModel {
             guard distance <= radius else { return nil }
             return (footprint, contents, distance)
         }
-        guard let best = candidates.min(by: {
-            $0.2 == $1.2 ? area(of: $0.0.coordinates) < area(of: $1.0.coordinates) : $0.2 < $1.2
-        }) else { return nil }
+        // Nearest, then smallest; but a mall that is the same building as a terminal or station
+        // as far away (within half a metre; its area within 1%: one building mapped twice) ranks
+        // after it.
+        // Ranked by a key, so the order the candidates come in doesn't matter.
+        let areas = candidates.map { area(of: $0.0.coordinates) }
+        let keyed = candidates.indices.map { index -> (Double, Int, Double, Int) in
+            let (footprint, _, distance) = candidates[index]
+            let isCopy = footprint.subtype == "mall" && candidates.indices.contains { other in
+                candidates[other].0.subtype != "mall" && abs(candidates[other].2 - distance) < 0.5
+                    && abs(areas[other] - areas[index]) <= 0.01 * max(areas[other], areas[index])
+            }
+            return (distance, isCopy ? 1 : 0, areas[index], index)
+        }
+        guard let index = keyed.min(by: { $0 < $1 })?.3 else { return nil }
+        let best = candidates[index]
         return (best.0, best.1)
     }
 
@@ -647,6 +727,24 @@ final class IndoorViewModel {
     /// the bottom of the map, so the centre often sits above the building you're looking at.
     private static func venueRadius(forCameraDistance distance: Double) -> Double {
         min(600, max(220, distance * 0.45))
+    }
+
+    /// A feature on more floors than this is a shaft or a core (O'Hare's rooms tagged `-1-11`),
+    /// not something on each of them.
+    nonisolated static let maxFloorsSpanned = 4
+
+    /// The floors the floor button lists: those something is actually on. Stairs and lifts reach
+    /// floors the plan has nothing else on (a garage's upper decks), and a shaft tagged across a
+    /// dozen floors would add each of them; a floor only they reach is an empty plan. When
+    /// nothing else has a floor, theirs are all there is.
+    nonisolated static func floorValues(in features: [IndoorFeature]) -> [Double] {
+        // An outline's own level (a relation outline is given [0]) is no floor of the plan: it
+        // made International Plaza (floors 1 and 2) look counted from 0.
+        let all = Set(features.filter { $0.kind != .footprint }.flatMap(\.levels))
+        let specific = Set(features.filter {
+            $0.kind != .stairs && $0.kind != .footprint && $0.subtype != "elevator" && $0.levels.count <= maxFloorsSpanned
+        }.flatMap(\.levels))
+        return (specific.isEmpty ? all : specific).sorted()
     }
 
     /// The neighbourhood last applied; its gates are the plan's and the directory's.
@@ -720,7 +818,7 @@ final class IndoorViewModel {
         }
         let pierGates = hood.pierGates[venue.footprint.id] ?? []
         let scoped = [venue.footprint] + venue.contents + pierGates
-        let values = Set((venue.contents + pierGates).flatMap(\.levels)).sorted()
+        let values = Self.floorValues(in: venue.contents + pierGates)
         let newLevels = values.map(IndoorLevel.init(value:))
         let previous = selectedLevel
         // Same building, same cells: the plan and its places are as they were, and redrawing
@@ -728,7 +826,9 @@ final class IndoorViewModel {
         if venueChanged || isNew || scoped.map(\.id) != features.map(\.id) {
             features = scoped
             venueCenter = venue.footprint.centroid
-            mainLevel = Self.defaultLevel(in: venue.contents)
+            // A listed floor, as the selected one is (below): places floored by it must be drawable.
+            mainLevel = Self.defaultLevel(in: venue.contents).flatMap { values.contains($0) ? $0 : nil }
+                ?? Self.defaultLevel(in: venue.contents + pierGates)
             loadApplePlacesIfNeeded(around: venueCenter ?? center)
             rebuildPOIs()
         }
@@ -747,7 +847,10 @@ final class IndoorViewModel {
         } else if let previous, values.contains(previous) {
             // The floor you were on stays.
         } else {
-            selectedLevel = Self.defaultLevel(in: venue.contents)
+            // The contents' busiest listed floor; failing that (only stairs inside, gates on the
+            // piers), one the floor button lists.
+            selectedLevel = Self.defaultLevel(in: venue.contents).flatMap { values.contains($0) ? $0 : nil }
+                ?? Self.defaultLevel(in: venue.contents + pierGates)
         }
         if let pending = pendingFocus, Date() >= pending.expires { pendingFocus = nil }
     }
@@ -878,12 +981,14 @@ final class IndoorViewModel {
         let inShowingBuilding = venueID.map { id in owner.map({ $0 == id }) ?? Self.belongs(poi.coordinate, to: venueBoundary) } ?? false
         if inShowingBuilding {
             pendingFocus = nil
+            // A guessed floor isn't worth leaving the floor you're on for.
+            guard !poi.floorIsGuess else { return }
             if let selectedLevel, poi.floors.contains(selectedLevel) { return }
             if let level = poi.floors.first(where: { Set(levels.map(\.value)).contains($0) }) { selectedLevel = level }
         } else {
             // Applied when that building is the venue (or, with no outline to go by, when the
             // camera lands on the place).
-            pendingFocus = poi.floors.isEmpty ? nil : (poi.coordinate, poi.floors, owner, Date().addingTimeInterval(15))
+            pendingFocus = poi.floors.isEmpty || poi.floorIsGuess ? nil : (poi.coordinate, poi.floors, owner, Date().addingTimeInterval(15))
         }
     }
 
@@ -1038,7 +1143,9 @@ final class IndoorViewModel {
         let counts = Dictionary(features.filter { $0.kind != .footprint && $0.subtype != "elevator" }.flatMap { feature in
             feature.levels.map { ($0, feature.isArea ? 2 : 1) }
         }, uniquingKeysWith: +)
-        return counts.keys.max { a, b in
+        // Only a floor the floor button lists (`floorValues`).
+        let listed = Set(floorValues(in: features))
+        return counts.keys.filter(listed.contains).max { a, b in
             let ca = counts[a] ?? 0, cb = counts[b] ?? 0
             if ca != cb { return ca < cb }
             if abs(a) != abs(b) { return abs(a) > abs(b) }
@@ -1065,6 +1172,7 @@ final class IndoorViewModel {
         pois = []
         venueName = nil
         venueCenter = nil
+        statedFloorOffset = nil
     }
 
     private func loadApplePlacesIfNeeded(around center: CLLocationCoordinate2D) {
@@ -1091,7 +1199,7 @@ final class IndoorViewModel {
     /// store left off the map entirely is worse than one shown on the concourse.
     private func rebuildPOIs() {
         let mapped = features.isEmpty ? looseFeatures : features
-        let venueLevels = Set(mapped.flatMap(\.levels)).sorted()
+        let venueLevels = Self.floorValues(in: mapped)
         let isAirport = isAtAirport
         // Gates come one per physical gate (twins merged, floors combined), the same rows the
         // directory and the plan's gate tags use.
@@ -1099,68 +1207,149 @@ final class IndoorViewModel {
         // alone, so a gate is named the same ("1 · Terminal 7") on the plan and in the directory.
         let mappedIDs = Set(mapped.map(\.id))
         let gates = neighbourhood.gates.filter { !$0.members.isDisjoint(with: mappedIDs) }.map(\.gate)
-        let osm: [IndoorPOI] = gates + mapped.compactMap { feature in
-            guard feature.kind != .landside, feature.kind != .footprint, feature.kind != .gate,
-                  let name = feature.name, !name.isEmpty else { return nil }
-            // Rooms count when they're what a traveller looks for: "Baggage Claim 4", "TSA
-            // Checkpoint", "Delta Sky Club" are mapped as named rooms more often than as tags.
-            let roomCategory = IndoorPOI.category(osmKind: feature.kind, subtype: feature.subtype, name: name, isAirport: isAirport)
-            let isServiceRoom = [.room, .area].contains(feature.kind) && feature.isArea && !feature.levels.isEmpty
-                && [.restroom, .security, .checkIn, .baggage, .lounge].contains(roomCategory)
-            guard feature.coordinates.count == 1 || feature.kind == .gate || feature.kind == .shop
-                    || feature.kind == .amenity || isServiceRoom else { return nil }
-            guard feature.coordinates.count == 1 || feature.isArea else { return nil }
-            return IndoorPOI(
-                id: "osm:\(feature.id)",
-                name: name,
-                category: roomCategory,
-                level: feature.levels.first,
-                coordinate: feature.centroid, additionalLevels: feature.levels, hint: feature.subtype)
-        }
+        let isMall = knownVenue?.kind == .mall || mapped.contains { $0.kind == .footprint && $0.subtype == "mall" }
+        let osm = gates + Self.mappedPlaces(in: mapped, isAirport: isAirport, isMall: isMall)
         var matchedOSM = Set<String>()
         var merged: [IndoorPOI] = []
-        for place in applePlaces {
+        let twins = applePlaces.map { place in
             let location = CLLocation(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude)
-            let twin = osm.first { candidate in
+            return osm.first { candidate in
                 // "Gate 1 · Terminal 7" is Apple's "Gate 1".
                 Self.sameName(candidate.name.components(separatedBy: " · ").first ?? candidate.name, place.name)
                     && CLLocation(latitude: candidate.coordinate.latitude, longitude: candidate.coordinate.longitude)
                         .distance(from: location) < 60
             }
+        }
+        // How this venue numbers its floors against the addresses' "Level 2", from the places
+        // that have both.
+        // One vote per mapped place: two Apple listings of one store are one piece of evidence.
+        var voted = Set<String>()
+        let offset = StatedFloor.calibratedOffset(zip(applePlaces, twins).compactMap { place, twin in
+            guard let stated = place.statedFloor, let twin, !twin.floors.isEmpty, voted.insert(twin.id).inserted else { return nil }
+            return (stated, twin.floors)
+        })
+        statedFloorOffset = offset
+        for (place, twin) in zip(applePlaces, twins) {
+            if twin == nil, Self.isAboveVenue(place, venueLevels: venueLevels, offset: offset) { continue }
             if let twin { matchedOSM.insert(twin.id) }
-            // A mapped twin knows best; then the address's own words ("Level 2"); then the room
-            // it stands in and its neighbours.
-            let floors = twin?.floors
-                ?? place.statedFloor.map { [StatedFloor.level(forStatedFloor: $0, venueLevels: venueLevels)] }
-                ?? floors(at: place.coordinate, among: osm)
+            let resolved = Self.resolvedFloors(for: place, twin: twin, mapped: mapped, osm: osm,
+                                               venueLevels: venueLevels, mainLevel: mainLevel, statedOffset: offset)
+            let floors = resolved.floors
             // At an airport Apple's parking, rental cars and named checkpoints get their traveller
             // categories; a mapped twin that says "lounge" or "security" outranks Apple's "food".
             var category = isAirport && place.category == .service
                 ? IndoorPOI.category(appleRawCategory: place.hint, name: place.name, isAirport: true) : place.category
-            if let twin, ![.service, .other].contains(twin.category) { category = twin.category }
-            merged.append(IndoorPOI(id: place.id, name: place.name, category: category,
-                                    level: floors.first, coordinate: place.coordinate, additionalLevels: floors,
-                                    hint: place.hint ?? twin?.hint))
+            // A twin's guessed shop doesn't override Apple's own category, only a generic one.
+            if let twin, ![.service, .other].contains(twin.category),
+               !twin.categoryIsGuess || [.service, .other].contains(category) { category = twin.category }
+            var poi = IndoorPOI(id: place.id, name: place.name, category: category,
+                                level: floors.first, coordinate: place.coordinate, additionalLevels: floors,
+                                hint: place.hint ?? twin?.hint)
+            poi.floorIsGuess = resolved.source == .mainFloor && venueLevels.count > 1
+            merged.append(poi)
         }
         merged += osm.filter { !matchedOSM.contains($0.id) }
         pois = merged
         venueName = Self.venueName(from: applePlaces, osm: features, near: venueCenter)
     }
 
-    /// Floors for a place with no floor of its own: the smallest room around it, else the nearest
-    /// place within a shopfront's width, else the venue's main floor.
-    private func floors(at coordinate: CLLocationCoordinate2D, among osm: [IndoorPOI]) -> [Double] {
-        let room = (features.isEmpty ? looseFeatures : features)
+    /// The mapped (OpenStreetMap) places in a plan, gates aside: named shops, eateries and
+    /// amenities, and the named rooms a traveller looks for. In a mall, every named room with a
+    /// floor is a tenant: anchors are often mapped as a bare `indoor=room` named "Macy's" or
+    /// "Bloomingdales" (Aventura), with no `shop` tag.
+    nonisolated static func mappedPlaces(in mapped: [IndoorFeature], isAirport: Bool, isMall: Bool = false) -> [IndoorPOI] {
+        deduplicated(mapped.compactMap { feature in
+            guard feature.kind != .landside, feature.kind != .footprint, feature.kind != .gate,
+                  let name = feature.name, !name.isEmpty else { return nil }
+            // Rooms count when they're what a traveller looks for: "Baggage Claim 4", "TSA
+            // Checkpoint", "Delta Sky Club" are mapped as named rooms more often than as tags.
+            var roomCategory = IndoorPOI.category(osmKind: feature.kind, subtype: feature.subtype, name: name, isAirport: isAirport)
+            let isRoom = [.room, .area].contains(feature.kind) && feature.isArea && !feature.levels.isEmpty
+            let isServiceRoom = isRoom && [.restroom, .security, .checkIn, .baggage, .lounge].contains(roomCategory)
+            // A room numbered "3" is a unit, not a name; an `indoor=area` is a hall, not a tenant.
+            let isTenant = isMall && isRoom && feature.kind == .room && isTenantName(name)
+            // A tenant is a shop unless its name says it's a restroom or an information desk.
+            let guessesCategory = isTenant && roomCategory == .service && tenantCategory(named: name) == .shop
+            if isTenant, roomCategory == .service { roomCategory = tenantCategory(named: name) }
+            guard feature.coordinates.count == 1 || feature.kind == .gate || feature.kind == .shop
+                    || feature.kind == .amenity || isServiceRoom || isTenant else { return nil }
+            guard feature.coordinates.count == 1 || feature.isArea else { return nil }
+            return IndoorPOI(
+                id: "osm:\(feature.id)",
+                name: name,
+                category: roomCategory,
+                level: feature.levels.first,
+                coordinate: feature.centroid, additionalLevels: feature.levels, hint: feature.subtype,
+                categoryIsGuess: guessesCategory)
+        })
+    }
+
+    /// One place mapped twice (a point and an outline, or a stale copy beside the new one):
+    /// the same name on the same floors within `duplicateReach`. DFW's "Texas Rodeo Bar" is
+    /// mapped twice 3 m apart, Dolphin Mall's H&M 10 m apart. The first is kept (the bundle lists
+    /// outlines before points).
+    nonisolated static let duplicateReach = 15.0
+
+    nonisolated static func deduplicated(_ places: [IndoorPOI]) -> [IndoorPOI] {
+        var kept: [IndoorPOI] = []
+        for place in places {
+            let here = CLLocation(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude)
+            if kept.contains(where: { other in
+                other.floors == place.floors && sameName(other.name, place.name)
+                    && CLLocation(latitude: other.coordinate.latitude, longitude: other.coordinate.longitude).distance(from: here) < duplicateReach
+            }) { continue }
+            kept.append(place)
+        }
+        return kept
+    }
+
+    /// An Apple place whose own address puts it well above every mapped floor: an office in the
+    /// tower over the mall (a high floor over the Oculus, whose plan stops at 3). It isn't in the
+    /// venue, and would otherwise be listed on a floor the plan doesn't have.
+    nonisolated static func isAboveVenue(_ place: IndoorPOI, venueLevels: [Double], offset: Double? = nil) -> Bool {
+        // A venue entirely underground (a station's platforms) says nothing about a building above.
+        guard let stated = place.statedFloor, let top = venueLevels.max(), venueLevels.count > 1, top >= 0 else { return false }
+        return StatedFloor.level(forStatedFloor: stated, venueLevels: venueLevels, offset: offset) > top + 1
+    }
+
+    /// Where a floor for one of Apple's places (which carry none) comes from, best first.
+    enum FloorSource: String, Sendable {
+        /// An OpenStreetMap place of the same name within 60 m.
+        case twin
+        /// The address's own words ("Level 2").
+        case stated
+        /// The smallest mapped room or shop outline it stands in.
+        case room
+        /// The nearest mapped place with a floor, within a shopfront's width (25 m).
+        case neighbour
+        /// Nothing says: the venue's busiest floor, a guess.
+        case mainFloor
+        /// Nothing says and the venue has no main floor.
+        case none
+    }
+
+    /// A mapped twin knows best; then the address's own words ("Level 2"); then the room it stands
+    /// in and its neighbours; failing all of them, the venue's main floor. Static so the Apple
+    /// Maps audit (`IndoorAppleAuditTests`) grades places exactly as the map places them.
+    nonisolated static func resolvedFloors(for place: IndoorPOI, twin: IndoorPOI?, mapped: [IndoorFeature],
+                                           osm: [IndoorPOI], venueLevels: [Double],
+                                           mainLevel: Double?, statedOffset: Double? = nil) -> (floors: [Double], source: FloorSource) {
+        if let twin { return (twin.floors, .twin) }
+        if let stated = place.statedFloor {
+            return ([StatedFloor.level(forStatedFloor: stated, venueLevels: venueLevels, offset: statedOffset)], .stated)
+        }
+        let coordinate = place.coordinate
+        let room = mapped
             .filter { $0.isArea && $0.kind != .footprint && $0.kind != .corridor && $0.kind != .area && !$0.levels.isEmpty }
-            .filter { Self.contains($0.coordinates, coordinate) }
-            .min { Self.area(of: $0.coordinates) < Self.area(of: $1.coordinates) }
-        if let room { return room.levels }
+            .filter { contains($0.coordinates, coordinate) }
+            .min { area(of: $0.coordinates) < area(of: $1.coordinates) }
+        if let room { return (room.levels, .room) }
         let here = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
         let nearest = osm.filter { !$0.floors.isEmpty }.map { poi in
             (poi, CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude).distance(from: here))
         }.min { $0.1 < $1.1 }
-        if let nearest, nearest.1 < 25 { return nearest.0.floors }
-        return mainLevel.map { [$0] } ?? []
+        if let nearest, nearest.1 < 25 { return (nearest.0.floors, .neighbour) }
+        return mainLevel.map { ([$0], .mainFloor) } ?? ([], .none)
     }
 
     /// The square searched for a listed venue's places: the venue's own circle, kept between a
@@ -1204,7 +1393,7 @@ final class IndoorViewModel {
         return abs(sum) / 2
     }
 
-    static func sameName(_ a: String, _ b: String) -> Bool {
+    nonisolated static func sameName(_ a: String, _ b: String) -> Bool {
         // "Gate B22" (Apple) and "B22" (the sign, as the map labels it) are one gate.
         func key(_ text: String) -> String {
             let lower = text.lowercased()

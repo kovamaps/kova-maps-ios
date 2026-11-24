@@ -7,6 +7,7 @@ these venues load instantly and offline.
     python3 Scripts/fetch_indoor_venues.py                 # fill in cells that are missing
     python3 Scripts/fetch_indoor_venues.py --refresh       # rebuild every cell
     python3 Scripts/fetch_indoor_venues.py --refresh JFK SFO   # rebuild only these areas
+    python3 Scripts/fetch_indoor_venues.py --refresh "Roosevelt Field"   # or venues (VENUES)
     python3 Scripts/fetch_indoor_venues.py --osm-api       # skip Overpass, read OpenStreetMap's own API
 
 Airports are fetched with one Overpass request for the whole terminal area, then cut into cells
@@ -41,6 +42,8 @@ VENUES = {
     "Staten Island Mall": (40.5810, -74.1660), "Roosevelt Field": (40.7395, -73.6130),
     "Newport Centre": (40.7270, -74.0355), "Jamaica Station": (40.6999, -73.8080),
     "Atlantic Terminal": (40.6843, -73.9772), "Macy's Herald Square": (40.7508, -73.9895),
+    # Listed (KnownVenue.bundled) but had no bundled cell until the 2026-11-23 audit: 30 shops with floors.
+    "Columbus Circle": (40.7684, -73.9827),
 }
 
 # Airports, as south, west, north, east around the terminals and their landside (garages, rental
@@ -62,14 +65,19 @@ AIRPORTS = {
     "PBI": (26.684, -80.096, 26.693, -80.085), "RSW": (26.520, -81.764, 26.535, -81.747),
     "SFB": (28.771, -81.249, 28.781, -81.239), "SRQ": (27.383, -82.559, 27.392, -82.548),
     "PIE": (27.899, -82.699, 27.911, -82.686), "DAB": (29.180, -81.063, 29.189, -81.053),
+    # Tampa: Mapbox draws its plan; ours gives the directory its gates' terminals and floors
+    # (added by the 2026-11-23 indoor audit: 6 terminal outlines, 60 gates, 230 indoor features).
+    "TPA": (27.970, -82.544, 27.988, -82.526),
 }
 
-# Florida malls where OpenStreetMap has stores tagged with their floor. No plan is drawn for a mall
-# (it has no terminal or station outline), but these give the directory its floors.
+# Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
+# draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
     "Dolphin Mall": (25.7845, -80.3850, 25.7912, -80.3765), "Dadeland Mall": (25.6878, -80.3160, 25.6936, -80.3092),
     "Brickell City Centre": (25.7660, -80.1953, 25.7689, -80.1920), "International Plaza": (27.9622, -82.5238, 27.9672, -82.5177),
     "Altamonte Mall": (28.6626, -81.3823, 28.6700, -81.3737), "Aventura Mall": (25.9527, -80.1478, 25.9615, -80.1378),
+    # The two largest US malls with their stores mapped on floors in OSM (2026-11-23 audit).
+    "Mall of America": (44.8520, -93.2465, 44.8580, -93.2380), "King of Prussia": (40.0850, -75.3975, 40.0910, -75.3865),
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.
@@ -114,6 +122,7 @@ def query(box, timeout=25):
             f"way[highway=steps][level]({b});node[highway=elevator][level]({b});nwr[aeroway=gate]({b});"
             f"way[aeroway=terminal]({b});way[building=train_station]({b});way[building=transportation]({b});"
             f"rel[aeroway=terminal]({b});rel[building=train_station]({b});rel[building=transportation]({b});"
+            f"way[shop=mall]({b});rel[shop=mall]({b});"
             f"nwr[amenity~\"^(parking|car_rental|taxi|bus_station)$\"]({b});nwr[aeroway=passenger_pickup]({b});"
             f"nwr[railway=station]({b});nwr[public_transport=station]({b});"
             f");out body geom;")
@@ -132,12 +141,19 @@ def wanted(kind, tags):
     then gates, then what's outside, then what's on a floor.
     """
     floored = "level" in tags or "repeat_on" in tags
-    place = tags.get("aeroway") == "terminal" or tags.get("building") in ("train_station", "transportation")
-    if place and kind != "node":
+    place = (tags.get("aeroway") == "terminal" or tags.get("building") in ("train_station", "transportation")
+             or tags.get("shop") == "mall")
+    if place and kind != "node" and "indoor" not in tags:
         return True
     if tags.get("aeroway") == "gate":
         return True
+    if tags.get("shop") == "mall" and kind == "node":
+        return False
     if tags.get("amenity") in NOISE_AMENITIES and "indoor" not in tags:
+        return False
+    # A shop or amenity the public can't use (a tower's staff café): IndoorMapParsing.isPrivatePlace.
+    if (tags.get("access") in ("private", "no", "permit") and ("shop" in tags or "amenity" in tags)
+            and not landside(tags) and "indoor" not in tags):
         return False
     if landside(tags):
         if tags.get("access") in ("private", "no", "permit"):
@@ -338,9 +354,9 @@ def main():
             if elements is None:
                 time.sleep(1)
         time.sleep(3)
-    if args:
-        return
     for name, (lat, lon) in VENUES.items():
+        if args and name not in args:
+            continue
         row, col = cell(lat, lon)
         if (row, col) in done or not needs(row, col, refresh):
             continue

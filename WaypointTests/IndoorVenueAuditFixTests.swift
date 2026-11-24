@@ -1,0 +1,266 @@
+import CoreLocation
+import XCTest
+@testable import Waypoint
+
+/// The fixes from the indoor venue audit (docs/indoor-audit.md): floors read from the tags as
+/// mappers write them, malls as venues, private and duplicate places, guessed floors, search.
+final class IndoorVenueAuditFixTests: XCTestCase {
+    private func decode(_ json: String) throws -> [IndoorFeature] {
+        try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(json.utf8)).features
+    }
+
+    private let square = """
+    [{"lat":40.0,"lon":-73.0},{"lat":40.0,"lon":-72.999},{"lat":40.001,"lon":-72.999},{"lat":40.001,"lon":-73.0},{"lat":40.0,"lon":-73.0}]
+    """
+
+    // MARK: Floors
+
+    func testCommaListsInsideSemicolonListsAreFloorsNotDecimals() {
+        // O'Hare lifts: "0,1;0;1" made a phantom floor 0.1, "-1,1" a floor B1.1.
+        XCTAssertEqual(IndoorMapParsing.levels(from: "0,1;0;1"), [0, 1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "1;-1;-1,1"), [-1, 1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "0,5;1"), [0.5, 1], "a half floor stays a half floor")
+        XCTAssertEqual(IndoorMapParsing.levels(from: "0,1,2"), [0, 1, 2])
+    }
+
+    func testRangesWrittenHighToLowAreRead() {
+        // O'Hare's stairs under the terminal: "-1--2".
+        XCTAssertEqual(IndoorMapParsing.levels(from: "-1--2"), [-2, -1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "3-1"), [1, 2, 3])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "-3--2"), [-3, -2])
+    }
+
+    func testTheFloorButtonListsOnlyFloorsSomethingIsOn() {
+        let at = CLLocationCoordinate2D(latitude: 41.98, longitude: -87.90)
+        func feature(_ id: Int64, _ kind: IndoorFeature.Kind, _ levels: [Double], subtype: String? = nil) -> IndoorFeature {
+            IndoorFeature(id: id, kind: kind, name: nil, levels: levels, coordinates: [at], isArea: false, subtype: subtype)
+        }
+        let plan = [
+            feature(1, .shop, [1]), feature(2, .amenity, [2]), feature(3, .gate, [1]),
+            feature(4, .stairs, [1, 2, 3]),                               // the stairs reach a floor nothing is on
+            feature(5, .amenity, [0, 1, 2, 3, 4, 5], subtype: "elevator"),
+            feature(6, .room, Array(stride(from: -1.0, through: 11, by: 1))),   // a shaft, "-1-11"
+        ]
+        XCTAssertEqual(IndoorViewModel.floorValues(in: plan), [1, 2])
+        XCTAssertEqual(IndoorViewModel.floorValues(in: [feature(4, .stairs, [1, 2])]), [1, 2],
+                       "with nothing else on any floor, the stairs' floors are all there is")
+        XCTAssertEqual(IndoorViewModel.floorValues(in: [feature(7, .shop, [0, 1, 2, 3])]), [0, 1, 2, 3],
+                       "a four-storey department store is on each of its floors")
+    }
+
+    @MainActor
+    func testTheDefaultFloorIsOneTheButtonLists() {
+        let at = CLLocationCoordinate2D(latitude: 41.98, longitude: -87.90)
+        // Stairs crowd floor 3, where nothing else is.
+        let stairs = (0..<6).map { IndoorFeature(id: Int64(10 + $0), kind: .stairs, name: nil, levels: [3], coordinates: [at, at], isArea: false) }
+        let shop = IndoorFeature(id: 1, kind: .shop, name: "Shop", levels: [1], coordinates: [at], isArea: false)
+        XCTAssertEqual(IndoorViewModel.defaultLevel(in: stairs + [shop]), 1)
+    }
+
+    // MARK: Malls
+
+    func testAMallOutlineIsAVenueOutline() throws {
+        let features = try decode("""
+        {"elements":[
+          {"type":"way","id":1,"tags":{"shop":"mall","name":"Roosevelt Field"},"geometry":\(square)},
+          {"type":"node","id":2,"lat":40.0005,"lon":-72.9995,"tags":{"shop":"mall","name":"A mall as a point","level":"0"}},
+          {"type":"relation","id":3,"tags":{"shop":"mall","name":"Mall relation","type":"multipolygon"},
+           "members":[{"role":"outer","geometry":\(square)}]}
+        ]}
+        """)
+        XCTAssertEqual(features.map(\.id), [1, 300], "a mall drawn as a point is neither a store nor an outline")
+        XCTAssertEqual(features.map(\.kind), [.footprint, .footprint])
+        XCTAssertEqual(features.map(\.subtype), ["mall", "mall"])
+        XCTAssertEqual(features.first?.name, "Roosevelt Field")
+    }
+
+    @MainActor
+    func testAMallWithItsStoresMappedIsAVenueWithFloors() throws {
+        let stores = (0..<9).map { index in
+            """
+            {"type":"node","id":\(100 + index),"lat":\(40.0002 + Double(index) * 0.00007),"lon":-72.9995,
+             "tags":{"shop":"clothes","name":"Store \(index)","level":"\(index % 2)"}}
+            """
+        }.joined(separator: ",")
+        let features = try decode("""
+        {"elements":[{"type":"way","id":1,"tags":{"shop":"mall","name":"Roosevelt Field"},"geometry":\(square)},\(stores)]}
+        """)
+        let venue = try XCTUnwrap(IndoorViewModel.selectVenue(in: features, around: CLLocationCoordinate2D(latitude: 40.0005, longitude: -72.9995), radius: 220))
+        XCTAssertEqual(venue.footprint.subtype, "mall")
+        XCTAssertEqual(IndoorViewModel.floorValues(in: venue.contents), [0, 1])
+        XCTAssertTrue(IndoorViewModel.airportGateRows(in: features).isEmpty)
+        XCTAssertTrue(IndoorViewModel.groundPlaces(in: features).isEmpty, "a mall isn't a terminal: no ground places")
+    }
+
+    @MainActor
+    func testAStationKeepsItsPlaceUnderAMallWithoutTenants() throws {
+        // Atlantic Terminal: the listed centre is in a courtyard of the subway station's outline
+        // ("Atlantic Avenue–Barclays Center"; inner rings aren't cut out) and inside the mall's
+        // outline, which holds stairs, lifts, two food stands and the subway's and LIRR's station
+        // nodes (not tenants). Fulton Center: Westfield WTC's relation repeats the station's outline.
+        for (file, latitude, longitude, name) in [
+            ("indoor_6780_-12330", 40.6843, -73.9772, "Atlantic Terminal"),
+            ("indoor_6785_-12335", 40.7104, -74.0089, "Fulton Center"),
+        ] {
+            let url = try XCTUnwrap(Bundle.main.url(forResource: file, withExtension: "json"))
+            let features = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(contentsOf: url)).features
+            let venue = try XCTUnwrap(IndoorViewModel.selectVenue(in: features, around: .init(latitude: latitude, longitude: longitude),
+                                                                  radius: 220), name)
+            XCTAssertEqual(venue.footprint.subtype, "station", name)
+        }
+    }
+
+    func testAMallMappedAsARelationCountsItsFloorsFromItsStores() {
+        // A relation outline is given level 0; International Plaza's stores are on 1 and 2, as its
+        // signs are, so Apple's "Level 2" is floor 2, not 1.
+        let at = CLLocationCoordinate2D(latitude: 27.964, longitude: -82.52)
+        let outline = IndoorFeature(id: 100, kind: .footprint, name: "International Plaza", levels: [0],
+                                    coordinates: [at, at, at, at], isArea: true, subtype: "mall")
+        let stores = [1.0, 2].map { IndoorFeature(id: Int64($0), kind: .shop, name: "S", levels: [$0], coordinates: [at], isArea: false) }
+        let levels = IndoorViewModel.floorValues(in: [outline] + stores)
+        XCTAssertEqual(levels, [1, 2])
+        XCTAssertEqual(StatedFloor.level(forStatedFloor: 2, venueLevels: levels), 2)
+        XCTAssertEqual(IndoorViewModel.floorValues(in: [outline]), [], "an outline alone has no floors")
+    }
+
+    func testAVenuesOwnPlacesSettleHowItNumbersItsFloors() {
+        // O'Hare: a floor 0 is mapped, yet places whose address says "Level 1" are on level 1.
+        XCTAssertEqual(StatedFloor.calibratedOffset([(1, [1]), (1, [1]), (2, [2])]), 0)
+        XCTAssertEqual(StatedFloor.calibratedOffset([(2, [1]), (1, [0])]), -1)
+        XCTAssertNil(StatedFloor.calibratedOffset([(2, [2])]), "one place doesn't settle it")
+        XCTAssertNil(StatedFloor.calibratedOffset([(2, [2]), (2, [1])]), "a tie doesn't")
+        XCTAssertNil(StatedFloor.calibratedOffset([(1, [1]), (1, [1]), (1, [1]), (1, [0]), (1, [0])]), "three to two isn't clear")
+        XCTAssertNil(StatedFloor.calibratedOffset([(2, [1, 2]), (2, [1, 2])]), "a store on both floors says nothing")
+        XCTAssertEqual(StatedFloor.level(forStatedFloor: 1, venueLevels: [-1, 0, 1, 2], offset: 0), 1)
+        XCTAssertEqual(StatedFloor.level(forStatedFloor: 1, venueLevels: [-1, 0, 1, 2]), 0, "without evidence, the old rule")
+    }
+
+    // MARK: Places
+
+    @MainActor
+    func testAMallsNamedRoomsAreItsTenants() {
+        let ring = IndoorViewModel.square(around: CLLocationCoordinate2D(latitude: 25.957, longitude: -80.143), halfSide: 20)
+        func room(_ id: Int64, _ name: String, kind: IndoorFeature.Kind = .room) -> IndoorFeature {
+            IndoorFeature(id: id, kind: kind, name: name, levels: [1], coordinates: ring, isArea: true)
+        }
+        let rooms = [room(1, "Bloomingdales"), room(2, "3"), room(3, "Food Court", kind: .area), room(4, "Restroom")]
+        let inMall = IndoorViewModel.mappedPlaces(in: rooms, isAirport: false, isMall: true)
+        XCTAssertEqual(inMall.map(\.name), ["Bloomingdales", "Restroom"], "an anchor mapped as a bare room; not a unit number or a hall")
+        XCTAssertEqual(inMall.map(\.category), [.shop, .restroom], "a room named for what it is keeps that kind")
+        XCTAssertEqual(inMall.first?.floors, [1])
+        XCTAssertEqual(inMall.map(\.categoryIsGuess), [true, false],
+                       "a bare room's shop is a guess: an Apple twin's \"Restaurant\" wins over it")
+        let more = [room(5, "Gate 3"), room(6, "Toilets"), room(7, "Information Desk"), room(8, "Cheesecake Factory")]
+        XCTAssertEqual(IndoorViewModel.mappedPlaces(in: more, isAirport: false, isMall: true).map(\.category),
+                       [.other, .restroom, .info, .shop], "a mall's Gate 3 is an entrance: not a gate, not a shop")
+        XCTAssertFalse(IndoorViewModel.isMallTenant(room(11, "Gate 3")))
+        XCTAssertEqual(IndoorViewModel.tenantCategory(named: "Toiletries Plus"), .shop)
+        XCTAssertFalse(IndoorViewModel.isMallTenant(room(9, "Restroom")), "a restroom doesn't make an outline a mall")
+        XCTAssertTrue(IndoorViewModel.isMallTenant(room(10, "Cheesecake Factory")))
+        XCTAssertTrue(IndoorViewModel.mappedPlaces(in: rooms, isAirport: true).isEmpty,
+                      "at an airport a named room is a vestibule or a meeting room")
+    }
+
+    func testPrivatePlacesAreNotInTheVenue() throws {
+        let features = try decode("""
+        {"elements":[
+          {"type":"node","id":1,"lat":40.0,"lon":-73.0,"tags":{"amenity":"cafe","level":"64","access":"private","name":"Well& by Durst (1WTC)"}},
+          {"type":"way","id":2,"tags":{"shop":"clothes","level":"1","access":"no","name":"Staff store"},"geometry":\(square)},
+          {"type":"node","id":3,"lat":40.0,"lon":-73.0,"tags":{"amenity":"toilets","level":"0","access":"customers"}},
+          {"type":"way","id":4,"tags":{"indoor":"room","level":"1","access":"private","amenity":"office"},"geometry":\(square)}
+        ]}
+        """)
+        XCTAssertEqual(features.map(\.id), [3, 4], "a private room still has walls to draw; a private café isn't a place")
+    }
+
+    func testOnePlaceMappedTwiceIsListedOnce() {
+        let at = CLLocationCoordinate2D(latitude: 32.9, longitude: -97.04)
+        let near = CLLocationCoordinate2D(latitude: 32.90003, longitude: -97.04)   // ~3 m
+        let far = CLLocationCoordinate2D(latitude: 32.9003, longitude: -97.04)     // ~33 m
+        func poi(_ id: String, _ name: String, _ at: CLLocationCoordinate2D, _ level: Double = 1) -> IndoorPOI {
+            IndoorPOI(id: id, name: name, category: .food, level: level, coordinate: at)
+        }
+        let places = [poi("a", "Texas Rodeo Bar", at), poi("b", "Texas Rodeo Bar", near), poi("c", "Texas Rodeo Bar", far),
+                      poi("d", "Texas Rodeo Bar", near, 2)]
+        XCTAssertEqual(IndoorViewModel.deduplicated(places).map(\.id), ["a", "c", "d"],
+                       "the twin 3 m away goes; a branch 33 m away, or upstairs, stays")
+    }
+
+    func testAnOfficeInTheTowerAboveIsNotInTheMall() {
+        let at = CLLocationCoordinate2D(latitude: 40.7114, longitude: -74.0112)
+        var office = IndoorPOI(id: "apple:o", name: "An office", category: .service, level: nil, coordinate: at)
+        office.statedFloor = 28
+        XCTAssertTrue(IndoorViewModel.isAboveVenue(office, venueLevels: [-2, -1, 0, 3]))
+        var store = office
+        store.statedFloor = 2
+        XCTAssertFalse(IndoorViewModel.isAboveVenue(store, venueLevels: [-2, -1, 0, 3]))
+        XCTAssertFalse(IndoorViewModel.isAboveVenue(office, venueLevels: [0]), "a one-floor venue says nothing about a tower")
+        var street = office
+        street.statedFloor = 1
+        XCTAssertFalse(IndoorViewModel.isAboveVenue(street, venueLevels: [-2, -1]), "platforms underground say nothing about upstairs")
+    }
+
+    // MARK: Search
+
+    func testDirectorySearchFindsByKindAndGateSign() {
+        let at = CLLocationCoordinate2D(latitude: 40.64, longitude: -73.78)
+        let cafe = IndoorPOI(id: "1", name: "Blue Bottle", category: .food, level: 1, coordinate: at, hint: "MKPOICategoryCafe")
+        let gate = IndoorPOI(id: "2", name: "B22", category: .gate, level: 1, coordinate: at)
+        let toilets = IndoorPOI(id: "3", name: "Restroom", category: .restroom, level: 1, coordinate: at, hint: "toilets")
+        XCTAssertTrue(cafe.matches(query: "blue"))
+        XCTAssertTrue(cafe.matches(query: "coffee"))
+        XCTAssertTrue(cafe.matches(query: ""))
+        XCTAssertTrue(gate.matches(query: "gate b22"))
+        XCTAssertTrue(gate.matches(query: "B22"))
+        XCTAssertFalse(gate.matches(query: "gate b23"))
+        XCTAssertTrue(toilets.matches(query: "bathroom"))
+        XCTAssertFalse(cafe.matches(query: "bathroom"))
+    }
+
+    // MARK: Reports
+
+    func testAPlaceReportSaysWhatWasShownAndNothingAboutThePerson() {
+        var place = IndoorPOI(id: "apple:store|1|2", name: "A store", category: .shop, level: -1,
+                              coordinate: CLLocationCoordinate2D(latitude: 40.711412345, longitude: -74.011234567))
+        place.floorIsGuess = true
+        let report = IndoorPlaceReport.report(issue: .wrongFloor, venue: "Westfield World Trade Center", place: place,
+                                              floorLabel: nil, diagnostics: nil)
+        XCTAssertEqual(report.kind, .mapData)
+        XCTAssertNil(report.contact)
+        XCTAssertEqual(report.message, """
+        [indoor] Wrong floor · Westfield World Trade Center
+        place: A store
+        category: shop
+        floor shown: none (guessed)
+        source: apple:store|1|2
+        at: 40.71141,-74.01123
+        """)
+        XCTAssertEqual(IndoorPlaceReport.message(issue: .missing, venue: "JFK", place: nil, floorLabel: nil, missingName: " Shake Shack "),
+                       "[indoor] Missing place · JFK\nmissing: Shake Shack")
+        XCTAssertEqual(IndoorPlaceReport.message(issue: .missing, venue: "JFK", place: nil, floorLabel: nil, missingName: "A\nplace: B"),
+                       "[indoor] Missing place · JFK\nmissing: A place: B", "a pasted line break can't forge a field")
+        XCTAssertLessThanOrEqual(report.message.count, FeedbackDraft.maxMessageLength)
+    }
+
+    // MARK: Apple's places
+
+    func testAFullAnswerIsSearchedAgainInQuarters() {
+        let point = (coordinate: CLLocationCoordinate2D(latitude: 40.7114, longitude: -74.0112), radius: 140.0)
+        XCTAssertTrue(AppleIndoorPlacesService.refinedCentres(for: point, answered: 20).isEmpty)
+        let quarters = AppleIndoorPlacesService.refinedCentres(for: point, answered: 50)
+        XCTAssertEqual(quarters.count, 4)
+        XCTAssertTrue(quarters.allSatisfy { $0.radius == 105 })
+        // Together the quarters reach every edge of the circle they replace.
+        for bearing in stride(from: 0.0, to: 360, by: 45) {
+            let edge = CLLocationCoordinate2D(
+                latitude: point.coordinate.latitude + 139 * cos(bearing * .pi / 180) / 111_320,
+                longitude: point.coordinate.longitude + 139 * sin(bearing * .pi / 180) / (111_320 * cos(point.coordinate.latitude * .pi / 180)))
+            XCTAssertTrue(quarters.contains {
+                CLLocation(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude)
+                    .distance(from: CLLocation(latitude: edge.latitude, longitude: edge.longitude)) <= $0.radius
+            }, "bearing \(bearing)")
+        }
+        XCTAssertTrue(AppleIndoorPlacesService.refinedCentres(for: (point.coordinate, 50), answered: 50).isEmpty,
+                      "a circle already small isn't split again")
+    }
+}

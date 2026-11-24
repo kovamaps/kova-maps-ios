@@ -8,7 +8,7 @@ file, with the numbers that matter. Where something is a guess or untested, it s
 | What | Where it applies | Data | iOS code |
 |---|---|---|---|
 | Mapbox airport floor plans | Airports in Mapbox's indoor tileset (JFK, LGA, EWR, MCO, ATL, LAX, ORD, DFW, MIA, TPA, LHR seen so far; no FLL, BOS, SFO) | Vector tileset `mapbox://mapbox.indoor-v3` | `Models/MapboxIndoor.swift`, `Views/Map/MapboxIndoorLayers.swift` |
-| Our own floor plan | Stations, malls, anything not an airport | OpenStreetMap indoor tagging, as "cell" JSON | `Services/IndoorMapService.swift`, `Models/IndoorMap.swift`, `ViewModels/IndoorViewModel.swift`, `Views/Map/IndoorMapLayers.swift` |
+| Our own floor plan | Stations, malls with a `shop=mall` outline, anything not an airport | OpenStreetMap indoor tagging, as "cell" JSON | `Services/IndoorMapService.swift`, `Models/IndoorMap.swift`, `ViewModels/IndoorViewModel.swift`, `Views/Map/IndoorMapLayers.swift` |
 
 Rule that picks between them (`IndoorViewModel.drawsOwnFloorPlan`): our own plan draws only when
 a venue is showing and the listed venue under the camera is not an airport. Airports always use
@@ -145,6 +145,7 @@ The Overpass query, over the cell's box widened by 0.002 degrees on each side:
 way[indoor]; nwr[level][shop]; nwr[level][amenity]; nwr[repeat_on][shop]; nwr[repeat_on][amenity];
 way[highway=steps][level]; node[highway=elevator][level]; nwr[aeroway=gate];
 way|rel[aeroway=terminal]; way|rel[building=train_station]; way|rel[building=transportation];
+way|rel[shop=mall];
 nwr[amenity~"^(parking|car_rental|taxi|bus_station)$"]; nwr[aeroway=passenger_pickup];
 nwr[railway=station]; nwr[public_transport=station]
 ```
@@ -152,7 +153,9 @@ nwr[railway=station]; nwr[public_transport=station]
 The query text lives in three places that must stay in step: `IndoorMapService.overpassQuery`,
 `query()` in the script (`BundledAirportCoverageTests` checks these two against each other), and
 the nightly `indoor-plans.yml` job in the `waypoint-site` repo, which builds the CDN cells and
-**still runs the old query** (no landside, `repeat_on` or lift clauses) until it is updated there.
+**still runs the old query** (no landside, `repeat_on`, lift or `shop=mall` clauses) until it is
+updated there. The `shop=mall` clause (added 2026-11-23) only adds outlines; a cell without it
+still works, its mall simply has no plan (as before).
 The app asks Overpass for the last two lines (landside) only when the camera is at an airport,
 so a downtown cell doesn't download every parking lot it will never show. "At an airport" is
 decided when the cell starts loading: an unlisted airport recognised later from Mapbox's tiles
@@ -206,8 +209,13 @@ form, so a CDN cell may be either.
 
 ### Turning elements into features (`IndoorMapParsing`)
 
-- `footprint`: closed way or relation tagged `aeroway=terminal`, `building=train_station` or
-  `building=transportation`, with no `indoor` tag. Relation outer ways are stitched into rings.
+- `footprint`: closed way or relation tagged `aeroway=terminal`, `building=train_station`,
+  `building=transportation` or `shop=mall`, with no `indoor` tag. Relation outer ways are stitched
+  into rings. Subtype `terminal`, `station` or `mall` (`IndoorMapParsing.isVenueOutline`). A
+  `shop=mall` drawn as a point is dropped (it is neither a store nor an outline).
+- Private places: a shop or amenity with `access=private|no|permit` (a tower's staff café on the
+  64th floor of 1 WTC, above Brookfield Place) is dropped, unless it carries `indoor` (its room
+  still has walls to draw) (`IndoorMapParsing.isPrivatePlace`).
 - `gate`: `aeroway=gate`. Its label is the sign's text: `name` without a leading "Gate "
   ("Gate B22" → "B22"), or `ref` when the name is longer than 8 characters or missing; a bare
   number keeps the word ("Gate 7"). A gate with no floor keeps no floor, and its tag shows on
@@ -237,15 +245,21 @@ form, so a CDN cell may be either.
 - Floors on every feature are `level` plus `repeat_on`.
 - `indoor=room|corridor|area` (closed), `indoor=wall`, `indoor=yes` treated as a room.
 - Levels: the `level` tag is free text. "1", "-1", "0;1", "1-3" and "0.5" are all valid; a
-  range expands to every whole floor in it. Ground floor is 0.
+  range expands to every whole floor in it, and may be written high to low ("-1--2"). Commas are
+  read per `;` part: "0,1;0;1" is floors 0 and 1 (it used to give a phantom floor 0.1 at O'Hare),
+  and only "x,5" is a decimal comma. Ground floor is 0.
 
 ### Choosing the venue (`IndoorViewModel.selectVenue`)
 
 Among footprints with at least 4 points and at least 8 features inside them, take the one
 containing the camera centre, else the nearest within `min(600, max(220, cameraDistance * 0.45))`
 metres; ties go to the smaller building. Only features inside that footprint are used.
-Default floor: the level with the most content, areas counting double; ties go to the floor
-nearest ground.
+Floors listed on the floor button (`IndoorViewModel.floorValues`): the floors something other
+than stairs, lifts and shafts is on. A feature on more than 4 floors is a shaft or core (O'Hare
+has rooms tagged `-1-11`), and stairs and lifts reach decks with nothing else on them; a floor
+only they reach would be an empty plan. When nothing else has a floor, theirs are listed.
+Default floor: the listed floor with the most content, areas counting double; ties go to the
+floor nearest ground.
 
 ### Airport places
 
@@ -379,9 +393,26 @@ the camera distance the second is a dot.
 
 Places come from OpenStreetMap (with floors) merged with Apple's place search (better names, no
 floors; iOS only, `AppleIndoorPlacesService`). An Apple place takes the floor of an OSM place
-with the same name within 60 m, else the smallest room containing it, else the nearest place
-within 25 m, else the venue's main floor. Android and web have no Apple search; use the OSM
-places alone or a Google Places nearby search in its place.
+with the same name within 60 m, else the floor its address states, else the smallest room
+containing it, else the nearest place within 25 m, else the venue's main floor
+(`IndoorViewModel.resolvedFloors`, which says which of these it was: `FloorSource`). Android and
+web have no Apple search; use the OSM places alone or a Google Places nearby search in its place.
+
+- Guessed floors: a place floored only by the main-floor fallback in a venue with more than one
+  floor is marked `floorIsGuess`. It is still drawn on the main floor (so a store isn't left off
+  the plan), but named after places whose floor is known, the directory states no floor for it,
+  and picking it doesn't switch floors (ours or Mapbox's).
+- Not in the venue: an Apple place whose address states a floor more than one above the venue's
+  top mapped floor is an office in the tower above (over the Oculus, whose plan stops at 3) and is dropped
+  (`IndoorViewModel.isAboveVenue`).
+- Duplicates: OSM places with the same name on the same floors within 15 m are one place
+  (`IndoorViewModel.deduplicated`; DFW's "Texas Rodeo Bar" is mapped twice 3 m apart).
+- Apple's search answers at most about 50 places. An answer of 45 or more was cut short, so its
+  circle is searched again as four overlapping quarters (centres half a radius out on the
+  diagonals, 0.75 of the radius each), up to 16 extra searches per venue
+  (`AppleIndoorPlacesService.refinedCentres`; the Oculus's first circles all came back full).
+- Directory search matches every word of the query against the place's name, its category and
+  its kind ("coffee" finds a café, "gate b22" the gate labelled "B22"; `IndoorPOI.matches`).
 
 Labels are thinned by a grid about one label wide (`declutter`): one named place per grid
 square, the rest shown as dots; gates always show. The same name and kind is named once within
@@ -428,8 +459,10 @@ The `venues` table gained 32 Florida rows: airports FLL, JAX, PBI, RSW, SFB, SRQ
 the terminals, not the airfield), malls and outlets, and rail and bus stations. MCO, MIA and
 TPA were already listed and are the only Florida airports with Mapbox floor plans. The new
 airports and all malls have no floor plan: they get the arrival zoom, the Browse button and a
-directory with no floors. Malls can never draw our own plan today, because only terminal and
-station buildings count as a venue footprint (section 5).
+directory with no floors. Since 2026-11-23 a mall whose `shop=mall` outline is mapped (and holds
+at least 8 features) is a venue like a terminal: it draws our plan, with its floors on the floor
+button and its stores on their floors. A mall without the outline keeps the directory-only
+behaviour (`looseFeatures`).
 
 ### Florida airports with our own plan (added 2026-11-12)
 

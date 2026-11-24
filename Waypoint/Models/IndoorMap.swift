@@ -58,30 +58,38 @@ enum IndoorMapParsing {
     static func levels(from raw: String?) -> [Double] {
         guard let raw else { return [] }
         var result = Set<Double>()
-        // Some mappers list floors with commas ("0,1,2" for a three-storey department store).
-        // A comma is a decimal point only in the one form floors really use: "0,5".
-        let commaParts = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-        let isCommaList = !raw.contains(";") && commaParts.count >= 2
-            && commaParts.allSatisfy { Int($0) != nil } && !(commaParts.count == 2 && commaParts[1] == "5")
-        for part in raw.split(separator: isCommaList ? "," : ";") {
-            let text = part.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
-            if let value = Double(text), value.isFinite {
-                result.insert(value)
-            } else if let range = parseRange(text) {
-                for step in stride(from: range.lowerBound, through: range.upperBound, by: 1) { result.insert(step) }
+        // Some mappers list floors with commas ("0,1,2" for a three-storey department store),
+        // and some mix both separators ("0,1;0;1" on an O'Hare lift). A comma is a decimal point
+        // only in the one form floors really use: "0,5". Read per `;` part, so "0,1" inside a
+        // `;` list is floors 0 and 1, not a phantom floor 0.1.
+        for part in raw.split(separator: ";") {
+            let piece = part.trimmingCharacters(in: .whitespaces)
+            let commaParts = piece.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            let isCommaList = commaParts.count >= 2 && commaParts.allSatisfy { Int($0) != nil }
+                && !(commaParts.count == 2 && commaParts[1] == "5")
+            for item in isCommaList ? commaParts : [piece] {
+                let text = item.replacingOccurrences(of: ",", with: ".")
+                if let value = Double(text), value.isFinite {
+                    result.insert(value)
+                } else if let range = parseRange(text) {
+                    for step in stride(from: range.lowerBound, through: range.upperBound, by: 1) { result.insert(step) }
+                }
             }
         }
         return result.sorted()
     }
 
-    /// "1-3" → 1...3, "-1-2" → -1...2. A leading minus is a sign, not a separator.
+    /// "1-3" → 1...3, "-1-2" → -1...2. A leading minus is a sign, not a separator. Written high
+    /// to low ("-1--2", stairs under O'Hare) it is the same range.
     private static func parseRange(_ text: String) -> ClosedRange<Double>? {
         guard text.count > 2 else { return nil }
         let body = text.dropFirst()
         guard let split = body.firstIndex(of: "-") else { return nil }
-        let lower = Double(text[text.startIndex..<split])
-        let upper = Double(text[text.index(after: split)...])
-        guard let lower, let upper, lower.isFinite, upper.isFinite, lower <= upper, upper - lower <= 60 else { return nil }
+        let first = Double(text[text.startIndex..<split])
+        let second = Double(text[text.index(after: split)...])
+        guard let first, let second, first.isFinite, second.isFinite else { return nil }
+        let lower = min(first, second), upper = max(first, second)
+        guard upper - lower <= 60 else { return nil }
         return lower...upper
     }
 
@@ -163,13 +171,24 @@ enum IndoorMapParsing {
         return ref ?? name
     }
 
+    /// The building a venue's plan is drawn in: an airport terminal, a station or transport hall,
+    /// or a shopping mall (`shop=mall`, so a mall gets its own floors and floor switching).
+    static func isVenueOutline(_ tags: [String: String]) -> Bool {
+        tags["indoor"] == nil && (tags["aeroway"] == "terminal" || tags["shop"] == "mall"
+            || ["train_station", "transportation"].contains(tags["building"] ?? ""))
+    }
+
+    /// A shop or amenity the public can't use: a tower's staff café on the 64th floor (1 WTC,
+    /// above Brookfield Place), an airline's crew room. It isn't a place in the venue.
+    static func isPrivatePlace(_ tags: [String: String]) -> Bool {
+        isPrivate(tags) && (tags["shop"] != nil || tags["amenity"] != nil) && landside(for: tags) == nil
+    }
+
     static func kind(for tags: [String: String], isClosed: Bool) -> IndoorFeature.Kind? {
-        if isClosed, tags["indoor"] == nil,
-           tags["aeroway"] == "terminal" || ["train_station", "transportation"].contains(tags["building"] ?? "") {
-            return .footprint
-        }
+        if isClosed, isVenueOutline(tags) { return .footprint }
         if tags["aeroway"] == "gate" { return .gate }
         if tags["highway"] == "steps" || tags["highway"] == "elevator" { return .stairs }
+        if isPrivatePlace(tags), tags["indoor"] == nil { return nil }
         if tags["shop"] != nil { return isClosed ? .shop : nil }
         // Clutter is dropped, unless it's a room outline that still has walls to draw.
         if let amenity = tags["amenity"], noiseAmenities.contains(amenity), tags["indoor"] == nil { return nil }
@@ -304,7 +323,10 @@ struct OverpassIndoorResponse: Decodable {
     private static func subtype(kind: IndoorFeature.Kind, tags: [String: String]) -> String? {
         // Which kind of building: an airport terminal, or a station / transport hall (whose
         // outline mustn't count as "inside the terminal" for a train stop).
-        if kind == .footprint { return tags["aeroway"] == "terminal" ? "terminal" : "station" }
+        if kind == .footprint {
+            if tags["aeroway"] == "terminal" { return "terminal" }
+            return tags["shop"] == "mall" ? "mall" : "station"
+        }
         if kind == .landside || IndoorMapParsing.isIndoorLandside(tags) { return IndoorMapParsing.landside(for: tags)?.rawValue }
         if tags["highway"] == "elevator" { return "elevator" }
         return tags["shop"] ?? tags["amenity"] ?? tags["room"]
@@ -315,6 +337,7 @@ struct OverpassIndoorResponse: Decodable {
         guard let tags = element.tags, let lat = element.lat, let lon = element.lon else { return nil }
         let kind: IndoorFeature.Kind
         if tags["aeroway"] == "gate" { kind = .gate }
+        else if (IndoorMapParsing.isPrivatePlace(tags) && tags["indoor"] == nil) || tags["shop"] == "mall" { return nil }
         else if tags["shop"] != nil { kind = .shop }
         else if let amenity = tags["amenity"], IndoorMapParsing.noiseAmenities.contains(amenity) { return nil }
         else if IndoorMapParsing.landside(for: tags) != nil, tags["indoor"] == nil {
@@ -387,6 +410,28 @@ struct IndoorPOI: Identifiable, Sendable {
     var label: String? = nil
 
     var mapLabel: String { label ?? name }
+    /// True when nothing said which floor this is on and it was put on the venue's main floor
+    /// so it isn't left off the plan (`IndoorViewModel.FloorSource.mainFloor` in a venue with
+    /// more than one floor). The directory then states no floor, and picking it doesn't switch.
+    var floorIsGuess = false
+    /// True when the category is the mall-tenant default (`.shop` for a bare named room): a
+    /// twin's real category (Apple's "Restaurant") is kept over it.
+    var categoryIsGuess = false
+
+    /// Whether the directory's search finds this place: every word of the query in its name, its
+    /// kind ("coffee", "restroom", "lounge") or its category. "gate b22" finds the gate labelled
+    /// "B22"; "coffee" finds a café whose name doesn't say so.
+    func matches(query: String) -> Bool {
+        let words = query.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard !words.isEmpty else { return true }
+        let kind = (hint ?? "").replacingOccurrences(of: "MKPOICategory", with: "")
+            .replacingOccurrences(of: "_", with: " ").lowercased()
+        let synonyms: [String: String] = ["cafe": "coffee", "fast food": "food", "restaurant": "food",
+                                          "toilets": "restroom bathroom", "restroom": "bathroom toilet"]
+        let haystack = [name, mapLabel, category.title, category == .gate ? "gate" : "", kind, synonyms[kind] ?? ""]
+            .joined(separator: " ").lowercased()
+        return words.allSatisfy { haystack.contains($0) }
+    }
 
     var floors: [Double] { Array(Set(additionalLevels + (level.map { [$0] } ?? []))).sorted() }
 

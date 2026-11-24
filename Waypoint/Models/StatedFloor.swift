@@ -30,8 +30,32 @@ enum StatedFloor {
     /// The same floor in the numbering the venue's mapped places use. OpenStreetMap counts the
     /// ground floor as 0 in some venues and 1 in others; a venue that has a floor 0 is counting
     /// from zero, so "Level 2" there is its floor 1.
-    static func level(forStatedFloor floor: Int, venueLevels: [Double]) -> Double {
-        venueLevels.contains(0) ? Double(floor - 1) : Double(floor)
+    ///
+    /// `offset`, when the venue's own places have settled it (`calibratedOffset`), wins over that
+    /// rule: the Apple Maps audit found O'Hare mapped with a floor 0 *and* its level numbers
+    /// matching the addresses' floor numbers.
+    static func level(forStatedFloor floor: Int, venueLevels: [Double], offset: Double? = nil) -> Double {
+        if let offset { return Double(floor) + offset }
+        return venueLevels.contains(0) ? Double(floor - 1) : Double(floor)
+    }
+
+    /// How a venue's mapped levels relate to the floors addresses state (level = stated +
+    /// offset, 0 or -1), voted by the places that have both: an Apple place's stated floor and
+    /// its OpenStreetMap twin's levels (one pair per twin: the caller drops repeats). Nil unless
+    /// at least two places agree and outvote the other answer two to one; the venue-wide rule
+    /// above stands then. Floors stated in words ("Upper Level") vote like numbers do.
+    static func calibratedOffset(_ pairs: [(stated: Int, levels: [Double])]) -> Double? {
+        var same = 0, oneLower = 0
+        for pair in pairs {
+            let says = Double(pair.stated)
+            let a = pair.levels.contains(says), b = pair.levels.contains(says - 1)
+            // A place on both candidate floors (a two-storey store) says nothing.
+            if a && !b { same += 1 }
+            if b && !a { oneLower += 1 }
+        }
+        let winner = max(same, oneLower), loser = min(same, oneLower)
+        guard winner >= 2, winner >= 2 * loser else { return nil }
+        return same > oneLower ? 0 : -1
     }
 
     /// What the directory shows beside a place. Nothing at all when the floor isn't known:
