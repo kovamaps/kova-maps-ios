@@ -8,7 +8,7 @@ file, with the numbers that matter. Where something is a guess or untested, it s
 | What | Where it applies | Data | iOS code |
 |---|---|---|---|
 | Mapbox airport floor plans | Airports in Mapbox's indoor tileset (JFK, LGA, EWR, MCO, ATL, LAX, ORD, DFW, MIA, TPA, LHR seen so far; no FLL, BOS, SFO) | Vector tileset `mapbox://mapbox.indoor-v3` | `Models/MapboxIndoor.swift`, `Views/Map/MapboxIndoorLayers.swift` |
-| Our own floor plan | Stations, malls with a `shop=mall` outline, anything not an airport | OpenStreetMap indoor tagging, as "cell" JSON | `Services/IndoorMapService.swift`, `Models/IndoorMap.swift`, `ViewModels/IndoorViewModel.swift`, `Views/Map/IndoorMapLayers.swift` |
+| Our own floor plan | Stations, malls with a `shop=mall` outline, anything not an airport | OpenStreetMap indoor tagging, as "cell" JSON | `Services/IndoorMapService.swift`, `Models/IndoorMap.swift`, `ViewModels/IndoorViewModel.swift`, `Views/Map/IndoorPlanLayers.swift` |
 
 Rule that picks between them (`IndoorViewModel.drawsOwnFloorPlan`): our own plan draws only when
 a venue is showing and the listed venue under the camera is not an airport. Airports always use
@@ -208,8 +208,11 @@ the app reads (`KEEP_TAGS`), drop clutter amenities (waste baskets, benches, clo
 surface lots, and round coordinates to 6 decimals. The app reads both the trimmed and the raw
 form, so a CDN cell may be either.
 
-`Scripts/indoor_enrich.py` then adds two kinds of data that OSM leaves out, both marked with tags a port
-may read or ignore. A gate with no `level` gets the one its neighbouring gates agree on
+`Scripts/indoor_enrich.py` then adds data that OSM leaves out, marked with tags a port may read
+or ignore. A gate with no `level` first gets the floor of the indoor corridors, footways, rooms
+or areas it is a vertex of, when they all agree and no jet bridge of it says otherwise
+(`level:inferred=ways`; the fetch records the facts as `level:ways` and `level:jet_bridge`,
+since trimmed cells keep no node lists). Failing that, it gets the one its neighbouring gates agree on
 (`level:inferred=gates`). An unnamed shop unit already on a floor gets a name from Overture Maps
 Places (`name:source=overture`, `ref:overture=<GERS id>`, and `overture:added=<key>` when it also
 got the `shop`/`amenity` key named there). Both are plain OSM-style tags, so a parser needs no change.
@@ -421,13 +424,39 @@ web have no Apple search; use the OSM places alone or a Google Places nearby sea
 - Directory search matches every word of the query against the place's name, its category and
   its kind ("coffee" finds a café, "gate b22" the gate labelled "B22"; `IndoorPOI.matches`).
 
-Labels are thinned by a grid about one label wide (`declutter`): one named place per grid
-square, the rest shown as dots; gates always show. The same name and kind is named once within
-about 0.6 × the camera distance (at least 60 m); repeats are dots. A label is as wide as its text
-up to 110 pt and then wraps to at most three lines (`WrappingLabelLayout`: a map annotation
-measures its view with no size proposed, so a plain `frame(maxWidth:)` left the text one line
-high and cut it off). Services, restrooms and info points appear
-only under about 320 m camera distance.
+Our plan is drawn with native style layers (`IndoorPlanLayers`), not view annotations. Every
+floor of the venue goes into one GeoJSON source, built once per change of the venue's shapes or
+places (`IndoorViewModel.planContent`); each feature carries its floors as a string (`",0,1,"`,
+or `"*"` for every floor: the footprint, a gate with no floor) and the floor shown is a layer
+filter (`["in", ",1,", ["get", "floors"]]`). So a floor change uploads nothing. Two sets of
+fill and outline layers take turns (`IndoorPlanLayers.Phase`): the floor left fades out as the
+new one fades in (0.22 s opacity transitions). Rooms are tinted by what they are (food orange,
+shops gold, restrooms blue, security red, lounges violet, check-in steel, baggage tan; plain
+rooms grey, corridors near white), each with a darker outline of its tint; the footprint has a
+heavier edge. Light and dark palettes are `IndoorPlanPalette`.
+
+Places are one symbol layer per zoom tier, so Mapbox places and collides them on the GPU:
+what people come for (food, shops, lounges, transit, security, baggage, check-in) from zoom
+15.5, restrooms and information from 17, services and lifts from 18.2. Within a layer
+`symbol-sort-key` places gates first, then wanted places, then the rest, and a known floor before
+a guessed one. A name that doesn't fit leaves its icon (`text-optional`); an icon that doesn't
+fit takes its name with it. Gate tags are their own layer: black bold text on a yellow plate
+stretched around it (`icon-text-fit`), or a dark plate with a yellow edge for a gate whose floor
+isn't mapped (shown on every floor). The directory's pick is filtered out of both, as its marker
+names it. Malls with no plan and the places around an airport use the same layers with every
+place on every floor.
+
+The floor button opens the floors as a column; a swipe up or down on the closed button steps one
+floor, and VoiceOver's adjustable action does the same. The label rolls to the new floor, and an
+open column closes after 5 s unused.
+
+## 5b. Entering and leaving a venue
+
+The model hears the camera at every settle and, because a camera following the dot never
+settles, also from the live camera (`MapboxMapSurface.onLiveCamera` →
+`IndoorViewModel.cameraMoving`), at most every 0.3 s and at once when the camera crosses
+`maxCameraDistance` (1,400 m) in either direction. Zooming in over a venue brings its plan and
+floor button up while the pinch is still going, and zooming out takes them away.
 
 ## 6. Arrival behaviour (`Models/VenueArrival.swift`)
 

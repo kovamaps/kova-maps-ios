@@ -895,3 +895,194 @@ trimmed cells keep (`name`, `ref`, `level`, `shop`, `amenity`, `aeroway`, `indoo
     neighbours (SFO, ORD) switches the floor from its directory row.
 13. **ORD Terminal 3 / LAX TBIT**: a unit named from Overture ("Berghoff Cafe", "DFS") shows in the
     directory on its floor.
+
+## 9. Indoor experience (2026-11-24, branch `indoor/experience`)
+
+Data through the scripts again, never by hand, and nothing from Apple: Apple Maps was only looked
+at. Sources used: OpenStreetMap (its own API: Overpass was at capacity) and Overture Maps Places
+under CDLA-Permissive-2.0, Apache-2.0 or CC0 (section 8's rules, unchanged). Airport-published
+directories and Wikidata were looked at for floors and give none under a licence that allows
+bundling, so they are not used.
+
+### Gate floors from the gate's own ways
+
+Many airports map a gate as a vertex of the indoor corridor or footway it opens onto, or of its
+jet bridge, and those ways carry a `level`. The fetch now records those floors on unfloored gates
+(`level:ways`, `level:jet_bridge`; `fetch_indoor_venues.record_gate_ways`) and
+`indoor_enrich.way_floors` gives the gate the indoor ways' floor when they all agree, no jet bridge
+of it disagrees, and the venue already has that floor from OSM's own places (`level:inferred=ways`).
+Gates floored this way vote in the neighbour rule as well.
+
+Checked against the gates of 12 airports (ORD, SFO, BOS, DEN, SEA, DFW, LAX, ATL, MSP, JFK, EWR,
+JAX) whose own `level` is known and whose indoor ways give one: **683 agree, 16 don't**. The 16
+are at ORD (8: L and M gates; at L28 the neighbouring gates side with the corridor), BOS (5,
+Terminal E), SFO, DEN (C31, already a suspect in section 8) and JFK (1 each): there OSM's gate and
+its corridor disagree. Outside ORD and BOS, 425 of 427 agree. Rejected:
+
+- **A jet bridge alone.** At BOS its floor matched the gate's; at JFK Terminal 4, 21 of 22 bridges
+  are a floor above the gate, even when every shop within 150 m is on the bridge's floor. That
+  ruled out flooring MIA's 124 gates, whose only evidence is their jet bridges (all level 1).
+- **A floor nothing else is on.** One DFW gate on a footbridge tagged 2 and one tagged 3 gave the
+  terminal two floor buttons for a gate each; the "venue has that floor" check drops them.
+
+Still unfloored, and why: **LGA** (79: the jet bridges and corridors disagree at 38 gates, the rest
+have neither), **MIA** (129: jet bridges only), **FLL** (67: gates stand alone), **IAH** (123 of
+149: gates stand alone, and the 26 floored ones are too far apart to vote), **TPA** (58 of 60:
+bridges a floor above the concourse). **SEA**, **MCO**, **DFW** and **LAX** are now fully or
+nearly fully floored.
+
+New suspects (OSM gate tag against every neighbour, not changed): DFW C19/C20 (node 4297091188, 2 vs
+1), DFW A13 (node 3398235536, 3 vs 1), SJC 7a (node 10005542708, 0 vs 1), SNA 22 A,B,C (node
+5647854921) and 1 A,B,C (node 10559411162, 0 vs 1).
+
+### New venues
+
+Probed in OSM on 2026-11-23 (gates with floors, shops with floors, indoor ways), then fetched with
+`--osm-api`. Cut: airports with gates only or no indoor data (PHL had no floored places, CLT 3,
+STL, MDW, MSY, PIT, HOU, DAL thin), malls without a `shop=mall` outline or with under ~40 floored
+stores (The Galleria Houston, Woodfield, Lenox, Water Tower Place, The Grove, Sawgrass Mills,
+American Dream, Garden State Plaza, Cherry Creek, Natick, Topanga, Glendale Galleria, UTC, Galleria
+Dallas, Fashion Valley, Westfield San Francisco Centre), and stations with no outline (Salesforce
+Transit Center, Chicago Union Station, South Station).
+
+- **18 airports**: SAN, IAD, LAS, SLC, DCA, HNL, DTW, BWI, SJC, SNA, SMF, PHX, AUS, BNA, PDX, RDU,
+  MCI, CLE. Boxes and radii from their passenger terminal outlines (not cargo, FBOs or hangars).
+  Listed with `hasMapboxPlan: false`; where Mapbox does draw a plan (seen at SEA and DEN), the
+  runtime check gives it the floor and ours stays off.
+- **12 malls**: South Coast Plaza, Tysons Corner Center, Del Amo, Ala Moana, Fashion Show, NorthPark,
+  Westfield Valley Fair, Westfield Century City, Prudential Center (with Copley Place), Fashion
+  Centre at Pentagon City, Somerset Collection, Bellevue Square.
+- **4 stations**: Denver Union Station, Washington Union Station, Los Angeles Union Station, Ogilvie
+  Transportation Center (`STATIONS` in the fetch script, kind `station` in the inventory).
+
+All are in `KnownVenue.bundled` and the `venues` seed in `supabase/schema.sql`; the live table
+gets them only when someone applies the seed. The bundle is now 741 cells, 31 MB (420, 18 MB
+before). Every airport was also refreshed from OSM, so the other numbers move with upstream edits:
+JFK's own floored gates went from 15 to 70 (mappers tagged them), SFO gained floors 1.5, 4 and 5
+(newly mapped rooms and areas), Terminal 5 at JFK is now mapped on one floor.
+
+### Before and after
+
+Gates "with floor" counts OSM's own and both inferred kinds. Floors are the inventory's (section 2).
+
+| Venue | Kind | Gates (with floor) | Shops + food | Floors |
+|---|---|---|---|---|
+| JFK | airport | 132 (15) → 132 (91) | 75 → 74 | 0, 1, 2, 3 |
+| LGA | airport | 79 (0) → 79 (0) | 20 → 20 | 1, 2, 3, 4 |
+| EWR | airport | 80 (4) → 80 (4) | 3 → 3 | 0, 1, 2 |
+| MCO | airport | 110 (0) → 110 (110) | 2 → 2 | 2, 3, 6 |
+| ATL | airport | 201 (187) → 201 (187) | 27 → 26 | 0, 1 |
+| LAX | airport | 118 (10) → 118 (97) | 85 → 83 | 0, 1, 2, 3, 4, 5, 6 |
+| ORD | airport | 204 (199) → 204 (203) | 217 → 217 | B2, B1, 0, 1, 2, 3, 4, 5 |
+| SFO | airport | 121 (88) → 121 (108) | 144 → 154 | B1, 0, 0.5, 1, 2, 3 → B1, 0, 0.5, 1, 1.5, 2, 3, 4, 5 |
+| MIA | airport | 129 (0) → 129 (0) | 71 → 71 | 1, 2 |
+| DFW | airport | 151 (24) → 151 (151) | 113 → 110 | 0, 1 |
+| BOS | airport | 113 (105) → 113 (109) | 128 → 128 | B1, 0, 1, 2, 3, 4 |
+| FLL | airport | 67 (0) → 67 (0) | 0 → 0 | 0, 1 |
+| JAX | airport | 20 (2) → 20 (20) | 18 → 18 | 1, 2 |
+| PBI | airport | 36 (36) → 36 (36) | 0 → 0 | 0, 1 |
+| RSW | airport | 28 (28) → 28 (28) | 43 → 43 | 0, 1 |
+| SFB | airport | 16 (0) → 16 (0) | 0 → 0 | — |
+| SRQ | airport | 18 (13) → 18 (13) | 10 → 10 | 0, 1 |
+| PIE | airport | 12 (12) → 12 (12) | 6 → 6 | 0, 1, 1.5 |
+| DAB | airport | 7 (0) → 7 (0) | 0 → 0 | — |
+| TPA | airport | 60 (0) → 60 (2) | 9 → 9 | 0, 1, 2, 3, 8 |
+| DEN | airport | 177 (176) → 177 (177) | 128 → 128 | 0, 1, 2, 3, 4, 5, 6 |
+| SEA | airport | 103 (33) → 103 (101) | 90 → 90 | B1, 0, 1, 2, 3, 4, 5, 6 |
+| MSP | airport | 121 (121) → 121 (121) | 38 → 38 | B1, 0, 1, 2 |
+| IAH | airport | 149 (26) → 149 (26) | 31 → 31 | 1, 2 |
+| SAN *(new)* | airport | 54 (54) | 68 | 0, 1, 2 |
+| IAD *(new)* | airport | 146 (131) | 88 | 0, 1, 2 |
+| LAS *(new)* | airport | 110 (95) | 47 | B1, 0, 1, 2 |
+| SLC *(new)* | airport | 87 (87) | 71 | 1, 3 |
+| DCA *(new)* | airport | 59 (33) | 2 | 0, 1, 2 |
+| HNL *(new)* | airport | 59 (59) | 33 | 0, 1, 2 |
+| DTW *(new)* | airport | 133 (31) | 38 | 1, 2 |
+| BWI *(new)* | airport | 77 (18) | 31 | 1, 2 |
+| SJC *(new)* | airport | 37 (31) | 26 | 0, 1, 2, 3, 4 |
+| SNA *(new)* | airport | 22 (22) | 1 | 0, 1 |
+| SMF *(new)* | airport | 34 (30) | 35 | 0, 1, 2 |
+| PHX *(new)* | airport | 111 (0) | 24 | 1, 2 |
+| AUS *(new)* | airport | 37 (4) | 42 | 1 |
+| BNA *(new)* | airport | 51 (43) | 24 | 1, 2 |
+| PDX *(new)* | airport | 53 (48) | 26 | 0, 2 |
+| RDU *(new)* | airport | 45 (45) | 10 | 1, 2 |
+| MCI *(new)* | airport | 40 (35) | 41 | 0, 1, 2 |
+| CLE *(new)* | airport | 49 (49) | 0 | 1 |
+| Dolphin Mall | mall | — | 194 → 194 | 0, 1 |
+| Dadeland Mall | mall | — | 53 → 53 | 0, 1, 2 |
+| Brickell City Centre | mall | — | 53 → 53 | 0, 1, 2, 3 |
+| International Plaza | mall | — | 40 → 40 | 1, 2 |
+| Altamonte Mall | mall | — | 48 → 48 | 0 |
+| Aventura Mall | mall | — | 4 → 4 | 0, 1, 2, 3 |
+| Mall of America | mall | — | 262 → 262 | B1, 0, 1, 2, 4 |
+| King of Prussia | mall | — | 79 → 79 | 0, 1, 2 |
+| South Coast Plaza *(new)* | mall | — | 220 | B1, 0, 1, 2, 3 |
+| Tysons Corner Center *(new)* | mall | — | 223 | 0, 1, 2, 3 |
+| Del Amo Fashion Center *(new)* | mall | — | 97 | B1, 0, 1, 2 |
+| Ala Moana Center *(new)* | mall | — | 146 | 0, 1, 2, 3, 4 |
+| Fashion Show *(new)* | mall | — | 233 | 0, 1, 2 |
+| NorthPark Center *(new)* | mall | — | 194 | 0, 1, 2 |
+| Westfield Valley Fair *(new)* | mall | — | 278 | B1, 0, 1, 2 |
+| Westfield Century City *(new)* | mall | — | 213 | B1, 0, 1, 2, 4 |
+| Prudential Center *(new)* | mall | — | 58 | B2, B1, 0, 1, 2, 3 |
+| Fashion Centre at Pentagon City *(new)* | mall | — | 102 | B1, 0, 1, 2 |
+| Somerset Collection *(new)* | mall | — | 153 | 0, 1, 2 |
+| Bellevue Square *(new)* | mall | — | 209 | B1, 0, 1, 2, 20, 22, 30 |
+| Denver Union Station *(new)* | station | — | 33 | B1, 0, 1 |
+| Washington Union Station *(new)* | station | — | 17 | B1, 0, 1 |
+| Los Angeles Union Station *(new)* | station | — | 9 | B2, B1, 0, 1 |
+| Ogilvie Transportation Center *(new)* | station | — | 64 | 0, 1, 2 |
+| Grand Central | station | — | 15 → 15 | B2, B1, B0.5, 0, 1 |
+| Oculus | mall | — | 26 → 26 | B2, B1, 3 |
+| Brookfield Place | mall | — | 14 → 14 | 2 |
+| Fulton Center | station | — | 4 → 4 | B2, B1, 0, 2 |
+| Penn Station | station | — | 28 → 28 | B2, B1, 0, 1 |
+| Moynihan Train Hall | station | — | 19 → 19 | B1, 0, 1 |
+| Port Authority | station | — | 6 → 6 | B3, B1, 0, 1, 2 |
+| Hudson Yards | mall | — | 15 → 15 | 0, 1, 2, 3, 4, 8 |
+| Staten Island Mall | mall | — | 208 → 208 | 0, 1, 2 |
+| Roosevelt Field | mall | — | 220 → 220 | B1, 0, 1 |
+| Newport Centre | mall | — | 10 → 10 | 0, 1, 2 |
+| Jamaica Station | station | — | 1 → 1 | 0 |
+| Atlantic Terminal | station | — | 3 → 3 | B2, B1, 0, 1 |
+| Macy's Herald Square | mall | — | 1 → 1 | 0 |
+| Columbus Circle | mall | — | 34 → 34 | B3, B2, B1, 0, 1, 2, 3, 4 |
+
+**Totals:** 47 → 81 venues; gates 2252 → 3456, with a floor 1079 → 2411; shops and food 2595 → 5454.
+
+
+### Licences screen
+
+Profile → About → Acknowledgements gains **Map Data Licences**: OpenStreetMap (ODbL notice),
+Foursquare Open Source Places via Overture (notice plus the full **Apache-2.0** text), Overture Maps
+Places (notice plus the full **CDLA-Permissive-2.0** text) and AllThePlaces (CC0). The texts ship
+in `Waypoint/Resources/Licences` (Apache-2.0 as published by apache.org, sha256 `cfc7749b…`), so
+they show offline. `DataLicenceTests` checks they are in the bundle.
+
+### Rendering (see INDOOR.md 5 and 5b)
+
+Our plan is now native style layers (`IndoorPlanLayers`) instead of SwiftUI annotations: one source
+per venue with every floor in it, the floor a filter, a 0.22 s cross-fade between floors, rooms
+tinted by category, labels in three zoom tiers collided by Mapbox, gate tags on a yellow plate.
+The floor button also steps by swipe. A camera following the dot now enters and leaves venues
+too (it never settles, so the model only heard about it at idle before).
+
+Profiled in the simulator (Time Profiler via `agent-device perf cpu`, Grand Central, 17 s of
+pinching, panning and five floor changes): 3.4 s of main-thread samples, of which the app's indoor
+code is ~13 ms; the rest is Mapbox rendering and the run loop. No hangs were recorded; the longest
+busy run on the main thread was ~54 ms. Frame-rate sampling is only available on a device, so
+the frame rate itself is still to be checked on the phone.
+
+### Verify on the phone (in addition to sections 7 and 8)
+
+14. **Grand Central or Mall of America**: zoom in while the map follows you; the plan and floor
+    button appear during the pinch, and go when you zoom out. Swipe up on the floor button: the
+    next floor cross-fades in, with no stall.
+15. **JAX or FLL**: gate tags are yellow plates, readable at a glance; an unfloored gate's plate is
+    dark with a yellow edge.
+16. **SEA, MCO, DFW**: a gate's directory row switches to its floor (gates newly floored from
+    their corridors).
+17. **One of the new airports, malls or stations** (Tysons Corner, SAN, Denver Union Station): "Browse …"
+    appears and the plan draws, or Mapbox's does where it has one.
+18. **Profile → About → Acknowledgements → Map Data Licences**: the Apache-2.0 text is complete.

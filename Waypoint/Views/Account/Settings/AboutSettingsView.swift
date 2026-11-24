@@ -115,8 +115,88 @@ struct AcknowledgementsView: View {
             } footer: {
                 Text("Each link opens the project and its full licence text.")
             }
+
+            Section {
+                ForEach(DataLicence.all) { licence in
+                    NavigationLink {
+                        DataLicenceView(licence: licence)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(licence.name).font(.subheadline.weight(.medium))
+                            Text(licence.licence).font(.caption).foregroundStyle(Color.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("dataLicence-\(licence.id)")
+                }
+            } header: {
+                Text("Map Data Licences")
+            } footer: {
+                Text("Indoor maps of airports, malls and stations are built from these sources. Each row holds the credit and the full licence text the data comes under.")
+            }
         }
         .navigationTitle("Acknowledgements")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// A data source bundled into the app, with the notice and licence text its terms ask to go with
+/// it. Apache-2.0 (Foursquare Open Source Places, through Overture) and CDLA-Permissive-2.0
+/// (Overture) both ask for a copy of the licence alongside the data, so the full text ships in
+/// `Resources/Licences` rather than as a link only.
+struct DataLicence: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let licence: String
+    let notice: String
+    /// A text file in `Resources/Licences`, or nil when a link is the licence's own requirement.
+    let textFile: String?
+    let url: String
+
+    static let all: [DataLicence] = [
+        DataLicence(id: "osm", name: "OpenStreetMap", licence: "Open Database License (ODbL) 1.0",
+                    notice: "Floor plans, rooms, gates, stores and their floors: © OpenStreetMap contributors. The data is available under the Open Database License; the bundled indoor files are a derivative database, offered under the same licence.",
+                    textFile: nil, url: "https://www.openstreetmap.org/copyright"),
+        DataLicence(id: "foursquare", name: "Foursquare Open Source Places (via Overture Maps)", licence: "Apache License 2.0",
+                    notice: "Some store and café names inside venues come from Foursquare Open Source Places, distributed by the Overture Maps Foundation. Copyright Foursquare Labs, Inc. Licensed under the Apache License, Version 2.0 (below). The names were matched to OpenStreetMap rooms; no other change was made to them.",
+                    textFile: "Apache-2.0", url: "https://docs.overturemaps.org/attribution/"),
+        DataLicence(id: "overture", name: "Overture Maps Places", licence: "CDLA-Permissive-2.0",
+                    notice: "Some store and café names inside venues come from Overture Maps Places (© Overture Maps Foundation, with data from Meta, Microsoft and others), under the Community Data License Agreement – Permissive, Version 2.0 (below).",
+                    textFile: "CDLA-Permissive-2.0", url: "https://docs.overturemaps.org/attribution/"),
+        DataLicence(id: "alltheplaces", name: "AllThePlaces (via Overture Maps)", licence: "CC0 1.0",
+                    notice: "A few store names come from AllThePlaces, dedicated to the public domain under CC0 1.0. No credit is required; it is given anyway.",
+                    textFile: nil, url: "https://www.alltheplaces.xyz"),
+    ]
+
+    /// The bundled licence text, or nil when the file is missing or the source has none.
+    var text: String? {
+        guard let textFile, let url = Bundle.main.url(forResource: textFile, withExtension: "txt") else { return nil }
+        return try? String(contentsOf: url, encoding: .utf8)
+    }
+}
+
+/// One data source's notice and its full licence text.
+struct DataLicenceView: View {
+    let licence: DataLicence
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(licence.notice).font(.body)
+                if let url = URL(string: licence.url) {
+                    Link(licence.url, destination: url).font(.footnote)
+                }
+                if let text = licence.text {
+                    Divider()
+                    Text(text)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("dataLicenceText")
+                }
+            }
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .navigationTitle(licence.licence)
         .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -1297,6 +1297,9 @@ struct MapScreen: View {
             onStreetCamera: { center, distance in
                 streetPlaces.cameraChanged(center: center, distance: distance, enabled: allowsStreetPlaces)
             },
+            // A camera following the dot never settles: zooming in on a venue while following
+            // must still take you inside (and out again), so indoor also hears the live camera.
+            onLiveCamera: { center, distance in indoor.cameraMoving(center: center, distance: distance) },
             onFillInsStale: { streetPlaces.setFillInsSuspended(true) },
             startingCamera: Self.startingCamera,
             onIndoorData: { floors, structures in
@@ -1372,6 +1375,14 @@ struct MapScreen: View {
         }
     }
 
+    /// A place tapped on the indoor layers opens like any map place.
+    private func selectIndoorPlace(_ id: String) {
+        guard let poi = indoor.place(withID: id) else { return }
+        let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
+        item.name = poi.name
+        searchViewModel.selectMapItem(item)
+    }
+
     @MapboxMaps.MapContentBuilder
     private var mapOverlays: some MapboxMaps.MapContent {
         // Airport floor plans from Mapbox. Always present: the tiles only exist at airports and
@@ -1379,23 +1390,15 @@ struct MapScreen: View {
         MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: colorScheme == .dark)
         if indoor.drawsOwnFloorPlan {
             // The directory's pick is named by its marker; not a second time by its own tag.
-            IndoorMapLayers(features: indoor.visibleFeatures,
-                            badges: indoor.visibleLabels.badges.filter { $0.id != directoryPick?.id },
-                            dots: indoor.visibleLabels.dots.filter { $0.id != directoryPick?.id },
-                            isDark: colorScheme == .dark) { poi in
-                let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
-                item.name = poi.name
-                searchViewModel.selectMapItem(item)
-            }
+            // Every floor is in the layers' source; the floor shown is a filter, so a floor change
+            // only cross-fades (`IndoorPlanLayers`).
+            IndoorPlanLayers(content: indoor.planContent(isDark: colorScheme == .dark), phase: indoor.planPhase,
+                             hiddenID: directoryPick?.id) { id in selectIndoorPlace(id) }
         }
         if drawsVenuePlaces {
             // A mall, a district, a park: no floor plan, so its places are named on the map.
-            IndoorMapLayers(features: [], badges: indoor.venuePlaceLabels.badges,
-                            dots: indoor.venuePlaceLabels.dots, isDark: colorScheme == .dark) { poi in
-                let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
-                item.name = poi.name
-                searchViewModel.selectMapItem(item)
-            }
+            IndoorPlanLayers(content: indoor.venuePlacesContent(isDark: colorScheme == .dark),
+                             phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
         }
         if let pick = directoryPick, !navigationViewModel.isActive, !directionsViewModel.isActive {
             // The row picked in the directory, named where it is. A gate mapped without a floor
@@ -1412,12 +1415,8 @@ struct MapScreen: View {
         if drawsAirportGround {
             // Outside the terminals: garages, AirTrain stops, pick-up curbs and rental cars,
             // named the way Apple Maps names them around an airport.
-            let labels = indoor.groundPlaceLabels
-            IndoorMapLayers(features: [], badges: labels.badges, dots: labels.dots, isDark: colorScheme == .dark) { poi in
-                let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
-                item.name = poi.name
-                searchViewModel.selectMapItem(item)
-            }
+            IndoorPlanLayers(content: indoor.groundContent(isDark: colorScheme == .dark),
+                             phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
         }
         if allowsStreetPlaces {
             // Anywhere else, at storefront zoom: the shops Mapbox's own labels leave out, from

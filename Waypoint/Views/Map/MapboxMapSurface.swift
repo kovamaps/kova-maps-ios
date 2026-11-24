@@ -180,6 +180,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var onBaseMapPlaces: MapboxBaseMapQuery.Report? = nil
     /// Where the camera is while it glides after the dot (no idle then), for the street search.
     var onStreetCamera: MapboxBaseMapQuery.StreetCamera? = nil
+    /// The camera on every frame it moves, centre and distance (`onCameraChange` waits for the map
+    /// to settle, which a camera following the dot never does). The receiver throttles.
+    var onLiveCamera: (@MainActor (CLLocationCoordinate2D, Double) -> Void)? = nil
     /// The map turned or tilted past what the latest read speaks for: fill-ins wait for a new one.
     var onFillInsStale: MapboxBaseMapQuery.FillInsStale? = nil
     /// An exact camera to open on in place of `position` (a debug zoom, `DebugCamera`), applied
@@ -424,6 +427,13 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                          fillInsStale: onFillInsStale)
             }
             let bearing = event.cameraState.bearing
+            if let onLiveCamera {
+                let state = event.cameraState
+                let distance = MapboxCameraBridge.distance(zoom: state.zoom, latitude: state.center.latitude,
+                                                           height: geometry.size.height)
+                // Next turn of the run loop, as below: never written from inside the map's update.
+                DispatchQueue.main.async { onLiveCamera(state.center, distance) }
+            }
             // Handed over on the next turn of the run loop. The map reports a camera
             // change from inside the very update that moved it, and writing view state
             // there is the "modifying state during view update" fault SwiftUI logs.
