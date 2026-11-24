@@ -281,14 +281,16 @@ FLOOR_PATTERNS = (
     re.compile(r"\b(?:level|lvl|floor|flr|fl)\.?\s*#?\s*(\d{1,2})\b"),
     re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)\s+(?:floor|level|flr|fl)\b"),
 )
+# Ordinals count like numbers; "Upper/Lower Level" names a side, not a number (`level_word`).
 FLOOR_WORDS = (("ground floor", 1), ("ground level", 1), ("street level", 1), ("first floor", 1),
-               ("lower level", 1), ("lowr level", 1), ("second floor", 2), ("upper level", 2),
-               ("uppr level", 2), ("third floor", 3))
+               ("second floor", 2), ("third floor", 3), ("fourth floor", 4))
+SIDE_WORDS = (("upper level", "upper"), ("uppr level", "upper"), ("lower level", "lower"),
+              ("lowr level", "lower"))
 
 
-def stated_floor(text, words=True):
-    """StatedFloor.floor: the floor an address states, counted like the signs (1 = ground).
-    `words=False` takes only a number ("Level 2", "2nd Floor"), not "Upper Level"."""
+def stated_floor(text):
+    """The floor number an address states ("Level 2", "2nd Floor", "Second Floor"), counted like
+    the signs (1 = ground), as StatedFloor.floor reads it. Not "Upper Level": see `level_word`."""
     if not text:
         return None
     lower = text.lower()
@@ -296,7 +298,17 @@ def stated_floor(text, words=True):
         m = pattern.search(lower)
         if m and 1 <= int(m.group(1)) <= 60:
             return int(m.group(1))
-    return next((n for w, n in FLOOR_WORDS if w in lower), None) if words else None
+    return next((n for w, n in FLOOR_WORDS if w in lower), None)
+
+
+def level_word(text):
+    """"upper" or "lower" for an address that names its level that way and gives no number."""
+    if not text or stated_floor(text) is not None:
+        return None
+    lower = text.lower()
+    sides = {side for w, side in SIDE_WORDS if w in lower}
+    # "Lower Level #153, Upper Level #2037": a store on both, or two listings; either way not one floor.
+    return next(iter(sides)) if len(sides) == 1 else None
 
 
 def calibrated_offset(pairs):
@@ -338,17 +350,21 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=())
     - `address`: its address states the floor ("Upper Level", "2nd Floor"), read in the venue's
       own numbering. That numbering is settled by Overture places whose OSM twin has a level, and
       by OSM's own `level:ref` beside `level` (`calibrated_offset`); unsettled, a venue with no
-      floor 0 counts like its signs, and in one
-      with a floor 0 the stated floor must pick one of the floors the units under it are on
-      (Aventura's "Upper Level" over a floor-0 and a floor-1 unit: floor 1);
+      floor 0 counts like its signs, and in one with a floor 0 the stated floor must pick one of
+      the floors the units under it are on. "Upper/Lower Level" picks between the two floors of
+      the units under the spot (Aventura: floor 1 over floor 0), or a two-floor venue's two; with
+      more floors and no such pair it says nothing. An address the units under it contradict
+      leaves the place out (the unit rule doesn't overrule it);
     - and the floor must be one OSM's own places are on. A floor taken from the address also needs
       the place inside the venue's own outline or a mapped unit (a circle takes in neighbours).
 
     A place whose floor nothing states is left out: Apple's search names it on the phone, and
-    the directory lists it without a floor. Not a place OSM already maps by that name within
-    TWIN_REACH, nor one pass 3 used to name a unit (`skip`).
+    the directory lists it without a floor. So is one OSM already maps by that name within
+    TWIN_REACH (any floor, any venue), or anywhere in the venue on the same floor, and one pass 3
+    used to name a unit (`skip`).
     """
     # Only what stands in the venue: a neighbour's floors or numbering say nothing about it.
+    everything = elements
     elements = [e for e in elements if (c := centre(e)) and within(*c)]
     units = floored_units(elements)
     venue_floors = own_floors(elements)
@@ -368,8 +384,13 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=())
                if e["tags"].get("shop") == "mall" and e["type"] != "node"
                and re.fullmatch(r"\d{1,2}", e["tags"].get("building:levels", "").strip())
                and within(*centre(e))}
-    named = [(normal(e["tags"]["name"]), centre(e), floors(e["tags"])) for e in elements
+    # OSM's names (and pass 3's), near the place whatever venue they're in, and anywhere in this
+    # venue on the place's own floor: a second label for a store already named on that floor
+    # would most likely stand in the wrong spot (Overture's position is the likelier error).
+    named = [(normal(e["tags"]["name"]), centre(e), floors(e["tags"])) for e in everything
              if e["tags"].get("name") and not e["tags"].get("level:source")]
+    on_floor = {(normal(e["tags"]["name"]), f) for e in elements
+                if e["tags"].get("name") and not e["tags"].get("level:source") for f in floors(e["tags"])}
     rows = [p for p in places if p[0] not in skip and within(p[3], p[4])]
     votes, voted = [], set()
     for gers, name, category, lat, lon, *rest in rows:
@@ -397,13 +418,10 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=())
         under = {f for u in units if inside((lat, lon), u["geometry"]) for f in floors(u["tags"])}
         level, source = None, None
         address = rest[0] if rest else None
-        stated = stated_floor(address)
-        if stated is not None and not under and not any(inside((lat, lon), o) for o in outlines):
+        stated, side = stated_floor(address), level_word(address)
+        if (stated is not None or side) and not under and not any(inside((lat, lon), o) for o in outlines):
             continue                # not in the venue's building: its floors aren't the venue's
         if stated is not None:
-            # "Upper Level" is the second floor only where there are two: a word stands alone in
-            # a two-floor venue, else the units under the spot must agree with it.
-            by_word = stated_floor(address, words=False) is None
             if offset is not None:
                 level = stated + offset
             elif 0 not in venue_floors:
@@ -413,14 +431,21 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=())
                 level = next(iter(picks)) if len(picks) == 1 else None
             if level is not None and under and level not in under:
                 level = None        # the address and the units under it disagree
-            if level is not None and by_word and len(venue_floors) != 2 and level not in under:
-                level = None
+        elif side:
+            # "Upper Level" says which of two: the two floors of the units over each other at the
+            # spot (Aventura), else the venue's two floors. With three or more, it doesn't say.
+            pair = under if len(under) == 2 else set(venue_floors) if len(venue_floors) == 2 else None
+            if pair:
+                level = max(pair) if side == "upper" else min(pair)
+                if under and level not in under:
+                    level = None
+        if stated is not None or side:
             if level is None:
                 continue            # a stated floor we can't read is not overruled by a unit
             source = "address"
         if level is None and len(under) == 1 and floor_is_settled((lat, lon), next(iter(under)), shapes, venue_floors, storeys):
             level, source = next(iter(under)), "unit"
-        if level is None or level not in venue_floors:
+        if level is None or level not in venue_floors or (key, level) in on_floor:
             continue
         if any(k == key and f == level and metres(c, (lat, lon)) <= TWIN_REACH for k, c, f in seen):
             continue        # one store listed twice by Overture
@@ -616,9 +641,13 @@ def enrich(names=None, overture=True, overture_path=None, report=None):
                             "units_named": {str(k): v[0] for k, v in sorted(added.items())},
                             "store_points": [{"name": p[1], "level": p[5], "source": p[6], "ref:overture": p[0]} for p in points]}
     if overture:
-        # Two overlapping venues can find one place (named or floored a little differently): the
-        # venue first by name keeps it.
-        place_points(data, sorted(every_point, key=lambda p: (p[0], p[-1])))
+        # Two overlapping venues can find one place. Floored differently (each settles its own
+        # numbering), nothing says which is right and it's left out; else the venue first by name
+        # keeps it (a name cleaned of either venue's suffix).
+        levels = collections.defaultdict(set)
+        for p in every_point:
+            levels[p[0]].add(p[5])
+        place_points(data, sorted((p for p in every_point if len(levels[p[0]]) == 1), key=lambda p: (p[0], p[-1])))
     changed = sum(save(rc, d) for rc, d in data.items() if json.dumps(d, sort_keys=True) != before[rc])
     print(f"{changed} cells changed")
     return changed

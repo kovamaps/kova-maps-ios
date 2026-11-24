@@ -1228,17 +1228,22 @@ Louis Vuitton. Sources looked at, and what each could give (nothing from Apple s
   numbering. That numbering is settled by Overture–OSM twins or OSM's own `level:ref` inside the
   venue's circle. Where it isn't settled and the venue has a floor 0, the stated floor must pick
   one of the floors of the units under it. The place must also stand inside the venue's outline
-  or a mapped unit, since a circle takes in the buildings next door. "Upper/Lower Level" counts
-  alone only in a two-floor venue. An address the units under it contradict leaves the place out;
-  the unit rule doesn't overrule it. The other source is **the unit** the place stands in, when
+  or a mapped unit, since a circle takes in the buildings next door. "Upper/Lower Level" picks
+  between the two floors of the units stacked under the spot (Aventura: floor 1 over floor 0), or
+  a two-floor venue's two floors; otherwise it says nothing, and an address that says both says
+  nothing too. "Second Floor" reads like "2nd Floor". An address the units under it contradict
+  leaves the place out; the unit rule doesn't overrule it. The other source is **the unit** the place stands in, when
   every other floor mapped within 50 m is mapped at that spot as corridor or open area. A venue mapped on one floor
   counts only if its outline says `building:levels=1`; Altamonte (2) and Gurnee Mills (3) don't,
   so a store over a ground-floor unit there could be upstairs and is left out. Everything else
-  is left out, with no guessed floors. Added as nodes with a stable negative id, `level:source`,
+  is left out, with no guessed floors. So is a store OSM already names within 40 m (any floor,
+  any venue) or anywhere in the venue on the same floor: Overture's position would put a
+  second label in the wrong spot. Added as nodes with a stable negative id, `level:source`,
   `name:source=overture`, `ref:overture`. Place reports call them "Overture store point".
   `enrich()` widens any run to every venue sharing a cell with it. It strips pass 3's names and
   pass 4's points once, runs passes 1–3 for every venue, then pass 4, and writes the points
-  together: a place two venues find goes to the first by name. A subset run (the fetch's)
+  together. A place two venues find goes to the first by name; if their numberings floor it
+  differently, it is left out. A subset run (the fetch's)
   therefore writes the same cells as a full run, and a second run changes nothing (both checked).
 - **Pass 3 fix**: Aventura's `shop=mall` outline carries `level=0;1;2`, and was counted as a unit,
   so every spot in the mall looked three floors deep and no unit was ever named. Mall outlines
@@ -1278,13 +1283,13 @@ every floor), for the 10 largest bundled malls by published leasable area, and H
 | Roosevelt Field | 218 | 218 | — |
 | Tysons Corner Center | 210 | 210 | — |
 | Ala Moana Center | 140 | 140 | — |
-| Westfield Valley Fair | 272 | 273 | 2 by address (one is a store OSM already names on that floor elsewhere) |
+| Westfield Valley Fair | 272 | 273 | 1 by address |
 | Gurnee Mills | 167 | 167 | — (one floor mapped, 3-storey outline) |
 | Hudson Yards | 15 | 18 | 3 by address: Madewell 2, PIQ 2, Moschino 1 |
 
-All venues: +32 stores. Others that gained: Boise Towne Square +3, Chandler Fashion Center,
-Walden Galleria and Woodland Hills +2, Bellevue Square, Staten Island Mall and Chicago Union
-Station +1. The other big malls already name most of their stores from OSM, and
+All venues: +33 stores. Others that gained: Boise Towne Square +3, Chandler Fashion Center,
+Walden Galleria and Woodland Hills +2, Bellevue Square, Ross Park, Staten Island Mall and
+Chicago Union Station +1. The other big malls already name most of their stores from OSM, and
 Overture's extra stores there stand over stacked units or unmapped floors.
 
 **What this does not fix.** Aventura still names only 24 of its ~300 stores before Apple
@@ -1302,6 +1307,7 @@ within 25 m (H&M, mapped on 3 and 4 in OSM, can show on 2).
 changed here): its `build_indoor_plans.py` unpacks 3 values from `enrich_cells`, which returned 4
 before this branch and 5 now, so a verbatim copy would make every venue's enrichment fail into its
 warning. Call `enrich()` per batch instead (it widens to overlapping venues and writes points
-together), or take `enrich_cells(...)[2]` and run it with `add_points=True`. Its Overture cache
+together). Calling `enrich_cells` per venue is not safe for points: its points are 8-tuples (the
+venue is last), and venues run one at a time can strip each other's. Its Overture cache
 key (release and box) also needs a schema version: cached rows have no address column, so no
 address-based points would appear until the release changes.
