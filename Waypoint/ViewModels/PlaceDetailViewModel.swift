@@ -16,10 +16,23 @@ final class PlaceDetailViewModel {
     /// asks it first. Apple is the fallback when there's no API key configured or the lookup
     /// fails — the card then renders name/category/address/phone only, which is genuinely all
     /// MapKit exposes, rather than showing an error over an otherwise usable place.
+    /// Shows a place that is already in hand (a result from Add Stop's list) rather than
+    /// looking it up again: the lookup is a paid request, and by name alone "bp" can miss.
+    func adopt(_ known: DetailedPlace) {
+        guard place?.id != known.id else { return }
+        reviewsTask?.cancel()
+        reviewsTask = nil
+        errorMessage = nil
+        isLoading = false
+        place = known
+    }
+
     func load(for result: SearchResult) async {
         isLoading = true
         errorMessage = nil
         place = nil
+        reviewsTask?.cancel()
+        reviewsTask = nil
         defer { isLoading = false }
 
         if googleService.isConfigured {
@@ -38,6 +51,20 @@ final class PlaceDetailViewModel {
             place = try await appleService.findPlace(name: result.title, coordinate: result.coordinate)
         } catch {
             errorMessage = "Couldn't load place details."
+        }
+    }
+
+    private var reviewsTask: Task<Void, Never>?
+
+    /// Called when the card is scrolled near the reviews. One request per place, ever: the
+    /// merged result goes back into the details cache.
+    func loadReviews() {
+        guard let place, place.isFromGoogle, place.reviews == nil, reviewsTask == nil else { return }
+        reviewsTask = Task { [googleService] in
+            if let merged = try? await googleService.reviews(for: place), self.place?.id == merged.id {
+                self.place = merged
+            }
+            reviewsTask = nil
         }
     }
 

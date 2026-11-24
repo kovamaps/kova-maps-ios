@@ -7,6 +7,9 @@ final class IndoorMapTests: XCTestCase {
         XCTAssertEqual(IndoorMapParsing.levels(from: "1"), [1])
         XCTAssertEqual(IndoorMapParsing.levels(from: "-1"), [-1])
         XCTAssertEqual(IndoorMapParsing.levels(from: "0;1"), [0, 1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "0,1,2"), [0, 1, 2])   // Saks at Brickell City Centre
+        XCTAssertEqual(IndoorMapParsing.levels(from: "0,1"), [0, 1])
+        XCTAssertEqual(IndoorMapParsing.levels(from: "0,5"), [0.5])         // still a half floor
         XCTAssertEqual(IndoorMapParsing.levels(from: "1-3"), [1, 2, 3])
         XCTAssertEqual(IndoorMapParsing.levels(from: "-1-1"), [-1, 0, 1])
         XCTAssertEqual(IndoorMapParsing.levels(from: "0.5"), [0.5])
@@ -168,7 +171,7 @@ final class BundledIndoorVenueTests: XCTestCase {
             let venue = try XCTUnwrap(IndoorViewModel.selectVenue(in: features,
                 around: .init(latitude: latitude, longitude: longitude), radius: 220), "Missing venue: \(name)")
             XCTAssertEqual(venue.footprint.name, name)
-            XCTAssertTrue(venue.contents.allSatisfy { IndoorViewModel.contains(venue.footprint.coordinates, $0.centroid) })
+            XCTAssertTrue(venue.contents.allSatisfy { IndoorViewModel.isInside(venue.footprint.coordinates, $0) })
         }
     }
 }

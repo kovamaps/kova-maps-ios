@@ -12,23 +12,55 @@ enum AppleIndoorPlacesService {
     /// One request caps out around 50 results, so the building is covered by a grid of small
     /// searches sized to its outline — a 900m terminal needs far more than a station hall.
     static func places(covering ring: [CLLocationCoordinate2D], around center: CLLocationCoordinate2D) async -> [IndoorPOI] {
-        let points = searchCentres(covering: ring, around: center)
+        var points = searchCentres(covering: ring, around: center)
         var all: [IndoorPOI] = []
+        var refinements = 0
         // A few at a time so a big terminal doesn't burn the whole per-minute allowance at once.
-        for batch in stride(from: 0, to: points.count, by: 6).map({ Array(points[$0..<min($0 + 6, points.count)]) }) {
-            if Task.isCancelled { break }
-            let results = await withTaskGroup(of: [IndoorPOI].self) { group in
+        while !points.isEmpty, !Task.isCancelled {
+            let batch = Array(points.prefix(6))
+            points.removeFirst(batch.count)
+            let results = await withTaskGroup(of: (point: (coordinate: CLLocationCoordinate2D, radius: Double), found: [IndoorPOI]).self) { group in
                 for point in batch {
-                    group.addTask { await search(at: point.coordinate, radius: point.radius) }
+                    group.addTask { (point, await search(at: point.coordinate, radius: point.radius)) }
                 }
-                var found: [IndoorPOI] = []
-                for await items in group { found += items }
-                return found
+                var answers: [(point: (coordinate: CLLocationCoordinate2D, radius: Double), found: [IndoorPOI])] = []
+                for await answer in group { answers.append(answer) }
+                return answers
             }
-            all += results
+            for answer in results {
+                all += answer.found
+                // A full answer was cut short (MapKit stops at about 50): the Oculus's 140 m
+                // circles came back full, and the stores past the cut were missing from the
+                // directory. Searched again as quarters while the extra allowance lasts.
+                let quarters = refinedCentres(for: answer.point, answered: answer.found.count)
+                if !quarters.isEmpty, refinements + quarters.count <= maxRefinements {
+                    refinements += quarters.count
+                    points += quarters
+                }
+            }
         }
         var seen = Set<String>()
         return all.filter { seen.insert($0.id).inserted }
+    }
+
+    /// Searches a venue may add on top of `maxRequests` to split full answers.
+    static let maxRefinements = 16
+    /// An answer with this many places was probably cut short.
+    static let fullAnswer = 45
+
+    /// Four searches over the quarters of a circle whose answer came back full: centred half a
+    /// radius out on the diagonals, each reaching 0.75 of the radius (0.71 reaches the edge), so
+    /// together they cover it. None for an answer that wasn't full or a circle already small.
+    static func refinedCentres(for point: (coordinate: CLLocationCoordinate2D, radius: Double),
+                               answered count: Int) -> [(coordinate: CLLocationCoordinate2D, radius: Double)] {
+        guard count >= fullAnswer, point.radius >= 60 else { return [] }
+        let half = point.radius / 2
+        let dLat = half / 111_320, dLon = half / (111_320 * cos(point.coordinate.latitude * .pi / 180))
+        return [(-1.0, -1.0), (-1, 1), (1, -1), (1, 1)].map { y, x in
+            (coordinate: CLLocationCoordinate2D(latitude: point.coordinate.latitude + y * dLat,
+                                                longitude: point.coordinate.longitude + x * dLon),
+             radius: point.radius * 0.75)
+        }
     }
 
     /// Search centres on a grid over the outline's bounding box, skipping cells that fall wholly
@@ -74,10 +106,28 @@ enum AppleIndoorPlacesService {
         return points.isEmpty ? [(center, 200)] : points.map { (coordinate: $0.0, radius: $0.1) }
     }
 
+    /// Apple's places around one point, for naming a street's storefronts outside any venue. Nil
+    /// when the search failed (refused, offline, throttled), so it can be tried again rather
+    /// than taken for a street with nothing on it.
+    static func places(around point: CLLocationCoordinate2D, radius: Double) async -> [IndoorPOI]? {
+        await searchOrFail(at: point, radius: radius)
+    }
+
     private static func search(at point: CLLocationCoordinate2D, radius: Double) async -> [IndoorPOI] {
+        await searchOrFail(at: point, radius: radius) ?? []
+    }
+
+    private static func searchOrFail(at point: CLLocationCoordinate2D, radius: Double) async -> [IndoorPOI]? {
         let request = MKLocalPointsOfInterestRequest(center: point, radius: radius)
         // Converted here: MKMapItem isn't Sendable, the plain values are.
-        let items = (try? await MKLocalSearch(request: request).start().mapItems) ?? []
+        let items: [MKMapItem]
+        do {
+            items = try await MKLocalSearch(request: request).start().mapItems
+        } catch let error as MKError where error.code == .placemarkNotFound {
+            items = []          // MapKit's way of saying "nothing here", not a failure
+        } catch {
+            return nil
+        }
         return items.compactMap { item in
             guard let name = item.name, !name.isEmpty else { return nil }
             let coordinate = item.location.coordinate
@@ -88,7 +138,8 @@ enum AppleIndoorPlacesService {
                 category: IndoorPOI.category(appleRawCategory: item.pointOfInterestCategory?.rawValue, name: name),
                 level: nil,
                 coordinate: coordinate,
-                hint: item.pointOfInterestCategory?.rawValue)
+                hint: item.pointOfInterestCategory?.rawValue,
+                statedFloor: StatedFloor.floor(in: item.address?.fullAddress) ?? StatedFloor.floor(in: name))
         }
     }
 }

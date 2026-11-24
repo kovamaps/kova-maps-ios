@@ -13,6 +13,29 @@ struct FavoritePlace: Identifiable, Codable, Hashable {
     var customTitle: String? = nil
     var emoji: String? = nil
     var colorHex: String? = nil
+    /// Home or Work, the two places Siri, CarPlay and the home sheet can reach without a search.
+    /// At most one favorite holds each; `FavoritesStore.setRole` keeps that true.
+    var role: Role? = nil
+
+    enum Role: String, Codable, CaseIterable, Identifiable {
+        case home, work
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .home: "Home"
+            case .work: "Work"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .home: "house.fill"
+            case .work: "briefcase.fill"
+            }
+        }
+    }
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)

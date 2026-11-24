@@ -18,10 +18,11 @@ final class StaticDataCacheTests: XCTestCase {
         super.tearDown()
     }
 
-    /// Somewhere far from NYC, so only the Overpass query runs, and different every run so a
-    /// previous run's cache file can't make this pass for the wrong reason.
+    /// Somewhere outside the United States (the Canadian prairies), so only the Overpass query
+    /// runs: inside the US a tile also asks our own database, which the stub can't answer. Different
+    /// every run, so a previous run's cache file can't make this pass for the wrong reason.
     private func freshRoad() -> [CLLocationCoordinate2D] {
-        let latitude = Double.random(in: 44...48)
+        let latitude = Double.random(in: 52...56)
         let longitude = Double.random(in: -110...(-100))
         return (0..<12).map {
             CLLocationCoordinate2D(latitude: latitude + Double($0) * 0.0005, longitude: longitude)
@@ -31,7 +32,9 @@ final class StaticDataCacheTests: XCTestCase {
     private func service() -> SpeedLimitService {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [CountingURLProtocol.self]
-        return SpeedLimitService(session: URLSession(configuration: configuration))
+        // No Mapbox token: this test is about the Overpass tile cache, and a real token in the build
+        // would add a Map Matching request the stubbed Overpass reply can't answer.
+        return SpeedLimitService(session: URLSession(configuration: configuration), matchingToken: "")
     }
 
     func testASecondDriveDownTheSameRoadCostsNoNetwork() async throws {
@@ -120,7 +123,7 @@ final class StaticDataCacheTests: XCTestCase {
     /// so yesterday's cache file can't make this pass for the wrong reason.
     private static func randomTileOrigin() -> CLLocationCoordinate2D {
         CLLocationCoordinate2D(
-            latitude: Double(Int.random(in: 4_400...4_800)) * 0.01,
+            latitude: Double(Int.random(in: 5_200...5_600)) * 0.01,
             longitude: Double(Int.random(in: -11_000...(-10_000))) * 0.01
         )
     }

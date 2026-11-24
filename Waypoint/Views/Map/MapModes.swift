@@ -48,6 +48,16 @@ enum MapLook: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Whether Standard draws this light dark (dusk and night, or Auto on a dark phone): what
+    /// anything laid over the map takes its colours from.
+    func drawsDark(in scheme: ColorScheme) -> Bool {
+        switch self {
+        case .auto: scheme == .dark
+        case .day, .dawn: false
+        case .dusk, .night: true
+        }
+    }
+
     static let storageKey = "waypoint.mapLook"
     static var stored: MapLook { MapLook(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .auto }
 }

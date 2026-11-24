@@ -24,6 +24,45 @@ private func makeResult(title: String, latitude: Double = 37.0, longitude: Doubl
 }
 
 struct FavoritesStoreTests {
+    @Test func homeAndWorkAreExclusiveAndLeadTheList() {
+        let backing = InMemoryKeyValueStore()
+        let store = FavoritesStore(store: backing)
+        store.toggle(makeResult(title: "Gym"))
+        store.toggle(makeResult(title: "Apartment"))
+        store.toggle(makeResult(title: "Office"))
+        let apartment = store.favorites[1]
+        let office = store.favorites[2]
+
+        store.setRole(.home, for: apartment)
+        store.setRole(.work, for: office)
+        #expect(store.favorite(with: .home)?.title == "Apartment")
+        #expect(store.favorite(with: .work)?.title == "Office")
+        #expect(store.orderedFavorites.map(\.title) == ["Apartment", "Office", "Gym"])
+
+        // Moving Home onto another place takes it off the old one; nothing ends up with two.
+        store.setRole(.home, for: store.favorites[0])
+        #expect(store.favorite(with: .home)?.title == "Gym")
+        #expect(store.favorites.filter { $0.role == .home }.count == 1)
+
+        store.setRole(.work, for: nil)
+        #expect(store.favorite(with: .work) == nil)
+
+        // Survives a reload, and old favorites without the field decode as plain favorites.
+        let reloaded = FavoritesStore(store: backing)
+        #expect(reloaded.favorite(with: .home)?.title == "Gym")
+        #expect(reloaded.favorites.first { $0.title == "Office" }?.role == nil)
+    }
+
+    @Test func editSheetSaveCanAssignRole() {
+        let store = FavoritesStore(store: InMemoryKeyValueStore())
+        store.toggle(makeResult(title: "Apartment"))
+        store.toggle(makeResult(title: "Parents"))
+        store.setRole(.home, for: store.favorites[0])
+        store.update(store.favorites[1], title: "Mom & Dad", emoji: nil, colorHex: nil, role: .home)
+        #expect(store.favorite(with: .home)?.displayTitle == "Mom & Dad")
+        #expect(store.favorites[0].role == nil)
+    }
+
     @Test func toggleAddsAndPersistsAcrossInstances() {
         let backing = InMemoryKeyValueStore()
         let store = FavoritesStore(store: backing)

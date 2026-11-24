@@ -4,6 +4,7 @@ import XCTest
 
 /// Speed limits have to work outside New York: the NYC DOT source must stay in the city, and the
 /// Mapbox Map Matching reply must turn into limits in the right units without misaligning.
+@MainActor
 final class NationwideSpeedLimitTests: XCTestCase {
 
     private func coordinate(_ lat: Double, _ lon: Double) -> CLLocationCoordinate2D {
@@ -19,6 +20,54 @@ final class NationwideSpeedLimitTests: XCTestCase {
             coordinate(42.3601, -71.0589)    // Boston
         ]
         for place in elsewhere { XCTAssertFalse(SpeedLimitService.isWithinNYC(place)) }
+    }
+
+    func testFloridaSourceOnlyAppliesInsideFlorida() {
+        XCTAssertTrue(SpeedLimitService.tileTouchesFlorida("2854,-8138"))   // downtown Orlando
+        // New York State's highway limits are in the database too, so its tiles ask for them.
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("2854,-8138"))    // downtown Orlando
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("4265,-7375"))    // Albany
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("4070,-7395"))    // Brooklyn
+        // The federal highway inventory covers every state, so the whole country asks.
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("3374,-8439"))    // Atlanta
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("3405,-11824"))   // Los Angeles
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("6121,-14990"))   // Anchorage
+        XCTAssertTrue(SpeedLimitService.tileHasKovaLimits("2130,-15786"))   // Honolulu
+        XCTAssertFalse(SpeedLimitService.tileHasKovaLimits("5150,-12"))     // London
+        XCTAssertFalse(SpeedLimitService.tileHasKovaLimits("1943,-9913"))   // Mexico City
+        XCTAssertTrue(SpeedLimitService.tileTouchesFlorida("2576,-8020"))   // Miami
+        XCTAssertFalse(SpeedLimitService.tileTouchesFlorida("4070,-7395"))  // Brooklyn
+        XCTAssertFalse(SpeedLimitService.tileTouchesFlorida("3374,-8439"))  // Atlanta
+        XCTAssertTrue(ServiceRegion.isWithinFlorida(CLLocationCoordinate2D(latitude: 30.33, longitude: -81.66)))  // Jacksonville
+        XCTAssertTrue(ServiceRegion.isWithinFlorida(CLLocationCoordinate2D(latitude: 27.95, longitude: -82.46)))  // Tampa
+    }
+
+    func testParsesStoredFloridaRows() throws {
+        let reply = Data(#"""
+        [{"mph":40,"path":[[-81.3790,28.5530],[-81.3790,28.5560]]},
+         {"mph":30,"path":[[-81.3800,28.5421]]},
+         {"mph":0,"path":[[-81.38,28.54],[-81.38,28.55]]}]
+        """#.utf8)
+        let parsed = try XCTUnwrap(SpeedLimitService.parseKovaRows(reply))
+        XCTAssertEqual(parsed.rows, 3)                 // counted before filtering, for the cap check
+        XCTAssertEqual(parsed.segments.count, 1)       // a one-point path and a zero limit are dropped
+        XCTAssertEqual(parsed.segments[0].kph, 64)     // 40 mph
+        XCTAssertEqual(parsed.segments[0].coordinates[1].latitude, 28.5560, accuracy: 1e-9)
+        XCTAssertEqual(parsed.segments[0].tier, 2)     // the road owner's record beats OSM
+        XCTAssertNil(SpeedLimitService.parseKovaRows(Data(#"{"message":"nope"}"#.utf8)))
+    }
+
+    /// County and city street records estimate the posted limit; they rank with OpenStreetMap,
+    /// below the state's own record.
+    func testCountyStreetRowsAreNotAuthoritative() throws {
+        let reply = Data(#"""
+        [{"mph":40,"path":[[-81.3790,28.5530],[-81.3790,28.5560]],"authoritative":true},
+         {"mph":25,"path":[[-81.3800,28.5421],[-81.3800,28.5431]],"authoritative":false}]
+        """#.utf8)
+        let parsed = try XCTUnwrap(SpeedLimitService.parseKovaRows(reply))
+        XCTAssertEqual(parsed.segments.map(\.isAuthoritative), [true, false])
+        XCTAssertEqual(parsed.segments.map(\.tier), [2, 0])
+        XCTAssertEqual(parsed.segments[1].kph, 40)     // 25 mph
     }
 
     func testMapboxURLBuiltOnlyWithTokenAndEnoughPoints() {

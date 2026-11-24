@@ -18,13 +18,15 @@ struct ReportedIncident: Identifiable {
         case hazard = "Hazard"
         case roadClosed = "Road Closed"
         case slowTraffic = "Slow Traffic"
+        case speedTrap = "Speed Trap"
 
         var symbol: String {
             switch self {
-            case .accident: "car.side.rear.and.exclamationmark"
+            case .accident: "car.side.rear.and.collision.and.car.side.front"
             case .hazard: "exclamationmark.triangle.fill"
             case .roadClosed: "road.lanes"
             case .slowTraffic: "clock.badge.exclamationmark.fill"
+            case .speedTrap: "light.beacon.max.fill"
             }
         }
 
@@ -36,6 +38,7 @@ struct ReportedIncident: Identifiable {
             case .hazard: .orange
             case .roadClosed: .black
             case .slowTraffic: .yellow
+            case .speedTrap: .pink
             }
         }
 
@@ -52,6 +55,7 @@ struct ReportedIncident: Identifiable {
             case .hazard: "Hazard reported ahead"
             case .roadClosed: "Road closure reported ahead"
             case .slowTraffic: "Slow traffic reported ahead"
+            case .speedTrap: "Speed trap reported ahead"
             }
         }
     }

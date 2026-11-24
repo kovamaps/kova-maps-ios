@@ -27,8 +27,226 @@ import Observation
 @MainActor
 final class SpeedLimitService {
     private(set) var speedLimitKph: Int?
+    /// Metres driven this session, from accepted fixes, and how far along that count the limit
+    /// on show was last confirmed. A number nobody has confirmed for 400 m of driving is taken
+    /// down: the airport road's 15 stayed up for miles of a 60 mph 528 when every lookup failed
+    /// (build 64, 2026-11-19). Driven distance, not straight-line, so a loop still counts.
+    @ObservationIgnored private var travelled: Double = 0
+    @ObservationIgnored private var confirmedTravel: Double = 0
+    @ObservationIgnored private var lastFix: CLLocation?
+    @ObservationIgnored private var confirmedAt: Date = .distantPast
+    @ObservationIgnored private var lastJumpReask: Date = .distantPast
+    @ObservationIgnored private var jumpReaskPending = false
+    /// Bumped whenever a newer answer lands, so a slow lookup cannot overwrite it.
+    @ObservationIgnored private var answerGeneration = 0
+
+    /// The clock, injectable so tests can step time.
+    @ObservationIgnored var now: () -> Date = Date.init
+    /// When a fix was last judged (taken or not). The expiry timer takes the sign down when
+    /// fixes stop coming at all, which no per-fix check can do.
+    @ObservationIgnored private var lastJudgedAt: Date = .distantPast
+    @ObservationIgnored private var expiryTimer: Task<Void, Never>?
+    /// Told when the timer takes the sign down, for a screen that copies the limit (the car).
+    @ObservationIgnored var onExpire: (() -> Void)?
+    /// A live lookup is running. One at a time, for every caller: answers arriving out of order
+    /// could put a limit back after the trip had cleared it (the car used to keep this itself).
+    @ObservationIgnored private var refreshInProgress = false
+    /// Live lookups started, for tests and diagnostics.
+    @ObservationIgnored private(set) var lookupsStarted = 0
+
+    /// Counts driven distance and takes down a limit nobody has confirmed for a while. Cheap
+    /// and synchronous, for every fix, so a lookup that hangs cannot hold an old number up.
+    /// Stale means over 400 m and 25 s unconfirmed, or over 60 s and 200 m (see `isStale`).
+    /// Returns whether the fix was taken: only a taken fix may confirm a limit or start a
+    /// lookup. The very fix taken last counts as taken again (the car hands the same fix to
+    /// this and then to `refreshIfNeeded`).
+    @discardableResult
+    func expireIfUnconfirmed(at location: CLLocation) -> Bool {
+        // A fix not fit to judge by still counts the clock: a stream of poor or oddly stamped
+        // fixes (a long tunnel, a simulated route) otherwise held the first limit up for the
+        // whole drive, since nothing ever confirmed or expired it.
+        func reject() -> Bool {
+            Self.diag("reject acc=\(location.horizontalAccuracy) age=\(now().timeIntervalSince(location.timestamp)) lim=\(speedLimitKph ?? -1)")
+            if speedLimitKph != nil, now().timeIntervalSince(max(lastJudgedAt, confirmedAt)) > Self.unjudgedFixExpiry { expire() }
+            return false
+        }
+        // Vague fixes (a tunnel's cell fixes) neither confirm nor keep the sign up: their clock is
+        // the last fix fit to judge by.
+        guard location.horizontalAccuracy >= 0, location.horizontalAccuracy <= 65 else { return reject() }
+        // Over 10 s old or 5 s in the future by the clock: not about where the car is now.
+        let age = now().timeIntervalSince(location.timestamp)
+        guard age < 10, age > -5 else { return reject() }
+        if let lastFix {
+            if location.timestamp == lastFix.timestamp, location.coordinate.latitude == lastFix.coordinate.latitude,
+               location.coordinate.longitude == lastFix.coordinate.longitude { return true }
+            let seconds = location.timestamp.timeIntervalSince(lastFix.timestamp)
+            // The last fix was stamped in the future (a clock fault): start again from this
+            // one, and nothing asked for since then stands.
+            if seconds < -5, lastFix.timestamp > now().addingTimeInterval(5) {
+                self.lastFix = location
+                answerGeneration += 1
+                lastFetch = .distantPast
+                lastCoordinate = nil
+                lastJumpReask = .distantPast
+                // Dates set under the faulty clock must not hold the sign up past its time.
+                confirmedAt = min(confirmedAt, now())
+                return true
+            }
+            // Not newer, or too close in time to judge (a raw and a matched copy of one fix,
+            // or fixes handled out of order): ignored, apart from the clock.
+            guard seconds >= 0.2 else { return reject() }
+            let step = location.distance(from: lastFix)
+            let pace = step / seconds
+            // Standing still, the matched point jitters along the road; that is not driving.
+            // A fix's own speed decides when it has one; otherwise the step must be more than
+            // either fix's uncertainty.
+            let moving = location.speed >= 0
+                ? location.speed > 1
+                : step > max(location.horizontalAccuracy, lastFix.horizontalAccuracy)
+            if pace < 70 {
+                if moving { travelled += step }
+            } else if step > max(30, location.horizontalAccuracy, lastFix.horizontalAccuracy) {
+                // A jump (GPS, or snapping to a new route): the distance is not counted, and
+                // answers asked for before it describe a road the car may not be on.
+                answerGeneration += 1
+                // Ask about the new road at once, at most once every 10 s: GPS bouncing in a
+                // city canyon must not cancel every lookup before it can answer.
+                // Owed a fresh lookup either way; inside the cooldown it is paid when that ends.
+                jumpReaskPending = true
+            }
+        }
+        if jumpReaskPending, now().timeIntervalSince(lastJumpReask) >= 10 {
+            jumpReaskPending = false
+            lastJumpReask = now()
+            inFlight?.cancel()
+            lastFetch = .distantPast
+            lastCoordinate = nil
+        }
+        lastFix = location
+        lastJudgedAt = now()
+        if speedLimitKph != nil, isStale(askedAt: confirmedTravel, at: confirmedAt) { expire() }
+        return true
+    }
+
+    /// Field diagnostics, on only with the `KovaSpeedDiag` launch argument: one line per event
+    /// in Documents/speed-diag.log, pulled off a test phone after a drive.
+    nonisolated static let diagnosticsOn = UserDefaults.standard.bool(forKey: "KovaSpeedDiag") || ProcessInfo.processInfo.environment["KOVA_SPEED_DIAG"] == "1"
+    nonisolated static func diag(_ line: @autoclosure () -> String) {
+        guard diagnosticsOn else { return }
+        let text = "\(Date().timeIntervalSince1970) \(line())\n"
+        guard let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let url = dir.appendingPathComponent("speed-diag.log")
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile(); handle.write(Data(text.utf8)); try? handle.close()
+        } else {
+            try? Data(text.utf8).write(to: url)
+        }
+    }
+
+    /// How long a limit stands while every fix is unfit to judge it by.
+    nonisolated static let unjudgedFixExpiry: TimeInterval = 45
+
+    /// Checks the sign on a clock while one is up: with no fix judged for 45 s (GPS lost, the
+    /// app starved of updates) or a limit stale by time and distance, it comes down without
+    /// waiting for a fix that may never arrive.
+    private func startExpiryTimer() {
+        guard expiryTimer == nil else { return }
+        expiryTimer = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard let self, !Task.isCancelled else { return }
+                guard self.speedLimitKph != nil else { self.expiryTimer = nil; return }
+                self.expireByClock()
+            }
+        }
+    }
+
+    /// The timer's check, callable directly from tests.
+    func expireByClock() {
+        guard speedLimitKph != nil else { return }
+        let unjudged = now().timeIntervalSince(max(lastJudgedAt, confirmedAt)) > Self.unjudgedFixExpiry
+        if unjudged || isStale(askedAt: confirmedTravel, at: confirmedAt) {
+            Self.diag("expire by clock unjudged=\(unjudged) lim=\(speedLimitKph ?? -1)")
+            expire()
+            onExpire?()
+        }
+    }
+
+    /// Over 400 m and 25 s since the limit was asked for, or over 60 s and 200 m: by time as
+    /// well as distance, so braking for an exit does not clear the sign, a crawl still clears
+    /// it eventually, and two lookups (80 m apart) get their chance first. And past
+    /// `confirmationCeiling` once the car has moved at all (more than `stillMetres`): one
+    /// crawling onto another road while every lookup fails does not keep the old number. A car
+    /// that has not moved since is still on the road that was confirmed.
+    private func isStale(askedAt travel: Double, at time: Date) -> Bool {
+        let seconds = now().timeIntervalSince(time)
+        let metres = travelled - travel
+        return (metres > 400 && seconds > 25) || (seconds > 60 && metres > 200)
+            || (seconds > Self.confirmationCeiling && metres > Self.stillMetres)
+    }
+
+    /// The longest a limit stands unconfirmed once the car has moved, however little.
+    nonisolated static let confirmationCeiling: TimeInterval = 150
+    /// Past this, a car that has moved (but less than 80 m) is looked up again, so a crawl is
+    /// confirmed before the ceiling takes its sign down. A car standing still is not: it asks
+    /// nothing of the shared servers while it waits.
+    nonisolated static let reconfirmAfter: TimeInterval = 60
+    /// Within this of where the limit was confirmed, the car has not left that road.
+    nonisolated static let stillMetres: Double = 30
+
+    #if DEBUG
+    var jumpReaskPendingForTesting: Bool { jumpReaskPending }
+
+    func localLimitForTesting(table: [RoadSegment], at coordinate: CLLocationCoordinate2D) -> Int? {
+        self.table = table
+        return localLimit(at: coordinate)
+    }
+
+    /// Puts a limit up as confirmed now, for tests.
+    func setLimitForTesting(_ kph: Int) {
+        accept(kph, askedAt: travelled, askedTime: now(), generation: answerGeneration)
+    }
+    #endif
+
+    /// Confirms the limit from the prefetched table, synchronously: the car calls this every
+    /// fix, so a hanging live lookup cannot let a road the table knows go blank.
+    /// `onTrustedRoad`: the position is the car matched onto its route. Off it (or not yet
+    /// snapped), the fix may be on the road beside the one in the table, so the table is not
+    /// asked; the clock still runs.
+    func confirmFromTable(at location: CLLocation, onTrustedRoad: Bool = true) {
+        guard RemoteFlags.allows(.speedLimits), expireIfUnconfirmed(at: location), onTrustedRoad else { return }
+        let known = localLimit(at: location.coordinate)
+        Self.diag("table at \(location.coordinate.latitude),\(location.coordinate.longitude) rows=\(table.count) -> \(known ?? -1)")
+        guard let known else { return }
+        accept(known, askedAt: travelled, askedTime: now(), generation: answerGeneration, source: "table")
+    }
+
+    /// Takes the sign down without disturbing answers already on their way: one asked for
+    /// recently enough can still put the limit back (see `accept`).
+    private func expire() {
+        speedLimitKph = nil
+        confirmedTravel = travelled
+        confirmedAt = now()
+    }
+
+    /// Puts a limit up (or down) as confirmed when and where it was asked for, judged by the
+    /// same rule as the sign on show: a late answer neither restarts the clock nor comes back
+    /// once it would already be stale.
+    private func accept(_ kph: Int?, askedAt travel: Double, askedTime: Date, generation: Int, source: String = "?") {
+        guard generation == answerGeneration, !Task.isCancelled else { Self.diag("accept-dropped gen \(source) \(kph ?? -1)"); return }
+        guard !isStale(askedAt: travel, at: askedTime) else { Self.diag("accept-dropped stale \(source) \(kph ?? -1)"); return }
+        Self.diag("accept \(source) \(kph ?? -1) was \(speedLimitKph ?? -1) travelled=\(Int(travelled))")
+        answerGeneration += 1
+        // Unchanged values are not reassigned, so observers do not redraw every fix.
+        if speedLimitKph != kph { speedLimitKph = kph }
+        confirmedTravel = travel
+        confirmedAt = askedTime
+        if kph != nil { startExpiryTimer() }
+    }
 
     private let session: URLSession
+    private let matchingCache: DiskCache<Data>
+    private let matchingToken: String
     private var lastFetch: Date = .distantPast
     private var lastCoordinate: CLLocationCoordinate2D?
     private var inFlight: Task<Void, Never>?
@@ -128,6 +346,8 @@ final class SpeedLimitService {
     private enum Source: String {
         case openStreetMap = "osm"
         case nycDOT = "nyc"
+        /// Limits held in our own database: Florida DOT's roadway inventory so far.
+        case kova = "kova"
 
         func key(forTile tile: String) -> String { "\(rawValue):\(tile)" }
     }
@@ -151,6 +371,21 @@ final class SpeedLimitService {
     private static let tileBatchSize = 4
     static let overpassElementCap = 4_000
     static let nycFeatureCap = 5_000
+
+    /// The most roads asked for in one go; a batch of four tiles over dense Miami holds about
+    /// 3,600. The function itself stops at 8,000.
+    static let kovaRowCap = 6_000
+
+    static func tileTouchesFlorida(_ key: String) -> Bool {
+        guard let box = bounds(forTile: key) else { return false }
+        return box.corners.contains(where: ServiceRegion.isWithinFlorida)
+    }
+
+    /// The tile is somewhere our own database holds posted limits (anywhere in the United States).
+    static func tileHasKovaLimits(_ key: String) -> Bool {
+        guard let box = bounds(forTile: key) else { return false }
+        return box.corners.contains(where: ServiceRegion.hasKovaSpeedLimits)
+    }
 
     static func tileTouchesNYC(_ key: String) -> Bool {
         guard let box = bounds(forTile: key) else { return false }
@@ -190,13 +425,20 @@ final class SpeedLimitService {
     /// onto a side street lands on a road the table already knows.
     private let prefetchSampleSpacingMetres: Double = 200
 
-    init(session: URLSession = .shared) {
+    init(
+        session: URLSession = .shared,
+        matchingCache: DiskCache<Data>? = nil,
+        matchingToken: String? = nil
+    ) {
         self.session = session
+        self.matchingCache = matchingCache ?? Self.mapboxCache
+        self.matchingToken = matchingToken ?? Self.mapboxToken
     }
 
     /// Converted for display in the device's own units.
     var display: (value: Int, unit: String)? {
-        guard let speedLimitKph else { return nil }
+        // Switched off from Kova Tower: no sign, and (below) nothing fetched.
+        guard RemoteFlags.allows(.speedLimits), let speedLimitKph else { return nil }
         if usesMiles {
             return (Int((Double(speedLimitKph) * 0.621371).rounded()), "mph")
         }
@@ -204,17 +446,28 @@ final class SpeedLimitService {
     }
 
     private var usesMiles: Bool {
-        Locale.current.measurementSystem != .metric
+        Preferences.usesMiles()
     }
 
     func reset() {
         inFlight?.cancel()
         inFlight = nil
+        refreshInProgress = false
+        expiryTimer?.cancel()
+        expiryTimer = nil
+        lastJudgedAt = .distantPast
         prefetchTask?.cancel()
         prefetchTask = nil
         table = []
         tableValidUntilMetresRemaining = nil
         speedLimitKph = nil
+        answerGeneration += 1
+        travelled = 0
+        confirmedTravel = 0
+        confirmedAt = .distantPast
+        lastJumpReask = .distantPast
+        jumpReaskPending = false
+        lastFix = nil
         lastFetch = .distantPast
         lastCoordinate = nil
     }
@@ -222,30 +475,52 @@ final class SpeedLimitService {
     /// Overpass is a free, shared, community-run endpoint, so this is deliberately gentle with
     /// it: at most one request every 10s, and only after moving 80m — about one city block, so a
     /// turn onto a new street resolves quickly without firing on every GPS tick.
-    func refreshIfNeeded(at location: CLLocation) async {
+    /// `mayLookUp`: false while a trip draws the car on its route but this fix did not match
+    /// it (a frontage road beside a held puck): the sign's clock runs, but no source (the table
+    /// or a live lookup from the fix) may confirm a limit from it.
+    func refreshIfNeeded(at location: CLLocation, onTrustedRoad: Bool = true, mayLookUp: Bool = true) async {
+        guard RemoteFlags.allows(.speedLimits) else { return }
+        // A rejected fix (older, or poor) neither confirms a limit nor starts a lookup.
+        guard expireIfUnconfirmed(at: location), mayLookUp else { return }
         // The prefetched table answers instantly and works with no signal, so it goes first and
         // short-circuits everything below — including the throttle, since there's nothing to be
-        // gentle with.
-        if let known = localLimit(at: location.coordinate) {
-            speedLimitKph = known
+        // gentle with. Only for a car matched onto its route: a raw fix beside it may be on the
+        // service road, whose limit is not the table's.
+        if onTrustedRoad, let known = localLimit(at: location.coordinate) {
+            accept(known, askedAt: travelled, askedTime: now(), generation: answerGeneration, source: "refresh-table")
             lastCoordinate = location.coordinate
             return
         }
+        // One live lookup at a time, whoever asks (the phone and the car both do).
+        guard !refreshInProgress else { return }
 
-        let now = Date()
-        guard now.timeIntervalSince(lastFetch) >= 10 else { return }
+        let current = self.now()
+        guard current.timeIntervalSince(lastFetch) >= 10 else { return }
         if let last = lastCoordinate {
             let moved = location.distance(from: CLLocation(latitude: last.latitude, longitude: last.longitude))
-            guard moved >= 80 else { return }
+            guard moved >= 80 || (speedLimitKph != nil && current.timeIntervalSince(confirmedAt) >= Self.reconfirmAfter
+                                  && travelled - confirmedTravel > Self.stillMetres) else { return }
         }
-        lastFetch = now
+        lastFetch = current
+        lookupsStarted += 1
+        // A lookup from where the car is now pays any re-ask a jump was owed.
+        jumpReaskPending = false
         lastCoordinate = location.coordinate
 
         inFlight?.cancel()
+        let askedAt = travelled
+        let askedTime = current
+        // A new request supersedes the one it replaces at dispatch, not when either answers.
+        answerGeneration += 1
+        let generation = answerGeneration
         inFlight = Task { [weak self] in
-            await self?.fetch(around: location.coordinate)
+            await self?.fetch(around: location.coordinate, askedAt: askedAt, askedTime: askedTime, generation: generation)
         }
-        await inFlight?.value
+        refreshInProgress = true
+        let task = inFlight
+        await task?.value
+        // Only the lookup that holds the slot frees it; a reset may have handed it on.
+        if inFlight == task { refreshInProgress = false }
     }
 
     // MARK: Prefetching the road ahead
@@ -257,6 +532,7 @@ final class SpeedLimitService {
     /// `metresRemaining` is what navigation already tracks, so "have I run out of prefetched road"
     /// is a comparison rather than another geometry walk.
     func prefetch(along coordinates: [CLLocationCoordinate2D], metresRemaining: Double) {
+        guard RemoteFlags.allows(.speedLimits) else { return }
         // Still well inside the stretch already pulled.
         if let until = tableValidUntilMetresRemaining, metresRemaining > until + 2_000 { return }
         guard prefetchTask == nil || prefetchTask?.isCancelled == true else { return }
@@ -272,9 +548,22 @@ final class SpeedLimitService {
         prefetchTask = Task { [weak self] in
             guard let self else { return }
             async let tiled = loadSegments(around: samples)
-            async let matched = mapboxSegments(along: samples)
+            // Mapbox answers in about a second. The OpenStreetMap tiles come from a shared,
+            // rate-limited server that can take a minute per batch on a phone that has never
+            // driven this road (and so has nothing cached). Waiting for both before showing
+            // either left the sign blank for the first miles on one phone while another, with
+            // the tiles already on disk, showed it at once — so the fast answer goes up first.
+            let matched = await mapboxSegments(along: samples)
+            if !Task.isCancelled, !matched.isEmpty {
+                table = matched
+                tableValidUntilMetresRemaining = max(0, metresRemaining - prefetchWindowMetres)
+            }
             let segments = await tiled + matched
             guard !Task.isCancelled, !segments.isEmpty else {
+                // Nothing known about this stretch (a rural road, or no signal). Without this the
+                // next GPS fix asked again, a billed request a second for as long as it lasted;
+                // now it waits until the car is a kilometre further on.
+                if !Task.isCancelled { tableValidUntilMetresRemaining = max(0, metresRemaining - 3_000) }
                 prefetchTask = nil
                 return
             }
@@ -313,7 +602,8 @@ final class SpeedLimitService {
 
         for tile in order {
             // OSM covers everywhere; DOT only answers for NYC, so only NYC tiles wait on it.
-            let sources: [Source] = Self.tileTouchesNYC(tile) ? [.openStreetMap, .nycDOT] : [.openStreetMap]
+            var sources: [Source] = Self.tileTouchesNYC(tile) ? [.openStreetMap, .nycDOT] : [.openStreetMap]
+            if Self.tileHasKovaLimits(tile) { sources.append(.kova) }
             for source in sources {
                 // Fresh only. A limit doesn't rot the way an ETA does, but signs do get re-posted,
                 // and an entry past its TTL that we *could* refresh shouldn't be the one on the
@@ -357,6 +647,7 @@ final class SpeedLimitService {
         switch source {
         case .openStreetMap: answer = await openStreetMapSegments(coveringTiles: tiles)
         case .nycDOT: answer = await nycSegments(coveringTiles: tiles)
+        case .kova: answer = await kovaSegments(coveringTiles: tiles)
         }
         Signposts.speedLimit.endInterval(
             "speed limit batch", state,
@@ -423,6 +714,9 @@ final class SpeedLimitService {
 
     /// The posted limit for the road the driver is on, from the prefetched table, or nil when the
     /// table has nothing near enough to be about this road.
+    /// Two table lines this close in distance from the car are taken to be the same road.
+    nonisolated static let sameRoadMetres: Double = 6
+
     private func localLimit(at coordinate: CLLocationCoordinate2D) -> Int? {
         guard !table.isEmpty else { return nil }
         let point = MKMapPoint(coordinate)
@@ -439,9 +733,12 @@ final class SpeedLimitService {
             guard segment.bounds.intersects(search) else { continue }
             let distance = Self.distance(from: coordinate, to: segment.coordinates)
             guard distance <= 25 else { continue }
-            // City data wins ties outright; otherwise the nearer road is the one being driven.
+            // City data wins when both lines are the same road (within a few metres of each
+            // other); a road clearly farther away is a different road, however good its data, so
+            // a highway beside a frontage road never lends the frontage road its limit.
             let beatsCurrent = best.map { current in
-                segment.tier != current.tier ? segment.tier > current.tier : distance < current.distance
+                let sameRoad = abs(distance - current.distance) <= Self.sameRoadMetres
+                return sameRoad && segment.tier != current.tier ? segment.tier > current.tier : distance < current.distance
             } ?? true
             if beatsCurrent { best = (distance, segment.tier, segment.kph) }
         }
@@ -540,9 +837,9 @@ final class SpeedLimitService {
     /// Map Matching takes at most 100 coordinates per request.
     nonisolated static let mapboxMaxCoordinates = 100
 
-    private static var mapboxToken: String {
+    /// Read once: the Info.plist value can't change while the app runs.
+    private static let mapboxToken: String =
         Bundle.main.object(forInfoDictionaryKey: "MBXAccessToken") as? String ?? ""
-    }
 
     /// The request that asks Mapbox for the posted limit along a run of route samples, or nil when
     /// there's no token (an unconfigured build) or nothing to match.
@@ -562,21 +859,46 @@ final class SpeedLimitService {
         return components?.url
     }
 
-    /// Posted limits for the matched road, from Mapbox's `maxspeed` annotation: the one source
-    /// here that covers residential streets and rural roads across the whole US without us hosting
-    /// anything. Not cached to disk — it's tied to this particular route, and costs one request
-    /// per ~15km driven. Any failure just yields no segments; OSM/DOT tiles still apply.
-    private func mapboxSegments(along samples: [CLLocationCoordinate2D]) async -> [RoadSegment] {
-        guard let url = Self.mapboxMatchingURL(for: samples, token: Self.mapboxToken) else { return [] }
+    // Keep the original response so restoring it preserves geometry and source priority through
+    // the same parser. Separate from whole-tile OSM/DOT coverage: a match covers only its trace.
+    private static let mapboxCache = DiskCache<Data>(
+        name: "mapbox-speed-limits-v1", ttl: 30 * 24 * 3600, retention: 90 * 24 * 3600
+    )
+
+    /// Reuse only the exact ordered trace sent to Mapbox, including its six-decimal precision
+    /// and 100-point cap. The key contains no access token; v1 identifies the request options.
+    nonisolated static func mapboxMatchingCacheKey(for samples: [CLLocationCoordinate2D]) -> String {
+        let path = samples.prefix(mapboxMaxCoordinates)
+            .map { String(format: "%.6f,%.6f", $0.longitude, $0.latitude) }.joined(separator: ";")
+        return "driving-maxspeed-v1:" + path
+    }
+
+    /// Fresh matches avoid another request on a repeat trip. Failed refreshes can use retained
+    /// matches for up to 90 days, just like the existing posted-limit tile cache.
+    func mapboxSegments(along samples: [CLLocationCoordinate2D]) async -> [RoadSegment] {
+        guard samples.count >= 2, !Task.isCancelled else { return [] }
+        let key = Self.mapboxMatchingCacheKey(for: samples)
+        let cached = await matchingCache.cached(forKey: key)
+        guard !Task.isCancelled else { return [] }
+        if let cached, cached.isFresh { return Self.parseMapboxMatching(cached.value) }
+        let fallback = cached.map { Self.parseMapboxMatching($0.value) } ?? []
+        guard let url = Self.mapboxMatchingURL(for: samples, token: matchingToken) else { return fallback }
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  !Task.isCancelled else { return [] }
-            return Self.parseMapboxMatching(data)
+            guard !Task.isCancelled else { return [] }
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                return fallback
+            }
+            let segments = Self.parseMapboxMatching(data)
+            // Never record an error, malformed reply or unknown limit as month-long coverage.
+            // A successful empty response still clears this trip's result, rather than reviving
+            // old limits that the provider may have removed.
+            if !segments.isEmpty { await matchingCache.store(data, forKey: key) }
+            return segments
         } catch {
-            return []
+            return Task.isCancelled ? [] : fallback
         }
     }
 
@@ -681,6 +1003,106 @@ final class SpeedLimitService {
         }
     }
 
+    // MARK: Our own database
+
+    /// The request for every stored road whose box overlaps the given one. Nil when the app was
+    /// built without a backend, which just means this source has nothing to say.
+    ///
+    /// Goes through the `speed_limits_in_box` function rather than reading the table: with
+    /// neighbourhood streets loaded a city square holds thousands of roads, and the function
+    /// answers in one value, state records first, where a table read stops at 1,000 rows.
+    static func kovaRequest(south: Double, west: Double, north: Double, east: Double, limit: Int) -> URLRequest? {
+        guard let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
+              let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
+              !anonKey.isEmpty, anonKey != "YOUR_SUPABASE_ANON_KEY",
+              let base = SupabaseBackend.projectURL(from: rawURL),
+              let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            + "/rest/v1/rpc/speed_limits_in_box"),
+              let body = try? JSONSerialization.data(withJSONObject: [
+                "p_south": south, "p_west": west, "p_north": north, "p_east": east, "p_max": limit,
+              ]) else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.timeoutInterval = 20
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(anonKey, forHTTPHeaderField: "apikey")
+        request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    private struct KovaRow: Decodable {
+        let mph: Int
+        /// [[longitude, latitude], ...]
+        let path: [[Double]]
+        /// False for county and city street records, which estimate the posted limit. Missing
+        /// means a state record.
+        let authoritative: Bool?
+    }
+
+    /// Turns the table's rows into roads. Separate from the network call so it can be tested
+    /// against a saved reply. Returns nil when the reply isn't the table's shape at all.
+    nonisolated static func parseKovaRows(_ data: Data) -> (segments: [RoadSegment], rows: Int)? {
+        guard let rows = try? JSONDecoder().decode([KovaRow].self, from: data) else { return nil }
+        let segments = rows.compactMap { row -> RoadSegment? in
+            let line = row.path.filter { $0.count >= 2 }
+            guard row.mph > 0, line.count > 1 else { return nil }
+            return RoadSegment(
+                coordinates: line.map { CLLocationCoordinate2D(latitude: $0[1], longitude: $0[0]) },
+                kph: Int((Double(row.mph) * 1.60934).rounded()),
+                isAuthoritative: row.authoritative ?? true
+            )
+        }
+        return (segments, rows.count)
+    }
+
+    /// The state's own posted limits for the box the route runs through, from our database.
+    private func kovaSegments(coveringTiles tiles: [String]) async -> Answer {
+        let boxes = tiles.compactMap(Self.bounds(forTile:))
+            .filter { $0.corners.contains(where: ServiceRegion.hasKovaSpeedLimits) }
+        guard let first = boxes.first else { return .nothingToAsk }
+        var south = first.south, north = first.north, west = first.west, east = first.east
+        for box in boxes {
+            south = min(south, box.south); north = max(north, box.north)
+            west = min(west, box.west); east = max(east, box.east)
+        }
+        let pad = 0.002
+        guard let request = Self.kovaRequest(south: south - pad, west: west - pad, north: north + pad,
+                                             east: east + pad, limit: Self.kovaRowCap) else { return .nothingToAsk }
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  !Task.isCancelled, let parsed = Self.parseKovaRows(data) else { return .failed }
+            // A reply sitting on the row cap is a prefix, not an answer.
+            return Answer(segments: parsed.segments, isComplete: parsed.rows < Self.kovaRowCap)
+        } catch {
+            return .failed
+        }
+    }
+
+    /// The single-point version, for driving with no route. The state draws one line down the
+    /// middle of a road, so a wide highway's line can be a few lanes from the car: 40m, where
+    /// the route table uses 25.
+    private func kovaSpeedLimit(around coordinate: CLLocationCoordinate2D) async -> Lookup {
+        let pad = 0.0006
+        guard let request = Self.kovaRequest(
+            south: coordinate.latitude - pad, west: coordinate.longitude - pad,
+            north: coordinate.latitude + pad, east: coordinate.longitude + pad, limit: 200) else { return .noData }
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  !Task.isCancelled, let parsed = Self.parseKovaRows(data) else { return .failed }
+            let near = parsed.segments
+                .map { (distance: Self.distance(from: coordinate, to: $0.coordinates), kph: $0.kph, sure: $0.isAuthoritative) }
+                .filter { $0.distance <= 40 }
+            // The state's record for a road beats a county's estimate of the street beside it.
+            let nearest = near.filter(\.sure).min { $0.distance < $1.distance } ?? near.min { $0.distance < $1.distance }
+            return nearest.map { .found($0.kph) } ?? .noData
+        } catch {
+            return .failed
+        }
+    }
+
     // MARK: Geometry
 
     /// Metres from a point to a line, measured to the line rather than to its vertices.
@@ -773,7 +1195,7 @@ final class SpeedLimitService {
         case failed
     }
 
-    private func fetch(around coordinate: CLLocationCoordinate2D) async {
+    private func fetch(around coordinate: CLLocationCoordinate2D, askedAt: Double, askedTime: Date, generation: Int) async {
         // NYC DOT is authoritative and complete inside the city — including the residential
         // streets OSM leaves untagged — and it answers far faster than Overpass, so it goes
         // first when in range. OSM is the worldwide source everywhere else.
@@ -782,30 +1204,49 @@ final class SpeedLimitService {
         if Self.isWithinNYC(coordinate) {
             let city = await nycSpeedLimit(around: coordinate)
             if case .found(let kph) = city {
-                speedLimitKph = kph
+                accept(kph, askedAt: askedAt, askedTime: askedTime, generation: generation, source: "nyc")
                 return
             }
             results.append(city)
         }
 
+        // Florida: the state's own record, from our database, ahead of the shared OSM server.
+        if ServiceRegion.hasKovaSpeedLimits(coordinate) {
+            let state = await kovaSpeedLimit(around: coordinate)
+            if case .found(let kph) = state {
+                accept(kph, askedAt: askedAt, askedTime: askedTime, generation: generation, source: "kova")
+                return
+            }
+            // A miss here only means the road isn't a state road; OSM still gets its say, and
+            // must be the one to clear the sign.
+            if case .failed = state { results.append(state) }
+        }
+
         let osm = await openStreetMapSpeedLimit(around: coordinate)
         if case .found(let kph) = osm {
-            speedLimitKph = kph
+            accept(kph, askedAt: askedAt, askedTime: askedTime, generation: generation, source: "osm")
             return
         }
         results.append(osm)
 
         // Only clear once a source actually told us there's nothing here.
         if results.contains(where: { if case .noData = $0 { return true } else { return false } }) {
-            speedLimitKph = nil
+            accept(nil, askedAt: askedAt, askedTime: askedTime, generation: generation, source: "none")
         }
+    }
+
+    /// The road under the car among nearby tagged ways: the nearest one, and only where two are
+    /// equally near (an intersection, or one road drawn twice) the higher-class road.
+    nonisolated static func pickLiveRoad(_ candidates: [(distance: Double, rank: Int, kph: Int)]) -> (distance: Double, rank: Int, kph: Int)? {
+        guard let nearest = candidates.map(\.distance).min() else { return nil }
+        return candidates.filter { $0.distance - nearest <= sameRoadMetres }.max { $0.rank < $1.rank }
     }
 
     private func openStreetMapSpeedLimit(around coordinate: CLLocationCoordinate2D) async -> Lookup {
         // 25m radius keeps this to the road actually being driven rather than pulling in the
         // cross street at an intersection.
         let query = """
-        [out:json][timeout:10];way(around:25,\(coordinate.latitude),\(coordinate.longitude))["maxspeed"];out tags 5;
+        [out:json][timeout:10];way(around:25,\(coordinate.latitude),\(coordinate.longitude))["maxspeed"];out tags geom 10;
         """
         guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return .failed }
         var request = URLRequest(url: url)
@@ -825,15 +1266,13 @@ final class SpeedLimitService {
             guard !Task.isCancelled else { return .failed }
             let decoded = try JSONDecoder().decode(OverpassResponse.self, from: data)
 
-            // Prefer the highest-classification road nearby: at an intersection the driver is far
-            // more likely to be on the arterial than the side street.
-            let best = decoded.elements
-                .compactMap { element -> (rank: Int, kph: Int)? in
-                    guard let raw = element.tags?["maxspeed"],
-                          let kph = Self.parseMaxspeed(raw) else { return nil }
-                    return (Self.roadRank(element.tags?["highway"]), kph)
-                }
-                .max { $0.rank < $1.rank }
+            let candidates = decoded.elements.compactMap { element -> (distance: Double, rank: Int, kph: Int)? in
+                guard let raw = element.tags?["maxspeed"], let kph = Self.parseMaxspeed(raw),
+                      let geometry = element.geometry, !geometry.isEmpty else { return nil }
+                let line = geometry.map { CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon) }
+                return (Self.distance(from: coordinate, to: line), Self.roadRank(element.tags?["highway"]), kph)
+            }
+            let best = Self.pickLiveRoad(candidates)
 
             return best.map { .found($0.kph) } ?? .noData
         } catch {
@@ -841,13 +1280,13 @@ final class SpeedLimitService {
         }
     }
 
-    /// NYC DOT posts limits per street centreline segment. A 60m circle is wide enough to catch
-    /// the segment when GPS puts you slightly off the centreline, narrow enough not to reach the
-    /// next street over.
+    /// NYC DOT posts limits per street centreline segment. A 20 m circle reaches the centreline
+    /// from a matched position on the road without taking in the next street over (60 m did,
+    /// and the lowest limit among them could be another street's).
     private func nycSpeedLimit(around coordinate: CLLocationCoordinate2D) async -> Lookup {
         var components = URLComponents(string: "https://data.cityofnewyork.us/resource/5mad-ntua.json")
         components?.queryItems = [
-            URLQueryItem(name: "$where", value: "within_circle(the_geom, \(coordinate.latitude), \(coordinate.longitude), 60)"),
+            URLQueryItem(name: "$where", value: "within_circle(the_geom, \(coordinate.latitude), \(coordinate.longitude), 20)"),
             URLQueryItem(name: "$select", value: "postvz_sl"),
             URLQueryItem(name: "$limit", value: "5")
         ]
@@ -911,6 +1350,8 @@ final class SpeedLimitService {
         let elements: [Element]
         struct Element: Decodable {
             let tags: [String: String]?
+            let geometry: [Point]?
+            struct Point: Decodable { let lat: Double; let lon: Double }
         }
     }
 }

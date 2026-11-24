@@ -34,23 +34,17 @@ struct GooglePhotoImage<Content: View>: View {
                     return
                 }
                 // Photos are billed per request, so check the disk cache before spending one.
-                if let cached = await PhotoCache.shared.image(for: url) {
+                if let cached = await GooglePhotoLoader.cached(url) {
                     fadesIn = false
                     phase = .success(Image(uiImage: cached))
                     return
                 }
                 fadesIn = true
                 phase = .empty
-                var request = URLRequest(url: url)
-                GoogleAPIRequest.authorize(&request)
-                guard let (data, _) = try? await URLSession.shared.data(for: request),
-                      let uiImage = UIImage(data: data) else {
+                guard let ready = await GooglePhotoLoader.image(at: url) else {
                     phase = .failure
                     return
                 }
-                // Render the decoded copy the cache just produced — handing SwiftUI the raw
-                // `UIImage(data:)` would defer the bitmap decode to the main thread at draw time.
-                let ready = await PhotoCache.shared.store(data, image: uiImage, for: url)
                 phase = .success(Image(uiImage: ready))
             }
     }

@@ -40,11 +40,30 @@ create table if not exists public.traffic_reports (
     id uuid primary key default gen_random_uuid(),
     user_id uuid not null references auth.users (id) on delete cascade,
     -- Matches ReportedIncident.Kind's raw values: Accident, Hazard, Road Closed, Slow Traffic.
-    kind text not null,
-    latitude double precision not null,
-    longitude double precision not null,
+    kind text not null check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic', 'Speed Trap')),
+    latitude double precision not null check (latitude between -90 and 90),
+    longitude double precision not null check (longitude between -180 and 180),
     created_at timestamptz not null default now()
 );
+
+-- A table created before those checks were added keeps its old shape, because "if not exists"
+-- skips it. Add them here; run once, the guard makes it safe to run again. Any existing row that
+-- breaks one needs deleting first.
+do $$
+begin
+    if not exists (select 1 from pg_constraint where conname = 'traffic_reports_kind_check') then
+        alter table public.traffic_reports add constraint traffic_reports_kind_check
+            check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic', 'Speed Trap'));
+    end if;
+    if not exists (select 1 from pg_constraint where conname = 'traffic_reports_latitude_check') then
+        alter table public.traffic_reports add constraint traffic_reports_latitude_check
+            check (latitude between -90 and 90);
+    end if;
+    if not exists (select 1 from pg_constraint where conname = 'traffic_reports_longitude_check') then
+        alter table public.traffic_reports add constraint traffic_reports_longitude_check
+            check (longitude between -180 and 180);
+    end if;
+end $$;
 
 -- The app asks for a bounding box of recent reports, so that's what gets indexed.
 create index if not exists traffic_reports_area_idx
@@ -76,3 +95,396 @@ create policy "Users delete their own reports"
 -- server-side keeps the table from growing forever; run it on a schedule (Database -> Cron) or by
 -- hand.
 --   delete from public.traffic_reports where created_at < now() - interval '1 day';
+
+-- ---------------------------------------------------------------------------
+-- Feedback: the Profile sheet's "Send Feedback" form (and shake-to-report).
+-- See Waypoint/Services/FeedbackService.swift and SupabaseBackend.sendFeedback.
+--
+-- Write-only from the app. Anyone, signed in or not, can insert a row; nobody can read, change
+-- or delete one through the API. Read reports in the dashboard (Table Editor) or with the
+-- service role key, which bypasses RLS.
+-- ---------------------------------------------------------------------------
+
+create table if not exists public.feedback (
+    -- Generated on the phone so a retried send can't create a duplicate row.
+    id uuid primary key default gen_random_uuid(),
+    created_at timestamptz not null default now(),
+    user_id uuid references auth.users (id) on delete set null,
+    -- Matches FeedbackKind's raw values.
+    kind text not null check (kind in ('bug', 'idea', 'map_data', 'other')),
+    message text not null check (char_length(message) between 1 and 4000),
+    contact text check (contact is null or char_length(contact) <= 254),
+    -- App version/build, iOS version, device model, renderer, map mode, locale, and an
+    -- approximate (2-decimal) location only if the user opted in.
+    diagnostics jsonb check (diagnostics is null or pg_column_size(diagnostics) <= 4096),
+    -- Object name inside the feedback-screenshots bucket, e.g. '<id>.jpg'.
+    screenshot_path text check (screenshot_path is null or char_length(screenshot_path) <= 200)
+);
+
+create index if not exists feedback_created_idx on public.feedback (created_at desc);
+
+alter table public.feedback enable row level security;
+
+-- Insert only. A signed-in sender may only attribute a report to themselves; a signed-out one
+-- must leave user_id empty. No select/update/delete policies exist, so those are denied.
+drop policy if exists "Anyone can send feedback" on public.feedback;
+create policy "Anyone can send feedback"
+    on public.feedback
+    for insert
+    to anon, authenticated
+    with check (user_id is null or user_id = auth.uid());
+
+-- The app inserts with Prefer: return=minimal, so it never needs SELECT. Belt and braces:
+revoke select, update, delete on public.feedback from anon, authenticated;
+
+-- Screenshots: a private Storage bucket, insert-only from the app.
+--   Either create it in the dashboard (Storage -> New bucket -> name "feedback-screenshots",
+--   Public OFF, file size limit 5 MB, allowed MIME types image/jpeg) or run:
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('feedback-screenshots', 'feedback-screenshots', false, 5242880, array['image/jpeg'])
+on conflict (id) do nothing;
+
+-- Upload only, no reading, overwriting (upsert needs UPDATE) or deleting back.
+drop policy if exists "Anyone can upload feedback screenshots" on storage.objects;
+create policy "Anyone can upload feedback screenshots"
+    on storage.objects
+    for insert
+    to anon, authenticated
+    with check (bucket_id = 'feedback-screenshots');
+
+-- Clean up old screenshots on a schedule if you like; rows keep the path, so delete both:
+--   delete from public.feedback where created_at < now() - interval '1 year';
+
+
+-- ---------------------------------------------------------------------------
+-- Account deletion: "Delete Account" in the Profile sheet (App Review guideline 5.1.1(v)).
+--
+-- Runs as the function owner so it may delete from auth.users, which the anon/authenticated
+-- roles cannot touch directly. It only ever deletes the caller: auth.uid() is the session's
+-- user and nothing else is accepted. The foreign keys above remove the user's sync snapshot
+-- and traffic reports (cascade) and detach their feedback (set null).
+-- ---------------------------------------------------------------------------
+
+create or replace function public.delete_my_account()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+    if auth.uid() is null then
+        raise exception 'not signed in';
+    end if;
+    delete from auth.users where id = auth.uid();
+end;
+$$;
+
+revoke all on function public.delete_my_account() from public;
+grant execute on function public.delete_my_account() to authenticated;
+
+-- ---------------------------------------------------------------------------------------------
+-- Venues mapped inside: airports, stations and malls with floor plans. The app ships a bundled
+-- list and refreshes it from here, so adding a venue is a row, not an app update.
+-- `kind` decides how the app treats it: an airport draws Mapbox's floor plans and keeps our
+-- OpenStreetMap plan off; anything else draws OpenStreetMap's. `radius_m` is how far from the
+-- centre still counts as inside. `sources` notes where the plan comes from, for the nightly
+-- job that pre-builds OpenStreetMap plans (see the waypoint-site repo).
+create table if not exists public.venues (
+    short_name text primary key,
+    name text not null,
+    latitude double precision not null check (latitude between -90 and 90),
+    longitude double precision not null check (longitude between -180 and 180),
+    radius_m integer not null check (radius_m between 50 and 5000),
+    kind text not null default 'other' check (kind in ('airport', 'station', 'mall', 'other')),
+    sources text[] not null default '{osm}',
+    enabled boolean not null default true,
+    updated_at timestamptz not null default now()
+);
+
+alter table public.venues enable row level security;
+
+-- The list is public data; anyone with the app (signed in or not) may read it. Only the
+-- dashboard writes it: no insert/update/delete policy for app roles.
+drop policy if exists "Anyone reads venues" on public.venues;
+create policy "Anyone reads venues"
+    on public.venues
+    for select
+    to anon, authenticated
+    using (true);
+
+insert into public.venues (short_name, name, latitude, longitude, radius_m, kind, sources) values
+    ('JFK', 'John F. Kennedy International Airport', 40.6440, -73.7830, 1500, 'airport', '{mapbox,osm}'),
+    ('LGA', 'LaGuardia Airport', 40.7740, -73.8720, 1300, 'airport', '{mapbox,osm}'),
+    ('EWR', 'Newark Liberty International Airport', 40.6900, -74.1790, 1300, 'airport', '{mapbox,osm}'),
+    ('MCO', 'Orlando International Airport', 28.4265, -81.3085, 2000, 'airport', '{mapbox,osm}'),
+    ('Grand Central', 'Grand Central Terminal', 40.7527, -73.9772, 230, 'station', '{osm}'),
+    ('Penn Station', 'Penn Station', 40.7506, -73.9935, 220, 'station', '{osm}'),
+    ('Moynihan', 'Moynihan Train Hall', 40.7518, -73.9966, 120, 'station', '{osm}'),
+    ('Westfield WTC', 'Westfield World Trade Center', 40.7116, -74.0110, 170, 'mall', '{osm}'),
+    ('Brookfield Pl', 'Brookfield Place', 40.7128, -74.0155, 200, 'mall', '{osm}'),
+    ('Fulton Center', 'Fulton Center', 40.7104, -74.0089, 90, 'station', '{osm}'),
+    ('Hudson Yards', 'The Shops at Hudson Yards', 40.7538, -74.0021, 140, 'mall', '{osm}'),
+    ('Port Authority', 'Port Authority Bus Terminal', 40.7570, -73.9912, 160, 'station', '{osm}'),
+    ('Columbus Circle', 'The Shops at Columbus Circle', 40.7684, -73.9827, 110, 'mall', '{osm}'),
+    ('Macy''s', 'Macy''s Herald Square', 40.7508, -73.9895, 110, 'mall', '{osm}'),
+    ('Atlantic Terminal', 'Atlantic Terminal', 40.6843, -73.9772, 150, 'station', '{osm}'),
+    ('Jamaica', 'Jamaica Station', 40.6999, -73.8080, 160, 'station', '{osm}'),
+    ('Newport Centre', 'Newport Centre', 40.7270, -74.0355, 180, 'mall', '{osm}'),
+    ('Roosevelt Field', 'Roosevelt Field', 40.7395, -73.6130, 320, 'mall', '{osm}'),
+    ('SI Mall', 'Staten Island Mall', 40.5810, -74.1660, 320, 'mall', '{osm}'),
+    -- Airports Mapbox maps inside beyond New York; the app also finds these on its own from
+    -- the floor plans, so this is for the directory name and the nightly OpenStreetMap job.
+    ('ATL', 'Hartsfield-Jackson Atlanta International Airport', 33.6407, -84.4277, 2500, 'airport', '{mapbox,osm}'),
+    ('LAX', 'Los Angeles International Airport', 33.9416, -118.4085, 2200, 'airport', '{mapbox,osm}'),
+    ('ORD', 'O''Hare International Airport', 41.9742, -87.9073, 2500, 'airport', '{mapbox,osm}'),
+    ('DFW', 'Dallas Fort Worth International Airport', 32.8998, -97.0403, 3000, 'airport', '{mapbox,osm}'),
+    ('MIA', 'Miami International Airport', 25.7959, -80.2870, 2000, 'airport', '{mapbox,osm}'),
+    ('TPA', 'Tampa International Airport', 27.9755, -82.5332, 1800, 'airport', '{mapbox,osm}'),
+    -- Florida beyond the three airports Mapbox maps inside: the other airports, the big malls
+    -- and the rail stations, in the order the state is being filled in (Orlando and Kissimmee,
+    -- Tampa, Miami, Fort Lauderdale and Palm Beach, Jacksonville). Centres and sizes are from
+    -- OpenStreetMap; airports are centred on their terminals, not the airfield.
+    ('FLL', 'Fort Lauderdale-Hollywood International Airport', 26.0721, -80.144, 900, 'airport', '{osm}'),
+    ('JAX', 'Jacksonville International Airport', 30.4928, -81.6862, 600, 'airport', '{osm}'),
+    ('PBI', 'Palm Beach International Airport', 26.6881, -80.0906, 450, 'airport', '{osm}'),
+    ('RSW', 'Southwest Florida International Airport', 26.5278, -81.7555, 800, 'airport', '{osm}'),
+    ('SFB', 'Orlando Sanford International Airport', 28.7759, -81.2439, 468, 'airport', '{osm}'),
+    ('SRQ', 'Sarasota Bradenton International Airport', 27.3875, -82.5534, 500, 'airport', '{osm}'),
+    ('Florida Mall', 'The Florida Mall', 28.4459, -81.3949, 650, 'mall', '{osm}'),
+    ('Millenia', 'The Mall at Millenia', 28.4857, -81.4318, 527, 'mall', '{osm}'),
+    ('Disney Springs', 'Disney Springs', 28.3712, -81.5187, 579, 'other', '{osm}'),
+    ('ICON Park', 'ICON Park', 28.4432, -81.4686, 200, 'other', '{osm}'),
+    ('Vineland Outlets', 'Orlando Vineland Premium Outlets', 28.3877, -81.4927, 547, 'mall', '{osm}'),
+    ('Intl Dr Outlets', 'Orlando International Premium Outlets', 28.4751, -81.4515, 350, 'mall', '{osm}'),
+    ('LYNX Central', 'LYNX Central Station', 28.5485, -81.3814, 98, 'station', '{osm}'),
+    ('Loop Kissimmee', 'The Loop', 28.3448, -81.4222, 336, 'mall', '{osm}'),
+    ('Intl Plaza', 'International Plaza and Bay Street', 27.9647, -82.5207, 302, 'mall', '{osm}'),
+    ('WestShore Plaza', 'WestShore Plaza', 27.9488, -82.5256, 250, 'mall', '{osm}'),
+    ('Tampa Union', 'Tampa Union Station', 27.9527, -82.4505, 80, 'station', '{osm}'),
+    ('Aventura Mall', 'Aventura Mall', 25.9571, -80.1427, 537, 'mall', '{osm}'),
+    ('Dolphin Mall', 'Dolphin Mall', 25.7878, -80.3807, 408, 'mall', '{osm}'),
+    ('Dadeland', 'Dadeland Mall', 25.6907, -80.3125, 347, 'mall', '{osm}'),
+    ('Brickell CC', 'Brickell City Centre', 25.7674, -80.1936, 169, 'mall', '{osm}'),
+    ('Bayside', 'Bayside Marketplace', 25.7782, -80.1862, 296, 'mall', '{osm}'),
+    ('MiamiCentral', 'MiamiCentral Station', 25.7799, -80.1961, 200, 'station', '{osm}'),
+    ('Government Ctr', 'Government Center Station', 25.7755, -80.196, 90, 'station', '{osm}'),
+    ('Sawgrass Mills', 'Sawgrass Mills', 26.1516, -80.3213, 594, 'mall', '{osm}'),
+    ('Galleria FTL', 'The Galleria at Fort Lauderdale', 26.1369, -80.1136, 274, 'mall', '{osm}'),
+    ('FTL Brightline', 'Fort Lauderdale Brightline Station', 26.1236, -80.1459, 80, 'station', '{osm}'),
+    ('WPB Brightline', 'West Palm Beach Brightline Station', 26.712, -80.0555, 150, 'station', '{osm}'),
+    ('Boca Town Ctr', 'Town Center at Boca Raton', 26.365, -80.1333, 548, 'mall', '{osm}'),
+    ('Gardens Mall', 'The Gardens Mall', 26.8482, -80.0855, 320, 'mall', '{osm}'),
+    ('St Johns TC', 'St. Johns Town Center', 30.2569, -81.5255, 650, 'mall', '{osm}'),
+    ('JRTC', 'Jacksonville Regional Transportation Center', 30.329, -81.6722, 200, 'station', '{osm}'),
+    -- Second Florida pass (2026-11-11).
+    ('PIE', 'St. Pete-Clearwater International Airport', 27.905, -82.6925, 600, 'airport', '{osm}'),
+    ('DAB', 'Daytona Beach International Airport', 29.1846, -81.0583, 450, 'airport', '{osm}'),
+    ('Convention Ctr', 'Orange County Convention Center', 28.4247, -81.4693, 503, 'other', '{osm}'),
+    ('Kissimmee Stn', 'Kissimmee Station', 28.2939, -81.4039, 120, 'station', '{osm}'),
+    ('MCO Brightline', 'Orlando Brightline Station', 28.4117, -81.3078, 200, 'station', '{osm}'),
+    ('CityWalk', 'Universal CityWalk', 28.4734, -81.4666, 291, 'other', '{osm}'),
+    ('Lincoln Road', 'Lincoln Road Mall', 25.7905, -80.1365, 462, 'other', '{osm}'),
+    ('Altamonte Mall', 'Altamonte Mall', 28.6663, -81.3779, 452, 'mall', '{osm}'),
+    ('Tyrone Square', 'Tyrone Square Mall', 27.7934, -82.733, 402, 'mall', '{osm}'),
+    ('Mall at UTC', 'The Mall at University Town Center', 27.3845, -82.453, 250, 'mall', '{osm}'),
+    ('Miami Intl Mall', 'Miami International Mall', 25.7868, -80.365, 325, 'mall', '{osm}'),
+    -- Theme parks and walking districts: no floor plan, their places are named on the map.
+    ('Universal Studios', 'Universal Studios Florida', 28.4772, -81.4692, 647, 'other', '{osm}'),
+    ('Islands of Adv', 'Universal Islands of Adventure', 28.4719, -81.4709, 513, 'other', '{osm}'),
+    ('Epic Universe', 'Universal Epic Universe', 28.4435, -81.4477, 800, 'other', '{osm}'),
+    ('Volcano Bay', 'Universal Volcano Bay', 28.4614, -81.4727, 270, 'other', '{osm}'),
+    ('Magic Kingdom', 'Magic Kingdom', 28.4188, -81.5812, 650, 'other', '{osm}'),
+    ('EPCOT', 'EPCOT', 28.3747, -81.5494, 800, 'other', '{osm}'),
+    ('Hollywood Studios', 'Disney''s Hollywood Studios', 28.3573, -81.5601, 642, 'other', '{osm}'),
+    ('Animal Kingdom', 'Disney''s Animal Kingdom', 28.3608, -81.5908, 800, 'other', '{osm}'),
+    ('SeaWorld', 'SeaWorld Orlando', 28.4108, -81.4619, 800, 'other', '{osm}'),
+    ('Kennedy Space', 'Kennedy Space Center Visitor Complex', 28.5243, -80.6819, 321, 'other', '{osm}'),
+    ('Old Town', 'Old Town Kissimmee', 28.33, -81.5159, 284, 'other', '{osm}'),
+    ('Pointe Orlando', 'Pointe Orlando', 28.4323, -81.4702, 251, 'other', '{osm}'),
+    ('Winter Park Village', 'Winter Park Village', 28.6022, -81.3631, 269, 'other', '{osm}'),
+    ('Sparkman Wharf', 'Sparkman Wharf', 27.9433, -82.4469, 150, 'other', '{osm}'),
+    ('Hyde Park Village', 'Hyde Park Village', 27.9364, -82.4758, 197, 'other', '{osm}'),
+    ('Armature Works', 'Armature Works', 27.9612, -82.464, 120, 'other', '{osm}'),
+    ('Wynwood Walls', 'Wynwood Walls', 25.8012, -80.1997, 150, 'other', '{osm}'),
+    ('CocoWalk', 'CocoWalk', 25.7286, -80.242, 120, 'other', '{osm}'),
+    ('St Armands', 'St. Armands Circle', 27.3181, -82.5769, 200, 'other', '{osm}'),
+    ('Daytona Boardwalk', 'Daytona Beach Boardwalk', 29.2272, -81.0069, 250, 'other', '{osm}'),
+    ('Busch Gardens', 'Busch Gardens Tampa Bay', 28.0372, -82.4194, 650, 'other', '{osm}'),
+    ('LEGOLAND', 'LEGOLAND Florida', 27.9886, -81.6906, 500, 'other', '{osm}')
+on conflict (short_name) do update set
+    name = excluded.name, latitude = excluded.latitude, longitude = excluded.longitude,
+    radius_m = excluded.radius_m, kind = excluded.kind, sources = excluded.sources, updated_at = now();
+
+-- Speed traps joined the report kinds (Nov 2026). Existing databases carry the old check; swap it.
+alter table public.traffic_reports drop constraint if exists traffic_reports_kind_check;
+alter table public.traffic_reports add constraint traffic_reports_kind_check
+    check (kind in ('Accident', 'Hazard', 'Road Closed', 'Slow Traffic', 'Speed Trap'));
+
+-- Public WZDx coverage grows through rows without shipping a new app binary.
+create table if not exists public.incident_feeds (
+    state text not null,
+    name text not null,
+    url text primary key,
+    format text not null check (format in ('wzdx')),
+    enabled boolean not null default true,
+    terms_url text,
+    updated_at timestamptz not null default now()
+);
+alter table public.incident_feeds enable row level security;
+drop policy if exists "Anyone reads incident feeds" on public.incident_feeds;
+create policy "Anyone reads incident feeds" on public.incident_feeds
+    for select to anon, authenticated using (true);
+
+insert into public.incident_feeds (state, name, url, format, enabled, terms_url) values
+    ('MN', 'Minnesota DOT', 'https://mn.carsprogram.org/carsapi_v1/api/wzdx', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0/'),
+    ('NJ', 'New Jersey NJIT', 'https://smartworkzones.njit.edu/nj/wzdx', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0/'),
+    ('WA', 'Washington DOT', 'https://wzdx.wsdot.wa.gov/api/v4/WorkZoneFeed', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0/'),
+    ('AZ', 'Arizona Maricopa County', 'https://wzdxapi.aztech.org/construction', 'wzdx', true, 'https://creativecommons.org/publicdomain/zero/1.0'),
+    ('FL', 'Florida DOT', 'https://api.depot.fdot.gov/wzdx-latest', 'wzdx', true, 'https://www.fdot.gov/agencyresources/webpoliciesandnotices.shtm')
+on conflict (url) do update set state = excluded.state, name = excluded.name,
+    format = excluded.format, enabled = excluded.enabled, terms_url = excluded.terms_url, updated_at = now();
+
+-- ---------------------------------------------------------------------------------------------
+-- Posted speed limits we hold ourselves, one row per stretch of road. The app asks for the rows
+-- whose box overlaps the ground it is about to drive and files them beside what OpenStreetMap
+-- says. `path` is [[longitude, latitude], ...] in WGS84. Filled by the imports in
+-- supabase/imports/ (Florida DOT's roadway inventory so far: state roads in all 67 counties).
+create table if not exists public.speed_limit_segments (
+    id bigint generated always as identity primary key,
+    region text not null,
+    source text not null,
+    source_id text not null,
+    mph smallint not null check (mph between 5 and 90),
+    road text,
+    county text,
+    path jsonb not null,
+    south double precision not null,
+    west double precision not null,
+    north double precision not null,
+    east double precision not null,
+    updated_at timestamptz not null default now(),
+    unique (source, source_id)
+);
+
+create index if not exists speed_limit_segments_box on public.speed_limit_segments (south, north, west, east);
+
+-- County and city street records are a routing estimate of the posted limit, not a survey of
+-- signs, so they are marked not authoritative: the app shows them where nothing better exists,
+-- and a state record or a limit someone tagged from the sign wins over them.
+alter table public.speed_limit_segments add column if not exists authoritative boolean not null default true;
+
+-- With neighbourhood streets in, a city square holds thousands of rows. This index answers
+-- "which boxes overlap this one" directly; the four-column one above cannot.
+create index if not exists speed_limit_segments_overlap on public.speed_limit_segments
+    using gist (box(point(west, south), point(east, north)));
+
+-- Every stored road whose box overlaps the given one, as one JSON array of
+-- {"mph", "path", "authoritative"}, authoritative rows first. One value rather than rows, so
+-- the API's 1,000-row page limit does not cut a city square short. Capped at 8,000.
+create or replace function public.speed_limits_in_box(
+    p_south double precision, p_west double precision, p_north double precision, p_east double precision,
+    p_max integer default 6000)
+returns jsonb
+language sql stable
+set search_path = public
+as $$
+    select coalesce(jsonb_agg(jsonb_build_object('mph', t.mph, 'path', t.path, 'authoritative', t.authoritative)), '[]'::jsonb)
+    from (
+        select s.mph, s.path, s.authoritative
+        from public.speed_limit_segments s
+        where box(point(s.west, s.south), point(s.east, s.north)) && box(point(p_west, p_south), point(p_east, p_north))
+        order by s.authoritative desc, s.id
+        limit least(greatest(p_max, 1), 8000)
+    ) t
+$$;
+
+grant execute on function public.speed_limits_in_box(double precision, double precision, double precision, double precision, integer)
+    to anon, authenticated;
+
+alter table public.speed_limit_segments enable row level security;
+
+-- Posted limits are public record; anyone with the app may read them. Only imports write.
+drop policy if exists "Anyone reads speed limits" on public.speed_limit_segments;
+create policy "Anyone reads speed limits"
+    on public.speed_limit_segments
+    for select
+    to anon, authenticated
+    using (true);
+
+-- Transit stops and rail lines outside New York (which ships inside the app from the MTA's
+-- own data). Built from each agency's public GTFS schedule feed by Scripts/import_gtfs.py and
+-- loaded by supabase/imports/transit.sql. The app reads the stops in the box it is looking at
+-- when the Transit map is on. `routes` is the short names of the routes calling at a stop,
+-- shortest first, at most twelve. `mode` is rail, metro, tram, ferry or bus; a stop takes the
+-- heaviest mode that serves it. `path` is [[longitude, latitude], ...] in WGS84.
+create table if not exists public.transit_stops (
+    id bigint generated always as identity primary key,
+    agency text not null,
+    region text not null,
+    agency_name text not null,
+    stop_id text not null,
+    name text not null,
+    latitude double precision not null,
+    longitude double precision not null,
+    mode text not null check (mode in ('rail', 'metro', 'tram', 'ferry', 'bus')),
+    routes jsonb not null default '[]'::jsonb,
+    updated_at timestamptz not null default now(),
+    unique (agency, stop_id)
+);
+
+create index if not exists transit_stops_box on public.transit_stops (latitude, longitude);
+create index if not exists transit_stops_rail on public.transit_stops (latitude, longitude) where mode <> 'bus';
+
+-- Rail only (trains, metros, streetcars, people movers, ferries): bus routes are not drawn.
+-- A route can have up to three rows, its busiest shape first (`line_id` ends :0, :1, :2).
+create table if not exists public.transit_lines (
+    id bigint generated always as identity primary key,
+    agency text not null,
+    region text not null,
+    agency_name text not null,
+    line_id text not null,
+    name text not null,
+    long_name text,
+    color text check (color is null or color ~ '^[0-9A-F]{6}$'),
+    mode text not null check (mode in ('rail', 'metro', 'tram', 'ferry')),
+    path jsonb not null,
+    south double precision not null,
+    west double precision not null,
+    north double precision not null,
+    east double precision not null,
+    updated_at timestamptz not null default now(),
+    unique (agency, line_id)
+);
+
+create index if not exists transit_lines_box on public.transit_lines (south, north, west, east);
+
+alter table public.transit_stops enable row level security;
+alter table public.transit_lines enable row level security;
+
+-- Published timetables are public; anyone with the app may read them. Only imports write.
+drop policy if exists "Anyone reads transit stops" on public.transit_stops;
+create policy "Anyone reads transit stops" on public.transit_stops for select to anon, authenticated using (true);
+drop policy if exists "Anyone reads transit lines" on public.transit_lines;
+create policy "Anyone reads transit lines" on public.transit_lines for select to anon, authenticated using (true);
+
+-- Where trees stand, for the 3D map (build 19). One row per zoom-14 tile that has any: a
+-- 256 x 256 bitmap, row 0 at the north edge, one bit per cell, most significant bit first,
+-- raw-deflated then base64. Read from ESA WorldCover (10 m) with roads, buildings and water
+-- cut out; loaded by supabase/imports/tree_cover.py. The app plants the trees itself.
+create table if not exists public.tree_cover_tiles (
+    x integer not null,
+    y integer not null,
+    mask text not null,
+    updated_at timestamptz not null default now(),
+    primary key (x, y)
+);
+-- The single trees of a tile, where known (supabase/imports/tree_peaks.py, from Meta and WRI's
+-- 1 m canopy height map): `trees` is a 512 x 512 bitmap, a bit set where the top of a crown is,
+-- and `heights` is 64 x 64 bytes, the tallest tree in each 8 x 8 cells, in metres. Both
+-- raw-deflated then base64. The app draws these in place of `mask` when a tile has them.
+alter table public.tree_cover_tiles add column if not exists trees text;
+alter table public.tree_cover_tiles add column if not exists heights text;
+alter table public.tree_cover_tiles enable row level security;
+drop policy if exists "Anyone reads tree cover" on public.tree_cover_tiles;
+create policy "Anyone reads tree cover" on public.tree_cover_tiles for select using (true);
+grant select on public.tree_cover_tiles to anon, authenticated;

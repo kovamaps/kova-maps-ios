@@ -53,17 +53,38 @@ struct NextDestinationWidgetView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
             .containerBackground(.fill.tertiary, for: .widget)
+            .widgetURL(NavigationWidgetDataStore.openURL)
+        } else if NavigationWidgetDataStore.isHomeSaved {
+            // No trip: one tap to the drive home, as Apple Maps' widget offers in the car.
+            VStack(alignment: .leading, spacing: 4) {
+                Image(systemName: "house.fill")
+                    .font(.title2)
+                    .foregroundStyle(.blue)
+                Spacer(minLength: 4)
+                Text("Drive Home")
+                    .font(.headline)
+                Text("Kova Maps")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding()
+            .containerBackground(.fill.tertiary, for: .widget)
+            .widgetURL(NavigationWidgetDataStore.driveHomeURL)
         } else {
             VStack(spacing: 6) {
-                Image(systemName: "location.slash")
+                Image(systemName: "map.fill")
                     .font(.title2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.blue)
+                Text("Kova Maps")
+                    .font(.headline)
                 Text("No active trip")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .containerBackground(.fill.tertiary, for: .widget)
+            .widgetURL(NavigationWidgetDataStore.openURL)
         }
     }
 }
@@ -74,7 +95,7 @@ struct NextDestinationWidget: Widget {
             NextDestinationWidgetView(entry: entry)
         }
         .configurationDisplayName("Next Destination")
-        .description("Shows your active trip's destination and ETA.")
+        .description("Your trip's arrival time, or a drive home when there's no trip. On the phone and in CarPlay.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

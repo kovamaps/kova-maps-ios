@@ -88,6 +88,17 @@ final class SupabaseBackend: SyncBackend, Sendable {
         try await client.auth.signOut()
     }
 
+    /// Deletes the signed-in user and everything keyed to them. The work happens in a Postgres
+    /// function running as the table owner (see `delete_my_account` in `supabase/schema.sql`):
+    /// the anon key can't delete an auth user itself, and routing it through the database keeps
+    /// the service role key off the phone. The `on delete cascade` / `set null` references on
+    /// the tables take the rows with the user.
+    func deleteAccount() async throws {
+        guard let client else { throw SyncError.notConfigured }
+        try await client.rpc("delete_my_account").execute()
+        try? await client.auth.signOut()
+    }
+
     // MARK: - Traffic reports
 
     /// Files a report against the signed-in account. Reports are per-user rows rather than an
@@ -144,6 +155,85 @@ final class SupabaseBackend: SyncBackend, Sendable {
         return try? await client.auth.session.user.id.uuidString
     }
 
+    // MARK: - Feedback
+
+    /// Inserts a feedback row (and uploads its screenshot first, if any). Works signed out: the
+    /// table and bucket allow anonymous inserts and nothing else, see `supabase/schema.sql`.
+    /// A retry of a report whose insert already landed fails on the primary key, which counts as
+    /// delivered.
+    func sendFeedback(_ report: FeedbackReport) async throws {
+        guard let client else { throw SyncError.notConfigured }
+        let userID = try? await client.auth.session.user.id.uuidString
+        var screenshotPath: String?
+        if let screenshot = report.screenshot {
+            let path = "\(report.id.uuidString.lowercased()).jpg"
+            do {
+                try await client.storage
+                    .from("feedback-screenshots")
+                    .upload(path, data: screenshot, options: FileOptions(contentType: "image/jpeg", upsert: false))
+            } catch let error as StorageError where error.statusCode == "409" || error.message.contains("exists") {
+                // Uploaded on an earlier attempt.
+            }
+            screenshotPath = path
+        }
+        do {
+            try await client
+                .from("feedback")
+                .insert(FeedbackRow(
+                    id: report.id,
+                    createdAt: report.createdAt,
+                    userID: userID,
+                    kind: report.kind.rawValue,
+                    message: report.message,
+                    contact: report.contact,
+                    diagnostics: report.diagnostics,
+                    screenshotPath: screenshotPath
+                ), returning: .minimal)
+                .execute()
+        } catch let error as PostgrestError where error.code == "23505" {
+            return
+        }
+    }
+
+    // MARK: - Kova Tower controls
+
+    /// Tower's switches: the raw `[{key, value}]` rows from the public `app_config` table.
+    /// Parsing lives in `RemoteConfig.parse` so a bad value is dropped there, not here.
+    func appConfigData() async throws -> Data {
+        guard let client else { throw SyncError.notConfigured }
+        return try await client.from("app_config").select("key,value").execute().data
+    }
+
+    /// Messages for everyone plus this user's own. Row-level security already hides anything
+    /// withdrawn, scheduled for later, expired or addressed to someone else.
+    func appMessagesData() async throws -> Data {
+        guard let client else { throw SyncError.notConfigured }
+        return try await client.from("app_messages").select("id,title,body,level,url,created_at").limit(20).execute().data
+    }
+
+    /// Tells Tower this user saw a message. Signed out there's nobody to attribute it to, so the
+    /// local "seen" list is all there is.
+    func markMessageRead(_ id: UUID) async throws {
+        guard let client, let userID = try? await client.auth.session.user.id else { return }
+        do {
+            try await client.from("app_message_reads")
+                .insert(["message_id": id.uuidString.lowercased(), "user_id": userID.uuidString.lowercased()], returning: .minimal)
+                .execute()
+        } catch let error as PostgrestError where error.code == "23505" {
+            return
+        }
+    }
+
+    /// Tells Tower which version this install runs (`report_client`, see the contract doc).
+    func reportClient(installID: UUID, version: String, build: String?, osVersion: String,
+                      channel: String = ClientCheckIn.channel, configKeys: [String] = ClientCheckIn.configKeys) async throws {
+        guard let client else { return }
+        try await client.rpc("report_client", params: ClientReport(
+            installID: installID.uuidString.lowercased(), platform: "ios", appVersion: version, build: build, osVersion: osVersion,
+            channel: channel, configKeys: configKeys
+        )).execute()
+    }
+
     // MARK: - SyncBackend
 
     func pull(for account: Account) async throws -> SyncSnapshot {
@@ -174,6 +264,21 @@ final class SupabaseBackend: SyncBackend, Sendable {
     }
 }
 
+private struct ClientReport: Encodable, Sendable {
+    let installID: String
+    let platform: String
+    let appVersion: String
+    let build: String?
+    let osVersion: String
+    let channel: String
+    let configKeys: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case installID = "install_id", platform, appVersion = "app_version", build, osVersion = "os_version"
+        case channel, configKeys = "config_keys"
+    }
+}
+
 private struct TrafficReportRow: Codable {
     /// Assigned by Postgres, so it's absent on the way up and present on the way down.
     var id: UUID?
@@ -190,6 +295,27 @@ private struct TrafficReportRow: Codable {
         case latitude
         case longitude
         case createdAt = "created_at"
+    }
+}
+
+extension SupabaseBackend: FeedbackSending {}
+
+private struct FeedbackRow: Encodable {
+    let id: UUID
+    let createdAt: Date
+    let userID: String?
+    let kind: String
+    let message: String
+    let contact: String?
+    let diagnostics: FeedbackDiagnostics?
+    let screenshotPath: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case createdAt = "created_at"
+        case userID = "user_id"
+        case kind, message, contact, diagnostics
+        case screenshotPath = "screenshot_path"
     }
 }
 

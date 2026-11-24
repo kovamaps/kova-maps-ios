@@ -2,32 +2,36 @@ import AuthenticationServices
 import GoogleSignInSwift
 import SwiftUI
 
-/// The account sheet: sign in with Apple, see who's signed in and whether sync is working, or
-/// sign out. Diagnostics share this sheet because there's nowhere else in the app a user would
-/// think to look for either one.
+/// The account and settings sheet: sign in, see whether sync is working, then Home and Work and
+/// one row per settings page (Navigation & Voice, Map, CarPlay, Notifications, Privacy & Data,
+/// Accessibility), help, and About. Laid out like Apple Maps' settings: short top level, detail
+/// one tap in.
 struct ProfileSheet: View {
     @Environment(\.dismiss) private var dismiss
     var coordinator: SyncCoordinator
+    var favorites: FavoritesStore
+    var recents: RecentSearchesStore? = nil
 
     private let diagnostics = CrashReportingService.shared
-
-    private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
-    }
+    @State private var isConfirmingDelete = false
+    @State private var isDeletingAccount = false
+    @State private var deleteError: String?
 
     var body: some View {
         NavigationStack {
             List {
                 accountSection
-                diagnosticsSection
-                DataSourcesSection()
-
+                SettingsSection(favorites: favorites, recents: recents)
+                helpSection
                 Section {
-                    Text("Kova Maps v\(appVersion)")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                    NavigationLink { AboutSettingsView(isSignedIn: coordinator.account != nil) } label: {
+                        SettingsIconLabel("About Kova Maps", symbol: "info", tint: .gray)
+                    }
+                    .accessibilityIdentifier("settingsAboutRow")
+                } footer: {
+                    Text("Version \(AppVersion.current.version) (\(AppVersion.current.build))")
                         .frame(maxWidth: .infinity)
-                        .listRowSeparator(.hidden)
+                        .accessibilityIdentifier("profileVersionFooter")
                 }
             }
             .navigationTitle("Profile")
@@ -40,6 +44,9 @@ struct ProfileSheet: View {
         }
         .presentationDetents([.medium, .large])
     }
+
+    static let privacyPolicyURL = URL(string: "https://kovamaps.com/privacy")!
+    static let termsURL = URL(string: "https://kovamaps.com/terms")!
 
     @ViewBuilder
     private var accountSection: some View {
@@ -63,6 +70,29 @@ struct ProfileSheet: View {
                 syncStatusRow
 
                 Button("Sign Out", role: .destructive) { coordinator.signOut() }
+                Button(role: .destructive) { isConfirmingDelete = true } label: {
+                    HStack {
+                        Text("Delete Account")
+                        if isDeletingAccount { Spacer(); ProgressView() }
+                    }
+                }
+                .disabled(isDeletingAccount)
+                .confirmationDialog("Delete your account?", isPresented: $isConfirmingDelete, titleVisibility: .visible) {
+                    Button("Delete Account", role: .destructive) {
+                        isDeletingAccount = true
+                        Task {
+                            do { try await coordinator.deleteAccount() } catch { deleteError = error.localizedDescription }
+                            isDeletingAccount = false
+                        }
+                    }
+                } message: {
+                    Text("This removes your account and the Favorites and Recents backed up to it. Saved places stay on this phone and in your iCloud.")
+                }
+                .alert("Couldn't delete account", isPresented: Binding(get: { deleteError != nil }, set: { if !$0 { deleteError = nil } })) {
+                    Button("OK", role: .cancel) {}
+                } message: {
+                    Text(deleteError ?? "")
+                }
             } footer: {
                 if !coordinator.isBackendConfigured {
                     Text("Signed in on this device only — Kova Maps has no server configured yet, so this account isn't syncing Favorites or Recents anywhere. They still sync between your own Apple devices via iCloud.")
@@ -142,6 +172,29 @@ struct ProfileSheet: View {
         }
     }
 
+    private var helpSection: some View {
+        Section {
+            NavigationLink {
+                FeedbackForm(isSignedIn: coordinator.account != nil)
+            } label: {
+                SettingsIconLabel("Send Feedback", symbol: "bubble.left.and.exclamationmark.bubble.right.fill", tint: .orange)
+            }
+            .accessibilityIdentifier("sendFeedbackRow")
+            NavigationLink {
+                List { diagnosticsSection }
+                    .navigationTitle("Diagnostics")
+                    .navigationBarTitleDisplayMode(.inline)
+            } label: {
+                SettingsIconLabel("Diagnostics", symbol: "stethoscope", tint: .pink)
+            }
+            .accessibilityIdentifier("diagnosticsRow")
+        } header: {
+            Text("Help")
+        } footer: {
+            Text("Report a bug, wrong map or transit data, or share an idea. Shaking your phone opens the form too.")
+        }
+    }
+
     private var diagnosticsSection: some View {
         Section {
             HStack(spacing: 10) {
@@ -163,13 +216,15 @@ struct ProfileSheet: View {
                         Image(systemName: report.kind.symbol).foregroundStyle(.red).frame(width: 20)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(report.kind.label).font(.subheadline.weight(.medium))
-                            Text(report.summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            Text(report.summary).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                             Text("\(report.date.formatted(date: .abbreviated, time: .shortened)) · v\(report.appVersion) · iOS \(report.osVersion)")
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
                         }
                     }
                 }
+                ShareLink("Share Reports", item: diagnostics.reportsFileURL)
+                    .font(.caption)
                 Button("Clear Reports", role: .destructive) { diagnostics.clearReports() }
                     .font(.caption)
             }
@@ -180,7 +235,7 @@ struct ProfileSheet: View {
                     .foregroundStyle(.tertiary)
             }
         } header: {
-            Text("Diagnostics")
+            Text("Crash & Hang Reports")
         } footer: {
             Text("Collected on-device via MetricKit — nothing is sent off this phone.")
         }

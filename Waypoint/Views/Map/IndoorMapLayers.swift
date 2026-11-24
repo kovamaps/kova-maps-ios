@@ -20,7 +20,7 @@ struct IndoorMapLayers: MapboxMaps.MapContent {
     private var shownDots: [IndoorPOI] { Array(dots.filter { $0.category != .gate }.prefix(250)) }
     /// Mapbox also hides badges that collide, so this only caps the work, not what's legible.
     private var places: [IndoorPOI] { Array(badges.filter { $0.category != .gate }.prefix(120)) }
-    private var gates: [IndoorPOI] { Array(badges.filter { $0.category == .gate }.prefix(40)) }
+    private var gates: [IndoorPOI] { Array(badges.filter { $0.category == .gate }.prefix(80)) }
 
     var body: some MapboxMaps.MapContent {
         let select = onSelect
@@ -66,7 +66,7 @@ struct IndoorMapLayers: MapboxMaps.MapContent {
         }
         ForEvery(gates) { poi in
             MapViewAnnotation(coordinate: poi.coordinate) {
-                Button { select(poi) } label: { IndoorGateTag(name: poi.name) }.buttonStyle(.plain)
+                Button { select(poi) } label: { IndoorGateTag(name: poi.name, isFloorKnown: !poi.floors.isEmpty) }.buttonStyle(.plain)
             }
             .allowOverlap(false)
             .priority(8)
@@ -75,7 +75,7 @@ struct IndoorMapLayers: MapboxMaps.MapContent {
 
     private static func order(_ kind: IndoorFeature.Kind) -> Int {
         switch kind {
-        case .footprint: -1
+        case .footprint, .landside: -1
         case .area: 0
         case .corridor: 1
         case .room: 2
@@ -115,8 +115,15 @@ enum IndoorPOIStyle {
         switch category {
         case .food: Color(red: 0.96, green: 0.48, blue: 0.20)
         case .shop: Color(red: 0.95, green: 0.74, blue: 0.16)
+        case .attraction: Color(red: 0.69, green: 0.32, blue: 0.87)
+        case .lounge: Color(red: 0.58, green: 0.40, blue: 0.86)
         case .restroom: Color(red: 0.36, green: 0.55, blue: 0.94)
         case .transit: Color(red: 0.20, green: 0.45, blue: 0.95)
+        case .ground: Color(red: 0.10, green: 0.62, blue: 0.60)
+        case .parking: Color(red: 0.24, green: 0.48, blue: 0.86)
+        case .checkIn: Color(red: 0.30, green: 0.50, blue: 0.78)
+        case .security: Color(red: 0.86, green: 0.30, blue: 0.34)
+        case .baggage: Color(red: 0.55, green: 0.45, blue: 0.35)
         case .gate: Color(red: 0.98, green: 0.80, blue: 0.10)
         case .info: Color(red: 0.25, green: 0.55, blue: 0.95)
         case .service, .other: Color(white: 0.6)
@@ -145,8 +152,25 @@ enum IndoorPOIStyle {
             if has("chocolate", "candy", "confectionery", "sweets") { return "gift.fill" }
             if has("jewel", "watch") { return "diamond.fill" }
             return "bag.fill"
+        case .attraction:
+            if has("movie", "cinema", "movietheater", "theater", "theatre", "amc") { return "film.fill" }
+            if has("museum", "aquarium", "zoo", "planetarium") { return "building.columns.fill" }
+            if has("golf", "bowling", "skating", "gokart") { return "figure.play" }
+            if has("music", "concert", "live", "stage", "show") { return "music.mic" }
+            return "star.fill"
         case .restroom: return "figure.dress.line.vertical.figure"
-        case .transit: return "tram.fill"
+        case .transit: return hint == "bus_station" ? "bus.fill" : "tram.fill"
+        case .lounge: return "sofa.fill"
+        case .checkIn: return "ticket.fill"
+        case .security: return "checkmark.shield.fill"
+        case .baggage: return "suitcase.rolling.fill"
+        case .parking: return "parkingsign"
+        case .ground:
+            switch hint {
+            case "car_rental", "carrental": return "key.fill"
+            case "pickup": return "figure.wave"
+            default: return "car.fill"
+            }
         case .gate: return "airplane"
         case .info: return "info"
         case .service, .other:
@@ -176,32 +200,93 @@ struct IndoorPOIBadge: View {
                 .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
                 .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 1.5))
                 .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
-            Text(poi.name)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(3)
-                .frame(maxWidth: 110, alignment: .leading)
-                .shadow(color: Color(.systemBackground), radius: 1.5)
-                .shadow(color: Color(.systemBackground), radius: 1.5)
+            WrappingLabelLayout(maxWidth: 110) {
+                Text(poi.mapLabel)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+            }
+            .shadow(color: Color(.systemBackground), radius: 1.5)
+            .shadow(color: Color(.systemBackground), radius: 1.5)
         }
-        .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(poi.name)
+    }
+}
+
+/// Sizes text for a map annotation: its own width up to `maxWidth`, then as many lines as that
+/// width needs. A map annotation measures its view with no size proposed, and `frame(maxWidth:)`
+/// then reports the one-line height of the clamped text, so "Terminal 4 Pick-Up B" was cut to
+/// "Terminal 4 Pick-…" on one line instead of wrapping.
+struct WrappingLabelLayout: Layout {
+    let maxWidth: CGFloat
+
+    static func size(ideal: CGSize, wrapped: (CGFloat) -> CGSize, maxWidth: CGFloat) -> CGSize {
+        let width = min(ideal.width, maxWidth)
+        return CGSize(width: width, height: width < ideal.width ? wrapped(width).height : ideal.height)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let text = subviews.first else { return .zero }
+        return Self.size(ideal: text.sizeThatFits(.unspecified),
+                         wrapped: { text.sizeThatFits(ProposedViewSize(width: $0, height: nil)) },
+                         maxWidth: maxWidth)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
+                              proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+/// The place picked in a venue directory, marked where the camera lands: its name on a plate over
+/// a pin, above everything else, so a gate with no floor mapped is still found at a glance.
+struct DirectoryPickMarker: View {
+    let poi: IndoorPOI
+
+    var body: some View {
+        VStack(spacing: 3) {
+            Text(poi.name)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.78), in: Capsule())
+                .fixedSize()
+            Image(systemName: IndoorPOIStyle.symbol(for: poi))
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
+                .overlay(Circle().stroke(.white, lineWidth: 2))
+                .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Selected: \(poi.name)")
     }
 }
 
 /// Airport gate tag — the yellow "B20" label.
 struct IndoorGateTag: View {
     let name: String
+    /// A gate mapped without a floor shows on every floor, as an outlined tag rather than the
+    /// solid one, so it doesn't claim to be on the floor you're looking at.
+    var isFloorKnown = true
 
     var body: some View {
         Text(name)
             .font(.system(size: 11, weight: .bold))
-            .foregroundStyle(.black)
+            .foregroundStyle(isFloorKnown ? Color.black : IndoorPOIStyle.color(for: .gate))
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
-            .background(IndoorPOIStyle.color(for: .gate), in: RoundedRectangle(cornerRadius: 4))
+            .background(isFloorKnown ? IndoorPOIStyle.color(for: .gate) : Color.black.opacity(0.55),
+                        in: RoundedRectangle(cornerRadius: 4))
+            .overlay(RoundedRectangle(cornerRadius: 4)
+                .strokeBorder(IndoorPOIStyle.color(for: .gate), style: StrokeStyle(lineWidth: 1, dash: isFloorKnown ? [] : [2, 2])))
             .fixedSize()
+            .accessibilityLabel(name.hasPrefix("Gate") ? name : "Gate \(name)")
+            .accessibilityValue(isFloorKnown ? "" : "Floor not mapped")
     }
 }
 
@@ -309,12 +394,23 @@ struct IndoorBrowseButton: View {
 struct IndoorDirectoryView: View {
     let venueName: String
     let pois: [IndoorPOI]
+    /// From the venue's own places when they settle it (`IndoorViewModel.directoryCountsFromZero`).
+    var countsFromZeroSettled: Bool? = nil
     let onSelect: (IndoorPOI) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    /// What a "Report a problem" send came to, shown in an alert.
+    @State private var reportOutcome: String?
+    /// "Report a Missing Place" asks which place first: a report naming nothing can't be acted on.
+    @State private var isAskingForMissingPlace = false
+    @State private var missingName = ""
+
+    private var countsFromZero: Bool {
+        countsFromZeroSettled ?? StatedFloor.countsFromZero(pois.filter { !$0.floorIsGuess }.map(\.floors))
+    }
 
     private var grouped: [(IndoorPOI.Category, [IndoorPOI])] {
-        let matching = pois.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+        let matching = pois.filter { $0.matches(query: query) }
         return IndoorPOI.Category.allCases.compactMap { category in
             let items = matching.filter { $0.category == category }
                 .sorted { $0.name < $1.name }
@@ -340,17 +436,34 @@ struct IndoorDirectoryView: View {
                                         .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
                                     Text(poi.name).foregroundStyle(.primary)
                                     Spacer()
-                                    Text(poi.floors.isEmpty ? "Floor not mapped" : "Floor " + poi.floors.map { IndoorLevel(value: $0).label }.joined(separator: ", "))
-                                        .font(.subheadline)
-                                        .foregroundStyle(.secondary)
+                                    // A floor only guessed isn't stated: a wrong "Level 2" sends people upstairs.
+                                    if let floor = floorLabel(for: poi) {
+                                        Text(floor)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                                 .contentShape(Rectangle())
                             }
                             // Plain, or List tints the whole row like a link and swallows the tap.
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("indoorDirectoryRow")
+                            .contextMenu {
+                                Menu("Report a Problem") {
+                                    ForEach(IndoorPlaceReport.Issue.aboutAPlace) { issue in
+                                        Button(issue.rawValue) { send(issue, about: poi) }
+                                    }
+                                }
+                            }
                         }
                     }
+                }
+                Section {
+                    Button("Report a Missing Place") {
+                        missingName = ""
+                        isAskingForMissingPlace = true
+                    }
+                    .accessibilityIdentifier("indoorReportMissing")
                 }
                 // ODbL asks for visible credit wherever the floor plans are shown.
                 Section {
@@ -362,6 +475,17 @@ struct IndoorDirectoryView: View {
             .searchable(text: $query, prompt: "Search \(IndoorBrowseButton.shortName(venueName))")
             .navigationTitle(venueName)
             .navigationBarTitleDisplayMode(.inline)
+            .alert("Report a Missing Place", isPresented: $isAskingForMissingPlace) {
+                TextField("Name of the place", text: $missingName)
+                Button("Send") { send(.missing, about: nil, missingName: missingName) }
+                    .disabled(missingName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Which place is missing from \(IndoorBrowseButton.shortName(venueName))?")
+            }
+            .alert(reportOutcome ?? "", isPresented: Binding(get: { reportOutcome != nil }, set: { if !$0 { reportOutcome = nil } })) {
+                Button("OK", role: .cancel) {}
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
@@ -369,5 +493,26 @@ struct IndoorDirectoryView: View {
             }
         }
         .presentationDetents([.medium, .large])
+    }
+
+    private func floorLabel(for poi: IndoorPOI) -> String? {
+        poi.floorIsGuess ? nil : StatedFloor.label(for: poi.floors, countsFromZero: countsFromZero)
+    }
+
+    /// Sent as map-data feedback (`IndoorPlaceReport`): the venue and the place as shown, never
+    /// the person's location.
+    private func send(_ issue: IndoorPlaceReport.Issue, about poi: IndoorPOI?, missingName: String? = nil) {
+        let service = FeedbackService.shared
+        let report = IndoorPlaceReport.report(issue: issue, venue: venueName, place: poi,
+                                              floorLabel: poi.flatMap(floorLabel(for:)), missingName: missingName,
+                                              diagnostics: service.diagnostics(includeLocation: false))
+        Task {
+            reportOutcome = switch await service.submit(report) {
+            case .sent: "Thanks — the map will be checked."
+            case .queued: "Thanks — it'll be sent when you're back online."
+            case .rateLimited(let seconds): "Please wait \(seconds) s before sending another report."
+            case .failed(let reason): reason
+            }
+        }
     }
 }

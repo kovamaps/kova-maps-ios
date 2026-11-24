@@ -7,7 +7,7 @@ import SwiftUI
 /// so the directions UI can present and draw them the same way.
 struct RouteOption: Identifiable {
     let id = UUID()
-    let coordinates: [CLLocationCoordinate2D]
+    var coordinates: [CLLocationCoordinate2D]
     let travelTime: TimeInterval
     let distanceMeters: Double
     let summary: String
@@ -36,6 +36,16 @@ struct RouteOption: Identifiable {
     /// Set when this route still runs through somewhere a problem has been reported, which only
     /// happens when every alternate does — see `AppleRoutesService.preferring(_:avoiding:)`.
     var passesReportedIncident: Bool = false
+    /// Some stretches of this driving route could not be put on the map's roads in time (no
+    /// network, or the time ran out), so they are still Apple's line; tried again on the way.
+    var roadMatchPending: Bool = false
+    /// The stretches still waiting, as metres along `coordinates`, so a retry asks for those
+    /// and not again for ones already done.
+    var roadMatchPendingSpans: [ClosedRange<Double>] = []
+    /// Where each step starts in `coordinates`, when known exactly (set when the line was
+    /// replaced). Navigation uses it instead of searching by coordinate, which cannot tell the
+    /// way out from the way back along the same road.
+    var stepVertexIndices: [Int]?
     /// True when the provider's own steps include a stretch on foot — a bike route through a park
     /// path or across a bridge walkway, say. Read from the steps' travel modes, never assumed.
     var requiresWalking: Bool = false
@@ -78,35 +88,10 @@ struct RouteOption: Identifiable {
         return "\(minutes) min"
     }
 
-    /// Feet (or metres) up close, then miles/kilometres to one decimal — Apple's own rounding.
-    ///
-    /// `.road` usage alone reads a third of a mile as "1,750 ft", where Apple Maps says "0.3 mi".
-    /// Past about a thousand feet the big number stops being the useful one.
+    /// Feet (or metres) up close, then miles/kilometres to one decimal, in the unit chosen under
+    /// Profile → Map — see `Units.formatDistance`.
     var formattedDistance: String {
-        let metres = Measurement(value: distanceMeters, unit: UnitLength.meters)
-        // `.asProvided` matters: without it the format style re-converts to whatever unit it
-        // thinks the locale wants, which threw away the conversion above and handed back
-        // "1,748.7 ft" for a distance this deliberately wants to show as "0.3 mi".
-        func format(_ value: Measurement<UnitLength>, fractionDigits: Int) -> String {
-            value.formatted(
-                .measurement(
-                    width: .abbreviated,
-                    usage: .asProvided,
-                    numberFormatStyle: .number.precision(.fractionLength(fractionDigits))
-                )
-            )
-        }
-
-        if Locale.current.measurementSystem == .metric {
-            return distanceMeters < 1_000
-                ? format(metres, fractionDigits: 0)
-                : format(metres.converted(to: .kilometers), fractionDigits: 1)
-        }
-
-        let feet = metres.converted(to: .feet)
-        return feet.value < 1_000
-            ? format(feet, fractionDigits: 0)
-            : format(metres.converted(to: .miles), fractionDigits: 1)
+        Units.formatDistance(meters: distanceMeters)
     }
 
     var formattedETA: String {
@@ -210,8 +195,7 @@ struct RouteStep: Identifiable {
     var maneuver: String?
 
     var formattedDistance: String {
-        Measurement(value: distanceMeters, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
+        Units.formatDistance(meters: distanceMeters)
     }
 
     /// SF Symbol matching the maneuver type, falling back to a plain straight arrow for

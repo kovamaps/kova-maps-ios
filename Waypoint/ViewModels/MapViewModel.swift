@@ -68,8 +68,19 @@ final class MapViewModel {
         locationManager.setProfile(.navigating)
     }
 
+    /// The tilt of a 3D map, and the tilt the browsing map rests at: 3D for someone who asked
+    /// for it in Settings, flat otherwise.
+    nonisolated static let tiltedPitch: CGFloat = 55
+    nonisolated static func restingPitch(prefers3D: Bool = Preferences.prefers3DMap()) -> CGFloat { prefers3D ? tiltedPitch : 0 }
+
     func centerCamera(on coordinate: CLLocationCoordinate2D) {
         lastCommandedHeading = 0
+        if Preferences.prefers3DMap() {
+            // About the same ground as the flat view below, seen tilted.
+            cameraPosition = .camera(MapCamera(centerCoordinate: coordinate, distance: 1_200, heading: 0,
+                                               pitch: Self.tiltedPitch))
+            return
+        }
         cameraPosition = .region(
             MKCoordinateRegion(
                 center: coordinate,
@@ -151,7 +162,7 @@ final class MapViewModel {
     func toggle3D(from camera: MapCamera?) {
         guard let camera else { return }
         lastCommandedHeading = camera.heading
-        let newPitch: CGFloat = camera.pitch > 1 ? 0 : 55
+        let newPitch: CGFloat = camera.pitch > 1 ? 0 : Self.tiltedPitch
         cameraPosition = .camera(
             MapCamera(
                 centerCoordinate: camera.centerCoordinate,
@@ -162,16 +173,27 @@ final class MapViewModel {
         )
     }
 
-    /// Resets pitch to flat 2D when exiting directions or navigation.
+    /// A tilt small enough to be a flat map that wasn't quite finished: more than none, under 8 degrees.
+    nonisolated static func snapsFlat(pitch: CGFloat) -> Bool { pitch > 0.5 && pitch < 8 }
+
+    func resetPitch(from camera: MapCamera, to pitch: CGFloat) {
+        lastCommandedHeading = camera.heading
+        cameraPosition = .camera(MapCamera(centerCoordinate: camera.centerCoordinate, distance: camera.distance,
+                                           heading: camera.heading, pitch: pitch))
+    }
+
+    /// Puts the tilt back to the one the map rests at (flat, or 3D if that is the setting) when
+    /// leaving directions or navigation, or when the setting itself changes.
     func resetTo2D(from camera: MapCamera?) {
-        guard let camera, camera.pitch > 1 else { return }
+        let resting = Self.restingPitch()
+        guard let camera, abs(camera.pitch - resting) > 1 else { return }
         lastCommandedHeading = camera.heading
         cameraPosition = .camera(
             MapCamera(
                 centerCoordinate: camera.centerCoordinate,
                 distance: camera.distance,
                 heading: camera.heading,
-                pitch: 0
+                pitch: resting
             )
         )
     }
@@ -212,7 +234,7 @@ final class MapViewModel {
                 centerCoordinate: centred(on: location.coordinate, heading: heading),
                 distance: usefulRange.contains(distance) ? distance : 1_200,
                 heading: heading,
-                pitch: camera?.pitch ?? 0
+                pitch: camera?.pitch ?? Self.restingPitch()
             )
         )
     }
@@ -231,7 +253,7 @@ final class MapViewModel {
                 centerCoordinate: centred(on: location.coordinate, heading: resolved),
                 distance: camera?.distance ?? 1000,
                 heading: resolved,
-                pitch: camera?.pitch ?? 0
+                pitch: camera?.pitch ?? Self.restingPitch()
             )
         )
     }
@@ -245,7 +267,7 @@ final class MapViewModel {
                 centerCoordinate: centred(on: location.coordinate, heading: heading),
                 distance: camera?.distance ?? 1000,
                 heading: heading,
-                pitch: camera?.pitch ?? 0
+                pitch: camera?.pitch ?? Self.restingPitch()
             )
         )
     }
@@ -264,7 +286,7 @@ final class MapViewModel {
                 centerCoordinate: centred(on: location.coordinate, heading: heading),
                 distance: camera?.distance ?? 1000,
                 heading: heading,
-                pitch: camera?.pitch ?? 0
+                pitch: camera?.pitch ?? Self.restingPitch()
             )
         )
     }
@@ -304,7 +326,8 @@ final class MapViewModel {
     ) -> MapCamera {
         let course = heading >= 0 ? heading : 0
         let distance = navigationUsesRoadCamera
-            ? Self.followDistance(forSpeed: speed, distanceToManeuver: distanceToManeuver)
+            ? (Preferences.autoZoom() ? Self.followDistance(forSpeed: speed, distanceToManeuver: distanceToManeuver)
+                                      : Self.fixedFollowDistance)
             : (navigationIsWalking ? 300 : 700)
         return MapCamera(
             centerCoordinate: Self.coordinate(
@@ -314,8 +337,39 @@ final class MapViewModel {
             ),
             distance: distance,
             heading: northUp ? 0 : course,
-            pitch: navigationUsesRoadCamera ? 55 : 0
+            pitch: navigationUsesRoadCamera ? Self.followPitch(distanceToManeuver: distanceToManeuver, speed: speed) : 0
         )
+    }
+
+    /// Apple drives in 3D and drops to a flat, overhead map for the turn: tilted, a junction is
+    /// a sliver at the top of the screen; from above you can see which street is yours. Drivers
+    /// who have timed it put the switch about 0.3 miles before a turn on local roads, with the
+    /// map pulled back far enough to show the turn, and the tilt returning once the turn is
+    /// made; on a fast road it stays in 3D until much closer. Apple documents none of this, so
+    /// the distances below follow those reports and are tuning, not Apple's numbers.
+    nonisolated static func followPitch(distanceToManeuver: CLLocationDistance?, speed: CLLocationSpeed = 0) -> CGFloat {
+        guard let remaining = distanceToManeuver, remaining.isFinite, remaining >= 0 else { return tiltedPitch }
+        return tiltedPitch * tilt(remaining: remaining, speed: speed)
+    }
+
+    /// 0 where the map is flat for a turn, 1 where it is fully tilted, eased between.
+    nonisolated static func tilt(remaining: CLLocationDistance, speed: CLLocationSpeed) -> Double {
+        let flat = flatWithin(forSpeed: speed), tilted = tiltedBeyond(forSpeed: speed)
+        let t = min(max((remaining - flat) / (tilted - flat), 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+
+    /// Further from the turn than this the map is fully tilted: 0.3 miles in town, shrinking to
+    /// 230 m by motorway speed, where a slip road reads better in 3D and comes up fast.
+    nonisolated static func tiltedBeyond(forSpeed speed: CLLocationSpeed) -> CLLocationDistance {
+        let town = 14.0, fast = 25.0     // about 31 and 56 mph
+        let v = min(max(speed.isFinite ? speed : 0, town), fast)
+        return 480 - (v - town) / (fast - town) * 250
+    }
+
+    /// Closer to the turn than this the map is flat.
+    nonisolated static func flatWithin(forSpeed speed: CLLocationSpeed) -> CLLocationDistance {
+        tiltedBeyond(forSpeed: speed) * 0.7
     }
 
     func followUser(
@@ -349,6 +403,10 @@ final class MapViewModel {
     /// ahead filling the rest, which is where Apple keeps it.
     static let lookAheadFraction = 0.18
 
+    /// The one distance the road camera holds with Auto-Zoom off: about a town block's worth of
+    /// junction detail ahead, the middle of the range `followDistance` moves through.
+    static let fixedFollowDistance: Double = 600
+
     /// Apple pulls the camera back as you speed up — at 70mph the next turn is half a mile away
     /// and a 400m camera shows you nothing but tarmac, while in town that same camera is exactly
     /// right. Clamped at both ends so a bad speed reading can't throw the zoom.
@@ -362,10 +420,12 @@ final class MapViewModel {
         let t = (clamped - slow) / (fast - slow)
         let cruising = 350 + t * 750
         guard let remaining = distanceToManeuver, remaining.isFinite, remaining >= 0 else { return cruising }
-        // Eases in toward junction detail over the last 300m; product tuning, not measured from Apple.
-        let approach = min(remaining / 300, 1)
-        let eased = approach * approach * (3 - 2 * approach)
-        return 350 + (cruising - 350) * eased
+        // Flat for a turn, the map is framed on the turn rather than on the speed: far enough
+        // back that the junction is on screen (a flat map shows about half its camera distance
+        // ahead of the car), closing in as the car does. In town that first pulls the map back,
+        // as Apple's does, and then brings it in to junction detail.
+        let framing = min(max(remaining * 2.15, 350), 1_100)
+        return framing + (cruising - framing) * tilt(remaining: remaining, speed: speed)
     }
 
     /// The point `metres` along `bearing` from a coordinate, on a sphere.
@@ -422,6 +482,13 @@ final class MapViewModel {
         // A 0.05° span is about 5km across — the neighbourhood two neighbourhoods over. Apple
         // opens at street level, close enough to read the road you're standing on.
         let span = 0.012
+        if Preferences.prefers3DMap() {
+            // Settings → Map View → 3D: open tilted, over about the same ground.
+            cameraPosition = .camera(MapCamera(centerCoordinate: location.coordinate, distance: 1_300, heading: 0,
+                                               pitch: Self.tiltedPitch))
+            onFirstFix?()
+            return
+        }
         // Same centring as everywhere else, but taken straight off the span: this runs on the
         // first fix, before any camera has settled and told us metres-per-point.
         cameraPosition = .region(

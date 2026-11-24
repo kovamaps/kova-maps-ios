@@ -15,16 +15,22 @@ if a feature or SDK changes. `Waypoint/Resources/PrivacyInfo.xcprivacy` is kept 
 | User ID | Yes, only if user signs in | Yes | No | App Functionality | Supabase account ID |
 | Search History | Yes | No when signed out; Yes if synced | No | App Functionality | Queries go to Google Places; recents sync to Supabase when signed in |
 | Other User Content | Yes, only if user signs in | Yes | No | App Functionality | Favorites/saved places synced to Supabase |
-| Diagnostics / Crash Data | **No**: MetricKit reports stay on-device (`CrashReportingService`) | n/a | n/a | n/a | Nothing is uploaded |
+| Crash Data | **No**: MetricKit reports stay on-device (`CrashReportingService`) | n/a | n/a | n/a | Nothing is uploaded |
+| Customer Support | Yes, only when the user sends feedback | Yes if signed in, otherwise No | No | App Functionality | "Send Feedback" form / shake-to-report: report type, message, optional reply email (Supabase `feedback` table) |
+| Other Diagnostic Data | Yes, only with a feedback report and its "Include diagnostics" toggle on (default on) | Yes if signed in, otherwise No | No | App Functionality | App version/build, iOS version, hardware model, renderer, map mode, locale |
+| Device ID | Yes: a random ID made on first launch, sent once per launch with the app version, build and iOS version (`report_client`) so Kova Tower can count installs per version. Not the advertising ID, and reset by reinstalling | No, as long as `report_client` does not store the signed-in user's ID (check the kova-admin SQL) | No | Analytics | `RemoteConfigService.installID` |
+| Coarse Location | Yes, only if the user turns on "Include approximate location" in a feedback report (default off) | Yes if signed in, otherwise No | No | App Functionality | Location rounded to 2 decimals (~1 km) |
+| Photos or Videos | Yes, only a screenshot the user attaches to feedback | Yes if signed in, otherwise No | No | App Functionality | Private `feedback-screenshots` Storage bucket |
 
-Mapbox Maps SDK sends anonymous usage and location-derived telemetry. Mapbox documents this
-as "Product Interaction", "Coarse/Precise Location" and "Diagnostics", not linked to identity,
-for Analytics / App Functionality. Declare Precise Location (already above) and, to match
-Mapbox's published guidance, also **Product Interaction → Analytics, not linked, not tracking**.
-Verify against https://docs.mapbox.com/ios/maps/guides/privacy/ before submitting. Telemetry
-opt-out lives in the Mapbox attribution (ⓘ) button, which is one more reason it must stay visible.
+The resolved Mapbox 11.31.0 / Common 24.31.0 SDK manifests declare **Precise Location,
+Coarse Location, User ID, Product Interaction, Other Usage Data, Performance Data, and Other
+Diagnostic Data**, unlinked and not tracking, for **App Functionality and Analytics**.
+Include these SDK disclosures in App Store Connect in addition to the app's table above;
+where the app also links a type to an account, disclose that linked use as well. Telemetry
+opt-out lives in the Mapbox attribution (ⓘ) button, which must stay visible. SDK disclosures
+remain in their bundled manifests rather than being duplicated in the app manifest.
 
-Not collected: Contacts, Photos, Health, Financial, Browsing History, Purchases, Advertising Data,
+Not collected: Contacts, Health, Financial, Browsing History, Purchases, Advertising Data,
 Audio Data (voice search audio is processed by Apple's speech recognizer and never stored or sent to us).
 
 ## Manifest coverage
@@ -33,6 +39,8 @@ Audio Data (voice search audio is processed by Apple's speech recognizer and nev
   used: UserDefaults (`CA92.1` app's own defaults, `1C8F.1` App Group defaults shared with the
   widget) and file timestamps (`C617.1`, cache freshness checks in `PhotoCache`/`IndoorMapService`).
 - Widget extension: own manifest (UserDefaults `1C8F.1`).
+- Mapbox Common/Core manifests cover SDK disk space (`E174.1`), system boot time (`35F9.1`),
+  and file timestamps (`C617.1`). No direct app/widget boot-time or disk-space API use found.
 - Third-party SDKs (MapboxMaps, GoogleSignIn, supabase-swift and their dependencies) ship their
   own manifests as SwiftPM resource bundles; Xcode merges them into the archive's privacy report.
   After the first archive run *Product → Archive → Generate Privacy Report* in Organizer and
@@ -44,5 +52,5 @@ Audio Data (voice search audio is processed by Apple's speech recognizer and nev
 - Location (always and when in use): "Kova Maps uses your location in the background to keep tracking your trip and reroute you if you drift off course while another app is open."
 - Microphone: "Kova Maps uses the microphone for voice search."
 - Speech recognition: "Kova Maps uses speech recognition to turn your voice into a search query."
-- Photos, camera, contacts, Face ID, tracking (ATT): not used, so no strings and no ATT prompt.
-- Background mode: `location` only (turn-by-turn). Review notes should say so.
+- Photos: PhotosPicker runs out of process and needs no permission string. Camera, contacts, Face ID, tracking (ATT): not used, so no strings and no ATT prompt.
+- Background mode: `location` and `audio` (turn-by-turn location updates and spoken guidance while locked/backgrounded). Review notes should say so.

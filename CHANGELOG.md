@@ -2,19 +2,1059 @@
 
 Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
+
 ## [Unreleased]
 
-### Category results — October 30, 2026
+## [1.0.0] build 79 - 2026-11-23
+
+- Place card: the close, favorite and share buttons over the photo work again, and the photo viewer's close button closes it.
+- Closing a place card leaves the map where it was instead of jumping away.
+- Indoor maps: rebuilt airport, mall and station floor plans for 43 venues, with only real floors, fuller store directories, search by kind ("coffee", "gate b22"), and a Report a Problem option.
+
+## [1.0.0] build 78 - 2026-11-23
+
+- Updated Settings, including navigation, notifications, offline maps and cache controls.
+- Expanded airport and indoor maps and filled in storefront labels in Explore.
+- Improved GPS replay, lane guidance, rerouting and camera alerts on iPhone and CarPlay.
+- Refined the Duo driving layout and restored its search-area switch.
+
+## [1.0.0] build 77 - 2026-11-22
+
+### Added
+- Toll gantries and plazas, NYC DOT traffic cameras with a live picture, camera alerts on CarPlay, sign-style camera markers.
+- Stop signs drawn as a STOP octagon, with an ALL WAY plate at all-way stops.
+
+### Fixed
+- During a trip the Mapbox wordmark and (i) sit in the screen's bottom-right corner on the Duo, not ~110pt in from it.
+- The road-name pill sits just above the trip bar instead of 50pt up, clear of the wordmark.
+
+## [1.0.0] build 76 - 2026-11-22
+
+### Fixed
+- CarPlay speed sign: the car screen kept the trip's first limit up for the whole drive (15 mph on SR-528 and I-4 in build 74, 43 in a later test) although every new limit was handed to it. Its hosting controller ignored later updates; the badge is now rebuilt whenever what it shows changes, and checked on every fix. Confirmed on an iPhone 17 Pro Max's CarPlay: 35, 45, 55 mph along the Orlando drive.
+- Indoor maps: the Overpass query asks for `out body geom` so multipolygon terminals and stations (JFK T5/T7/T8, Penn Station, Grand Central and others) come back with their outlines, and a relation member with a blank role counts as outline (Penn Station). Bundled and CDN cells still need rebuilding with the fixed script. Found by the Android thread.
+- Speed limit: optional field diagnostics (`KovaSpeedDiag` launch default or `KOVA_SPEED_DIAG=1`) write Documents/speed-diag.log on test phones.
+
+## [1.0.0] build 75 - 2026-11-22
+
+Found on build 74's Florida CarPlay drive.
+
+### Fixed
+- Speed limit: the sign no longer freezes when location fixes are rejected. Build 74 kept the airport's 15 mph up on SR-528 and I-4 for the whole drive. An unconfirmed limit now comes down after 45 s even while fixes are unfit to judge by, and fixes matched to the route are taken up to 100 m accuracy.
+- iPhone Duo: the "Search area" chip on the search page is a working switch between around this map and near you (it was a label that looked like a button).
+
+## [1.0.0] build 74 - 2026-11-22
+
+/collab round 9 on build 73 (Sol 8/8/9, Astra 8/8/9).
+
+### Fixed
+- Lanes: no lane arrows borrowed from a separate junction just before the turn; the OpenStreetMap fallback only takes a road that actually reaches the junction, never a parallel frontage road.
+- Speed limit: the sign takes the road under the car. A neighbouring road with a better data source no longer wins, the live OpenStreetMap lookup picks the nearest road (the bigger one only at a junction), and the NYC lookup searches 20 m instead of 60 m.
+- Tests: five regressions for these cases.
+
+## [1.0.0] build 73 - 2026-11-19
+
+/collab round 8 on build 72 (Opus 9/9/8.5, Fable 8.5/9/8.5; Sol and Astra stopped at their usage limit, partial notes taken).
+
+### Fixed
+- Lanes: OSM is not asked for a turn worked out from the geometry, so one Mapbox failure there is retried instead of storing an empty answer that hid the junction for 30 days; the geometry identity covers 400 m back and 500 m on by distance, with the pivot's place in that window, and is safe on an empty route; a load takes its identity first, and clearing voids a disk read still out.
+- Tests: OSM not asked for derived turns, fingerprint ignores changes far from the junction, the sparse S-curve test now fails on the old next-vertex pick.
+
+## [1.0.0] build 72 - 2026-11-19
+
+/collab round 7 on build 71 (Sol 8/8/8.5, Astra 8/8/8.5, Opus 8.5/8.5/8, Fable 8.5/8/8).
+
+### Fixed
+- Lanes: a load holds an identity checked after the disk read (hit or miss), voided by geometry changes, resets and clears; obsolete answers are never stored; a stored answer is used only if today's route leaves the junction the same way to within 6 m (150 m on), so a shallow fork's other arm never reuses it; OSM with a geometry-derived turn shows no strip (Mapbox only for those steps); the geometry identity covers just the stretch the trace reads, so a match swapped in far ahead does not blank the strip; request gaps use uptime, so a clock set back cannot block lookups.
+- Speed limit: a lookup from the car's position pays a jump's owed re-ask, so a valid one is not cancelled at the end of the cooldown.
+- Tests: future-stamped fix, second jump inside the cooldown, clock-fault recovery expiring on time, reset clearing jump state, a real sparse S-curve, OSM derived turns lighting nothing, shallow fork arms getting different keys.
+
+## [1.0.0] build 71 - 2026-11-19
+
+/collab round 6 on build 70 (Sol 7.5/7.5/8, Astra 7/7/8, Opus 8/7.5/8, Fable 8/7.5/8).
+
+### Fixed
+- Lanes: a request still out when the route's line changes is cancelled, and only the request that owns the slot, for the line still on show, can publish; the geometry identity covers every point; the cache key holds the way out near and far and the turn as worked out (v3), so fork arms that run side by side stay apart; the side and approach points are interpolated at exact distances; OSM with a geometry-derived turn lights only unmistakable paint ("keep on" lights nothing, a slight bend only slight or merge lanes on that side).
+- Speed limit: a jump owes a fresh lookup that is paid when the 10 s cooldown ends; recovery from a clock fault reopens lookups and clamps dates set under the bad clock; reset clears jump state.
+
+## [1.0.0] build 70 - 2026-11-19
+
+/collab round 5 on build 69 (Sol 7/7/8, Astra 7/7/8, Opus 7.5/7.5/8, Fable 8/8/8).
+
+### Fixed
+- Lanes: the pass cut-off no longer lets a dense return pass back into the window (regression in 69); no trace means no lanes from any source (no OSM guess from the car's course); the side of an unlabelled exit comes from the road 60 m on, not the 200 m chord, with a 4 degree band, and "keep on" lights only lanes that carry on; OSM understands the derived names; new geometry for a step clears what was worked out for the old line; the in-flight slot is held by a token; a stale marker is cleared only by its own request.
+- Speed limit: fixes over 10 s old or 5 s in the future by the clock are not used; recovery from a future-stamped fix invalidates earlier answers; a jump needs more than 30 m (and both fixes' uncertainty), and re-asks at once at most every 10 s.
+- Car: your speed is converted for the unit on show, so a unit change never shows 60 mph as 60 km/h.
+
+## [1.0.0] build 69 - 2026-11-19
+
+/collab round 4 on build 68 (Sol 7.5/7.5/8, Astra 7.5/7/7.5, Opus 7/8/7.5, Fable 7.5/8/7.5).
+
+### Fixed
+- Lanes: Apple names no maneuver for gentle exits and forks, so the side comes from the route's own bend there (exit lanes were being dropped in build 68); each lit lane is checked against the turn on its own; navigation's index disagreeing with the geometry gives no lanes rather than a guess; the window stops at another pass judged on segments; a stale strip is marked for refresh when shown, a refresh is never cancelled and restarted mid-flight, and stale state clears on a step change; the car reads the route and its index together; the memo follows new geometry.
+- Speed limit: only a taken fix may confirm a limit or start a lookup; every impossible jump invalidates earlier answers and asks again at once; a future-stamped fix cannot freeze expiry; the car publishes the number and its unit together; unchanged values are not reassigned.
+
+## [1.0.0] build 68 - 2026-11-19
+
+/collab round 3 on build 67 (Sol 7/6.5/7, Astra 7/6.5/7, Opus 7.5/7/7, Fable 7.5/8/7).
+
+### Fixed
+- Lanes: the junction comes from navigation's own route index for the maneuver, and the trace stops where the route returns to the junction, so another pass is never used; lit lanes must point the maneuver's way (straight lanes borrowed from a node before a left turn are dropped; ramps and forks accept same-side and straight; roundabouts and U-turns exempt); a stale strip whose refresh failed retries after its wait; the trace and key are worked out once per maneuver with flat-earth distances, no route walk per fix; the phone only shows lanes loaded for the current step.
+- Speed limit: a late answer keeps the time it was asked and is judged by the same rule as the sign; fixes not newer than 0.2 s are ignored; a GPS jump no longer clears the sign but invalidates answers asked before it; standing still uses the fix's speed; the 60 s rule needs 200 m; the car confirms from the prefetched table every fix while a live lookup hangs.
+- Car badge: right-aligned so muting does not shift the sign; the mute icon stays white.
+- Tests: speed-limit expiry with a stepped clock (stopped, highway, out of order, jump), lanes for the right pass, fork arms, straight-for-left dropped.
+
+## [1.0.0] build 67 - 2026-11-19
+
+/collab round 2 on build 66 (Sol 7/6/7, Astra 6.5/6/7, Opus 7/7/7, Fable 7/7/6).
+
+### Fixed
+- Lanes: the junction is found by distance along the route, so a route that passes straight through first or loops back picks the right pass; the way out is measured 200 m on, and the maneuver is in the cache key, so the two arms of a highway fork never share lit lanes; a lit strip that only turns the other way from the maneuver is dropped; a divided junction can take lanes from its entry node, never one after it; a Mapbox failure plus OSM "nothing" is not stored; lanes with none lit are inconclusive; cancelled lookups do not back off; stored arrows show even while a refresh is backing off; the old junction's arrows clear on a step change before any wait.
+- Speed limit: the fix's accuracy, speed and time are kept; steps are judged by plausible speed, not a 150 m cap; standing still does not count as driving; cleared after 400 m and 25 s unconfirmed (or 60 s moving), so braking does not clear it; a new request supersedes the old at dispatch, and clearing no longer throws away a fresh answer on its way.
+- Car: the muted icon sits beside your speed, so the badge does not grow, and VoiceOver says "Voice muted".
+
+## [1.0.0] build 66 - 2026-11-19
+
+/collab round 1 on build 65 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5, Fable 5.2).
+
+### Fixed
+- Lanes: the cache key holds the way in and out of the junction, so another turn there never reuses these lit lanes; only the junction's own intersection counts (no borrowing a neighbour's lanes); the first visit on a route that loops back; one fallback, failures back off 30 s then 2 min; Mapbox "no match" counts as a failure, not "no lanes"; endpoint-only waypoints; Mapbox's preferred lanes used when given; 300 m after the junction so exit ramps match as ramps.
+- Speed limit: cleared after 400 m or 25 s of driving with no confirmation, counted by driven distance, checked on every fix even while a lookup hangs; a late answer cannot overwrite a newer one.
+- Car: mute sits with Add Stop, away from End, and a muted voice shows a small speaker icon over the speed sign.
+
+## [1.0.0] build 65 - 2026-11-19
+
+### Changed
+- Lane arrows come from Mapbox (matched on the route around each junction), with OpenStreetMap only as a fallback. The free Overpass server was not answering, so no lanes showed on build 64.
+- Car: speed sign back in its stacked spot; the mute button moved to the top bar beside End, leaving three map buttons so the sign has room.
+
+### Fixed
+- A speed limit not confirmed for 400 m is taken down instead of staying up (the airport road's 15 stayed on for miles of the 528 on build 64).
+
+## [1.0.0] build 64 - 2026-11-19
+
+### Fixed
+- Car: your speed sits beside the speed limit sign instead of under it, so it no longer touches the map buttons.
+
+## [1.0.0] build 63 - 2026-11-19
+
+### Changed
+- Lane arrows go up half a mile before a junction at highway speed (45 mph and up), a quarter mile in town; once up they stay until the turn even if you slow for the exit.
+- Car lane row: bigger arrows filling Apple's 120x18 lane-row size, with the lanes to use on a light pill.
+- Phone lane bar: much larger arrows, Google-style blue highlight on the lanes to use.
+
+## [1.0.0] build 62 - 2026-11-18
+
+Lane review rounds 2 and 3 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5, Fable 5.2).
+
+### Fixed
+
+- **The lane row fits Apple's 120 x 18 point space** with each lane's arrows scaled to its own cell; junctions over eight lanes show the turn card alone.
+- **The lane row holds steady:** on within 400 m, off past 450 m; kept when "Then" changes; kept when a refresh is refused; the turn card's distance never jumps back.
+- An Overpass answer that reports a timeout is not saved as "no lanes".
+
+## [1.0.0] build 61 - 2026-11-18
+
+Lane review round 1 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5, Fable 5.2).
+
+### Fixed
+
+- **Lanes show as Apple's lane row** (a second card under the turn, arrows only, sized to fit), not as a small picture on the turn card; the turn card's distance keeps counting down.
+- **Lanes belong to their own turn:** a lookup for the junction just passed never labels the next one; lane state resets with each trip; a refused lookup is tried again.
+- The lane row never covers the "Arrived" card. The Dashboard card's route line uses the new colours.
+
+## [1.0.0] build 60 - 2026-11-18
+
+Compared with Google Maps and Apple Maps on the CarPlay Simulator down the Turnpike (2026-11-18).
+
+### Changed
+
+- **The route line looks like Google's:** a brighter blue with a dark outline nearly twice as wide, so it reads as sitting on your side of a divided road.
+
+### Added
+
+- **Lane arrows on the car's turn card.** Within 400 m of a junction OpenStreetMap has lane markings for, the car shows the lanes under the turn, the ones to be in bright and the rest dimmed, as Google's and Apple's car maps do.
+
+## [1.0.0] build 59 - 2026-11-18
+
+Builds 57 and 58 on the CarPlay Simulator: the Dashboard card's Home and Favorites buttons still do nothing, and the phone's logs show no Kova activity at the tap. This build logs each step of that path (tap received, link opened and its result, the car's screen receiving the link, the car controller taking the shortcut) to find where it stops.
+
+## [1.0.0] build 58 - 2026-11-18
+
+CarPlay review round 4 (Opus 5.5, Fable 5.2).
+
+### Fixed
+
+- **"Drive Home" on the phone's widget opens directions home**, as the Siri shortcut does (it opened Kova to the plain map).
+- **The car's map waits for Kova's screen to come forward** before drawing, even when the Dashboard's link arrives first, so two Kova maps never draw at once.
+- A Dashboard button that fails to bring Kova forward is logged; the widget stops offering Drive Home when no favorites load.
+
+## [1.0.0] build 57 - 2026-11-18
+
+Build 56 on the CarPlay Simulator: **Kova's Dashboard card works** (Kova's map in the Dashboard's map slot, Home and Favorites beside it; tapping the map opens Kova). Its Home button did nothing visible.
+
+### Fixed
+
+- **The Dashboard card's Home and Favorites buttons open Kova on the car** and show the trip home or the saved places. They now open Kova's own link (`kovamaps://`), the way Apple's CarPlay navigation sample brings its main screen up.
+
+### Added
+
+- **The Kova widget offers "Drive Home"** when there's no trip (with a Home saved), on the phone and on CarPlay's widget screen; a tap in the car opens Kova with the trip home ready.
+
+## [1.0.0] build 56 - 2026-11-18
+
+CarPlay review rounds 2 and 3 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5 at 8.5 to 9; Fable 5.2's round 2 must-haves in).
+
+### Fixed
+
+- **Kova's car map starts off the window when it connects behind the Dashboard**, so two Kova maps never draw on the car at once; both maps are re-sized when they come back on show.
+- **A delayed Home tap on the Dashboard card is given up** when the driver picks anything else first.
+- **The close view holds through the last turn of a trip** too, and a new trip doesn't inherit the last one's turn hold.
+
+## [1.0.0] build 55 - 2026-11-18
+
+CarPlay review round 1 (GPT 6.1 Sol, GPT 6 Astra, Opus 5.5).
+
+### Fixed
+
+- **Only one Kova map draws on the car.** The car's main map comes out of the window and its glide pauses while the Dashboard (or another app) is in front, and a trip started from the phone in that state waits paused.
+- **The Dashboard card shows the trip's route line**, and stays on show under Siri, calls and notifications.
+- **Home and Favorites on the Dashboard card** wait for the car's map (and, for Home, a location fix) instead of being lost; a tap more than 30 seconds old is dropped.
+- **Zoom:** a new trip starts from the automatic zoom; the zoom-in for a turn never comes closer than 15 seconds of road, so highway step changes don't pull the map in.
+- **The close view holds through a turn** (6 s or so after the step moves on) instead of pulling out mid-corner.
+- The Dashboard card's map waits off the window if the card connects while Kova's full map is in front, and the phone's map keeps to the car's frame rate while the card draws.
+
+## [1.0.0] build 54 - 2026-11-18
+
+### Fixed
+
+- **Kova's CarPlay Dashboard card.** Build 53 on the CarPlay Simulator never showed Kova's map on the Dashboard: the setting that turns it on sat outside the scene section of Info.plist, where CarPlay looks for it, and the card's connect and disconnect methods now carry the exact Objective-C names CarPlay calls (they are optional, so a mismatch fails silently). The card logs when it connects.
+
+## [1.0.0] build 53 - 2026-11-18
+
+On a drive down Florida's Turnpike (build 51) the route and the dot were drawn on the carriageway coming the other way: a picture that tells a driver to cross into oncoming traffic. Routes come from Apple and are drawn on Mapbox's map, which is built from different road data; on a 2.4 km stretch near US-27 Apple's line runs 20 m to the left, on Mapbox's other carriageway. Reviewed over six rounds by GPT 6.1 Sol, GPT 6 Astra, Opus 5.5 and Fable 5.2 (final: 8.5 to 9 on correctness, smoothness and polish).
+
+### Fixed
+
+- **Driving routes are drawn on the map's own roads.** Each route is walked over Mapbox's road graph (Map Matching), which knows which way each carriageway runs, so the line and the dot are on the side the car is on. Every stretch is checked against Apple's (distance, order, turns, length, detours, joins) and kept as Apple's where it doesn't pass; stretches that got no answer are tried again quietly during the trip. On the Turnpike stretch: 18.5 m off before, 0.0 m after. Orlando to Miami (378 km) is fully matched in under 3 s. Can be switched off from Kova Tower (`route_road_matching`).
+- **The route line is as wide as the road it is on** at every zoom, as Google's and Apple's are, instead of a fixed thread.
+- **The Mapbox logo and info button sit bottom right during a trip**, clear of the road ahead and the recenter button.
+
+## [1.0.0] build 52 - 2026-11-18
+
+### Added
+
+- **Kova on the CarPlay Dashboard.** The CarPlay home screen can show Kova's map card, as it does Apple Maps', with Home and Favorites shortcuts. The car sets the card's size. The card's map is kept light (flat, 30 frames a second, off the screen when the dashboard isn't showing).
+- **Zoom on the car during a trip.** + and - are back beside the overview and voice buttons; the zoom you pick holds for the trip.
+
+### Changed
+
+- **The car's map comes in close for a turn**, as Apple's does: down to about 250 m of road ahead at the turn, back out once it's behind. The browse map zooms one step closer than before.
+
+## [1.0.0] build 51 - 2026-11-17
+
+Round 15 review fixes (GPT 6.1 Sol, Opus 5.5, GPT 6 Astra).
+
+### Fixed
+
+- **A parked car's map rests.** A fix with no speed (indoors, not from GPS) kept the car's browse glide chasing GPS wander, redrawing the map every frame while parked. No speed now counts as stopped.
+- **The car's map keeps its framing when its safe area changes.** A route preview or overview refits with room for the card; the browse map takes the new insets without a jump.
+- **A guide opened on the phone while a car is connected has its map.** The phone's map comes back for a guide, and a guide or a picked place opens on itself, not on your location.
+- The speed under the car's limit sign has a near-solid backing, so map labels no longer show through it.
+
+## [1.0.0] build 50 - 2026-11-17
+
+### Fixed
+
+- **The blue dot glides on the car's browse map.** With no trip, the dot was placed at each GPS fix and the map eased after it for 0.4 s, so the dot jumped ahead once a second and then sat still. It now moves every frame, as it does during a trip.
+- **Zoom on the car's browse map stays where you put it.** Each fix reset the zoom to 15, undoing + and - within a second.
+
+## [1.0.0] build 49 - 2026-11-16
+
+Build 48 froze on a real car screen a few seconds after Kova opened (iPhone on iOS 27.3 beta 1), and CarPlay dropped. No Kova crash was recorded; Apple's CarPlay daemon (carkitd) was overloaded at the time. On the desk CarPlay Simulator over a cable, build 48 did not freeze in about 10 minutes of browsing and simulated driving.
+
+### Fixed
+
+- **Only one map draws while a car is connected.** The phone took its map away only during a car trip; browsing or previewing on the car, both maps drew at once, which is what froze the car before. The phone now says "Kova is on your car's screen", as Apple Maps does, with search still there and a Show Map on iPhone button.
+- **The car's map is back to build 47's load.** Build 48's building shapes on the car pulled in a second full set of Mapbox street tiles and always ran; they now sit behind the car screen detail setting (off by default), as the trees do.
+- A failed-stop notice from one car trip no longer shows on the next. A building tile that fails to read is tried again.
+
+
+### Added
+
+- **The routes not chosen are drawn grey in the car's trip preview,** under the chosen one, and the button reads "More Routes", as Apple's does.
+
+### Data
+
+- **Posted speed limits for seven more Florida places,** about 87,000 streets: Pasco County, Clay County, Clearwater, Palm Bay, Gainesville, Fort Lauderdale and Martin County's maintained roads.
+- **New York's trees** finished loading and are on the file host (78,716 tiles).
+
+### Held back
+
+- **The added Florida houses are switched off** (`BuildingFootprintService.isEnabled`). 3.2 million buildings from Overture's open set were put on our file host as "the houses Mapbox lacks", chosen as those whose source is not OpenStreetMap. Checked against Mapbox's own street tiles, Mapbox already draws most of them: 95% of ours in Mascotte, 90% in North Port, 79% in Haines City, 66% in Lehigh Acres. Drawn as well, a house was two boxes flickering through one another. The code and the files stay; the files need cutting down to what Mapbox really lacks before this is turned on.
+
+### Fixed
+
+Found by Claude Opus 5.5 reviewing everything since build 47 (7.5, 7.5, 7 before these).
+
+- **The car's buildings kept their day colour at night.** Day to night is a setting of the same Mapbox style, not a new one, so nothing told our layers to recolour: pale glowing shapes on the night map until the next tile.
+- **In town the car showed Mapbox's buildings in 3D and ours flat beside them.** Ours now hand over from flat to standing over the same stretch of zoom.
+- **Every retry re-sent every house to the map.** With a neighbouring tile failing (offline), 12,000 buildings were handed over again each minute, unchanged. Nothing is sent unless the set of tiles changed.
+- **The phone and the car each downloaded and held the same tiles.** One shared store, and a 50 MB cache on disk of its own.
+- **A refused request emptied a town for the session.** Only "no such file" means there is nothing to add; anything else is tried again.
+- **Pinching across one zoom level tore the houses down and rebuilt them each way.** Fetched from close in, dropped only from well out.
+- **Houses given a height of a metre or two were slabs on the ground;** none is drawn under 3 m.
+- **The car's flat shapes started at zoom 13,** where a house is a pixel: now 14. They also stay above the green ground, and sit behind the same remote switch as the trees.
+- **Offline with a stop dropped, the phone no longer said it was offline** or tried the route again when the network came back.
+- **A preview that arrived after a trip had started on the phone replaced the trip on the car;** the list of previewed routes was never emptied.
+- **"Turn left onto Exit 7 Rd" was read as exit 7.**
+- **A place picked from the car while the arrival card was up did nothing.** The card is closed and the preview shown.
+- **There was no way off the car's trip preview but to start the trip.** A Cancel button takes the card and the lines away.
+- **A stop added while off the route with no signal** was said as a failed stop only; the phone also says it is offline and tries again.
+- **Each day-to-night change on the car handed every house to the map again;** only the colour changes now.
+- **A stop that could not be added was only spoken on the phone;** with the voice muted there was nothing. A short notice shows as well, and says so when the reason is being offline.
+- **A slow answer to an earlier tap put its preview up after a newer one, or after Cancel.** Only the newest ask is answered.
+- **The car's preview framed the chosen route only,** so a bypass could run off the screen and the map moved when it was picked. It frames every route on offer.
+- **The short form of an exit card dropped the number** ("I-4 E"); it is "Exit 259".
+- **Directions asked for from the arrival card came up after the trip was ended by hand.** Ending a trip, from the car or the phone, drops them.
+- **The failed-stop notice lay over the lanes, a camera alert or the offline line,** and one left up at the end of a trip opened the next. It is a row under them, and ends with its trip.
+- Import scripts: a building on the seam between two fetch boxes was dropped from both, and a tile on the seam kept only the last run's half.
+
+## [1.0.0] build 48 - 2026-11-15
+
+Build 47 was scored 8.5, 8.5 and 8.5 (correctness, smoothness design, polish) by all three reviewers, GPT 6.1, Claude Opus 5.5 and GPT 6 Astra, with no must-haves left, and was made the public build (Kova Beta).
+
+### Added
+
+- **Building shapes on the car's map.** Apple's and Google's car maps show them while driving; Mapbox's own appear only from about zoom 15 and the car's driving view sits below that, so ours showed roads over bare ground. The same buildings are drawn flat under the roads from zoom 13 and fade out where Mapbox's 3D ones take over (`MapboxBuildingShapes`).
+- **Up to three routes in the car's trip preview,** with a Routes button, as Apple's and Google's offer. The one picked is the one drawn and driven.
+- **Exit numbers on the car's turn card:** "Exit 259 · I-4 E", "Exit 12 · Tampa".
+
+### Fixed
+
+- **On the phone, a stop that could not be added was dropped without a word** when it happened at arrival, or said as "Couldn't find a new route". It is said as what it is.
+
+
+## [1.0.0] build 47 - 2026-11-15
+
+Build 46 was run on Apple's CarPlay Simulator from the iPhone Duo (every frame changed, 19% of a core, a stop added from the car rerouted the trip) and scored the same by all three reviewers: correctness 8, smoothness 8.5, polish 8.5. They named the same two correctness faults.
+
+### Fixed
+
+- **A route worked out before a stop was passed could be put in place after it** (a faster-route offer accepted late, or a reroute that came back late). It still went through the passed stop, and when the car reached that stop's place on it the next stop was counted as done and dropped from the trip. Passing a stop now counts as a change to the trip (`itineraryRevision`), which withdraws such an offer; and a reroute whose stops changed while it was out is not adopted but asked again.
+- **A stop still waiting for a route when the car arrived disappeared without a word.** The driver is told it was not added.
+- On the phone, a reroute failure after arriving no longer says "Continuing on the current one", and a new trip no longer inherits the old trip's "already said so" flag.
+
+
+## [1.0.0] build 46 - 2026-11-15
+
+Build 45 was scored by three reviewers: GPT 6.1 (8, 8.5, 8.5), Claude Opus 5.5 (8, 8.5, 8.5), GPT 6 Astra (7.5, 8.5, 8.5). Smoothness and polish are at the 8.5 bar with all three; this build is their correctness lists, which agreed.
+
+### Fixed
+
+- **A faster-route offer worked out while a stop was being added could still be taken,** dropping the new stop. An offer is tied to the state of the stops when it was asked for (`itineraryRevision`), checked when the answer comes back and again when it is accepted.
+- **With one place on the trip twice, a failed stop took off the wrong one.** Each stop keeps its identity through the whole itinerary.
+- **A stop waiting for a route stayed pending after the trip ended or arrived,** and one picked after arriving went onto the trip with nothing to route it. Pending stops are settled at arrival and at the end, and a stop is refused, with a word, when there is no trip to add it to.
+- **A reroute left waiting by a trip that had been replaced rerouted the new trip** (build 45), saying "Rerouting" and replacing the route just chosen. A waiting request runs only for the trip that asked.
+- **The trip was still saved under the mode picker's mode on every fix,** and speed limits, camera alerts and lane hints followed the picker. All of it follows the trip.
+- **A reroute while the phone's map was out of view skipped saving the trip and updating the Live Activity** (build 45, which released the screen's hooks when it left view). The hooks stay in place, one slot each.
+
+
+## [1.0.0] build 45 - 2026-11-15
+
+Build 44 was run on Apple's CarPlay Simulator from the iPhone Duo (300 of 300 frames changed, 19% of a core, a stop added from the car through the shared rerouter) and scored by three reviewers: GPT 6.1 (7.5, 8.5, 8.5), GPT 6 Astra (7.5, 8.5, 8), Claude Opus 5.5 (8, 8, 8). All three called the shared rerouter the right structure and named the same remaining faults.
+
+### Fixed
+
+- **A stop added to a new trip while the old trip's reroute was still out was never routed.** The stale answer threw the waiting request away with it. What was asked for meanwhile now runs, whichever trip asked.
+- **The same place added twice was treated as one stop.** Each added stop has its own identity, and is confirmed or taken back once.
+- **A new route was saved under the mode picker's mode, not the trip's** (a drive started from the car, picker on Walking, came back after a relaunch as a walk), and the picker also switched off traffic refresh and faster-route checks for such a trip.
+- **A faster-route offer could be accepted after the trip or its stops had changed,** putting the old trip's road under the new one. Offers carry their trip and stop count and are withdrawn when either changes.
+- **A bicycle trip on the phone lost its frame-by-frame route line** (build 44).
+- **An expired speed came back** when the car's map was recentred. It shows only while fixes are arriving.
+- **Off the route with no signal, the car put up an alert every fifteen seconds.** It says so only when a stop had to come off.
+- **A stop added before the first fix vanished without a word.**
+- **After leaving the route, the car kept the name of the road it had left.** It takes the new road's from the first step, or shows none.
+- The phone's screen releases its hooks into the rerouter when it goes away; the rerouter no longer holds the trip in a way that could outlive it.
+
+
+## [1.0.0] build 44 - 2026-11-15
+
+Build 43 was run on Apple's CarPlay Simulator from the iPhone Duo (every frame changed across a 100 second drive; the "Then" line, the short-trip preview, car search and the car's reroute all seen working; the arrival card not reached) and scored by three reviewers: GPT 6.1 (7.5, 8, 8.5), GPT 6 Astra (7.5, 8, 8.5), Claude Opus 5.5 (7.5, 8, 8). All three said correctness would not reach 8.5 by patching, and named the same smallest structural change: one place that reroutes a trip.
+
+### Changed
+
+- **A trip in progress gets its new routes from one place** (`TripRerouter`, owned by the trip). The phone's screen and the car each used to reroute for themselves, and every review round found a new fault where they met. There is one request at a time; a request that arrives while one is running waits and runs after it; each knows the trip it was for and the stops it carried, and commits or takes back only those; nothing is applied once arrived. Both screens use it, so a reroute from the car has the same settings, blocked roads and traffic colours as one from the phone. Tested with a stand-in for the route service: a stop added mid-reroute is routed, a failure takes off only its own stop, an answer for a replaced trip is dropped.
+- **A trip knows how it is being made** (`NavigationViewModel.travelMode`, set at the start). Reroutes use that, not the mode picker; a bicycle trip is no longer taken for a drive by the car.
+
+### Fixed
+
+- **A stop added while a reroute was running was never routed through,** and showed up as a detour at some later reroute.
+- **A new trip started over an old one on the car ran on the old trip's session,** which was never finished; started from the car during an arrival, it had no turn card. A different trip now gets a new session.
+- **The speed worked out from fixes wobbled** (2.4, 3.0, 2.4 at a steady crawl) and dropped to zero at ten fixes a second. It is measured over the last few seconds of fixes; tested steady at one and ten fixes a second.
+- **The speed stayed on the car's map after fixes stopped** ("25 mph" for a minute in a parked car, seen on the car screen). It is taken down after three seconds without one.
+- **The road name went blank after every reroute** (build 43) for the rest of that road.
+- **A dot ahead of a stopped car crept backward for up to half a minute.** It starts again from the car beyond 15 m, and closes smaller gaps at up to 3 m/s.
+- A faster-route offer worked out for one trip could be shown on the next.
+
+
+## [1.0.0] build 43 - 2026-11-15
+
+Build 42 was run on Apple's CarPlay Simulator from the iPhone Duo (448 of 449 frames changed, 20% of a core; with fixes cut for 20 seconds the picture kept moving and the dot stayed on the route) and scored by three reviewers: GPT 6.1 (7, 7.5, 7.5), GPT 6 Astra (7, 7.5, 7.5), Claude Opus 5.5 (6.5, 7.5, 7.5). None counted lane guidance or junction pictures against it. Their must-have lists for 8.5 overlapped almost entirely; this build is those lists.
+
+### Fixed
+
+- **A trip started within ten seconds of arriving was ended by the arrival timer** (build 42), and had no turn card until then. The arrival belongs to the trip that arrived (`NavigationViewModel.tripGeneration`).
+- **"Rerouting" straight after "You have arrived".** Pulling into the car park is off the route. Nothing reroutes once arrived.
+- **A late reroute answer was treated as a failure on the trip that replaced it** ("Couldn't find a new route"), and one to the same destination was applied. Routes are applied only to the trip they were asked for, and a stale one is dropped without a word.
+- **A bicycle trip could be rerouted as a drive.** The trip's own mode is kept; only a trip the car started is taken to be a drive.
+- **A stop that failed to route stayed on the trip when the phone was doing the rerouting.** It comes off again whoever reroutes (`rollBackPendingStop`).
+- **Clearing the car's search box let the search before it refill the list.**
+- **A crawl with no speed in the fixes read as standing still** (build 42). Speed is measured against a fix two seconds back and against the worse of the two fixes' uncertainty; with neither speed nor clear movement the last speed fades out.
+- **After a tunnel, a dot far ahead of a stopped car backed up for a minute and a half.** It starts again from the car and glides over.
+- **A jump lost its glide, and a glide in progress could sweep across a later jump.**
+
+### Changed
+
+- **"Then" shows only when the two turns are close together** (300 m of road between them), not when this turn is near and the next is miles on. It comes on under 300 m and goes off over 400.
+- **The road name is cleared when it is not known,** where the last road's name used to stay up.
+- The trip preview no longer says "via via".
+
+
+## [1.0.0] build 42 - 2026-11-15
+
+The bar for this work is now 8.5 out of 10 from every reviewer on correctness, smoothness and polish. Build 41 was scored by three: GPT 6.1 (7, 7, 7), Claude Opus 5.5 (7, 7, 6.5) and, new this round, GPT 6 Astra (6, 6.5, 7). Each gave an ordered list of what would take its own score to 8.5. This build is the must-haves the lists share, and the bugs the newcomer found that three rounds had missed.
+
+### Fixed
+
+- **A drive started from the car could be rerouted as a walk.** The phone's reroute used whatever the mode picker was last left on, and a trip started from the car never sets it. It uses the trip's own mode now, and an answer that arrives after the trip has ended and another begun is dropped.
+- **Two places with one name in the car's search both led to the first.** Each row carries its own place. A slow earlier search can no longer overwrite a later one's results.
+- **A stop that no route could be found through stayed on the trip** and came back at the next reroute. It is taken off again.
+- **A trip started from the car did not ask to keep fixes coming with the phone locked.**
+- **The car's reroutes and added stops ignored the toll and highway settings.** They go through the same service as the phone's.
+- **Each of the trip's callbacks has its own owner token,** so a disconnecting car clears only what it installed.
+- **Matching a point to the road measured the error to one place and returned the distance of another** (build 41), which could move the dot 120 m in a step after a tunnel.
+- **Speed worked out from fixes counted GPS jumps as driving.** Only movement larger than the two fixes' own uncertainty counts, up to 60 m/s.
+- **The turn card showed the whole trip's time** beside the distance to the turn.
+
+### Changed
+
+- **The dot's motion is one small tested unit** (`RouteDotMotion`): a moving car, a stopped one, and one whose fixes have stopped. It coasts at full speed for 1.6 seconds without a fix and comes to rest by 5 (it used to stop dead at 1.6); stopped, it holds against GPS wander and comes back if it overshot; its speed is eased over a quarter second; it joins the road from elsewhere in a half-second glide where it used to appear there. Tests cover no reversal, coming to rest in a tunnel, no jolt, and the stopped cases.
+- **Arrival stays on the card for ten seconds** ("Arrived at ..."), as Apple's and Google's do. The screen used to go back to a bare map the moment the car was within 30 m.
+- **The next turn but one is shown** when it follows within 300 m (CarPlay's "Then").
+- **The road being driven is given to the car** for its own display.
+- **The trip preview** says "via" the main road, no longer repeats the time, the distance or the place's name, and frames the route clear of the bar and the buttons.
+- Back from the whole-route view the map turns round quickly. The speed under the limit sign is larger.
+
+### Not done from the lists
+
+- Lane guidance and junction pictures (the route source gives none), route alternatives in the preview, exit numbers on the turn card, and moving voice and rerouting out of the screens into one trip service.
+
+
+## [1.0.0] build 41 - 2026-11-15
+
+Build 40 was run on Apple's CarPlay Simulator from the iPhone Duo and reviewed a third time by GPT 6.1 and Claude Opus 5.5.
+
+On the car screen: every frame changed across 30 seconds of the Florida drive and 44 seconds through Carmel, Indiana (a trip started by typing on the car's own keyboard, on a route with roundabouts); the whole-route view kept the dot moving and eased back; unplugging dropped Kova to 1% of a core and replugging resumed the trip; the car rerouted itself when the drive left its route. Load 21% of a core on the highway, 29% in town.
+
+Both reviewers: correctness 6, smoothness design 6, polish 7, and "ship, with these fixes". The fixes they both named are below.
+
+### Fixed
+
+- **Unplugging the car could leave the phone with no voice and no rerouting** (new in build 40). The car handed the trip's callbacks back on disconnect, without checking they were still its own. Opened after the car connected, the phone's screen had replaced them, and the car then cleared the phone's. The trip now records who installed them (`NavigationViewModel.callbackOwner`) and the car clears only its own.
+- **The dot's speed lurched on each fix, and it could still step backward.** Build 40 closed on its target with a 0.18 second lag, so a fix that disagreed by two metres swung the dot's speed by eleven metres a second; a fix more than 25 m behind pulled it back; and with fixes stopped (a tunnel) it crept on and snapped back, over and over. The dot now moves at the car's speed plus a correction spread over about a second, between zero and 1.6 times the car's speed, so it cannot reverse; a stale fix stops carrying it on; only a jump of more than 40 m moves it at once.
+- **A stopped dot stayed wherever it had got to,** even ahead of the car. It closes on the fix.
+- **No speed in a fix was read as stopped** below 11 mph, which froze the dot in crawling traffic on a phone that reports none. The speed the fixes imply is used from walking pace up.
+- **A trip started at a standstill could face the wrong way** until the car moved. It faces along the road ahead.
+- **Back from the whole-route view the zoom took about seven seconds to finish.** The quick settle is held until it lands.
+- A trip change queued at disconnect could still reach the car's templates; "East West Expressway" was shortened to "East W Expy".
+
+### Known, not fixed
+
+- A reroute made by the car (phone's screen never opened) uses Apple's directions without the toll and highway settings, and without traffic colours.
+- Coming back onto the route after being off it, the dot is put on the road in one step.
+- After the whole-route view the map can take up to three seconds to turn back to heading-up.
+
+
+## [1.0.0] build 40 - 2026-11-15
+
+Build 39 was run on Apple's CarPlay Simulator (the picture changed on every one of 240 recorded frames, 19% of a core) and reviewed a second time by GPT 6.1 and Claude Opus 5.5. Both found that build 39's own change to hold the dot on the road was wrong on curves, and both proposed the same replacement. Ratings of build 39: correctness 6 and 6, smoothness design 6 and 5, polish 7 and 7.
+
+### Fixed
+
+- **On a curve the dot's prediction could run backward, and the map could swing toward it.** Build 39 rounded the path ahead and put the dot on its nearest point each frame. The rounded path's second point can lie behind the car, so the prediction walked back before going forward; and the nearest point can be behind the dot or across a roundabout. The dot is now moved by distance along the road (`MeasuredPath`): it eases toward where the car should be, slows when a fix lands behind it, and never reverses. The path starts two points behind the car so the corner it is in is rounded exactly as the drawn line is. The map's bearing is the road's own direction from just behind the dot to a little ahead.
+- **Off the route with the phone's screen never opened, nothing rerouted.** Only the phone's screen asked for a new route. The car now does when the phone's screen is not there to.
+- **After unplugging and replugging, the car's mute button muted a voice nothing was using.** The first car's voice stayed wired to the trip. Each car hands the trip's callbacks back when it disconnects.
+- **The wrong arrow after a day or night switch while heading up.**
+- A fix already on its way at disconnect could restart the car's map; a cancelled limit lookup could free the slot of the one that replaced it; a parked car with no speed in its fixes could read a few mph; the whole-route move and the glide could both drive the camera for half a second.
+
+### Changed
+
+- **The map turns at most 60 degrees a second** on the car, so a roundabout is one even sweep. A real one at 20 mph turns at about 32.
+- **Long road names on the car's turn card are shortened** the way signs are ("Florida's Tpke S"), so the card stays one line and covers less of the map. The arrival card below it is drawn by CarPlay at a size apps cannot change.
+- Coming back from the whole-route view the zoom settles in half a second, not several.
+
+
+## [1.0.0] build 39 - 2026-11-15
+
+Build 38 was run on Apple's CarPlay Simulator from the iPhone Duo: the limit sign and the speed show together, the route is cut at the dot, the picture changed on 225 of 239 recorded frames (longest hold a sixth of a second), and the load was 15% of a core. It was then reviewed by two other models (GPT 6.1 and Claude Opus 5.5) working from the code alone. Both rated it 5 of 10 for correctness, 7 for the smoothness design and 7 for polish. What follows is what at least two of the three agreed on.
+
+### Fixed
+
+- **Disconnecting the car left its map and controller alive.** The location stream never ended and held the controller; the glide's display link held the map. After a disconnect the leftover controller restarted the glide on the next fix, on a map no longer on any screen, and every reconnect added another. The stream can now be stopped (`LocationManager.stop`), and the car's controller and map are torn down on disconnect.
+- **The dot and camera were timed by the phone's screen, not the car's.** The glide used a plain display link, which follows the phone's display: a different clock from the one drawing the car's map, and one that may stop with the phone locked. It now runs on the screen the map is on. Not yet tested with the phone locked.
+- **In the whole-route view the dot, the line and the speed froze,** and coming back from it the camera jumped. They keep following the car now; only the camera holds still, and it eases back from where it is.
+- **Adding a stop and ending the trip before the directions came back could start the trip again.** The answer is applied only to the trip it was asked for.
+- **Stopped at a light, GPS wander read as a few mph.** A real zero stays zero.
+- **The dot could vanish after a day or night switch while stopped.**
+- A limit could be written back after the trip had cleared it; the route's remaining points were copied on every fix to take 64 of them.
+
+### Changed
+
+- **The dot is held on the road through a bend.** It eased toward its predicted place in a straight line, a few metres behind, which cut across the inside of a corner or a roundabout. On the car's map it is put back on the path after each step, and the path it follows is rounded the way the drawn line is, so the two keep one shape.
+- The car's zoom changes with speed over 2.5 seconds, not 0.4, and only when it would change by a tenth.
+
+### Not done from the review
+
+- A cap on how fast the map turns, and a gentler correction when a new fix lands behind the prediction. Both are tuning that needs a route with a roundabout to judge.
+- Whether a half-size logo meets Mapbox's attribution terms was raised and is not confirmed.
+
+
+## [1.0.0] build 38 - 2026-11-15
+
+Build 37 was run on Apple's CarPlay Simulator from the iPhone Duo with Kova closed on the phone. The speed limit still did not show, and the cause turned out to be older than the fix in 37.
+
+### Fixed
+
+- **The car's map showed the limit or the speed, never both.** The sign's view kept the size of whatever it showed first: the limit alone in builds 32 to 34 (so the speed never appeared), the speed alone in 35 to 37 (so the sign never did). It now resizes with its content. The lookup itself was checked directly and answers in under half a second (25 mph in Mascotte, 50 on the way out).
+- **A tail of blue route behind the car.** The car's route was a plain line redrawn every three seconds from the nearest point of the route. It is now the phone's live line, cut at wherever the dot is drawn, every frame.
+- **The dot stepped once a second and cut corners.** The car's map had Mapbox's stock dot and one camera ease per fix. It now uses the phone's dot and its frame-by-frame glide: the dot runs along the road between fixes and the map turns through a bend or a roundabout with it.
+
+### Changed
+
+- **The speed limit is drawn as Apple's car map draws it:** a small white road sign on its own, "SPEED LIMIT" over the number, no box. The car's speed sits under it as small text, red when over.
+- **Mapbox's logo and info button on the car's map are about half the size,** tucked into the bottom corners.
+
+
+## [1.0.0] build 37 - 2026-11-15
+
+Build 36 was installed through TestFlight from the Mac and run on Apple's CarPlay Simulator: the new compact speed pill shows the car's speed.
+
+### Fixed
+
+- **No speed limit on the car's map when Kova was opened from the car.** The limit was read from the phone's screen, which only looks limits up while it is on show. With the phone in a pocket and the trip started from the car, the car's map had the speed and no limit. The car now looks the limit up itself, on every fix, from the same service.
+
+
+## [1.0.0] build 36 - 2026-11-15
+
+Build 35 was installed on the iPhone Duo through TestFlight from the Mac (Device Hub mirrors the phone and passes clicks) and run on Apple's CarPlay Simulator. Seen working: Add Stop from the car (categories, places with distances, the trip rerouted through the stop), green ground on the car's map, the car's speed, and 15% of a core on a car trip.
+
+### Changed
+
+- **The speed limit on the car's map, redrawn after Apple's and Google's.** Both were looked at on the same car screen on the same road. Google: one dark pill, a small white sign with only the number, then the speed over "mph", red when over. Apple: a small white sign alone. Ours was the phone's full-size road sign beside a separate black box. It is now one compact dark pill with a small sign in it and the speed beside it, and the small sign alone when the speed is not known.
+
+
+## [1.0.0] build 35 - 2026-11-15
+
+Build 34 was run on Apple's CarPlay Simulator from the iPhone Duo and made public (Kova Beta): the phone's map reopens where the phone is after a car trip, and the speed limit sign is whole. The car's speed still did not show.
+
+### Added
+
+- **Add Stop from the car.** Apple's car map has it; ours only had it on the phone, which shows no controls during a car trip. Tapping the car's map during a trip shows Add Stop beside End: the kind of place, then the places on the road ahead with how far ahead and how far off route each is. The stop joins the shared trip. The phone's screen reroutes when it is running; with the phone locked, the car does it.
+- **Green ground on the car's map,** as on the phone and on Apple's car map.
+- **The car's map looks closer in town and further at speed,** as Apple's and Google's do: 550 m of road ahead below 30 mph, widening to 1,100 m at 60. Closer in, Mapbox draws the buildings, which the car's map did not show at all.
+
+### Fixed
+
+- **The car's speed never showed.** The car's map is refreshed on compass changes as well as on fixes, several times per fix; each refresh was taken for a fix, found no distance or time since the "last" one, and cleared the speed. Only a new fix sets it now.
+
+
+## [1.0.0] build 34 - 2026-11-15
+
+Build 33 was run on Apple's CarPlay Simulator from the iPhone Duo: the speed limit sign on the car's map is whole again, and the load on a car trip was 15% of a core. Two things were still wrong.
+
+### Fixed
+
+- **The phone's map reopened over lower Manhattan after a car trip, a third time.** Build 33 moved the camera once the new map had loaded, which did not take. A new map now starts on the phone's position (`initialViewport`) and only falls back to the fixed spot when the position is not known. Seen working on the simulator: a trip ended and the map opened on the simulator's own location.
+- **Your speed still did not show on the car's map.** The simulated drive reports a speed of zero, not a missing one; the speed is now worked out from the fixes in that case too. Not yet seen working.
+
+
+## [1.0.0] build 33 - 2026-11-15
+
+Build 32 was run on Apple's CarPlay Simulator from the iPhone Duo. Three things were wrong.
+
+### Fixed
+
+- **The speed limit sign on the car's map was cut off** ("SPEE D..." over three dots). Build 32 shrank it by giving it a small frame, and the sign laid its text out inside that. It is sized at its own size first, then shrunk.
+- **Your speed did not show on the car's map.** The fixes carried no speed; it is now worked out from the distance between fixes when a fix has none.
+- **The phone's map still reopened over lower Manhattan after a car trip.** Build 32's fix set a camera position that the trip-end code then replaced with one that names no place. The map itself now opens on the phone's position whenever it is given no place to open on.
+
+
+## [1.0.0] build 32 - 2026-11-15
+
+Build 31 was run on Apple's CarPlay Simulator from the iPhone Duo: the speed limit sign and the End button both work, the load on a car trip was 16 to 17% of a core, and build 31 was added to the public Kova Beta group.
+
+### Fixed
+
+- **After a car trip the phone's map came back looking at lower Manhattan.** The phone's map is rebuilt when the car hands it back, and a new map opens on its built-in starting point. It now opens where the phone is.
+
+### Added
+
+- **Your speed beside the limit on the car's map,** red when over, as Google's car map shows it. The sign is smaller than in build 31, where it covered more road than it should.
+- **A speaker button on the car's map** that mutes the voice for the trip, as Apple's car map has. The phone's voice follows it.
+
+
+## [1.0.0] build 31 - 2026-11-15
+
+Build 30 was run on Apple's CarPlay Simulator from the iPhone Duo, in the car's night mode, over the Mascotte to Orlando airport drive.
+
+### Measured on build 30
+
+- **Kova's load during a car trip is 15 to 20% of a core, down from 50 to 70% on build 28**, with Kova open on the phone. The phone showed the turn list and no map; the car showed the map.
+- Seen working on the car screen: the trip preview coming up on its own from Recents, with arrival time, duration and distance and the route beside the card; one map button while driving; symbols in the top bar; the car's position clear of the cards; the map going dark with the car's Night Mode.
+- After the app was updated with the car connected, Kova's icon on the car screen stayed dimmed and would not open until the car session was reconnected. Not caused by Kova as far as could be told; noted in case it recurs.
+
+### Added
+
+- **End, on the car screen.** A trip started from the car could only be ended from the phone. Tapping the car's map during a trip now shows an End button in the bar, which hides again on its own.
+- **The speed limit on the car's map.** Google's car map shows the posted limit; ours showed it only on the phone, which now shows no map during a car trip. The same sign is drawn top right of the car's map while driving (`CarScreen.speedLimit`), when the phone has a limit for the road and the speed limit setting is on.
+
+
+## [1.0.0] build 30 - 2026-11-15
+
+### Changed
+
+- **With a car connected, the phone shows the turns, not a second map.** This is what Apple Maps does: a trip was started in Apple Maps on Apple's CarPlay Simulator and Maps opened on the phone, which showed a black screen with the list of turns and a red End Route button while the car drew the map. Kova drew a full map on both, which is what took 50 to 70% of a core against 17% for the car's map alone. During a drive with a car screen connected the phone now shows the remaining turns, the arrival time and End Route on black (`CarTripPhoneView`), and its map is taken off the screen so nothing is drawn for it. It comes back when the trip ends or the car disconnects.
+- **Fewer buttons on the car screen.** On a trip there is one map button (whole route and back) where there were three; the zoom pair is gone while driving. When browsing, the top bar's Favorites, Recents and Search are symbols, not words that ran the width of the screen.
+- `WaypointDebugCarConnected` pretends a car screen is connected, so the phone's side of a car trip can be checked on a simulator.
+
+## [1.0.0] build 29 - 2026-11-15
+
+Kova was run for the first time on a real CarPlay session without a car: Apple's CarPlay Simulator (Xcode's Device Hub, Device > CarPlay Simulator) with the iPhone Duo on a USB cable, a simulated 43 mile drive from Mascotte to Orlando airport fed in with `devicectl device simulate location route`, and the phone's CPU read with Instruments. Everything below was seen there.
+
+### Fixed
+
+- **The car screen going slow, then freezing.** Measured on build 28: 17% of a core with only the car map drawing, 50 to 70% once the phone's map was on screen too, and four fifths of the main thread's time inside Mapbox's `MTKView draw`. Mapbox draws on the main thread, and with a car connected there are two maps, the phone's at 60 a second and the car's at the display's rate. As the map gets busier that reaches a whole core, the main thread has no time left, and iOS kills the app (the `0x8BADF00D` reports, whose stacks from the phone all show the main thread mid-redraw). Both maps now draw at 30 a second while a car is connected, 20 if the phone is hot (`MapboxFrameRate`, `CarScreen`). The saving is to be measured on this build; it is not yet proven to end the freeze.
+- **Choosing a place from Recents or Favorites in the car did nothing.** The row stayed highlighted and the list stayed up. The trip preview and its Go button were drawn on the map underneath, where only Back found them. The list now comes off first.
+- **The trip preview card was a name over an empty box.** It now carries the time and distance.
+- **The route in the preview ran under the card and off the screen.** It is framed in the space beside the card.
+- **A night map on a car set to day.** The car's map followed the phone's Dark Mode. It now follows what the car asks for (`CPTemplateApplicationScene.contentStyle`).
+- **The car's position ran under the arrival card.** While driving, the car sits in the middle of what the guidance cards leave free.
+
+### Notes
+
+- The phone's own crash files can be pulled once it is paired (`devicectl device info files --domain-type systemCrashLogs`); copies and reader scripts are kept in `~/.kova-import`. Debug symbols for each upload are kept in `~/.kova-import/dsyms` from this build on.
+
+
+## [1.0.0] build 28 - 2026-11-15
+
+### Changed
+
+- **A place opened from Add Stop gets the real place card.** Build 27 opened a small page of its own. It is now the same card a place has everywhere else in the app (photo header, All Photos, hours, ratings, Look Around, Save, Share), shown inside the Add Stop sheet, with **Add Stop** where Directions would be, since Directions would throw the running trip away (`PlaceDetailContent.stopAction`). The card is handed the record the list already holds (`knownPlace`, `PlaceDetailViewModel.adopt`) rather than looking the place up again: that lookup is a paid request, and by name alone "bp" missed and fell back to a card with no photos.
+
+## [1.0.0] build 27 - 2026-11-15
+
+### Added
+
+- **Add Stop shows each place's photo and opens it.** Every result had the same red pin, so one bp could not be told from the next. A result now shows the place's own photo where Google has one (a bp shows its canopy and sign) and the category's symbol where it does not. Tapping the row opens the place inside the same sheet: up to three photos, how far ahead and off route it is, rating and review count, Open or Closed, today's hours, the address, and an Add Stop button. The Add button on the row still adds it in one tap. Photos are billed once each and then kept on disk.
+
+## [1.0.0] build 26 - 2026-11-15
+
+### Changed
+
+- **Add Stop on a drive finds what is actually on the way.** It searched one point a third of the way along the rest of the route, so a 40 mile trip offered eight places around a single exit and nothing near the car, with no word on how far any of them was. The road ahead is now searched at up to three points (3 km, 14 km and 35 km on), every result is measured against the route, anything more than 2.5 km off it is dropped, and the list runs nearest first with a line such as "2.4 mi ahead · 0.3 mi off route", the rating and Open or Closed (`AlongRoute`, `SearchAlongRouteViewModel`). Only the nearest point is a paid Google search, as before; the further ones use Apple's free search.
+- **Add Stop opens on a grid of eight kinds of place** (Gas, Food, Coffee, Groceries, Rest Stops, EV Charging, Parking, Hotels) rather than five chips over an empty screen. Google's opens the same way.
+- **Add Stop while planning lists Home, Work, favourites and recent searches** before anything is typed. It opened on a blank list.
+
+### Notes
+
+- Google Maps was driven for real on the Android emulator (version 11.129, from 2024, the one the emulator ships with) from Mascotte. Its web map has no 3D or driving view. The current iPhone version could not be run here.
+
+## [1.0.0] build 25 - 2026-11-15
+
+### Changed
+
+- **3D trees where Apple has them, and as close as Apple brings them in.** Apple Maps was looked at in 3D on 2026-11-15 in nine places. It stands trees in Central Park and in Miami's Bayfront and Lummus parks (round trees, conifers and palms), and none in downtown Orlando, Tampa, Clermont, Mascotte or on Manhattan's streets. They are absent at zoom 17.5, a few show at 18 and all by 19.5. Google's map draws none, Bayfront Park included. So Miami and Miami Beach join New York City as tree cities, and trees now come in at about zoom 17 (camera within 500 m) rather than zoom 15 (2,400 m). Everywhere else stays green ground.
+- `WaypointDebugCamera` takes an optional fourth value, the pitch, so a tilted map can be checked from a launch.
+
+## [1.0.0] build 24 - 2026-11-14
+
+### Added
+
+- **Green ground where the trees are.** Apple's Mac app, Apple's web map and Google Maps were put beside ours over Mascotte, Florida. Neither draws a tree there: Apple not flat, not in 3D and not in its Driving map; Google nowhere. What Apple draws is a soft green shape over every wood and leafy yard, and our ground between the roads was blank. The tiles the 3D trees were planted from already hold where tree cover is, so each tile's cover is smoothed (lone 8 m specks dropped, edges rounded) into one 512 px picture and laid flat under the roads, nine tiles around the map's centre or the car, from zoom 12.5 (`GreenCoverService`, `MapboxGreenLayers`). All of Florida and the loaded part of New York have it.
+
+### Changed
+
+- **3D trees only in a detailed city, tilted and close.** Following Apple: its 3D trees exist only in its detailed cities, on a tilted map seen up close. Ours now stand only inside New York City's box and only when the map is tilted 20° or more (or on a drive there). Florida gets the green ground and no 3D trees, which also takes thousands of 3D blocks off every Florida drive.
+
+## [1.0.0] build 23 - 2026-11-14
+
+### Added
+
+- **Crash reports say where.** The Profile sheet's reports from the drive on build 21 read `0x8BADF00D`: the system killed the app because its main thread had stopped answering, at 4:39 and 5:03 pm, and the same kill is there for builds 10, 16 and 17. But a report kept one line and no call stack, so none says what the thread was stuck in. Each new report now keeps every thread's stack as MetricKit gives it, the summary is shown in full, and Share Reports sends the file.
+
+- **The car screen, on the phone.** A debug build launched with `WaypointDebugCarScreen` shows the car's own map at a car screen's size (800 × 480) over the phone's, driven by the same trip; `WaypointDebugCarScreenDark` gives the night map and `WaypointDebugCarScreenLongRoute` redraws a 12,000 point line on every fix. This Mac has no CarPlay window, and car changes had been shipped unseen.
+- **"Trees and Wider Roads in the Car (Testing)" in Settings**, off by default. The car screen draws our planted trees (a quarter of the phone's) and widened roads only with it on, so they can be tried in a real car before any tester gets them.
+
+### Changed
+
+- **The car is told less, less often.** On every GPS fix the car screen was sent the whole route line and two sets of estimates. The line now goes every 3 seconds, and estimates only when a number shown on screen changes. Not a proven fix for the freeze: a simulated 40 mile trip with the car's map on the phone ran with the main thread idle, so the hang has not been reproduced.
+
+### Notes
+
+- Build 22's entry blames the planted trees and widened roads for the freeze and says the night roads were pale outlines. Neither held up on the preview: at the car's driving zoom the trees and widened roads are barely drawn and add no measurable load (the whole car map adds about 60 MB and a few percent of CPU on the simulator), and the "outlines" in the photo were Standard's own thin streets. Redrawing the long route every fix did not show as load either. The cause of the freeze is still unknown.
+
+## [1.0.0] build 22 - 2026-11-14
+
+### Fixed
+
+- **The car screen was slow, then froze.** First run in a real car (a Nissan, on a trip through Mascotte): the map lagged and after a while stopped. Build 20 had put our planted trees and widened roads on the car screen without a car to try them in, on top of a second full 3D map beside the phone's. Both are off the car screen again. No crash log was available (the phone was not reachable from the Mac), so this removes the likely cause; it is not a proven one. They return only after a run on a car screen.
+- **Roads on the night car map were pale outlines.** The widened roads were drawn in the colour the phone's night roads come out as, but the car map dims its roads, so ours showed as a light rim around a dark road. Gone with the widened roads.
+- **The route line on the night car map was navy on a dark map.** Standard's night light shaded it; it is now drawn in its own blue under any light.
+
+## [1.0.0] build 21 - 2026-11-14
+
+### Changed
+
+- **The trip list is Apple's four big rows.** Pulled up, the trip bar showed eight small rows; it now shows Add Stop, Share ETA, Report an Incident and Voice Controls at Apple's size, over a bigger End Route. Nothing was lost: Add Stop opens the stops along the route with a search button for anywhere else, a speed trap is one of the incidents, the step list is a tap on the turn banner, and Voice Controls opens Sound Off, Alerts Only and Sound On. The turn banner and the side buttons step aside while the list is up, and on a closed iPhone Duo the status bar turns to its short horizontal pill so the card's distance isn't underneath it.
+- **Overhead for the turn, as Apple drives.** Drivers who have timed Apple Maps put its switch from 3D to a flat overhead map about 0.3 miles before a turn on local roads, pulled back far enough to show the turn, with 3D returning after it; we flattened only in the last 230 m and never pulled back. In town the map now starts to flatten 480 m out, is flat by 336 m, and is framed so the junction is on screen, closing in as the car does. At motorway speed it stays in 3D until 230 m, where a slip road reads better tilted.
+
+- **Fewer paid requests, same screens.** An audit of every billed call found the place card paying Google twice: the details call was already in the top price tier (its dining and payment fields put it there), and reviews were a second call at that tier on nearly every open. Reviews now ride along in the first call. Two views asking for the same place, nearby search or photo at the same moment share one request (`InFlight`); the gallery and the menu detector used to download the same photos side by side. Photos are asked for in three widths (400, 800, 1600) where views used nine, each of which was billed and cached separately. And a speed-limit lookup that comes back empty (a rural road) waits a kilometre before asking Mapbox again, where it used to ask on every GPS fix.
+- **Tree tiles read from files first.** The app asks `tiles.kovamaps.com` (Cloudflare R2) for a tile and falls back to the database for any it doesn't find, so the tiles can move out of the database without a new build.
+
+## [1.0.0] build 20 - 2026-11-14
+
+### Added
+
+- **Single trees, where they really stand and as tall as they are.** The tree cover from build 19 is 10 m data: it shows woods, but misses the one oak in a front yard and gives every tree a made-up height. Meta and the World Resources Institute publish a canopy height map of the world at about 1 m, in which every crown is a small hill; `supabase/imports/tree_peaks.py` finds the top of each hill and keeps it as one tree, dropping any on a road, in a building's footprint or on water. Each map tile now carries its trees as a 512 × 512 bitmap (4 m cells) and their heights on a 64 × 64 grid, in two new columns of `tree_cover_tiles`. The app draws each tree at its spot and height (a 4 m palm is small, a 25 m oak is big) and falls back to the old cover where a tile has no single trees yet. In woods, where every tree could never be drawn, six are kept per 34 m square. Build 19 keeps working: it reads only the old column.
+- **Trees and wider roads on the car screen.** The CarPlay map plants its own trees around the car (two thirds as many as the phone, since both maps are on at once) and shows them from zoom 14.2, because the car's driving view looks further ahead and sits just under zoom 15. On a drive its streets and main roads are widened as on the phone, by half as much again. Not yet seen on a car screen: this Mac has no Simulator app to open one.
+
+## [1.0.0] build 19 - 2026-11-14
+
+### Added
+
+- **Trees across all of Florida.** Mapbox stands a 3D tree up only where OpenStreetMap has a single mapped tree, which in Florida is almost nowhere, so woods, hammocks and leafy subdivisions drew as flat fields. The European Space Agency's WorldCover map (10 m, read from satellite images) marks every patch of tree cover; the whole state is now in our database as one small bitmap per map tile (`tree_cover_tiles`, about 48,000 tiles), with every road, railway, building, lake, pond and river cut out, so a tree never stands in a street, through a roof or in the water. The app plants the trees itself around the middle of the map, or around the car on a drive: one in about every third covered cell, nudged off the grid, in three greens and several sizes, always the same trees for the same ground. Up to 4,500 at once (fewer on a 4 GB phone), from zoom 15 in; not on the Transit map, satellite or indoor plans. Tower can switch them off with `features.map_trees`. Import script: `supabase/imports/tree_cover.py`.
+- **The road you are on, in a pill under the car** during a drive, as Apple's and Google's driving maps have it. Asked of Apple's geocoder at most every 4 seconds and 70 m, and right after each turn.
+- **Street names at the next turns.** The street you are about to join is called out in a white bubble beside its junction, for the next two turns, the way Google's driving map does it.
+
+### Changed
+
+- **Wider roads on a drive.** Mapbox Standard's street widths can't be configured, so during a drive streets and main roads are drawn again underneath Standard's own, wider and in the colour Standard's roads come out as under each light (measured for day, dawn, dusk and night). Motorways and trunk roads are left as they were.
+- Credits list ESA WorldCover and Overture Maps.
+
+### Removed
+
+- The unused `map_detail_tiles` table from the build 18 experiment (extra house outlines, which turned out to duplicate Mapbox's).
+
+### Not done
+
+- Trees outside Florida and New York. The import works for any box. New York State and its neighbours' border counties were loaded after this build was uploaded (116,158 tiles); the build reads them from the database, so they show without a new build.
+- Tree cover comes at 10 m, so a single yard tree between two houses is often missed, and a tree's height is not known (sizes are varied, not measured).
+- Seen on the iPhone Duo simulator only, not on a phone or a car screen.
+
+## [1.0.0] build 18 - 2026-11-14
+
+### Fixed
+
+- **Car screen showed metres** ("12,083 m", "45,575 meter"). CarPlay prints whatever unit it is handed; distances now go over in miles and feet, or kilometres and metres, by the person's setting.
+- **Red turn card on the car screen.** CarPlay painted it in the app's accent colour. It is now Apple's dark card, with a bold white arrow and the road's name alone ("CR-474") instead of a sentence with the following turn tacked on.
+- **No buttons on the car screen during a drive.** They faded out with the bar. They now stay: whole route / back to the car, zoom in, zoom out. The Favorites, Recents and Search buttons step aside while a trip is running.
+- **Report an Incident covered half the screen on iPhone Duo.** The system dialog became a tall popover over the speed limit sign, the trip bar and the turn banner. It is now one small card of five tiles. The Accident tile's icon, which was blank, is drawn again.
+
+### Changed
+
+- **The car screen draws the same map as the phone**: Mapbox Standard with 3D buildings, trees, parks and water, day and night, in place of the older navigation style that drew roads on a bare field. The car sits in the lower half of the screen with more road ahead, the view is wider, and the puck is an arrow that points the way the car is going.
+- The app asks our database for speed limits anywhere in the United States (lower 48, Alaska, Hawaii, Puerto Rico), not only inside Florida and New York State. Builds up to 17 keep asking only in those two states.
+
+### Added
+
+- **Traffic lights and stop signs along the route**, from OpenStreetMap, as small markers at their junctions: the twelve nearest within a mile of the car. Kept on the phone for a month; when OpenStreetMap's servers are full the map simply shows none and asks again a minute and a half later.
+- **Main-road speed limits for the whole country.** The federal highway inventory (FHWA HPMS) for all 50 states, DC and Puerto Rico is in the database (946,778 road lines), with the short pieces of each road joined into longer lines. These are marked as not authoritative, so a state's or city's own record wins wherever we hold one (Florida, New York). The import script is `supabase/imports/hpms_speed_limits.py`.
+
+### Not done
+
+- **Opening on the car screen by itself when a trip is started on the phone.** CarPlay gives an app no way to bring itself to the front of the car's screen; the driver has to tap Kova Maps there once, after which it picks the trip up.
+- The car screen changes are covered by unit tests but have not been seen on a car screen: the simulator here has no CarPlay display.
+
+## [1.0.0] build 17 - 2026-11-13
+
+### Fixed
+
+- **Crash when a trip starts with the phone in CarPlay, for real this time** (builds 7 to 16). The crash log from the phone shows what build 15 only guessed at: CarPlay reports back whether each change to the car screen worked (push, pop, present, dismiss), and when the app passes no listener and the change fails, CarPlay raises the failure as an exception and the app is closed. Starting a trip popped the car screen back to the map with no listener; with nothing to pop, that failed every time. Every such call now listens for its result and logs a failure, and the pop is skipped when there is nothing to pop. The maneuver registration added in build 15 stays; it is required, it just wasn't this crash.
+- **Turn banner shrinking to half width on iPhone Duo.** The banner measures its way around the status pill, and a measurement that finished just after the measuring was switched off put its padding back for good. A cancelled measurement now does nothing, and the padding only applies while measuring is on.
+- **Route line trailing behind the dot.** The line was cut in two at the last GPS fix, once a second, while the dot glides ahead between fixes, so at speed a stub of bright line stuck out behind the dot and snapped forward each second. A drive's line is now one line trimmed exactly at the dot on every frame (`MapboxLiveRouteLine`), with traffic colours painted along it.
+- **Map turning in jerks on bends.** The map's heading followed the short straight piece of route under the car, which jumps at every joint. It now aims at a point a little way up the road (8 to 25 m, by speed), so a bend is one steady sweep that starts just before it.
+
+### Added
+
+- New York State DOT's posted speed limits for the state highway system (63,036 stretches), asked for anywhere in New York State. New York City keeps using the city's own list first.
+
+### Changed
+
+- The car screen answers to a new Tower switch, `features.carplay_b17`. Builds 7 to 14 read `carplay` and builds 15 and 16 read `carplay_safe`; both can be switched off without touching this build.
+
+### Not fixed
+
+- **Freeze after closing a place card** (reported on build 16). The phone's record shows the main thread busy laying out the screen when the app was force-quit, which fits a layout loop, but it names no code of ours and the freeze did not reproduce on the simulator across three ways of closing a card. Still open.
+
+## [1.0.0] build 16 - 2026-11-13
+
+### Changed
+
+- The trip bar at the bottom of a drive is styled like Apple Maps: a taller glass bar with rounder corners, bigger numbers and labels in three equal columns, and the arrival time shown without AM/PM.
+- The turn banner at the top uses the same lighter glass as the trip bar.
+- Includes the CarPlay fix from build 15.
+
+## [1.0.0] build 15 - 2026-11-12
+
+### Fixed
+
+- **Crash when starting a drive with the phone in CarPlay** (builds 7 to 14). Since iOS 17.4 every turn put on the car's guidance card must first be registered with the navigation session (`addManeuvers`); the app set the card without registering it, which CarPlay rejects. Every step's card is now built and registered when the trip starts. The card also always has text: MapKit's first step has an empty instruction, and CarPlay requires at least one line, so a blank step reads "Continue". The cause comes from Apple's documented rule, not a crash log; no log was reachable.
+- Opened straight from the car, the app hadn't read Tower's switches yet, so the CarPlay switch always read "on". It is read before the car screen decides, and checked again whenever a trip starts.
+
+### Changed
+
+- The car screen now answers to Tower's `features.carplay_safe` switch instead of `features.carplay`. Builds 7 to 14 still read `carplay`, so Tower can keep them off the car while builds 15 and later stay on.
+
+## [1.0.0] build 14 - 2026-11-12
+
+### Added (Florida)
+
+- Floor plans inside eight more Florida airports: Fort Lauderdale, Jacksonville, Palm Beach, Fort Myers (RSW), Sarasota and St. Pete-Clearwater with gates, shops and rooms; Orlando Sanford and Daytona Beach with gates and terminal outlines. They come from OpenStreetMap and ship inside the app, so they work with no signal. Until now an airport only ever drew Mapbox's plan, and these airports have none, so they showed an empty directory.
+- Street speed limits for five more counties, from each county's own road records: Palm Beach (62,923 streets), Lee (Fort Myers, Cape Coral; 80,248), Manatee (Bradenton; 39,670), Marion (Ocala; 47,535) and Lake (35,572). With these the database holds 531,576 Florida roads.
+- Street speed limits for Osceola County (Kissimmee, St. Cloud, Celebration, Poinciana): 22,892 streets from the county's own road records, in our database. Jacksonville is not loaded: both layers found show 25 mph on nearly every street, which reads as a default, not posted limits.
+
+### Changed
+
+- Stores in a mall's directory show their floor wherever it can be worked out, and nothing where it can't. "Floor not mapped" is gone. Floors read "Level 1", "Level 2" as Apple Maps and the malls' own signs word them, with Level 1 the ground floor; a venue mapped from floor 0 is shifted up by one to match. A store's floor now comes from, in order: the same store mapped with a floor in OpenStreetMap, the floor its own address states ("Level 2", "3rd Floor", "Upper Level"), the mapped room it stands in, a mapped neighbour within a shopfront's width, and the mall's main floor. Before, a mall had none of this because only airports and stations read the mapped data.
+- Floor data for stores ships inside the app for Dolphin Mall, Dadeland Mall, Brickell City Centre, International Plaza, Altamonte Mall and Aventura Mall, alongside the New York malls already bundled. Other malls use the address and whatever OpenStreetMap has when its servers answer.
+
+### Fixed
+
+- A store mapped on several floors with commas ("0,1,2", as Saks at Brickell City Centre is) lost all of them and showed no floor. It now reads as three floors.
+- A place card's X could light up and leave the card open, most often after using Directions. The suspected cause is the same touch also landing on a pin or store name under the X and opening that place in the same instant; a map tap within 0.4 seconds of a card closing is now ignored. Not reproduced before the change, so this is a guard, not a confirmed fix.
+
+### Changed
+
+- The map now sizes itself to the phone. A 4 GB iPhone (11, 12, 13, SE) keeps half as many map tiles in memory as an 8 or 12 GB one and leaves out window textures and landmark icons; buildings, trees and landmarks stay. When iOS warns that memory is short the map hands back what it can at once instead of waiting to be closed.
+- Map tiles saved on the phone take up to 500 MB where there is room, 250 MB under 20 GB free and 100 MB under 5 GB free, so the map never crowds a nearly full phone. The privacy manifest declares the free-space check.
+
+## [1.0.0] build 13 - 2026-11-12
+
+### Changed
+
+- Store and restaurant names on the street are kept on the phone for 14 days, and transit stops and lines for 7. A place already looked at draws at once, costs no lookup, and still shows with no signal.
+- On the Transit map, a mall's or park's store names step aside for stops and lines, as street stores already did. They come back in Explore.
+
+## [1.0.0] build 12 - 2026-11-12
+
+### Added
+
+- The launch check-in to Kova Tower now says what kind of build this is (`channel`: `beta` from TestFlight, `production` from the App Store, `dev` from Xcode or a simulator, `test` from test runs) and which Tower controls it honours (`config_keys`: the five global keys and all ten feature switches). Tower counts only beta and production installs and can show which builds a switch reaches. Nothing changes on screen.
+
+## [1.0.0] build 11 - 2026-11-12
+
+### Fixed
+
+- On a real closed iPhone Duo the turn banner in builds 9 and 10 was squeezed to a narrow stub in the top-left corner, wrapping "0.2 mi" over two lines, and everything sat a few points too far left. A real Duo reserves far more of the right edge for the status rail than the simulator does, and the trip screen was laid out against that reserve. It is now placed by the window's own width with fixed margins: the banner starts 10pt from the top and left and stops 90pt short of the right edge, beside the rail, as Apple's does.
+
+## [1.0.0] build 10 - 2026-11-12
+
+### Changed
+
+- The three trip buttons on the closed iPhone Duo are centred on the status rail's clock and signal ring and are Apple's size (60pt), so the rail and the buttons read as one column. In build 9 they were smaller and sat a few points to the right of it.
+
+## [1.0.0] build 9 - 2026-11-12
+
+### Changed
+
+- **Driving on the closed iPhone Duo is laid out like Apple Maps.** The clock and signal stay in their rail down the right edge, the turn banner fills the width beside it, and the trip buttons stand in the rail's column under the clock. The trip card runs the full width underneath.
+- The trip buttons are three separate round buttons, in Apple's order: whole route, sound, report an incident. Search Along Route moved into the pulled-up trip card, under Add Stop.
+- **The driving map goes flat for the turn.** It stays tilted in 3D on the open road, drops to an overhead 2D view over the last 230 m before a turn (fully flat by 70 m), and tilts back once the turn is made.
+
+### Fixed
+
+- The turn banner on the closed Duo flipped between a narrow and a full-width card every second, running under the clock. It was measuring its way around the status pill once a second and a reading sometimes came back empty. The banner no longer depends on that measurement, and the other screens that use it now need three readings in a row before moving back.
+
+## [1.0.0] build 8 - 2026-11-11
+
+### Added
+
+- **Places named on the map, everywhere.** At a mall, a theme park, a walking district or an airport without a floor plan, the venue's shops, restaurants, rides and shows are drawn on the map with their names and icons, not only listed under Browse: at Universal CityWalk that is Voodoo Doughnut, NBC Sports Grill, The Cowfish, Bigfire, Antojitos and the rest. Rides and shows get their own category, "Rides & Attractions". Tap any of them for its card.
+- Outside venues, once the map is close enough to read a block, every shop and restaurant on the street is named the same way (a square at a time, from Apple's place data), in place of the base map's handful of labels.
+- 22 more Florida venues (90 in all): the Universal, Disney, SeaWorld, Busch Gardens and LEGOLAND parks, Kennedy Space Center, and walking districts in Orlando, Kissimmee, Tampa, Miami, Sarasota and Daytona Beach.
+
+### Added (data, no app update needed), 2026-11-11
+
+- Speed-limit lookups no longer time out the first time a city square is asked for: the table is now stored in place order. A cold Orlando square had failed once and then taken 3.7 seconds; squares never asked before now answer in about a second.
+- 11 more Florida venues in the venue list (68 in all): St. Pete-Clearwater and Daytona Beach airports, the Orange County Convention Center, Kissimmee and Orlando Brightline stations, Universal CityWalk, Lincoln Road, and the Altamonte, Tyrone Square, University Town Center and Miami International malls.
+
+## [1.0.0] build 7 - 2026-11-11
+
+### Added
+
+- **CarPlay.** Apple granted the navigation entitlement, so Kova Maps now appears on the car screen: the map, Favorites, Recents, Search, a one-tap drive Home, trip preview, turn-by-turn with the next turn and time and distance left, and a night map when the car's screen goes dark. The phone and the car share one trip: start it on either and it shows on both, end it on either and both stop, and a reroute redraws in the car. The car map points along the road you are driving. Turns are spoken even when the phone's screen was never opened. Not yet seen in a real car; see the test script in docs/CARPLAY_REQUEST.md.
+
+## [1.0.0] build 6 - 2026-11-11
+
+### Added (Kova Tower)
+
+- The app now honours Tower's five newer switches: `speed_limits` (no sign, nothing fetched), `traffic_coloring` (routes and roads in their plain colours), `transit` (the transit layer hidden and no stop or line requests), `voice_guidance` (nothing spoken; the banner carries on) and `carplay` (the car screen shows "Kova is unavailable in the car right now"). A switch Tower doesn't send counts as on.
+- Tower's iOS-only overrides (`platform_overrides.ios`) are read: a feature runs when neither the global switch nor the iOS one says false, the app is in maintenance when either says so, and an iOS announcement that is live replaces the global one. Maintenance pauses the features that talk to our servers but never silences the voice, hides the speed limit or blanks the car screen.
+
+### Fixed (search)
 
 - Keep hotels, malls and cinemas out of the Restaurants chip and Around Me food results: nearby searches now ask Google for each place's primary type and drop places whose main business isn't the category (cuisine subtypes like French or steak house stay). If that would leave nothing, the unfiltered list is shown.
 
-### Rural search — October 30, 2026
-
 - Category and Around Me searches widen from 5–8 km to 50 km when nothing is found, so rural areas find the nearest town; the empty message now says "within 30 miles".
 
-### Documentation
+### Added (Mapbox)
 
-- Make this edition the repository's front page: describe Waypoint as its own Mapbox-rendered app, add a table of what Mapbox does versus Apple frameworks, Google, Supabase and the MTA, add the Mapbox token to setup, and link to the parked MapKit edition on `main`.
+- 32 Florida venues join the venue list: six more airports (Fort Lauderdale, Jacksonville, Palm Beach, Fort Myers, Sanford, Sarasota), the big malls and outlets in Orlando, Kissimmee, Tampa, Miami, Fort Lauderdale, Palm Beach and Jacksonville, and the Brightline, Amtrak and bus stations. Each gets the map opening on arrival and a Browse directory of what's inside. They are rows in the `venues` table, so every installed build picks them up.
+- Neighbourhood-street speed limits for Orlando and Orange County, Seminole County, the City of Tampa and Miami-Dade, from each government's own street file: 227,000 roads added to our database beside the state's record, which still wins where both cover a road. The app now asks the database through one function (`speed_limits_in_box`) that returns a whole city square at once. See docs/SPEED_LIMITS.md.
+- The Transit map now works in Florida: SunRail, Brightline, Tri-Rail, Miami's Metrorail and Metromover, Tampa's streetcar and Jacksonville's Skyway drawn as lines, with their stations, and bus stops with route numbers at street zoom for 23 agencies statewide (37,341 stops). The data lives in our database (`transit_stops`, `transit_lines`), filled from each agency's public timetable by `Scripts/import_gtfs.py`, so adding a city is an import, not an app update. See docs/TRANSIT.md.
+
+### Added (Florida)
+
+- Speed limits across Florida from the state's own record. Florida DOT's roadway inventory (15,803 stretches of state road in all 67 counties) is now held in our database, and the speed limit sign reads it anywhere in Florida, on a trip or just driving, ahead of OpenStreetMap. County and neighbourhood streets still come from OpenStreetMap where it has them.
+- Roadwork and lane closures in Florida, from Florida DOT's live work zone feed.
+- Database: new `speed_limit_segments` table and a re-runnable import in `supabase/imports/`.
+
+### Added (Mapbox)
+
+- Profile → Map → Map View: choose 2D or 3D. It is how the map opens and what it goes back to after a trip; 2D is the default. The 2D/3D button and a two-finger drag still change the tilt at any moment.
+
+### Fixed (Mapbox)
+
+- The 2D/3D button now holds while the map is following you. A location update could cut the tilt short and leave the map stuck part-way, with the button reading "2D" over a map that looked flat, or flatten it again a second after the tap.
+- A map tilted back down by hand and left a few degrees short of flat now settles fully flat, so the button and the map agree.
+- Look Around showed two close buttons, ours half on top of Apple's. Only Apple's is left, and it closes the view.
+- Settings and Favorites text said "Waypoint" in two places; they now say Kova Maps.
+
+### Performance (Mapbox)
+
+- Cooler on a drive. Profiling showed the app's own code is a percent or two of the work and the rest is the map drawing frames, so the budget is now set there: following a trip the map runs at 60 Hz rather than 120, a phone that is warming up gets 60 everywhere and a hot one 30 while following, and window textures and landmark icons step aside in Low Power Mode or once the phone is warm. 120 Hz stays for browsing with a finger on a cool phone.
+- Stopped mid-trip (a red light, a car park) the map now rests. Each one-second location update used to re-send an unchanged camera for half a second, redrawing the whole 3D scene, and GPS wander of a metre or two kept the dot and map creeping.
+
+- Same motion on 60 Hz and 120 Hz iPhones. The moving dot and camera are now worked out for the moment each frame reaches the screen rather than the moment the code happened to run, which evens out a faint shimmer in the glide (most visible at 60 frames a second on a 120 Hz screen). The map also goes to rest after a quarter second of stillness on either kind of screen; it was counted in frames before, so a 60 Hz phone kept drawing twice as long.
+
+### Fixed (Mapbox)
+
+- A "modifying state during view update" fault logged at launch is gone. The map reported its facing direction from inside the update that turned it; the report now arrives just after.
+
+### Added (developer)
+
+- `-WaypointDebugDeviceSize 402x874` (debug builds only) lays the whole app out in a window the size of an ordinary iPhone, with its status-bar and home-indicator spacing, on the iPhone Duo simulator. Used to check the home and trip screens at iPhone 17 and iPhone 13 mini sizes.
+
+### Changed (Mapbox)
+
+- On a trip the location button always returns to the road running straight up the screen. It used to flip the map to north-up when tapped while already following, which left the route running sideways with no obvious way back. North-up stays available from the compass and Settings.
+- Browsing with heading-up on (the location button's second tap) now follows the direction you are travelling once you are moving faster than a walk, instead of the compass, and keeps the dot in the middle on a straight road. The choice is remembered for the next launch; a fresh install still opens north-up, as Apple Maps and Google Maps do.
+
+### Fixed (Mapbox)
+
+- The compass and the buttons beside it no longer go stale on a drive. The screen only learned which way the map was facing when the map came to rest, which never happens while the dot is moving, so the compass could stay up on a north-up map and (on the closed iPhone Duo) push the button column to the middle of the screen until the app was restarted.
+- The trip arrow and the browsing cone are drawn straight up the screen whenever the map is heading-up, and keep pointing the true way when it is not. The arrow could also fail to draw at all on some launches; it is now two pre-built layers cross-faded rather than one layer re-aligned at runtime.
+- Pulled-up trip card: End Route sits inside the card's glass again instead of hanging past its bottom edge, and the list uses all the room under the turn banner.
+- "Search Here" no longer appears just because the app itself moved the map to a place you picked.
+
+### Fixed (Mapbox)
+
+- Closed iPhone Duo, trip card pulled up: the list uses tighter rows so everything down to End Route shows at once, with no scrolling and nothing hanging off the bottom of the screen; the three floating trip buttons and the speed-limit sign step out of the way instead of sliding under the status pill and the card.
+- Heading-up arrow is pinned straight up the screen instead of being turned on the map to match the camera, which left it a few degrees crooked on a real drive. Same for the cone in compass mode.
+- Closed iPhone Duo with a place card up: the compass sits beside the location button, so the button column no longer jumps to the middle of the map.
+- Buttons and the turn banner re-check where the status pill is once a second, so a measurement taken while the pill was away corrects itself instead of sticking until the app is restarted.
+
+## [1.0.0] build 5 - 2026-11-09
+
+### Added (Mapbox)
+
+- Kova Tower can now reach the app: a maintenance screen, a required-update screen, an update notice, an announcement banner, one-time messages, and switches for indoor maps, traffic reports, feedback, road work and sync. Anything unreachable or malformed means the app runs normally. A lock screen needs Tower's answer from the current launch (never a days-old saved copy, so a phone with no signal is not locked out), and nothing from Tower shows over turn-by-turn directions.
+- The app sends a random install ID with its version and build once per launch so Tower can count installs per version; declared as Device ID, analytics, in the privacy manifest.
+- Profile → About shows the version and the build number, so a tester can say exactly which upload they're on.
+- Walking into an airport, station or mall the app maps inside now opens the floor plan by itself, the way Apple Maps does: the map drops to you at a zoom where gates and shops read, once per visit and never against a map you've moved, and the floor button follows the floor your phone reports.
+- The unfolded iPhone Duo now gets the floor button and "Browse" at airports; only the folded screen offered them.
+- Live road work and closures from state DOT feeds (WZDx, the Work Zone Data Exchange standard): pins while planning or driving a route, a spoken "Road closed ahead" on the run-in, and closures kept out of routes. Feeds live in an `incident_feeds` table (Minnesota, New Jersey, Washington and Arizona to start) so a new state is a row.
+- Offline maps: "Download route for offline" in the directions menu saves the map around the route (Standard style, up to 150 km a side) to Mapbox's tile store, and Settings → Offline Maps lists, sizes and deletes what's saved.
+- Parking and EV Charging join the home and search categories, and along-route search while driving.
+- Speed and red-light camera alerts while driving: a warning bar under the turn banner with the distance and the camera's limit, spoken once on the approach (and again only if you're over the limit inside the zone), camera pins on the map during the drive, a Speed Camera Alerts switch in Settings, and "Report Speed Trap" in the trip menu. Mapped cameras come from OpenStreetMap; reported traps are shared with everyone through the incident layer and expire on their own.
+- Every airport Mapbox maps inside now gets a floor picker, a directory and a "Browse" button on its own (the building names carry the airport code), with no hand-kept list: Atlanta, LAX, O'Hare, Dallas, Miami, Tampa, Heathrow and the rest.
+- Venues live in a `venues` table in Supabase (bundled list as the fallback): the app refreshes it once per launch, so a new station or mall is a row in the dashboard, not an app update.
+- Indoor floor plans are pre-built nightly for every venue in the table by a GitHub Actions job in the `waypoint-site` repo and served from its CDN; the app looks there before the public OpenStreetMap servers, which time out under load.
+- `Scripts/imdf_to_indoor.py` converts Apple IMDF indoor archives (what airports, stadiums and malls publish) into the floor-plan format the app renders, so venues with their own plans can be ingested without new models.
+- Orlando International Airport (MCO) joins the airports the app maps inside: Mapbox's floor plans for the main terminal, all four airsides and Terminal C, a floor picker, and "Browse MCO" listing the gates, shops and eateries from OpenStreetMap, prefetched into the app so the terminal loads instantly on airport Wi-Fi.
+- Delete Account in the Profile sheet removes the account and everything backed up to it (a Postgres function in `supabase/schema.sql` does the server side), and a Legal section links the Privacy Policy and Terms of Use, both of which App Review requires in the app.
+- Settings gains the essentials from Apple Maps and Google Maps: Preferred Travel (which mode the directions card opens with), Show Traffic, Show Speed Limit, Keep Map North Up, Keep Screen Awake while navigating, and Clear Recent Searches.
+- Driving mode draws live traffic the way Apple Maps does: orange for slow, red for stop-and-go, dark red for jammed, over a dark casing so it reads on any road; free-flowing roads stay the map's colour.
+- iPhone Duo: on the closed screen the place card, directions card and search page ask iOS for the ordinary horizontal status bar instead of the vertical rail, so the card's close and favourite buttons sit in the corners and nothing hides behind the clock.
+- Search page rebuilt (GPT-6 Astra's design): a "Find your next stop" start with a Recent searches card and Near you photos, a Search results header, helpful empty states, and on iPhone Duo's open display a two-column photo grid in a panel that takes 60% of the screen instead of a 400pt box. On the closed screen the results run to the right edge instead of stopping short at the clock column.
+- Directions card redesigned as a route deck: a one-line \"To <place>\" header with one options button (leave time, avoidances, steps, share), a trip row that opens the stops editor, the chosen route as a hero with duration, arrival, distance, fact chips and a full-width Go, and the other routes as a chip row at rest or a full list when pulled up or on iPhone Duo's open display.
+- Search page: the best match gets a tinted card with a labelled Go button, and a typed query that has no matches yet says so instead of showing a blank list.
+- Six more venues ship with indoor floor plans: Macy's Herald Square, Atlantic Terminal, Jamaica Station, Newport Centre, Roosevelt Field and the Staten Island Mall, with a Browse button like the airports and stations.
+- Parked Car: when a drive ends, on the phone or in CarPlay, Waypoint pins where you stopped. It leads the Places row with the distance back to it, opens as a place card with walking directions, and can be forgotten from its long-press menu or Settings. Siri: "Where did I park with Waypoint". Walking and transit trips never set it, and "Remember Where I Park" in Settings turns it off.
+- Every distance in the app, including the spoken "In a quarter mile, turn left", now follows the Distances setting; before, place rows, Discover, guides and the navigation bar still used the phone's region.
+- Version 1.0.0 (3) for the first TestFlight build.
+- Transit directions now present a Kova journey timeline with duration-weighted line colors and roundels, visible walks and scheduled transfer waits, tappable transfer cushions opening Connection Lab, compact selectable alternatives, and a full-width Start journey button. Unknown timing stays explicit; prioritization, tradeoffs, journey details and timing options remain available.
+- Settings in the Profile sheet: distances and speeds in miles or kilometres (or automatic from the phone's region), temperature in °F or °C, the map's light preset, default toll and highway avoidance for new routes, and spoken directions on or off. Route cards, the speed-limit sign, turn steps and the weather widget all follow the choice.
+- Home and Work: assign either to a saved place from the Profile sheet or the place editor. They lead the Places row on the home sheet, head the CarPlay Favorites list, and a Home button on the CarPlay map starts the drive home in one tap. Siri and Shortcuts gain "Take me home with Waypoint" and "Take me to work with Waypoint", which tell you to set one first instead of opening an idle map.
+
+- Connection Lab: rehearse a 0–15 minute inbound delay across every loaded transit alternative. Each transfer shows scheduled time minus all intermediate walking and the hypothetical delay, exposing fragile connections before departure. Runs locally without extra requests; missing or inconsistent schedule/step data stays unavailable. Explicitly a schedule simulation, not a live prediction or boarding guarantee. Open Transit directions → Connection Lab.
+
+- Transit tradeoffs: prioritize Fastest, Less walking, or Fewer transfers among existing alternatives. Each transit card shows transfers, estimated total walking (including the final walk when complete step data is available), and extra scheduled minutes versus the fastest option. Missing walking durations say unavailable rather than implying no walk.
+
+- Send Feedback in the Profile sheet: report a bug, an idea, wrong map or transit data, or anything else, with an optional reply email when signed out, an optional screenshot, and diagnostics (app/iOS version, device model, renderer, map mode; approximate location only if opted in). Reports go to a write-only Supabase `feedback` table and private `feedback-screenshots` bucket, are queued on disk and retried on launch or reconnect when sending fails, and are limited to one every 30 seconds. Shaking the phone opens the form with a screenshot of the current screen.
+
+- Tapping the turn banner while driving unrolls it into every turn left on the trip, scrollable, with the distance for each; tap again to fold it away. The road camera keeps its framing while the list is open.
+- A pan mid-trip is a glance: ten seconds after the last touch the map goes back to the car in whichever of heading-up and north-up was in use. The route overview stays until you recentre.
+
+### Changed (Mapbox)
+
+- Explore and Driving draw building facades (windows and doors) and landmark icons wherever Mapbox has them.
+- The driving map keeps its buildings, trees and landmarks in 3D and a thinned set of place labels, with night roads a step brighter. With all of that switched off, anywhere without a dense downtown (Orlando's suburbs) was flat grey footprints on a grey field.
+- Traffic on the route line is blue where it is moving, yellow where it is slow and red where it is heavy, the same three colours as the traffic on the streets around it.
+- iPhone Duo closed screen: while driving, the turn banner moves up into the corner beside the status pill as a narrower card, instead of starting a status bar's height down the screen with dead map beside the clock.
+- Place cards fetch Google's reviews and blurb in a second request only when scrolled to them, instead of with every open. Nothing visible changes on open; most opens now stay out of Google's priciest pricing tier.
+- docs/CARPLAY_REQUEST.md: what to send Apple for the CarPlay navigation entitlement, and what to flip once it is granted.
+### Fixed (Mapbox)
+- Music stayed quiet after a spoken direction. The audio session was switched on for each prompt and never handed back, and ducking lasts as long as the session is active, not as long as it is talking. It is now released when the last queued prompt ends (telling other apps so they come back up), and podcasts pause for a prompt instead of being talked over.
+- The navigation arrow sat crooked. Heading-up, it is now drawn at exactly the map's bearing, so it points straight up the screen; before it turned on its own faster ease and disagreed with the map through every bend. At a red light or off the route line the direction of travel is held instead of falling back to the compass, which in a car reports how the phone sits in its mount.
+- Closing a place card with the X could freeze the app and heat the phone. The collapsed sheet height was a detent whose identity changed every time the search bar re-measured, which is exactly what closing a card triggers, so the sheet could re-lay itself out without settling. The stop now has one fixed identity, the measured heights are whole points, and the sheet height is reported in 4pt steps rather than every frame. Not reproduced on a device yet.
+- Speed limits could stay blank for the first miles on a phone that had never driven a road, while another phone showed them at once: the quick Mapbox answer waited for the slow, rate-limited OpenStreetMap tiles before either was shown. Mapbox's limits go up as soon as they arrive, and the lookup uses the car's position on the route rather than a raw fix that can sit two lanes off the centreline.
+- On the closed Duo the card's grabber floats over the photo instead of holding a strip above it, and at full height the favourite and close buttons step left of the clock pill instead of hiding under it.
+- The place card on iPhone Duo's closed screen is Liquid Glass again instead of a dark slab, the photo's fade is light, and after a fold the content no longer sits 40pt narrower than the card (it was pinned to the width the scroll view had while the status rail was up).
+- Two freezes on iPhone Duo that ended with iOS killing the app (watchdog, "failed to terminate gracefully"): a control that steps around the status cluster could measure itself a little wider every layout pass; its inset is now capped at the rail's width so layout always settles. Folding the phone with a card up also put the vertical rail back and shifted the card under it: the card now re-decides after the width settles and asks for the horizontal bar again.
+- The Discover and You tabs lost their horizontal status bar when the map itself wanted the rail: the app-wide switch overrode every page's own answer; it now defers to the page unless a card is up.
+- The build installed over Tailscale was a Debug build (unoptimised SwiftUI, a 55 MB debug dylib), which is most of why the app felt sluggish on the phone; `Scripts/remote-install.sh` builds Release by default now, the same configuration TestFlight ships.
+- Fit transit journeys on narrow, short screens with merged walks, minute labels, line-coloured alternatives, and earliest-arrival comparisons.
+
+- iPhone Duo closed screen: the weather widget and the 3D/Look Around column no longer pile up at the top-left when a place or directions card leaves little map; both step aside under 300pt of visible map. Category chips fade out at the clock column instead of being cut mid-word. Search suggestions no longer repeat the same place three times. The place card's Save, Call and Website buttons use readable material instead of teal-on-teal.
+- Opening a place card on iPhone Duo's closed screen froze the app: the card's edge-to-edge photo rows measured their own safe-area insets, padded by them, and re-measured forever. The card now measures once at its root.
+- Persist Mapbox Map Matching speed limits for repeat trips using the exact ordered road trace, without storing access tokens; reuse fresh matches for 30 days and retain a 90-day fallback when refresh requests fail. Failed or empty lookups never become cached coverage.
+
+- Transit sheet: when you're leaving now and live times are fresh, point to the first train you can actually make, from the walk to the station plus two minutes to reach the platform. Hidden for trips planned for a later time.
+- Transit sheet: show how fresh live subway times are ("Live · updated 20s ago"). A feed more than 3 minutes old, or one that can't be reached, now says so and shows the schedule instead of passing old predictions off as live. The board refreshes every 30 s while open, and a failed fetch can be retried right away.
+- Live departures and service alerts now cover express variants (6X, 7X, FX), which had no feed at all. Alerts also include outages at the boarding or exit station and alerts with no end time. If the alerts feed fails, the sheet says so instead of implying good service.
+- Make airport indoor place labels, dots, connectors and gate tags tappable, opening the existing place card at the label’s location; hidden floors remain unselectable.
+
+- Redraw the location puck's direction cone when compass accuracy changes, so the cone narrows or widens as the heading settles.
+- Skip rewriting the puck's map layers when a fix changes only its timestamp, speed or predicted path; the skip used to compare those too and never fired.
+- Write the puck's per-frame properties straight to the style instead of reading each layer back first.
+- Log failed puck style edits instead of discarding them, and read the Mapbox token for speed-limit lookups once.
+- Keep each subway line's drawn coordinates instead of unpacking its polyline on every map update.
+- Prefer vehicle course over the phone compass on CarPlay, and keep the map's bearing when neither reading is valid instead of snapping north.
+- Clear navigation camera padding when applying a browsing camera or place flight.
+- Pause the map's glide display link once the puck and camera have settled, and wake it on the next fix or camera change, so a parked phone stops redrawing 120 times a second.
+- Ask for 60 Hz instead of 120 Hz in Low Power Mode or when the phone runs hot.
+- Only treat a standalone 429 as lost satellite imagery, so a tile path like /14/4290/6105 no longer flips the map out of satellite.
+- Use Mapbox's night driving style on CarPlay after dark.
+- Cap the subway line roundels at the 40 nearest.
+- Preserve saved disk-cache entries when the app backgrounds before that cache has been read.
+- Keep category loading state owned by the current search: cancelled requests can no longer clear a replacement's spinner. Clear old errors when retrying.
+
+### Build and backend
+
+- Pin Supabase (2.55.6) and GoogleSignIn (7.1.0) exactly, require arm64 instead of armv7, and add check constraints on traffic report kind and coordinates.
 
 ### Documentation
 

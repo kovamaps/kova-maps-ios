@@ -40,7 +40,7 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(app.buttons["profileButton"].exists, "Profile should be in the pill")
         XCTAssertTrue(app.buttons["homeChip-Restaurants"].exists, "Category chips should show on the home screen")
         XCTAssertTrue(app.buttons["homeDirectionsButton"].exists, "Directions button should be on the map")
-        XCTAssertTrue(app.tabBars.buttons["You"].exists, "Tab bar should offer the You tab")
+        XCTAssertTrue(app.buttons["You"].exists, "Tab bar should offer the You tab")
         XCTAssertFalse(app.textFields["searchField"].exists, "Search sheet stays closed until the pill is tapped")
         attachScreenshot("01a-home-chrome")
     }
@@ -176,14 +176,20 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Sign in to sync"].waitForExistence(timeout: 5))
         // Real diagnostics (CrashReportingService), not a placeholder — every fresh launch should
         // at least show the Diagnostics section with a last-session status row.
-        XCTAssertTrue(app.staticTexts["Diagnostics"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Last Session"].exists)
         attachScreenshot("05-profile-sheet")
+        let diagnostics = app.buttons["diagnosticsRow"]
+        for _ in 0..<4 where !diagnostics.isHittable { app.swipeUp() }
+        diagnostics.tap()
+        XCTAssertTrue(app.staticTexts["Last Session"].waitForExistence(timeout: 5))
+        app.navigationBars.buttons.element(boundBy: 0).tap()
 
-        // Licensing credits for Google, OpenStreetMap (ODbL), Apple Weather and Open-Meteo.
+        // Licensing credits for Google, OpenStreetMap (ODbL), Apple Weather and Open-Meteo, in About.
+        let about = app.buttons["settingsAboutRow"]
+        for _ in 0..<4 where !about.isHittable { app.swipeUp() }
+        about.tap()
         let credit = app.links.matching(NSPredicate(format: "label CONTAINS[c] 'OpenStreetMap contributors'")).firstMatch
         for _ in 0..<4 where !credit.exists { app.swipeUp() }
-        XCTAssertTrue(credit.waitForExistence(timeout: 5), "Profile should credit OpenStreetMap")
+        XCTAssertTrue(credit.waitForExistence(timeout: 5), "About should credit OpenStreetMap")
         XCTAssertTrue(app.links.matching(NSPredicate(format: "label CONTAINS[c] 'Google Maps'")).firstMatch.exists)
         attachScreenshot("05b-data-sources")
         app.buttons["Done"].tap()
@@ -410,7 +416,7 @@ final class WaypointUITests: XCTestCase {
 
         // The identifier lands on the banner's text/image children rather than a single
         // container element, so match any element type instead of one specific query type.
-        let navigationBanner = app.staticTexts.matching(identifier: "navigationBanner").firstMatch
+        let navigationBanner = app.descendants(matching: .any).matching(identifier: "currentNavigationInstruction").firstMatch
         XCTAssertTrue(navigationBanner.waitForExistence(timeout: 10), "Navigation banner should appear once GO is tapped")
         attachScreenshot("10a-navigation-started")
 
@@ -488,9 +494,11 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(goButton.waitForExistence(timeout: 25))
         goButton.tap()
 
-        let navigationBanner = app.staticTexts.matching(identifier: "navigationBanner").firstMatch
+        let navigationBanner = app.descendants(matching: .any).matching(identifier: "currentNavigationInstruction").firstMatch
         XCTAssertTrue(navigationBanner.waitForExistence(timeout: 10), "Navigation should be active")
 
+        // Searching along the route lives in the pulled-up trip card.
+        app.buttons["navigationBottomBarToggle"].firstMatch.tap()
         let searchAlongRoute = app.buttons["searchAlongRouteButton"]
         XCTAssertTrue(searchAlongRoute.waitForExistence(timeout: 5))
         searchAlongRoute.tap()
@@ -531,7 +539,7 @@ final class WaypointUITests: XCTestCase {
         XCTAssertTrue(goButton.waitForExistence(timeout: 25))
         goButton.tap()
 
-        let navigationBanner = app.staticTexts.matching(identifier: "navigationBanner").firstMatch
+        let navigationBanner = app.descendants(matching: .any).matching(identifier: "currentNavigationInstruction").firstMatch
         XCTAssertTrue(navigationBanner.waitForExistence(timeout: 10), "Navigation should be active")
 
         // Every button inside NavigationBottomBar reports the container's

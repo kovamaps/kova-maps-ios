@@ -30,6 +30,22 @@ enum NavigationWidgetDataStore {
         WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
     }
 
+    private static let homeKey = "com.danielguzman.waypoint.widget.homeSaved"
+
+    /// Whether a Home is saved, for the widget's "Drive Home" when there's no trip.
+    static func setHomeSaved(_ saved: Bool) {
+        guard let defaults = UserDefaults(suiteName: appGroupID), defaults.bool(forKey: homeKey) != saved else { return }
+        defaults.set(saved, forKey: homeKey)
+        WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
+    }
+
+    static var isHomeSaved: Bool { UserDefaults(suiteName: appGroupID)?.bool(forKey: homeKey) ?? false }
+
+    /// What a tap on the widget asks Kova to do. Handled by the car's screen (CarPlay) and
+    /// ignored by the phone's.
+    static let driveHomeURL = URL(string: "kovamaps://home")!
+    static let openURL = URL(string: "kovamaps://carplay")!
+
     static func currentSnapshot() -> TripSnapshot? {
         guard let defaults = UserDefaults(suiteName: appGroupID),
               let data = defaults.data(forKey: storageKey) else { return nil }

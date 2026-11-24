@@ -30,6 +30,8 @@ final class MapboxCameraBridgeTests: XCTestCase {
         let options = MapboxCameraBridge.options(camera, height: 852)
         XCTAssertEqual(try XCTUnwrap(options.center).latitude, 40.7, accuracy: 0.0001)
         XCTAssertEqual(try XCTUnwrap(options.center).longitude, -74, accuracy: 0.0001)
+        // Explicit zero padding clears the previous navigation camera in Mapbox.
+        XCTAssertEqual(options.padding, .zero)
         XCTAssertEqual(options.bearing, 370)
         XCTAssertEqual(options.pitch, 55)
     }

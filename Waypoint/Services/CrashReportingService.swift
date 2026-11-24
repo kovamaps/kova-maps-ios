@@ -26,6 +26,9 @@ final class CrashReportingService {
         let summary: String
         let appVersion: String
         let osVersion: String
+        /// The threads' call stacks as MetricKit gives them, in JSON. Nil for reports stored
+        /// before build 23, which kept only the one-line summary and so never said where a hang was.
+        var stack: String?
 
         enum Kind: String, Codable {
             case crash, hang, cpuException, diskWriteException, memoryException
@@ -62,7 +65,8 @@ final class CrashReportingService {
 
     private static let cleanShutdownKey = "com.danielguzman.waypoint.diagnostics.cleanShutdown"
     private static let maxStoredReports = 20
-    private let reportsFileURL: URL
+    /// Shared from the Profile sheet, so a report can be sent on with its call stacks.
+    let reportsFileURL: URL
 
     private init() {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -112,15 +116,18 @@ final class CrashReportingService {
 
         let kind: Report.Kind
         let summary: String
+        var tree: CallStackTree?
         switch diagnostic.result {
         case .crash(let crash):
             kind = .crash
+            tree = crash.callStackTree
             let type = crash.exceptionType.map(String.init) ?? "?"
             let signal = crash.signal.map(String.init) ?? "?"
             summary = "Exception type \(type), signal \(signal)"
                 + (crash.terminationReason.map { " — \($0.rawValue)" } ?? "")
         case .hang(let hang):
             kind = .hang
+            tree = hang.callStackTree
             summary = "Hung for \(hang.hangDuration.formatted())"
         case .cpuException(let cpuException):
             kind = .cpuException
@@ -136,7 +143,8 @@ final class CrashReportingService {
         @unknown default:
             return nil
         }
-        return Report(id: UUID(), date: date, kind: kind, summary: summary, appVersion: appVersion, osVersion: osVersion)
+        let stack = tree.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) }
+        return Report(id: UUID(), date: date, kind: kind, summary: summary, appVersion: appVersion, osVersion: osVersion, stack: stack)
     }
 
     private func loadStoredReports() {

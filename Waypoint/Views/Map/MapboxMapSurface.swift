@@ -2,6 +2,7 @@ import Combine
 import CoreLocation
 import MapKit
 import MapboxMaps
+import OSLog
 import SwiftUI
 
 /// Keeps the app's existing camera/search models at the rendering boundary.
@@ -9,6 +10,9 @@ import SwiftUI
 struct MapboxCameraContext {
     let region: MKCoordinateRegion
     let camera: MapCamera
+    /// Everything on screen, corner to corner. Not centred on the camera target: tilted, the
+    /// view reaches much farther ahead than behind, which `region` (centred) can't say.
+    var visibleBounds: OfflineMapBounds? = nil
 }
 
 enum MapboxCameraBridge {
@@ -26,34 +30,9 @@ enum MapboxCameraBridge {
     }
 
     static func options(_ camera: MapCamera, height: Double) -> CameraOptions {
-        CameraOptions(center: camera.centerCoordinate,
+        CameraOptions(center: camera.centerCoordinate, padding: .zero,
                       zoom: zoom(distance: camera.distance, latitude: camera.centerCoordinate.latitude, height: height),
                       bearing: camera.heading, pitch: camera.pitch)
-    }
-}
-
-/// Where the location puck should be and which way it faces, handed to Mapbox's own puck.
-///
-/// The puck used to be a SwiftUI view pinned to a coordinate, which teleports on every fix while
-/// the camera glides toward it — so the dot sawtoothed against the screen. Mapbox's puck
-/// interpolates between fixes on the GPU, on the same clock as the camera, so it stays put.
-struct MapboxPuckState: Equatable {
-    var coordinate: CLLocationCoordinate2D
-    /// Direction of travel while navigating, or the compass heading while browsing. Nil hides the cone.
-    var bearing: Double?
-    var isNavigating: Bool
-    var headingAccuracy: Double
-    var accuracyMetres: Double
-    var timestamp: Date = .distantPast
-    var speed: Double = -1
-    var predictionPath: [CLLocationCoordinate2D] = []
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.coordinate.latitude == rhs.coordinate.latitude && lhs.coordinate.longitude == rhs.coordinate.longitude
-            && lhs.bearing == rhs.bearing && lhs.isNavigating == rhs.isNavigating
-            && lhs.headingAccuracy == rhs.headingAccuracy && lhs.accuracyMetres == rhs.accuracyMetres
-            && lhs.timestamp == rhs.timestamp && lhs.speed == rhs.speed
-            && lhs.predictionPath.elementsEqual(rhs.predictionPath, by: { $0.latitude == $1.latitude && $0.longitude == $1.longitude })
     }
 }
 
@@ -128,8 +107,18 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.scenePhase) private var scenePhase
     @State private var appliedInitialCamera = false
+    /// What the map's viewport is bound to: nil (the starting camera) until the map has taken
+    /// that camera, then `.idle` for good. See `mapViewport`. This lives exactly as long as the
+    /// Mapbox view does only because nothing in this view puts `Map` behind a condition or an
+    /// `.id`; if something ever does, reset this to nil with it, or the new map opens with no
+    /// starting camera.
+    @State private var viewport: Viewport?
     @State private var puckFeed = MapboxPuckFeed()
     @State private var glideDriver = MapboxGlideDriver()
+    @State private var cameraReports = MapboxCameraReports()
+    @State private var baseMapQuery = MapboxBaseMapQuery()
+    /// Bumped when Low Power Mode or the thermal state changes, to redraw with the new budget.
+    @State private var powerStateTick = 0
     let position: MapCameraPosition
     let flight: MapCameraFlight?
     let mode: MapMode
@@ -140,14 +129,35 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// as long as the gap between them: chained linear segments read as one continuous glide.
     var cameraEaseDuration: Double = 0.4
     var puck: MapboxPuckState?
+    /// The driving route of the trip in progress, cut at the dot every frame.
+    var liveRoute: MapboxLiveRoute?
     /// Indoor floor plans replace the extruded buildings, which would otherwise cover them. The
     /// light preset still follows the system, as Apple's venues do in dark mode.
     var flattenBuildings = false
+    /// A venue is drawing its own named places; the style's place labels would double them up.
+    var hidesStylePlaces = false
+    /// The style's own station labels off: at an airport ours name every stop (AirTrain, rail, bus)
+    /// once, where the style's label sometimes printed over ours and sometimes collided away.
+    var hidesStyleTransitLabels = false
     /// True while a trip is being followed. The camera and puck are then moved every frame along
     /// the predicted path instead of in a fresh ease per fix, which is what made the drive hitch.
     var glide = false
     var followsPuck = false
     var courseUp = false
+    /// Live congestion on the roads in Driving mode (and on a drive). Off from Settings.
+    var showsTraffic = true
+    /// Our own 3D trees around the middle of the map; nil where there are none to show.
+    var trees: TreeCover?
+    /// Green ground where there are trees, as flat pictures under the roads.
+    var greenery: GreenCover?
+    /// The buildings Mapbox lacks, standing among its own; nil where there are none.
+    var extraBuildings: ExtraBuildings?
+    /// Mapbox's 3D buildings and landmarks (Settings → Map). Off leaves flat footprints.
+    var shows3DBuildings = true
+    /// Mapbox's own 3D trees in its parks (Settings → Map); ours come through `trees`.
+    var showsStyleTrees = true
+    /// Roads drawn wider, for a drive (see `MapboxWideRoadLayers`).
+    var widensRoads = false
     var topCoverage: CGFloat = 0
     /// Extra room the top-right credits and scale bar step down by, so the home screen's glass
     /// search pill, chips and layers button never cover the required Mapbox attribution.
@@ -159,198 +169,563 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// "satellite" map is really a blank base with labels. Lets the screen say so.
     var onImageryUnavailable: () -> Void = {}
     let onCameraChange: (MapboxCameraContext) -> Void
+    /// The map's bearing while it follows the user. `onCameraChange` only fires when the map
+    /// settles, which it never does on a drive, so the compass went stale for the whole trip.
+    var onBearingChange: (Double) -> Void = { _ in }
     let onGesture: () -> Void
     let onSelectPlace: (MKMapItem) -> Void
+    /// The base map's place labels on screen and the stretch of map they were read over, each
+    /// time the map settles close enough for the street search, so it only adds the shops
+    /// Mapbox lacks instead of naming them twice. Nil where the street search is off.
+    var onBaseMapPlaces: MapboxBaseMapQuery.Report? = nil
+    /// Where the camera is while it glides after the dot (no idle then), for the street search.
+    var onStreetCamera: MapboxBaseMapQuery.StreetCamera? = nil
+    /// The map turned or tilted past what the latest read speaks for: fill-ins wait for a new one.
+    var onFillInsStale: MapboxBaseMapQuery.FillInsStale? = nil
+    /// An exact camera to open on in place of `position` (a debug zoom, `DebugCamera`), applied
+    /// once as the map loads, where it knows its own size.
+    var startingCamera: CameraOptions? = nil
     /// Floors and buildings of the airport floor plans on screen, read each time the map settles.
     var onIndoorData: (([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void)? = nil
+    /// A read of the indoor metadata failed: what Mapbox draws here is unknown until the next.
+    var onIndoorReadFailed: (() -> Void)? = nil
+    /// Points of our selected venue to ask about (see `MapboxIndoorProbe`), and where the answer
+    /// goes: true when Mapbox draws a room at any of them, false when at none, nil when none of
+    /// them is on screen or the query failed.
+    var indoorProbe: MapboxIndoorProbe? = nil
+    var onIndoorProbe: ((MapboxIndoorProbe, Bool?) -> Void)? = nil
     @MapboxMaps.MapContentBuilder var content: () -> Content
 
-    var body: some View {
-        GeometryReader { geometry in
-            MapReader { proxy in
-                MapboxMaps.Map(initialViewport: .camera(
-                    center: CLLocationCoordinate2D(latitude: 40.7128, longitude: -74.006), zoom: 13
-                )) {
-                    content()
-                    TapInteraction(.standardPoi) { poi, _ in
-                        let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude,
-                                                                  longitude: poi.coordinate.longitude), address: nil)
-                        item.name = poi.name
-                        onSelectPlace(item)
-                        return true
-                    }
-                    if mode == .driving {
-                        VectorSource(id: "waypoint-traffic")
-                            .url("mapbox://mapbox.mapbox-traffic-v1")
-                        LineLayer(id: "waypoint-traffic-lines", source: "waypoint-traffic")
-                            .sourceLayer("traffic")
-                            .slot(.middle)
-                            // Grows with zoom so traffic reads as the point of the mode at city
-                            // scale and still sits inside the road when you're close in.
-                            .lineWidth(Exp(.interpolate) {
-                                Exp(.linear)
-                                Exp(.zoom)
-                                10; 1.5
-                                14; 3.5
-                                17; 7
-                            })
-                            .lineCap(.round)
-                            .lineOpacity(0.85)
-                            .lineColor(Exp(.match) {
-                                Exp(.get) { "congestion" }
-                                "moderate"; UIColor.systemOrange
-                                "heavy"; UIColor.systemRed
-                                "severe"; UIColor.systemPurple
-                                UIColor.clear
-                            })
-                    }
-                }
-                .mapStyle(mode == .satellite
-                          ? .standardSatellite(lightPreset: lightPreset)
-                          : mode == .driving
-                          // Driving is about the roads: shop and transit labels off, highways
-                          // picked out in gold, buildings flat so traffic isn't hidden behind them.
-                          ? .standard(theme: .default,
-                                      lightPreset: lightPreset,
-                                      showPointOfInterestLabels: false,
-                                      showTransitLabels: false,
-                                      show3dObjects: false,
-                                      colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
-                                      colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)))
-                          // Transit takes the faded theme (Apple's muted transit base) and keeps
-                          // whatever light you picked — it no longer snaps to day.
-                          : .standard(theme: mode == .transit ? .faded : .default,
-                                      lightPreset: lightPreset,
-                                      showPointOfInterestLabels: mode != .transit && !flattenBuildings,
-                                      showTransitLabels: mode != .transit,
-                                      show3dObjects: mode != .transit && !flattenBuildings))
-                // Ask for the display's full rate; the system picks what it can give. Everything
-                // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
-                // and a 120Hz ProMotion one cover the same ground per second.
-                .frameRate(range: 30...120, preferred: 120)
-                .ornamentOptions(ornaments)
-                .onMapLoadingError { error in
-                    // Only imagery matters here; a stray vector tile miss elsewhere isn't news.
-                    guard mode == .satellite, error.type == .tile || error.type == .source else { return }
-                    let source = (error.sourceId ?? "") + error.message
-                    guard source.localizedCaseInsensitiveContains("satellite")
-                        || source.contains("429") || source.localizedCaseInsensitiveContains("raster") else { return }
-                    DispatchQueue.main.async { onImageryUnavailable() }
-                }
-                .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
-                .onMapLoaded { _ in
-                    // Hold more decoded tiles in memory than the default screen-sized budget, so
-                    // zooming back out or swinging the map around after a fold/unfold redraws
-                    // from memory instead of re-parsing tiles and flashing blank squares.
-                    proxy.map?.setTileCacheBudget(size: .megabytes(160))
-                    puckFeed.install(on: proxy)
-                    puckFeed.push(puck)
-                    if !reduceMotion, scenePhase == .active, let map = proxy.map {
-                        glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                        glideDriver.followsCamera = glide
-                        glideDriver.courseUp = courseUp
-                        if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
-                    }
-                    guard !appliedInitialCamera else { return }
-                    appliedInitialCamera = true
-                    apply(position, proxy: proxy, height: geometry.size.height, animated: false)
-                }
-                .onMapIdle { _ in
-                    guard let map = proxy.map else { return }
-                    let camera = map.cameraState
-                    if let onIndoorData { Self.readIndoor(from: map, zoom: camera.zoom, report: onIndoorData) }
-                    let bounds = map.coordinateBounds(for: CGRect(origin: .zero, size: geometry.size))
-                    let longitudeDelta = (bounds.northeast.longitude - bounds.southwest.longitude + 360)
-                        .truncatingRemainder(dividingBy: 360)
-                    onCameraChange(MapboxCameraContext(
-                        region: MKCoordinateRegion(
-                            center: camera.center,
-                            span: MKCoordinateSpan(latitudeDelta: abs(bounds.northeast.latitude - bounds.southwest.latitude),
-                                                   longitudeDelta: longitudeDelta)),
-                        camera: MapCamera(centerCoordinate: camera.center,
-                                          distance: MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
-                                                                              height: geometry.size.height),
-                                          heading: camera.bearing, pitch: camera.pitch)))
-                }
-                .onChange(of: puck) { _, value in
-                    if !reduceMotion { glideDriver.setFix(value) } else { puckFeed.push(value) }
-                }
-                .onChange(of: glide) { _, value in
-                    if value, scenePhase == .active, let map = proxy.map {
-                        glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                        glideDriver.courseUp = courseUp
-                        if let camera = position.camera {
-                            glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)
-                        }
-                    } else {
-                        glideDriver.followsCamera = false
-                        if reduceMotion { glideDriver.stop() }
-                    }
-                }
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active, !reduceMotion, let map = proxy.map {
-                        glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                        glideDriver.followsCamera = glide
-                        glideDriver.courseUp = courseUp
-                        if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
-                    } else { glideDriver.stop() }
-                }
-                .onChange(of: reduceMotion) { _, value in
-                    if value { glideDriver.stop(); puckFeed.push(puck) }
-                    else if scenePhase == .active, let map = proxy.map {
-                        glideDriver.start(map: map, feed: puckFeed, fix: puck)
-                        glideDriver.followsCamera = glide
-                        glideDriver.courseUp = courseUp
-                        if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
-                    }
-                }
-                .onDisappear { glideDriver.stop() }
-                .onChange(of: position) { _, value in
-                    if glide, let camera = value.camera {
-                        glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)
-                    } else {
-                        apply(value, proxy: proxy, height: geometry.size.height, animated: !reduceMotion)
-                    }
-                }
-                .onChange(of: courseUp) { _, value in glideDriver.courseUp = value }
-                .onChange(of: bottomCoverage) { _, _ in
-                    if followsPuck, let camera = position.camera {
-                        if glide { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
-                        else { apply(position, proxy: proxy, height: geometry.size.height, animated: !reduceMotion) }
-                    }
-                }
-                .onChange(of: flight) { _, value in
-                    guard !followsPuck, let value, let map = proxy.map else { return }
-                    let target = MapCamera(centerCoordinate: value.coordinate, distance: value.distance,
-                                           heading: value.heading, pitch: value.pitch)
-                    let duration = MapCameraFlightPlan.duration(travelMetres: MapCameraFlightPlan.travelMetres(
-                        from: map.cameraState.center, to: value.coordinate))
-                    proxy.camera?.fly(to: MapboxCameraBridge.options(target, height: geometry.size.height),
-                                      duration: reduceMotion ? 0 : duration)
-                }
+    /// All four screen corners projected onto the map. Mapbox's `coordinateBounds(for:)` uses
+    /// two, which misses ground on a rotated map; a tilted map's far edge is wider than its near
+    /// one, so every corner counts.
+    private static func visibleBounds(_ map: MapboxMap, size: CGSize) -> OfflineMapBounds? {
+        let corners = [CGPoint.zero, CGPoint(x: size.width, y: 0),
+                       CGPoint(x: 0, y: size.height), CGPoint(x: size.width, y: size.height)]
+        return OfflineMapBounds.visible(corners: corners.map { map.coordinate(for: $0) }, center: map.cameraState.center)
+    }
+
+    private func reportCamera(_ map: MapboxMap, size: CGSize) {
+        let camera = map.cameraState
+        MapCameraMemory.remember(RememberedMapCamera(center: camera.center, zoom: camera.zoom,
+                                                     bearing: camera.bearing, pitch: camera.pitch))
+        let bounds = map.coordinateBounds(for: CGRect(origin: .zero, size: size))
+        let longitudeDelta = (bounds.northeast.longitude - bounds.southwest.longitude + 360)
+            .truncatingRemainder(dividingBy: 360)
+        onCameraChange(MapboxCameraContext(
+            region: MKCoordinateRegion(
+                center: camera.center,
+                span: MKCoordinateSpan(latitudeDelta: abs(bounds.northeast.latitude - bounds.southwest.latitude),
+                                       longitudeDelta: longitudeDelta)),
+            camera: MapCamera(centerCoordinate: camera.center,
+                              distance: MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
+                                                                  height: size.height),
+                              heading: camera.bearing, pitch: camera.pitch),
+            visibleBounds: Self.visibleBounds(map, size: size)))
+    }
+
+    /// How many place labels the driving map shows, on Standard's 1–5 scale (3 is its default).
+    static var drivingPlaceDensity: Double { 2 }
+    /// Explore names every place Standard has, Apple- and Google-style: its default (3) left whole
+    /// blocks of shops and restaurants blank until the street search took over at zoom 17.
+    /// Standard still collides and thins them itself, so nothing overlaps.
+    static var explorePlaceDensity: Double { 5 }
+
+    /// Which place labels the style draws: base-map labels read under one key don't speak for
+    /// another (Driving's density 2 leaves out places Explore's 5 names).
+    private var placeLabelsKey: String { "\(mode.rawValue)|\(hidesStylePlaces)|\(flattenBuildings)|\(fineDetail)" }
+
+    private func selectIndoorPlace(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
+        guard let item = MapboxIndoorSelection.mapItem(for: feature.originalFeature) else { return false }
+        onSelectPlace(item)
+        return true
+    }
+
+    private static func setTileCache(on map: MapboxMap?, megabytes: UInt64) {
+        map?.setTileCacheBudget(size: .megabytes(Int(megabytes)))
+    }
+
+    private var fineDetail: Bool {
+        _ = powerStateTick
+        return DeviceCapacity.allowsFineDetail()
+            && MapboxFrameRate.showsFineDetail(lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                                               thermalState: ProcessInfo.processInfo.thermalState)
+    }
+
+    /// The map's style for the mode, out of `body` so its long expression is type-checked on its own.
+    private var chosenStyle: MapboxMaps.MapStyle {
+        if mode == .satellite { return .standardSatellite(lightPreset: lightPreset) }
+        if mode == .driving {
+            // Driving is about the roads — transit labels off, highways picked
+            // out in gold — but not a bare one. Buildings, trees and landmarks stay
+            // up, as they do on Apple's driving map: with them flattened a suburb
+            // (no landmarks, no dense blocks) was grey footprints on a grey field.
+            // Places thin out rather than vanish, so a gas station or the shop
+            // you're turning in at is still there to steer by.
+            return .standard(theme: .default,
+                             lightPreset: lightPreset,
+                             showPointOfInterestLabels: !flattenBuildings && !hidesStylePlaces,
+                             showTransitLabels: false,
+                             show3dObjects: !flattenBuildings,
+                             colorMotorways: StyleColor(UIColor(red: 0.96, green: 0.76, blue: 0.29, alpha: 1)),
+                             colorTrunks: StyleColor(UIColor(red: 0.98, green: 0.86, blue: 0.55, alpha: 1)),
+                             densityPointOfInterestLabels: Self.drivingPlaceDensity,
+                             // Night roads a step brighter than Standard's 0.4, so
+                             // the street grid reads at a glance after dark.
+                             roadsBrightness: 0.6,
+                             show3dBuildings: shows3DBuildings,
+                             show3dFacades: fineDetail,
+                             show3dLandmarks: shows3DBuildings,
+                             show3dTrees: showsStyleTrees,
+                             showLandmarkIcons: fineDetail)
+        }
+        // Transit takes the faded theme (Apple's muted transit base) and keeps
+        // whatever light you picked — it no longer snaps to day.
+        return .standard(theme: mode == .transit ? .faded : .default,
+                         lightPreset: lightPreset,
+                         showPointOfInterestLabels: mode != .transit && !flattenBuildings && !hidesStylePlaces,
+                         showTransitLabels: mode != .transit && !hidesStyleTransitLabels,
+                         show3dObjects: mode != .transit && !flattenBuildings,
+                         densityPointOfInterestLabels: mode == .explore ? Self.explorePlaceDensity : nil,
+                         // Windows and doors on the buildings and the drawn
+                         // landmark icons, where Mapbox has them: the difference
+                         // between blank blocks and a street you recognise.
+                         show3dBuildings: shows3DBuildings,
+                         show3dFacades: fineDetail,
+                         show3dLandmarks: shows3DBuildings,
+                         show3dTrees: showsStyleTrees,
+                         showLandmarkIcons: fineDetail)
+    }
+
+    /// The map itself with its own (Mapbox) modifiers. Split from `body` so neither half is too
+    /// long a single expression for the type checker.
+    @ViewBuilder
+    private func mapLayer(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) -> some View {
+        // Opens on the camera already asked for, else where the phone is, else where it last
+        // was, not on a fixed spot (`MapStartingCamera`). The map is built afresh when the car
+        // hands it back after a trip, and it reopened over lower Manhattan from Florida
+        // (builds 31 to 33, seen on the CarPlay Simulator).
+        MapboxMaps.Map(viewport: mapViewport(height: geometry.size.height)) {
+            content()
+            TapInteraction(.standardPoi) { poi, _ in
+                let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude,
+                                                          longitude: poi.coordinate.longitude), address: nil)
+                item.name = poi.name
+                onSelectPlace(item)
+                return true
+            }
+            // Hit-test the rendered indoor layers, so hidden floors cannot be selected.
+            TapInteraction(.layer("waypoint-indoor-names"), action: selectIndoorPlace)
+            TapInteraction(.layer("waypoint-indoor-dots"), action: selectIndoorPlace)
+            TapInteraction(.layer("waypoint-indoor-connectors"), action: selectIndoorPlace)
+            TapInteraction(.layer("waypoint-indoor-gates"), action: selectIndoorPlace)
+        }
+        .mapStyle(chosenStyle)
+        // Every camera this app sets carries its own padding (`MapboxCameraBridge`, the glide,
+        // the route fit). Left on, Mapbox also folded each safe-area change into the padding
+        // while idle, so the tab bar or iPhone Duo's status rail coming back as a card closed
+        // nudged the map sideways and up.
+        .usesSafeAreaInsetsAsPadding(false)
+        // Ask for the display's full rate; the system picks what it can give. Everything
+        // that moves here is driven by elapsed time, not by frame count, so a 60Hz phone
+        // and a 120Hz ProMotion one cover the same ground per second. Low Power Mode and
+        // a hot phone ask for 60 instead — see `MapboxFrameRate`.
+        .frameRate(range: CarScreen.shared.isDrawingOnCar ? 20...30 : 30...120,
+                   preferred: MapboxFrameRate.current(following: glide))
+        .ornamentOptions(ornaments(trailing: Self.trailingStatusColumnInset))
+        .onMapLoadingError { error in
+            // Only imagery matters here; a stray vector tile miss elsewhere isn't news.
+            guard mode == .satellite, error.type == .tile || error.type == .source,
+                  MapboxImageryError.indicatesLostImagery(sourceId: error.sourceId, message: error.message)
+            else { return }
+            DispatchQueue.main.async { onImageryUnavailable() }
+        }
+        .gestureHandlers(MapGestureHandlers(onBegin: { _ in onGesture() }))
+        .onStyleLoaded { _ in
+            releaseStartingViewport()
+            // A style reload (mode or light change) drops every layer added by hand,
+            // so traffic is re-added whenever the style comes back.
+            if let map = proxy.map {
+                MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
+                MapboxTreeLayers.sync(on: map, cover: trees)
+                MapboxGreenLayers.sync(on: map, cover: greenery)
+                MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
+                syncWideRoads(on: map)
+            }
+            puckFeed.routeLine.styleReloaded()
+            baseMapQuery.reset()
+        }
+        .onMapLoaded { _ in
+            releaseStartingViewport()
+            if let map = proxy.map {
+                MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && showsTraffic)
+                MapboxTreeLayers.sync(on: map, cover: trees)
+                MapboxGreenLayers.sync(on: map, cover: greenery)
+                MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
+                syncWideRoads(on: map)
+            }
+            // Hold more decoded tiles in memory than the default screen-sized budget, so
+            // zooming back out or swinging the map around after a fold/unfold redraws
+            // from memory instead of re-parsing tiles and flashing blank squares.
+            // Sized to the phone's memory: a 4 GB iPhone keeps half what a 12 GB one does.
+            Self.setTileCache(on: proxy.map, megabytes: DeviceCapacity.tileCacheMegabytes())
+            puckFeed.install(on: proxy)
+            puckFeed.push(puck)
+            puckFeed.routeLine.set(liveRoute)
+            if !reduceMotion, scenePhase == .active, let map = proxy.map {
+                glideDriver.start(map: map, feed: puckFeed, fix: puck)
+                glideDriver.followsCamera = glide
+                glideDriver.courseUp = courseUp
+                if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+            }
+            guard !appliedInitialCamera else { return }
+            appliedInitialCamera = true
+            if var startingCamera, let map = proxy.map {
+                // Padding of its own: the viewport no longer adds the safe area to it.
+                if startingCamera.padding == nil { startingCamera.padding = .zero }
+                map.setCamera(to: startingCamera)
+                return
+            }
+            apply(position, proxy: proxy, height: geometry.size.height, animated: false)
+            // A position that names no place ("automatic") leaves a new map on its
+            // built-in starting point, lower Manhattan. Seen twice on 2026-11-15 when
+            // the car handed the map back after a trip in Florida. Open on the phone.
+            if position.camera == nil, position.region == nil, position.rect == nil,
+               let puck, let map = proxy.map {
+                map.setCamera(to: CameraOptions(center: puck.coordinate, padding: .zero, zoom: 15, bearing: 0, pitch: 0))
+            }
+        }
+        .onMapIdle { _ in
+            guard let map = proxy.map else { return }
+            if let onIndoorData {
+                Self.readIndoor(from: map, zoom: map.cameraState.zoom, report: onIndoorData, failed: onIndoorReadFailed)
+            }
+            Self.probeAtIdle(indoorProbe, on: map, size: geometry.size, answer: onIndoorProbe)
+            baseMapQuery.readAtIdle(from: map, size: geometry.size, style: placeLabelsKey, report: onBaseMapPlaces)
+            reportCamera(map, size: geometry.size)
+        }
+        // The map only goes idle when nothing on it is moving, and the dot gliding along
+        // a drive counts as moving. So for the whole of a drive the screen was never told
+        // which way the map had turned: the compass stayed up (or hidden) for however the
+        // map was facing when you set off. Only the bearing is reported live; zoom and
+        // centre still wait for idle, because the follow camera reuses "the current
+        // zoom" and a value caught halfway through an ease would stick.
+        // Whether the labels a follow-mode read would see have finished drawing.
+        .onRenderFrameFinished { event in
+            baseMapQuery.frameFinished(full: event.renderMode == .full, placementChanged: event.placementChanged)
+        }
+        .onCameraChanged { event in
+            // The first change is the starting camera going on: Mapbox has it, so the viewport
+            // can let go now rather than wait for the style (which may never load offline).
+            if viewport != .idle { releaseStartingViewport() }
+            if let map = proxy.map {
+                baseMapQuery.cameraMoved(on: map, size: geometry.size, style: placeLabelsKey,
+                                         gliding: glide, report: onBaseMapPlaces, streetCamera: onStreetCamera,
+                                         fillInsStale: onFillInsStale)
+            }
+            let bearing = event.cameraState.bearing
+            // Handed over on the next turn of the run loop. The map reports a camera
+            // change from inside the very update that moved it, and writing view state
+            // there is the "modifying state during view update" fault SwiftUI logs.
+            if cameraReports.shouldReport(bearing: bearing) {
+                DispatchQueue.main.async { onBearingChange(bearing) }
             }
         }
     }
 
+    private func observeMap(proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) -> some View {
+        mapLayer(proxy: proxy, geometry: geometry)
+        // iOS says memory is short: hand back what the map can spare at once, rather
+        // than wait to be closed. The cache refills as the map is used.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            Self.setTileCache(on: proxy.map, megabytes: DeviceCapacity.tileCacheMegabytesUnderPressure)
+            proxy.map?.reduceMemoryUse()
+        }
+        // Re-read the power and heat state when either changes, so the rate and the
+        // detail level above follow it without waiting for some other redraw.
+        .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)
+            .merge(with: NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange))
+            .receive(on: DispatchQueue.main)) { _ in powerStateTick += 1 }
+        .onChange(of: showsTraffic) { _, enabled in
+            if let map = proxy.map { MapboxTrafficLayers.sync(on: map, enabled: mode == .driving && enabled) }
+        }
+        .onChange(of: liveRoute) { _, value in puckFeed.routeLine.set(value) }
+        // Street places turned off (directions, a venue, another mode) with the camera
+        // still: drop what's pending now rather than at the next camera move, so an owed
+        // read can't go out for a reader that's gone. Back on: read once, since no idle
+        // or camera move may come to do it.
+        .onChange(of: onBaseMapPlaces == nil) { _, off in
+            if off {
+                baseMapQuery.reset()
+            } else if let map = proxy.map {
+                let camera = map.cameraState
+                let distance = MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude,
+                                                           height: geometry.size.height)
+                onStreetCamera?(camera.center, distance)
+                // Standard's places were off until this update: only a frame drawn
+                // after now shows them.
+                baseMapQuery.readWhenDrawn(from: map, size: geometry.size, style: placeLabelsKey,
+                                           report: onBaseMapPlaces, afterNewFrame: true)
+            }
+        }
+        .onChange(of: trees) { _, value in
+            if let map = proxy.map { MapboxTreeLayers.sync(on: map, cover: value) }
+        }
+        // One observer for both: the body is at the limit of what the compiler will check.
+        .onChange(of: groundRevisions) { old, new in
+            guard let map = proxy.map else { return }
+            if old.first != new.first { MapboxGreenLayers.sync(on: map, cover: greenery) }
+            if old.last != new.last { MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings) }
+        }
+        .onChange(of: widensRoads) { _, _ in
+            if let map = proxy.map { syncWideRoads(on: map) }
+        }
+    }
+
+    private func observeCamera(_ map: some View, proxy: MapboxMaps.MapProxy, geometry: GeometryProxy) -> some View {
+        map
+        .onChange(of: puck) { _, value in
+            if !reduceMotion { glideDriver.setFix(value) } else { puckFeed.push(value) }
+        }
+        .onChange(of: glide) { _, value in
+            if value, scenePhase == .active, let map = proxy.map {
+                glideDriver.start(map: map, feed: puckFeed, fix: puck)
+                glideDriver.courseUp = courseUp
+                if let camera = position.camera {
+                    glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)
+                }
+            } else {
+                glideDriver.followsCamera = false
+                if reduceMotion { glideDriver.stop() }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, !reduceMotion, let map = proxy.map {
+                glideDriver.start(map: map, feed: puckFeed, fix: puck)
+                glideDriver.followsCamera = glide
+                glideDriver.courseUp = courseUp
+                if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+            } else { glideDriver.stop() }
+        }
+        .onChange(of: reduceMotion) { _, value in
+            if value { glideDriver.stop(); puckFeed.push(puck) }
+            else if scenePhase == .active, let map = proxy.map {
+                glideDriver.start(map: map, feed: puckFeed, fix: puck)
+                glideDriver.followsCamera = glide
+                glideDriver.courseUp = courseUp
+                if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+            }
+        }
+        .onDisappear { glideDriver.stop() }
+        .onChange(of: position) { _, value in
+            if glide, let camera = value.camera {
+                glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)
+            } else {
+                apply(value, proxy: proxy, height: geometry.size.height, animated: !reduceMotion)
+            }
+        }
+        .onChange(of: courseUp) { _, value in glideDriver.courseUp = value }
+        .onChange(of: bottomCoverage) { _, _ in
+            if followsPuck, let camera = position.camera {
+                if glide { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
+                else { apply(position, proxy: proxy, height: geometry.size.height, animated: !reduceMotion) }
+            }
+        }
+        // A new venue or another Mapbox floor: asked again once the map has drawn it.
+        .onChange(of: indoorProbe) { _, probe in
+            Self.probeOnceDrawn(probe, proxy: proxy, size: geometry.size, answer: onIndoorProbe)
+        }
+        .onChange(of: flight) { _, value in
+            guard !followsPuck, let value, let map = proxy.map else { return }
+            let target = MapCamera(centerCoordinate: value.coordinate, distance: value.distance,
+                                   heading: value.heading, pitch: value.pitch)
+            let duration = MapCameraFlightPlan.duration(travelMetres: MapCameraFlightPlan.travelMetres(
+                from: map.cameraState.center, to: value.coordinate))
+            proxy.camera?.fly(to: MapboxCameraBridge.options(target, height: geometry.size.height),
+                              duration: reduceMotion ? 0 : duration)
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            MapReader { proxy in
+                observeCamera(observeMap(proxy: proxy, geometry: geometry), proxy: proxy, geometry: geometry)
+            }
+        }
+    }
+
+    /// The camera a newly built map opens on (`MapStartingCamera`). The screen's commanded
+    /// camera first, since `onMapLoaded` applies it anyway, so the first frames are close to what
+    /// the loaded map shows (a trip's follow padding still moves it a little at load).
+    private func startingViewport(height: Double) -> Viewport {
+        let commanded = position.camera.map { camera in
+            RememberedMapCamera(center: camera.centerCoordinate,
+                                zoom: MapboxCameraBridge.zoom(distance: camera.distance,
+                                                              latitude: camera.centerCoordinate.latitude, height: height),
+                                bearing: camera.heading, pitch: camera.pitch)
+        }
+        let start = MapCameraMemory.startingCamera(commanded: commanded, puck: puck?.coordinate)
+        return .camera(center: start.center, zoom: start.zoom, bearing: start.bearing, pitch: start.pitch)
+    }
+
+    /// Bound rather than `Map(initialViewport:)`. Mapbox holds a starting camera as a viewport
+    /// *state*, which stays in charge of the camera until a pan, and puts that camera back on
+    /// every safe-area change. Nothing else here moves the map through the viewport, so after
+    /// a launch with no pan, closing a place card on iPhone Duo (the tab bar and the status rail
+    /// come back) threw the map to where it had opened: lower Manhattan at zoom 13, the start
+    /// for a map built before the first fix. Seen on 2026-11-23. As soon as the map has taken
+    /// the starting camera the viewport is released to `.idle`, and every move after that is
+    /// this view's own (or the user's). Until then the start may be worked out again (a fix
+    /// arriving first just moves it to the dot, with nothing else on screen yet).
+    private func mapViewport(height: Double) -> Binding<Viewport> {
+        Binding(get: { viewport ?? startingViewport(height: height) }, set: { viewport = $0 })
+    }
+
+    /// Lets go of the starting camera. Called at the first camera change and, as backstops, when
+    /// the style and the map load. Setting a camera also keeps Mapbox from applying the style's
+    /// own default camera on load (see `ViewportManagerImpl`), so nothing moves when it's let go.
+    /// On the next turn of the run loop: camera changes can be reported from inside a view update.
+    ///
+    /// Checked against MapboxMaps 11.31.0: the coordinator wires the app's camera handlers only
+    /// after its first update has run the (immediate, synchronous) transition to the start, so no
+    /// release can come before the start camera is on. If an SDK update makes that transition
+    /// wait for layout, a release would cancel it and the map would open on the style's camera.
+    private func releaseStartingViewport() {
+        DispatchQueue.main.async {
+            if viewport != .idle { viewport = .idle }
+        }
+    }
+
+    /// The venue or Mapbox's floors changed: the request changes now, not when the delayed query
+    /// starts, so any answer still on its way about the old venue or floors is dropped from here
+    /// on. Asked once the map has drawn the change. (Kept out of `body`, which the type checker
+    /// already finds heavy.)
+    @MainActor
+    private static func probeOnceDrawn(_ probe: MapboxIndoorProbe?, proxy: MapboxMaps.MapProxy, size: CGSize,
+                                       answer: ((MapboxIndoorProbe, Bool?) -> Void)?) {
+        IndoorProbeGeneration.current += 1
+        let generation = IndoorProbeGeneration.current
+        guard let probe, let answer else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            MainActor.assumeIsolated {
+                // A newer request (or an idle's probe) has taken over.
+                guard let map = proxy.map, generation == IndoorProbeGeneration.current else { return }
+                Self.probe(probe, on: map, size: size, generation: generation, answer: answer)
+            }
+        }
+    }
+
+    @MainActor
+    private static func probeAtIdle(_ probe: MapboxIndoorProbe?, on map: MapboxMap, size: CGSize,
+                                    answer: ((MapboxIndoorProbe, Bool?) -> Void)?) {
+        guard let probe, let answer else { return }
+        Self.probe(probe, on: map, size: size, answer: answer)
+    }
+
+    /// Asks the map whether Mapbox's floor plan draws a room at any of the probe's points on
+    /// screen, one point at a time, stopping at the first that does.
+    @MainActor
+    private static func probe(_ probe: MapboxIndoorProbe, on map: MapboxMap, size: CGSize, generation requested: Int? = nil,
+                              answer: @escaping (MapboxIndoorProbe, Bool?) -> Void) {
+        // Only the latest request answers: one asked on floor 1 that finishes after floor 2 was
+        // chosen is dropped. A delayed probe carries the generation its request took.
+        let generation: Int
+        if let requested {
+            generation = requested
+        } else {
+            IndoorProbeGeneration.current += 1
+            generation = IndoorProbeGeneration.current
+        }
+        let screen = CGRect(origin: .zero, size: size)
+        let rects = probe.points.map { map.point(for: $0) }.filter { screen.contains($0) }
+            .map { CGRect(x: $0.x - 3, y: $0.y - 3, width: 6, height: 6) }
+        guard !rects.isEmpty else {
+            if generation == IndoorProbeGeneration.current { answer(probe, nil) }
+            return
+        }
+        func finish(_ drawn: Bool?) {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard generation == IndoorProbeGeneration.current else { return }
+                    answer(probe, drawn)
+                }
+            }
+        }
+        func ask(_ remaining: ArraySlice<CGRect>, failed: Bool) {
+            guard let rect = remaining.first else { finish(failed ? nil : false); return }
+            map.queryRenderedFeatures(with: rect, options: RenderedQueryOptions(layerIds: [MapboxIndoor.floorplanLayerID], filter: nil)) { result in
+                switch result {
+                case .success(let features) where !features.isEmpty: finish(true)
+                case .success: ask(remaining.dropFirst(), failed: failed)
+                case .failure: ask(remaining.dropFirst(), failed: true)
+                }
+            }
+        }
+        ask(rects[...], failed: false)
+    }
+
     /// Indoor tiles only exist from zoom 14; below that there's nothing to read.
+    @MainActor
     private static func readIndoor(from map: MapboxMap, zoom: Double,
-                                   report: @escaping ([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void) {
+                                   report: @escaping ([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void,
+                                   failed: (() -> Void)? = nil, retries: Int = 1) {
+        IndoorReadGeneration.current += 1
+        let generation = IndoorReadGeneration.current
+        // The camera when the read started: if it has moved by the time both answers are in, the
+        // floors and buildings may come from different tile sets, and the next idle reads again.
+        let started = map.cameraState
         guard zoom >= 14 else { report([], []); return }
-        func query(_ layer: String, _ done: @escaping ([[String: Any]]) -> Void) {
+        // A failed query is not "Mapbox has nothing here": that would switch our plan on over a
+        // terminal whose tiles merely failed to read. Nor does the last report stand (it was for
+        // where the camera was): coverage goes back to unknown (`failed`), and the next idle reads
+        // again. (An empty answer at idle is a real one: the map only goes idle once its tiles
+        // have loaded.)
+        func fail() {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    // Like an answer: only about where the camera still is, and the latest read.
+                    let now = map.cameraState
+                    guard generation == IndoorReadGeneration.current,
+                          abs(now.center.latitude - started.center.latitude) < 1e-6,
+                          abs(now.center.longitude - started.center.longitude) < 1e-6,
+                          abs(now.zoom - started.zoom) < 1e-3 else { return }
+                    failed?()
+                    // The map may stay still now, with no idle to read again on: one retry.
+                    guard retries > 0 else { return }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                        MainActor.assumeIsolated {
+                            guard generation == IndoorReadGeneration.current else { return }
+                            readIndoor(from: map, zoom: map.cameraState.zoom, report: report, failed: failed, retries: retries - 1)
+                        }
+                    }
+                }
+            }
+        }
+        func query(_ layer: String, _ done: @escaping ([[String: Any]]?) -> Void) {
             map.querySourceFeatures(for: MapboxIndoor.sourceID,
                                     options: SourceQueryOptions(sourceLayerIds: [layer], filter: ["has", "id"])) { result in
-                let rows = (try? result.get())?.compactMap { feature -> [String: Any]? in
+                done((try? result.get())?.compactMap { feature -> [String: Any]? in
                     feature.queriedFeature.feature.properties?.compactMapValues { $0?.rawValue }
-                } ?? []
-                done(rows)
+                })
             }
         }
         query("indoor_floor_metadata") { floorRows in
+            guard let floorRows else { fail(); return }
             query("indoor_structure_metadata") { structureRows in
+                guard let structureRows else { fail(); return }
                 var seenFloors = Set<String>(), seenStructures = Set<String>()
                 let floors = floorRows.compactMap(MapboxIndoor.floor(from:)).filter { seenFloors.insert($0.id).inserted }
                 let structures = structureRows.compactMap(MapboxIndoor.structure(from:)).filter { seenStructures.insert($0.id).inserted }
-                DispatchQueue.main.async { report(floors, structures) }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        let now = map.cameraState
+                        guard generation == IndoorReadGeneration.current,
+                              abs(now.center.latitude - started.center.latitude) < 1e-6,
+                              abs(now.center.longitude - started.center.longitude) < 1e-6,
+                              abs(now.zoom - started.zoom) < 1e-3 else { return }
+                        report(floors, structures)
+                    }
+                }
             }
         }
     }
@@ -364,6 +739,13 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         return options
     }
 
+    private func syncWideRoads(on map: MapboxMap) {
+        MapboxWideRoadLayers.sync(on: map, enabled: widensRoads && mode == .driving, color: MapboxWideRoadLook.color(for: lightPreset))
+    }
+
+    /// The green ground's revision, then the extra buildings'; -1 for none.
+    private var groundRevisions: [Int] { [greenery?.revision ?? -1, extraBuildings?.revision ?? -1] }
+
     private var lightPreset: StandardLightPreset {
         switch look {
         case .auto: colorScheme == .dark ? .night : .day
@@ -374,30 +756,38 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         }
     }
 
-    private var ornaments: OrnamentOptions {
+    /// Mapbox anchors to UIKit's safe area. The SwiftUI map fills it, so its
+    /// GeometryReader no longer sees the Duo's status-column inset.
+    private static var trailingStatusColumnInset: CGFloat {
+        guard let window = UIApplication.shared.connectedScenes
+            .compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return 0 }
+        return MapOrnamentLayout.statusColumnInset(safeTrailing: window.safeAreaInsets.right, size: window.bounds.size)
+    }
+
+    private func ornaments(trailing: CGFloat) -> OrnamentOptions {
         var options = OrnamentOptions()
         options.compass.visibility = .hidden
         // Hidden everywhere: on a narrow window it ran under the directions button and tab bar,
         // and Mapbox's terms only ask for the wordmark and attribution.
         options.scaleBar.visibility = .hidden
         if puck?.isNavigating == true {
-            // Just above the trip bar, beside the recenter button. Under the banner, top right,
-            // it floated mid-map once the banner stopped spanning the window (iPhone Duo open)
-            // and crowded the status bar on the Duo's outer screen.
-            options.logo.position = .bottomLeft
-            options.logo.margins = CGPoint(x: 72, y: bottomCoverage - 22)
-            options.attributionButton.position = .bottomLeft
-            options.attributionButton.margins = CGPoint(x: 156, y: bottomCoverage - 20)
+            // Bottom right, just above the trip bar, where nothing else sits during a trip. Bottom
+            // left it crowded the recenter button and sat over the road ahead of the car.
+            // Measured from the screen's edge, not the safe area: on the iPhone Duo the trailing
+            // safe area is the status column down the right side, which only occupies the top,
+            // and it left the wordmark ~110pt in from an empty corner.
+            // Leave room for the 44-point attribution button and its full tap target.
+            options.logo.position = .bottomRight
+            options.logo.margins = CGPoint(x: MapOrnamentLayout.ornamentMargin(54, statusColumn: trailing), y: bottomCoverage - 22)
+            options.attributionButton.position = .bottomRight
+            options.attributionButton.margins = CGPoint(x: MapOrnamentLayout.ornamentMargin(8, statusColumn: trailing), y: bottomCoverage - 24)
         } else {
             // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
-            // Mapbox's terms, so they stay visible; the scale bar stacks above them and only
-            // shows while you zoom.
+            // Mapbox's terms, so they stay visible.
             options.logo.position = .bottomLeft
             options.logo.margins = CGPoint(x: 12, y: ornamentBottomInset)
             options.attributionButton.position = .bottomLeft
             options.attributionButton.margins = CGPoint(x: 96, y: ornamentBottomInset + 2)
-            options.scaleBar.position = .bottomLeft
-            options.scaleBar.margins = CGPoint(x: 12, y: ornamentBottomInset + 34)
         }
         return options
     }
@@ -470,54 +860,109 @@ struct MapboxRouteLine: MapboxMaps.MapContent {
 final class MapboxPuckFeed {
     private static let layerID = "waypoint-puck"
     private static let symbolID = "waypoint-puck-symbol"
+    private static let uprightID = "waypoint-puck-upright"
     private static let sourceID = "waypoint-puck-source"
     private var map: MapboxMap?
-    private var lastKind: String?
+    private var lastKind: MapboxPuckState.Kind?
+    private var lastSpread: Double?
+    private var lastUpright: Bool?
     private var lastPushed: MapboxPuckState?
+
+    /// Runs a style edit, logging a failure rather than dropping it silently.
+    private static func attempt(_ edit: () throws -> Void, line: Int = #line) {
+        do { try edit() } catch { Logger.mapStyle.error("Puck style edit failed (line \(line)): \(error.localizedDescription)") }
+    }
+
+    /// The trip's route line, trimmed to wherever the dot is drawn.
+    let routeLine = MapboxLiveRouteLine()
 
     func install(on proxy: MapboxMaps.MapProxy) {
         map = proxy.map
+        routeLine.install(on: proxy.map)
+    }
+
+    /// For a map held directly, as the car's is.
+    func install(on map: MapboxMap) {
+        self.map = map
+        routeLine.install(on: map)
     }
 
     func push(_ state: MapboxPuckState?) {
         guard let map else { return }
         guard let state else {
-            if map.layerExists(withId: Self.layerID) { try? map.removeLayer(withId: Self.layerID) }
-            if map.layerExists(withId: Self.symbolID) { try? map.removeLayer(withId: Self.symbolID) }
-            if map.sourceExists(withId: Self.sourceID) { try? map.removeSource(withId: Self.sourceID) }
+            if map.layerExists(withId: Self.layerID) { Self.attempt { try map.removeLayer(withId: Self.layerID) } }
+            if map.layerExists(withId: Self.symbolID) { Self.attempt { try map.removeLayer(withId: Self.symbolID) } }
+            if map.layerExists(withId: Self.uprightID) { Self.attempt { try map.removeLayer(withId: Self.uprightID) } }
+            if map.sourceExists(withId: Self.sourceID) { Self.attempt { try map.removeSource(withId: Self.sourceID) } }
             lastKind = nil
+            lastSpread = nil
+            lastUpright = nil
             lastPushed = nil
             return
         }
-        guard state != lastPushed || !map.layerExists(withId: Self.symbolID) else { return }
+        let layersPresent = map.layerExists(withId: Self.layerID) && map.layerExists(withId: Self.symbolID)
+            && map.layerExists(withId: Self.uprightID)
+        if layersPresent, let lastPushed, state.rendersSame(as: lastPushed) { return }
         lastPushed = state
-        let kind = state.isNavigating ? "nav" : (state.bearing != nil ? "browse" : "dot")
-        if !map.layerExists(withId: Self.layerID) || !map.layerExists(withId: Self.symbolID) || kind != lastKind {
+        routeLine.trim(to: state.coordinate)
+        let kind = state.kind
+        // The cone's width is baked into its image, so a change in heading accuracy needs a redraw too.
+        if !layersPresent || kind != lastKind || (kind != .dot && state.coneSpread != lastSpread) {
             rebuild(map, state: state, kind: kind)
+            // The layers are new and start with the screen-aligned arrow hidden; forget which
+            // one was showing so it is set again. (After a day or night switch while heading
+            // up, the wrong arrow stayed on.)
+            lastUpright = nil
         }
         map.updateGeoJSONSource(withId: Self.sourceID, geoJSON: .feature(Feature(geometry: .point(Point(state.coordinate)))))
-        try? map.updateLayer(withId: Self.symbolID, type: SymbolLayer.self) { layer in
-            layer.iconRotate = .constant(state.bearing ?? 0)
+        // Runs every display frame while gliding. `updateLayer` reads the layer's whole property
+        // dictionary back out of the style and decodes it before writing, so the changed
+        // properties are written directly instead, with no read.
+        // Heading-up: the camera is turning to this same bearing, so the arrow belongs straight
+        // up the screen. Rotating it on the map to match the camera left it visibly crooked on
+        // a real drive whenever the two were a few degrees apart; aligned to the screen it is
+        // exactly upright. Only while the camera really is near that bearing, though: before it
+        // has swung round (or while it is held still) the arrow keeps pointing the true way.
+        var upright = false
+        if state.isLockedUpright, let bearing = state.bearing {
+            var off = (map.cameraState.bearing - bearing).truncatingRemainder(dividingBy: 360)
+            if off > 180 { off -= 360 }
+            if off < -180 { off += 360 }
+            // Wider to leave than to enter, so it can't flicker at the edge.
+            upright = abs(off) <= (lastUpright == true ? 30 : 20)
         }
-        try? map.updateLayer(withId: Self.layerID, type: LocationIndicatorLayer.self) { layer in
-            layer.location = .constant([state.coordinate.latitude, state.coordinate.longitude, 0])
-            layer.bearing = .constant(state.bearing ?? 0)
-            layer.accuracyRadius = .constant(state.accuracyMetres >= 25 ? state.accuracyMetres : 0)
+        // Two arrows share the spot, one turned on the map and one fixed to the screen, and
+        // only their opacity changes. Flipping one layer's alignment at runtime is a layout
+        // change, and now and then it left the arrow not drawn at all.
+        if upright != lastUpright {
+            lastUpright = upright
+            Self.attempt { try map.setLayerProperties(for: Self.symbolID, properties: ["icon-opacity": upright ? 0 : 1]) }
+            Self.attempt { try map.setLayerProperties(for: Self.uprightID, properties: ["icon-opacity": upright ? 1 : 0]) }
         }
+        if !upright {
+            Self.attempt { try map.setLayerProperties(for: Self.symbolID, properties: ["icon-rotate": state.bearing ?? 0]) }
+        }
+        Self.attempt { try map.setLayerProperties(for: Self.layerID, properties: [
+            "location": [state.coordinate.latitude, state.coordinate.longitude, 0],
+            "bearing": state.bearing ?? 0,
+            "accuracy-radius": MapboxPuckState.shownAccuracy(state.accuracyMetres),
+        ]) }
     }
 
-    private func rebuild(_ map: MapboxMap, state: MapboxPuckState, kind: String) {
+    private func rebuild(_ map: MapboxMap, state: MapboxPuckState, kind: MapboxPuckState.Kind) {
         lastKind = kind
-        if map.layerExists(withId: Self.layerID) { try? map.removeLayer(withId: Self.layerID) }
-        let spread = min(max(state.headingAccuracy, 18), 70).rounded()
+        let spread = state.coneSpread
+        lastSpread = spread
+        lastUpright = nil
+        if map.layerExists(withId: Self.layerID) { Self.attempt { try map.removeLayer(withId: Self.layerID) } }
         let images: [(String, UIImage?)] = [
             ("waypoint-puck-dot", MapboxPuckImages.dot),
-            ("waypoint-puck-bearing", kind == "nav" ? MapboxPuckImages.navigationBearing(spread: spread)
+            ("waypoint-puck-bearing", kind == .navigation ? MapboxPuckImages.navigationBearing(spread: spread)
                                                      : MapboxPuckImages.browsingBearing(spread: spread)),
         ]
         for (id, image) in images {
             guard let image else { continue }
-            try? map.addImage(image, id: id)
+            Self.attempt { try map.addImage(image, id: id) }
         }
         var layer = LocationIndicatorLayer(id: Self.layerID)
         layer.perspectiveCompensation = .constant(1)
@@ -525,22 +970,96 @@ final class MapboxPuckFeed {
         layer.accuracyRadiusColor = .constant(StyleColor(UIColor.systemBlue.withAlphaComponent(0.14)))
         layer.accuracyRadiusBorderColor = .constant(StyleColor(UIColor.systemBlue.withAlphaComponent(0.22)))
         layer.slot = .top
-        try? map.addLayer(layer)
-        if map.layerExists(withId: Self.symbolID) { try? map.removeLayer(withId: Self.symbolID) }
+        Self.attempt { try map.addLayer(layer) }
+        if map.layerExists(withId: Self.symbolID) { Self.attempt { try map.removeLayer(withId: Self.symbolID) } }
+        if map.layerExists(withId: Self.uprightID) { Self.attempt { try map.removeLayer(withId: Self.uprightID) } }
         if !map.sourceExists(withId: Self.sourceID) {
             var source = GeoJSONSource(id: Self.sourceID)
             source.data = .feature(Feature(geometry: .point(Point(state.coordinate))))
-            try? map.addSource(source)
+            Self.attempt { try map.addSource(source) }
         }
         var symbol = SymbolLayer(id: Self.symbolID, source: Self.sourceID)
-        symbol.iconImage = .constant(.name(kind == "dot" ? "waypoint-puck-dot" : "waypoint-puck-bearing"))
+        symbol.iconImage = .constant(.name(kind == .dot ? "waypoint-puck-dot" : "waypoint-puck-bearing"))
         symbol.iconPitchAlignment = .constant(.viewport)
         symbol.iconRotationAlignment = .constant(.map)
         symbol.iconOcclusionOpacity = .constant(1)
         symbol.iconAllowOverlap = .constant(true)
         symbol.iconIgnorePlacement = .constant(true)
         symbol.slot = .top
-        try? map.addLayer(symbol)
+        Self.attempt { try map.addLayer(symbol) }
+        var upright = SymbolLayer(id: Self.uprightID, source: Self.sourceID)
+        upright.iconImage = symbol.iconImage
+        upright.iconPitchAlignment = .constant(.viewport)
+        upright.iconRotationAlignment = .constant(.viewport)
+        upright.iconOcclusionOpacity = .constant(1)
+        upright.iconAllowOverlap = .constant(true)
+        upright.iconIgnorePlacement = .constant(true)
+        upright.iconOpacity = .constant(0)
+        upright.slot = .top
+        Self.attempt { try map.addLayer(upright) }
+    }
+}
+
+/// Decides whether a Mapbox loading error means the satellite imagery is gone.
+///
+/// The SDK only gives the error as free text plus a source id, so this is a string match, kept in
+/// one place so it can be tested. Rate-limit responses ("429") count, but only as a standalone
+/// status: a tile path like `/14/4290/6105` must not trip it, or one stray vector-tile miss would
+/// flip the whole map out of satellite.
+enum MapboxImageryError {
+    static func indicatesLostImagery(sourceId: String?, message: String) -> Bool {
+        let text = (sourceId ?? "") + " " + message
+        if text.localizedCaseInsensitiveContains("satellite") || text.localizedCaseInsensitiveContains("raster") { return true }
+        return text.range(of: #"(?<![\d/.])429(?![\d/])"#, options: .regularExpression) != nil
+    }
+}
+
+/// How fast the map and the glide driver ask the display to run, and how much 3D detail the
+/// map carries.
+///
+/// Profiled on a drive, the app's own code is a percent or two of the main thread; the rest is
+/// the map engine drawing frames. So what the phone spends, and how warm it gets, comes down to
+/// how many frames are asked for and how much is in each one.
+///
+/// 120 Hz is for a finger on the glass, where it can be felt. Following a drive the map moves
+/// a few points a frame for an hour at a stretch, and 60 looks the same for half the work. A
+/// phone that is warming up gets 60 everywhere, and a hot one 30 while following. Everything
+/// animated is driven by elapsed time, so a slower rate covers the same ground per second.
+enum MapboxFrameRate {
+    /// With a car screen connected the app draws two maps, and Mapbox draws both on the main
+    /// thread. Measured on an iPhone Duo with Apple's CarPlay Simulator on 2026-11-15: 17% of
+    /// a core with the car map alone, 50 to 70% with the phone's map up as well, climbing as
+    /// the map got busier, and four fifths of the main thread's time inside `MTKView draw`.
+    /// At a full core the main thread has no time left for anything else, which is the "slow,
+    /// then frozen" car screen and the watchdog kills. 30 a second each halves the drawing; a
+    /// map that follows a car reads the same at 30 as at 60.
+    static let withCarScreen: Float = 30
+
+    static func preferred(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState, following: Bool = false,
+                          carScreen: Bool = false) -> Float {
+        let alone: Float
+        switch thermalState {
+        case .serious, .critical: alone = following ? 30 : 60
+        case .fair: alone = 60
+        case .nominal: alone = lowPowerMode || following ? 60 : 120
+        @unknown default: alone = 60
+        }
+        guard carScreen else { return alone }
+        // A hot phone with a car connected gives up more still.
+        return thermalState == .serious || thermalState == .critical ? 20 : min(alone, withCarScreen)
+    }
+
+    @MainActor
+    static func current(following: Bool) -> Float {
+        preferred(lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                  thermalState: ProcessInfo.processInfo.thermalState, following: following,
+                  carScreen: CarScreen.shared.isDrawingOnCar)
+    }
+
+    /// Window and door textures on buildings and the drawn landmark icons are the dearest
+    /// things on the map and the first to go when the phone needs the room.
+    static func showsFineDetail(lowPowerMode: Bool, thermalState: ProcessInfo.ThermalState) -> Bool {
+        !lowPowerMode && thermalState == .nominal
     }
 }
 
@@ -552,14 +1071,35 @@ final class MapboxPuckFeed {
 /// the way Apple Maps' dot rides along with the car rather than hopping between fixes.
 @MainActor
 final class MapboxGlideDriver: NSObject {
-    var followsCamera = true
-    var courseUp = false
+    var followsCamera = true { didSet { applied = nil; link?.preferredFrameRateRange = frameRateRange; wake() } }
+    var courseUp = false { didSet { wake() } }
+    /// Seconds for a zoom change to settle. Longer on the car's map, where the zoom follows
+    /// speed and a quick change reads as the map lurching.
+    var zoomSettleSeconds = 0.4
+    /// Holds the dot on the road it is following. The dot eases toward its predicted place
+    /// in a straight line, which lags a few metres and cuts across the inside of a bend or a
+    /// roundabout; with this on, it is put back on the path after each step.
+    var keepsToPath = false {
+        didSet { dot.setKeepsToPath(keepsToPath, now: CACurrentMediaTime()) }
+    }
+    /// Degrees a second the map may turn. Unlimited on the phone; on the car's map a cap
+    /// makes a roundabout one even sweep, where an uncapped ease swung fast and then crept.
+    var maximumTurnRate = Double.infinity
     private var link: CADisplayLink?
+    /// How long nothing visible has moved. Past `idleSecondsBeforePause` the link pauses, so a
+    /// parked phone isn't redrawing the map; any new input wakes it. Counted in time, not
+    /// frames: thirty frames is a quarter second on a 120 Hz screen and half a second on a
+    /// 60 Hz one, and the two kinds of phone should rest after the same wait.
+    private var stillSeconds = 0.0
+    nonisolated static let idleSecondsBeforePause = 0.25
+    private var observers: [NSObjectProtocol] = []
     private var map: MapboxMap?
     private var feed: MapboxPuckFeed?
 
-    private var fix: MapboxPuckState?
-    private var predictor = NavigationMotionPredictor()
+    /// The dot itself: the fix, the prediction, the road it is held to, and where it is drawn.
+    private var dot = BlueDot()
+    private var fix: MapboxPuckState? { dot.fix }
+    private var primed: Bool { dot.primed }
 
     private var target: CameraOptions?
     private var offset = (lat: 0.0, lon: 0.0)     // camera centre relative to the puck
@@ -570,10 +1110,18 @@ final class MapboxGlideDriver: NSObject {
     private var recenterOrigin: CLLocationCoordinate2D?
     private var recenterTime = 0.0
     private var puckBearing = 0.0
+    private struct AppliedCamera: Equatable {
+        var lat, lon, zoom, bearing, pitch: Double
+        var padding: UIEdgeInsets
+    }
+    /// The camera last handed to the map, so an unchanged one isn't sent again.
+    private var applied: AppliedCamera?
     private var lastTick = 0.0
-    private var primed = false
+    /// Set while the zoom has a long way to go; held until it lands.
+    private var settlesZoomFast = false
+    private var turnsFast = false
 
-    func start(map: MapboxMap, feed: MapboxPuckFeed, fix: MapboxPuckState?) {
+    func start(map: MapboxMap, feed: MapboxPuckFeed, fix: MapboxPuckState?, screen: UIScreen? = nil) {
         stop()
         self.map = map
         self.feed = feed
@@ -583,67 +1131,156 @@ final class MapboxGlideDriver: NSObject {
         padding = camera.padding
         recenterOrigin = camera.center
         recenterTime = CACurrentMediaTime()
-        primed = false
+        dot = BlueDot(keepsToPath: keepsToPath)
         if let fix { setFix(fix) }
         lastTick = CACurrentMediaTime()
-        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        // On the screen the map is on. A plain display link follows the phone's screen: for the
+        // car's map that is a different clock from the one drawing the map, and one that may
+        // slow or stop with the phone locked in a pocket.
+        let link = screen?.displayLink(withTarget: self, selector: #selector(tick(_:)))
+            ?? CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.preferredFrameRateRange = frameRateRange
+        // Started while off the screen (a trip begun on the phone with the car's Dashboard
+        // showing): it waits paused until the map shows.
+        link.isPaused = isSuspended
         link.add(to: .main, forMode: .common)
         self.link = link
+        observeThrottling()
+    }
+
+    private var frameRateRange: CAFrameRateRange {
+        let preferred = MapboxFrameRate.current(following: followsCamera)
+        // The ceiling comes down with the preferred rate when a car screen is connected; left
+        // at 120 the system is free to run the link faster than was asked.
+        return CAFrameRateRange(minimum: min(30, preferred), maximum: CarScreen.shared.isDrawingOnCar ? preferred : 120,
+                                preferred: preferred)
+    }
+
+    /// Drops the glide to 60 Hz when Low Power Mode comes on or the phone heats up mid-drive,
+    /// and goes back to 120 when it clears, without restarting the driver.
+    private func observeThrottling() {
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification,
+                                          CarScreen.didChange]
+        observers = names.map { name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if let self { self.link?.preferredFrameRateRange = self.frameRateRange } }
+            }
+        }
+    }
+
+    /// Resumes a paused link; called whenever a fix, camera target or mode arrives.
+    /// Held paused while the map is off the screen (the car showing its Dashboard): fixes still
+    /// arrive and are kept, but nothing is drawn until it shows again.
+    var isSuspended = false {
+        didSet {
+            guard isSuspended != oldValue else { return }
+            if isSuspended { link?.isPaused = true } else { wake() }
+        }
+    }
+
+    private func wake() {
+        stillSeconds = 0
+        guard !isSuspended, let link, link.isPaused else { return }
+        lastTick = CACurrentMediaTime()
+        link.isPaused = false
+    }
+
+    /// True when the dot should stay put: not moving, and the new fix is within GPS wander.
+    nonisolated static func holdsStill(speed: Double, metresOff: Double) -> Bool {
+        speed >= 0 && speed < 0.5 && metresOff < 3
+    }
+
+    nonisolated static func metres(fromLat a: Double, lon b: Double, toLat c: Double, lon d: Double) -> Double {
+        let dLat = (c - a) * 111_320
+        let dLon = (d - b) * 111_320 * cos(a * .pi / 180)
+        return (dLat * dLat + dLon * dLon).squareRoot()
+    }
+
+    /// True when a frame's change is too small to see: well under a millimetre and a tenth of a degree.
+    nonisolated static func isStill(moved degrees: Double, turned: Double) -> Bool {
+        degrees < 1e-8 && turned < 0.1
     }
 
     func stop() {
+        stillSeconds = 0
         link?.invalidate()
         link = nil
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
         map = nil
         feed = nil
         target = nil
-        fix = nil
-        predictor = NavigationMotionPredictor()
+        // A new trip starts afresh: never drawn on the last one's road.
+        dot = BlueDot(keepsToPath: keepsToPath)
         offset = (0, 0)
         recenterOrigin = nil
-        primed = false
     }
 
     func setFix(_ state: MapboxPuckState?) {
+        wake()
         guard let state else {
-            fix = nil
-            predictor = NavigationMotionPredictor()
-            primed = false
+            dot.setFix(nil, now: CACurrentMediaTime())
             feed?.push(nil)
             return
         }
-        if predictor.ingest(state) { primed = false }
-        guard let accepted = predictor.fix else { return }
-        fix = accepted
-        if !primed {
-            shownLat = state.coordinate.latitude
-            shownLon = state.coordinate.longitude
+        if dot.setFix(state, now: CACurrentMediaTime()) {
+            shownLat = dot.shown.latitude
+            shownLon = dot.shown.longitude
             puckBearing = state.bearing ?? puckBearing
-            primed = true
         }
     }
 
+    /// Takes the camera back after something else moved it (the whole-route view), easing
+    /// from where it is now instead of jumping to where it last was.
+    func resumeFollowing() {
+        guard let map else { return }
+        let camera = map.cameraState
+        zoom = camera.zoom; bearing = camera.bearing; pitch = camera.pitch
+        padding = camera.padding
+        recenterOrigin = camera.center
+        recenterTime = CACurrentMediaTime()
+        settlesZoomFast = true
+        turnsFast = true
+        followsCamera = true
+    }
+
     func setTarget(_ options: CameraOptions, fix state: MapboxPuckState?) {
+        wake()
+        applied = nil
         target = options
         guard let center = options.center, let anchor = state?.coordinate ?? fix?.coordinate else { return }
         offset = (center.latitude - anchor.latitude, center.longitude - anchor.longitude)
     }
 
     @objc private func tick(_ link: CADisplayLink) {
-        guard let map, let fix, primed else { return }
-        let now = link.timestamp
+        // Nothing to draw yet: idle until a fix wakes the link.
+        guard let map, let fix, primed else { idle(link); return }
+        // Everything is worked out for the moment this frame reaches the screen, not the moment
+        // this callback happened to run. Callbacks land a few milliseconds early or late, more
+        // so at 60 Hz on a 120 Hz screen, and sampling the position at that uneven time showed
+        // as a faint shimmer in an otherwise steady glide.
+        let now = link.targetTimestamp
         let dt = min(max(now - lastTick, 0.001), 0.1)
         lastTick = now
 
-        let presentationTime = Date()
-        guard let predicted = predictor.coordinate(at: presentationTime) else { return }
-        let predictedBearing = predictor.bearing(at: presentationTime)
-        let predictedLat = predicted.latitude
-        let predictedLon = predicted.longitude
-        let follow = 1 - exp(-dt / 0.18)
-        shownLat += (predictedLat - shownLat) * follow
-        shownLon += (predictedLon - shownLon) * follow
+        let presentationTime = Date().addingTimeInterval(min(max(now - CACurrentMediaTime(), 0), 0.05))
+        let before = (lat: shownLat, lon: shownLon, zoom: zoom, pitch: pitch, bearing: bearing,
+                      puck: puckBearing, padding: padding)
+        // Where the dot goes this frame: `BlueDot` (held to the road on the car's map, chasing
+        // its prediction on the phone's; never back while the car may be moving).
+        guard let frame = dot.frame(at: presentationTime, now: now, dt: dt) else { idle(link); return }
+        let predictedBearing = dot.predictor.bearing(at: presentationTime)
+        shownLat = frame.coordinate.latitude
+        shownLon = frame.coordinate.longitude
+        var pathBearing: Double?
+        if let path = frame.path {
+            // Crawling or stopped: straight ahead along the road, so a trip started at a
+            // standstill faces the way it is about to go.
+            let speed = frame.speed
+            let ahead = speed >= 1.5 ? min(max(speed * 1.2, 12), 35) : 12
+            pathBearing = path.bearing(from: frame.along - (speed >= 1.5 ? 0.3 * ahead : 0), to: frame.along + ahead) ?? bearing
+        }
 
         if let target {
             let settle = 1 - exp(-dt / 0.4)
@@ -653,16 +1290,38 @@ final class MapboxGlideDriver: NSObject {
                 padding.left += (p.left - padding.left) * settle
                 padding.right += (p.right - padding.right) * settle
             }
-            if let z = target.zoom { zoom += (z - zoom) * settle }
+            // A big change (back from the whole-route view) settles quickly whatever the
+            // setting; the slow settle is for the small changes that come with speed.
+            if let z = target.zoom {
+                if abs(z - zoom) > 1.2 { settlesZoomFast = true }
+                if abs(z - zoom) < 0.05 { settlesZoomFast = false }
+                let seconds = settlesZoomFast ? min(zoomSettleSeconds, 0.5) : zoomSettleSeconds
+                zoom += (z - zoom) * (1 - exp(-dt / seconds))
+            }
             if let p = target.pitch { pitch += (p - pitch) * settle }
             // Hold the route camera's commanded bearing until motion prediction has enough
             // signal to provide a stable course. Without this fallback, a fresh/slow GPS fix
             // could leave the map facing north while navigation was meant to be heading-up.
-            if let b = courseUp ? (predictedBearing ?? target.bearing) : target.bearing {
-                bearing = Self.turn(from: bearing, to: b, fraction: settle)
+            if let b = courseUp ? (pathBearing ?? dot.predictor.cameraBearing(at: presentationTime) ?? predictedBearing ?? target.bearing) : target.bearing {
+                if maximumTurnRate.isFinite {
+                    let delta = (b - bearing).remainder(dividingBy: 360)
+                    // Coming back from the whole-route view the map may be facing anywhere:
+                    // turn quickly until it is nearly round, then go back to the even sweep.
+                    if abs(delta) < 5 { turnsFast = false }
+                    let cap = turnsFast ? 180 : maximumTurnRate
+                    let step = min(max(delta * settle, -cap * dt), cap * dt)
+                    bearing = (bearing + step + 360).truncatingRemainder(dividingBy: 360)
+                } else {
+                    bearing = Self.turn(from: bearing, to: b, fraction: settle)
+                }
             }
         }
-        if let b = predictedBearing {
+        if courseUp, followsCamera, target != nil, fix.isNavigating {
+            // Heading-up: the map turns, the arrow doesn't. Drawn at exactly the camera's
+            // bearing it points straight up the screen; on its own, faster ease it led the map
+            // through every bend and sat crooked whenever the two disagreed.
+            puckBearing = bearing
+        } else if let b = predictedBearing {
             puckBearing = Self.turn(from: puckBearing, to: b, fraction: 1 - exp(-dt / 0.25))
         }
 
@@ -675,13 +1334,42 @@ final class MapboxGlideDriver: NSObject {
             if t >= 1 { recenterOrigin = nil }
         }
         if followsCamera {
-            map.setCamera(to: CameraOptions(center: center, padding: padding, zoom: zoom, bearing: bearing, pitch: pitch))
+            // Only when it differs from the last one sent. A fix wakes this loop for half a
+            // second even when nothing moved, and re-sending the same camera made the map
+            // redraw an unchanged scene on every one of those frames.
+            let camera = AppliedCamera(lat: center.latitude, lon: center.longitude, zoom: zoom, bearing: bearing,
+                                       pitch: pitch, padding: padding)
+            if camera != applied {
+                applied = camera
+                map.setCamera(to: CameraOptions(center: center, padding: padding, zoom: zoom, bearing: bearing, pitch: pitch))
+            }
+        } else {
+            applied = nil
         }
 
         var shown = fix
         shown.coordinate = CLLocationCoordinate2D(latitude: shownLat, longitude: shownLon)
         shown.bearing = fix.bearing == nil ? nil : puckBearing
         feed?.push(shown)
+
+        let paddingMoved = abs(padding.top - before.padding.top) + abs(padding.bottom - before.padding.bottom)
+            + abs(padding.left - before.padding.left) + abs(padding.right - before.padding.right)
+        let moved = abs(shownLat - before.lat) + abs(shownLon - before.lon)
+        let turned = abs(bearing - before.bearing) + abs(puckBearing - before.puck)
+            + abs(zoom - before.zoom) + abs(pitch - before.pitch) + paddingMoved
+        // Not while the dot is still on its way somewhere with no new fix to wake the link: the
+        // wait before settling back to a stopped car looks still, and a paused link would hold
+        // the dot past the car until the next fix.
+        if recenterOrigin == nil, !dot.isCorrecting, Self.isStill(moved: moved, turned: turned) {
+            idle(link)
+        } else {
+            stillSeconds = 0
+        }
+    }
+
+    private func idle(_ link: CADisplayLink) {
+        stillSeconds += min(max(link.targetTimestamp - link.timestamp, 1.0 / 120), 0.1)
+        if stillSeconds >= Self.idleSecondsBeforePause { link.isPaused = true }
     }
 
     private static func turn(from: Double, to: Double, fraction: Double) -> Double {
@@ -692,3 +1380,699 @@ final class MapboxGlideDriver: NSObject {
     }
 }
 
+
+
+// MARK: - Traffic
+
+/// Live congestion drawn over the roads, the way Apple Maps does it: orange for slow, red for
+/// stop-and-go, dark red for jammed, over a dark casing so it reads on any road colour.
+/// Free-flowing roads are left alone, which is what makes the bad ones stand out.
+///
+/// Added to the style by hand rather than as declarative map content: declared as content the
+/// source was torn down and re-requested on every view update (the tile requests kept coming
+/// back cancelled) and nothing ever drew.
+enum MapboxTrafficLayers {
+    static let sourceID = "waypoint-traffic"
+    static let casingID = "waypoint-traffic-casing"
+    static let lineID = "waypoint-traffic-lines"
+
+    /// One layer per level with a plain colour. A single layer colouring by a `match`
+    /// expression drew every congested stretch in the fallback colour on the simulator, so the
+    /// levels are kept apart where nothing can go wrong.
+    static let levels: [(name: String, color: UIColor)] = [
+        ("moderate", UIColor(red: 1.0, green: 0.84, blue: 0.0, alpha: 1)),   // yellow: slow
+        ("heavy", UIColor(red: 0.95, green: 0.15, blue: 0.15, alpha: 1)),   // red: heavy
+        ("severe", UIColor(red: 0.50, green: 0.02, blue: 0.06, alpha: 1)),  // dark red: jammed
+    ]
+
+    static func sync(on map: MapboxMap, enabled: Bool) {
+        do {
+            let layerIDs = levels.map { "\(lineID)-\($0.name)" } + [casingID, lineID]
+            guard enabled else {
+                for id in layerIDs where map.layerExists(withId: id) { try map.removeLayer(withId: id) }
+                if map.sourceExists(withId: sourceID) { try map.removeSource(withId: sourceID) }
+                return
+            }
+            if !map.sourceExists(withId: sourceID) {
+                var source = VectorSource(id: sourceID)
+                source.url = "mapbox://mapbox.mapbox-traffic-v1"
+                try map.addSource(source)
+            }
+            for level in levels {
+                let id = "\(lineID)-\(level.name)"
+                guard !map.layerExists(withId: id) else { continue }
+                var line = LineLayer(id: id, source: sourceID)
+                line.sourceLayer = "traffic"
+                line.slot = .middle
+                line.filter = Exp(.eq) { Exp(.get) { "congestion" }; level.name }
+                line.lineCap = .constant(.round)
+                line.lineJoin = .constant(.round)
+                line.lineOpacity = .constant(0.95)
+                line.lineWidth = .expression(Exp(.interpolate) {
+                    Exp(.linear); Exp(.zoom)
+                    9; 1.5
+                    13; 3
+                    16; 6
+                    19; 11
+                })
+                // The dark edge Apple draws around its traffic so it reads on any road colour.
+                line.lineBorderWidth = .constant(1.5)
+                line.lineBorderColor = .constant(StyleColor(UIColor(white: 0.05, alpha: 0.8)))
+                line.lineColor = .constant(StyleColor(level.color))
+                // Standard's 3D lighting shades every layer; at dusk and night that turned
+                // the orange and red to near-black. Full emissive strength keeps the colours
+                // as drawn, which is how Standard's own road labels stay readable at night.
+                line.lineEmissiveStrength = .constant(1)
+                try map.addLayer(line)
+            }
+        } catch {
+            Logger.mapStyle.error("Traffic layers failed: \(error.localizedDescription)")
+        }
+    }
+}
+
+/// The two reads of one base-map read (POIs, landmark icons), sent together and answered
+/// once both are back. The POIs failing fails the read; the landmarks failing only says so
+/// (`landmarksRead`), so earlier landmark sightings aren't retired. Main actor only, where the
+/// map calls back.
+@MainActor
+final class MapboxQueryPair {
+    var first: Cancelable?
+    var second: Cancelable?
+    var pois: Result<[StreetPlaceStyle.BaseLabel], any Error>?
+    var landmarks: Result<[StreetPlaceStyle.BaseLabel], any Error>?
+    private(set) var cancelled = false
+    private var answered = false
+
+    func cancel() {
+        cancelled = true
+        first?.cancel()
+        second?.cancel()
+    }
+
+    /// Answers once both reads are in (and not after a cancel).
+    func finish(_ done: MapboxBaseMapQuery.Answer) {
+        guard !cancelled, !answered, let pois, let landmarks else { return }
+        answered = true
+        switch pois {
+        case let .failure(error): done(.failure(error))
+        case let .success(places):
+            switch landmarks {
+            case let .success(marks): done(.success(StreetPlaceStyle.BaseRead(labels: places + marks)))
+            case .failure: done(.success(StreetPlaceStyle.BaseRead(labels: places, landmarksRead: false)))
+            }
+        }
+    }
+}
+
+/// Reads the base map's place labels when the map settles, one read at a time. A read still out
+/// when the camera moves, the style reloads or a newer read starts is dropped; one that fails
+/// reports no ground (so earlier reads from further out stop counting) and no labels.
+@MainActor
+final class MapboxBaseMapQuery {
+    /// Told on the main actor, with plain values.
+    typealias Report = @MainActor @Sendable ([StreetPlaceStyle.BaseLabel], StreetPlaceStyle.Coverage) -> Void
+    /// The camera's centre and distance, for the street search while the camera glides.
+    typealias StreetCamera = @MainActor (CLLocationCoordinate2D, Double) -> Void
+    /// The map was turned or tilted past what the latest read speaks for.
+    typealias FillInsStale = @MainActor () -> Void
+    /// Starts a read that answers once (the map calls back on the main thread; the answer hops
+    /// to the main actor regardless) and returns how to cancel it.
+    typealias Answer = @Sendable (Result<StreetPlaceStyle.BaseRead, any Error>) -> Void
+    typealias Query = (@escaping Answer) -> (() -> Void)
+
+    private var cancelPending: (() -> Void)?
+    private var generation = 0
+    /// Where and when the last read was started, for reading now and then while the camera
+    /// follows the dot (the map never goes idle then).
+    private var lastReadCenter: CLLocationCoordinate2D?
+    private var lastReadZoom = 0.0
+    private var lastReadBearing = 0.0
+    private var lastReadPitch = 0.0
+    private var lastSeenZoom = 0.0
+    private var lastSeenBearing = 0.0
+    private var lastSeenPitch = 0.0
+    private var lastShapeChange: TimeInterval = -.greatestFiniteMagnitude
+    private var owesRead = false
+    private var latestContext: (size: CGSize, style: String, report: Report?, streetCamera: StreetCamera?,
+                                fillInsStale: FillInsStale?)?
+    /// The bearing and pitch of the last read that answered (what the fill-ins on show were
+    /// chosen for), not the last one sent, which may have been dropped.
+    private var answered: (bearing: Double, pitch: Double)?
+    private var staleReported = false
+
+    /// Bumped each time `answered` moves (a usable read landing, or a reset), so a stale signal
+    /// raised against the old baseline doesn't put away the fill-ins the new one just chose. A
+    /// failed read leaves it, so a stale signal it overtakes still lands.
+    private var answers = 0
+
+    /// Tells `deliver` (on the next turn, since the map reports from inside its own update) if
+    /// the map has turned or tilted past what's on show, unless a read answers in between.
+    func raiseStale(bearing: Double, pitch: Double, deliver: @escaping FillInsStale) {
+        guard needsStaleReport(bearing: bearing, pitch: pitch) else { return }
+        let token = answers
+        Task { @MainActor [weak self] in
+            guard let self, self.answers == token else { return }
+            deliver()
+        }
+    }
+
+    /// Whether the map is now turned or tilted past what the fill-ins on show were chosen for
+    /// (or tilted past any held ground), the first time it is since that read answered.
+    func needsStaleReport(bearing: Double, pitch: Double) -> Bool {
+        guard !staleReported, let answered else { return false }
+        let turn = abs((bearing - answered.bearing + 540).truncatingRemainder(dividingBy: 360) - 180)
+        guard pitch > Self.maxHeldPitch || turn > StreetPlaceStyle.Coverage.bearingReach
+                || abs(pitch - answered.pitch) > StreetPlaceStyle.Coverage.pitchReach else { return false }
+        staleReported = true
+        return true
+    }
+    private var lastMovingRead: TimeInterval = -.greatestFiniteMagnitude
+    /// Bumped when the map's style reloads or the reader goes away: a wake-up scheduled before
+    /// then belongs to a map that's gone.
+    private var lifecycle = 0
+
+    /// The camera moved. Moved by hand, a read still out describes a map that's gone. Gliding
+    /// after the dot, there's no idle to wait for, so the labels are read every 1.5 s or so once
+    /// the view has moved 40 pt, and a read in flight is let finish (it carries its own ground).
+    /// `isWake`: an owed read coming back for itself, not the camera moving.
+    func cameraMoved(on map: MapboxMap, size: CGSize, style: String, gliding: Bool, report: Report?,
+                     streetCamera: StreetCamera? = nil, fillInsStale: FillInsStale? = nil, isWake: Bool = false) {
+        let state = map.cameraState
+        if !isWake { noteCameraMoved() }
+        pitchChanged(to: state.pitch)
+        // Turned or tilted past what the latest read speaks for, the fill-ins it chose are put
+        // away at once (mid-gesture), not at the next read: Standard has laid its labels out
+        // afresh, and one it now draws could otherwise be named twice. The next read brings them
+        // back. (Zoom is handled by the layer's own zoom range.)
+        if report != nil, let fillInsStale { raiseStale(bearing: state.bearing, pitch: state.pitch, deliver: fillInsStale) }
+        guard report != nil else { reset(); return }
+        guard gliding else { invalidate(); cancelOwedWake(); return }
+        // What an owed wake-up uses when it comes: the latest, not what was current when it was set.
+        latestContext = (size, style, report, streetCamera, fillInsStale)
+        // System uptime: a clock change can't put off an owed read.
+        let now = clock()
+        // A zoom, turn or tilt on the way (a recentre, a follow-mode change) makes the read in
+        // flight describe another map: it's dropped, and a new one is owed once the camera has
+        // held still in those for a moment, wherever its centre is.
+        if Self.drawnDifferently(state, zoom: lastReadZoom, bearing: lastReadBearing, pitch: lastReadPitch) {
+            // Only the query out: a read still queued for the map to draw reads the live camera
+            // when it goes, so it is the very read this turn needs, not one to drop with it.
+            dropInFlight()
+            owesRead = true
+        }
+        // Frame to frame: a heading-up map turns a little all the time, so only real turning counts.
+        if Self.drawnDifferently(state, zoom: lastSeenZoom, bearing: lastSeenBearing, pitch: lastSeenPitch,
+                                 slack: 0.02, bearingSlack: 0.5, pitchSlack: 0.5) {
+            lastShapeChange = now
+        }
+        lastSeenZoom = state.zoom
+        lastSeenBearing = state.bearing
+        lastSeenPitch = state.pitch
+        let moved = lastReadCenter.map { last -> Double in
+            let at = map.point(for: last)
+            return hypot(at.x - size.width / 2, at.y - size.height / 2)
+        }
+        guard Self.readsWhileGliding(sinceLast: now - lastMovingRead, movedPoints: moved,
+                                     owed: owesRead, steadyFor: now - lastShapeChange) else {
+            // Owed but not yet due: come back for it then, in case the camera says nothing more
+            // (a short tilt, then only the dot's glide, which may not move the camera at all).
+            if owesRead {
+                wakeForOwedRead(at: min(max(lastMovingRead + 1.5, lastShapeChange + 0.3), max(lastMovingRead + 3, now)), map: map)
+            }
+            return
+        }
+        // Due, but the new ground's tiles are still coming in, or its labels are still being
+        // placed (and fading in): a read now would find Standard's places missing and let Apple
+        // name them, beside the labels that appear a moment later. Owed until the map has drawn.
+        // One read queued at a time: it reads the live camera when the map has drawn, so another
+        // request would only replace it with the same thing (and restart nothing).
+        guard pendingFrameRead == nil else { return }
+        owesRead = false
+        cancelOwedWake()
+        // The street search moves on with the camera too (it otherwise only hears at idle, which
+        // never comes while following), so there are Apple places for the new ground to read.
+        let distance = MapboxCameraBridge.distance(zoom: state.zoom, latitude: state.center.latitude, height: size.height)
+        // On the next turn: the map reports from inside the update that moved it.
+        if let streetCamera { Task { @MainActor in streetCamera(state.center, distance) } }
+        // Tilted past what any ground vouches for, a read would only be dropped (`pitchChanged`),
+        // which owes a fresh one on the way back down.
+        if state.pitch > Self.maxHeldPitch { return }
+        readWhenDrawn(from: map, size: size, style: style, report: report)
+    }
+
+    /// Comes back for an owed read at `due`, in case the camera says nothing more, with what's
+    /// current then (`latestContext`), not what was current now.
+    private func wakeForOwedRead(at due: TimeInterval, map: MapboxMap) {
+        let generation = lifecycle
+        scheduleOwedWake(at: due) { [weak self, weak map] in
+            guard let self, let map, self.lifecycle == generation, let context = self.latestContext else { return }
+            self.cameraMoved(on: map, size: context.size, style: context.style, gliding: true, report: context.report,
+                             streetCamera: context.streetCamera, fillInsStale: context.fillInsStale, isWake: true)
+        }
+    }
+
+    /// How long Standard's labels take to settle after their placement changes (placement, then
+    /// the fade-in), before a read can trust what it sees.
+    nonisolated static let placementSettle: TimeInterval = 0.35
+    /// A map that keeps re-placing its labels (a heading-up map turning slowly) is read anyway
+    /// after this long, as long as its tiles are all in.
+    nonisolated static let placementPatience: TimeInterval = 3
+    private var lastFrameFull = true
+    /// When frames last became whole: the first full frame on new ground may come before its
+    /// labels are placed, so it too has to be `placementSettle` old.
+    private var fullSince: TimeInterval = -.greatestFiniteMagnitude
+    private var lastPlacementChange: TimeInterval = -.greatestFiniteMagnitude
+    private var deferredSince: TimeInterval?
+    /// When the camera last moved, and when the map last finished a frame: a frame from before
+    /// the move says nothing about the ground the camera now shows.
+    private var lastCameraEvent: TimeInterval = -.greatestFiniteMagnitude
+    private var lastFrameAt: TimeInterval = -.greatestFiniteMagnitude
+    /// The read waiting for the map to draw what the camera now shows (`readWhenDrawn`).
+    private var pendingFrameRead: (@MainActor () -> Void)?
+    private var pendingSince: TimeInterval = 0
+    private var freshFrameAfter: TimeInterval = -.greatestFiniteMagnitude
+    private var settleWake: Task<Void, Never>?
+    /// System uptime (a clock change can't move it); tests pass their own.
+    var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+
+    func noteCameraMoved(at time: TimeInterval? = nil) { lastCameraEvent = time ?? clock() }
+
+    /// Each frame the map draws: whether it had all its data, and whether labels moved. A read
+    /// waiting for the map to draw goes out from here once it has.
+    func frameFinished(full: Bool, placementChanged: Bool, at time: TimeInterval? = nil) {
+        let now = time ?? clock()
+        // The first frame drawn after a change the read waits on (`afterNewFrame`) starts the
+        // wait afresh: whole before the change says nothing about after it.
+        let firstAfterChange = freshFrameAfter > -.greatestFiniteMagnitude
+            && lastFrameAt <= freshFrameAfter && now > freshFrameAfter
+        if full, !lastFrameFull || firstAfterChange { fullSince = now }
+        lastFrameFull = full
+        lastFrameAt = now
+        if placementChanged { lastPlacementChange = now }
+        firePendingFrameRead(at: now)
+    }
+
+    /// A read other than at idle (following, a retry, street places coming back on): sent once
+    /// a frame drawn after the latest camera move had all its data and its labels have settled
+    /// (`renderSettled`), so the read sees Standard's labels for the ground now on screen, not
+    /// tiles still loading or labels still being placed. A later request replaces it.
+    /// `afterNewFrame`: what's on screen is about to change with the camera still (Standard's
+    /// places just turned back on), so only a frame drawn after this request counts, and nothing
+    /// placed before it counts as settled.
+    func requestFrameRead(afterNewFrame: Bool = false, _ perform: @escaping @MainActor () -> Void) {
+        let now = clock()
+        pendingFrameRead = perform
+        pendingSince = now
+        if afterNewFrame {
+            freshFrameAfter = now
+            lastPlacementChange = now
+            deferredSince = nil
+        }
+        firePendingFrameRead(at: now)
+    }
+
+    /// The read at idle. Idle means drawn, except while Standard's places are just being turned
+    /// back on (`afterNewFrame` still waiting): an idle reported before that change has drawn
+    /// would read the old frame, so then it joins the wait instead of going ahead of it.
+    func readAtIdle(from map: MapboxMap, size: CGSize, style: String, report: Report?) {
+        if pendingFrameRead != nil, freshFrameAfter > -.greatestFiniteMagnitude {
+            pendingFrameRead = { [weak self, weak map] in
+                guard let self, let map else { return }
+                self.read(from: map, size: size, style: style, report: report)
+            }
+            firePendingFrameRead(at: clock())
+        } else {
+            read(from: map, size: size, style: style, report: report)
+        }
+    }
+
+    func readWhenDrawn(from map: MapboxMap, size: CGSize, style: String, report: Report?, isRetry: Bool = false,
+                       afterNewFrame: Bool = false) {
+        requestFrameRead(afterNewFrame: afterNewFrame) { [weak self, weak map] in
+            guard let self, let map else { return }
+            self.read(from: map, size: size, style: style, report: report, isRetry: isRetry)
+        }
+    }
+
+    private func firePendingFrameRead(at now: TimeInterval) {
+        guard let perform = pendingFrameRead else { return }
+        // Only a frame drawn after the move (or the change the request waits on) says anything
+        // about what's on screen now. With none, the read waits: the new ground goes without
+        // fill-ins rather than being judged from an old frame.
+        let drawnSince = max(lastCameraEvent, freshFrameAfter)
+        if lastFrameAt > drawnSince, renderSettled(at: now) {
+            cancelPendingFrameRead()
+            perform()
+            return
+        }
+        // A map that has stopped drawing (nothing moving, the labels just placed) sends no more
+        // frames to come back on: look again once placement should have settled, for a while.
+        // After that the read stays queued for the next frame.
+        guard settleWake == nil, now < pendingSince + 2 * Self.placementPatience else { return }
+        settleWake = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(Self.placementSettle))
+            guard !Task.isCancelled, let self else { return }
+            self.settleWake = nil
+            self.firePendingFrameRead(at: self.clock())
+        }
+    }
+
+    private func cancelPendingFrameRead() {
+        pendingFrameRead = nil
+        freshFrameAfter = -.greatestFiniteMagnitude
+        deferredSince = nil
+        settleWake?.cancel()
+        settleWake = nil
+    }
+
+    /// Whether a follow-mode read can go out now: the last frame was drawn with all its data and
+    /// labels haven't moved for `placementSettle` (or have kept moving for `placementPatience`).
+    /// A partly drawn map is never read: new ground then simply gets no fill-ins yet.
+    func renderSettled(at now: TimeInterval) -> Bool {
+        // Patience runs only once the tiles are in: it's for labels that keep moving, not for
+        // a slow connection.
+        guard lastFrameFull else { deferredSince = nil; return false }
+        // Deadlines, not differences: `(t + 0.35) - t` can fall just short of 0.35.
+        // And a microsecond's grace, so a wake-up due at exactly the deadline can't miss it by a hair.
+        let at = now + 1e-6
+        guard at >= fullSince + Self.placementSettle else { return false }
+        if at >= lastPlacementChange + Self.placementSettle { deferredSince = nil; return true }
+        let since = deferredSince ?? now
+        deferredSince = since
+        if at >= since + Self.placementPatience { deferredSince = nil; return true }
+        return false
+    }
+
+    /// Whether the map is drawn differently from a given zoom, bearing and pitch (by more than
+    /// a tenth of a zoom level, 5° of turn or 5° of tilt, or `slack` of each for frame to frame).
+    nonisolated static func drawnDifferently(_ state: CameraState, zoom: Double, bearing: Double, pitch: Double,
+                                             slack: Double? = nil, bearingSlack: Double? = nil,
+                                             pitchSlack: Double? = nil) -> Bool {
+        let turn = abs((state.bearing - bearing + 540).truncatingRemainder(dividingBy: 360) - 180)
+        return abs(state.zoom - zoom) > (slack ?? 0.1) || turn > (bearingSlack ?? slack ?? 5)
+            || abs(state.pitch - pitch) > (pitchSlack ?? slack ?? 5)
+    }
+
+    private var owedWake: Task<Void, Never>?
+    private var owedWakeAt: TimeInterval?
+
+    /// One wake-up for an owed read; a later camera event that changes when it's due replaces it.
+    private func scheduleOwedWake(at due: TimeInterval, _ work: @escaping @MainActor () -> Void) {
+        if owedWake != nil, owedWakeAt == due { return }
+        owedWake?.cancel()
+        owedWakeAt = due
+        owedWake = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(max(due - (self?.clock() ?? due), 0.01)))
+            guard !Task.isCancelled, let self else { return }
+            self.owedWake = nil
+            self.owedWakeAt = nil
+            work()
+        }
+    }
+
+    private func cancelOwedWake() {
+        owedWake?.cancel()
+        owedWake = nil
+        owedWakeAt = nil
+    }
+
+    /// While gliding: a read at most every 1.5 s, and only once the view has moved 40 pt from
+    /// where the last one was taken (nil: no read yet), or when one is owed (a zoom, turn or
+    /// tilt dropped the last) and the camera has kept its zoom, turn and tilt for 0.3 s, or,
+    /// owed for 3 s, regardless (a heading-up map may never hold still that long).
+    nonisolated static func readsWhileGliding(sinceLast: TimeInterval, movedPoints: Double?,
+                                              owed: Bool = false, steadyFor: TimeInterval = .infinity) -> Bool {
+        guard sinceLast >= 1.5 else { return false }
+        if owed { return steadyFor >= 0.3 || sinceLast >= 3 || (movedPoints ?? .infinity) >= 40 }
+        return (movedPoints ?? .infinity) >= 40
+    }
+
+    private var aboveHeldPitch = false
+
+    /// Tilted past `maxHeldPitch`: a read in flight (or answered but not yet delivered) is
+    /// dropped whatever the glide tolerance, since no ground it saw vouches for fill-ins now.
+    /// Back at or below it, a fresh read is owed wherever the centre is.
+    func pitchChanged(to pitch: Double) {
+        let above = pitch > Self.maxHeldPitch
+        if above { invalidate() }
+        if aboveHeldPitch, !above { owesRead = true }
+        aboveHeldPitch = above
+    }
+
+    /// The style reloaded or the reader went away: everything pending (a read, an owed wake-up)
+    /// is dropped, and the next read starts from nothing.
+    func reset() {
+        lifecycle += 1
+        invalidate()
+        cancelOwedWake()
+        latestContext = nil
+        owesRead = false
+        answered = nil
+        answers += 1
+        staleReported = false
+        retries = 0
+        deferredSince = nil
+        pendingRetry = nil
+    }
+
+    /// Retries of a failed read at a camera that hasn't moved since, so one transient failure
+    /// can't leave the fill-ins away on a still map (no idle comes, and a follow camera that
+    /// holds its shape has no reason to read again). At most `maxRetries`, `retryDelay` doubling.
+    nonisolated static let maxRetries = 3
+    var retryDelay: TimeInterval = 1
+    private var retries = 0
+    private var retryTask: Task<Void, Never>?
+    private var pendingRetry: (@MainActor () -> Void)?
+
+    private func scheduleRetry(_ again: (@MainActor () -> Void)?) {
+        guard let again, retries < Self.maxRetries else { return }
+        let delay = retryDelay * pow(2, Double(retries))
+        retries += 1
+        retryTask?.cancel()
+        retryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.retryTask = nil
+            again()
+        }
+    }
+
+    private func cancelRetry() {
+        retryTask?.cancel()
+        retryTask = nil
+    }
+
+    /// The camera moved or the style changed: a read still out describes a map that's gone,
+    /// and so does a retry of one that failed.
+    func invalidate() {
+        cancelRetry()
+        cancelPendingFrameRead()
+        dropInFlight()
+    }
+
+    /// Just the query out (its camera no longer matches), not a read still waiting to be sent.
+    func dropInFlight() {
+        guard let cancel = cancelPending else { return }
+        cancelPending = nil
+        generation += 1
+        cancel()
+    }
+
+    /// `isRetry`: the same camera trying again after a failure (`scheduleRetry`); any other read
+    /// is a new camera and starts the retry count afresh.
+    func read(from map: MapboxMap, size: CGSize, style: String, report: Report?, isRetry: Bool = false) {
+        if !isRetry { retries = 0 }
+        // The follow path's cadence counts from when a read is actually sent.
+        lastMovingRead = clock()
+        let life = lifecycle
+        let camera = map.cameraState
+        lastReadCenter = camera.center
+        lastReadZoom = camera.zoom
+        lastReadBearing = camera.bearing
+        lastReadPitch = camera.pitch
+        owesRead = false
+        cancelOwedWake()
+        // The street search's own reach (`StreetPlacesViewModel.cameraChanged`), measured the
+        // way `reportCamera` measures it.
+        let distance = MapboxCameraBridge.distance(zoom: camera.zoom, latitude: camera.center.latitude, height: size.height)
+        let view = CGRect(origin: .zero, size: size)
+        let held = Self.heldGround(in: size, pitch: camera.pitch)
+        func ground(_ rect: CGRect?) -> [CLLocationCoordinate2D] {
+            guard let rect else { return [] }
+            return [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                    CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)].map { map.coordinate(for: $0) }
+        }
+        let reach = MapboxCameraBridge.zoom(distance: StreetPlacesViewModel.maxCameraDistance, latitude: camera.center.latitude,
+                                            height: size.height)
+        read(distance: distance, bearing: camera.bearing, pitch: camera.pitch, zoom: camera.zoom, reachZoom: reach,
+             style: style, report: report,
+             // The live camera when it fires (a newer read, a gesture or a reset cancels it first).
+             retry: { [weak self, weak map] in
+                 guard let self, let map, self.lifecycle == life else { return }
+                 self.readWhenDrawn(from: map, size: size, style: style, report: report, isRetry: true)
+             },
+             corners: { ground(held) },
+             // Everything the labels were read over: tilted past 60° the top reaches the horizon.
+             viewed: { ground(camera.pitch <= 60 ? view : held) },
+             query: { done in
+                 // Standard names places in two featuresets: its POIs, and the landmark buildings
+                 // Explore draws as icons (a library, a tower) that Apple also lists. Both are sent
+                 // in the same call, so both describe the same ground (the read's), and reported
+                 // together once both are back.
+                 let reads = MapboxQueryPair()
+                 reads.first = map.queryRenderedFeatures(with: view, featureset: .standardPoi) { result in
+                     reads.pois = result.map { pois in
+                         pois.compactMap { poi -> StreetPlaceStyle.BaseLabel? in
+                             guard let name = poi.name, !name.isEmpty else { return nil }
+                             return StreetPlaceStyle.BaseLabel(name: name, coordinate: poi.coordinate, category: poi.maki)
+                         }
+                     }
+                     reads.finish(done)
+                 }
+                 reads.second = map.queryRenderedFeatures(with: view, featureset: .standardLandmarkIcons) { result in
+                     reads.landmarks = result.map { landmarks in
+                         landmarks.compactMap { landmark -> StreetPlaceStyle.BaseLabel? in
+                             guard let name = landmark.name, !name.isEmpty,
+                                   let at = Self.anchor(of: landmark.geometry) else { return nil }
+                             return StreetPlaceStyle.BaseLabel(name: name, coordinate: at, isLandmark: true)
+                         }
+                     }
+                     reads.finish(done)
+                 }
+                 return { reads.cancel() }
+             })
+    }
+
+    /// Where a landmark stands: its point, or the middle of its outline.
+    nonisolated static func anchor(of geometry: Geometry) -> CLLocationCoordinate2D? {
+        switch geometry {
+        case let .point(point): return point.coordinates
+        case let .polygon(polygon):
+            guard var ring = polygon.coordinates.first, !ring.isEmpty else { return nil }
+            // A ring ends where it starts: count that corner once.
+            if ring.count > 1, let first = ring.first, let last = ring.last,
+               first.latitude == last.latitude, first.longitude == last.longitude { ring.removeLast() }
+            return CLLocationCoordinate2D(latitude: ring.map(\.latitude).reduce(0, +) / Double(ring.count),
+                                          longitude: ring.map(\.longitude).reduce(0, +) / Double(ring.count))
+        default: return nil
+        }
+    }
+
+    /// Tilted further than this, no ground vouches for fill-ins (`heldGround`), so none show.
+    nonisolated static let maxHeldPitch = 60.0
+
+    /// The part of the view whose labels a read vouches for. Tilted, the top of the screen
+    /// reaches far off where Standard thins its places to a few, so only the nearer part counts;
+    /// tilted further still, even that can reach past the horizon, where there's no ground to
+    /// project, so none does. Kept 30 pt in from the edges, so a shop whose Mapbox label sits
+    /// just off screen (and so went unread) isn't named by Apple until the map settles with it
+    /// in view.
+    nonisolated static func heldGround(in size: CGSize, pitch: Double) -> CGRect? {
+        if pitch > maxHeldPitch { return nil }
+        let view = pitch > 20
+            ? CGRect(x: 0, y: size.height * 0.35, width: size.width, height: size.height * 0.65)
+            : CGRect(origin: .zero, size: size)
+        let inset = view.insetBy(dx: min(30, view.width / 4), dy: min(30, view.height / 4))
+        return inset.isEmpty ? nil : inset
+    }
+
+    /// The read itself, with the map's parts passed in so it can be tested without one.
+    func read(distance: Double, bearing: Double = 0, pitch: Double = 0, zoom: Double = 17, reachZoom: Double = 0,
+              style: String, report: Report?, retry: (@MainActor () -> Void)? = nil,
+              corners: () -> [CLLocationCoordinate2D], viewed: (() -> [CLLocationCoordinate2D])? = nil, query: Query) {
+        invalidate()
+        generation += 1
+        pendingRetry = nil
+        guard let report, distance <= StreetPlacesViewModel.maxCameraDistance else { return }
+        // Kept here, not captured by the answer (which may run off the main actor and can't hold
+        // the map): only this read's answer gets past the generation check to use it.
+        pendingRetry = retry
+        let held = corners()
+        let sent = clock()
+        let seenGround = viewed?() ?? held
+        let area = StreetPlaceStyle.Coverage(corners: held, viewed: seenGround, distance: distance, bearing: bearing,
+                                             pitch: pitch, zoom: zoom, reachZoom: reachZoom, style: style, readAt: sent)
+        let areaWithoutLandmarks = StreetPlaceStyle.Coverage(
+            corners: held, viewed: seenGround, distance: distance, bearing: bearing, pitch: pitch, zoom: zoom,
+            reachZoom: reachZoom, style: style, landmarksRead: false, readAt: sent)
+        let failed = StreetPlaceStyle.Coverage(corners: [], distance: distance, bearing: bearing, pitch: pitch,
+                                               zoom: zoom, reachZoom: reachZoom, style: style, readAt: sent)
+        let mine = generation
+        // Held strongly until the read ends or is dropped: the query lives as long as the map.
+        cancelPending = query { @Sendable result in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard self.generation == mine else { return }
+                    self.cancelPending = nil
+                    // Only a read with ground to vouch for fill-ins sets what's on show; a failed
+                    // or groundless one leaves the earlier baseline (and any report owed on it).
+                    if case .success = result, area.corners.count >= 3 {
+                        self.answers += 1
+                        self.answered = (bearing, pitch)
+                        self.staleReported = false
+                    }
+                    switch result {
+                    case let .success(read):
+                        report(read.labels, read.landmarksRead ? area : areaWithoutLandmarks)
+                        // Only a whole read ends the retries. One whose landmark half failed still
+                        // names what it can, and tries again for the rest (landmark-like Apple
+                        // places wait on it).
+                        if read.landmarksRead { self.retries = 0 } else { self.scheduleRetry(self.pendingRetry) }
+                    case .failure:
+                        report([], failed)
+                        self.scheduleRetry(self.pendingRetry)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Decides when a turning camera is worth telling the screen about: every couple of degrees,
+/// and once more when it comes to rest on north.
+@MainActor
+final class MapboxCameraReports {
+    private var reportedBearing = Double.nan
+
+    func shouldReport(bearing: Double) -> Bool {
+        let north = abs(bearing.remainder(dividingBy: 360)) < 0.5
+        let wasNorth = abs(reportedBearing.remainder(dividingBy: 360)) < 0.5
+        guard !(abs(bearing - reportedBearing) < 2) || (north && !wasNorth) else { return false }
+        reportedBearing = bearing
+        return true
+    }
+}
+
+/// Bumped by every read of Mapbox's indoor metadata; a reply that comes back after a later read
+/// started is dropped, so metadata for where the camera was can't be reported as where it is now.
+/// One counter for the app: there is a single map surface (MapScreen's); a second one would need
+/// its own.
+@MainActor
+private enum IndoorReadGeneration {
+    static var current = 0
+}
+
+/// The same for the probes of our venue (`MapboxIndoorProbe`).
+@MainActor
+private enum IndoorProbeGeneration {
+    static var current = 0
+}
+
+/// Where the Mapbox wordmark and (i) sit during a trip.
+enum MapOrnamentLayout {
+    /// How much of the map view's own trailing inset is the iPhone Duo's status column: all of
+    /// it in portrait when it is that wide, none otherwise. In landscape the trailing inset is
+    /// a notch or the home indicator, which the wordmark must stay clear of. Read from the map
+    /// view's geometry, so it follows rotation and the column coming and going.
+    static func statusColumnInset(safeTrailing: CGFloat, size: CGSize) -> CGFloat {
+        size.height > size.width && safeTrailing > 20 ? safeTrailing : 0
+    }
+
+    /// Converts a screen-edge margin to Mapbox's safe-area coordinates. The bottom of the
+    /// Duo's status column is empty, so this can place an ornament inside the column.
+    static func ornamentMargin(_ wanted: CGFloat, statusColumn: CGFloat) -> CGFloat {
+        wanted - statusColumn
+    }
+
+}

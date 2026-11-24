@@ -53,3 +53,5 @@ test_scale.swift
 .vscode/
 .idea/
 Secrets.xcconfig
+__pycache__/
+docs/indoor-audit/apple-diff.json

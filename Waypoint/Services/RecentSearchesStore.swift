@@ -38,6 +38,7 @@ final class RecentSearchesStore {
     }
 
     func add(_ result: SearchResult) {
+        guard result.title != "Unknown Location", result.title != "Dropped Pin" else { return }
         let entry = RecentSearch(
             id: UUID(),
             title: result.title,
@@ -71,6 +72,7 @@ final class RecentSearchesStore {
     }
 
     private func load() {
+        defer { recents.removeAll { $0.title == "Unknown Location" || $0.title == "Dropped Pin" } }
         guard let data = store.data(forKey: defaultsKey),
               let decoded = try? JSONDecoder().decode([RecentSearch].self, from: data) else { return }
         recents = decoded

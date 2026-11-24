@@ -17,6 +17,10 @@ struct WaypointSearchScreen: View {
     /// Picked "route" on a suggestion: resolve it, then go straight to directions.
     let onRoute: (SearchResult) -> Void
 
+    var isWideLayout = false
+    var duoSearchTopInset: CGFloat = 0
+
+    @ScaledMetric(relativeTo: .subheadline) private var contextChipHeight: CGFloat = 50
     @FocusState private var isFieldFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -25,6 +29,10 @@ struct WaypointSearchScreen: View {
             header
             content
         }
+        .measuresHorizontalSafeArea()
+        .overlay(alignment: .topLeading) { searchAreaChip }
+        // Near you is for this search only: the map behind takes over again once the page closes.
+        .onDisappear { viewModel.setSearchesNearMe(false, location: nil) }
         .background {
             // The map stays faintly visible behind the page — the glass needs something to
             // refract, and it keeps you anchored to where you're searching.
@@ -49,6 +57,59 @@ struct WaypointSearchScreen: View {
     }
 
     // MARK: - Header
+
+    /// Measure the unchanged page, not the chip: placing content into the top safe area
+    /// must not change the geometry from which the occlusion is measured. Regions are in
+    /// this proxy's coordinates, so the status pill above the page has a negative y origin.
+    private var searchAreaChip: some View {
+        GeometryReader { proxy in
+            if #available(iOS 27.1, *), !isWideLayout, duoSearchTopInset >= contextChipHeight + 12 {
+                let cluster = proxy.reservedRegions(kind: .occlusion)
+                    .map(\.frame)
+                    .filter { $0.minY < 0 && $0.minX > proxy.size.width / 2 }
+                    .min { $0.minX < $1.minX }
+                // The horizontal status bar may report only its hardware occlusion.
+                // Reserve the right half for the clock and signal in that case.
+                let width = min(240, (cluster?.minX ?? proxy.size.width / 2) - 28)
+                if width >= 180 {
+                    let nearMe = viewModel.searchesNearMe
+                    Button {
+                        viewModel.setSearchesNearMe(!nearMe, location: currentLocation?.coordinate)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: nearMe ? "location.fill" : "map")
+                                .font(.body.weight(.medium))
+                                .foregroundStyle(.teal)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("SEARCH AREA")
+                                    .font(.caption2.weight(.semibold))
+                                    .tracking(1)
+                                    .foregroundStyle(.secondary)
+                                Text(nearMe ? "Near you" : "Around this map")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                            Spacer(minLength: 0)
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 12)
+                        .frame(width: width, height: contextChipHeight)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                    .disabled(currentLocation == nil && !nearMe)
+                    .accessibilityLabel(nearMe ? "Search area: near you" : "Search area: around this map")
+                    .accessibilityHint(nearMe ? "Switches to searching around the map" : "Switches to searching near you")
+                    .accessibilityIdentifier("searchAreaChip")
+                    .position(x: 16 + width / 2, y: -duoSearchTopInset / 2)
+                }
+            }
+        }
+    }
 
     private var header: some View {
         VStack(spacing: 12) {
@@ -83,6 +144,7 @@ struct WaypointSearchScreen: View {
                                 isFieldFocused = true
                             } label: {
                                 Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                    .frame(width: 44, height: 44)
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Clear search")
@@ -93,6 +155,7 @@ struct WaypointSearchScreen: View {
                             Image(systemName: viewModel.speechService.isRecording ? "waveform" : "mic")
                                 .symbolEffect(.variableColor.iterative, isActive: viewModel.speechService.isRecording)
                                 .foregroundStyle(viewModel.speechService.isRecording ? Color.accentColor : Color.primary)
+                                .frame(width: 44, height: 44)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(viewModel.speechService.isRecording ? "Stop voice search" : "Voice search")
@@ -104,7 +167,7 @@ struct WaypointSearchScreen: View {
                     .simultaneousGesture(TapGesture().onEnded { isFieldFocused = true })
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 16)
 
             HomeCategoryChips(activeCategory: viewModel.activeCategory) { category in
                 isFieldFocused = false
@@ -122,90 +185,181 @@ struct WaypointSearchScreen: View {
 
     // MARK: - Content
 
-    @ViewBuilder
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 12), count: isWideLayout ? 2 : 1)
+    }
+
     private var content: some View {
-        List {
-            if viewModel.activeCategory != nil {
-                categoryResults
-            } else if viewModel.queryText.isEmpty {
-                SearchHomeSections(
-                    discover: viewModel.discover,
-                    recents: viewModel.recentsStore.recents,
-                    currentLocation: currentLocation,
-                    onSelectPlace: { place in
-                        viewModel.selectDiscover(place)
-                        close()
-                    },
-                    onSelectRecent: { recent in
-                        viewModel.selectRecent(recent)
-                        close()
-                    },
-                    onShowAllRecents: nil
-                )
-                if !viewModel.discover.suggestedPlaces.isEmpty {
-                    Section {
-                        GoogleMapsAttribution().listRowSeparator(.hidden)
-                    }
-                    .listRowBackground(Color.clear)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 20) {
+                if viewModel.activeCategory != nil {
+                    categoryResults
+                } else if viewModel.queryText.isEmpty {
+                    browseContent
+                } else {
+                    suggestions
                 }
-            } else {
-                suggestions
             }
+            .padding(16)
+            .padding(.bottom, 20)
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+        // On iPhone Duo's closed screen the safe area reserves the whole right edge for a status
+        // cluster that only sits in the top corner, which boxed the results in short of the
+        // edge. Run the content to the edge; the one row that can meet the cluster, the title,
+        // steps around it on its own.
+        .bleedsThroughHorizontalSafeArea()
         .scrollDismissesKeyboard(.immediately)
-        .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: viewModel.activeCategory)
+        .scrollIndicators(.hidden)
     }
 
-    private var suggestions: some View {
-        ForEach(Array(viewModel.suggestions.enumerated()), id: \.offset) { _, suggestion in
-            SearchSuggestionRow(
-                suggestion: suggestion,
-                onSelect: { Task { await select(suggestion) } },
-                onRoute: { Task { await route(suggestion) } }
-            )
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+    private func sectionTitle(_ title: String, subtitle: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            if let subtitle { Text(subtitle).font(.subheadline).foregroundStyle(.secondary) }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .clearsReservedRegions()
     }
 
-    @ViewBuilder
-    private var categoryResults: some View {
-        if viewModel.isLoadingCategory {
-            HStack { Spacer(); ProgressView(); Spacer() }
-                .padding(.vertical, 40)
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-        } else if let message = viewModel.categoryErrorMessage {
-            ContentUnavailableView(message, systemImage: "mappin.slash")
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-        } else {
-            ForEach(SearchHomeSections.unique(viewModel.categoryResults)) { place in
+    private var browseContent: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            sectionTitle("Find your next stop", subtitle: "A familiar place. Or somewhere new.")
+            if !viewModel.recentsStore.recents.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
-                    SuggestedRow(
-                        place: place,
-                        imageURL: viewModel.photoURL(forCategoryResult: place),
-                        distance: distanceText(to: place)
-                    ) {
-                        viewModel.selectDiscover(place)
-                        close()
-                    }
-                    ResultPhotoStrip(urls: viewModel.extraPhotoURLs(forCategoryResult: place)) {
-                        viewModel.selectDiscover(place)
-                        close()
+                    Text("RECENT SEARCHES").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                    ForEach(viewModel.recentsStore.recents.prefix(3)) { recent in
+                        Button {
+                            viewModel.selectRecent(recent)
+                            close()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "clock.arrow.circlepath").foregroundStyle(.teal)
+                                Text(recent.title).font(.subheadline.weight(.medium)).lineLimit(1)
+                                Spacer()
+                                Image(systemName: "arrow.up.left").font(.caption).foregroundStyle(.secondary)
+                            }
+                            .frame(minHeight: 44).contentShape(Rectangle())
+                        }.buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 4)
-                .padding(.bottom, 4)
-                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 5, leading: 12, bottom: 5, trailing: 12))
+                .padding(14)
+                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 20))
+            }
+            let nearby = SearchHomeSections.unique(viewModel.discover.suggestedPlaces)
+            let trending = SearchHomeSections.unique(viewModel.discover.trendingRestaurants)
+            if !nearby.isEmpty {
+                sectionTitle("Near you", subtitle: "Make a little discovery")
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(nearby.prefix(6)) { place in
+                        photoCard(place, url: viewModel.discover.photoURL(for: place, maxWidthPx: 700))
+                    }
+                }
+            }
+            if !trending.isEmpty {
+                sectionTitle("Trending nearby")
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(trending.prefix(6)) { place in
+                        photoCard(place, url: viewModel.discover.photoURL(for: place, maxWidthPx: 700))
+                    }
+                }
+            }
+            if nearby.isEmpty && trending.isEmpty {
+                emptyState("Every trip starts here", detail: "Search a place or address, or choose a category above to explore nearby.", symbol: "map")
+            } else {
+                GoogleMapsAttribution()
+            }
+            if viewModel.discover.isUsingFallbackData {
+                Text("Photos and ratings are unavailable right now.").font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+
+    @ViewBuilder private var suggestions: some View {
+        sectionTitle("Search results")
+        if viewModel.suggestions.isEmpty {
+            emptyState("Find a place", detail: "Try a place name, street address or neighborhood. Suggestions appear here as you type.", symbol: "magnifyingglass")
+        } else {
+            LazyVStack(spacing: 0) {
+                ForEach(Array(viewModel.suggestions.enumerated()), id: \.offset) { index, suggestion in
+                    SearchSuggestionRow(
+                        suggestion: suggestion,
+                        onSelect: { Task { await select(suggestion) } },
+                        onRoute: { Task { await route(suggestion) } }
+                    )
+                    if index < viewModel.suggestions.count - 1 { Divider().padding(.leading, 64) }
+                }
+            }
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22))
+        }
+        if let error = viewModel.errorMessage {
+            Text(error).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var categoryResults: some View {
+        sectionTitle(viewModel.activeCategory ?? "Explore nearby", subtitle: "Around your location")
+        if viewModel.isLoadingCategory {
+            ProgressView("Looking nearby…").frame(maxWidth: .infinity).padding(40)
+        } else if let message = viewModel.categoryErrorMessage {
+            emptyState("Couldn't load places", detail: message, symbol: "wifi.exclamationmark")
+        } else if viewModel.categoryResults.isEmpty {
+            emptyState("A little further afield?", detail: "No nearby matches. Try another category or search by name.", symbol: "mappin.slash")
+        } else {
+            LazyVGrid(columns: columns, spacing: 12) {
+                ForEach(SearchHomeSections.unique(viewModel.categoryResults)) { place in
+                    photoCard(place, url: viewModel.photoURL(forCategoryResult: place))
+                }
+            }
+            GoogleMapsAttribution()
+        }
+    }
+
+    private func emptyState(_ title: String, detail: String, symbol: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Image(systemName: symbol).font(.system(size: 32, weight: .light)).foregroundStyle(.teal)
+            Text(title).font(.title3.bold())
+            Text(detail).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(24)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
+    }
+
+    private func photoCard(_ place: DetailedPlace, url: URL?) -> some View {
+        Button {
+            viewModel.selectDiscover(place)
+            close()
+        } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                Color.clear
+                    .frame(height: isWideLayout ? 120 : 156)
+                    .overlay { PlaceThumbnail(url: url, place: place, side: nil, cornerRadius: 0) }
+                    .clipped()
+                    .overlay(alignment: .topTrailing) {
+                        if let distance = distanceText(to: place) {
+                            Text(distance).font(.caption2.weight(.semibold))
+                                .padding(7).background(.regularMaterial, in: Capsule()).padding(8)
+                        }
+                    }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(place.displayName?.text ?? "Place").font(.subheadline.bold()).lineLimit(2)
+                    HStack(spacing: 4) {
+                        if let rating = place.rating {
+                            Image(systemName: "star.fill").foregroundStyle(.orange)
+                            Text(String(format: "%.1f", rating))
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "arrow.up.right")
+                    }.font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(12)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 20))
+            .clipShape(RoundedRectangle(cornerRadius: 20))
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Actions
@@ -213,6 +367,7 @@ struct WaypointSearchScreen: View {
     private func select(_ suggestion: MKLocalSearchCompletion) async {
         isFieldFocused = false
         await viewModel.select(suggestion)
+        guard viewModel.selectedResult != nil else { return }
         close()
     }
 
@@ -239,41 +394,7 @@ struct WaypointSearchScreen: View {
     private func distanceText(to place: DetailedPlace) -> String? {
         guard let currentLocation, let coordinate = place.coordinate else { return nil }
         let meters = currentLocation.distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
-        return Measurement(value: meters, unit: UnitLength.meters)
-            .formatted(.measurement(width: .abbreviated, usage: .road))
-    }
-}
-
-/// One live suggestion: a tinted glass icon, the place and its address, and a route button.
-/// A row of the place's own photos under a result, like Google Maps' search list. Tapping one
-/// opens the place, where the full gallery is.
-private struct ResultPhotoStrip: View {
-    let urls: [URL]
-    let onOpen: () -> Void
-
-    var body: some View {
-        if !urls.isEmpty {
-            HStack(spacing: 6) {
-                ForEach(urls, id: \.self) { url in
-                    GooglePhotoImage(url: url) { phase in
-                        if case .success(let image) = phase {
-                            image.resizable().aspectRatio(contentMode: .fill)
-                        } else {
-                            Rectangle().fill(.quaternary)
-                        }
-                    }
-                    // minWidth 0: a filled photo's ideal width is its pixel width, and without
-                    // this the row grew past the list and the glass card spilled off the edge.
-                    .frame(minWidth: 0, maxWidth: .infinity)
-                    .frame(height: 92)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .contentShape(Rectangle())
-                    .onTapGesture(perform: onOpen)
-                }
-            }
-            .padding(.horizontal, 10)
-            .accessibilityHidden(true)
-        }
+        return Units.formatDistance(meters: meters)
     }
 }
 
@@ -290,13 +411,13 @@ private struct SearchSuggestionRow: View {
                     Image(systemName: icon.symbol)
                         .scaledFont(size: 16, weight: .semibold, relativeTo: .body)
                         .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                         .glassEffect(.regular.tint(icon.color), in: Circle())
                     VStack(alignment: .leading, spacing: 2) {
                         Text(suggestion.title)
                             .font(.body.weight(.medium))
                             .foregroundStyle(.primary)
-                            .lineLimit(1)
+                            .lineLimit(2)
                         if !suggestion.subtitle.isEmpty {
                             Text(suggestion.subtitle)
                                 .font(.subheadline)
@@ -314,7 +435,7 @@ private struct SearchSuggestionRow: View {
                 Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
                     .scaledFont(size: 17, weight: .semibold, relativeTo: .body)
                     .foregroundStyle(Color.accentColor)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 44, height: 44)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -323,6 +444,5 @@ private struct SearchSuggestionRow: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }

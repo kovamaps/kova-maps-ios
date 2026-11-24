@@ -40,15 +40,23 @@ final class DirectionsViewModel {
         var usesRoadCamera: Bool { self == .automobile || self == .cycling }
     }
 
-    var mode: Mode = .automobile {
+    var mode: Mode = Mode(rawValue: UserDefaults.standard.string(forKey: Preferences.preferredTravelModeKey) ?? "") ?? .automobile {
         didSet { scheduleCalculation() }
     }
 
-    var avoidTolls = false {
-        didSet { scheduleCalculation() }
+    /// Start from the Profile sheet's choices and remember changes made on the route card, so
+    /// someone who avoids tolls doesn't re-tick the box on every trip.
+    var avoidTolls = UserDefaults.standard.bool(forKey: Preferences.avoidTollsKey) {
+        didSet {
+            UserDefaults.standard.set(avoidTolls, forKey: Preferences.avoidTollsKey)
+            scheduleCalculation()
+        }
     }
-    var avoidHighways = false {
-        didSet { scheduleCalculation() }
+    var avoidHighways = UserDefaults.standard.bool(forKey: Preferences.avoidHighwaysKey) {
+        didSet {
+            UserDefaults.standard.set(avoidHighways, forKey: Preferences.avoidHighwaysKey)
+            scheduleCalculation()
+        }
     }
     var avoidFerries = false {
         didSet { scheduleCalculation() }
@@ -150,6 +158,12 @@ final class DirectionsViewModel {
     private let bicycleService = BicycleRoutesService()
 
     func start(destination: MKMapItem, from origin: CLLocation?) {
+        // Every new trip opens in the preferred mode; switching modes on one trip doesn't
+        // change the preference, the way Apple Maps keeps the two apart.
+        if let preferred = Mode(rawValue: UserDefaults.standard.string(forKey: Preferences.preferredTravelModeKey) ?? ""),
+           preferred != mode, self.destination == nil {
+            mode = preferred
+        }
         self.destination = destination
         self.origin = origin
         scheduleCalculation()

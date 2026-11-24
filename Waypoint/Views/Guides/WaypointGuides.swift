@@ -35,7 +35,7 @@ struct ActiveGuide: Identifiable {
 private func guideDistance(_ place: DetailedPlace, from location: CLLocation?) -> String? {
     guard let location, let coordinate = place.coordinate else { return nil }
     let meters = location.distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
-    return Measurement(value: meters, unit: UnitLength.meters).formatted(.measurement(width: .abbreviated, usage: .road))
+    return Units.formatDistance(meters: meters)
 }
 
 // MARK: - Discover shelf

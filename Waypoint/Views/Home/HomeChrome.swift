@@ -21,6 +21,8 @@ struct SearchCategory: Hashable {
         .init(title: "Groceries", emoji: "🛒", symbol: "cart.fill", types: ["supermarket"]),
         .init(title: "Coffee", emoji: "☕", symbol: "cup.and.saucer.fill", types: ["coffee_shop"]),
         .init(title: "Gas Stations", emoji: "⛽", symbol: "fuelpump.fill", types: ["gas_station"]),
+        .init(title: "Parking", emoji: "🅿️", symbol: "parkingsign", types: ["parking"]),
+        .init(title: "EV Charging", emoji: "⚡", symbol: "bolt.car.fill", types: ["electric_vehicle_charging_station"]),
         .init(title: "Fast Food", emoji: "🥪", symbol: "takeoutbag.and.cup.and.straw.fill", types: ["fast_food_restaurant"]),
         .init(title: "Shopping", emoji: "🛍️", symbol: "bag.fill", types: ["shopping_mall", "department_store"]),
         .init(title: "Movies", emoji: "🍿", symbol: "popcorn.fill", types: ["movie_theater"]),
@@ -128,7 +130,14 @@ struct HomeCategoryChips: View {
         // Clip sideways to the safe area (a no-op on a regular iPhone, whose sides have none) so
         // the chips stop short of iPhone Duo's status-bar column instead of scrolling under the
         // clock; vertically the glass keeps its room to shadow.
-        .mask(Rectangle().padding(.vertical, -16))
+        .mask {
+            HStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 28)
+            }
+            .padding(.vertical, -16)
+        }
     }
 }
 
@@ -217,11 +226,15 @@ struct HomeTabView: View {
                     .onAppear { debugShowGuide() }
                     #endif
             }
+            // Full-width pages, like the search page: on iPhone Duo's closed screen the
+            // vertical status rail was sitting on top of the guide cards and the avatar.
             Tab("Discover", systemImage: "sparkles", value: HomeTab.discover) {
                 DiscoverTabView(searchViewModel: searchViewModel) { tab = .explore }
+                    .horizontalStatusBarOnDuo(true)
             }
             Tab("You", systemImage: "bookmark", value: HomeTab.you) {
                 YouTabView(searchViewModel: searchViewModel) { tab = .explore }
+                    .horizontalStatusBarOnDuo(true)
             }
         }
     }
@@ -284,7 +297,7 @@ struct YouTabView: View {
                 }
             }
             .sheet(isPresented: $isShowingProfile) {
-                ProfileSheet(coordinator: searchViewModel.syncCoordinator)
+                ProfileSheet(coordinator: searchViewModel.syncCoordinator, favorites: searchViewModel.favoritesStore, recents: searchViewModel.recentsStore)
             }
         }
     }

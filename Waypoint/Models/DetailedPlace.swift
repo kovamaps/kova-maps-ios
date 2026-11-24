@@ -18,8 +18,10 @@ struct DetailedPlace: Codable, Identifiable {
     let currentOpeningHours: OpeningHours?
     let location: LatLng?
     let photos: [Photo]?
-    let reviews: [Review]?
-    let editorialSummary: LocalizedText?
+    /// Reviews and the editorial blurb are Google's priciest fields (the "Atmosphere" tier),
+    /// so they are fetched separately, only once the card is scrolled to them.
+    var reviews: [Review]?
+    var editorialSummary: LocalizedText?
     let priceLevel: String?
     /// Google's typical spend per person, e.g. $30–40. Restaurants and bars mostly.
     let priceRange: PriceRange?

@@ -40,7 +40,22 @@ actor DiskCache<Value: Codable> {
         self.name = name
         self.ttl = ttl
         self.retention = max(ttl, retention)
-        DiskCacheRegistry.register { [weak self] in await self?.flush() }
+        DiskCacheRegistry.register(fileName: Self.fileName(for: name),
+                                   flush: { [weak self] in await self?.flush() },
+                                   clear: { [weak self] in await self?.removeAll() ?? true })
+    }
+
+    static func fileName(for name: String) -> String { "waypoint-cache-\(name).json" }
+
+    /// Settings' Clear Cache: forgets every entry here and on disk. A write still pending is
+    /// cancelled so it can't put the old entries back. False if the file is there but stayed.
+    func removeAll() -> Bool {
+        pendingWrite?.cancel()
+        pendingWrite = nil
+        memory = [:]
+        loaded = true
+        guard let fileURL else { return true }
+        return CacheMaintenance.remove(fileURL)
     }
 
     /// `allowingStale` is for the offline case, and only for it.
@@ -94,6 +109,8 @@ actor DiskCache<Value: Codable> {
     /// Flushes any debounced write immediately — for app backgrounding, where the 500ms window
     /// might otherwise be cut short by suspension.
     func flush() {
+        // An untouched cache has no pending data; do not overwrite its on-disk contents.
+        guard loaded else { return }
         pendingWrite?.cancel()
         pendingWrite = nil
         persist()
@@ -113,7 +130,7 @@ actor DiskCache<Value: Codable> {
         FileManager.default
             .urls(for: .cachesDirectory, in: .userDomainMask)
             .first?
-            .appendingPathComponent("waypoint-cache-\(name).json")
+            .appendingPathComponent(Self.fileName(for: name))
     }
 
     private func loadIfNeeded() {
@@ -133,7 +150,14 @@ actor DiskCache<Value: Codable> {
     }
 
     private func persist() {
-        guard let fileURL, let data = try? JSONEncoder().encode(memory) else { return }
+        guard let fileURL else { return }
+        // Nothing to keep (after Clear Cache, or every entry expired): no file, rather than a
+        // `{}` that Place Data & Photos would count and the next launch would read for nothing.
+        if memory.isEmpty {
+            _ = CacheMaintenance.remove(fileURL)
+            return
+        }
+        guard let data = try? JSONEncoder().encode(memory) else { return }
         do {
             try data.write(to: fileURL, options: .atomic)
         } catch {
@@ -149,9 +173,30 @@ actor DiskCache<Value: Codable> {
 enum DiskCacheRegistry {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var flushers: [@Sendable () async -> Void] = []
+    nonisolated(unsafe) private static var clearers: [@Sendable () async -> Bool] = []
+    nonisolated(unsafe) private static var fileNames: Set<String> = []
 
-    static func register(_ flush: @escaping @Sendable () async -> Void) {
-        lock.withLock { flushers.append(flush) }
+    static func register(fileName: String, flush: @escaping @Sendable () async -> Void,
+                         clear: @escaping @Sendable () async -> Bool) {
+        lock.withLock {
+            flushers.append(flush)
+            clearers.append(clear)
+            fileNames.insert(fileName)
+        }
+    }
+
+    /// The files of caches open this launch. Clear Cache sweeps every other cache file first,
+    /// then `clearAll()` has each of these delete its own (see `CacheMaintenance.clear()`).
+    static var registeredFileNames: Set<String> { lock.withLock { fileNames } }
+
+    /// Empties every cache open this launch, in memory and on disk. False if any file stayed.
+    static func clearAll() async -> Bool {
+        let all = lock.withLock { clearers }
+        var cleared = true
+        for clear in all {
+            if !(await clear()) { cleared = false }
+        }
+        return cleared
     }
 
     static func flushAll() async {
