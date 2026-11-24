@@ -1229,9 +1229,10 @@ Louis Vuitton. Sources looked at, and what each could give (nothing from Apple s
   venue's circle. Where it isn't settled and the venue has a floor 0, the stated floor must pick
   one of the floors of the units under it. The place must also stand inside the venue's outline
   or a mapped unit, since a circle takes in the buildings next door. "Upper/Lower Level" picks
-  between the two floors of the units stacked under the spot (Aventura: floor 1 over floor 0), or
-  a two-floor venue's two floors; otherwise it says nothing, and an address that says both says
-  nothing too. "Second Floor" reads like "2nd Floor". An address the units under it contradict
+  between the venue's two lowest floors when the units stacked under the spot are on exactly
+  those (Aventura: floor 1 over floor 0), or between a two-floor venue's two floors. Otherwise it
+  says nothing, and an address that says both says nothing too. A unit number after the word
+  ("Lower Level #2") is not a floor, and "Second Floor" reads like "2nd Floor". An address the units under it contradict
   leaves the place out; the unit rule doesn't overrule it. The other source is **the unit** the place stands in, when
   every other floor mapped within 50 m is mapped at that spot as corridor or open area. A venue mapped on one floor
   counts only if its outline says `building:levels=1`; Altamonte (2) and Gurnee Mills (3) don't,
@@ -1302,6 +1303,10 @@ back: it left Aventura's upper floor with two names after 15 s, as nearly every 
 stands over two units. Apple's room and neighbour rules are unchanged, so an Apple place over
 stacked units still takes the smallest unit's floor, and at Hudson Yards the nearest store's
 within 25 m (H&M, mapped on 3 and 4 in OSM, can show on 2).
+
+**Follow-up in the app (not changed here).** At run time `StatedFloor.floor` still reads an
+Apple place's "Upper Level" as 2 and "Lower Level" as 1 in any venue, which the bundle's reading
+no longer does. In a mall with three floors that is a guess.
 
 **Before copying these scripts into `waypoint-site`** (its `indoor/refresh-job` branch, not
 changed here): its `build_indoor_plans.py` unpacks 3 values from `enrich_cells`, which returned 4

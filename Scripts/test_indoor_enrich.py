@@ -295,15 +295,37 @@ class StorePoints(unittest.TestCase):
                          {10: ("Zumiez", "g", "fashion_and_apparel_store")})
 
     def test_upper_level_picks_between_two_floors_only(self):
-        # Floors 1-3 with units of 2 and 3 over each other at the spot: "upper" is 3.
-        units = [square(10, 40.0, -73.0, indoor="room", level="2"), square(11, 40.0, -73.0, indoor="room", level="3"),
-                 self.shop(1, "1")]
+        # Floors 1-3, units of 1 and 2 (the two lowest) over each other at the spot: "upper" is 2.
+        low = [square(10, 40.0, -73.0, indoor="room", level="1"), square(11, 40.0, -73.0, indoor="room", level="2"),
+               self.shop(1, "3")]
         p = self.place(40.00005, -72.99995, address="Upper Level")
-        self.assertEqual([x[5] for x in en.store_points(units, [p], "X")], [3.0])
+        self.assertEqual([x[5] for x in en.store_points(low, [p], "X")], [2.0])
+        # Units of 2 and 3 stacked: in a mall of three, "Upper" could be the middle or the top.
+        high = [square(10, 40.0, -73.0, indoor="room", level="2"), square(11, 40.0, -73.0, indoor="room", level="3"),
+                self.shop(1, "1")]
+        for word in ("Upper Level", "Lower Level"):
+            self.assertEqual(en.store_points(high, [self.place(40.00005, -72.99995, address=word)], "X"), [], word)
         # Floors 0-2 and one floor-1 unit under the spot: neither word says which floor.
         one = [square(10, 40.0, -73.0, indoor="room", level="1"), self.shop(1, "0"), self.shop(2, "2")]
         for word in ("Upper Level", "Lower Level"):
             self.assertEqual(en.store_points(one, [self.place(40.00005, -72.99995, address=word)], "X"), [], word)
+        # A unit number after the word is not a floor.
+        self.assertIsNone(en.stated_floor("Lower Level #2"))
+        self.assertEqual(en.level_word("Lower Level #2"), "lower")
+        self.assertEqual(en.stated_floor("Upper Level, Level 3"), 3)
+
+    def test_only_the_venues_own_twins_vote_on_its_numbering(self):
+        # Two stores named like the mall's places stand in the tower next door, on the floor
+        # their "Level N" names: they would settle the mall's numbering at offset 0.
+        osm = [self.mall(), self.shop(1, "0"), self.shop(2, "1"), self.shop(3, "2")]
+        tower = [{"type": "node", "id": 50 + i, "lat": 40.0001, "lon": -73.0 + i * 0.001,
+                  "tags": {"shop": "clothes", "name": n, "level": "2"}} for i, n in enumerate(["Ann", "Bee"])]
+        # Overture's listings stand just inside the mall, 11 m from the tower's stores.
+        twins = [self.place(40.0, -73.0 + i * 0.001, n, "Level 2", gers=f"t{i}") for i, n in enumerate(["Ann", "Bee"])]
+        p = self.place(40.0, -72.99, "Madewell", "2nd Floor", gers="m")
+        inside = lambda lat, lon: not 40.00008 < lat < 40.00012     # everything but the tower
+        self.assertEqual(en.store_points(osm + tower, twins + [p], "X", within=inside), [])
+        self.assertEqual([x[5] for x in en.store_points(osm + tower, twins + [p], "X")], [2.0], "inside the venue they would")
 
     def test_a_store_already_named_on_that_floor_anywhere_in_the_venue_is_not_repeated(self):
         osm = [self.mall(), self.shop(1, "1"),
@@ -329,16 +351,17 @@ class EnrichRuns(unittest.TestCase):
         mall = square(39, 39.99, -73.02, size=0.04, shop="mall")
         shops = [{"type": "node", "id": i, "lat": 40.01, "lon": -73.01, "tags": {"shop": "clothes", "name": f"S{i}", "level": lv}}
                  for i, lv in ((1, "1"), (2, "2"))]
-        self.disk = {self.rc: json.dumps({"elements": [mall] + shops})}
+        self.fresh = json.dumps({"elements": [mall] + shops})
+        self.disk = {self.rc: self.fresh}
         everywhere = lambda lat, lon: True
-        box = (39.9, -73.1, 40.1, -72.9)
-        self.areas = {"A": ([self.rc], box, everywhere, False), "B": ([self.rc], box, everywhere, False)}
+        self.areas = {"A": ([self.rc], (39.9, -73.1, 40.1, -72.9), everywhere, False),
+                      "B": ([self.rc], (39.8, -73.2, 40.2, -72.8), everywhere, False)}
         self.places = {"A": [("g1", "PIQ", "gift_shop", 40.0, -73.0, "Level 2"), ("g2", "Lush", "gift_shop", 40.0, -72.999, "Level 1")],
                        "B": [("g1", "PIQ", "gift_shop", 40.0, -73.0, "Level 2"), ("g2", "Lush", "gift_shop", 40.0, -72.999, "Level 2")]}
         self.patches = [(en, "areas", lambda: self.areas),
                         (en, "load", lambda cells: {rc: json.loads(self.disk[rc]) for rc in cells}),
                         (en, "save", self.save),
-                        (en, "overture_places", lambda box, path=None: self.places[self.current.pop(0)])]
+                        (en, "overture_places", lambda box, path=None: self.places["A" if box[0] == 39.9 else "B"])]
         self.saved = [getattr(m, n) for m, n, _ in self.patches]
         for m, n, f in self.patches:
             setattr(m, n, f)
@@ -352,8 +375,6 @@ class EnrichRuns(unittest.TestCase):
         return True
 
     def run_enrich(self, names):
-        chosen = sorted(self.areas) if names is None else sorted(set(names) | set(self.areas))
-        self.current = chosen[:]  # every overlapping venue runs, in name order
         import io, contextlib
         with contextlib.redirect_stdout(io.StringIO()):
             en.enrich(names, overture_path="stub")
@@ -364,8 +385,9 @@ class EnrichRuns(unittest.TestCase):
         points = [e for e in full["elements"] if e["tags"].get("level:source")]
         # PIQ: both venues say floor 2. Lush: one says 1, the other 2, so it's left out.
         self.assertEqual([(e["tags"]["name"], e["tags"]["level"]) for e in points], [("PIQ", "2")])
-        self.assertEqual(self.run_enrich(["B"]), full)
         self.assertEqual(self.run_enrich(None), full, "a second run changes nothing")
+        self.disk[self.rc] = self.fresh
+        self.assertEqual(self.run_enrich(["B"]), full, "a subset run from scratch writes what a full run does")
 
 
 if __name__ == "__main__":
