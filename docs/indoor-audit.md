@@ -1119,30 +1119,32 @@ Square, Eastridge, Back Bay): `on conflict (short_name)` overwrites them.
 All are in `KnownVenue.bundled` and the `venues` seed. The bundle is now 1,245 cells, 43 MB
 (741 cells, 31 MB before); 26 of the new cells hold no elements.
 
+Floors struck through were taken off in section 11 (no named place on them).
+
 | Venue | Kind | Gates (with floor) | Shops + food | Floors |
 |---|---|---|---|---|
 | PHL | airport | 127 (43) | 0 | 1, 2 |
 | CLT | airport | 124 (90) | 8 | 1, 2 |
 | MDW | airport | 43 (0) | 32 | 0, 1, 2 |
-| STL | airport | 54 (0) | 25 | 0, 1 |
+| STL | airport | 54 (0) | 25 | ~~0~~, 1 |
 | PIT | airport | 56 (0) | 18 | 1, 2, 3 |
 | IND | airport | 40 (40) | 5 | 0, 1, 2 |
 | SJU | airport | 35 (29) | 32 | 2, 3 |
 | CMH | airport | 34 (34) | 7 | 1 |
 | HOU | airport | 30 (30) | 18 | 1, 2 |
 | SDF | airport | 23 (23) | 51 | 0, 1, 2, 3 |
-| ABQ | airport | 24 (2) | 21 | B1, 0, 1, 2, 3 |
+| ABQ | airport | 24 (2) | 21 | ~~B1, 0, 1~~, 2, ~~3~~ |
 | BOI | airport | 23 (2) | 10 | 0, 1, 2 |
 | TUS | airport | 21 (1) | 14 | 0, 1 |
 | TUL | airport | 22 (11) | 0 | 1 |
 | DAL | airport | 20 (20) | 1 | 1 |
 | BHM | airport | 19 (19) | 15 | 0, 1 |
 | MHT | airport | 14 (14) | 15 | 2 |
-| OAK | airport | 29 (0) | 0 | 0, 1 |
-| SAT | airport | 28 (0) | 0 | B1, 0, 1, 2 |
+| OAK | airport | 29 (0) | 0 | ~~0, 1~~ (none) |
+| SAT | airport | 28 (0) | 0 | ~~B1, 0, 1, 2~~ (none) |
 | MSY | airport | 35 (0) | 1 | 0 |
 | MKE | airport | 48 (0) | 0 | 2 |
-| CVG | airport | 47 (0) | 0 | 0, 1, 2 |
+| CVG | airport | 47 (0) | 0 | ~~0, 1, 2~~ (none) |
 | ONT | airport | 27 (0) | 5 | 1 |
 | BDL | airport | 22 (22) | 1 | 1 |
 | Westfield Southcenter | mall | — | 171 | B1, 0, 1, 2 |
@@ -1201,6 +1203,128 @@ All are in `KnownVenue.bundled` and the `venues` seed. The bundle is now 1,245 c
 | Dayton Mall | mall | — | 95 | 0, 1 |
 | Salesforce Transit Center | station | — | 48 | 0, 1, 2, 3, 7 |
 | Chicago Union Station | station | — | 19 | B2, B1, 0 |
-| South Station | station | — | 9 | B3, B2, B1, 0, 1, 2, 3, 4 |
-| North Station | station | — | 19 | B3, B2, B1, 0, 1 |
-| Back Bay Station | station | — | 13 | B1, 0, 1, 2 |
+| South Station | station | — | 9 | B3, B2, ~~B1~~, 0, 1, 2, ~~3~~, 4 |
+| North Station | station | — | 19 | B3, ~~B2~~, B1, 0, 1 |
+| Back Bay Station | station | — | 13 | B1, 0 (1, 2 were Copley Place's) |
+
+## 11. Floor buttons only for floors with named places (2026-11-24, branch `indoor/prune-floors`)
+
+The rule: a floor gets a floor-picker button only when at least one named place is on it. A floor
+that only stairs, lifts or escalators reach, or that holds only unnamed rooms, corridors and walls,
+showed a button for an empty plan. `Scripts/indoor_prune.py` (tests in
+`Scripts/test_indoor_prune.py`) takes such floors off the bundled cells, and
+`fetch_indoor_venues.py` runs it after `indoor_enrich.py` on every refresh, over every venue.
+`indoor_inventory.py --check` now fails on any floor a venue, or one of its outlines, lists with
+no named place ("... (run indoor_prune.py)"): 69 venues or outlines (132 floors, 81 `--check`
+lines) before, 0 after.
+
+- **Where floors are judged: as the app does.** The app's venue is one outline at a time, a
+  terminal, station or mall ring with at least 8 things inside, not counting lifts (a mall needs
+  3 stores too). Its button lists the floors of what's inside plus the gates on its piers (a gate
+  outside every outline, nearest a venue's wall within 150 m) (`IndoorViewModel.venueOutlines`,
+  `makeNeighbourhood`, `floorValues`). So an element inside venue outlines keeps only the floors
+  every one of them has named places on: the camera may pick any of them (SFO's Boarding Area C
+  lies inside Harvey Milk Terminal 1), and each outline is checked on exactly what it lists. The
+  cost: such an element no longer draws on the outer outline's floor either (SFO areas
+  1340856379–81 on Harvey Milk Terminal 1's 0; at DAL and MSY three lift nodes), though that floor
+  keeps its button. With
+  no outline under the camera the app offers no floors at all, so an element inside none is
+  judged by its inventory venue area instead: a stricter stand-in, matching how the list of known
+  bad floors was drawn up, that also catches a floor nothing in the whole venue names.
+- **Named place**: a gate (named or not; the app labels it by its `ref`), a restroom (an
+  `amenity=toilets`, or a `room=toilets` that is an `indoor` room; an unnamed one is "Restroom"),
+  or a shop, amenity, room, area or corridor with a `name` or `ref`, on at most 4 floors (more is a
+  shaft). A room or area named only for a way up or down ("Escalator", "Emergency Stairs West")
+  counts as stairs. A station, bus station, taxi or rental desk with a `level` is an amenity on
+  that floor, as in the app (`isIndoorLandside`).
+- **What changes**: rooms, corridors, areas, walls and amenities lose the floors they may not keep
+  (`level`/`repeat_on` rewritten, removed floors in `level:pruned`); one left on no floor is
+  dropped. Stairs, lifts and shafts list no floor while anything else does, so they stay whole,
+  except in a venue that keeps no floor at all, where they'd be all it lists. Gates, outlines,
+  ground places and every named place (a named shop or room on more than 4 floors too) are
+  untouched; an unnamed station loses its floor but stays, as a ground place. 447 elements dropped (264 stairs,
+  73 lifts, 49 rooms, 26 corridors, 17 amenities such as drinking water and binoculars, 12 areas,
+  5 walls, 1 shop) and 93 rewritten, in 140 cells. The only named ones are ABQ's four "Escalator"
+  areas (three dropped, one cut from 1–2 to 2); no gate, no restroom. Run again, or followed by
+  `indoor_enrich.py`, nothing changes.
+- **Overlapping areas**: an element inside no outline but two venue areas keeps the floors either
+  area keeps, and its floor counts toward an area only when that area keeps it, or neither does.
+  Back Bay Station's 1 and 2 came only from two Copley Place corridors (ways 841958341,
+  842508170) inside its circle and Prudential Center's box, outside the station's outline (and in
+  no outline the app makes a venue), on floors Prudential Center names. They stay, and Back Bay
+  lists B1, 0, as the app does for the station's outline.
+- **Inventory Floors column**: besides the floors taken off (below) and Back Bay's 1 and 2, it now
+  counts named, floored stations as the app does, so ten venues show floors they already had in the
+  app: MCO 0, DFW 2, Fashion Centre at Pentagon City B2, Grand Central B4, Oculus B4, Port
+  Authority B2, Newport Centre B2, Jamaica Station B3, B2 and 2, Atlantic Terminal B3, Macy's
+  Herald Square B1 (subway, PATH, LIRR and people-mover stations).
+
+Taken off, by venue area (the inventory's Floors column), then by outline:
+
+| Venue | Floors taken off | Floors left | On the removed floors |
+|---|---|---|---|
+| STL | 0 | 1 | one unnamed electronics shop; its gates have no floor |
+| ABQ | B1, 0, 1, 3 | 2 | B1–1: "Escalator" areas, stairs and lifts · 3: the top of an unnamed area from 2 |
+| OAK | 0, 1 | none | stairs and lifts only; its 29 gates have no floor |
+| SAT | B1, 0, 1, 2 | none | stairs and lifts only; its 28 gates have no floor |
+| CVG | 0, 1, 2 | none | stairs, a lift and 3 unnamed rooms; its 47 gates have no floor |
+| MCO | 3 | 0, 2, 6 | 44 stairs, 19 lifts, one unnamed room (0 is Terminal B's Magical Express desk, listed by the app all along) |
+| SFO | 1.5 | B1, 0, 0.5, 1–5 | 7 unnamed rooms, shafts and lifts |
+| BOS | B1 | 0–4 | one unnamed corridor, stairs, lifts |
+| TPA | 3, 8 | 0, 1, 2 | 3: one unnamed room, stairs, lifts · 8: 4 unnamed corridors, lift shafts |
+| SEA | 4 | B1, 0–3, 5, 6 | 3 unnamed charging stations (section 8's "chargers"), stairs, lifts |
+| MCI | 0 | 1, 2 | one unnamed room, stairs, lifts |
+| Dadeland Mall | 2 | 0, 1 | one unnamed car wash |
+| South Coast Plaza | B1 | 0–3 | one unnamed loading dock |
+| Washington Union Station | 1 | B1, 0 | 14 unnamed rooms, a corridor, stairs, an unnamed bus station (kept, unfloored) |
+| Los Angeles Union Station | B1, 1 | B2, 0 | unnamed rooms and corridors, stairs, lifts |
+| South Station | B1, 3 | B3, B2, 0, 1, 2, 4 | an unnamed room or two, stairs, shafts (B3 keeps its platforms, which have refs; B2 the Silver Line Busway) |
+| North Station | B2 | B3, B1, 0, 1 | two unnamed rooms tagged `-1;-2`, stairs, a shaft |
+
+Outlines that list a floor with nothing named inside them on it (stairs, lifts, unnamed rooms):
+MIA Concourse J 2 · TPA Airside F 3, 4, and an unnamed TPA outline (way 804328899) 2, 3, 8 · MCO
+Terminal A B1, 1, 2, 3 (stairs and lifts only), Terminal B 3 · SAT Terminal A B1, 0, 1 and
+Terminal B B1–2 · IAH Terminal A B1, 1–3 · MSY Concourse C 0, 1 · TUS main terminal 0 · DAL way
+25661629 0, 1 · PHX Gates D11–D18 2 · ABQ Sunport B1, 0, 1, 3 · LAS Terminal 3 1 · SFO Harvey Milk
+Terminal 1 B1, Boarding Area C 0, Terminal 2 0, International Terminal Main Hall 0, Terminal 3 B1 and 2, way
+221663595 1, 3 · OAK Terminal 2 0, 1 · STL Concourse E 0 · CVG Main Terminal 0–2 · MCI way
+1148573810 0 · PHL Terminal D/E Ticketing 0–2, Terminal A West Ticketing 0, 1, 3, Baggage Claim D/E
+and A East 0, 1, way 145467699 0, 1 · JFK Terminal 7 0–3 (stairs and lifts only) · EWR Terminal B
+1, 2, 2.5, 3 · CLE Main Terminal B1–2 (stairs and lifts only) · ORD Terminal 1 B1, 3, Terminal 2
+B1, 3, Terminal 3 2, 3, Concourse B B1, Concourse C B1, 0, Concourse H/K Hall of Flags 0, 2 and
+Link 0, relation 9375355 B1 · DTW McNamara Terminal 0–3 (stairs and lifts only), Evans Terminal 1 ·
+MKE Main Terminal 0, 1 · MSP Terminal 2 2 · Chicago Union Station B2 · LA Union Station's outline
+B1 · Washington Union Station's outline 1 · Jamaica 1, 2 · San Francisco Ferry Building 1 ·
+Montgomery Street Station B0.5 and Powell Street Station B1 (in the Salesforce Transit Center's
+cells) · an unnamed Copley Place outline (way 840929005) B1, 0.
+
+Outlines that no longer make a venue (fewer than 8 things inside once their stairs and lifts went):
+MCO Terminal A, IAH Terminal A, DAL way 25661629, CVG Main Terminal, PHL Terminal D/E Ticketing,
+Terminal A West Ticketing, Baggage Claim D/E, Baggage Claim A East and way 145467699, Jamaica, CLE
+Main Terminal, DTW McNamara and Evans Terminals, MKE Main Terminal, and Copley's way 840929005.
+The camera there picks a neighbouring outline or none (no floors; Apple's places alone). Outlines
+still venues but now listing no floor: TPA Airside F, SAT Terminals A and B, MSY Concourse C, PHX
+Gates D11–D18, OAK Terminal 2, JFK Terminal 7 and EWR Terminal B. CVG, OAK and SAT stay listed
+venues with no indoor floors: their terminal outlines and gates stay (for the outline, Browse and
+the gate directory).
+
+Against the list of known bad floors: ABQ B1–1, OAK, SAT and North Station B2, and the outlines
+above, are caught by the same rule. Kept, though listed: SEA B1, whose satellite train stations
+("A Gates" to "S Gates") stand inside the terminals and are named; ORD B2 and LA Union B2 at venue
+level, where the Blue Line's "O'Hare" and the Metro's "Union Station" are named, floored stations
+(amenities on B2 to the app), outside every terminal and the station's outline. No outline lists
+B2 at either, so the app offers B2 nowhere there: what the list asked for. BOS B1's "Underground Walkway to Satellite
+Terminal" is an `indoor=level` outline, which the app doesn't draw.
+
+Checked: no floor is kept only by gates with neither a name nor a ref. Section 8's DEN, MSP and IAH
+venue-level floors are unchanged (MSP Terminal 2 loses 2 and IAH Terminal A its floors at outline
+level). Not modelled: the app's merging of mall outlines that copy a station's (Fulton Center),
+and Apple's places, which never add a floor button.
+
+Still to do outside this repo: copy `indoor_prune.py` into `waypoint-site`'s `scripts/kova_indoor/`
+and run it after both `indoor_enrich.py` passes in `build_indoor_plans.py`; until then a CDN cell the
+refresh job rebuilds brings these floors back for the app's downloaded cells.
+
+Verify on the phone: DTW McNamara, JFK Terminal 7, CLE: no floor buttons, and Apple's places
+still listed. SEA: B1 is offered in the Main Terminal and the satellites. ORD Terminal 1: B1 and 3
+are gone. SFO Boarding Area C: no 0.

@@ -13,6 +13,8 @@ these venues load instantly and offline.
 
 Every area it writes is then run through `indoor_enrich.py`: gates with no floor get the one
 their neighbouring gates agree on, and unnamed shop units get a name from Overture Maps Places.
+Then `indoor_prune.py` runs over every venue: a floor with no named place on it (only stairs,
+lifts or unnamed rooms) is taken off the data, so it gets no floor button.
 
 Airports are fetched with one Overpass request for the whole terminal area, then cut into cells
 locally: one busy-server round trip instead of twenty. Each cell keeps every element whose
@@ -568,6 +570,10 @@ def main():
     if touched:
         import indoor_enrich
         indoor_enrich.enrich(touched, overture="--no-overture" not in sys.argv)
+        # After enriching (an Overture name can make a floor named), over every venue: a rebuilt
+        # cell can hold another venue's elements.
+        import indoor_prune
+        indoor_prune.prune()
 
 
 if __name__ == "__main__":
