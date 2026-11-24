@@ -1215,7 +1215,8 @@ showed a button for an empty plan. `Scripts/indoor_prune.py` (tests in
 `Scripts/test_indoor_prune.py`) takes such floors off the bundled cells, and
 `fetch_indoor_venues.py` runs it after `indoor_enrich.py` on every refresh, over every venue.
 `indoor_inventory.py --check` now fails on any floor a venue, or one of its outlines, lists with
-no named place ("... (run indoor_prune.py)"): 69 failures (132 floors) before, 0 after.
+no named place ("... (run indoor_prune.py)"): 69 venues or outlines (132 floors, 81 `--check`
+lines) before, 0 after.
 
 - **Where floors are judged: as the app does.** The app's venue is one outline at a time, a
   terminal, station or mall ring with at least 8 things inside, not counting lifts (a mall needs
@@ -1237,18 +1238,23 @@ no named place ("... (run indoor_prune.py)"): 69 failures (132 floors) before, 0
   (`level`/`repeat_on` rewritten, removed floors in `level:pruned`); one left on no floor is
   dropped. Stairs, lifts and shafts list no floor while anything else does, so they stay whole,
   except in a venue that keeps no floor at all, where they'd be all it lists. Gates, outlines,
-  ground places and every named place (a named shop on more than 4 floors too) are untouched; an
-  unnamed station loses its floor but stays, as a ground place. 447 elements dropped (264 stairs,
+  ground places and every named place (a named shop or room on more than 4 floors too) are
+  untouched; an unnamed station loses its floor but stays, as a ground place. 447 elements dropped (264 stairs,
   73 lifts, 49 rooms, 26 corridors, 17 amenities such as drinking water and binoculars, 12 areas,
   5 walls, 1 shop) and 93 rewritten, in 140 cells. The only named ones are ABQ's four "Escalator"
   areas (three dropped, one cut from 1–2 to 2); no gate, no restroom. Run again, or followed by
   `indoor_enrich.py`, nothing changes.
 - **Overlapping areas**: an element inside no outline but two venue areas keeps the floors either
-  area keeps, and its floor counts toward an area only when that area keeps it, or neither does. Back Bay Station's 1 and 2 came only from two Copley Place corridors
-  (ways 841958341, 842508170), inside Prudential Center's outline and outside the station's, on
-  floors Prudential keeps. They are kept, and Back Bay lists B1, 0, as the app does for the
-  station's outline. This and ORD's and LA Union's B2 (below) are the only changes to the inventory's
-  Floors column besides the floors taken off.
+  area keeps, and its floor counts toward an area only when that area keeps it, or neither does.
+  Back Bay Station's 1 and 2 came only from two Copley Place corridors (ways 841958341,
+  842508170) inside its circle and Prudential Center's box, outside the station's outline (and in
+  no outline the app makes a venue), on floors Prudential Center names. They stay, and Back Bay
+  lists B1, 0, as the app does for the station's outline.
+- **Inventory Floors column**: besides the floors taken off (below) and Back Bay's 1 and 2, it now
+  counts named, floored stations as the app does, so ten venues show floors they already had in the
+  app: MCO 0, DFW 2, Fashion Centre at Pentagon City B2, Grand Central B4, Oculus B4, Port
+  Authority B2, Newport Centre B2, Jamaica Station B3, B2 and 2, Atlantic Terminal B3, Macy's
+  Herald Square B1 (subway, PATH, LIRR and people-mover stations).
 
 Taken off, by venue area (the inventory's Floors column), then by outline:
 

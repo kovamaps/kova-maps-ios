@@ -285,10 +285,12 @@ class Bundle:
         for name, els in self.els.items():
             for el in els:
                 self.area_of[(el["type"], el["id"])].append(name)
-        unique = {}
-        for d in cells.values():
+        unique, self.cell_of = {}, {}
+        for rc, d in cells.items():
             for el in d["elements"]:
-                unique.setdefault((el["type"], el["id"]), el)
+                key = (el["type"], el["id"])
+                if key not in unique:
+                    unique[key], self.cell_of[key] = el, rc
         self.kinds = {key: plan_kind(el) for key, el in unique.items()}
         outlines = [Outline(el, ring) for key, el in unique.items() if self.kinds[key] == "footprint"
                     for ring in outline_rings(el)]
@@ -362,10 +364,18 @@ class Bundle:
         for name, (_, inside, _, _) in self.areas.items():
             if inside(*cen) or inside(*ring[0]):
                 return name
-        # Outside every area but in a bundled cell (Montgomery Street Station, in the Salesforce
-        # Transit Center's cells): the venue whose cells hold it.
-        rc = fv.cell(*cen)
-        return next((name for name, (_, _, cells, _) in self.areas.items() if rc in cells), None)
+        # Outside every area but in a bundled cell (Montgomery and Powell Street Stations, in the
+        # Salesforce Transit Center's cells): the venue whose cells hold it, else the nearest.
+        rcs = {fv.cell(*cen), self.cell_of.get(self.outlines[i].key)}
+        owner = next((name for name, (_, _, cells, _) in self.areas.items() if rcs & set(cells)), None)
+        if owner or not self.areas:
+            return owner
+
+        def gap(name):
+            box = self.areas[name][3]
+            mid = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2) if box else fv.VENUES[name]
+            return inv.metres(cen, mid)
+        return min(self.areas, key=gap)
 
     def problems(self):
         """[(venue area, outline name or None, [floors listed with no named place])]."""
@@ -393,7 +403,7 @@ def prune_cells(cells, areas, names=None):
             t = el.get("tags", {})
             fl = inv.floors(t)
             keep = b.allowed(el)
-            if not fl or keep is None or named_place(el, kind) or (kind in ("shop", "food", "amenity") and label(t)):
+            if not fl or keep is None or named_place(el, kind) or (label(t) and not CONVEYANCE.match(label(t))):
                 continue  # a named place keeps every floor it's on, even a shaft's
             # Stairs, lifts and shafts list no floor while anything else does: they're left
             # whole, unless one of their venues keeps no floor at all (then they'd list theirs).

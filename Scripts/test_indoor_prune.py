@@ -264,6 +264,21 @@ class Outlines(unittest.TestCase):
         self.assertEqual(by_id(els)[22]["tags"]["level"], "1")
         self.assertEqual(by_id(els)[22]["tags"]["level:pruned"], "0")
 
+    def test_an_outline_outside_every_venue_area_is_still_checked(self):
+        # Powell Street Station, in the Salesforce Transit Center's cells but outside its box.
+        cells = {(0, 0): {"elements": [terminal(100, LAT, LON, railway="station"),
+                                       *filler(1, LAT + 0.0001, LON + 0.0001, "-1"),
+                                       node(20, LAT + 0.01, LON + 0.01, shop="books", name="Hudson", level="0")]}}
+        areas = {"Far": area(LAT + 0.005, LON + 0.005, LAT + 0.02, LON + 0.02)}
+        self.assertEqual(found(pr.Bundle(cells, areas).problems()), {"Far/T100": [-1.0]})
+        problems, dropped = pr.prune_cells(cells, areas)
+        self.assertEqual((found(problems), dropped), ({"Far/T100": [-1.0]}, 8))
+
+    def test_a_named_room_on_many_floors_is_never_stripped(self):
+        room = square(2, indoor="room", name="Food Hall", level="0;1;2;3;4")
+        els, _, _ = run([square(1, highway="steps", level="0;1"), room])
+        self.assertEqual(by_id(els)[2]["tags"]["level"], "0;1;2;3;4")
+
     def test_a_pier_gate_keeps_its_terminals_floor(self):
         # ORD B22, 55 m outside Terminal 1's wall, on floor 3.
         els, report, _ = run([terminal(100, LAT, LON), *filler(1, LAT + 0.0001, LON + 0.0001, "3"),
