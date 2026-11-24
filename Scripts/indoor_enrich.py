@@ -1,22 +1,38 @@
 #!/usr/bin/env python3
-"""Fills two gaps in the bundled indoor cells that OpenStreetMap leaves, without guessing floors.
+"""Fills gaps in the bundled indoor cells that OpenStreetMap leaves, without guessing floors.
 
     python3 Scripts/indoor_enrich.py                  # every bundled area
     python3 Scripts/indoor_enrich.py ORD "Grand Central"   # only these
     python3 Scripts/indoor_enrich.py --no-overture    # gate floors only (no duckdb, no network)
 
-`fetch_indoor_venues.py` runs this on the areas it rebuilds. Both passes are idempotent: what an
+`fetch_indoor_venues.py` runs this on the areas it rebuilds. Every pass is idempotent: what an
 earlier run added is taken out first and worked out again from OpenStreetMap's own data.
 
-1. **Gate floors from neighbouring gates.** A gate with no `level` gets the floor every gate
+1. **Gate floors from the gate's own ways.** `fetch_indoor_venues.record_gate_ways` records the
+   floors of the ways an unfloored gate node is a vertex of: indoor corridors, footways, rooms
+   and areas (`level:ways`), and jet bridges (`level:jet_bridge`). The gate takes the floor of
+   its indoor ways when they are all on one floor, no jet bridge of it says otherwise, and the
+   venue already has that floor from OSM's own places (a lone footbridge level would otherwise
+   add a floor button for one gate, as at DFW).
+   Checked against the gates of 12 airports whose own `level` is known and whose ways give one
+   (docs/indoor-audit.md, section 9): 683 agree, 16 don't. The 16 are at ORD (8: the L and M
+   gates, where at L28 the neighbouring gates side with the corridor), BOS (5, Terminal E), and
+   SFO, DEN (C31, a suspect below) and JFK (1 each): OSM's gate and its corridor disagree there.
+   Outside ORD and BOS, 425 of 427 agree. A jet bridge alone is not used: its floor matched the
+   gate's at BOS but not at JFK, where 21 of 22 Terminal 4 bridges are a floor above the gate,
+   even with the shops around on the bridge's floor.
+   Added tags: `level`, and `level:inferred=ways`.
+
+2. **Gate floors from neighbouring gates.** A gate with no `level` gets the floor every gate
    with a `level` around it agrees on: at least GATE_NEIGHBOURS of them within GATE_REACH, all
    on one floor. Checked leave-one-out against the 848 gates that do carry a level in the 24
    bundled airports: 844 right, 4 wrong (those 4 disagree with every neighbour and are listed by
    `--report` as likely OpenStreetMap mistakes; they are not changed). Nothing else predicts a
    gate's floor this well: the floor of the rooms around a gate was right for 91% of ORD's gates.
-   Added tags: `level`, and `level:inferred=gates` so the inventory and the app can tell.
+   Added tags: `level`, and `level:inferred=gates` so the inventory and the app can tell. Gates
+   floored by pass 1 vote as well (they are run first); those inferred here don't.
 
-2. **Names for unnamed shop units from Overture Maps Places.** OpenStreetMap often maps a unit
+3. **Names for unnamed shop units from Overture Maps Places.** OpenStreetMap often maps a unit
    on its floor (`indoor=room` or `shop=*`, with `level`) and leaves out what's in it. Overture
    places have no floor (and no address in a bundled venue states one), so an Overture place is
    only used to **name a unit OSM already put on a floor**, never as a place of its own:
@@ -96,14 +112,35 @@ def level_text(value):
 def strip_gate_floors(elements):
     for e in elements:
         t = e["tags"]
-        if t.get("aeroway") == "gate" and t.get("level:inferred"):
+        if t.get("aeroway") == "gate" and t.get("level:inferred") in ("gates", "ways"):
             for k in ADDED_GATE_TAGS:
                 t.pop(k, None)
 
 
+def way_floors(elements):
+    """{gate id: floor} for unfloored gates their recorded indoor ways settle (pass 1)."""
+    import indoor_inventory as inv
+    # Only a floor the venue has anyway: one a shop, room or gate of OSM's own stands on. A lone
+    # footbridge on another level would otherwise give a terminal a floor button for one gate.
+    known = {f for e in elements
+             if (inv.classify(e) not in (None, "stairs", "elevator", "footprint", "landside", "wall")
+                 and not e["tags"].get("level:inferred"))
+             for f in floors(e["tags"])}
+    out = {}
+    for g in elements:
+        t = g["tags"]
+        if g["type"] != "node" or t.get("aeroway") != "gate" or floors(t):
+            continue
+        ways, bridges = set(inv.levels(t.get("level:ways"))), set(inv.levels(t.get("level:jet_bridge")))
+        if len(ways) == 1 and bridges <= ways and ways <= known:
+            out[g["id"]] = next(iter(ways))
+    return out
+
+
 def gate_floors(elements):
     """{gate id: floor} for unfloored gate nodes, and the floored gates that disagree with every
-    neighbour [(id, label, floor, neighbours' floor)]. Only OSM's own levels vote."""
+    neighbour [(id, label, floor, neighbours' floor)]. OSM's own levels vote, and those pass 1
+    took from the gate's ways."""
     gates = [e for e in elements if e["type"] == "node" and e["tags"].get("aeroway") == "gate"]
     known = [(g, floors(g["tags"])) for g in gates]
     voters = [(g, f[0]) for g, f in known if len(f) == 1]
@@ -236,8 +273,9 @@ def save(rc, data):
 
 def enrich_cells(data, venue, is_airport, places, within=lambda lat, lon: True):
     """Both passes over one venue's cells ({(row, col): cell JSON}, changed in place). `places` are
-    `overture_places` rows, or None to leave names alone. Returns (gates, suspect, names): what
-    was added, and the floored gates every neighbour disagrees with."""
+    `overture_places` rows, or None to leave names alone. Returns (gates, suspect, names, by_ways):
+    what was added, the floored gates every neighbour disagrees with, and the gates floored from
+    their ways."""
     copies = collections.defaultdict(list)  # an element sits in every cell its bounds touch
     for d in data.values():
         for e in d["elements"]:
@@ -245,6 +283,11 @@ def enrich_cells(data, venue, is_airport, places, within=lambda lat, lon: True):
     unique = [c[0] for c in copies.values()]
     every = [x for c in copies.values() for x in c]
     strip_gate_floors(every)
+    by_ways = way_floors(unique) if is_airport else {}
+    for gid, level in by_ways.items():
+        for e in copies[("node", gid)]:
+            e["tags"]["level"] = level_text(level)
+            e["tags"]["level:inferred"] = "ways"
     gates, suspect = gate_floors(unique) if is_airport else ({}, [])
     for gid, level in gates.items():
         for e in copies[("node", gid)]:
@@ -261,7 +304,7 @@ def enrich_cells(data, venue, is_airport, places, within=lambda lat, lon: True):
                 if "shop" not in t and "amenity" not in t:
                     k, v = RETAIL[category]
                     t[k], t["overture:added"] = v, k
-    return gates, suspect, names
+    return gates, suspect, names, by_ways
 
 
 def enrich(names=None, overture=True, overture_path=None, report=None):
@@ -272,14 +315,15 @@ def enrich(names=None, overture=True, overture_path=None, report=None):
             continue
         data = load(cells)
         places = overture_places(box, overture_path) if overture else None
-        gates, suspect, added = enrich_cells(data, name, is_airport, places, test)
+        gates, suspect, added, by_ways = enrich_cells(data, name, is_airport, places, test)
         n = sum(save(rc, d) for rc, d in data.items())
         changed += n
-        print(f"{name}: {len(gates)} gates floored from neighbours, {len(added)} units named from Overture, {n} cells changed")
+        print(f"{name}: {len(by_ways)} gates floored from their ways, {len(gates)} from neighbours, {len(added)} units named from Overture, {n} cells changed")
         for gid, label, f, v in suspect:
             print(f"  gate {label or gid} (node {gid}) is on {f} in OSM, every neighbour on {v}: check in OSM")
         if report is not None:
             report[name] = {"gates_floored": {str(k): v for k, v in sorted(gates.items())},
+                            "gates_floored_from_ways": {str(k): v for k, v in sorted(by_ways.items())},
                             "suspect_gate_levels": suspect,
                             "units_named": {str(k): v[0] for k, v in sorted(added.items())}}
     return changed

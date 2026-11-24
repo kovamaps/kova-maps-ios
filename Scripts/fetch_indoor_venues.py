@@ -21,7 +21,7 @@ bounds touch the cell widened by MARGIN, the same box the app asks Overpass for.
 Only the tags the app reads are kept and coordinates are rounded to 6 decimals (about 10 cm),
 which roughly halves the bundle against a raw Overpass response.
 """
-import json, math, pathlib, sys, time, urllib.parse, urllib.request
+import collections, json, math, pathlib, sys, time, urllib.error, urllib.parse, urllib.request
 
 CELL, MARGIN = 0.006, 0.002
 OUT = pathlib.Path(__file__).resolve().parent.parent / "Waypoint/Resources/IndoorVenues"
@@ -78,6 +78,27 @@ AIRPORTS = {
     "SEA": (47.436, -122.307, 47.451, -122.294),
     "MSP": (44.870, -93.230, 44.893, -93.193),
     "IAH": (29.982, -95.355, 29.992, -95.329),
+    # The rest of the top US airports whose terminals OpenStreetMap maps inside (probed 2026-11-23:
+    # floored gates, shops or indoor ways). Boxes: every passenger terminal and concourse outline
+    # (not cargo, FBOs or hangars) plus ~280 m for the curbs and garages.
+    "SAN": (32.728, -117.209, 32.737, -117.187),
+    "IAD": (38.94, -77.458, 38.956, -77.437),
+    "LAS": (36.077, -115.158, 36.09, -115.13),
+    "SLC": (40.782, -111.996, 40.793, -111.976),
+    "DCA": (38.844, -77.048, 38.861, -77.038),
+    "HNL": (21.327, -157.929, 21.339, -157.908),
+    "DTW": (42.2, -83.367, 42.232, -83.342),
+    "BWI": (39.174, -76.677, 39.186, -76.659),
+    "SJC": (37.359, -121.935, 37.374, -121.918),
+    "SNA": (33.672, -117.868, 33.685, -117.857),
+    "SMF": (38.689, -121.598, 38.698, -121.583),
+    "PHX": (33.431, -112.015, 33.441, -111.991),
+    "AUS": (30.199, -97.674, 30.205, -97.66),
+    "BNA": (36.123, -86.676, 36.138, -86.663),
+    "PDX": (45.585, -122.603, 45.594, -122.584),
+    "RDU": (35.871, -78.8, 35.882, -78.786),
+    "MCI": (39.294, -94.727, 39.303, -94.715),
+    "CLE": (41.402, -81.846, 41.416, -81.833),
 }
 
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
@@ -88,12 +109,37 @@ MALLS = {
     "Altamonte Mall": (28.6626, -81.3823, 28.6700, -81.3737), "Aventura Mall": (25.9527, -80.1478, 25.9615, -80.1378),
     # The two largest US malls with their stores mapped on floors in OSM (2026-11-23 audit).
     "Mall of America": (44.8520, -93.2465, 44.8580, -93.2380), "King of Prussia": (40.0850, -75.3975, 40.0910, -75.3865),
+    # More large US malls with 40+ stores mapped on their floors and a `shop=mall` outline (probed
+    # 2026-11-23). Boxes: the outline plus ~150 m.
+    "South Coast Plaza": (33.6862, -117.896, 33.696, -117.8839),
+    "Tysons Corner Center": (38.914, -77.2264, 38.9202, -77.2162),
+    "Del Amo Fashion Center": (33.8262, -118.353, 33.836, -118.3453),
+    "Ala Moana Center": (21.2878, -157.8492, 21.2952, -157.8384),
+    "Fashion Show": (36.1243, -115.1768, 36.1302, -115.1663),
+    "NorthPark Center": (32.8652, -96.7774, 32.8718, -96.7695),
+    "Westfield Valley Fair": (37.3226, -121.9505, 37.328, -121.9403),
+    "Westfield Century City": (34.0552, -118.4229, 34.0624, -118.4151),
+    "Prudential Center": (42.3442, -71.0852, 42.35, -71.0742),
+    "Fashion Centre at Pentagon City": (38.8601, -77.0636, 38.8667, -77.0574),
+    "Somerset Collection": (42.5577, -83.1884, 42.565, -83.1798),
+    "Bellevue Square": (47.6125, -122.2075, 47.6188, -122.1997),
+}
+
+# Stations outside New York with their halls mapped inside (rooms, shops and services on floors).
+# Boxes: the station building plus ~150 m.
+STATIONS = {
+    "Denver Union Station": (39.7512, -105.003, 39.7553, -104.9975),
+    "Washington Union Station": (38.8953, -77.0093, 38.8999, -77.003),
+    "Los Angeles Union Station": (34.0538, -118.2386, 34.0584, -118.2331),
+    "Ogilvie Transportation Center": (41.8805, -87.6431, 41.8845, -87.6379),
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.
 KEEP_TAGS = {
     "name", "ref", "level", "repeat_on", "indoor", "shop", "amenity", "aeroway", "highway", "building",
     "parking", "railway", "public_transport", "station", "type", "operator", "cuisine", "room", "access", "bus", "train",
+    # Recorded by record_gate_ways (the floors of the ways a gate stands on), for indoor_enrich.py.
+    "level:ways", "level:jet_bridge",
 }
 # Amenities with a floor that are clutter on a floor plan, not places people look for.
 NOISE_AMENITIES = {
@@ -124,12 +170,14 @@ def cell_box(row, col):
 
 
 def query(box, timeout=25):
-    """Keep in step with IndoorMapService.fetchFromOverpass."""
+    """Keep in step with IndoorMapService.fetchFromOverpass (the gate ways' clause is the bundle's own)."""
     b = "{:.6f},{:.6f},{:.6f},{:.6f}".format(*box)
     return (f"[out:json][timeout:{timeout}];("
             f"way[indoor]({b});nwr[level][shop]({b});nwr[level][amenity]({b});"
             f"nwr[repeat_on][shop]({b});nwr[repeat_on][amenity]({b});"
             f"way[highway=steps][level]({b});node[highway=elevator][level]({b});nwr[aeroway=gate]({b});"
+            # Bundle only: the floored ways each gate node stands on (`gate_way_floors`).
+            f"node[aeroway=gate]({b});way(bn)[level];"
             f"way[aeroway=terminal]({b});way[building=train_station]({b});way[building=transportation]({b});"
             f"rel[aeroway=terminal]({b});rel[building=train_station]({b});rel[building=transportation]({b});"
             f"way[shop=mall]({b});rel[shop=mall]({b});"
@@ -262,8 +310,19 @@ def fetch_osm_api(row, col):
     s, w, n, e = cell_box(row, col)
 
     def get(path):
+        # The API answers 429 when a client asks too fast, and 509/503 when it is busy: wait as
+        # long as it says (Retry-After) or back off, rather than write a cell with a part missing.
         req = urllib.request.Request("https://api.openstreetmap.org/api/0.6/" + path, headers={"User-Agent": USER_AGENT})
-        return ET.fromstring(urllib.request.urlopen(req, timeout=120).read())
+        for attempt in range(6):
+            try:
+                return ET.fromstring(urllib.request.urlopen(req, timeout=120).read())
+            except urllib.error.HTTPError as error:
+                if error.code not in (429, 503, 509) or attempt == 5:
+                    raise
+                wait = error.headers.get("Retry-After")
+                pause = min(300, float(wait) if wait and wait.isdigit() else 15 * 2 ** attempt)
+                print(f"  api.openstreetmap.org {error.code}; waiting {pause:.0f}s", file=sys.stderr)
+                time.sleep(pause)
 
     try:
         roots = [get(f"map?bbox={w:.6f},{s:.6f},{e:.6f},{n:.6f}")]
@@ -302,7 +361,8 @@ def fetch_osm_api(row, col):
         t, geo = tags(way), geometry(wid)
         if t and geo and ("way", wid) not in seen:
             seen.add(("way", wid))
-            elements.append({"type": "way", "id": int(wid), "geometry": geo, "tags": t})
+            elements.append({"type": "way", "id": int(wid), "geometry": geo, "tags": t,
+                             "nodes": [int(r) for r in ways[wid][1]]})
     for root in roots:
         for rel in root.findall("relation"):
             if ("relation", rel.get("id")) in seen:
@@ -316,8 +376,56 @@ def fetch_osm_api(row, col):
     return elements
 
 
+# Ways that say which floor a gate node on them is on: an indoor corridor, footway, room or area,
+# or the jet bridge leading off the gate. Walls and building outlines don't.
+def gate_way_kind(tags):
+    if "level" not in tags or tags.get("indoor") == "wall":
+        return None
+    if tags.get("aeroway") == "jet_bridge":
+        return "jet_bridge"
+    if (tags.get("highway") == "corridor" or (tags.get("highway") == "footway" and "indoor" in tags)
+            or tags.get("indoor") in ("corridor", "area", "room", "yes")):
+        return "ways"
+    return None
+
+
+def record_gate_ways(elements):
+    """Tags each gate with no floor with the floors of the ways it is a vertex of.
+
+    A gate node is often a vertex of the indoor corridor or footway it opens onto, or of its jet
+    bridge (MCO, MIA, SEA, SFO and BOS map them this way), and those ways carry a floor. Only the
+    facts are recorded here, as `level:ways` (indoor ways) and `level:jet_bridge`, each a `;` list
+    of single-floor ways' floors; `indoor_enrich.py` decides whether they settle the gate's floor.
+    Done here because the cells keep no way's node list. A way on two floors says nothing.
+    """
+    import indoor_inventory as inv
+    gates = {e["id"]: e for e in elements if e["type"] == "node" and (e.get("tags") or {}).get("aeroway") == "gate"
+             and not inv.floors(e.get("tags") or {})}
+    found = collections.defaultdict(lambda: collections.defaultdict(set))
+    for e in elements:
+        kind = e["type"] == "way" and gate_way_kind(e.get("tags") or {})
+        if not kind:
+            continue
+        f = inv.floors(e["tags"])
+        if len(f) != 1:
+            continue
+        for ref in set(e.get("nodes") or []):
+            if ref in gates:
+                found[ref][kind].add(f[0])
+    for gid, kinds in found.items():
+        tags = dict(gates[gid]["tags"])
+        for kind, fl in kinds.items():
+            tags["level:" + kind] = ";".join(level_text(f) for f in sorted(fl))
+        gates[gid]["tags"] = tags
+
+
+def level_text(value):
+    return str(int(value)) if value == int(value) else str(value)
+
+
 def write(row, col, elements, label):
     box = cell_box(row, col)
+    record_gate_ways(elements)
     kept = [c for c in (compact(e) for e in elements) if c and touches(c, box)]
     kept.sort(key=lambda c: ({"relation": 0, "way": 1, "node": 2}[c["type"]], c["id"]))
     # "landside": the cell answers the airport query too (parking, stations, pick-up), so the app
@@ -339,7 +447,7 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     refresh, osm_api = "--refresh" in sys.argv, "--osm-api" in sys.argv
     OUT.mkdir(parents=True, exist_ok=True)
-    areas = {**AIRPORTS, **MALLS}
+    areas = {**AIRPORTS, **MALLS, **STATIONS}
     done, touched = set(), set()
     for name, box in areas.items():
         if args and name not in args:
@@ -363,7 +471,7 @@ def main():
                 continue
             write(row, col, cell_elements, name)
             if elements is None:
-                time.sleep(1)
+                time.sleep(2)
         time.sleep(3)
     for name, (lat, lon) in VENUES.items():
         if args and name not in args:

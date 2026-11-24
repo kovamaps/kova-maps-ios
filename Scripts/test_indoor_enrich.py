@@ -55,6 +55,67 @@ class GateFloors(unittest.TestCase):
         self.assertEqual(data[(0, 1)]["elements"][0]["tags"]["level"], "1")
 
 
+class GateFloorsFromWays(unittest.TestCase):
+    def gate(self, **tags):
+        g = gate(1, 40.0, -73.0)
+        g["tags"].update(tags)
+        return g
+
+    def room(self, level):
+        return square(50, 40.0, -73.0, indoor="room", level=level)
+
+    def test_indoor_ways_on_one_floor_settle_it(self):
+        self.assertEqual(en.way_floors([self.gate(**{"level:ways": "2"}), self.room("2")]), {1: 2.0})
+        self.assertEqual(en.way_floors([self.gate(**{"level:ways": "2", "level:jet_bridge": "2"}), self.room("2")]),
+                         {1: 2.0})
+
+    def test_a_floor_the_venue_does_not_have_is_not_taken(self):
+        # DFW: a gate on a footbridge tagged level 3, in a terminal mapped on 0 and 1.
+        self.assertEqual(en.way_floors([self.gate(**{"level:ways": "3"}), self.room("1")]), {})
+
+    def test_ways_that_disagree_say_nothing(self):
+        self.assertEqual(en.way_floors([self.gate(**{"level:ways": "1;2"})]), {})
+        # The jet bridge a floor above the corridor (TPA, LGA): neither is trusted.
+        self.assertEqual(en.way_floors([self.gate(**{"level:ways": "1", "level:jet_bridge": "2"})]), {})
+
+    def test_a_jet_bridge_alone_says_nothing(self):
+        # JFK Terminal 4: the bridges are a floor above the gates, shops around them included.
+        self.assertEqual(en.way_floors([self.gate(**{"level:jet_bridge": "1"})]), {})
+
+    def test_a_gate_with_its_own_level_keeps_it(self):
+        self.assertEqual(en.way_floors([self.gate(level="3", **{"level:ways": "2"})]), {})
+
+    def test_way_floors_vote_for_neighbours_and_the_run_is_idempotent(self):
+        gates = [gate(i, 40.0, -73.0 + i * 0.00035) for i in range(1, 6)]
+        for g in gates[:4]:
+            g["tags"]["level:ways"] = "1"
+        cell = {"elements": gates + [square(50, 40.0, -73.0, indoor="room", level="1")]}
+        data = {(0, 0): cell}
+        _, _, _, by_ways = en.enrich_cells(data, "X", True, None)
+        self.assertEqual(sorted(by_ways), [1, 2, 3, 4])
+        self.assertEqual(gates[4]["tags"].get("level:inferred"), "gates")
+        first = copy.deepcopy(cell)
+        en.enrich_cells(data, "X", True, None)
+        self.assertEqual(cell, first)
+
+
+class RecordGateWays(unittest.TestCase):
+    def test_records_the_floors_of_the_ways_a_gate_is_on(self):
+        import fetch_indoor_venues as fv
+        g = gate(7, 40.0, -73.0)
+        elements = [g,
+                    {"type": "way", "id": 1, "nodes": [6, 7], "tags": {"highway": "corridor", "indoor": "yes", "level": "2"}},
+                    {"type": "way", "id": 2, "nodes": [7, 8], "tags": {"aeroway": "jet_bridge", "highway": "footway", "level": "2"}},
+                    {"type": "way", "id": 3, "nodes": [7, 9], "tags": {"indoor": "wall", "level": "1"}},
+                    {"type": "way", "id": 4, "nodes": [7, 9], "tags": {"indoor": "room", "level": "0;1"}}]
+        fv.record_gate_ways(elements)
+        self.assertEqual(g["tags"]["level:ways"], "2")
+        self.assertEqual(g["tags"]["level:jet_bridge"], "2")
+        floored = gate(8, 40.0, -73.0, "3")
+        fv.record_gate_ways([floored, {"type": "way", "id": 1, "nodes": [8], "tags": {"indoor": "corridor", "level": "2"}}])
+        self.assertNotIn("level:ways", floored["tags"])
+
+
 class OvertureNames(unittest.TestCase):
     def place(self, lat, lon, name="Starbucks", category="coffee_shop"):
         return ("gers-1", name, category, lat, lon)
@@ -62,7 +123,7 @@ class OvertureNames(unittest.TestCase):
     def test_names_an_unnamed_unit_and_keeps_its_osm_floor(self):
         unit = square(10, 40.0, -73.0, indoor="room", level="2")
         data = {(0, 0): {"elements": [unit]}}
-        _, _, names = en.enrich_cells(data, "ORD", False, [self.place(40.00005, -72.99995)])
+        _, _, names, _ = en.enrich_cells(data, "ORD", False, [self.place(40.00005, -72.99995)])
         self.assertEqual(names, {10: ("Starbucks", "gers-1", "coffee_shop")})
         self.assertEqual(unit["tags"], {"indoor": "room", "level": "2", "name": "Starbucks", "name:source": "overture",
                                         "ref:overture": "gers-1", "amenity": "cafe", "overture:added": "amenity"})
