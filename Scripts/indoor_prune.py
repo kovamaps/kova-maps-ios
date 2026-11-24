@@ -16,9 +16,9 @@ escalators, shows a button for an empty plan. Such floors are taken out of the d
   ABQ) is a stair, not a place. A station, bus station, taxi or rental desk with a floor is an
   amenity on that floor, as in the app (`plan_kind`, `IndoorMapParsing.isIndoorLandside`).
 - Floors are judged where the app lists them (`Bundle`): per venue outline (a terminal, station
-  or mall ring the app can pick, with the gates on its piers) for what's inside one, and per
-  inventory venue area, the app's fallback with no outline under the camera, for the rest. An
-  element keeps the floors its venues have named places on.
+  or mall ring the app can pick, with the gates on its piers) for what's inside one, keeping the
+  floors every such outline has named places on; per inventory venue area for the rest (a
+  stricter stand-in: the app offers no floors away from an outline).
 - Every other element that lists floors (rooms, corridors, areas, walls, amenities) loses the
   floors its venues don't keep: `level` and `repeat_on` are rewritten to the kept ones and the
   removed ones are recorded in `level:pruned`. An element left on no floor is dropped from every
@@ -268,15 +268,15 @@ class Bundle:
     The app's venue is one outline (a terminal, station or mall ring with at least MIN_CONTENTS
     things inside, MIN_TENANTS stores for a mall): its floor button lists the floors of what's
     inside it plus the gates on its piers (`IndoorViewModel.venueOutlines`, `makeNeighbourhood`).
-    So an element inside venue outlines keeps the floors those outlines have named places on.
-    Away from every outline (a mall mapped with no outline, a garage) the app falls back to the
-    known venue's area (`looseFeatures`): an element inside no venue outline keeps the floors its
-    inventory venue areas have named places on.
+    So an element inside venue outlines keeps only the floors every one of them has named places
+    on: the camera may pick any of them (SFO's Boarding Area C, inside Harvey Milk Terminal 1).
 
-    Areas overlap where the app's venues don't (Back Bay Station's circle takes in Copley Place
-    corridors on Prudential Center's floors), and outlines nest: an element keeps the floors any
-    of its venues keeps, and a floor of it counts toward a venue's buttons only when that venue
-    keeps the floor or none of the element's venues does."""
+    With no outline under the camera the app offers no floors. Elements inside no venue outline
+    are judged by their inventory venue area instead, a stricter stand-in that also catches a
+    floor nothing in the whole venue names (STL 0, Dadeland 2). Areas overlap where the app's
+    venues don't (Back Bay Station's circle takes in Copley Place corridors on Prudential Center's
+    floors): such an element keeps the floors any of its areas keeps, and a floor of it counts
+    toward an area only when that area keeps the floor or the element may not keep it at all."""
 
     def __init__(self, cells, areas):
         self.cells, self.areas = cells, areas
@@ -329,25 +329,31 @@ class Bundle:
         return self.kinds[key] if key in self.kinds else plan_kind(el)
 
     def allowed(self, el):
-        """The floors an element may keep: its venue outlines', or, inside none, its areas'."""
+        """The floors an element may keep: those every venue outline it's in keeps (the app shows
+        whichever one the camera picks, all of its contents), or, inside none, those any of its
+        venue areas keeps."""
         key = (el["type"], el["id"])
         if self.outline_of.get(key):
-            return set().union(*(self.outline_keep[i] for i in self.outline_of[key]))
+            return set.intersection(*(self.outline_keep[i] for i in self.outline_of[key]))
         return set().union(*(self.area_keep[a] for a in self.area_of.get(key, []))) if self.area_of.get(key) else None
 
     def _credit(self, keep):
         return lambda el, f: f in keep or f not in (self.allowed(el) or set())
 
     def listed(self, venue):
-        """What a venue area lists (the inventory's Floors column; the app's fallback)."""
+        """What a venue area would list taken whole: the inventory's Floors column. The app never
+        lists a whole area (with no outline under the camera it offers no floors), so this is a
+        stricter stand-in: it catches a floor nothing names anywhere in the venue."""
         return listed_floors(self.els[venue], self._credit(self.area_keep[venue]), self.kind)
 
     def unnamed(self, venue):
         return [f for f in self.listed(venue) if f not in self.area_keep[venue]]
 
     def outline_unnamed(self, i):
+        """Floors an outline's button lists with nothing named inside it on them: exactly the app's
+        list (`floorValues` over its contents and pier gates), no element credited elsewhere."""
         o, keep = self.outlines[i], self.outline_keep[i]
-        return [f for f in listed_floors(o.contents + o.piers, self._credit(keep), self.kind) if f not in keep]
+        return [f for f in listed_floors(o.contents + o.piers, kind=self.kind) if f not in keep]
 
     def outline_area(self, i):
         """The venue area an outline's centre (or first corner) is in, for reports."""

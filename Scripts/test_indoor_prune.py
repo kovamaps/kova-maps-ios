@@ -252,6 +252,18 @@ class Outlines(unittest.TestCase):
         self.assertEqual(report, {"V/T100": [2.0], "V/T200": [1.0]})  # the airport as a whole: fine
         self.assertEqual(set(by_id(els)) & {21, 221}, set())
 
+    def test_nested_outlines_keep_only_what_both_name(self):
+        # SFO's Boarding Area C inside Harvey Milk Terminal 1: the camera may pick either, and
+        # each shows everything inside it.
+        outer, inner = terminal(100, LAT, LON, size=0.004), terminal(200, LAT + 0.001, LON + 0.001, size=0.001)
+        els, report, _ = run([outer, inner, *filler(1, LAT + 0.0011, LON + 0.0011, "1"),
+                              node(20, LAT + 0.003, LON + 0.003, shop="books", name="Hudson", level="0"),  # T100 only
+                              node(21, LAT + 0.0015, LON + 0.0018, shop="books", name="Relay", level="1"),
+                              square(22, LAT + 0.0012, LON + 0.0016, size=0.00005, indoor="area", level="0;1")])
+        self.assertEqual(report, {"V/T200": [0.0]})
+        self.assertEqual(by_id(els)[22]["tags"]["level"], "1")
+        self.assertEqual(by_id(els)[22]["tags"]["level:pruned"], "0")
+
     def test_a_pier_gate_keeps_its_terminals_floor(self):
         # ORD B22, 55 m outside Terminal 1's wall, on floor 3.
         els, report, _ = run([terminal(100, LAT, LON), *filler(1, LAT + 0.0001, LON + 0.0001, "3"),
