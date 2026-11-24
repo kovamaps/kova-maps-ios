@@ -8,6 +8,11 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 - Indoor maps: Denver, Seattle, Minneapolis-Saint Paul and Houston Intercontinental airports, with their real floors; 45 more gates on their floor (from the gates around them); 13 unnamed shop units named from Overture Maps Places.
 
+## [1.0.0] build 80 - 2026-11-24
+- Lane guidance now shows at highway exits and forks, including New Jersey, and CarPlay shows up to 12 lanes.
+- Indoor maps: 34 more airports, malls and stations; many more gates placed on the right floor; clearer room colors, labels and gate plates; instant floor changes.
+- Settings: Map Data Licences under Acknowledgements.
+
 ## [1.0.0] build 79 - 2026-11-23
 
 - Place card: the close, favorite and share buttons over the photo work again, and the photo viewer's close button closes it.
