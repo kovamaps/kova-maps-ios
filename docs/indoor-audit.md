@@ -171,7 +171,7 @@ venue's main floor, now shown without a floor in the directory), 107 with nothin
   calibration (section 4). Four venues have enough evidence to settle: ORD at "levels match
   the signs" (its 4 disagreements become 2), and Brickell City Centre, Mall of America and
   Columbus Circle at "counts from zero", the old rule, so Columbus Circle's one off-by-one is a
-  single OSM place on the wrong level. Fulton Center and Hudson Yards stay unsettled (one
+  single place off by one (its address or its OSM level). Fulton Center and Hudson Yards stay unsettled (one
   place each) and keep the old rule.
 - **Point venues in Manhattan overcount.** Grand Central (1,738), Penn Station (1,025), the Oculus
   and Brookfield Place search a circle that takes in the streets and office towers around them:
@@ -179,8 +179,9 @@ venue's main floor, now shown without a floor in the directory), 107 with nothin
 - **Thinnest OSM coverage** (ours against Apple's): SFB and DAB (no places), PBI (5 of 191),
   Aventura Mall (10 of 1,046: its stores are mapped as unnamed rooms), Port Authority, Jamaica,
   Macy's, TPA (8 matched of 426).
-- **Best** (matched against matched plus Apple-only shops and eateries): ORD 83 %, BOS 75 %,
-  SFO 73 %, Staten Island Mall 69 %, Roosevelt Field 64 %, Dolphin Mall 61 %.
+- **Best** (matched against matched plus Apple-only shops and eateries, venues with 50+
+  matches): ORD 83 %, BOS 75 %, SFO 73 %, Staten Island Mall 69 %, Roosevelt Field 64 %,
+  Dolphin Mall 61 %. Of the small ones, JAX reaches 74 % (32 matches).
 
 | Venue | Apple places | Our places (+gates) | Matched (loose) | Apple-only shops/food | Ours not at Apple | Position > 25 m | Floor disagrees (old rule) | Dupes | Apple places floored by: twin / stated / room / neighbour / guess |
 |---|---|---|---|---|---|---|---|---|---|
