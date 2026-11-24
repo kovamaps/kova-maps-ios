@@ -210,27 +210,36 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     // MARK: Places
 
     /// When a place's icon and name join the map, as Apple's do: the anchors (a department store,
-    /// a big food hall) from afar, then what people come for, then restrooms and information, then
-    /// services and lifts once you're close. By zoom 18 every tier is in, and collisions alone
-    /// thin the names, so zooming to 19–20 names every unit that has room.
+    /// a big food hall) from afar, then the stores by the size of their unit (a flagship, then a
+    /// row of shopfronts, then the kiosks; only shops and eateries step by size), with restrooms and information and then services and
+    /// lifts once you're close. By zoom 18 every tier is in, and collisions alone thin the names,
+    /// so zooming to 19–20 names every unit that has room. A place with no unit of its own (a
+    /// mall mapped without units, Hudson Yards) joins with the flagships.
     enum Tier: Int, CaseIterable {
-        case wanted, amenities, services, anchor
+        case wanted, amenities, services, anchor, shopfront, kiosk
 
         var minZoom: Double {
             switch self {
             case .anchor: 15
-            case .wanted: 15.8
+            case .wanted: 15.9
+            case .shopfront: 16.6
             case .amenities: 17
+            case .kiosk: 17.2
             case .services: 18
             }
         }
 
         /// The order the layers are declared in: the last is placed first.
-        static let placementOrder: [Tier] = [.services, .amenities, .wanted, .anchor]
+        static let placementOrder: [Tier] = [.services, .kiosk, .amenities, .shopfront, .wanted, .anchor]
 
         /// A store in a unit this large is an anchor: Macy's, Nordstrom, a food hall.
         static let anchorArea = 1_800.0
+        /// Below this a store's unit is a shopfront in a row (a typical mall unit is 100–300 m²),
+        /// and below `kioskArea` a kiosk or a cart.
+        static let shopfrontArea = 400.0
+        static let kioskArea = 60.0
 
+        /// `unitArea` is the area of the unit the place is the own place of (`placesInUnits`).
         static func of(_ poi: IndoorPOI, unitArea: Double? = nil) -> Tier {
             switch poi.category {
             case .restroom, .info: return .amenities
@@ -238,8 +247,13 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             default:
                 guard poi.isProminent else { return .amenities }
                 let anchors: Set<IndoorPOI.Category> = [.shop, .food, .attraction, .lounge]
-                if let unitArea, unitArea >= anchorArea, anchors.contains(poi.category) { return .anchor }
-                return .wanted
+                guard let unitArea else { return .wanted }
+                if unitArea >= anchorArea, anchors.contains(poi.category) { return .anchor }
+                // Only stores and eateries wait by size: a checkpoint, a baggage hall or a lounge
+                // mapped as a small room is still what a traveller looks for from afar.
+                guard [.shop, .food].contains(poi.category) else { return .wanted }
+                if unitArea < kioskArea { return .kiosk }
+                return unitArea < shopfrontArea ? .shopfront : .wanted
             }
         }
     }
@@ -369,7 +383,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     static func placesInUnits(_ units: [Unit], pois: [IndoorPOI]) -> (unitOf: [String: Int], primary: [Int: IndoorPOI]) {
         var unitOf: [String: Int] = [:]
         var members: [Int: [IndoorPOI]] = [:]
-        for poi in pois where poi.category != .gate && !poi.floors.isEmpty {
+        for poi in pois where poi.category != .gate && !poi.floors.isEmpty && !poi.floorIsGuess {
             var best: Int?
             for (index, unit) in units.enumerated() where unit.holds(poi) {
                 if best.map({ unit.area < units[$0].area }) ?? true { best = index }
@@ -445,12 +459,13 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         var discs: [IndoorPOI] = []
         var unitsPerFloor: [Double: Int] = [:]
         for unit in units { for level in unit.feature.levels { unitsPerFloor[level, default: 0] += 1 } }
-        let anchorIDs = Set(primary.compactMap { index, poi in units[index].area >= Tier.anchorArea ? poi.id : nil })
         for poi in pois {
             let isGate = poi.category == .gate
             // A gate mapped with no floor is still at its stand, so it shows on every floor; any
-            // other place with no floor is left to the directory.
-            guard allFloors || isGate || !poi.floors.isEmpty else { continue }
+            // other place with no floor, or only a guessed one (Apple's places nothing floors:
+            // `IndoorViewModel.resolvedFloors`' main floor), is left to the directory. A name on
+            // the wrong floor sends people up the wrong escalator.
+            guard allFloors || isGate || (!poi.floors.isEmpty && !poi.floorIsGuess) else { continue }
             let icon = isGate ? gateImage(floorKnown: !poi.floors.isEmpty, prefix: prefix)
                               : discImage(for: poi, prefix: prefix)
             guard let icon else { continue }
@@ -460,7 +475,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             let unitArea = unitOf[poi.id].map { units[$0].area }
             // A unit's size speaks for its own place only, not a restroom or cash machine in it.
             let isUnitsOwn = unitOf[poi.id].map { primary[$0]?.id == poi.id } ?? false
-            let tier = Tier.of(poi, unitArea: anchorIDs.contains(poi.id) ? unitArea : nil)
+            let tier = Tier.of(poi, unitArea: isUnitsOwn ? unitArea : nil)
             // On a floor mapped with no units, its own disc stands for one (not a gate, a lift or
             // a cash machine). Where units are mapped, one outside them is a kiosk or a pin off by
             // a few metres, and a disc in the corridor would only clutter it.

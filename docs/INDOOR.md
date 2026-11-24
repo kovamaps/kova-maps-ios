@@ -410,9 +410,14 @@ containing it, else the nearest place within 25 m, else the venue's main floor
 web have no Apple search; use the OSM places alone or a Google Places nearby search in its place.
 
 - Guessed floors: a place floored only by the main-floor fallback in a venue with more than one
-  floor is marked `floorIsGuess`. It is still drawn on the main floor (so a store isn't left off
-  the plan), but named after places whose floor is known, the directory states no floor for it,
-  and picking it doesn't switch floors (ours or Mapbox's).
+  floor is marked `floorIsGuess`. It is left off the plan (since 2026-11-24: a name on the wrong
+  floor sends people up the wrong escalator; Hudson Yards drew every Apple store on floor 1) and
+  doesn't tint a unit; the directory lists it with no floor, and picking it doesn't switch floors
+  (ours or Mapbox's).
+- Bundled store points: malls and stations also carry Overture shops and eateries as points on a
+  floor something real states (`indoor_enrich.py` pass 4, tags `level:source=address|unit`), so
+  their names draw with the plan instead of waiting for Apple's search. They are ordinary floored
+  shop nodes to the app; an Apple place of the same name takes their floor as its twin.
 - Not in the venue: an Apple place whose address states a floor more than one above the venue's
   top mapped floor is an office in the tower above (over the Oculus, whose plan stops at 3) and is dropped
   (`IndoorViewModel.isAboveVenue`).
@@ -438,8 +443,11 @@ rooms grey, corridors near white), each with a darker outline of its tint; the f
 heavier edge. Light and dark palettes are `IndoorPlanPalette`.
 
 Places are one symbol layer per zoom tier, so Mapbox places and collides them on the GPU:
-what people come for (food, shops, lounges, transit, security, baggage, check-in) from zoom
-15.5, restrooms and information from 17, services and lifts from 18.2. Within a layer
+anchors (a store in a unit of 1,800 m² or more) from zoom 15, then what people come for by the
+size of their own unit: 400 m² and up, or no unit of its own, from 15.9; shopfronts (60–400 m²)
+from 16.6; kiosks from 17.2 (only shops and eateries step by size; a checkpoint or lounge in a
+small room joins at 15.9). Restrooms and information join from 17, services and lifts from 18
+(`IndoorPlanLayers.Tier`). Within a layer
 `symbol-sort-key` places prominent places before the rest and a known floor before a guessed one;
 gate tags are their own layer, placed first. A room, corridor or place with no floor is left off
 the plan (only the outline and unfloored gates show on every floor). A name that doesn't fit leaves its icon (`text-optional`); an icon that doesn't

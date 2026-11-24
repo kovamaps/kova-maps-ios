@@ -151,6 +151,12 @@ final class IndoorPlanLayersTests: XCTestCase {
             isAirport: true, isDark: false, key: "k", prefix: "p")
         XCTAssertEqual(content.shapes.compactMap { property($0, "floors")?.string }, ["*", ",1,"], "the outline, and the room on floor 1")
         XCTAssertEqual(content.places.compactMap { property($0, "id")?.string }, ["gate", "cafe"])
+        // A floor only guessed (Apple's place with nothing to floor it by) is the directory's.
+        var guessed = place("guessed", .shop, level: 1)
+        guessed.floorIsGuess = true
+        let withGuess = IndoorPlanLayers.content(features: [], pois: [guessed, place("cafe", .food, level: 1)],
+                                                 isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(withGuess.places.compactMap { property($0, "id")?.string }, ["cafe"])
         let everywhere = IndoorPlanLayers.content(features: [], pois: [place("nofloor", .shop, level: nil)], isAirport: false,
                                                   isDark: false, key: "k", prefix: "p", everyFloor: true)
         XCTAssertEqual(everywhere.places.count, 1, "a mall with no plan names every place")
@@ -191,6 +197,15 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(shape(content, 3).flatMap { property($0, "fill")?.string }, palette.plainRoom.fill)
     }
 
+    func testAPlaceOnAGuessedFloorDoesNotTintTheUnitUnderIt() {
+        let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
+        var guessed = place("Guess", .shop, at: 40.0001, -72.9999)
+        guessed.floorIsGuess = true
+        let content = IndoorPlanLayers.content(features: [room], pois: [guessed], isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(shape(content, 1).flatMap { property($0, "fill")?.string }, IndoorPlanPalette.light.plainRoom.fill)
+        XCTAssertTrue(content.places.isEmpty)
+    }
+
     func testAStoreBeatsARestroomPinForItsUnitsTint() {
         let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
         let (_, primary) = IndoorPlanLayers.placesInUnits(
@@ -212,12 +227,39 @@ final class IndoorPlanLayersTests: XCTestCase {
             return (id, tier)
         })
         XCTAssertEqual(tiers["Macy's"], Double(IndoorPlanLayers.Tier.anchor.rawValue))
-        XCTAssertEqual(tiers["Kiosk"], Double(IndoorPlanLayers.Tier.wanted.rawValue))
+        XCTAssertEqual(tiers["Kiosk"], Double(IndoorPlanLayers.Tier.kiosk.rawValue))
         XCTAssertEqual(tiers["Restroom"], Double(IndoorPlanLayers.Tier.amenities.rawValue), "an anchor is a store, not the restroom inside it")
         XCTAssertEqual(IndoorPlanLayers.Tier.placementOrder.last, .anchor, "the last layer is placed first")
         XCTAssertLessThan(IndoorPlanLayers.Tier.anchor.minZoom, IndoorPlanLayers.Tier.wanted.minZoom)
         XCTAssertLessThan(IndoorPlanLayers.rank(place("Big", .shop, at: 0, 0), unitArea: 3_000),
                           IndoorPlanLayers.rank(place("Small", .shop, at: 0, 0), unitArea: 20))
+    }
+
+    func testStoresJoinByTheSizeOfTheirUnitAnchorsFirst() {
+        // Side by side on one floor: ~2,700 m², ~680 m², ~170 m² and ~11 m² units.
+        let sizes = [0.0005, 0.00025, 0.000125, 0.00003]
+        let rooms = sizes.enumerated().map { unit(Int64($0.offset + 1), south: 40, west: -73 + Double($0.offset) * 0.001,
+                                                  size: $0.element, levels: [0]) }
+        let names = ["Macy's", "Zara", "Lush", "Cart"]
+        let pois = sizes.enumerated().map { place(names[$0.offset], .shop, at: 40 + $0.element / 2,
+                                                  -73 + Double($0.offset) * 0.001 + $0.element / 2) }
+        let content = IndoorPlanLayers.content(features: rooms, pois: pois, isAirport: false, isDark: false, key: "k", prefix: "p")
+        let tiers = Dictionary(uniqueKeysWithValues: content.places.compactMap { place -> (String, IndoorPlanLayers.Tier)? in
+            guard let id = property(place, "id")?.string, let raw = property(place, "tier")?.number,
+                  let tier = IndoorPlanLayers.Tier(rawValue: Int(raw)) else { return nil }
+            return (id, tier)
+        })
+        XCTAssertEqual(tiers, ["Macy's": .anchor, "Zara": .wanted, "Lush": .shopfront, "Cart": .kiosk])
+        let zooms = names.compactMap { tiers[$0]?.minZoom }
+        XCTAssertEqual(zooms, zooms.sorted(), "bigger units are named from further out")
+        XCTAssertEqual(Set(IndoorPlanLayers.Tier.placementOrder), Set(IndoorPlanLayers.Tier.allCases), "every tier has a layer")
+        // A store with no unit of its own (Hudson Yards) joins with the flagships.
+        XCTAssertEqual(IndoorPlanLayers.Tier.of(place("Madewell", .shop, at: 40, -73)), .wanted)
+        // An airport's checkpoint, lounge or baggage hall in a small room still shows from afar.
+        for category in [IndoorPOI.Category.security, .lounge, .baggage, .checkIn] {
+            XCTAssertEqual(IndoorPlanLayers.Tier.of(place("Room", category, at: 40, -73), unitArea: 30), .wanted, "\(category)")
+        }
+        XCTAssertEqual(IndoorPlanLayers.Tier.of(place("Cart", .food, at: 40, -73), unitArea: 30), .kiosk)
     }
 
     func testPlacesOnAFloorWithNoUnitsGetDiscs() {

@@ -6113,31 +6113,35 @@
    "counts": {
     "footprint": 4,
     "landside": 9,
-    "room": 264,
+    "room": 259,
     "corridor": 9,
-    "shop": 2,
-    "shop_named": 2,
+    "shop": 12,
+    "overture_named": 15,
+    "shop_named": 12,
+    "food": 7,
+    "food_named": 7,
     "amenity": 1,
-    "amenity_named": 1,
-    "food": 2,
-    "food_named": 2
+    "amenity_named": 1
    },
    "per_level": {
     "0.0": {
-     "room": 114,
-     "shop": 2,
+     "room": 110,
+     "shop": 6,
+     "food": 2,
      "corridor": 1
     },
     "1.0": {
-     "room": 126,
+     "room": 125,
+     "shop": 2,
      "corridor": 1,
-     "shop": 1,
-     "food": 1
+     "food": 2
     },
     "2.0": {
      "room": 29,
      "corridor": 7,
-     "amenity": 1
+     "amenity": 1,
+     "shop": 5,
+     "food": 2
     },
     "3.0": {
      "food": 1
@@ -6855,22 +6859,23 @@
    "counts": {
     "landside": 4,
     "footprint": 2,
-    "shop": 222,
-    "shop_named": 221,
+    "shop": 223,
+    "shop_named": 222,
     "amenity": 5,
     "stairs": 10,
     "food": 56,
     "food_named": 56,
     "elevator": 4,
     "amenity_named": 3,
-    "restroom": 2
+    "restroom": 2,
+    "overture_named": 1
    },
    "per_level": {
     "-1.0": {
      "shop": 2
     },
     "0.0": {
-     "shop": 139,
+     "shop": 140,
      "amenity": 3,
      "stairs": 10,
      "food": 20,
@@ -7546,10 +7551,11 @@
     "elevator": 8,
     "restroom": 5,
     "shop_named": 145,
-    "food": 55,
-    "food_named": 55,
+    "food": 56,
+    "food_named": 56,
     "amenity": 6,
-    "amenity_named": 4
+    "amenity_named": 4,
+    "overture_named": 1
    },
    "per_level": {
     "-1.0": {
@@ -7572,7 +7578,7 @@
      "corridor": 1,
      "elevator": 8,
      "restroom": 4,
-     "food": 22,
+     "food": 23,
      "amenity": 1
     },
     "2.0": {
@@ -8297,16 +8303,17 @@
    ],
    "counts": {
     "footprint": 1,
-    "shop": 108,
-    "shop_named": 107,
+    "shop": 110,
+    "shop_named": 109,
     "food": 10,
     "food_named": 10,
     "amenity": 2,
-    "amenity_named": 2
+    "amenity_named": 2,
+    "overture_named": 2
    },
    "per_level": {
     "1.0": {
-     "shop": 44,
+     "shop": 46,
      "food": 2
     },
     "2.0": {
@@ -9325,17 +9332,18 @@
    ],
    "counts": {
     "footprint": 1,
-    "shop": 59,
-    "shop_named": 58,
+    "shop": 60,
+    "shop_named": 59,
     "food": 4,
     "food_named": 3,
     "amenity": 2,
     "amenity_named": 1,
-    "restroom": 2
+    "restroom": 2,
+    "overture_named": 1
    },
    "per_level": {
     "0.0": {
-     "shop": 57,
+     "shop": 58,
      "food": 3,
      "amenity": 2,
      "restroom": 1
@@ -10566,8 +10574,9 @@
     "room": 2,
     "stairs": 6,
     "elevator": 1,
-    "shop": 23,
-    "shop_named": 23,
+    "shop": 25,
+    "shop_named": 25,
+    "overture_named": 2,
     "amenity": 2,
     "amenity_named": 1
    },
@@ -10580,7 +10589,7 @@
     "2.0": {
      "room": 2,
      "elevator": 1,
-     "shop": 1,
+     "shop": 3,
      "amenity": 1
     }
    },
@@ -10982,16 +10991,16 @@
    "counts": {
     "footprint": 5,
     "landside": 5,
-    "food": 21,
-    "food_named": 21,
-    "shop": 99,
-    "shop_named": 99,
+    "food": 22,
+    "food_named": 22,
+    "shop": 100,
+    "shop_named": 100,
     "area": 14,
     "corridor": 5,
     "restroom": 7,
     "room": 12,
     "stairs": 8,
-    "overture_named": 1,
+    "overture_named": 3,
     "amenity": 3,
     "amenity_named": 2
    },
@@ -11007,8 +11016,8 @@
      "amenity": 1
     },
     "1.0": {
-     "food": 16,
-     "shop": 49,
+     "food": 17,
+     "shop": 50,
      "area": 11,
      "stairs": 8,
      "room": 7,
@@ -11184,24 +11193,25 @@
    ],
    "counts": {
     "footprint": 1,
-    "shop": 85,
-    "shop_named": 85,
+    "shop": 86,
+    "shop_named": 86,
     "room": 41,
     "corridor": 3,
-    "food": 13,
-    "food_named": 13,
+    "food": 15,
+    "food_named": 15,
     "amenity": 2,
     "amenity_named": 2,
     "stairs": 8,
     "restroom": 3,
+    "overture_named": 3,
     "elevator": 1
    },
    "per_level": {
     "0.0": {
-     "shop": 47,
+     "shop": 48,
      "room": 12,
      "corridor": 1,
-     "food": 4,
+     "food": 6,
      "stairs": 7,
      "restroom": 1,
      "elevator": 1
@@ -11933,9 +11943,9 @@
     "shop": 6,
     "shop_named": 6,
     "elevator": 6,
-    "food": 13,
-    "overture_named": 1,
-    "food_named": 13,
+    "food": 14,
+    "overture_named": 2,
+    "food_named": 14,
     "landside": 4
    },
    "per_level": {
@@ -11949,7 +11959,8 @@
      "restroom": 1,
      "stairs": 17,
      "shop": 1,
-     "elevator": 6
+     "elevator": 6,
+     "food": 1
     },
     "-1.0": {
      "room": 31,
@@ -12030,12 +12041,11 @@
     "amenity_named": 4,
     "footprint": 6,
     "elevator": 3,
-    "room": 11,
-    "food": 8,
-    "food_named": 8,
+    "room": 12,
+    "food": 7,
+    "food_named": 7,
     "area": 3,
     "stairs": 5,
-    "overture_named": 1,
     "corridor": 2,
     "shop": 1,
     "shop_named": 1
@@ -12055,9 +12065,9 @@
     },
     "0.0": {
      "elevator": 3,
-     "room": 5,
+     "room": 6,
      "amenity": 2,
-     "food": 7,
+     "food": 6,
      "area": 2,
      "stairs": 5,
      "shop": 1
@@ -12903,10 +12913,11 @@
     "food": 6,
     "food_named": 6,
     "elevator": 1,
-    "shop": 9,
-    "shop_named": 9,
+    "shop": 12,
+    "shop_named": 12,
     "amenity": 2,
-    "amenity_named": 2
+    "amenity_named": 2,
+    "overture_named": 3
    },
    "per_level": {
     "-1.0": {
@@ -12917,11 +12928,11 @@
      "elevator": 1
     },
     "1.0": {
-     "shop": 3,
+     "shop": 4,
      "food": 1
     },
     "2.0": {
-     "shop": 4,
+     "shop": 6,
      "food": 1,
      "amenity": 1
     },
@@ -12987,11 +12998,11 @@
     "shop": 172,
     "shop_named": 138,
     "room": 28,
-    "food": 36,
-    "food_named": 36,
+    "food": 37,
+    "food_named": 37,
     "restroom": 3,
     "elevator": 2,
-    "overture_named": 1,
+    "overture_named": 2,
     "stairs": 10,
     "wall": 2
    },
@@ -13010,7 +13021,7 @@
      "amenity": 4,
      "shop": 76,
      "room": 15,
-     "food": 23,
+     "food": 24,
      "restroom": 3,
      "elevator": 2,
      "stairs": 10
