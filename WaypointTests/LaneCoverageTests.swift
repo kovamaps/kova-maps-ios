@@ -10,10 +10,18 @@ import XCTest
 final class LaneCoverageTests: XCTestCase {
     private let origin = CLLocationCoordinate2D(latitude: 40.30, longitude: -74.20)
 
-    /// Metres east and north of `origin`.
-    private func at(_ east: Double, _ north: Double) -> CLLocationCoordinate2D {
-        CLLocationCoordinate2D(latitude: origin.latitude + north / 111_320,
-                               longitude: origin.longitude + east / (111_320 * cos(origin.latitude * .pi / 180)))
+    /// The whole layout turned by this many degrees clockwise: heading north at 0.
+    private var heading = 0.0
+    /// The layout mirrored left for right (an exit on the left).
+    private var mirrored = false
+
+    /// Metres right of and ahead of `origin`, on the layout's heading.
+    private func at(_ right: Double, _ ahead: Double) -> CLLocationCoordinate2D {
+        let r = (mirrored ? -right : right), angle = heading * .pi / 180
+        let east = r * cos(angle) + ahead * sin(angle)
+        let north = -r * sin(angle) + ahead * cos(angle)
+        return CLLocationCoordinate2D(latitude: origin.latitude + north / 111_320,
+                                      longitude: origin.longitude + east / (111_320 * cos(origin.latitude * .pi / 180)))
     }
 
     private func way(_ tags: [String: String], _ points: [(Double, Double)]) -> LaneGuidanceService.OverpassResponse.Element {
@@ -53,7 +61,7 @@ final class LaneCoverageTests: XCTestCase {
 
     func testTakingTheExitLightsTheExitLane() throws {
         let junction = try junction(takingTheExit: true)
-        let raw = try XCTUnwrap(LaneGuidanceService.osmRow(in: diverge(), for: junction))
+        let raw = try XCTUnwrap(LaneGuidanceService.osmRow(in: diverge(), for: junction, allRoads: true))
         XCTAssertEqual(raw, "osmfork:R:none|none|slight_right")
         let lanes = LaneGuidanceService.parse(raw, for: junction.maneuver, bend: junction.bend)
         XCTAssertEqual(lanes.map(\.isRecommended), [false, false, true])
@@ -62,22 +70,22 @@ final class LaneCoverageTests: XCTestCase {
     func testStayingOnTheMotorwayLightsTheLanesThatCarryOn() throws {
         let junction = try junction(takingTheExit: false)
         XCTAssertEqual(junction.maneuver, "KEEP")
-        let raw = try XCTUnwrap(LaneGuidanceService.osmRow(in: diverge(), for: junction))
+        let raw = try XCTUnwrap(LaneGuidanceService.osmRow(in: diverge(), for: junction, allRoads: true))
         XCTAssertEqual(LaneGuidanceService.parse(raw, for: junction.maneuver).map(\.isRecommended), [true, true, false])
     }
 
     func testAThroughLaneSharedWithTheExitIsLitBothWays() throws {
         let tags = ["highway": "motorway", "oneway": "yes", "turn:lanes": "through|through|through;slight_right"]
-        let exit = try XCTUnwrap(LaneGuidanceService.osmRow(in: diverge(approachTags: tags), for: try junction(takingTheExit: true)))
+        let exit = try XCTUnwrap(LaneGuidanceService.osmRow(in: diverge(approachTags: tags), for: try junction(takingTheExit: true), allRoads: true))
         XCTAssertEqual(LaneGuidanceService.parse(exit, for: nil).map(\.isRecommended), [false, false, true])
-        let stay = try XCTUnwrap(LaneGuidanceService.osmRow(in: diverge(approachTags: tags), for: junction(takingTheExit: false)))
+        let stay = try XCTUnwrap(LaneGuidanceService.osmRow(in: diverge(approachTags: tags), for: try junction(takingTheExit: false), allRoads: true))
         XCTAssertEqual(LaneGuidanceService.parse(stay, for: nil).map(\.isRecommended), [true, true, true])
     }
 
     /// A lane tile holds only lane-tagged ways, so the arms are not there to show a fork: no
     /// row from it (Overpass, which fetches the main roads too, is asked instead).
     func testNoForkInTheDataMeansNoRowForAnUnnamedStep() throws {
-        XCTAssertNil(LaneGuidanceService.osmRow(in: diverge(withArms: false), for: try junction(takingTheExit: true)))
+        XCTAssertNil(LaneGuidanceService.osmRow(in: diverge(withArms: false), for: try junction(takingTheExit: true), allRoads: true))
     }
 
     /// A main road curving right past an exit-only lane, the case that kept OSM off unnamed
@@ -89,7 +97,55 @@ final class LaneCoverageTests: XCTestCase {
                                                                   maneuver: nil, bearing: nil))
         let ways = [diverge(withArms: false)[0], way(["highway": "motorway", "oneway": "yes"], exitArm)]
         XCTAssertNil(LaneGuidanceService.forkSide(in: ways, at: junction.coordinate, trace: junction.trace))
-        XCTAssertNil(LaneGuidanceService.osmRow(in: ways, for: junction))
+        XCTAssertNil(LaneGuidanceService.osmRow(in: ways, for: junction, allRoads: true))
+    }
+
+    /// The same exit driven east-north-east, south-west, and as a left exit.
+    func testTheSideHoldsOnAnyHeadingAndForALeftExit() throws {
+        for (turn, mirror, expected) in [(67.0, false, "R"), (225.0, false, "R"), (0.0, true, "L"), (135.0, true, "L")] {
+            heading = turn; mirrored = mirror
+            let tags = ["highway": "motorway", "oneway": "yes", "turn:lanes": mirror ? "slight_left|none|none" : "none|none|slight_right"]
+            let exit = try XCTUnwrap(LaneGuidanceService.osmRow(in: diverge(approachTags: tags), for: try junction(takingTheExit: true), allRoads: true),
+                                     "heading \(turn)")
+            XCTAssertEqual(exit, "osmfork:\(expected):" + tags["turn:lanes"]!, "heading \(turn)")
+            XCTAssertEqual(LaneGuidanceService.parse(exit, for: nil).map(\.isRecommended),
+                           mirror ? [true, false, false] : [false, false, true], "heading \(turn)")
+            let stay = try XCTUnwrap(LaneGuidanceService.osmRow(in: diverge(approachTags: tags), for: try junction(takingTheExit: false), allRoads: true))
+            XCTAssertEqual(LaneGuidanceService.parse(stay, for: nil).map(\.isRecommended),
+                           mirror ? [false, true, true] : [true, true, false], "heading \(turn)")
+        }
+    }
+
+    /// A lane tile's ways alone never show a fork, even with the arms tagged: a road it leaves
+    /// out could be a third arm.
+    func testATileNeverAnswersAnUnnamedStep() throws {
+        XCTAssertNil(LaneGuidanceService.osmRow(in: diverge(), for: try junction(takingTheExit: true), allRoads: false))
+    }
+
+    /// Arms only a lane apart where they are measured: Apple's line a few metres off could be
+    /// on either, so no side.
+    func testArmsTooCloseToTellApartHaveNoSide() throws {
+        let tight: [(Double, Double)] = [(0, 0), (1, 30), (3, 60), (5, 90), (6, 120), (7, 160), (8, 220), (9, 300)]
+        let route = approachRoute + tight.map { at($0.0, $0.1) }
+        let junction = try XCTUnwrap(LaneGuidanceService.junction(route: route, pivot: approachRoute.count, at: at(0, 0),
+                                                                  maneuver: nil, bearing: nil))
+        let ways = [diverge(withArms: false)[0],
+                    way(["highway": "motorway", "oneway": "yes"], [(0, 0), (0, 200), (0, 400)]),
+                    way(["highway": "motorway_link", "oneway": "yes"], tight)]
+        XCTAssertNil(LaneGuidanceService.forkSide(in: ways, at: junction.coordinate, trace: junction.trace))
+    }
+
+    /// The arms agree at 60 m but the route is on the other side of them by 120 m (an arm
+    /// that crosses over): no side.
+    func testArmsThatDisagreeFurtherOnHaveNoSide() throws {
+        let crossing: [(Double, Double)] = [(0, 0), (6, 30), (12, 60), (0, 90), (-20, 120), (-40, 160), (-60, 220)]
+        let route = approachRoute + crossing.map { at($0.0, $0.1) }
+        let junction = try XCTUnwrap(LaneGuidanceService.junction(route: route, pivot: approachRoute.count, at: at(0, 0),
+                                                                  maneuver: nil, bearing: nil))
+        let ways = [diverge(withArms: false)[0],
+                    way(["highway": "motorway", "oneway": "yes"], [(0, 0), (0, 200), (0, 400)]),
+                    way(["highway": "motorway_link", "oneway": "yes"], crossing)]
+        XCTAssertNil(LaneGuidanceService.forkSide(in: ways, at: junction.coordinate, trace: junction.trace))
     }
 
     func testAThreeWaySplitWithTheRouteInTheMiddleHasNoSide() throws {
@@ -125,6 +181,24 @@ final class LaneCoverageTests: XCTestCase {
                        "left|through|right")
     }
 
+    /// A one-way drawn away from where the stub starts leaves that node: another road, even with
+    /// the same tags, never the stub's earlier part.
+    func testAOneWayLeavingTheJoinIsNotJoined() {
+        let tags = ["highway": "primary", "oneway": "yes", "turn:lanes": "left|through|right"]
+        let ways = [way(tags, [(0, -20), (0, -300)]), way(tags, [(0, -20), (0, 0)])]
+        XCTAssertNil(LaneGuidanceService.approachLanes(in: ways, at: at(0, 0), travelling: 0))
+    }
+
+    /// A two-way road's `:forward` lanes on a piece drawn the other way are the other
+    /// direction's: not joined. Drawn the same way, it is.
+    func testATwoWayEarlierPartIsJoinedOnlyWhenDrawnTheSameWay() {
+        let tags = ["highway": "primary", "turn:lanes:forward": "left|through"]
+        let stub = way(tags, [(0, -20), (0, 0)])
+        XCTAssertNil(LaneGuidanceService.approachLanes(in: [way(tags, [(0, -20), (0, -300)]), stub], at: at(0, 0), travelling: 0))
+        XCTAssertEqual(LaneGuidanceService.approachLanes(in: [way(tags, [(0, -300), (0, -20)]), stub], at: at(0, 0), travelling: 0),
+                       "left|through")
+    }
+
     /// A median link (other tags) is never joined onto: still not the approach.
     func testAShortWayIsNotJoinedToAnotherRoad() {
         let ways = [way(["highway": "primary", "oneway": "yes", "turn:lanes": "through|through"], [(0, -300), (0, -20)]),
@@ -138,6 +212,13 @@ final class LaneCoverageTests: XCTestCase {
         XCTAssertEqual(LaneGuidanceService.approachLanes(in: [motorway], at: at(0, 0), travelling: 0), "none|slight_right")
         let street = way(["highway": "primary", "oneway": "yes", "turn:lanes": "none|right"], [(0, -300), (0, -15)])
         XCTAssertNil(LaneGuidanceService.approachLanes(in: [street], at: at(0, 0), travelling: 0))
+    }
+
+    /// The wider reach is short of the corner only: a motorway way ending 15 m past it is the
+    /// stretch beyond, with the next junction's paint.
+    func testAMotorwayWayEndingPastTheCornerIsNotTheApproach() {
+        let beyond = way(["highway": "motorway", "oneway": "yes", "turn:lanes": "none|slight_right"], [(0, -300), (0, 15)])
+        XCTAssertNil(LaneGuidanceService.approachLanes(in: [beyond], at: at(0, 0), travelling: 0))
     }
 
     // MARK: The car's strip

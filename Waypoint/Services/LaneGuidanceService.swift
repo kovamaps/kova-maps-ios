@@ -539,29 +539,39 @@ final class LaneGuidanceService {
         }
         let usable: Bool = { if case .answered(.some, _) = lookup { true } else { false } }()
         if !usable, allowOverpass, !Task.isCancelled {
-            if let ways = await LaneTileService.shared.ways(near: junction.coordinate),
-               !Task.isCancelled,
-               let raw = Self.osmRow(in: ways, for: junction),
+            let tile = await LaneTileService.shared.ways(near: junction.coordinate)
+            if let tile, !Task.isCancelled,
+               let raw = Self.osmRow(in: tile, for: junction, allRoads: false),
                !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty {
                 return .answered(raw, cacheOnDisk: false)
             }
-            await waitForOverpassSlot()
-            // Left the route while waiting for the slot: nothing is sent.
-            guard !Task.isCancelled else { return .failed }
-            let osm = await fetch(for: junction)
-            SpeedLimitService.diag("lanes osm \(junction.cacheKey) -> \(osm.summary)")
-            switch (lookup, osm) {
-            case (_, .answered(.some, _)): lookup = osm
-            // Mapbox's own "no lanes here" stands only once OSM has answered too: a timed-out
-            // Overpass leaves the question open, retried, never a month of "no lanes".
-            case (_, .failed): lookup = .failed
-            // If Mapbox failed, OSM's "nothing" is not proof either (OSM rarely tags lanes).
-            case (.failed, _) where !mapboxUnmatched: lookup = .failed
-            default: break
-            }
-            if case .answered(let raw?, _) = lookup, Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty {
-                // OSM's paint lights nothing for this turn either: no strip, not stored.
-                lookup = .failed
+            // An unnamed step (a possible fork) needs the roads around it, which only Overpass
+            // has; but where a covered tile shows no paint on the way in at all, there is
+            // nothing for those roads to unlock, and the shared server is not asked: the step
+            // stands as it did before OSM could answer unnamed steps.
+            let pointless = !Self.osmCanPaint(junction.maneuver) && tile.map {
+                Self.approachLanes(in: $0, at: junction.coordinate, travelling: junction.trace.inBearing,
+                                   approach: junction.trace.approach) == nil
+            } == true
+            if !pointless {
+                await waitForOverpassSlot()
+                // Left the route while waiting for the slot: nothing is sent.
+                guard !Task.isCancelled else { return .failed }
+                let osm = await fetch(for: junction)
+                SpeedLimitService.diag("lanes osm \(junction.cacheKey) -> \(osm.summary)")
+                switch (lookup, osm) {
+                case (_, .answered(.some, _)): lookup = osm
+                // Mapbox's own "no lanes here" stands only once OSM has answered too: a timed-out
+                // Overpass leaves the question open, retried, never a month of "no lanes".
+                case (_, .failed): lookup = .failed
+                // If Mapbox failed, OSM's "nothing" is not proof either (OSM rarely tags lanes).
+                case (.failed, _) where !mapboxUnmatched: lookup = .failed
+                default: break
+                }
+                if case .answered(let raw?, _) = lookup, Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty {
+                    // OSM's paint lights nothing for this turn either: no strip, not stored.
+                    lookup = .failed
+                }
             }
         }
         let answeredWithLanes: Bool = { if case .answered(.some, _) = lookup { true } else { false } }()
@@ -769,11 +779,12 @@ final class LaneGuidanceService {
         let coordinate = junction.coordinate
         // Every way within 30m of the junction carrying any flavour of turn:lanes, with its
         // geometry — the geometry is what says whether it's the road being driven or the one
-        // crossing it — and the main roads there, lane-tagged or not, whose arms tell which
-        // side of a fork the route takes.
+        // crossing it — and every road there a car drives, lane-tagged or not, whose arms tell
+        // which side of a fork the route takes (one missing would make a middle arm an edge
+        // one). No count limit: Overpass returns ways by id, and a cut could drop that arm.
         let around = "around:30,\(coordinate.latitude),\(coordinate.longitude)"
         let query = """
-        [out:json][timeout:5];(way(\(around))[~"^turn:lanes"~"."];way(\(around))[highway~"^(motorway|trunk|primary|secondary)(_link)?$"];);out geom 40;
+        [out:json][timeout:5];(way(\(around))[~"^turn:lanes"~"."];way(\(around))[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential)(_link)?$"];);out geom;
         """
         guard let url = URL(string: "https://overpass-api.de/api/interpreter") else { return .failed }
         var request = URLRequest(url: url)
@@ -794,7 +805,7 @@ final class LaneGuidanceService {
                 || remark.localizedCaseInsensitiveContains("timed out") || remark.localizedCaseInsensitiveContains("runtime") {
                 return .failed
             }
-            return .answered(Self.osmRow(in: decoded.elements, for: junction))
+            return .answered(Self.osmRow(in: decoded.elements, for: junction, allRoads: true))
         } catch {
             return .failed
         }
@@ -829,6 +840,8 @@ final class LaneGuidanceService {
         var exitBearing: Double = 0
         /// The route 60 m past the junction: which arm of a fork it is on.
         var nearPoint: CLLocationCoordinate2D?
+        /// The route 120 m past the junction, where a fork's arms have pulled further apart.
+        var farPoint: CLLocationCoordinate2D?
     }
 
     nonisolated static func metres(_ a: [Double], _ b: CLLocationCoordinate2D) -> Double {
@@ -954,7 +967,7 @@ final class LaneGuidanceService {
                      armSignature: String(format: "%.4f,%.4f", arm.latitude, arm.longitude), armPoint: arm,
                      approach: [before, point(at: -20), route[nearest]], pivotAlong: pathAlong,
                      exitBearing: distance(route[nearest], point(at: 20)) > 2 ? bearing(route[nearest], point(at: 20)) : bearing(route[nearest], near),
-                     nearPoint: near)
+                     nearPoint: near, farPoint: point(at: 120))
     }
 
     nonisolated static func approachPath(_ route: [CLLocationCoordinate2D], around coordinate: CLLocationCoordinate2D,
@@ -1433,6 +1446,16 @@ final class LaneGuidanceService {
             // junction, carries that junction's paint; one that ends well away from it is the
             // road out (or another road).
             guard score <= tolerance else { continue }
+            // The wider motorway reach is for a way ending short of the corner only: one ending
+            // past it is the stretch beyond the diverge, with the next junction's paint.
+            if tolerance > 8, directed.count > 1 {
+                let end = directed[directed.count - 1], before = directed[directed.count - 2]
+                let span = max(before.distance(to: end), 1e-6)
+                let pointsPerMetre = 1 / MKMetersPerMapPointAtLatitude(coordinate.latitude)
+                let past = ((end.x - junction.x) * (end.x - before.x) + (end.y - junction.y) * (end.y - before.y))
+                    / (span * pointsPerMetre * pointsPerMetre)
+                if past > 8 { continue }
+            }
             // One stretch of paint split across ways (at a bridge, a lane count change on the
             // far side, a speed limit): the ways ending where this one starts with the very same
             // lane tags are its earlier part, joined on so its length and its last 40 m are the
@@ -1440,17 +1463,24 @@ final class LaneGuidanceService {
             // otherwise, so it is never joined.
             var length = zip(directed, directed.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
             let own = laneTags(tags)
+            // An earlier part is drawn the same way as this one, or its tags (`:forward`, a
+            // one-way's direction) would mean the other direction of traffic: so it ends where
+            // this one starts when this one is drawn with the traffic, and starts there when
+            // drawn against it. A way that only leaves the same node is another road.
+            let joinsAtEnd = runsForward
             var used: Set<Int> = [index]
-            while length < 60, used.count <= 3, let head = directed.first,
+            // At most three earlier parts.
+            while length < 60, used.count < 4, let head = directed.first,
                   let next = decoded.indices.first(where: { other in
                       guard !used.contains(other), laneTags(decoded[other].tags) == own else { return false }
                       let way = decoded[other].points
-                      return way[0].distance(to: head) <= 2 || way[way.count - 1].distance(to: head) <= 2
+                      let atEnd = way[way.count - 1].distance(to: head) <= 2, atStart = way[0].distance(to: head) <= 2
+                      return joinsAtEnd ? atEnd : atStart
                   }) {
                 used.insert(next)
                 let way = decoded[next].points
                 // Oriented to end where the joined stretch starts.
-                let ordered = way[way.count - 1].distance(to: head) <= 2 ? way : Array(way.reversed())
+                let ordered = joinsAtEnd ? way : Array(way.reversed())
                 length += zip(ordered, ordered.dropFirst()).reduce(0) { $0 + $1.0.distance(to: $1.1) }
                 directed = Array(ordered.dropLast()) + directed
             }
@@ -1477,11 +1507,13 @@ final class LaneGuidanceService {
     /// light an exit lane on a main road curving past it; so its paint is used only when the
     /// roads themselves show a fork there and which arm of it the route is on, and the row
     /// carries that side with it (`forkPrefix`), through the disk cache and back.
-    static func osmRow(in elements: [OverpassResponse.Element], for junction: Junction) -> String? {
+    /// `allRoads`: whether `elements` holds every road at the junction (Overpass's answer), not
+    /// only lane-tagged ways (a lane tile): only then can it show a fork.
+    static func osmRow(in elements: [OverpassResponse.Element], for junction: Junction, allRoads: Bool) -> String? {
         guard let raw = approachLanes(in: elements, at: junction.coordinate,
                                       travelling: junction.trace.inBearing, approach: junction.trace.approach) else { return nil }
         if osmCanPaint(junction.maneuver) { return raw }
-        guard let side = forkSide(in: elements, at: junction.coordinate, trace: junction.trace) else { return nil }
+        guard allRoads, let side = forkSide(in: elements, at: junction.coordinate, trace: junction.trace) else { return nil }
         return forkPrefix + (side == .right ? "R:" : "L:") + raw
     }
 
@@ -1489,10 +1521,15 @@ final class LaneGuidanceService {
 
     enum ForkSide { case left, right }
 
-    /// Which arm of a fork the route takes, from the roads leaving the junction: their points
-    /// 60 m on, against the route's own. Nil unless there are at least two arms ahead, the
-    /// route is on one of them, and that one is clear of every other to the same side, by 3 m
-    /// or more: a three-way split with the route in the middle has no side.
+    /// Which arm of a fork the route takes, from the roads leaving the junction: where each one
+    /// is 60 m and 120 m from it, against where the route is. Nil unless, at 60 m, there are
+    /// two or more arms, the route is on one of them (within 12 m, and at least 4 m nearer it
+    /// than to any other, so Apple's line running a few metres off cannot pick the wrong arm),
+    /// and that arm is clear of every other to one side by 3 m or more; and, where the arms
+    /// and the route reach 120 m too, the same holds there with the same answer. A three-way
+    /// split with the route in the middle has no side.
+    /// Only for a complete set of the roads there (Overpass's), never a lane tile's lane-tagged
+    /// ways alone: a missing arm would make a middle arm look like an edge one.
     nonisolated static func forkSide(in elements: [OverpassResponse.Element], at coordinate: CLLocationCoordinate2D,
                                      trace: Trace) -> ForkSide? {
         guard let near = trace.nearPoint else { return nil }
@@ -1502,50 +1539,64 @@ final class LaneGuidanceService {
         // Map points grow east in x and south in y.
         let ahead = (x: sin(heading), y: -cos(heading))
         func forward(_ p: MKMapPoint) -> Double { ((p.x - junction.x) * ahead.x + (p.y - junction.y) * ahead.y) / pointsPerMetre }
+        /// Metres right of the line in.
         func lateral(_ p: MKMapPoint) -> Double { ((p.x - junction.x) * -ahead.y + (p.y - junction.y) * ahead.x) / pointsPerMetre }
-        func point(at metres: Double, along line: ArraySlice<MKMapPoint>) -> MKMapPoint? {
-            var travelled = 0.0
+        /// Where a branch first gets `radius` metres from the junction (straight line, the
+        /// same measure as the route's own point), so a way whose node sits a few metres off
+        /// the junction is not measured short.
+        func point(atRadius radius: Double, along line: ArraySlice<MKMapPoint>) -> MKMapPoint? {
             for (a, b) in zip(line, line.dropFirst()) {
-                let span = a.distance(to: b)
-                if travelled + span >= metres, span > 0 {
-                    let t = (metres - travelled) / span
-                    return MKMapPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
-                }
-                travelled += span
+                let da = junction.distance(to: a), db = junction.distance(to: b)
+                guard da < radius, db >= radius else { continue }
+                let t = (radius - da) / max(db - da, 1e-6)
+                return MKMapPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
             }
-            // Short of 60 m but past 40: its end will do.
-            return travelled >= 40 ? line.last : nil
+            return nil
         }
-        var arms: [MKMapPoint] = []
+        var arms: [(near: MKMapPoint, far: MKMapPoint?)] = []
         for element in elements {
             guard let tags = element.tags, let highway = tags["highway"], let geometry = element.geometry, geometry.count > 1,
-                  !["footway", "cycleway", "path", "steps", "pedestrian", "service", "track"].contains(highway) else { continue }
+                  !nonVehicleHighways.contains(highway) else { continue }
             let points = geometry.map { MKMapPoint(CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)) }
-            guard let n = points.indices.min(by: { junction.distance(to: points[$0]) < junction.distance(to: points[$1]) }),
-                  junction.distance(to: points[n]) <= 10 else { continue }
-            let oneway = tags["oneway"] ?? ""
             let impliedOneway = highway == "motorway" || highway == "motorway_link"
+            guard let n = points.indices.min(by: { junction.distance(to: points[$0]) < junction.distance(to: points[$1]) }),
+                  junction.distance(to: points[n]) <= (impliedOneway ? 20 : 10) else { continue }
+            let oneway = tags["oneway"] ?? ""
             var branches: [ArraySlice<MKMapPoint>] = []
             if !["-1", "reverse"].contains(oneway) { branches.append(points[n...]) }
             if ["-1", "reverse"].contains(oneway) || (!["yes", "true", "1"].contains(oneway) && !impliedOneway) {
                 branches.append(ArraySlice(points[...n].reversed()))
             }
             for branch in branches {
-                guard let arm = point(at: 60, along: branch), forward(arm) > 25 else { continue }
+                guard let arm = point(atRadius: 60, along: branch), forward(arm) > 25 else { continue }
                 // The same road drawn twice (or two ways sharing their first 60 m) is one arm.
-                if !arms.contains(where: { $0.distance(to: arm) < 3 }) { arms.append(arm) }
+                if !arms.contains(where: { $0.near.distance(to: arm) < 3 }) {
+                    arms.append((arm, point(atRadius: 120, along: branch)))
+                }
             }
         }
-        let route = MKMapPoint(near)
-        guard arms.count >= 2, let mine = arms.min(by: { $0.distance(to: route) < $1.distance(to: route) }),
-              mine.distance(to: route) <= 12 else { return nil }
-        let others = arms.filter { $0.distance(to: mine) >= 3 }
-        guard !others.isEmpty else { return nil }
-        let offset = lateral(mine)
-        if others.allSatisfy({ lateral($0) <= offset - 3 }) { return .right }
-        if others.allSatisfy({ lateral($0) >= offset + 3 }) { return .left }
-        return nil
+        func side(route: MKMapPoint, among points: [MKMapPoint]) -> ForkSide? {
+            guard points.count >= 2 else { return nil }
+            let sorted = points.sorted { $0.distance(to: route) < $1.distance(to: route) }
+            let mine = sorted[0]
+            guard mine.distance(to: route) <= 12, sorted[1].distance(to: route) - mine.distance(to: route) >= 4 else { return nil }
+            let others = sorted.dropFirst()
+            let offset = lateral(mine)
+            if others.allSatisfy({ lateral($0) <= offset - 3 }) { return .right }
+            if others.allSatisfy({ lateral($0) >= offset + 3 }) { return .left }
+            return nil
+        }
+        guard let first = side(route: MKMapPoint(near), among: arms.map(\.near)) else { return nil }
+        if let far = trace.farPoint {
+            let farArms = arms.compactMap(\.far)
+            if farArms.count >= 2, side(route: MKMapPoint(far), among: farArms) != first { return nil }
+        }
+        return first
     }
+
+    nonisolated private static let nonVehicleHighways: Set<String> = [
+        "footway", "cycleway", "path", "steps", "pedestrian", "bridleway", "corridor", "elevator", "platform", "construction", "proposed"
+    ]
 
     /// Whether the last ~40 m of a way (in the direction of travel, up to where it meets the
     /// junction) runs along the route's own approach: within 15 m of it on average, and the
