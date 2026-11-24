@@ -139,8 +139,8 @@ app builds them (`mappedPlaces`, gate rows, `floorValues`, `resolvedFloors`):
 
 Run on 2026-11-23 over all 43 venues on the rebuilt data (iPhone 17 simulator, iOS 27.2;
 3,325 MapKit searches, none failed; 85 minutes). The four venues whose floor calibration settles
-(ORD, Brickell City Centre, Mall of America, Columbus Circle) were run again on the final code;
-their numbers didn't change.
+(ORD at 0, i.e. levels match the signs; Brickell City Centre, Mall of America and Columbus
+Circle at −1, the old rule) were run again on the final code; their numbers didn't change.
 
 **Totals.** Apple: 22,257 places inside the venues. Ours: 3,140 places plus 1,734 gate rows.
 Matched: 2,750 by exact name and 441 loosely. 15,108 Apple places have no twin in OSM; 5,185
@@ -157,26 +157,30 @@ venue's main floor, now shown without a floor in the directory), 107 with nothin
 - **Coverage is Apple's, floors are ours.** OSM names a seventh of what Apple has. The app shows
   Apple's places regardless; what OSM adds is the floor, and only where it maps the place, the
   room it is in or a neighbour. Guessed floors are the bulk: 38 % of Apple's places.
-- **Gates sit about 35 m from Apple's, consistently** (MIA 92 of 129, DFW 52, FLL 43, JFK T4):
+- **Gates sit about 35 m from Apple's, consistently** (MIA 92 of its 121 gate rows, DFW 52, FLL 43, JFK T4):
   OSM puts `aeroway=gate` at the aircraft stand, Apple at the hold room. Not an error.
-- **Other position gaps.** At ORD most (23 of 36) involve a name Apple has more than once (two
-  Starbucks), matched to the nearer twin. At Mall of America that explains only 15 of 92; 28 of
+- **Other position gaps.** At ORD about half of the 36 involve a name Apple has more than once
+  (two Starbucks), matched to the nearer twin. At Mall of America that explains only a few of
+  the 92; 28 of
   its matches are 100 m or more apart, real candidates for a store mapped in the wrong unit in
   OSM. The OSM ids are listed below; fixing them needs a look on the ground or at the mall's
   own directory, not Apple's data.
 - **Floor numbering.** Every off-by-one between an address and OSM had the OSM level equal to
   the address's number at venues with a floor 0 (ORD ×4, Fulton Center, Hudson Yards, Columbus
   Circle), against the old rule that such venues count from zero. Fixed by per-venue
-  calibration (section 4); only ORD has enough evidence to settle (its 4 become 2), the others
-  keep the old rule until more of their places are mapped with floors.
+  calibration (section 4). Four venues have enough evidence to settle: ORD at "levels match
+  the signs" (its 4 disagreements become 2), and Brickell City Centre, Mall of America and
+  Columbus Circle at "counts from zero", the old rule, so Columbus Circle's one off-by-one is a
+  single OSM place on the wrong level. Fulton Center and Hudson Yards stay unsettled (one
+  place each) and keep the old rule.
 - **Point venues in Manhattan overcount.** Grand Central (1,738), Penn Station (1,025), the Oculus
   and Brookfield Place search a circle that takes in the streets and office towers around them:
   their Apple-only counts are mostly not in the station or mall.
 - **Thinnest OSM coverage** (ours against Apple's): SFB and DAB (no places), PBI (5 of 191),
   Aventura Mall (10 of 1,046: its stores are mapped as unnamed rooms), Port Authority, Jamaica,
   Macy's, TPA (8 matched of 426).
-- **Best**: Roosevelt Field, Staten Island Mall, Dolphin Mall, ORD, SFO, BOS, Mall of America:
-  most of Apple's stores have a floored OSM twin.
+- **Best** (matched against matched plus Apple-only shops and eateries): ORD 83 %, BOS 75 %,
+  SFO 73 %, Staten Island Mall 69 %, Roosevelt Field 64 %, Dolphin Mall 61 %.
 
 | Venue | Apple places | Our places (+gates) | Matched (loose) | Apple-only shops/food | Ours not at Apple | Position > 25 m | Floor disagrees (old rule) | Dupes | Apple places floored by: twin / stated / room / neighbour / guess |
 |---|---|---|---|---|---|---|---|---|---|
@@ -668,8 +672,8 @@ Code (each with tests in `WaypointTests/IndoorVenueAuditFixTests.swift` unless n
 13. `IndoorViewModel.resolvedFloors` / `mappedPlaces` are now static, so the audit grades places
     exactly as the app does.
 14. **Floor numbering per venue** (found by the audit). An address's "Level 2" was put on OSM
-    level 1 at any venue with a floor 0; at ORD, Fulton Center, Hudson Yards and Columbus Circle
-    OSM numbers floors like the signs. Now places with both an address floor and an OSM twin
+    level 1 at any venue with a floor 0; at ORD (and, by one place each, Fulton Center and
+    Hudson Yards) OSM numbers floors like the signs. Now places with both an address floor and an OSM twin
     vote (one vote per twin, at least two, two-to-one) and the venue's floors, the above-the-venue
     check and the directory's "Level N" follow the result; without a clear vote the old rule
     stands (`StatedFloor.calibratedOffset`, `IndoorViewModel.statedFloorOffset`).
@@ -701,7 +705,8 @@ capacity all day), never by hand:
 - **Gate positions** at JFK Terminal 4 (B30–B41) sit ~38 m from Apple's consistently: OSM's
   `aeroway=gate` nodes are at the aircraft stands, Apple's at the hold rooms. Not an error to fix.
 - **Floor numbering**: Apple's addresses count the ground floor as 1, OSM as 0 at most venues.
-  `StatedFloor.level(forStatedFloor:venueLevels:)` converts by whether the venue has a floor 0.
+  `StatedFloor.level(forStatedFloor:venueLevels:)` converts by whether the venue has a floor 0,
+  unless the venue's own places settle it (fix 14).
   At the Oculus one store's OSM level and the floor its address states read as one floor apart
   under that rule: one of the two is off by one, and nothing in either source says which.
 - **No outline in OSM**: Brookfield Place, Moynihan Train Hall (an `indoor=area`), Macy's Herald
@@ -716,6 +721,10 @@ capacity all day), never by hand:
 - **CarPlay** shows no indoor maps (driving); nothing to change there.
 - **Floors stated in words** ("Upper Level", "Ground floor") vote in the floor calibration like
   "Level 2" does; a UK-style "First floor" can split a vote. No bundled venue is affected today.
+- **Category edges** (not changed: they need a test run): a mall's bare room named like a
+  bank ("Chase") is listed as a shop over Apple's generic "service"; a tenant named with a
+  passage word ("Golden Gate …", "Exit 9 …") is listed as other and not counted as a tenant, and
+  the passage words lack some forms (gates, entrances, exits, lift).
 - **One numbering per airport**: the calibration comes from the terminal showing, and labels the
   directory's rows from other terminals too. Right while an airport numbers floors one way.
 - **Not verified on a device**: everything here ran in the simulator; see the list at the end.

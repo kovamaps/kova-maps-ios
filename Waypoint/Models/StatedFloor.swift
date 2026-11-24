@@ -32,8 +32,8 @@ enum StatedFloor {
     /// from zero, so "Level 2" there is its floor 1.
     ///
     /// `offset`, when the venue's own places have settled it (`calibratedOffset`), wins over that
-    /// rule: the Apple Maps audit found O'Hare, Fulton Center, Hudson Yards and Columbus Circle
-    /// mapped with a floor 0 *and* their level numbers matching the addresses' floor numbers.
+    /// rule: the Apple Maps audit found O'Hare mapped with a floor 0 *and* its level numbers
+    /// matching the addresses' floor numbers.
     static func level(forStatedFloor floor: Int, venueLevels: [Double], offset: Double? = nil) -> Double {
         if let offset { return Double(floor) + offset }
         return venueLevels.contains(0) ? Double(floor - 1) : Double(floor)
