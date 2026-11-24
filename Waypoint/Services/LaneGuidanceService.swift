@@ -1553,45 +1553,76 @@ final class LaneGuidanceService {
             }
             return nil
         }
-        var arms: [(near: MKMapPoint, far: MKMapPoint?)] = []
-        for element in elements {
+        // Every road a car drives, with the ways it may carry on into.
+        let roads: [(points: [MKMapPoint], forward: Bool, backward: Bool, highway: String)] = elements.compactMap { element in
             guard let tags = element.tags, let highway = tags["highway"], let geometry = element.geometry, geometry.count > 1,
-                  !nonVehicleHighways.contains(highway) else { continue }
-            let points = geometry.map { MKMapPoint(CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)) }
+                  !nonVehicleHighways.contains(highway) else { return nil }
+            let oneway = tags["oneway"] ?? ""
+            let reverse = ["-1", "reverse"].contains(oneway)
+            let onlyForward = ["yes", "true", "1"].contains(oneway) || ((highway == "motorway" || highway == "motorway_link") && !reverse)
+            return (geometry.map { MKMapPoint(CLLocationCoordinate2D(latitude: $0.lat, longitude: $0.lon)) }, !reverse, !onlyForward, highway)
+        }
+        /// A branch carried on through the ways it runs into (up to three), until it is 120 m
+        /// from the junction: OSM often splits a motorway just past a gore. Nil when it ends
+        /// short of 60 m with nothing to carry on into: an arm that cannot be placed, so no side.
+        func extended(_ start: ArraySlice<MKMapPoint>, from road: Int) -> [MKMapPoint]? {
+            var line = Array(start), used: Set<Int> = [road]
+            while let end = line.last, junction.distance(to: end) < 120, used.count < 4 {
+                guard let next = roads.indices.first(where: { i in
+                    !used.contains(i) && ((roads[i].forward && roads[i].points[0].distance(to: end) <= 2)
+                        || (roads[i].backward && roads[i].points[roads[i].points.count - 1].distance(to: end) <= 2))
+                }) else { break }
+                used.insert(next)
+                let way = roads[next].points
+                line += (roads[next].forward && way[0].distance(to: end) <= 2 ? way : way.reversed()).dropFirst()
+            }
+            return point(atRadius: 60, along: line[...]) == nil ? nil : line
+        }
+        var arms: [(near: MKMapPoint, far: MKMapPoint?)] = []
+        for (index, road) in roads.enumerated() {
+            let points = road.points, highway = road.highway
             let impliedOneway = highway == "motorway" || highway == "motorway_link"
             guard let n = points.indices.min(by: { junction.distance(to: points[$0]) < junction.distance(to: points[$1]) }),
                   junction.distance(to: points[n]) <= (impliedOneway ? 20 : 10) else { continue }
-            let oneway = tags["oneway"] ?? ""
             var branches: [ArraySlice<MKMapPoint>] = []
-            if !["-1", "reverse"].contains(oneway) { branches.append(points[n...]) }
-            if ["-1", "reverse"].contains(oneway) || (!["yes", "true", "1"].contains(oneway) && !impliedOneway) {
-                branches.append(ArraySlice(points[...n].reversed()))
-            }
+            if road.forward { branches.append(points[n...]) }
+            if road.backward { branches.append(ArraySlice(points[...n].reversed())) }
             for branch in branches {
-                guard let arm = point(atRadius: 60, along: branch), forward(arm) > 25 else { continue }
+                // A way that ends at the junction has no branch on that side (its continuations
+                // are roads of their own here); one going back the way the car came is no arm.
+                guard let last = branch.last, branch.count > 1, junction.distance(to: last) > 5 else { continue }
+                guard let line = extended(branch, from: index) else {
+                    // Heading ahead but ending under 60 m with nowhere to go: not placeable.
+                    if forward(last) > 0 { return nil }
+                    continue
+                }
+                guard let arm = point(atRadius: 60, along: line[...]), forward(arm) > 25 else { continue }
                 // The same road drawn twice (or two ways sharing their first 60 m) is one arm.
                 if !arms.contains(where: { $0.near.distance(to: arm) < 3 }) {
-                    arms.append((arm, point(atRadius: 120, along: branch)))
+                    arms.append((arm, point(atRadius: 120, along: line[...])))
                 }
             }
         }
-        func side(route: MKMapPoint, among points: [MKMapPoint]) -> ForkSide? {
-            guard points.count >= 2 else { return nil }
-            let sorted = points.sorted { $0.distance(to: route) < $1.distance(to: route) }
-            let mine = sorted[0]
-            guard mine.distance(to: route) <= 12, sorted[1].distance(to: route) - mine.distance(to: route) >= 4 else { return nil }
-            let others = sorted.dropFirst()
+        /// The route's arm (its index) and its side, among the arms' points at one radius.
+        func side(route: MKMapPoint, among points: [MKMapPoint?]) -> (arm: Int, side: ForkSide)? {
+            let placed = points.indices.filter { points[$0] != nil }
+            guard placed.count >= 2 else { return nil }
+            let sorted = placed.sorted { points[$0]!.distance(to: route) < points[$1]!.distance(to: route) }
+            let mine = points[sorted[0]]!
+            guard mine.distance(to: route) <= 12, points[sorted[1]]!.distance(to: route) - mine.distance(to: route) >= 4 else { return nil }
+            let others = sorted.dropFirst().map { points[$0]! }
             let offset = lateral(mine)
-            if others.allSatisfy({ lateral($0) <= offset - 3 }) { return .right }
-            if others.allSatisfy({ lateral($0) >= offset + 3 }) { return .left }
+            if others.allSatisfy({ lateral($0) <= offset - 3 }) { return (sorted[0], .right) }
+            if others.allSatisfy({ lateral($0) >= offset + 3 }) { return (sorted[0], .left) }
             return nil
         }
         guard let first = side(route: MKMapPoint(near), among: arms.map(\.near)) else { return nil }
-        if let far = trace.farPoint {
-            let farArms = arms.compactMap(\.far)
-            if farArms.count >= 2, side(route: MKMapPoint(far), among: farArms) != first { return nil }
+        // Checked again at 120 m when the route's own arm reaches it: the same arm, the same side.
+        if let far = trace.farPoint, arms[first.arm].far != nil, arms.compactMap(\.far).count >= 2 {
+            guard let again = side(route: MKMapPoint(far), among: arms.map(\.far)),
+                  again.arm == first.arm, again.side == first.side else { return nil }
         }
-        return first
+        return first.side
     }
 
     nonisolated private static let nonVehicleHighways: Set<String> = [

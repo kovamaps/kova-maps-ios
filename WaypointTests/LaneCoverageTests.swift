@@ -148,6 +148,47 @@ final class LaneCoverageTests: XCTestCase {
         XCTAssertNil(LaneGuidanceService.forkSide(in: ways, at: junction.coordinate, trace: junction.trace))
     }
 
+    /// OSM splits the motorway 30 m past the gore: the short piece is carried on into the next
+    /// way, and the exit still has its side.
+    func testAMotorwaySplitJustPastTheGoreIsCarriedOn() throws {
+        let ways = [diverge(withArms: false)[0],
+                    way(["highway": "motorway", "oneway": "yes"], [(0, 0), (0, 30)]),
+                    way(["highway": "motorway", "oneway": "yes"], [(0, 30), (0, 400)]),
+                    way(["highway": "motorway_link", "oneway": "yes"], exitArm)]
+        XCTAssertEqual(try LaneGuidanceService.osmRow(in: ways, for: junction(takingTheExit: true), allRoads: true),
+                       "osmfork:R:none|none|slight_right")
+    }
+
+    /// Three arms, the route in the middle, the right one split 30 m on: carried on, it is
+    /// still a third arm, so still no side.
+    func testAThreeWaySplitWithAShortRightArmStillHasNoSide() throws {
+        let junction = try junction(takingTheExit: false)
+        let right = exitArm
+        let ways = [diverge(withArms: false)[0],
+                    way(["highway": "motorway", "oneway": "yes"], [(0, 0), (0, 400)]),
+                    way(["highway": "motorway_link", "oneway": "yes"], Array(right.prefix(3))),
+                    way(["highway": "motorway_link", "oneway": "yes"], Array(right.dropFirst(2))),
+                    way(["highway": "motorway_link", "oneway": "yes"], exitArm.map { (-$0.0, $0.1) })]
+        XCTAssertNil(LaneGuidanceService.forkSide(in: ways, at: junction.coordinate, trace: junction.trace))
+    }
+
+    /// An arm that ends 40 m on with nothing after it in the data cannot be placed: no side,
+    /// rather than a side worked out without it.
+    func testAnArmEndingShortWithNothingAfterItMeansNoSide() throws {
+        let junction = try junction(takingTheExit: false)
+        let ways = diverge() + [way(["highway": "motorway_link", "oneway": "yes"], [(0, 0), (-4, 20), (-10, 40)])]
+        XCTAssertNil(LaneGuidanceService.forkSide(in: ways, at: junction.coordinate, trace: junction.trace))
+    }
+
+    /// The route's own arm ends between 60 and 120 m in the data: the 60 m answer stands alone.
+    func testTheRoutesArmEndingBefore120mKeepsThe60mAnswer() throws {
+        let ways = [diverge(withArms: false)[0],
+                    way(["highway": "motorway", "oneway": "yes"], [(0, 0), (0, 400)]),
+                    way(["highway": "motorway_link", "oneway": "yes"], Array(exitArm.prefix(6)))]
+        let junction = try junction(takingTheExit: true)
+        XCTAssertEqual(LaneGuidanceService.forkSide(in: ways, at: junction.coordinate, trace: junction.trace), .right)
+    }
+
     func testAThreeWaySplitWithTheRouteInTheMiddleHasNoSide() throws {
         let junction = try junction(takingTheExit: false)
         let ways = diverge() + [way(["highway": "motorway_link", "oneway": "yes"], exitArm.map { (-$0.0, $0.1) })]
