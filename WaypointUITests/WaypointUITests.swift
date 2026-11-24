@@ -604,50 +604,42 @@ final class WaypointUITests: XCTestCase {
         attachScreenshot("14b-around-me-place-detail")
     }
 
-    // The star on a place card is the only way to create a favorite, since "Add" in the search
-    // results list is unreachable through normal navigation. Then verifies the rename/emoji/color
-    // editor (opened via swipe on the full Favorites list) actually persists into the list row.
-    func test15_editableFavorites() throws {
+    // The star on a place card is the only way to create a favorite. Closing the card goes back
+    // to the home map's search pill (not the search field, as it used to), and the favorite has
+    // to still be there when the same place is opened again from it.
+    // The home map no longer has a way into the full Favorites list (the "Your Places" tile was
+    // on the old search sheet's home card), so the rename editor is not reachable from here.
+    func test15_favoriteKeptAfterClosingTheCard() throws {
+        func openBlueBottle() {
+            let searchField = app.textFields["searchField"]
+            XCTAssertTrue(searchField.waitForExistence(timeout: 10))
+            let clearSearch = app.buttons["Clear search"]
+            if clearSearch.exists { clearSearch.tap() }
+            searchField.tap()
+            searchField.typeText("Blue Bottle Coffee")
+            let firstSuggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
+            XCTAssertTrue(firstSuggestion.waitForExistence(timeout: 10))
+            firstSuggestion.tap()
+        }
+
         openSearch()
-        let searchField = app.textFields["searchField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-        searchField.tap()
-        searchField.typeText("Blue Bottle Coffee")
-
-        let firstSuggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
-        XCTAssertTrue(firstSuggestion.waitForExistence(timeout: 10))
-        firstSuggestion.tap()
-
+        openBlueBottle()
         let favoriteButton = app.buttons["favoriteButton"]
         XCTAssertTrue(favoriteButton.waitForExistence(timeout: 10), "Place detail card should show a favorite star")
+        if favoriteButton.label == "Remove from Favorites" { favoriteButton.tap() }
         favoriteButton.tap()
+        XCTAssertEqual(favoriteButton.label, "Remove from Favorites")
         attachScreenshot("13a-favorited")
 
         app.buttons["closeDetailButton"].tap()
-        XCTAssertTrue(searchField.waitForExistence(timeout: 5), "Should return to the home/search bar")
+        XCTAssertTrue(app.buttons["homeSearchPill"].waitForExistence(timeout: 5), "Closing the card should return to the home search pill")
 
-        let yourPlacesTile = app.buttons["yourPlacesTile"]
-        XCTAssertTrue(yourPlacesTile.waitForExistence(timeout: 5), "Your Places tile should appear once a favorite exists")
-        yourPlacesTile.tap()
-
-        let favoriteRow = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'Blue Bottle'")).firstMatch
-        XCTAssertTrue(favoriteRow.waitForExistence(timeout: 5), "The new favorite should appear in the full list")
-        favoriteRow.swipeLeft()
-
-        let editAction = app.buttons["Edit"]
-        XCTAssertTrue(editAction.waitForExistence(timeout: 5), "Swiping a favorite row should reveal an Edit action")
-        editAction.tap()
-
-        let titleField = app.textFields["editFavoriteTitleField"]
-        XCTAssertTrue(titleField.waitForExistence(timeout: 5), "Edit sheet should present a name field")
-        titleField.tap()
-        titleField.typeText(" (Favorite)")
-        attachScreenshot("13b-editing-favorite")
-
-        app.buttons["Save"].tap()
-
-        let renamedRow = app.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] '(Favorite)'")).firstMatch
-        XCTAssertTrue(renamedRow.waitForExistence(timeout: 5), "The renamed favorite should show its custom title in the list")
-        attachScreenshot("13c-renamed")
+        openSearch()
+        openBlueBottle()
+        XCTAssertTrue(favoriteButton.waitForExistence(timeout: 10))
+        XCTAssertEqual(favoriteButton.label, "Remove from Favorites", "The favorite should still be set when the place is opened again")
+        attachScreenshot("13b-favorite-kept")
+        // Left as found, so later runs start from no favorite.
+        favoriteButton.tap()
     }
 }
