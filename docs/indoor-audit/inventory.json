@@ -6115,9 +6115,9 @@
     "landside": 9,
     "room": 259,
     "corridor": 9,
-    "shop": 13,
-    "overture_named": 16,
-    "shop_named": 13,
+    "shop": 12,
+    "overture_named": 15,
+    "shop_named": 12,
     "food": 7,
     "food_named": 7,
     "amenity": 1,
@@ -6132,7 +6132,7 @@
     },
     "1.0": {
      "room": 125,
-     "shop": 3,
+     "shop": 2,
      "corridor": 1,
      "food": 2
     },

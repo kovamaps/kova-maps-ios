@@ -357,7 +357,9 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=(),
       floor 0 counts like its signs, and in one with a floor 0 the stated floor must pick one of
       the floors the units under it are on. "Upper/Lower Level" picks between the two floors of
       the units under the spot when they are the venue's two lowest (Aventura: floor 1 over floor
-      0), or a two-floor venue's two; otherwise it says nothing. An address the units under it
+      0) and every higher floor mapped within UNIT_REACH (a shape's edge or a shop's point) is
+      mapped at the spot as corridor or open area, or a two-floor venue's two; never where the
+      outline's `building:levels` (when tagged) isn't 2. Otherwise it says nothing. An address the units under it
       contradict leaves the place out (the unit rule doesn't overrule it);
     - and the floor must be one OSM's own places are on. A floor taken from the address also needs
       the place inside the venue's own outline or a mapped unit (a circle takes in neighbours).
@@ -384,6 +386,8 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=(),
                 and len(e.get("geometry") or []) >= 4 and e["geometry"][0] == e["geometry"][-1]
                 and (e["tags"].get("shop") == "mall" or e["tags"].get("aeroway") == "terminal"
                      or e["tags"].get("building") in ("train_station", "transportation"))]
+    spots = [e for e in elements if e["type"] == "node" and ("shop" in e["tags"] or "amenity" in e["tags"])
+             and not e["tags"].get("level:source") and floors(e["tags"])]
     storeys = {int(e["tags"]["building:levels"]) for e in elements
                if e["tags"].get("shop") == "mall" and e["type"] != "node"
                and re.fullmatch(r"\d{1,2}", e["tags"].get("building:levels", "").strip())
@@ -452,7 +456,10 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=(),
             if pair and len(venue_floors) > 2:
                 above = {f for f in venue_floors if f > max(pair)}
                 near = {f for e in shapes for f in floors(e["tags"])
-                        if f in above and any(metres((q["lat"], q["lon"]), (lat, lon)) <= UNIT_REACH for q in e["geometry"])}
+                        if f in above and edge_metres((lat, lon), e["geometry"]) <= UNIT_REACH}
+                # A shop or eatery mapped as a point on a floor above, nearby, says that floor is here.
+                near |= {f for e in spots for f in floors(e["tags"])
+                         if f in above and metres((e["lat"], e["lon"]), (lat, lon)) <= UNIT_REACH}
                 covering = {f for e in shapes if inside((lat, lon), e["geometry"]) for f in floors(e["tags"])}
                 if near - covering:
                     pair = None
@@ -483,6 +490,20 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=(),
 UNIT_REACH = 50.0
 
 
+def edge_metres(point, ring):
+    """Metres from a point to the nearest edge of a ring (0 inside it is not implied)."""
+    lat0 = math.radians(point[0])
+    def xy(q):
+        return ((q["lon"] - point[1]) * 111_320 * math.cos(lat0), (q["lat"] - point[0]) * 111_320)
+    best = float("inf")
+    for a, b in zip(ring, ring[1:]):
+        (ax, ay), (bx, by) = xy(a), xy(b)
+        dx, dy = bx - ax, by - ay
+        t = 0.0 if dx == dy == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / (dx * dx + dy * dy)))
+        best = min(best, math.hypot(ax + t * dx, ay + t * dy))
+    return best
+
+
 def floor_is_settled(point, floor, shapes, venue_floors, storeys):
     """Whether a place in a unit on `floor` (and in no unit of another floor) is on that floor,
     and not on a floor OpenStreetMap hasn't mapped there. Every other floor the venue's mapping
@@ -492,8 +513,7 @@ def floor_is_settled(point, floor, shapes, venue_floors, storeys):
     (`building:levels=1`): Altamonte Mall's OSM units are all on 0, but the mall has two levels."""
     if len(venue_floors) == 1:
         return storeys == {1}
-    near = {f for e in shapes for f in floors(e["tags"])
-            if any(metres((p["lat"], p["lon"]), point) <= UNIT_REACH for p in e["geometry"])}
+    near = {f for e in shapes for f in floors(e["tags"]) if edge_metres(point, e["geometry"]) <= UNIT_REACH}
     if not near - {floor}:
         return False        # nothing of another floor mapped around: no way to tell it isn't there
     covering = {f for e in shapes if inside(point, e["geometry"]) for f in floors(e["tags"])}

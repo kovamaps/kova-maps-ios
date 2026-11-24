@@ -339,6 +339,14 @@ class StorePoints(unittest.TestCase):
         # ...and mapped over it as a corridor: it isn't.
         over = square(21, 39.9999, -73.0001, size=0.0003, indoor="corridor", level="2")
         self.assertEqual([x[5] for x in en.store_points(stack + [floor2_far, beside, over], [p], "X")], [1.0])
+        # A floor-2 shop mapped as a point 5 m away, or a long floor-2 corridor whose edge passes
+        # 5 m away with every corner far off: floor 2 is here.
+        node2 = {"type": "node", "id": 7, "lat": 40.0001, "lon": -72.99995, "tags": {"shop": "gift", "name": "Up", "level": "2"}}
+        self.assertEqual(en.store_points(stack + [floor2_far, node2], [p], "X"), [])
+        long2 = {"type": "way", "id": 22, "tags": {"indoor": "corridor", "level": "2"},
+                 "geometry": [{"lat": 40.0001, "lon": -73.002}, {"lat": 40.0001, "lon": -72.998}, {"lat": 40.0002, "lon": -72.998},
+                              {"lat": 40.0002, "lon": -73.002}, {"lat": 40.0001, "lon": -73.002}]}
+        self.assertEqual(en.store_points(stack + [floor2_far, long2], [p], "X"), [])
         # A building OSM gives three storeys has a floor the mapping lacks.
         tall = square(30, 39.99, -73.01, size=0.03, shop="mall", building="yes", **{"building:levels": "3"})
         self.assertEqual(en.store_points(stack + [floor2_far, tall], [p], "X"), [])
