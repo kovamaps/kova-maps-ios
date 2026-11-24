@@ -30,8 +30,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         static func == (a: Content, b: Content) -> Bool { a.key == b.key && a.prefix == b.prefix && a.isDark == b.isDark }
 
         /// Nothing to draw: the layers stay mounted, empty.
-        static func empty(prefix: String) -> Content {
-            Content(key: "empty", prefix: prefix, shapes: [], places: [], images: [], isDark: false)
+        static func empty(prefix: String, isDark: Bool) -> Content {
+            Content(key: "empty", prefix: prefix, shapes: [], places: [], images: [], isDark: isDark)
         }
     }
 

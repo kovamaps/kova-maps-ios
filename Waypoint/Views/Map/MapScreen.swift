@@ -1398,12 +1398,14 @@ struct MapScreen: View {
         // floor change only cross-fades (`IndoorPlanLayers`). The directory's pick is named by its
         // marker, not a second time by its own tag.
         let dark = colorScheme == .dark
-        IndoorPlanLayers(content: indoor.drawsOwnFloorPlan ? indoor.planContent(isDark: dark)
-                                                           : .empty(prefix: IndoorViewModel.planPrefix),
+        // Not on a trip: the drive's camera never reaches the model, so a plan left up would stay.
+        IndoorPlanLayers(content: indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
+                                      ? indoor.planContent(isDark: dark)
+                                      : .empty(prefix: IndoorViewModel.planPrefix, isDark: dark),
                          phase: indoor.planPhase, hiddenID: directoryPick?.id) { id in selectIndoorPlace(id) }
         // A mall, a district, a park: no floor plan, so its places are named on the map.
         IndoorPlanLayers(content: drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
-                                                   : .empty(prefix: IndoorViewModel.venuePrefix),
+                                                   : .empty(prefix: IndoorViewModel.venuePrefix, isDark: dark),
                          phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
         if let pick = directoryPick, !navigationViewModel.isActive, !directionsViewModel.isActive {
             // The row picked in the directory, named where it is. A gate mapped without a floor
@@ -1420,7 +1422,7 @@ struct MapScreen: View {
         // Outside the terminals: garages, AirTrain stops, pick-up curbs and rental cars, named the
         // way Apple Maps names them around an airport.
         IndoorPlanLayers(content: drawsAirportGround ? indoor.groundContent(isDark: dark)
-                                                     : .empty(prefix: IndoorViewModel.groundPrefix),
+                                                     : .empty(prefix: IndoorViewModel.groundPrefix, isDark: dark),
                          phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
         if allowsStreetPlaces {
             // Anywhere else, at storefront zoom: the shops Mapbox's own labels leave out, from
