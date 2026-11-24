@@ -32,14 +32,26 @@ actor DiskCache<Value: Codable> {
     private var loaded = false
     /// Coalesces writes — see `schedulePersist()`.
     private var pendingWrite: Task<Void, Never>?
+    /// False for data the app may hold only while running (Apple's MapKit places): entries live
+    /// in memory for the session and are never read from or written to disk.
+    private let persistent: Bool
 
     /// `retention` is how long an entry survives past its TTL to answer offline. Leave it at the
     /// default for anything that's cheap to re-fetch; raise it for data that barely changes and is
     /// wanted in a dead zone. It must be longer than `ttl` to have any effect at all.
-    init(name: String, ttl: TimeInterval, retention: TimeInterval = diskCacheDefaultRetention) {
+    ///
+    /// `persistent: false` keeps the same API and TTL but in memory only, and deletes any file an
+    /// older build left under this name.
+    init(name: String, ttl: TimeInterval, retention: TimeInterval = diskCacheDefaultRetention,
+         persistent: Bool = true) {
         self.name = name
         self.ttl = ttl
         self.retention = max(ttl, retention)
+        self.persistent = persistent
+        if !persistent, let old = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent(Self.fileName(for: name)) {
+            try? FileManager.default.removeItem(at: old)
+        }
         DiskCacheRegistry.register(fileName: Self.fileName(for: name),
                                    flush: { [weak self] in await self?.flush() },
                                    clear: { [weak self] in await self?.removeAll() ?? true })
@@ -127,7 +139,8 @@ actor DiskCache<Value: Codable> {
     // MARK: Disk
 
     private var fileURL: URL? {
-        FileManager.default
+        guard persistent else { return nil }
+        return FileManager.default
             .urls(for: .cachesDirectory, in: .userDomainMask)
             .first?
             .appendingPathComponent(Self.fileName(for: name))
