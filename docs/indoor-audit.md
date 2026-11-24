@@ -1224,7 +1224,10 @@ lines) before, 0 after.
   outside every outline, nearest a venue's wall within 150 m) (`IndoorViewModel.venueOutlines`,
   `makeNeighbourhood`, `floorValues`). So an element inside venue outlines keeps only the floors
   every one of them has named places on: the camera may pick any of them (SFO's Boarding Area C
-  lies inside Harvey Milk Terminal 1), and each outline is checked on exactly what it lists. With
+  lies inside Harvey Milk Terminal 1), and each outline is checked on exactly what it lists. The
+  cost: such an element no longer draws on the outer outline's floor either (SFO areas
+  1340856379–81 on Harvey Milk Terminal 1's 0; at DAL and MSY three lift nodes), though that floor
+  keeps its button. With
   no outline under the camera the app offers no floors at all, so an element inside none is
   judged by its inventory venue area instead: a stricter stand-in, matching how the list of known
   bad floors was drawn up, that also catches a floor nothing in the whole venue names.

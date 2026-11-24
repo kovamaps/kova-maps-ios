@@ -271,7 +271,7 @@ class Outlines(unittest.TestCase):
                                        node(20, LAT + 0.01, LON + 0.01, shop="books", name="Hudson", level="0")]}}
         areas = {"Far": area(LAT + 0.005, LON + 0.005, LAT + 0.02, LON + 0.02)}
         self.assertEqual(found(pr.Bundle(cells, areas).problems()), {"Far/T100": [-1.0]})
-        problems, dropped = pr.prune_cells(cells, areas)
+        problems, dropped = pr.prune_cells(cells, areas, names=["Far"])  # a named run reaches it too
         self.assertEqual((found(problems), dropped), ({"Far/T100": [-1.0]}, 8))
 
     def test_a_named_room_on_many_floors_is_never_stripped(self):

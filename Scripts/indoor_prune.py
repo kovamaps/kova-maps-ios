@@ -392,10 +392,12 @@ def prune_cells(cells, areas, names=None):
     b = Bundle(cells, areas)
     found = [p for p in b.problems() if names is None or p[0] in names]
     dropped = set()
+    # An outline is the named venue's when its problems are reported under it (`outline_area`).
+    outline_venue = {i: b.outline_area(i) for i in range(len(b.outlines))} if names is not None else {}
     for d in cells.values():
         for el in d["elements"]:
             key = (el["type"], el["id"])
-            if names is not None and not set(b.area_of.get(key, [])) & set(names):
+            if names is not None and not (set(b.area_of.get(key, [])) | {outline_venue[i] for i in b.outline_of.get(key, [])}) & set(names):
                 continue
             kind = b.kind(el)
             if kind in UNTOUCHED:
