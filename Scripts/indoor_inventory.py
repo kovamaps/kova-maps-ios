@@ -28,7 +28,7 @@ POINT_RADIUS = {
     "Roosevelt Field": 320, "Newport Centre": 180, "Jamaica Station": 160, "Atlantic Terminal": 150,
     "Macy's Herald Square": 110, "Columbus Circle": 110,
 }
-KIND = {**{k: "airport" for k in fv.AIRPORTS}, **{k: "mall" for k in fv.MALLS},
+KIND = {**{k: "airport" for k in fv.AIRPORTS}, **{k: "mall" for k in fv.MALLS}, **{k: "station" for k in fv.STATIONS},
         "Grand Central": "station", "Oculus": "mall", "Brookfield Place": "mall", "Fulton Center": "station",
         "Penn Station": "station", "Moynihan Train Hall": "station", "Port Authority": "station",
         "Hudson Yards": "mall", "Staten Island Mall": "mall", "Roosevelt Field": "mall", "Newport Centre": "mall",
@@ -148,7 +148,7 @@ def load_cells():
 def venue_areas():
     """name -> (kind, test(lat, lon) -> bool, [cells])"""
     areas = {}
-    for name, box in {**fv.AIRPORTS, **fv.MALLS}.items():
+    for name, box in {**fv.AIRPORTS, **fv.MALLS, **fv.STATIONS}.items():
         s, w, n, e = box
         areas[name] = (KIND[name], (lambda s=s, w=w, n=n, e=e: lambda la, lo: s <= la <= n and w <= lo <= e)(),
                        fv.cells_in(box), box)
@@ -201,6 +201,12 @@ def inventory():
                 listed.update(fl)
             if k == "gate" and fl:
                 counts["gate_with_floor"] += 1
+                if t.get("level:inferred") == "gates":
+                    counts["gate_floor_inferred"] += 1  # indoor_enrich.py, from neighbouring gates
+                elif t.get("level:inferred") == "ways":
+                    counts["gate_floor_ways"] += 1  # fetch_indoor_venues.py, from the ways the gate is on
+            if t.get("name:source") == "overture":
+                counts["overture_named"] += 1  # indoor_enrich.py: an OSM unit named from Overture
             if k in ("shop", "food", "amenity", "restroom") and t.get("name"):
                 counts[k + "_named"] += 1
                 named_places.append((t["name"], tuple(fl), centre(el), el))
@@ -299,6 +305,12 @@ KNOWN_GAPS = {
 }
 
 
+# Floors a venue must keep listing, each backed by mapped places or outlines (not just stairs):
+# Grand Central's B2 holds the lower-level track platforms (102-115) and the 42nd Street subway
+# platforms, reached by three stairs from B1 30 m from the concourse (2026-11-23).
+REQUIRED_FLOORS = {"Grand Central": [-2.0]}
+
+
 def check():
     """Exit non-zero when the bundle has lost coverage: a listed venue with cells missing or
     without its outline, a cell that isn't valid or wasn't built by the pipeline with the
@@ -310,6 +322,9 @@ def check():
             problems.append(f"{v['name']}: cells not bundled {v['missing_cells']}")
         if v["kind"] in ("airport", "station") and not v["outlines"] and (v["name"], "outline") not in KNOWN_GAPS:
             problems.append(f"{v['name']}: no terminal or station outline")
+        for f in REQUIRED_FLOORS.get(v["name"], []):
+            if f not in v["levels"]:
+                problems.append(f"{v['name']}: floor {level_label(f)} is no longer listed")
         if not v["landside_flag"]:
             problems.append(f"{v['name']}: a cell lacks the landside flag (not rebuilt by the pipeline)")
     if orphans:
@@ -337,7 +352,9 @@ def main():
         c = v["counts"]
         cells = f"{v['cells']}/{v['cells_expected']}"
         print(f"| {v['name']} | {v['kind']} | {cells} | {len(v['outlines'])} | "
-              f"{', '.join(level_label(x) for x in v['levels']) or '—'} | {c.get('gate', 0)} ({c.get('gate_with_floor', 0)}) | "
+              f"{', '.join(level_label(x) for x in v['levels']) or '—'} | {c.get('gate', 0)} ({c.get('gate_with_floor', 0)}"
+              f"{', ' + str(c['gate_floor_ways']) + ' from ways' if c.get('gate_floor_ways') else ''}"
+              f"{', ' + str(c['gate_floor_inferred']) + ' from neighbours' if c.get('gate_floor_inferred') else ''}) | "
               f"{c.get('shop', 0)} | {c.get('food', 0)} | {c.get('restroom', 0)} | {c.get('amenity', 0)} | "
               f"{c.get('room', 0) + c.get('corridor', 0) + c.get('area', 0)} | {c.get('elevator', 0) + c.get('stairs', 0)} | "
               f"{v['duplicates']} | {', '.join(level_label(x) for x in v['bare_levels']) or '—'} |")

@@ -1,4 +1,5 @@
 import CoreLocation
+import MapboxMaps
 import XCTest
 @testable import Waypoint
 
@@ -398,7 +399,8 @@ final class AirportGroundPlaceTests: XCTestCase {
     func testNothingAirportShowsAwayFromAnAirport() {
         let model = IndoorViewModel()
         XCTAssertFalse(model.isAtAirport)
-        XCTAssertTrue(model.groundPlaceLabels.badges.isEmpty)
+        XCTAssertFalse(model.isNearAirport)
+        XCTAssertTrue(model.groundContent(isDark: false).places.isEmpty)
         XCTAssertTrue(model.directoryPOIs.isEmpty)
     }
 
@@ -460,6 +462,8 @@ final class BundledAirportCoverageTests: XCTestCase {
         "ORD": (41.970, -87.913, 41.987, -87.886), "SFO": (37.609, -122.396, 37.622, -122.380),
         "MIA": (25.790, -80.295, 25.801, -80.271), "DFW": (32.888, -97.048, 32.914, -97.030),
         "BOS": (42.358, -71.033, 42.372, -71.013), "TPA": (27.970, -82.544, 27.988, -82.526),
+        "DEN": (39.845, -104.684, 39.866, -104.662), "SEA": (47.436, -122.307, 47.451, -122.294),
+        "MSP": (44.870, -93.230, 44.893, -93.193), "IAH": (29.982, -95.355, 29.992, -95.329),
     ]
 
     private func features(_ code: String) throws -> [IndoorFeature] {
@@ -828,8 +832,9 @@ final class IndoorOfflineNeighbourTests: XCTestCase {
         model.cameraChanged(center: .init(latitude: 40.6580, longitude: -73.7850), distance: 5_000)
     }
 
-    /// A directory row in Terminal 5 picked while Terminal 4 shows: once the flight there makes
-    /// Terminal 5 the venue, it opens on the row's floor, not its default one.
+    /// A directory row in Terminal 4 picked while Terminal 5 shows: once the flight there makes
+    /// Terminal 4 the venue, it opens on the row's floor, not its default one. (Terminal 4, as
+    /// since the November 2026 refresh OSM maps Terminal 5's places on one floor.)
     func testDirectoryTapInAnotherTerminalOpensOnItsFloor() async throws {
         StubURLProtocol.reset()
         StubURLProtocol.respond = { _ in #"{"elements":[]}"# }
@@ -840,50 +845,50 @@ final class IndoorOfflineNeighbourTests: XCTestCase {
             let deadline = Date().addingTimeInterval(5)
             while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
         }
-        // Learn Terminal 5's floors and its default.
-        model.cameraChanged(center: t5, distance: 300)
-        try await wait { model.venueName == "Terminal 5" && model.selectedLevel != nil }
+        // Learn Terminal 4's floors and its default.
+        model.cameraChanged(center: t4, distance: 300)
+        try await wait { model.venueName == "Terminal 4" && model.selectedLevel != nil }
         let floors = model.levels.map(\.value)
         let standard = try XCTUnwrap(model.selectedLevel)
-        let other = try XCTUnwrap(floors.first { $0 != standard }, "Terminal 5 has more than one floor")
-        // Over Terminal 4, pick a Terminal 5 place on the other floor, then fly there.
-        model.cameraChanged(center: t4, distance: 300)
-        try await wait { model.venueName == "Terminal 4" }
-        model.focus(on: IndoorPOI(id: "x", name: "Somewhere", category: .shop, level: other, coordinate: t5))
+        let other = try XCTUnwrap(floors.first { $0 != standard }, "Terminal 4 has more than one floor")
+        // Over Terminal 5, pick a Terminal 4 place on the other floor, then fly there.
         model.cameraChanged(center: t5, distance: 300)
-        try await wait { model.venueName == "Terminal 5" && model.selectedLevel == other }
+        try await wait { model.venueName == "Terminal 5" }
+        model.focus(on: IndoorPOI(id: "x", name: "Somewhere", category: .shop, level: other, coordinate: t4))
+        model.cameraChanged(center: t4, distance: 300)
+        try await wait { model.venueName == "Terminal 4" && model.selectedLevel == other }
         XCTAssertEqual(model.selectedLevel, other)
-        model.cameraChanged(center: t5, distance: 5_000)
+        model.cameraChanged(center: t4, distance: 5_000)
     }
 
-    /// A gate drawn on a pier 30 m outside Terminal 5's outline (285 of 727 floor-tagged bundled
-    /// gates sit outside every outline): tapping it switches floor, whether Terminal 5 is showing
-    /// or the tap comes from Terminal 4.
+    /// A gate drawn on a pier 30 m outside Terminal 4's outline (many floor-tagged bundled gates
+    /// sit outside every outline): tapping it switches floor, whether Terminal 4 is showing or the
+    /// tap comes from Terminal 5.
     func testDirectoryTapOnAPierGateSwitchesFloor() async throws {
         StubURLProtocol.reset()
         StubURLProtocol.respond = { _ in #"{"elements":[]}"# }
         let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
         let t4 = CLLocationCoordinate2D(latitude: 40.64164, longitude: -73.78087)
         let t5 = CLLocationCoordinate2D(latitude: 40.64646, longitude: -73.77686)
-        let pier = CLLocationCoordinate2D(latitude: 40.648315, longitude: -73.778545)   // north tip + 30 m
+        let pier = CLLocationCoordinate2D(latitude: 40.642653, longitude: -73.784918)   // west tip + 30 m
         func wait(until done: @escaping () -> Bool) async throws {
             let deadline = Date().addingTimeInterval(5)
             while !done(), Date() < deadline { try await Task.sleep(for: .milliseconds(50)) }
         }
-        model.cameraChanged(center: t5, distance: 300)
-        try await wait { model.venueName == "Terminal 5" && model.selectedLevel != nil }
+        model.cameraChanged(center: t4, distance: 300)
+        try await wait { model.venueName == "Terminal 4" && model.selectedLevel != nil }
         let standard = try XCTUnwrap(model.selectedLevel)
         let other = try XCTUnwrap(model.levels.map(\.value).first { $0 != standard })
         let gate = IndoorPOI(id: "gate:1", name: "Gate 99", category: .gate, level: other, coordinate: pier)
-        // Terminal 5 showing: switches at once.
+        // Terminal 4 showing: switches at once.
         model.focus(on: gate)
         XCTAssertEqual(model.selectedLevel, other)
-        // From Terminal 4: switches once the camera lands on the gate.
-        model.cameraChanged(center: t4, distance: 300)
-        try await wait { model.venueName == "Terminal 4" }
+        // From Terminal 5: switches once the camera lands on the gate.
+        model.cameraChanged(center: t5, distance: 300)
+        try await wait { model.venueName == "Terminal 5" }
         model.focus(on: gate)
         model.cameraChanged(center: pier, distance: 300)
-        try await wait { model.venueName == "Terminal 5" && model.selectedLevel == other }
+        try await wait { model.venueName == "Terminal 4" && model.selectedLevel == other }
         XCTAssertEqual(model.selectedLevel, other)
         model.cameraChanged(center: pier, distance: 5_000)
     }
@@ -939,7 +944,11 @@ final class IndoorOfflineNeighbourTests: XCTestCase {
         let gate = try XCTUnwrap(model.pois.first { $0.category == .gate && $0.name == "B22" }, "the pier gate is the terminal's")
         model.focus(on: gate)
         XCTAssertEqual(model.selectedLevel, 1)
-        XCTAssertEqual(model.visibleLabels.badges.filter { $0.name == "B22" }.count, 1)
+        // On the plan once, as a gate tag on its floor.
+        let tags = model.planContent(isDark: false).places.filter { $0.properties?["name"]??.string == "B22" }
+        XCTAssertEqual(tags.count, 1)
+        XCTAssertEqual(tags.first?.properties?["floors"]??.string, ",1,")
+        XCTAssertEqual(tags.first?.properties?["gate"]??.boolean, true)
         model.cameraChanged(center: .init(latitude: 0.0375, longitude: 0.0375), distance: 5_000)
     }
 
@@ -1107,29 +1116,6 @@ final class AirportPlanOwnershipTests: XCTestCase {
             id: 9, kind: .landside, name: "Terminal 4 Pick-Up B", levels: [], coordinates: [curb], isArea: false, subtype: "pickup")])
         XCTAssertEqual(places.map(\.mapLabel), ["Pick-Up B"])
         XCTAssertEqual(places.map(\.name), ["Terminal 4 Pick-Up B"], "the directory keeps the full name")
-    }
-
-    func testARepeatedNameIsNamedOnce() {
-        func kiosk(_ id: Int, _ longitude: Double) -> IndoorPOI {
-            IndoorPOI(id: "k\(id)", name: "Self-Service Check-in", category: .checkIn, level: 1,
-                      coordinate: .init(latitude: 40.644, longitude: longitude))
-        }
-        let near = IndoorViewModel.declutter([kiosk(1, -73.7800), kiosk(2, -73.7790)], cameraDistance: 400)
-        XCTAssertEqual(near.badges.map(\.id), ["k1"])
-        XCTAssertEqual(near.dots.map(\.id), ["k2"])
-        // A concourse apart at this zoom: both named.
-        let far = IndoorViewModel.declutter([kiosk(1, -73.7800), kiosk(2, -73.7700)], cameraDistance: 400)
-        XCTAssertEqual(far.badges.count, 2)
-    }
-
-    func testLongLabelsWrapRatherThanTruncate() {
-        // Ideal one-line width 160 pt: clamped to 110 and given the wrapped height.
-        let size = WrappingLabelLayout.size(ideal: CGSize(width: 160, height: 15),
-                                            wrapped: { width in CGSize(width: width, height: 30) }, maxWidth: 110)
-        XCTAssertEqual(size, CGSize(width: 110, height: 30))
-        let short = WrappingLabelLayout.size(ideal: CGSize(width: 60, height: 15),
-                                             wrapped: { _ in XCTFail("no wrap needed"); return .zero }, maxWidth: 110)
-        XCTAssertEqual(short, CGSize(width: 60, height: 15))
     }
 
     /// Offline, with an indoor-only download saved over a bundled airport cell: the bundle's

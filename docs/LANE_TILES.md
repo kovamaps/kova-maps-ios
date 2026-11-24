@@ -6,10 +6,14 @@ app fetches today from the free Overpass server, one request per junction
 files, so one download answers every junction in a 2 km square, with no shared server to time
 out. They are built by `supabase/imports/lanes_tile.py`.
 
-Status (2026-11-22): built for New York and Florida from Geofabrik's 2026-11-21 extracts
-(generation `g20261123T005328Z-f973af`) and checked. **The tiles are staged locally and pending publication.**
+Status (2026-11-24): **live** for New York, Florida and New Jersey, built from Geofabrik's
+2026-11-23 extracts (generation `g20261124T042215Z-688fd4`, 139,816 tagged ways in 10,073 tiles,
+23.0 MB; `fresh_until` 2027-01-07). New Jersey adds 19,680 tagged ways and 7,179 covered tiles;
+its boundary with New York through the Hudson and the harbour is still a strip of uncovered tiles
+(a tile is covered only inside one extract's boundary), so Overpass answers there.
 The iOS reader uses published tiles for usable lane rows and falls back to Overpass when
-a tile has no usable row. Tile-derived answers stay out of the persisted junction cache. Every figure and example below comes from that build.
+a tile has no usable row. Tile-derived answers stay out of the persisted junction cache. The
+figures and examples below come from the earlier NY and FL build (2026-11-22, not published).
 
 ## Where they live
 
@@ -274,8 +278,8 @@ What the numbers show:
 ```sh
 pip install osmium boto3        # boto3 recent enough to send If-Match / If-None-Match on put_object
 G=https://download.geofabrik.de/north-america/us
-for s in new-york florida; do curl -fLO $G/$s/$s-latest.osm.pbf -fLO $G/$s/$s-latest.osm.pbf.md5 -fLO $G/$s/$s.poly; done
-python supabase/imports/lanes_tile.py build out new-york-latest.osm.pbf florida-latest.osm.pbf
+for s in new-york florida new-jersey; do curl -fLO $G/$s/$s-latest.osm.pbf -fLO $G/$s/$s-latest.osm.pbf.md5 -fLO $G/$s/$s.poly; done
+python supabase/imports/lanes_tile.py build out new-york-latest.osm.pbf florida-latest.osm.pbf new-jersey-latest.osm.pbf
 rm *-latest.osm.pbf* *.poly                                 # upload reads only out/
 set -a; . ~/.kova-import/r2.env; set +a
 python supabase/imports/lanes_tile.py upload out --prune

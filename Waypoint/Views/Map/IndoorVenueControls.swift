@@ -1,115 +1,8 @@
 import MapboxMaps
 import SwiftUI
 
-/// The selected floor, drawn the way Apple Maps draws a venue: a lighter footprint, thin room
-/// outlines, category-coloured dots for most places, and icon badges with names for the ones
-/// people look for — food, shops, stations — plus yellow gate tags at airports.
-struct IndoorMapLayers: MapboxMaps.MapContent {
-    let features: [IndoorFeature]
-    /// Places with an icon and a name — already thinned to what fits (`IndoorViewModel.declutter`).
-    let badges: [IndoorPOI]
-    let dots: [IndoorPOI]
-    let isDark: Bool
-    var onSelect: @MainActor @Sendable (IndoorPOI) -> Void = { _ in }
-
-    private var areas: [IndoorFeature] {
-        // Big spaces first so rooms drawn on top of a concourse stay visible.
-        features.filter(\.isArea).sorted { Self.order($0.kind) < Self.order($1.kind) }
-    }
-    private var lines: [IndoorFeature] { features.filter { !$0.isArea && $0.coordinates.count > 1 } }
-    private var shownDots: [IndoorPOI] { Array(dots.filter { $0.category != .gate }.prefix(250)) }
-    /// Mapbox also hides badges that collide, so this only caps the work, not what's legible.
-    private var places: [IndoorPOI] { Array(badges.filter { $0.category != .gate }.prefix(120)) }
-    private var gates: [IndoorPOI] { Array(badges.filter { $0.category == .gate }.prefix(80)) }
-
-    var body: some MapboxMaps.MapContent {
-        let select = onSelect
-        PolygonAnnotationGroup(areas) { feature in
-            PolygonAnnotation(polygon: Polygon([feature.coordinates]))
-                .fillColor(fill(for: feature.kind))
-                .fillOutlineColor(outline)
-        }
-        // Unlit, like the route line: Standard's night lighting otherwise turns the floor plan
-        // nearly black.
-        .fillEmissiveStrength(1)
-        .slot(.top)
-
-        PolylineAnnotationGroup(lines) { feature in
-            PolylineAnnotation(lineCoordinates: feature.coordinates)
-                .lineColor(feature.kind == .stairs ? UIColor.systemOrange.withAlphaComponent(0.8) : outline)
-                .lineWidth(feature.kind == .wall ? 1 : 2)
-                .lineEmissiveStrength(1)
-        }
-        .lineCap(.round)
-        .slot(.top)
-
-        CircleAnnotationGroup(shownDots) { poi in
-            CircleAnnotation(centerCoordinate: poi.coordinate)
-                .circleColor(UIColor(IndoorPOIStyle.color(for: poi.category)))
-                .circleRadius(4.5)
-                .circleStrokeColor(UIColor.white.withAlphaComponent(0.85))
-                .circleStrokeWidth(1)
-                .onTapGesture { _ in
-                    Task { @MainActor in select(poi) }
-                    return true
-                }
-        }
-        .circleEmissiveStrength(1)
-        .slot(.top)
-
-        ForEvery(places) { poi in
-            MapViewAnnotation(coordinate: poi.coordinate) {
-                Button { select(poi) } label: { IndoorPOIBadge(poi: poi) }.buttonStyle(.plain)
-            }
-            .allowOverlap(false)
-            .priority(10)
-        }
-        ForEvery(gates) { poi in
-            MapViewAnnotation(coordinate: poi.coordinate) {
-                Button { select(poi) } label: { IndoorGateTag(name: poi.name, isFloorKnown: !poi.floors.isEmpty) }.buttonStyle(.plain)
-            }
-            .allowOverlap(false)
-            .priority(8)
-        }
-    }
-
-    private static func order(_ kind: IndoorFeature.Kind) -> Int {
-        switch kind {
-        case .footprint, .landside: -1
-        case .area: 0
-        case .corridor: 1
-        case .room: 2
-        case .shop, .amenity, .gate: 3
-        case .stairs, .wall: 4
-        }
-    }
-
-    /// Apple's venue palette: slate in dark mode, pale grey in light, corridors a step lighter
-    /// than the rooms that open off them.
-    private func fill(for kind: IndoorFeature.Kind) -> UIColor {
-        if isDark {
-            switch kind {
-            case .footprint: return UIColor(red: 0.34, green: 0.39, blue: 0.51, alpha: 0.95)
-            case .corridor: return UIColor(red: 0.47, green: 0.52, blue: 0.64, alpha: 0.95)
-            case .area: return UIColor(red: 0.40, green: 0.45, blue: 0.57, alpha: 0.95)
-            case .shop, .amenity: return UIColor(red: 0.36, green: 0.41, blue: 0.53, alpha: 0.95)
-            default: return UIColor(red: 0.37, green: 0.42, blue: 0.54, alpha: 0.95)
-            }
-        }
-        switch kind {
-        case .footprint: return UIColor(red: 0.95, green: 0.95, blue: 0.96, alpha: 0.97)
-        case .corridor: return UIColor(white: 0.99, alpha: 0.97)
-        case .area: return UIColor(red: 0.93, green: 0.93, blue: 0.95, alpha: 0.97)
-        case .shop, .amenity: return UIColor(red: 0.90, green: 0.90, blue: 0.92, alpha: 0.97)
-        default: return UIColor(red: 0.91, green: 0.91, blue: 0.93, alpha: 0.97)
-        }
-    }
-
-    private var outline: UIColor {
-        isDark ? UIColor(red: 0.62, green: 0.67, blue: 0.78, alpha: 1) : UIColor(white: 0.72, alpha: 1)
-    }
-}
-
+/// Category colours and glyphs for indoor places, shared by the plan's layers
+/// (`IndoorPlanLayers`), the directory and the directory's pick marker.
 enum IndoorPOIStyle {
     static func color(for category: IndoorPOI.Category) -> Color {
         switch category {
@@ -186,60 +79,6 @@ enum IndoorPOIStyle {
     }
 }
 
-/// Apple's place badge: a coloured disc with a white glyph, the name beside it in plain text with
-/// a halo, wrapping to a few short lines rather than running across the neighbours.
-struct IndoorPOIBadge: View {
-    let poi: IndoorPOI
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: IndoorPOIStyle.symbol(for: poi))
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 22, height: 22)
-                .background(IndoorPOIStyle.color(for: poi.category), in: Circle())
-                .overlay(Circle().stroke(.white.opacity(0.9), lineWidth: 1.5))
-                .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
-            WrappingLabelLayout(maxWidth: 110) {
-                Text(poi.mapLabel)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(3)
-                    .multilineTextAlignment(.leading)
-            }
-            .shadow(color: Color(.systemBackground), radius: 1.5)
-            .shadow(color: Color(.systemBackground), radius: 1.5)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(poi.name)
-    }
-}
-
-/// Sizes text for a map annotation: its own width up to `maxWidth`, then as many lines as that
-/// width needs. A map annotation measures its view with no size proposed, and `frame(maxWidth:)`
-/// then reports the one-line height of the clamped text, so "Terminal 4 Pick-Up B" was cut to
-/// "Terminal 4 Pick-…" on one line instead of wrapping.
-struct WrappingLabelLayout: Layout {
-    let maxWidth: CGFloat
-
-    static func size(ideal: CGSize, wrapped: (CGFloat) -> CGSize, maxWidth: CGFloat) -> CGSize {
-        let width = min(ideal.width, maxWidth)
-        return CGSize(width: width, height: width < ideal.width ? wrapped(width).height : ideal.height)
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard let text = subviews.first else { return .zero }
-        return Self.size(ideal: text.sizeThatFits(.unspecified),
-                         wrapped: { text.sizeThatFits(ProposedViewSize(width: $0, height: nil)) },
-                         maxWidth: maxWidth)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        subviews.first?.place(at: bounds.origin, anchor: .topLeading,
-                              proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
-    }
-}
-
 /// The place picked in a venue directory, marked where the camera lands: its name on a plate over
 /// a pin, above everything else, so a gate with no floor mapped is still found at a glance.
 struct DirectoryPickMarker: View {
@@ -267,29 +106,6 @@ struct DirectoryPickMarker: View {
     }
 }
 
-/// Airport gate tag — the yellow "B20" label.
-struct IndoorGateTag: View {
-    let name: String
-    /// A gate mapped without a floor shows on every floor, as an outlined tag rather than the
-    /// solid one, so it doesn't claim to be on the floor you're looking at.
-    var isFloorKnown = true
-
-    var body: some View {
-        Text(name)
-            .font(.system(size: 11, weight: .bold))
-            .foregroundStyle(isFloorKnown ? Color.black : IndoorPOIStyle.color(for: .gate))
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(isFloorKnown ? IndoorPOIStyle.color(for: .gate) : Color.black.opacity(0.55),
-                        in: RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4)
-                .strokeBorder(IndoorPOIStyle.color(for: .gate), style: StrokeStyle(lineWidth: 1, dash: isFloorKnown ? [] : [2, 2])))
-            .fixedSize()
-            .accessibilityLabel(name.hasPrefix("Gate") ? name : "Gate \(name)")
-            .accessibilityValue(isFloorKnown ? "" : "Floor not mapped")
-    }
-}
-
 /// Apple's floor control: one round button showing the current floor. Tapping it opens the
 /// floors as a column in place — highest on top — and picking one closes it again.
 struct IndoorFloorButton: View {
@@ -309,6 +125,7 @@ struct IndoorFloorButton: View {
                         let isSelected = level.value == selected
                         Button {
                             Haptics.select()
+                            stepDirection = (selected ?? level.value) > level.value ? -1 : 1
                             selected = level.value
                             isExpanded = false
                         } label: {
@@ -328,6 +145,8 @@ struct IndoorFloorButton: View {
                 }
                 .frame(width: 52, height: CGFloat(min(levels.count, 6)) * 46)
                 .defaultScrollAnchor(.bottom)
+                // Scrolling a tall venue's floors counts as using the list: it stays open.
+                .onScrollPhaseChange { _, _ in listTouches &+= 1 }
                 .padding(4)
                 .glassEffect(.regular, in: Capsule())
                 .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
@@ -339,19 +158,61 @@ struct IndoorFloorButton: View {
                     Text(currentLabel)
                         .font(.system(size: 17, weight: .semibold, design: .rounded))
                         .foregroundStyle(.primary)
+                        // The new floor's name rolls in, in step with the plan's cross-fade.
+                        .contentTransition(.numericText(countsDown: stepDirection < 0))
                         .frame(width: 48, height: 48)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: Circle())
+                // A swipe up or down on the button steps one floor without opening the list (high
+                // priority: the button's tap mustn't fire as well when the swipe ends on it).
+                .highPriorityGesture(DragGesture(minimumDistance: 14).onEnded { drag in
+                    guard abs(drag.translation.height) > abs(drag.translation.width) else { return }
+                    step(drag.translation.height < 0 ? 1 : -1)
+                })
                 .accessibilityLabel("Floor \(currentLabel)")
-                .accessibilityHint("Shows the other floors")
+                .accessibilityHint("Shows the other floors. Swipe up or down for the next floor.")
+                .accessibilityAdjustableAction { direction in
+                    switch direction {
+                    case .increment: step(1)
+                    case .decrement: step(-1)
+                    @unknown default: break
+                    }
+                }
                 .accessibilityIdentifier("indoorFloorButton")
             }
         }
-        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: isExpanded)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: isExpanded)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: selected)
         // A different venue, or leaving one, shouldn't reopen on a stale list.
         .onChange(of: levels) { _, _ in isExpanded = false }
+        // An open list nobody uses closes again, as Apple's does.
+        .task(id: "\(isExpanded)-\(listTouches)") {
+            guard isExpanded else { return }
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { isExpanded = false }
+        }
+    }
+
+    /// -1 after stepping down, 1 after stepping up: which way the label rolls.
+    @State private var stepDirection = 0
+    /// Bumped whenever the open list is scrolled, restarting its close-when-unused timer.
+    @State private var listTouches = 0
+
+    /// The next floor up (1) or down (-1) from the selected one, if there is one.
+    static func neighbour(of selected: Double?, in levels: [IndoorLevel], step: Int) -> Double? {
+        let values = levels.map(\.value).sorted()
+        guard let selected, let index = values.firstIndex(of: selected) else { return values.first }
+        let next = index + step
+        return values.indices.contains(next) ? values[next] : nil
+    }
+
+    private func step(_ direction: Int) {
+        guard let next = Self.neighbour(of: selected, in: levels, step: direction) else { return }
+        Haptics.select()
+        stepDirection = direction
+        selected = next
     }
 }
 

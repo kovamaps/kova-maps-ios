@@ -12,20 +12,45 @@ final class IndoorViewModel {
     /// A venue must have this much mapped nearby to be worth switching the map into indoor mode.
     nonisolated static let minimumFeatures = 8
 
-    private(set) var features: [IndoorFeature] = []
+    private(set) var features: [IndoorFeature] = [] {
+        didSet { planRevision &+= 1 }
+    }
     private(set) var levels: [IndoorLevel] = []
-    var selectedLevel: Double?
+    var selectedLevel: Double? {
+        didSet {
+            guard selectedLevel != oldValue else { return }
+            // A new venue starts on its floor with nothing fading out; within one, the floor
+            // just left cross-fades into the new one.
+            if oldValue == nil || selectedLevel == nil { planPhase = IndoorPlanLayers.Phase(current: selectedLevel) }
+            else { planPhase.show(selectedLevel) }
+        }
+    }
+    /// Which of the plan's two layer sets shows the selected floor (`IndoorPlanLayers.Phase`).
+    private(set) var planPhase = IndoorPlanLayers.Phase()
     /// Every place in the venue: Apple's (no floor) merged with OpenStreetMap's (with floors).
-    private(set) var pois: [IndoorPOI] = []
+    private(set) var pois: [IndoorPOI] = [] {
+        didSet { planRevision &+= 1 }
+    }
+    /// Bumped whenever the plan's shapes or places change, so `planContent` is built once per
+    /// change and not on every SwiftUI pass. Observed: a view reading the cached plan must still
+    /// redraw when Apple's places arrive after it.
+    private(set) var planRevision = 0
+    /// The same for the places around an airport.
+    private(set) var groundRevision = 0
+
+    nonisolated static let planPrefix = "kova-indoor"
+    nonisolated static let venuePrefix = "kova-venue"
+    nonisolated static let groundPrefix = "kova-ground"
+    @ObservationIgnored private var planCache: (revision: Int, content: IndoorPlanLayers.Content)?
+    @ObservationIgnored private var venuePlacesCache: (revision: Int, content: IndoorPlanLayers.Content)?
+    @ObservationIgnored private var groundCache: (revision: Int, content: IndoorPlanLayers.Content)?
     /// What the "Browse" button calls the venue — "Grand Central Terminal", "Terminal 4".
     private(set) var venueName: String?
     private(set) var venueCenter: CLLocationCoordinate2D?
     private var applePlaces: [IndoorPOI] = []
-    /// Not observed: it changes every frame of a pinch. `zoomStep` is the observed, coarse copy.
+    /// Not observed: it changes every frame of a pinch. Nothing drawn depends on it (the plan's
+    /// layers thin their own labels by zoom), so a zoom doesn't redraw SwiftUI.
     @ObservationIgnored private var cameraDistance = Double.greatestFiniteMagnitude
-    /// Camera distance rounded to steps of 1.4x, so labels re-declutter as you zoom without
-    /// redrawing the whole floor on every frame.
-    private(set) var zoomStep = 0
     /// The floor most of the venue is on — where places Apple gives no floor for are shown.
     private var mainLevel: Double?
     /// Mapped places with a floor inside a listed venue that has no outline of its own (a mall).
@@ -281,8 +306,10 @@ final class IndoorViewModel {
 
     /// Outside the terminals: garages and lots, rental cars, AirTrain and rail stations, bus
     /// stations, taxi ranks and pick-up curbs, from every loaded cell. Only airports show them
-    /// (`groundPlaceLabels`); a taxi rank on a city street isn't a venue's.
-    private(set) var groundPlaces: [IndoorPOI] = []
+    /// (`groundContent`, while `isNearAirport`); a taxi rank on a city street isn't a venue's.
+    private(set) var groundPlaces: [IndoorPOI] = [] {
+        didSet { groundRevision &+= 1 }
+    }
 
     /// Whether the camera is at an airport: listed, or found from Mapbox's terminal names.
     var isAtAirport: Bool { knownVenue?.isAirport ?? false }
@@ -296,15 +323,6 @@ final class IndoorViewModel {
     /// radius plus `groundReach` covers the camera centre.
     private(set) var nearbyAirport: KnownVenue?
     var isNearAirport: Bool { nearbyAirport != nil }
-
-    /// The airport's ground places, thinned like any other labels. Shown with or without a floor
-    /// plan: they're outside it, and they're what you look for arriving by car or train.
-    /// Stations included: while these draw, the style's own transit labels are off
-    /// (`MapboxMapSurface.hidesStyleTransitLabels`), so each stop is named once.
-    var groundPlaceLabels: (badges: [IndoorPOI], dots: [IndoorPOI]) {
-        guard isNearAirport else { return ([], []) }
-        return Self.declutter(groundPlaces, cameraDistance: zoomDistance)
-    }
 
     /// The directory: the terminal's places, plus how to get in and out at an airport.
     var directoryPOIs: [IndoorPOI] {
@@ -332,98 +350,48 @@ final class IndoorViewModel {
         return gates + others + ground.filter { listed.insert("\($0.category.rawValue)|\($0.name)").inserted }
     }
 
-    var visibleFeatures: [IndoorFeature] {
-        guard let selectedLevel else { return [] }
-        return features.filter {
-            $0.kind != .landside && ($0.kind == .footprint || $0.levels.contains(selectedLevel)) && $0.coordinates.count > 1
-        }
+    /// The venue's plan, every floor of it, as the map's layers draw it: built once per change of
+    /// shapes or places, then only filtered by floor (`IndoorPlanLayers`).
+    func planContent(isDark: Bool) -> IndoorPlanLayers.Content {
+        // An airport tints and names rooms differently, and can be recognised after the plan is set.
+        let revision = planRevision &* 4 &+ (isDark ? 1 : 0) &+ (isAtAirport ? 2 : 0)
+        if let planCache, planCache.revision == revision { return planCache.content }
+        let content = IndoorPlanLayers.content(features: features, pois: pois, isAirport: isAtAirport, isDark: isDark,
+                                               key: "\(venueID ?? 0)-\(revision)", prefix: Self.planPrefix)
+        planCache = (revision, content)
+        return content
     }
 
-    private var zoomDistance: Double { 100 * pow(1.4, Double(zoomStep)) }
+    /// A listed venue with no plan: its places on the map, with no floor to filter by.
+    func venuePlacesContent(isDark: Bool) -> IndoorPlanLayers.Content {
+        let revision = planRevision &* 4 &+ (isDark ? 1 : 0) &+ (isAtAirport ? 2 : 0)
+        if let venuePlacesCache, venuePlacesCache.revision == revision { return venuePlacesCache.content }
+        let content = IndoorPlanLayers.content(features: [], pois: pois, isAirport: isAtAirport,
+                                               isDark: isDark, key: "venue-\(revision)", prefix: Self.venuePrefix,
+                                               everyFloor: true)
+        venuePlacesCache = (revision, content)
+        return content
+    }
 
-    /// Places on the selected floor.
-    var visiblePOIs: [IndoorPOI] {
-        guard let selectedLevel else { return [] }
-        // Escalators, check-in desks and the like only appear once you're close, as in Apple
-        // Maps; from further out they're a grey speckle over the shops people are looking for.
-        let showsServices = zoomDistance < 320
-        return pois.filter {
-            // A gate mapped with no floor is still at its stand: its tag shows on every floor
-            // rather than vanishing from the plan.
-            ($0.floors.contains(selectedLevel) || ($0.category == .gate && $0.floors.isEmpty))
-                && (showsServices || !$0.category.isMinor)
-        }
+    /// Garages, stations, curbs and rental cars around an airport.
+    func groundContent(isDark: Bool) -> IndoorPlanLayers.Content {
+        let revision = groundRevision &* 2 &+ (isDark ? 1 : 0)
+        if let groundCache, groundCache.revision == revision { return groundCache.content }
+        let content = IndoorPlanLayers.content(features: [], pois: groundPlaces, isAirport: true, isDark: isDark,
+                                               key: "ground-\(revision)", prefix: Self.groundPrefix, everyFloor: true)
+        groundCache = (revision, content)
+        return content
+    }
+
+    /// The place a tap on the map's indoor layers picked, by its id.
+    func place(withID id: String) -> IndoorPOI? {
+        pois.first { $0.id == id } ?? groundPlaces.first { $0.id == id } ?? nearbyGates.first { $0.id == id }
     }
 
     /// A listed venue with no floor plan to draw (a mall, an outdoor district, a theme park, an
     /// airport Mapbox doesn't map): its shops, restaurants and rides go straight on the map, the
     /// way Apple Maps and Google Maps name every storefront once you're close.
     var drawsVenuePlaces: Bool { knownVenue != nil && !isShowing && !pois.isEmpty }
-
-    /// The same thinning as a floor plan's labels, with no floor to filter by.
-    var venuePlaceLabels: (badges: [IndoorPOI], dots: [IndoorPOI]) {
-        guard drawsVenuePlaces else { return ([], []) }
-        return Self.venueLabels(pois, cameraDistance: zoomDistance)
-    }
-
-    /// Names for what people come for; plain dots for services until you're close.
-    static func venueLabels(_ pois: [IndoorPOI], cameraDistance: Double) -> (badges: [IndoorPOI], dots: [IndoorPOI]) {
-        let showsServices = cameraDistance < 320
-        let shown = pois.filter { showsServices || !$0.category.isMinor }
-        return declutter(shown, cameraDistance: cameraDistance)
-    }
-
-    /// Which places get an icon and a name, and which are just a dot, at the current zoom.
-    var visibleLabels: (badges: [IndoorPOI], dots: [IndoorPOI]) {
-        Self.declutter(visiblePOIs, cameraDistance: zoomDistance)
-    }
-
-    /// Apple Maps shows every shop's name once you're close enough and thins them out as you pull
-    /// back, so names never pile on top of each other. Same here: the floor is cut into cells
-    /// about one label wide at this zoom, and each cell names one place — the rest become dots.
-    static func declutter(_ pois: [IndoorPOI], cameraDistance: Double) -> (badges: [IndoorPOI], dots: [IndoorPOI]) {
-        // A label is ~90pt wide; on a phone the screen spans roughly the camera distance in metres.
-        let cellWidth = max(6, cameraDistance * 0.2)
-        let cellHeight = cellWidth * 0.4
-        var taken = Set<String>()
-        var badges: [IndoorPOI] = [], dots: [IndoorPOI] = []
-        // The same name twice within about a screen is one label: two "Self-Service Check-in"
-        // kiosks a concourse apart name the second with a dot, not a repeat.
-        var named: [String: [MKMapPoint]] = [:]
-        let repeatReach = max(60, cameraDistance * 0.6)
-        // Shops and food first: they're what people browse a terminal for.
-        let ordered = pois.enumerated().sorted { a, b in
-            let pa = priority(a.element), pb = priority(b.element)
-            return pa == pb ? a.offset < b.offset : pa < pb
-        }.map(\.element)
-        for poi in ordered {
-            guard poi.category != .gate else { badges.append(poi); continue }
-            let point = MKMapPoint(poi.coordinate)
-            let metres = MKMapPointsPerMeterAtLatitude(poi.coordinate.latitude)
-            let column = Int((point.x / metres / cellWidth).rounded(.down))
-            let row = Int((point.y / metres / cellHeight).rounded(.down))
-            let nameKey = "\(poi.category.rawValue)|\(poi.mapLabel.lowercased())"
-            let repeated = named[nameKey, default: []].contains { $0.distance(to: point) < repeatReach }
-            if poi.isProminent || cameraDistance < 160, !repeated, taken.insert("\(row),\(column)").inserted {
-                badges.append(poi)
-                named[nameKey, default: []].append(point)
-            } else {
-                dots.append(poi)
-            }
-        }
-        return (badges, dots)
-    }
-
-    private static func priority(_ poi: IndoorPOI) -> Int {
-        let rank = switch poi.category {
-        case .food, .shop, .attraction, .lounge: poi.isProminent ? 0 : 2
-        case .transit, .security, .baggage, .checkIn, .ground, .parking: 1
-        case .restroom, .info: 3
-        default: 4
-        }
-        // Within a rank, a place known to be on this floor is named before one only guessed to be.
-        return rank * 2 + (poi.floorIsGuess ? 1 : 0)
-    }
 
     var currentLevel: IndoorLevel? { selectedLevel.map(IndoorLevel.init(value:)) }
 
@@ -446,11 +414,27 @@ final class IndoorViewModel {
         if airport != nearbyAirport { nearbyAirport = airport }
     }
 
+    @ObservationIgnored private var lastLiveUpdate = Date.distantPast
+    @ObservationIgnored private var lastLiveWasClose: Bool?
+
+    /// The camera mid-move (`MapboxMapSurface.onLiveCamera`): passed on a few times a second, and
+    /// at once when it crosses into or out of indoor range, so a venue comes up while you are
+    /// still zooming in, as Apple Maps does, and goes when you zoom out.
+    func cameraMoving(center: CLLocationCoordinate2D, distance: Double, now: Date = Date()) {
+        let isClose = distance <= Self.maxCameraDistance
+        let crossed = isClose != lastLiveWasClose
+        // Far out there is nothing to load or draw: only the crossing back in matters.
+        guard crossed || (isClose && now.timeIntervalSince(lastLiveUpdate) >= Self.liveCameraInterval) else { return }
+        lastLiveWasClose = isClose
+        lastLiveUpdate = now
+        cameraChanged(center: center, distance: distance)
+    }
+
+    nonisolated static let liveCameraInterval: TimeInterval = 0.3
+
     func cameraChanged(center: CLLocationCoordinate2D, distance: Double) {
         cameraDistance = distance
         updateKnownVenue(center: center, distance: distance)
-        let step = Int((log(max(distance, 1) / 100) / log(1.4)).rounded())
-        if step != zoomStep { zoomStep = step }
         latestCenter = center
         guard distance <= Self.maxCameraDistance else {
             loadGeneration += 1
