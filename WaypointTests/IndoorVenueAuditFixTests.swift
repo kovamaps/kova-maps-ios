@@ -240,6 +240,10 @@ final class IndoorVenueAuditFixTests: XCTestCase {
         XCTAssertEqual(IndoorPlaceReport.message(issue: .missing, venue: "JFK", place: nil, floorLabel: nil, missingName: "A\nplace: B"),
                        "[indoor] Missing place · JFK\nmissing: A place: B", "a pasted line break can't forge a field")
         XCTAssertLessThanOrEqual(report.message.count, FeedbackDraft.maxMessageLength)
+        let point = IndoorPOI(id: "osm:-123", name: "PIQ", category: .shop, level: 2,
+                              coordinate: CLLocationCoordinate2D(latitude: 40.7535, longitude: -74.0013))
+        XCTAssertTrue(IndoorPlaceReport.message(issue: .closed, venue: "Hudson Yards", place: point, floorLabel: "Level 2")
+            .contains("source: osm:-123 (Overture store point)"))
     }
 
     // MARK: Apple's places

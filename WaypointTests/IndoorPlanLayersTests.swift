@@ -197,6 +197,15 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(shape(content, 3).flatMap { property($0, "fill")?.string }, palette.plainRoom.fill)
     }
 
+    func testAPlaceOnAGuessedFloorDoesNotTintTheUnitUnderIt() {
+        let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
+        var guessed = place("Guess", .shop, at: 40.0001, -72.9999)
+        guessed.floorIsGuess = true
+        let content = IndoorPlanLayers.content(features: [room], pois: [guessed], isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(shape(content, 1).flatMap { property($0, "fill")?.string }, IndoorPlanPalette.light.plainRoom.fill)
+        XCTAssertTrue(content.places.isEmpty)
+    }
+
     func testAStoreBeatsARestroomPinForItsUnitsTint() {
         let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
         let (_, primary) = IndoorPlanLayers.placesInUnits(
@@ -246,6 +255,11 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertEqual(Set(IndoorPlanLayers.Tier.placementOrder), Set(IndoorPlanLayers.Tier.allCases), "every tier has a layer")
         // A store with no unit of its own (Hudson Yards) joins with the flagships.
         XCTAssertEqual(IndoorPlanLayers.Tier.of(place("Madewell", .shop, at: 40, -73)), .wanted)
+        // An airport's checkpoint, lounge or baggage hall in a small room still shows from afar.
+        for category in [IndoorPOI.Category.security, .lounge, .baggage, .checkIn] {
+            XCTAssertEqual(IndoorPlanLayers.Tier.of(place("Room", category, at: 40, -73), unitArea: 30), .wanted, "\(category)")
+        }
+        XCTAssertEqual(IndoorPlanLayers.Tier.of(place("Cart", .food, at: 40, -73), unitArea: 30), .kiosk)
     }
 
     func testPlacesOnAFloorWithNoUnitsGetDiscs() {

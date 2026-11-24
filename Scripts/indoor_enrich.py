@@ -250,7 +250,9 @@ def overture_names(elements, places, venue, within=lambda lat, lon: True):
     """{unit id: (name, gers id, basic_category)} for unnamed units an Overture place names."""
     units = floored_units(elements)
     rooms = [u for u in units if u["tags"].get("indoor") == "room" or "shop" in u["tags"]]
-    named = [(normal(e["tags"]["name"]), centre(e)) for e in elements if e["tags"].get("name")]
+    # OSM's own names only: a neighbouring venue's Overture names (in a shared cell) are not twins.
+    named = [(normal(e["tags"]["name"]), centre(e)) for e in elements
+             if e["tags"].get("name") and e["tags"].get("name:source") != "overture"]
     picks = collections.defaultdict(list)
     for gers, name, category, lat, lon, *_ in places:
         if not within(lat, lon):
@@ -284,8 +286,9 @@ FLOOR_WORDS = (("ground floor", 1), ("ground level", 1), ("street level", 1), ("
                ("uppr level", 2), ("third floor", 3))
 
 
-def stated_floor(text):
-    """StatedFloor.floor: the floor an address states, counted like the signs (1 = ground)."""
+def stated_floor(text, words=True):
+    """StatedFloor.floor: the floor an address states, counted like the signs (1 = ground).
+    `words=False` takes only a number ("Level 2", "2nd Floor"), not "Upper Level"."""
     if not text:
         return None
     lower = text.lower()
@@ -293,7 +296,7 @@ def stated_floor(text):
         m = pattern.search(lower)
         if m and 1 <= int(m.group(1)) <= 60:
             return int(m.group(1))
-    return next((n for w, n in FLOOR_WORDS if w in lower), None)
+    return next((n for w, n in FLOOR_WORDS if w in lower), None) if words else None
 
 
 def calibrated_offset(pairs):
@@ -338,12 +341,15 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=())
       floor 0 counts like its signs, and in one
       with a floor 0 the stated floor must pick one of the floors the units under it are on
       (Aventura's "Upper Level" over a floor-0 and a floor-1 unit: floor 1);
-    - and the floor must be one OSM's own places are on.
+    - and the floor must be one OSM's own places are on. A floor taken from the address also needs
+      the place inside the venue's own outline or a mapped unit (a circle takes in neighbours).
 
     A place whose floor nothing states is left out: Apple's search names it on the phone, and
     the directory lists it without a floor. Not a place OSM already maps by that name within
     TWIN_REACH, nor one pass 3 used to name a unit (`skip`).
     """
+    # Only what stands in the venue: a neighbour's floors or numbering say nothing about it.
+    elements = [e for e in elements if (c := centre(e)) and within(*c)]
     units = floored_units(elements)
     venue_floors = own_floors(elements)
     if not venue_floors:
@@ -351,6 +357,13 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=())
     shapes = [e for e in elements if e["type"] == "way" and len(e.get("geometry") or []) >= 4
               and e["geometry"][0] == e["geometry"][-1] and floors(e["tags"])
               and e["tags"].get("indoor") in ("room", "area", "corridor") and e["tags"].get("shop") != "mall"]
+    # The venue's own outlines (a mall, a station building): a venue's circle takes in its
+    # neighbours too (the Millennium Hilton beside the Oculus, whose restaurant's address says
+    # "3rd floor").
+    outlines = [e["geometry"] for e in elements if e["type"] == "way" and "indoor" not in e["tags"]
+                and len(e.get("geometry") or []) >= 4 and e["geometry"][0] == e["geometry"][-1]
+                and (e["tags"].get("shop") == "mall" or e["tags"].get("aeroway") == "terminal"
+                     or e["tags"].get("building") in ("train_station", "transportation"))]
     storeys = {int(e["tags"]["building:levels"]) for e in elements
                if e["tags"].get("shop") == "mall" and e["type"] != "node"
                and re.fullmatch(r"\d{1,2}", e["tags"].get("building:levels", "").strip())
@@ -383,8 +396,14 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=())
             continue
         under = {f for u in units if inside((lat, lon), u["geometry"]) for f in floors(u["tags"])}
         level, source = None, None
-        stated = stated_floor(rest[0] if rest else None)
+        address = rest[0] if rest else None
+        stated = stated_floor(address)
+        if stated is not None and not under and not any(inside((lat, lon), o) for o in outlines):
+            continue                # not in the venue's building: its floors aren't the venue's
         if stated is not None:
+            # "Upper Level" is the second floor only where there are two: a word stands alone in
+            # a two-floor venue, else the units under the spot must agree with it.
+            by_word = stated_floor(address, words=False) is None
             if offset is not None:
                 level = stated + offset
             elif 0 not in venue_floors:
@@ -394,7 +413,11 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=())
                 level = next(iter(picks)) if len(picks) == 1 else None
             if level is not None and under and level not in under:
                 level = None        # the address and the units under it disagree
-            source = "address" if level is not None else None
+            if level is not None and by_word and len(venue_floors) != 2 and level not in under:
+                level = None
+            if level is None:
+                continue            # a stated floor we can't read is not overruled by a unit
+            source = "address"
         if level is None and len(under) == 1 and floor_is_settled((lat, lon), next(iter(under)), shapes, venue_floors, storeys):
             level, source = next(iter(under)), "unit"
         if level is None or level not in venue_floors:
@@ -469,7 +492,7 @@ def save(rc, data):
 def place_points(data, points):
     """Writes pass 4's points into every cell whose box holds them (as the fetch writes an element
     into every cell it touches), once each, after the cell's OSM elements and in id order."""
-    for gers, label, category, lat, lon, level, source in points:
+    for gers, label, category, lat, lon, level, source, *_ in points:
         k, v = RETAIL[category]
         node = {"type": "node", "id": point_id(gers), "lat": round(lat, 6), "lon": round(lon, 6),
                 "tags": {"name": label, k: v, "level": level_text(level), "level:source": source,
@@ -487,14 +510,16 @@ def place_points(data, points):
         d["elements"] = rest + mine
 
 
-def enrich_cells(data, venue, is_airport, places, within=lambda lat, lon: True, add_points=True):
+def enrich_cells(data, venue, is_airport, places, within=lambda lat, lon: True, add_points=True, standalone=True,
+                 with_points=True):
     """Every pass over one venue's cells ({(row, col): cell JSON}, changed in place). `places` are
     `overture_places` rows, or None to leave names and points alone. Returns (gates, suspect,
     names, by_ways, points): what was added, the floored gates every neighbour disagrees with, the
     gates floored from their ways, and pass 4's points (written into the cells unless
     `add_points` is false: `enrich` writes every venue's at once, so two venues sharing a cell
-    can't undo each other's)."""
-    if places is not None and add_points:
+    can't undo each other's). `standalone=False`: `enrich` has already taken the earlier passes'
+    names and points out of every cell."""
+    if places is not None and add_points and standalone:
         strip_store_points(data, within)  # pass 4's points are worked out again below
     copies = collections.defaultdict(list)  # an element sits in every cell its bounds touch
     for d in data.values():
@@ -520,7 +545,8 @@ def enrich_cells(data, venue, is_airport, places, within=lambda lat, lon: True, 
             e["tags"]["level:inferred"] = "gates"
     names, points = {}, []
     if places is not None:
-        strip_overture_names(every)
+        if standalone:
+            strip_overture_names(every)
         names = overture_names(unique, places, venue, within)
         for uid, (label, gers, category) in names.items():
             for e in copies[("way", uid)]:
@@ -529,9 +555,9 @@ def enrich_cells(data, venue, is_airport, places, within=lambda lat, lon: True, 
                 if "shop" not in t and "amenity" not in t:
                     k, v = RETAIL[category]
                     t[k], t["overture:added"] = v, k
-        if not is_airport:
+        if not is_airport and with_points:
             used = {gers for _, gers, _ in names.values()}
-            points = store_points(unique, places, venue, within, skip=used)
+            points = [p + (venue,) for p in store_points(unique, places, venue, within, skip=used)]
             if add_points:
                 place_points(data, points)
     return gates, suspect, names, by_ways, points
@@ -541,21 +567,43 @@ def enrich(names=None, overture=True, overture_path=None, report=None):
     """Runs every pass over the named bundled areas (all when None); returns the changed cells' count.
 
     The cells are loaded once and shared: venues whose boxes overlap (Penn Station and Moynihan,
-    the Oculus and Brookfield Place) see one copy of a cell. Pass 4's points are taken out of every
-    cell first, worked out per venue, and written back together, so the result doesn't depend on
-    the order the venues run in."""
-    chosen = {n: a for n, a in areas().items() if not names or n in names}
+    the Oculus and Brookfield Place) see one copy of a cell, and with Overture every venue sharing
+    a cell with a chosen one runs too. Pass 3's names and pass 4's points are taken out of every
+    cell first; then every venue's passes 1-3 run, then every venue's pass 4 (so a neighbour's
+    names are all in place), and the points are written back together. A subset run writes what
+    a full run does, in any order."""
+    every_area = areas()
+    chosen = {n: a for n, a in every_area.items() if not names or n in names}
+    if overture:
+        while True:
+            cells = {rc for c, *_ in chosen.values() for rc in c}
+            more = {n: a for n, a in every_area.items() if n not in chosen and cells & set(a[0])}
+            if not more:
+                break
+            chosen.update(more)
     data = load(sorted({rc for cells, *_ in chosen.values() for rc in cells}))
     before = {rc: json.dumps(d, sort_keys=True) for rc, d in data.items()}
     if overture:
         for cells, box, test, is_airport in chosen.values():
             if not is_airport:
                 strip_store_points(data, test)
-    every_point = []
-    for name, (cells, box, test, is_airport) in chosen.items():
+        strip_overture_names([e for d in data.values() for e in d["elements"]])
+    results, every_point = {}, []
+    for name, (cells, box, test, is_airport) in sorted(chosen.items()):
         mine = {rc: data[rc] for rc in cells if rc in data}
         places = overture_places(box, overture_path) if overture else None
-        gates, suspect, added, by_ways, points = enrich_cells(mine, name, is_airport, places, test, add_points=False)
+        results[name] = (places,) + enrich_cells(mine, name, is_airport, places, test, add_points=False,
+                                                 standalone=not overture, with_points=False)
+    # Pass 4 after every venue's names: a unit any venue named from Overture is not a point too.
+    used = {e["tags"]["ref:overture"] for d in data.values() for e in d["elements"]
+            if e["type"] == "way" and e["tags"].get("name:source") == "overture"}
+    for name, (cells, box, test, is_airport) in sorted(chosen.items()):
+        places, gates, suspect, added, by_ways, _ = results[name]
+        points = []
+        if places is not None and not is_airport:
+            mine = {rc: data[rc] for rc in cells if rc in data}
+            unique = list({(e["type"], e["id"]): e for d in mine.values() for e in d["elements"]}.values())
+            points = [p + (name,) for p in store_points(unique, places, name, test, skip=used)]
         every_point += points
         print(f"{name}: {len(by_ways)} gates floored from their ways, {len(gates)} from neighbours, {len(added)} units named from Overture, "
               f"{len(points)} store points ({sum(p[6] == 'address' for p in points)} by address)")
@@ -568,7 +616,9 @@ def enrich(names=None, overture=True, overture_path=None, report=None):
                             "units_named": {str(k): v[0] for k, v in sorted(added.items())},
                             "store_points": [{"name": p[1], "level": p[5], "source": p[6], "ref:overture": p[0]} for p in points]}
     if overture:
-        place_points(data, every_point)
+        # Two overlapping venues can find one place (named or floored a little differently): the
+        # venue first by name keeps it.
+        place_points(data, sorted(every_point, key=lambda p: (p[0], p[-1])))
     changed = sum(save(rc, d) for rc, d in data.items() if json.dumps(d, sort_keys=True) != before[rc])
     print(f"{changed} cells changed")
     return changed

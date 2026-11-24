@@ -211,7 +211,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
 
     /// When a place's icon and name join the map, as Apple's do: the anchors (a department store,
     /// a big food hall) from afar, then the stores by the size of their unit (a flagship, then a
-    /// row of shopfronts, then the kiosks), with restrooms and information and then services and
+    /// row of shopfronts, then the kiosks; only shops and eateries step by size), with restrooms and information and then services and
     /// lifts once you're close. By zoom 18 every tier is in, and collisions alone thin the names,
     /// so zooming to 19–20 names every unit that has room. A place with no unit of its own (a
     /// mall mapped without units, Hudson Yards) joins with the flagships.
@@ -249,6 +249,9 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 let anchors: Set<IndoorPOI.Category> = [.shop, .food, .attraction, .lounge]
                 guard let unitArea else { return .wanted }
                 if unitArea >= anchorArea, anchors.contains(poi.category) { return .anchor }
+                // Only stores and eateries wait by size: a checkpoint, a baggage hall or a lounge
+                // mapped as a small room is still what a traveller looks for from afar.
+                guard [.shop, .food].contains(poi.category) else { return .wanted }
                 if unitArea < kioskArea { return .kiosk }
                 return unitArea < shopfrontArea ? .shopfront : .wanted
             }

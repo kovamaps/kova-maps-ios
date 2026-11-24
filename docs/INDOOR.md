@@ -445,7 +445,8 @@ heavier edge. Light and dark palettes are `IndoorPlanPalette`.
 Places are one symbol layer per zoom tier, so Mapbox places and collides them on the GPU:
 anchors (a store in a unit of 1,800 m² or more) from zoom 15, then what people come for by the
 size of their own unit: 400 m² and up, or no unit of its own, from 15.9; shopfronts (60–400 m²)
-from 16.6; kiosks from 17.2. Restrooms and information join from 17, services and lifts from 18
+from 16.6; kiosks from 17.2 (only shops and eateries step by size; a checkpoint or lounge in a
+small room joins at 15.9). Restrooms and information join from 17, services and lifts from 18
 (`IndoorPlanLayers.Tier`). Within a layer
 `symbol-sort-key` places prominent places before the rest and a known floor before a guessed one;
 gate tags are their own layer, placed first. A room, corridor or place with no floor is left off

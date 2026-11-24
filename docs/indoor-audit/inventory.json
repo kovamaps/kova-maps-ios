@@ -8697,14 +8697,15 @@
    "counts": {
     "footprint": 1,
     "landside": 5,
-    "shop": 91,
-    "shop_named": 91,
+    "shop": 92,
+    "shop_named": 92,
     "food": 13,
-    "food_named": 13
+    "food_named": 13,
+    "overture_named": 1
    },
    "per_level": {
     "1.0": {
-     "shop": 26,
+     "shop": 27,
      "food": 3
     },
     "2.0": {
@@ -10239,15 +10240,14 @@
     "footprint": 2,
     "room": 1,
     "landside": 10,
-    "food": 83,
-    "food_named": 83,
-    "shop": 56,
-    "shop_named": 54,
+    "food": 79,
+    "food_named": 79,
+    "shop": 53,
+    "shop_named": 51,
     "amenity": 6,
     "amenity_named": 4,
     "restroom": 2,
-    "elevator": 2,
-    "overture_named": 7
+    "elevator": 2
    },
    "per_level": {
     "-1.0": {
@@ -10255,7 +10255,7 @@
      "shop": 2
     },
     "0.0": {
-     "food": 47,
+     "food": 44,
      "shop": 46,
      "amenity": 3,
      "restroom": 1,
@@ -10264,14 +10264,14 @@
     "1.0": {
      "food": 9,
      "amenity": 3,
-     "shop": 10,
+     "shop": 8,
      "restroom": 1,
      "elevator": 1
     },
     "2.0": {
-     "food": 6,
+     "food": 5,
      "elevator": 1,
-     "shop": 2
+     "shop": 1
     },
     "4.0": {
      "food": 1
@@ -10830,14 +10830,13 @@
    "counts": {
     "footprint": 5,
     "landside": 7,
-    "food": 66,
-    "food_named": 66,
-    "shop": 54,
-    "shop_named": 52,
+    "food": 62,
+    "food_named": 62,
+    "shop": 51,
+    "shop_named": 49,
     "elevator": 1,
     "amenity": 7,
     "amenity_named": 6,
-    "overture_named": 7,
     "restroom": 3
    },
    "per_level": {
@@ -10846,7 +10845,7 @@
      "shop": 2
     },
     "0.0": {
-     "food": 28,
+     "food": 25,
      "shop": 42,
      "elevator": 1,
      "amenity": 4,
@@ -10854,15 +10853,15 @@
     },
     "1.0": {
      "food": 9,
-     "shop": 11,
+     "shop": 9,
      "elevator": 1,
      "amenity": 3,
      "restroom": 1
     },
     "2.0": {
-     "food": 9,
+     "food": 8,
      "elevator": 1,
-     "shop": 6,
+     "shop": 5,
      "restroom": 1
     },
     "3.0": {
@@ -12914,11 +12913,11 @@
     "food": 6,
     "food_named": 6,
     "elevator": 1,
-    "shop": 13,
-    "shop_named": 13,
+    "shop": 12,
+    "shop_named": 12,
     "amenity": 2,
     "amenity_named": 2,
-    "overture_named": 4
+    "overture_named": 3
    },
    "per_level": {
     "-1.0": {
@@ -12941,7 +12940,7 @@
      "shop": 2
     },
     "4.0": {
-     "shop": 3,
+     "shop": 2,
      "food": 1
     },
     "8.0": {

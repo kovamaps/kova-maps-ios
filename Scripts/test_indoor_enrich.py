@@ -164,8 +164,6 @@ class OvertureNames(unittest.TestCase):
         self.assertEqual(en.clean_name("Salt & Straw - Portland", "SEA"), "Salt & Straw - Portland")
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class StorePoints(unittest.TestCase):
@@ -173,6 +171,10 @@ class StorePoints(unittest.TestCase):
 
     def place(self, lat, lon, name="Zumiez", address=None, gers="g-1", category="fashion_and_apparel_store"):
         return (gers, name, category, lat, lon, address)
+
+    def mall(self):
+        """The venue's outline, around every test place."""
+        return square(39, 39.99, -73.02, size=0.04, shop="mall")
 
     def shop(self, i, level, lat=40.01, lon=-73.01):
         return {"type": "node", "id": i, "lat": lat, "lon": lon, "tags": {"shop": "clothes", "name": f"S{i}", "level": level}}
@@ -209,7 +211,7 @@ class StorePoints(unittest.TestCase):
 
     def test_a_numbered_floor_needs_the_venues_numbering_settled(self):
         # Hudson Yards: floors 0-4 and no units; "2nd Floor" is floor 1 or 2 depending on numbering.
-        osm = [self.shop(i, lv) for i, lv in enumerate(["0", "1", "2", "3"], 1)]
+        osm = [self.shop(i, lv) for i, lv in enumerate(["0", "1", "2", "3"], 1)] + [self.mall()]
         p = self.place(40.0, -73.0, "Madewell", "20 Hudson Yards Suite RU225 2nd Floor")
         self.assertEqual(en.store_points(osm, [p], "Hudson Yards"), [])
         signs = [{"type": "node", "id": 90 + i, "lat": 40.02, "lon": -73.02,
@@ -221,7 +223,7 @@ class StorePoints(unittest.TestCase):
 
     def test_twins_and_repeats_are_left_out(self):
         # A venue numbered from 1, like its signs: "Level 2" is floor 2.
-        osm = [self.shop(1, "1"), self.shop(2, "2"),
+        osm = [self.mall(), self.shop(1, "1"), self.shop(2, "2"),
                {"type": "node", "id": 3, "lat": 40.0001, "lon": -73.0, "tags": {"shop": "clothes", "name": "Madewell", "level": "2"}}]
         twin = self.place(40.0, -73.0, "Madewell", "Level 2")
         self.assertEqual(en.store_points(osm, [twin], "X"), [])
@@ -245,3 +247,49 @@ class StorePoints(unittest.TestCase):
         self.assertEqual(len(data[rc]["elements"]), 2, "another venue's points stay")
         en.strip_store_points(data)
         self.assertEqual(data[rc]["elements"], [self.shop(1, "0")])
+
+    def test_an_address_the_units_contradict_is_not_overruled_by_them(self):
+        # A floor-0 shop under a floor-1 corridor: the unit rule alone says 0, the address says
+        # otherwise, so nothing says which.
+        shop = square(10, 40.0, -73.0, indoor="room", level="0")
+        corridor = square(20, 39.9999, -73.0001, size=0.0003, indoor="corridor", level="1")
+        for address in ("Upper Level", "Level 3"):
+            self.assertEqual(en.store_points([shop, corridor], [self.place(40.00005, -72.99995, address=address)], "X"), [], address)
+
+    def test_upper_level_alone_needs_a_two_floor_venue(self):
+        # Numbered from 1 with three floors and no units: "Upper Level" could be 2 or 3.
+        three = [self.shop(i, lv) for i, lv in enumerate(["1", "2", "3"], 1)] + [self.mall()]
+        self.assertEqual(en.store_points(three, [self.place(40.0, -73.0, address="Upper Level")], "X"), [])
+        two = [self.shop(i, lv) for i, lv in enumerate(["1", "2"], 1)] + [self.mall()]
+        self.assertEqual([x[5] for x in en.store_points(two, [self.place(40.0, -73.0, address="Upper Level")], "X")], [2.0])
+
+    def test_only_the_venues_own_elements_count(self):
+        # Signs' numbers outside the venue's circle don't settle its numbering.
+        osm = [self.shop(i, lv) for i, lv in enumerate(["0", "1", "2", "3"], 1)] + [self.mall()]
+        signs = [{"type": "node", "id": 90 + i, "lat": 41.0, "lon": -73.02,
+                  "tags": {"amenity": "theatre", "indoor": "room", "level": lv, "level:ref": lv}} for i, lv in enumerate(["2", "3"])]
+        p = self.place(40.0, -73.0, "Madewell", "2nd Floor")
+        near = lambda lat, lon: lat < 40.5
+        self.assertEqual(en.store_points(osm + signs, [p], "X", within=near), [])
+        self.assertEqual([x[5] for x in en.store_points(osm + signs, [p], "X")], [2.0], "inside the venue they would")
+
+    def test_an_address_counts_only_inside_the_venues_building(self):
+        # The Oculus's circle takes in the hotel beside it, whose restaurant says "3rd floor".
+        osm = [self.shop(i, lv) for i, lv in enumerate(["1", "2", "3"], 1)]
+        mall = square(30, 40.0, -73.0, size=0.001, shop="mall")
+        inside = self.place(40.0005, -72.9995, "PIQ", "Level 2")
+        outside = self.place(40.003, -72.9995, "Church & Dey", "3rd floor", gers="g-2")
+        self.assertEqual([x[1] for x in en.store_points(osm + [mall], [inside, outside], "X")], ["PIQ"])
+
+    def test_a_mall_outline_with_levels_is_not_a_unit(self):
+        # Aventura's outline carries level=0;1;2; counted as a unit, every spot looked three floors deep.
+        mall = square(30, 39.99, -73.01, size=0.03, shop="mall", building="yes", level="0;1;2")
+        room = square(10, 40.0, -73.0, indoor="room", level="1")
+        anchor = square(11, 40.001, -73.0, indoor="room", level="0;1", building="yes", shop="department_store")
+        self.assertEqual({u["id"] for u in en.floored_units([mall, room, anchor])}, {10, 11})
+        self.assertEqual(en.overture_names([mall, room], [("g", "Zumiez", "fashion_and_apparel_store", 40.00005, -72.99995)], "X"),
+                         {10: ("Zumiez", "g", "fashion_and_apparel_store")})
+
+
+if __name__ == "__main__":
+    unittest.main()

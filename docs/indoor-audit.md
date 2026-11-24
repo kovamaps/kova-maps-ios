@@ -31,7 +31,7 @@ last report; `TEST_RUNNER_INDOOR_AUDIT_DEPTH` sets how often a full answer is sp
 |---|---|---|---|
 | OpenStreetMap indoor tagging (bundled cells, CDN, Overpass) | Outlines, rooms, gates, stores with `level` | Yes | ODbL, credited in the directory footer |
 | Mapbox `indoor-v3` tiles | The drawn plan at airports Mapbox maps (JFK, LGA, EWR, MCO, ATL, LAX, ORD, MIA, DFW, TPA, and seen at SFO, BOS) | Yes | Mapbox terms (the app's Mapbox account) |
-| Overture Maps Places (bundle and CDN, via `Scripts/indoor_enrich.py`) | Names for unnamed OSM shop units only | **No** | Per record: CDLA-Permissive-2.0, Apache-2.0 (Foursquare OS Places) or CC0-1.0 (AllThePlaces); others skipped (section 8) |
+| Overture Maps Places (bundle and CDN, via `Scripts/indoor_enrich.py`) | Names for unnamed OSM shop units; in malls and stations, store points on a floor the address or the units under them state (section 11) | **No** field | Per record: CDLA-Permissive-2.0, Apache-2.0 (Foursquare OS Places) or CC0-1.0 (AllThePlaces); others skipped (section 8) |
 | Apple MapKit points-of-interest search (at run time, on the phone) | Names and positions of places in the directory | **No** (only when an address says "Level 2") | MapKit terms: shown in the app, not stored |
 
 So Apple Maps is the reference for **which places exist and where they stand**, not for floors:
@@ -1224,16 +1224,22 @@ Louis Vuitton. Sources looked at, and what each could give (nothing from Apple s
 
 - **`indoor_enrich.py` pass 4, store points** (malls and stations, not airports): Overture's shops
   and eateries (same licence, status, confidence and category rules as pass 3) become points,
-  only on a floor something real states: the **address** in the venue's own numbering (settled by
-  Overture–OSM twins or OSM's own `level:ref`; unsettled with a floor 0, the stated floor must pick
-  one of the floors of the units under it), or **the unit** it stands in when every other floor
-  mapped within 50 m is mapped at that spot as corridor or open area. A venue mapped on one floor
+  only on a floor something real states. One source is the **address**, read in the venue's own
+  numbering. That numbering is settled by Overture–OSM twins or OSM's own `level:ref` inside the
+  venue's circle. Where it isn't settled and the venue has a floor 0, the stated floor must pick
+  one of the floors of the units under it. The place must also stand inside the venue's outline
+  or a mapped unit, since a circle takes in the buildings next door. "Upper/Lower Level" counts
+  alone only in a two-floor venue. An address the units under it contradict leaves the place out;
+  the unit rule doesn't overrule it. The other source is **the unit** the place stands in, when
+  every other floor mapped within 50 m is mapped at that spot as corridor or open area. A venue mapped on one floor
   counts only if its outline says `building:levels=1`; Altamonte (2) and Gurnee Mills (3) don't,
   so a store over a ground-floor unit there could be upstairs and is left out. Everything else
   is left out, with no guessed floors. Added as nodes with a stable negative id, `level:source`,
-  `name:source=overture`, `ref:overture`. All venues' points are stripped and written together, so
-  overlapping venues (Penn Station and Moynihan) give the same cells in any order; two runs in a
-  row change nothing.
+  `name:source=overture`, `ref:overture`. Place reports call them "Overture store point".
+  `enrich()` widens any run to every venue sharing a cell with it. It strips pass 3's names and
+  pass 4's points once, runs passes 1–3 for every venue, then pass 4, and writes the points
+  together: a place two venues find goes to the first by name. A subset run (the fetch's)
+  therefore writes the same cells as a full run, and a second run changes nothing (both checked).
 - **Pass 3 fix**: Aventura's `shop=mall` outline carries `level=0;1;2`, and was counted as a unit,
   so every spot in the mall looked three floors deep and no unit was ever named. Mall outlines
   and buildings without `indoor` are no longer units: Aventura gains 5 named units (Zumiez,
@@ -1242,15 +1248,19 @@ Louis Vuitton. Sources looked at, and what each could give (nothing from Apple s
   one-place-per-unit rule leaves it unnamed.
 - **`level:ref` and `building:levels`** are now kept in the cells (for the numbering and the
   one-storey check). Cells pick them up as they are refreshed; Hudson Yards, Altamonte Mall and
-  Gurnee Mills were refreshed now. Hudson Yards' numbering is settled by The Shed's three
-  `level:ref` tags (6, 8, 2 on levels 6, 8, 2): levels match the signs.
+  Gurnee Mills were refreshed now. Hudson Yards' numbering is settled by The Shed's `level:ref`
+  tags inside the venue's circle (2 and 8, on levels 2 and 8): levels match the signs. This is a
+  neighbouring building's tagging, so it's thin evidence. The stores agree with it: OSM has
+  Fendi, Louis Vuitton and Kenzo on 1 (Plaza Level, "Level 1" on the signs) and Mercado Little
+  Spain on 0.
 - **Guessed floors stay off the plan** (`IndoorPlanLayers.content`): an Apple place nothing
   floors (the main-floor fallback, `floorIsGuess`) is in the directory with no floor but no
   longer drawn on the main floor or tinting a unit there. At Hudson Yards these were most of
   floor 1 (Madewell, whose address says "2nd Floor", among them).
 - **Names join by unit size** (`IndoorPlanLayers.Tier`): anchors from z15, stores in units of
   400 m² and up (or with no unit, as at Hudson Yards) from 15.9, shopfronts from 16.6, kiosks from
-  17.2; restrooms 17, services 18.
+  17.2; restrooms 17, services 18. Only shops and eateries step by size: an airport's checkpoint,
+  lounge or baggage hall in a small room still joins at 15.9.
 - `-WaypointNoApplePlaces YES` (debug builds): no Apple search, to see what the bundle alone names.
 
 ### Before and after
@@ -1268,13 +1278,13 @@ every floor), for the 10 largest bundled malls by published leasable area, and H
 | Roosevelt Field | 218 | 218 | — |
 | Tysons Corner Center | 210 | 210 | — |
 | Ala Moana Center | 140 | 140 | — |
-| Westfield Valley Fair | 272 | 273 | 1 by address |
+| Westfield Valley Fair | 272 | 273 | 2 by address (one is a store OSM already names on that floor elsewhere) |
 | Gurnee Mills | 167 | 167 | — (one floor mapped, 3-storey outline) |
-| Hudson Yards | 15 | 19 | 4 by address: Madewell 2, PIQ 2, Moschino 1, Beyond the Edge 4 |
+| Hudson Yards | 15 | 18 | 3 by address: Madewell 2, PIQ 2, Moschino 1 |
 
-All venues: +47 stores. Others that gained: International Market Place and Royal Hawaiian Center
-+7 (the same 7 by address, their boxes overlap), Boise Towne Square +3, Chandler Fashion Center
-and Walden Galleria +2. The other big malls already name most of their stores from OSM, and
+All venues: +32 stores. Others that gained: Boise Towne Square +3, Chandler Fashion Center,
+Walden Galleria and Woodland Hills +2, Bellevue Square, Staten Island Mall and Chicago Union
+Station +1. The other big malls already name most of their stores from OSM, and
 Overture's extra stores there stand over stacked units or unmapped floors.
 
 **What this does not fix.** Aventura still names only 24 of its ~300 stores before Apple
@@ -1287,3 +1297,11 @@ back: it left Aventura's upper floor with two names after 15 s, as nearly every 
 stands over two units. Apple's room and neighbour rules are unchanged, so an Apple place over
 stacked units still takes the smallest unit's floor, and at Hudson Yards the nearest store's
 within 25 m (H&M, mapped on 3 and 4 in OSM, can show on 2).
+
+**Before copying these scripts into `waypoint-site`** (its `indoor/refresh-job` branch, not
+changed here): its `build_indoor_plans.py` unpacks 3 values from `enrich_cells`, which returned 4
+before this branch and 5 now, so a verbatim copy would make every venue's enrichment fail into its
+warning. Call `enrich()` per batch instead (it widens to overlapping venues and writes points
+together), or take `enrich_cells(...)[2]` and run it with `add_points=True`. Its Overture cache
+key (release and box) also needs a schema version: cached rows have no address column, so no
+address-based points would appear until the release changes.
