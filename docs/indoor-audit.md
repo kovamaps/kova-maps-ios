@@ -1087,3 +1087,120 @@ the frame rate itself is still to be checked on the phone.
 17. **One of the new airports, malls or stations** (Tysons Corner, SAN, Denver Union Station): "Browse …"
     appears and the plan draws, or Mapbox's does where it has one.
 18. **Profile → About → Acknowledgements → Map Data Licences**: the Apache-2.0 text is complete.
+
+## 10. More venues (2026-11-24, branch `indoor/more-venues`)
+
+Every remaining large and medium US hub airport whose terminals OSM maps inside (plus BOI, TUS,
+TUL, BHM, MHT), the biggest US malls with 20+ named stores on floors inside a `shop=mall` outline,
+and five stations whose outline holds shops or services on floors. Fetched with
+`fetch_indoor_venues.py --osm-api --no-overture`, then `indoor_enrich.py` with Overture for store
+names (12 units named). OSM and Overture only: nothing from Apple Maps is stored.
+
+- **24 airports**: PHL, CLT, MDW, STL, PIT, IND, SJU, CMH, HOU, SDF, ABQ, BOI, TUS, TUL, DAL, BHM,
+  MHT, OAK, SAT, MSY, MKE, CVG, ONT, BDL. Listed with `hasMapboxPlan: false`, like section 9's.
+  Several are mostly gates and terminal outlines with almost no shops mapped (PHL, TUL, DAL,
+  OAK, MSY, BDL, SAT, MKE, CVG), and at MDW, STL, PIT, OAK, SAT, MSY, MKE, CVG and ONT no gate
+  has a floor yet. ABQ's and SJU's boxes take in
+  an FBO tagged `aeroway=terminal`, so their radii are a little wide.
+- **54 malls**, from Westfield Southcenter and Gurnee Mills to Dayton Mall (`MALLS` in the fetch
+  script), including Galleria Dallas, now that it has 90+ floored stores.
+- **5 stations**: Salesforce Transit Center, Chicago Union Station, South Station, North Station,
+  Back Bay Station.
+
+Royal Hawaiian Center and International Market Place sit 260 m apart: both are centred on their
+own `shop=mall` outline with radii that keep each outline resolving to its own venue
+(`KnownVenueTests`). Their shop counts below are per fetch box, which overlap, so both include
+some of the other's (and Waikiki Shopping Plaza's) stores. Back Bay Station's circle (140 m) overlaps
+Prudential Center's, so the Dartmouth Street side of Copley Place (about 14%) now resolves to
+Back Bay; both venues' own outlines still resolve to themselves. Before applying the seed, check the
+live `venues` table for admin-added rows with the same generic short names (Mayfair, Washington
+Square, Eastridge, Back Bay): `on conflict (short_name)` overwrites them.
+
+All are in `KnownVenue.bundled` and the `venues` seed. The bundle is now 1,245 cells, 43 MB
+(741 cells, 31 MB before); 26 of the new cells hold no elements.
+
+| Venue | Kind | Gates (with floor) | Shops + food | Floors |
+|---|---|---|---|---|
+| PHL | airport | 127 (43) | 0 | 1, 2 |
+| CLT | airport | 124 (90) | 8 | 1, 2 |
+| MDW | airport | 43 (0) | 32 | 0, 1, 2 |
+| STL | airport | 54 (0) | 25 | 0, 1 |
+| PIT | airport | 56 (0) | 18 | 1, 2, 3 |
+| IND | airport | 40 (40) | 5 | 0, 1, 2 |
+| SJU | airport | 35 (29) | 32 | 2, 3 |
+| CMH | airport | 34 (34) | 7 | 1 |
+| HOU | airport | 30 (30) | 18 | 1, 2 |
+| SDF | airport | 23 (23) | 51 | 0, 1, 2, 3 |
+| ABQ | airport | 24 (2) | 21 | B1, 0, 1, 2, 3 |
+| BOI | airport | 23 (2) | 10 | 0, 1, 2 |
+| TUS | airport | 21 (1) | 14 | 0, 1 |
+| TUL | airport | 22 (11) | 0 | 1 |
+| DAL | airport | 20 (20) | 1 | 1 |
+| BHM | airport | 19 (19) | 15 | 0, 1 |
+| MHT | airport | 14 (14) | 15 | 2 |
+| OAK | airport | 29 (0) | 0 | 0, 1 |
+| SAT | airport | 28 (0) | 0 | B1, 0, 1, 2 |
+| MSY | airport | 35 (0) | 1 | 0 |
+| MKE | airport | 48 (0) | 0 | 2 |
+| CVG | airport | 47 (0) | 0 | 0, 1, 2 |
+| ONT | airport | 27 (0) | 5 | 1 |
+| BDL | airport | 22 (22) | 1 | 1 |
+| Westfield Southcenter | mall | — | 171 | B1, 0, 1, 2 |
+| Gurnee Mills | mall | — | 163 | 0 |
+| The Shops at Santa Anita | mall | — | 172 | 0, 1 |
+| Easton Town Center | mall | — | 157 | 0, 1, 2, 3 |
+| Westfield Galleria at Roseville | mall | — | 138 | 0, 1, 2 |
+| Fashion Outlets of Chicago | mall | — | 128 | 0, 1, 2 |
+| Twelve Oaks Mall | mall | — | 159 | 0, 1, 2 |
+| The Mall at Green Hills | mall | — | 121 | 0, 1 |
+| Chandler Fashion Center | mall | — | 118 | 1, 2 |
+| Perimeter Mall | mall | — | 115 | 0, 1 |
+| Memorial City Mall | mall | — | 115 | 0, 1 |
+| Mayfair | mall | — | 111 | B1, 0, 1 |
+| Jordan Creek Town Center | mall | — | 113 | 1, 2 |
+| Washington Square | mall | — | 134 | 0, 1 |
+| Galleria Dallas | mall | — | 104 | 1, 2, 3 |
+| Montclair Place | mall | — | 87 | 0, 1 |
+| Clackamas Town Center | mall | — | 98 | 0, 1 |
+| Rosedale Center | mall | — | 87 | 0, 1 |
+| Eastridge | mall | — | 84 | 0, 1 |
+| Springfield Town Center | mall | — | 90 | 0, 1, 2 |
+| The Mall in Columbia | mall | — | 120 | 0, 1 |
+| Short Pump Town Center | mall | — | 96 | 0, 1 |
+| City Creek Center | mall | — | 87 | B1, 0, 1, 2, 9 |
+| Arden Fair | mall | — | 69 | 0, 1 |
+| Ross Park Mall | mall | — | 63 | 0, 1 |
+| Stonestown Galleria | mall | — | 56 | B1, 0, 1, 2 |
+| Hillsdale Shopping Center | mall | — | 61 | 0, 1 |
+| Danbury Fair | mall | — | 57 | 0, 1, 2 |
+| Fashion Island | mall | — | 45 | B1, 0, 1 |
+| Westfield Plaza Bonita | mall | — | 46 | 0, 1 |
+| San Francisco Ferry Building | mall | — | 53 | 0, 1, 2 |
+| Westfield Oakridge | mall | — | 37 | 0, 1 |
+| Westfield Culver City | mall | — | 38 | 0, 1, 2 |
+| Crabtree Valley Mall | mall | — | 38 | 0, 1 |
+| Willow Grove Park | mall | — | 37 | 1, 2 |
+| Scottsdale Fashion Square | mall | — | 43 | 0, 1, 2 |
+| CambridgeSide | mall | — | 32 | 0, 1 |
+| Beverly Center | mall | — | 33 | 0, 2, 6, 7 |
+| International Market Place | mall | — | 132 | B1, 0, 1, 2, 4 |
+| Santa Monica Place | mall | — | 31 | 0, 1, 2 |
+| The Forum Shops at Caesars | mall | — | 40 | 0, 2, 3 |
+| Providence Place | mall | — | 24 | B2, 1, 2, 3, 4 |
+| Walden Galleria | mall | — | 23 | 1, 2 |
+| The Shops at Crystals | mall | — | 47 | 0, 1, 2, 3 |
+| CoolSprings Galleria | mall | — | 26 | 0, 1 |
+| Flatiron Crossing | mall | — | 23 | 0, 1 |
+| Royal Hawaiian Center | mall | — | 113 | B1, 0, 1, 2, 3, 4 |
+| Coronado Center | mall | — | 129 | 0, 1 |
+| Woodland Hills Mall | mall | — | 120 | 0, 1 |
+| Park City Center | mall | — | 106 | 0, 1, 2 |
+| The Mall at Fairfield Commons | mall | — | 100 | 0, 1 |
+| Boise Towne Square | mall | — | 98 | 0, 1, 2 |
+| Pheasant Lane Mall | mall | — | 119 | 0, 1 |
+| Dayton Mall | mall | — | 95 | 0, 1 |
+| Salesforce Transit Center | station | — | 48 | 0, 1, 2, 3, 7 |
+| Chicago Union Station | station | — | 19 | B2, B1, 0 |
+| South Station | station | — | 9 | B3, B2, B1, 0, 1, 2, 3, 4 |
+| North Station | station | — | 19 | B3, B2, B1, 0, 1 |
+| Back Bay Station | station | — | 13 | B1, 0, 1, 2 |

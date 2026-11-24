@@ -99,6 +99,17 @@ AIRPORTS = {
     "RDU": (35.871, -78.8, 35.882, -78.786),
     "MCI": (39.294, -94.727, 39.303, -94.715),
     "CLE": (41.402, -81.846, 41.416, -81.833),
+    # The remaining large and medium US hubs (and three small ones) whose terminals OSM maps
+    # inside, probed 2026-11-24 (branch indoor/more-venues). Boxes: every passenger terminal and
+    # concourse outline and every gate (not cargo, FBOs or hangars), plus ~280 m.
+    "PHL": (39.87, -75.256, 39.885, -75.232), "CLT": (35.215, -80.952, 35.228, -80.936), "MDW": (41.781, -87.749, 41.792, -87.737),
+    "STL": (38.734, -90.372, 38.748, -90.35), "PIT": (40.491, -80.252, 40.501, -80.238), "IND": (39.711, -86.303, 39.721, -86.29),
+    "SJU": (18.433, -66.011, 18.443, -65.998), "CMH": (39.994, -82.891, 40.002, -82.877), "HOU": (29.65, -95.283, 29.658, -95.272),
+    "SDF": (38.18, -85.746, 38.189, -85.735), "ABQ": (35.034, -106.622, 35.052, -106.611), "BOI": (43.565, -116.227, 43.572, -116.215),
+    "TUS": (32.116, -110.943, 32.126, -110.932), "TUL": (36.187, -95.894, 36.195, -95.884), "DAL": (32.841, -96.855, 32.849, -96.845),
+    "BHM": (33.558, -86.758, 33.566, -86.747), "MHT": (42.924, -71.444, 42.931, -71.433), "OAK": (37.706, -122.22, 37.716, -122.207),
+    "SAT": (29.522, -98.477, 29.532, -98.467), "MSY": (29.991, -90.263, 29.999, -90.251), "MKE": (42.943, -87.908, 42.954, -87.895),
+    "CVG": (39.047, -84.662, 39.058, -84.649), "ONT": (34.057, -117.608, 34.064, -117.582), "BDL": (41.927, -72.694, 41.936, -72.678),
 }
 
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
@@ -123,6 +134,65 @@ MALLS = {
     "Fashion Centre at Pentagon City": (38.8601, -77.0636, 38.8667, -77.0574),
     "Somerset Collection": (42.5577, -83.1884, 42.565, -83.1798),
     "Bellevue Square": (47.6125, -122.2075, 47.6188, -122.1997),
+    # The largest and busiest US malls with their stores mapped on floors in OSM (20+ named stores
+    # with a floor inside a `shop=mall` outline), probed 2026-11-24 (branch indoor/more-venues).
+    # The last seven are regional malls with 90+ such stores in OSM (picked by size, not from any
+    # other map's data).
+    # Boxes: the outline plus ~150 m.
+    "Westfield Southcenter": (47.4562, -122.2633, 47.4616, -122.2536),
+    "Gurnee Mills": (42.3843, -87.9638, 42.3942, -87.9514),
+    "The Shops at Santa Anita": (34.1317, -118.0546, 34.1382, -118.0465),
+    "Easton Town Center": (40.0468, -82.9205, 40.0589, -82.9014),
+    "Westfield Galleria at Roseville": (38.7702, -121.2733, 38.7776, -121.2658),
+    "Fashion Outlets of Chicago": (41.9725, -87.8703, 41.9778, -87.8638),
+    "Twelve Oaks Mall": (42.4888, -83.4745, 42.4953, -83.4648),
+    "The Mall at Green Hills": (36.1049, -86.8208, 36.1093, -86.812),
+    "Chandler Fashion Center": (33.2985, -111.903, 33.3049, -111.8944),
+    "Perimeter Mall": (33.92, -84.3451, 33.9269, -84.3375),
+    "Memorial City Mall": (29.7782, -95.5447, 29.7843, -95.5351),
+    "Mayfair": (43.0604, -88.0477, 43.0673, -88.041),
+    "Jordan Creek Town Center": (41.5671, -93.8085, 41.5721, -93.8007),
+    "Washington Square": (45.447, -122.7838, 45.453, -122.7772),
+    "Galleria Dallas": (32.927, -96.8219, 32.9334, -96.8173),
+    "Montclair Place": (34.0841, -117.6981, 34.0895, -117.6893),
+    "Clackamas Town Center": (45.432, -122.5809, 45.4396, -122.5658),
+    "Rosedale Center": (45.0103, -93.1767, 45.0157, -93.1676),
+    "Eastridge": (37.3216, -121.8178, 37.3287, -121.81),
+    "Springfield Town Center": (38.7719, -77.1776, 38.7772, -77.1713),
+    "The Mall in Columbia": (39.2131, -76.8641, 39.2185, -76.8576),
+    "Short Pump Town Center": (37.6532, -77.6246, 37.659, -77.6142),
+    "City Creek Center": (40.766, -111.8956, 40.7706, -111.8866),
+    "Arden Fair": (38.5985, -121.432, 38.6046, -121.4229),
+    "Ross Park Mall": (40.5393, -80.0113, 40.5469, -80.0037),
+    "Stonestown Galleria": (37.7257, -122.4797, 37.7303, -122.4747),
+    "Hillsdale Shopping Center": (37.5347, -122.3033, 37.5398, -122.2974),
+    "Danbury Fair": (41.3746, -73.4878, 41.3842, -73.4733),
+    "Fashion Island": (33.6114, -117.8801, 33.6205, -117.8709),
+    "Westfield Plaza Bonita": (32.6524, -117.0686, 32.6598, -117.063),
+    "San Francisco Ferry Building": (37.7933, -122.3961, 37.7978, -122.3908),
+    "Westfield Oakridge": (37.2497, -121.8677, 37.2553, -121.858),
+    "Westfield Culver City": (33.9825, -118.3971, 33.9887, -118.3893),
+    "Crabtree Valley Mall": (35.8372, -78.6842, 35.8437, -78.6758),
+    "Willow Grove Park": (40.1374, -75.1275, 40.143, -75.1194),
+    "Scottsdale Fashion Square": (33.4988, -111.9363, 33.5073, -111.9246),
+    "CambridgeSide": (42.3657, -71.0795, 42.3706, -71.073),
+    "Beverly Center": (34.0722, -118.3809, 34.0777, -118.375),
+    "International Market Place": (21.276, -157.8287, 21.2807, -157.8236),
+    "Santa Monica Place": (34.0114, -118.4969, 34.0159, -118.4906),
+    "The Forum Shops at Caesars": (36.1167, -115.1805, 36.1212, -115.1711),
+    "Providence Place": (41.8245, -71.4196, 41.8306, -71.4135),
+    "Walden Galleria": (42.9102, -78.7658, 42.9174, -78.7583),
+    "The Shops at Crystals": (36.1055, -115.1774, 36.11, -115.1716),
+    "CoolSprings Galleria": (35.9536, -86.8175, 35.961, -86.8105),
+    "Flatiron Crossing": (39.9306, -105.1378, 39.9357, -105.1298),
+    "Royal Hawaiian Center": (21.2757, -157.8318, 21.2812, -157.826),
+    "Coronado Center": (35.1045, -106.5775, 35.1098, -106.5682),
+    "Woodland Hills Mall": (36.0596, -95.8879, 36.067, -95.8758),
+    "Park City Center": (40.0637, -76.3439, 40.0706, -76.3341),
+    "The Mall at Fairfield Commons": (39.7639, -84.0602, 39.7707, -84.053),
+    "Boise Towne Square": (43.6057, -116.2825, 43.6117, -116.2737),
+    "Pheasant Lane Mall": (42.6986, -71.4397, 42.704, -71.4342),
+    "Dayton Mall": (39.631, -84.226, 39.637, -84.2151),
 }
 
 # Stations outside New York with their halls mapped inside (rooms, shops and services on floors).
@@ -132,6 +202,12 @@ STATIONS = {
     "Washington Union Station": (38.8953, -77.0093, 38.8999, -77.003),
     "Los Angeles Union Station": (34.0538, -118.2386, 34.0584, -118.2331),
     "Ogilvie Transportation Center": (41.8805, -87.6431, 41.8845, -87.6379),
+    # Added 2026-11-24 (indoor/more-venues): stations whose outline holds shops or services on floors.
+    "Salesforce Transit Center": (37.7863, -122.4004, 37.7919, -122.3933),
+    "Chicago Union Station": (41.877, -87.6416, 41.8804, -87.6368),
+    "South Station": (42.3479, -71.0585, 42.3536, -71.0525),
+    "North Station": (42.3643, -71.0648, 42.3683, -71.0594),
+    "Back Bay Station": (42.3458, -71.0777, 42.349, -71.0729),
 }
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.

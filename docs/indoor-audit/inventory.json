@@ -4018,6 +4018,1728 @@
    "radius": null
   },
   {
+   "name": "PHL",
+   "kind": "airport",
+   "cells": 20,
+   "cells_expected": 20,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed relation 16766602)",
+    "(unnamed way 101053896)",
+    "(unnamed way 145467695)",
+    "(unnamed way 145467699)",
+    "(unnamed way 145467704)",
+    "(unnamed way 404129834)",
+    "(unnamed way 92970373)",
+    "Baggage Claim A - East",
+    "Baggage Claim B/C",
+    "Baggage Claim D/E",
+    "International Arrivals Hall",
+    "Terminal A - East",
+    "Terminal A - East Ticketing",
+    "Terminal A - West",
+    "Terminal A - West Ticketing",
+    "Terminal A West Customs Hall",
+    "Terminal B",
+    "Terminal B/C",
+    "Terminal C",
+    "Terminal D",
+    "Terminal D/E Ticketing",
+    "Terminal E",
+    "Terminal F",
+    "Terminal F Baggage Claim",
+    "Terminal F Ticketing"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 25,
+    "landside": 16,
+    "stairs": 106,
+    "gate": 127,
+    "elevator": 38,
+    "gate_with_floor": 43,
+    "gate_floor_inferred": 23,
+    "gate_floor_ways": 2,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 97,
+     "elevator": 33
+    },
+    "1.0": {
+     "stairs": 106,
+     "elevator": 38,
+     "gate": 31,
+     "restroom": 1
+    },
+    "2.0": {
+     "gate": 12,
+     "stairs": 5,
+     "elevator": 4
+    },
+    "3.0": {
+     "stairs": 4,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.87,
+    -75.256,
+    39.885,
+    -75.232
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "CLT",
+   "kind": "airport",
+   "cells": 9,
+   "cells_expected": 9,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Atrium",
+    "Concourse A",
+    "Concourse B",
+    "Concourse C",
+    "Concourse D",
+    "Concourse E",
+    "Main Terminal",
+    "The Plaza"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "landside": 14,
+    "stairs": 5,
+    "footprint": 8,
+    "gate": 124,
+    "gate_with_floor": 90,
+    "gate_floor_ways": 90,
+    "food": 5,
+    "food_named": 5,
+    "amenity": 6,
+    "amenity_named": 2,
+    "shop": 3,
+    "shop_named": 3,
+    "elevator": 1,
+    "restroom": 3,
+    "room": 1
+   },
+   "per_level": {
+    "1.0": {
+     "stairs": 5,
+     "food": 4,
+     "amenity": 6,
+     "shop": 3,
+     "gate": 45,
+     "elevator": 1,
+     "restroom": 3,
+     "room": 1
+    },
+    "2.0": {
+     "stairs": 5,
+     "gate": 45,
+     "elevator": 1,
+     "food": 1
+    },
+    "3.0": {
+     "elevator": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    3.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    35.215,
+    -80.952,
+    35.228,
+    -80.936
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "MDW",
+   "kind": "airport",
+   "cells": 9,
+   "cells_expected": 9,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "CTA Midway Yard Tower",
+    "Central Market",
+    "Concourse A",
+    "Concourse B",
+    "Concourse C",
+    "Midway Airport Terminal",
+    "Midway CTA Station"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 7,
+    "gate": 43,
+    "shop": 10,
+    "shop_named": 10,
+    "food": 22,
+    "food_named": 22,
+    "amenity": 3,
+    "landside": 6,
+    "room": 6,
+    "stairs": 17,
+    "wall": 1,
+    "elevator": 5,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "stairs": 8,
+     "elevator": 2
+    },
+    "0.0": {
+     "stairs": 17,
+     "shop": 1,
+     "food": 1,
+     "elevator": 5,
+     "amenity": 1
+    },
+    "1.0": {
+     "shop": 9,
+     "food": 20,
+     "amenity": 1,
+     "room": 4,
+     "stairs": 9,
+     "elevator": 3
+    },
+    "2.0": {
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [
+    2.0
+   ],
+   "duplicates": 0,
+   "issues": [
+    "no floor: food Hubbard Inn (way/1295101070)"
+   ],
+   "box": [
+    41.781,
+    -87.749,
+    41.792,
+    -87.737
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "STL",
+   "kind": "airport",
+   "cells": 12,
+   "cells_expected": 12,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 1024742744)",
+    "Concourse A",
+    "Concourse C",
+    "Concourse D",
+    "Concourse E",
+    "Terminal 1",
+    "Terminal 2"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 11,
+    "footprint": 7,
+    "amenity": 7,
+    "gate": 54,
+    "restroom": 9,
+    "shop": 12,
+    "shop_named": 10,
+    "food": 13,
+    "food_named": 13
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 1
+    },
+    "1.0": {
+     "amenity": 7,
+     "restroom": 9,
+     "shop": 11,
+     "food": 13
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [
+    0.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    38.734,
+    -90.372,
+    38.748,
+    -90.35
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "PIT",
+   "kind": "airport",
+   "cells": 12,
+   "cells_expected": 12,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Landside Terminal",
+    "Pittsburgh International Airport Airside Terminal"
+   ],
+   "levels": [
+    1.0,
+    2.0,
+    3.0
+   ],
+   "all_levels": [
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 2,
+    "landside": 5,
+    "gate": 56,
+    "food": 8,
+    "food_named": 8,
+    "shop": 10,
+    "shop_named": 10,
+    "elevator": 2,
+    "restroom": 2,
+    "amenity": 2,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 4,
+     "food": 3,
+     "restroom": 2,
+     "amenity": 1
+    },
+    "2.0": {
+     "food": 4,
+     "shop": 6,
+     "elevator": 2
+    },
+    "3.0": {
+     "food": 1,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.491,
+    -80.252,
+    40.501,
+    -80.238
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "IND",
+   "kind": "airport",
+   "cells": 9,
+   "cells_expected": 9,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Civic Plaza Skylight",
+    "Concourse A",
+    "Concourse B",
+    "Indianapolis International Airport - Colonel H. Weir Cook Passenger Terminal"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    0.5,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "landside": 7,
+    "footprint": 4,
+    "room": 3,
+    "stairs": 13,
+    "gate": 40,
+    "gate_with_floor": 40,
+    "food": 2,
+    "food_named": 2,
+    "restroom": 2,
+    "amenity": 6,
+    "amenity_named": 6,
+    "shop": 3,
+    "shop_named": 3,
+    "elevator": 3
+   },
+   "per_level": {
+    "0.0": {
+     "room": 1,
+     "stairs": 10,
+     "shop": 1,
+     "amenity": 3,
+     "elevator": 3
+    },
+    "0.5": {
+     "stairs": 6,
+     "elevator": 2
+    },
+    "1.0": {
+     "stairs": 10,
+     "gate": 40,
+     "elevator": 3
+    },
+    "2.0": {
+     "room": 2,
+     "food": 2,
+     "restroom": 2,
+     "amenity": 3,
+     "shop": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.711,
+    -86.303,
+    39.721,
+    -86.29
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "SJU",
+   "kind": "airport",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed relation 2714555)",
+    "FBO",
+    "Terminal A",
+    "Terminal B",
+    "Terminal C",
+    "Terminal D",
+    "Terminal E"
+   ],
+   "levels": [
+    2.0,
+    3.0
+   ],
+   "all_levels": [
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 7,
+    "landside": 8,
+    "shop": 22,
+    "shop_named": 22,
+    "gate": 35,
+    "gate_with_floor": 29,
+    "food": 10,
+    "food_named": 10,
+    "amenity": 10,
+    "amenity_named": 4,
+    "restroom": 7
+   },
+   "per_level": {
+    "2.0": {
+     "shop": 22,
+     "gate": 29,
+     "food": 10,
+     "amenity": 9,
+     "restroom": 7
+    },
+    "3.0": {
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    2.0
+   ],
+   "stray_levels": [
+    3.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    18.433,
+    -66.011,
+    18.443,
+    -65.998
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "CMH",
+   "kind": "airport",
+   "cells": 12,
+   "cells_expected": 12,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "John Glenn Columbus International Airport",
+    "Ticketing Level"
+   ],
+   "levels": [
+    1.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "landside": 4,
+    "footprint": 2,
+    "stairs": 16,
+    "gate": 34,
+    "gate_with_floor": 34,
+    "restroom": 2,
+    "elevator": 7,
+    "food": 6,
+    "food_named": 6,
+    "shop": 1,
+    "shop_named": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "elevator": 2
+    },
+    "0.0": {
+     "stairs": 16,
+     "elevator": 7
+    },
+    "1.0": {
+     "stairs": 16,
+     "gate": 34,
+     "restroom": 2,
+     "elevator": 7,
+     "food": 6,
+     "shop": 1
+    },
+    "2.0": {
+     "elevator": 2
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [
+    -1.0,
+    2.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.994,
+    -82.891,
+    40.002,
+    -82.877
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "HOU",
+   "kind": "airport",
+   "cells": 9,
+   "cells_expected": 9,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 137050139)"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    1.0,
+    2.0,
+    3.0,
+    4.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "room": 1,
+    "gate": 30,
+    "gate_with_floor": 30,
+    "elevator": 11,
+    "food": 11,
+    "food_named": 11,
+    "shop": 7,
+    "shop_named": 7,
+    "restroom": 3,
+    "landside": 6,
+    "stairs": 121,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "1.0": {
+     "room": 1,
+     "elevator": 11,
+     "food": 11,
+     "shop": 7,
+     "restroom": 3,
+     "stairs": 54,
+     "amenity": 1
+    },
+    "2.0": {
+     "gate": 30,
+     "elevator": 11,
+     "stairs": 89
+    },
+    "3.0": {
+     "stairs": 67,
+     "elevator": 4
+    },
+    "4.0": {
+     "stairs": 32,
+     "elevator": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    29.65,
+    -95.283,
+    29.658,
+    -95.272
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "SDF",
+   "kind": "airport",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Louisville Muhammad Ali International Airport Terminal",
+    "Louisville Terminal Building"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "room": 55,
+    "corridor": 19,
+    "footprint": 2,
+    "landside": 7,
+    "food": 9,
+    "overture_named": 1,
+    "food_named": 9,
+    "shop": 42,
+    "shop_named": 42,
+    "restroom": 18,
+    "restroom_named": 18,
+    "stairs": 12,
+    "gate": 23,
+    "gate_with_floor": 23,
+    "amenity": 15,
+    "amenity_named": 14,
+    "elevator": 11
+   },
+   "per_level": {
+    "0.0": {
+     "room": 26,
+     "corridor": 5,
+     "stairs": 4,
+     "elevator": 10
+    },
+    "1.0": {
+     "corridor": 2,
+     "food": 1,
+     "room": 36,
+     "shop": 14,
+     "restroom": 2,
+     "stairs": 12,
+     "amenity": 3,
+     "elevator": 11
+    },
+    "2.0": {
+     "room": 35,
+     "corridor": 13,
+     "restroom": 16,
+     "food": 7,
+     "shop": 28,
+     "stairs": 8,
+     "gate": 23,
+     "amenity": 12,
+     "elevator": 11
+    },
+    "3.0": {
+     "corridor": 1,
+     "room": 7,
+     "food": 1,
+     "elevator": 6
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 8,
+   "issues": [
+    "duplicate 'united ticket counter' on [2.0]: way/514593092 and node/5035269191 4 m apart",
+    "duplicate 'fifth third bank' on [2.0]: node/6281639230 and node/6281639229 24 m apart",
+    "duplicate 'fifth third bank' on [2.0]: way/514601355 and node/5041853002 3 m apart",
+    "duplicate 'fifth third bank' on [2.0]: way/514601355 and node/6281639228 7 m apart",
+    "duplicate 'fifth third bank' on [2.0]: way/514601355 and node/6281639229 24 m apart",
+    "duplicate 'fifth third bank' on [2.0]: node/5041853002 and node/6281639228 5 m apart",
+    "duplicate 'fifth third bank' on [2.0]: node/5041853002 and node/6281639229 21 m apart",
+    "duplicate 'fifth third bank' on [2.0]: node/6281639228 and node/6281639229 21 m apart"
+   ],
+   "box": [
+    38.18,
+    -85.746,
+    38.189,
+    -85.735
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "ABQ",
+   "kind": "airport",
+   "cells": 12,
+   "cells_expected": 12,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Albuquerque International Sunport"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "gate": 24,
+    "footprint": 1,
+    "food": 9,
+    "food_named": 9,
+    "restroom": 22,
+    "shop": 12,
+    "shop_named": 12,
+    "area": 9,
+    "room": 1,
+    "gate_with_floor": 2,
+    "gate_floor_ways": 1,
+    "landside": 10,
+    "stairs": 13,
+    "elevator": 3
+   },
+   "per_level": {
+    "-1.0": {
+     "area": 1
+    },
+    "0.0": {
+     "stairs": 8,
+     "area": 3,
+     "elevator": 2
+    },
+    "1.0": {
+     "stairs": 13,
+     "area": 3,
+     "elevator": 3
+    },
+    "2.0": {
+     "food": 9,
+     "restroom": 22,
+     "shop": 12,
+     "area": 6,
+     "gate": 2,
+     "stairs": 5,
+     "elevator": 1
+    },
+    "3.0": {
+     "area": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    -1.0,
+    3.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    35.034,
+    -106.622,
+    35.052,
+    -106.611
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "BOI",
+   "kind": "airport",
+   "cells": 9,
+   "cells_expected": 9,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 925641923)",
+    "Concourse B",
+    "Concourse C",
+    "Main Terminal"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 4,
+    "gate": 23,
+    "shop": 4,
+    "shop_named": 4,
+    "food": 6,
+    "food_named": 6,
+    "gate_with_floor": 2,
+    "gate_floor_ways": 2,
+    "landside": 17,
+    "stairs": 7,
+    "wall": 3,
+    "room": 2,
+    "amenity": 3,
+    "amenity_named": 3,
+    "elevator": 1,
+    "restroom": 2
+   },
+   "per_level": {
+    "0.0": {
+     "gate": 2,
+     "stairs": 7,
+     "room": 1,
+     "amenity": 2,
+     "elevator": 1,
+     "restroom": 2,
+     "shop": 1
+    },
+    "1.0": {
+     "shop": 3,
+     "food": 5,
+     "stairs": 7,
+     "amenity": 1,
+     "room": 1,
+     "elevator": 1
+    },
+    "2.0": {
+     "food": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    43.565,
+    -116.227,
+    43.572,
+    -116.215
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "TUS",
+   "kind": "airport",
+   "cells": 9,
+   "cells_expected": 9,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "C Gates",
+    "Tucson International Airport"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 2,
+    "landside": 5,
+    "area": 14,
+    "wall": 10,
+    "room": 1,
+    "restroom": 8,
+    "food": 10,
+    "food_named": 10,
+    "shop": 4,
+    "shop_named": 4,
+    "amenity": 13,
+    "amenity_named": 9,
+    "gate": 21,
+    "gate_with_floor": 1,
+    "elevator": 2
+   },
+   "per_level": {
+    "0.0": {
+     "room": 1,
+     "area": 6,
+     "amenity": 9,
+     "elevator": 2
+    },
+    "1.0": {
+     "area": 10,
+     "room": 1,
+     "restroom": 8,
+     "food": 10,
+     "shop": 4,
+     "amenity": 4,
+     "gate": 1,
+     "elevator": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.116,
+    -110.943,
+    32.126,
+    -110.932
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "TUL",
+   "kind": "airport",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Tulsa International Airport"
+   ],
+   "levels": [
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 2,
+    "gate": 22,
+    "stairs": 2,
+    "gate_with_floor": 11,
+    "gate_floor_inferred": 2,
+    "amenity": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 2
+    },
+    "1.0": {
+     "stairs": 2,
+     "gate": 11,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    36.187,
+    -95.894,
+    36.195,
+    -95.884
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "DAL",
+   "kind": "airport",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 25661629)",
+    "Car Rental Counters",
+    "Terminal Gates 1-20",
+    "Ticketing/Baggage Check"
+   ],
+   "levels": [
+    1.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 4,
+    "landside": 11,
+    "stairs": 15,
+    "gate": 20,
+    "gate_with_floor": 20,
+    "elevator": 6,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "stairs": 5,
+     "elevator": 2
+    },
+    "0.0": {
+     "stairs": 15,
+     "elevator": 6
+    },
+    "1.0": {
+     "stairs": 10,
+     "gate": 20,
+     "elevator": 4,
+     "food": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.841,
+    -96.855,
+    32.849,
+    -96.845
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "BHM",
+   "kind": "airport",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 318780656)"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0,
+    7.0
+   ],
+   "counts": {
+    "landside": 5,
+    "footprint": 1,
+    "stairs": 4,
+    "gate": 19,
+    "gate_with_floor": 19,
+    "shop": 7,
+    "shop_named": 7,
+    "food": 8,
+    "food_named": 8,
+    "restroom": 6,
+    "elevator": 9,
+    "amenity": 2,
+    "amenity_named": 1,
+    "gate_floor_inferred": 1
+   },
+   "per_level": {
+    "0.0": {
+     "elevator": 9,
+     "stairs": 2,
+     "restroom": 1,
+     "amenity": 1
+    },
+    "1.0": {
+     "gate": 19,
+     "shop": 7,
+     "food": 8,
+     "restroom": 6,
+     "elevator": 9,
+     "amenity": 2,
+     "stairs": 2
+    },
+    "2.0": {
+     "elevator": 6
+    },
+    "3.0": {
+     "elevator": 6
+    },
+    "4.0": {
+     "elevator": 6
+    },
+    "5.0": {
+     "elevator": 6
+    },
+    "6.0": {
+     "elevator": 6
+    },
+    "7.0": {
+     "elevator": 6
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.558,
+    -86.758,
+    33.566,
+    -86.747
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "MHT",
+   "kind": "airport",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Terminal Building"
+   ],
+   "levels": [
+    2.0
+   ],
+   "all_levels": [
+    2.0
+   ],
+   "counts": {
+    "landside": 9,
+    "footprint": 1,
+    "room": 7,
+    "gate": 14,
+    "gate_with_floor": 14,
+    "food": 9,
+    "food_named": 9,
+    "shop": 6,
+    "shop_named": 6,
+    "restroom": 7,
+    "amenity": 2
+   },
+   "per_level": {
+    "2.0": {
+     "gate": 14,
+     "room": 1,
+     "food": 9,
+     "shop": 6,
+     "restroom": 7,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'the local' on [2.0]: node/4316012560 and node/4316012577 24 m apart"
+   ],
+   "box": [
+    42.924,
+    -71.444,
+    42.931,
+    -71.433
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "OAK",
+   "kind": "airport",
+   "cells": 9,
+   "cells_expected": 9,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 313763513)",
+    "(unnamed way 96845282)",
+    "Terminal 1",
+    "Terminal 2"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 4,
+    "stairs": 7,
+    "gate": 29,
+    "elevator": 3,
+    "landside": 16
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 7,
+     "elevator": 3
+    },
+    "1.0": {
+     "stairs": 7,
+     "elevator": 3
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    37.706,
+    -122.22,
+    37.716,
+    -122.207
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "SAT",
+   "kind": "airport",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Terminal A",
+    "Terminal B"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 2,
+    "landside": 5,
+    "stairs": 24,
+    "gate": 28,
+    "elevator": 7
+   },
+   "per_level": {
+    "-1.0": {
+     "stairs": 7,
+     "elevator": 2
+    },
+    "0.0": {
+     "stairs": 21,
+     "elevator": 7
+    },
+    "1.0": {
+     "stairs": 17,
+     "elevator": 7
+    },
+    "2.0": {
+     "stairs": 3,
+     "elevator": 4
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    29.522,
+    -98.477,
+    29.532,
+    -98.467
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "MSY",
+   "kind": "airport",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 839751175)",
+    "Concourse B",
+    "Concourse C",
+    "Louis Armstrong International Airport"
+   ],
+   "levels": [
+    0.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 4,
+    "stairs": 11,
+    "gate": 35,
+    "elevator": 9,
+    "landside": 2,
+    "shop": 1,
+    "shop_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 8,
+     "elevator": 8,
+     "shop": 1
+    },
+    "1.0": {
+     "stairs": 11,
+     "elevator": 9
+    },
+    "2.0": {
+     "stairs": 3,
+     "elevator": 7
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    29.991,
+    -90.263,
+    29.999,
+    -90.251
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "MKE",
+   "kind": "airport",
+   "cells": 9,
+   "cells_expected": 9,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Concourse C",
+    "Concourse D",
+    "Concourse E",
+    "International Arrivals Terminal",
+    "Main Terminal"
+   ],
+   "levels": [
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "landside": 6,
+    "amenity": 1,
+    "amenity_named": 1,
+    "footprint": 5,
+    "stairs": 15,
+    "gate": 48,
+    "elevator": 3,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 15,
+     "elevator": 3
+    },
+    "1.0": {
+     "stairs": 15,
+     "elevator": 3
+    },
+    "2.0": {
+     "amenity": 1,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.943,
+    -87.908,
+    42.954,
+    -87.895
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "CVG",
+   "kind": "airport",
+   "cells": 9,
+   "cells_expected": 9,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Concourse A",
+    "Concourse B",
+    "Main Terminal"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 3,
+    "gate": 47,
+    "landside": 7,
+    "stairs": 14,
+    "room": 3,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "room": 1,
+     "stairs": 6
+    },
+    "1.0": {
+     "stairs": 14,
+     "room": 1,
+     "elevator": 1
+    },
+    "2.0": {
+     "stairs": 8,
+     "room": 1,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.047,
+    -84.662,
+    39.058,
+    -84.649
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "ONT",
+   "kind": "airport",
+   "cells": 12,
+   "cells_expected": 12,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "International Arrivals Terminal",
+    "Terminal 2",
+    "Terminal 4"
+   ],
+   "levels": [
+    1.0
+   ],
+   "all_levels": [
+    1.0
+   ],
+   "counts": {
+    "footprint": 3,
+    "landside": 13,
+    "gate": 27,
+    "shop": 3,
+    "shop_named": 3,
+    "food": 2,
+    "food_named": 2
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 3,
+     "food": 2
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.057,
+    -117.608,
+    34.064,
+    -117.582
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "BDL",
+   "kind": "airport",
+   "cells": 12,
+   "cells_expected": 12,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "International Arrivals Terminal",
+    "Terminal A"
+   ],
+   "levels": [
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0
+   ],
+   "counts": {
+    "landside": 13,
+    "footprint": 2,
+    "stairs": 5,
+    "gate": 22,
+    "gate_with_floor": 22,
+    "elevator": 7,
+    "food": 1,
+    "food_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 5,
+     "elevator": 6
+    },
+    "1.0": {
+     "stairs": 5,
+     "gate": 22,
+     "elevator": 7,
+     "food": 1
+    },
+    "2.0": {
+     "elevator": 5
+    },
+    "3.0": {
+     "elevator": 4
+    },
+    "4.0": {
+     "elevator": 4
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.927,
+    -72.694,
+    41.936,
+    -72.678
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Dolphin Mall",
    "kind": "mall",
    "cells": 4,
@@ -5994,6 +7716,3654 @@
    "radius": null
   },
   {
+   "name": "Westfield Southcenter",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Westfield Southcenter"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "corridor": 3,
+    "footprint": 1,
+    "landside": 3,
+    "shop": 125,
+    "overture_named": 4,
+    "shop_named": 125,
+    "room": 49,
+    "food": 46,
+    "food_named": 46,
+    "restroom": 5,
+    "amenity": 6,
+    "amenity_named": 4,
+    "elevator": 16
+   },
+   "per_level": {
+    "-1.0": {
+     "shop": 1
+    },
+    "0.0": {
+     "corridor": 1,
+     "shop": 107,
+     "room": 37,
+     "food": 33,
+     "restroom": 4,
+     "amenity": 2,
+     "elevator": 7
+    },
+    "1.0": {
+     "room": 12,
+     "food": 13,
+     "restroom": 1,
+     "corridor": 1,
+     "shop": 17,
+     "elevator": 8,
+     "amenity": 1
+    },
+    "2.0": {
+     "corridor": 1,
+     "amenity": 3,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    -1.0
+   ],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'potato corner' on [0.0]: way/502330123 and node/4928332710 23 m apart"
+   ],
+   "box": [
+    47.4562,
+    -122.2633,
+    47.4616,
+    -122.2536
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Gurnee Mills",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Gurnee Mills"
+   ],
+   "levels": [
+    0.0
+   ],
+   "all_levels": [
+    0.0
+   ],
+   "counts": {
+    "room": 23,
+    "footprint": 1,
+    "landside": 11,
+    "shop": 133,
+    "shop_named": 133,
+    "area": 9,
+    "food": 30,
+    "food_named": 30,
+    "restroom": 9,
+    "amenity": 2,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "room": 23,
+     "shop": 133,
+     "area": 8,
+     "food": 30,
+     "restroom": 9,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.3843,
+    -87.9638,
+    42.3942,
+    -87.9514
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Shops at Santa Anita",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Shops at Santa Anita"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 4,
+    "footprint": 1,
+    "amenity": 3,
+    "amenity_named": 3,
+    "shop": 118,
+    "shop_named": 118,
+    "food": 54,
+    "food_named": 54,
+    "restroom": 4
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 74,
+     "food": 30,
+     "restroom": 2,
+     "amenity": 1
+    },
+    "1.0": {
+     "amenity": 2,
+     "shop": 45,
+     "food": 24,
+     "restroom": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.1317,
+    -118.0546,
+    34.1382,
+    -118.0465
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Easton Town Center",
+   "kind": "mall",
+   "cells": 15,
+   "cells_expected": 15,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Easton Town Center"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "food": 38,
+    "food_named": 37,
+    "shop": 119,
+    "shop_named": 118,
+    "corridor": 3,
+    "landside": 7,
+    "amenity": 12,
+    "amenity_named": 9,
+    "stairs": 4,
+    "room": 2,
+    "elevator": 8,
+    "restroom": 2
+   },
+   "per_level": {
+    "0.0": {
+     "food": 31,
+     "shop": 110,
+     "corridor": 1,
+     "amenity": 5,
+     "stairs": 4,
+     "room": 1,
+     "elevator": 8,
+     "restroom": 1
+    },
+    "1.0": {
+     "corridor": 2,
+     "amenity": 7,
+     "stairs": 4,
+     "food": 7,
+     "room": 1,
+     "shop": 7,
+     "elevator": 8,
+     "restroom": 1
+    },
+    "2.0": {
+     "elevator": 3,
+     "amenity": 1,
+     "shop": 1
+    },
+    "3.0": {
+     "elevator": 1,
+     "shop": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    3.0
+   ],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'five guys' on [1.0]: way/607116012 and way/1027496403 2 m apart"
+   ],
+   "box": [
+    40.0468,
+    -82.9205,
+    40.0589,
+    -82.9014
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Westfield Galleria at Roseville",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Westfield Galleria at Roseville"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "landside": 3,
+    "footprint": 1,
+    "shop": 121,
+    "shop_named": 120,
+    "food": 17,
+    "food_named": 17,
+    "amenity": 1
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 1,
+     "food": 1
+    },
+    "1.0": {
+     "shop": 69,
+     "food": 9
+    },
+    "2.0": {
+     "shop": 55,
+     "food": 7
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [
+    0.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    38.7702,
+    -121.2733,
+    38.7776,
+    -121.2658
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Fashion Outlets of Chicago",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Fashion Outlets of Chicago"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "restroom": 7,
+    "shop": 111,
+    "shop_named": 111,
+    "food": 17,
+    "food_named": 17,
+    "landside": 3,
+    "stairs": 10,
+    "amenity": 2,
+    "elevator": 2
+   },
+   "per_level": {
+    "0.0": {
+     "restroom": 4,
+     "food": 15,
+     "stairs": 10,
+     "shop": 49,
+     "elevator": 2
+    },
+    "1.0": {
+     "restroom": 3,
+     "shop": 61,
+     "stairs": 10,
+     "amenity": 2,
+     "food": 2,
+     "elevator": 2
+    },
+    "2.0": {
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [
+    2.0
+   ],
+   "duplicates": 6,
+   "issues": [
+    "duplicate 'allsaints' on [1.0]: node/13733339641 and node/10738351242 11 m apart",
+    "duplicate 'vince.' on [1.0]: node/13733339642 and node/10738351241 15 m apart",
+    "duplicate 'sunglass hut' on [1.0]: node/10738351248 and node/13733339688 6 m apart",
+    "duplicate 'michael kors' on [1.0]: node/10738351253 and node/13733339687 19 m apart",
+    "duplicate 'cole haan' on [1.0]: node/10738351254 and node/13733339682 19 m apart",
+    "duplicate 'burberry' on [1.0]: node/10738351255 and node/13733339680 13 m apart"
+   ],
+   "box": [
+    41.9725,
+    -87.8703,
+    41.9778,
+    -87.8638
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Twelve Oaks Mall",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Twelve Oaks Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 136,
+    "shop_named": 129,
+    "area": 20,
+    "food": 23,
+    "food_named": 23,
+    "restroom": 3
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 75,
+     "area": 10,
+     "food": 20,
+     "restroom": 2
+    },
+    "1.0": {
+     "shop": 64,
+     "area": 10,
+     "food": 3,
+     "restroom": 1
+    },
+    "2.0": {
+     "shop": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    2.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.4888,
+    -83.4745,
+    42.4953,
+    -83.4648
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Mall at Green Hills",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Mall at Green Hills"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 5,
+    "footprint": 1,
+    "shop": 111,
+    "shop_named": 111,
+    "restroom": 8,
+    "food": 10,
+    "food_named": 10,
+    "amenity": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 55,
+     "food": 3,
+     "restroom": 3,
+     "amenity": 1
+    },
+    "1.0": {
+     "shop": 60,
+     "restroom": 5,
+     "food": 7,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    36.1049,
+    -86.8208,
+    36.1093,
+    -86.812
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Chandler Fashion Center",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Chandler Fashion Center"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 108,
+    "shop_named": 107,
+    "food": 10,
+    "food_named": 10,
+    "amenity": 2,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 44,
+     "food": 2
+    },
+    "2.0": {
+     "food": 8,
+     "amenity": 2,
+     "shop": 64
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'lovisa' on [2.0]: node/8976808498 and node/8976808499 3 m apart"
+   ],
+   "box": [
+    33.2985,
+    -111.903,
+    33.3049,
+    -111.8944
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Perimeter Mall",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Perimeter Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 5,
+    "shop": 95,
+    "shop_named": 95,
+    "food": 20,
+    "food_named": 20
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 47,
+     "food": 19
+    },
+    "1.0": {
+     "shop": 52,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.92,
+    -84.3451,
+    33.9269,
+    -84.3375
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Memorial City Mall",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Memorial City Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "area": 5,
+    "shop": 91,
+    "shop_named": 88,
+    "corridor": 3,
+    "room": 3,
+    "restroom": 2,
+    "amenity": 4,
+    "landside": 7,
+    "amenity_named": 2,
+    "food": 24,
+    "food_named": 24,
+    "stairs": 1,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "area": 5,
+     "shop": 90,
+     "corridor": 3,
+     "room": 3,
+     "restroom": 2,
+     "amenity": 2,
+     "food": 24,
+     "stairs": 1,
+     "elevator": 1
+    },
+    "1.0": {
+     "amenity": 2,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop  (way/1470127820)"
+   ],
+   "box": [
+    29.7782,
+    -95.5447,
+    29.7843,
+    -95.5351
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Mayfair",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Mayfair Mall"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 2,
+    "shop": 94,
+    "shop_named": 94,
+    "restroom": 1,
+    "food": 17,
+    "food_named": 17,
+    "elevator": 1,
+    "amenity": 3,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "shop": 1
+    },
+    "0.0": {
+     "shop": 53,
+     "elevator": 1,
+     "amenity": 1,
+     "food": 3
+    },
+    "1.0": {
+     "restroom": 1,
+     "food": 14,
+     "shop": 40,
+     "elevator": 1,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [
+    -1.0
+   ],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 't-mobile' on [1.0]: node/11164084420 and node/13591542369 20 m apart"
+   ],
+   "box": [
+    43.0604,
+    -88.0477,
+    43.0673,
+    -88.041
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Jordan Creek Town Center",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Jordan Creek Town Center"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 4,
+    "amenity_named": 1,
+    "food": 17,
+    "food_named": 15,
+    "shop": 96,
+    "shop_named": 93,
+    "restroom": 3,
+    "elevator": 1
+   },
+   "per_level": {
+    "1.0": {
+     "elevator": 1,
+     "shop": 44,
+     "food": 2,
+     "amenity": 1,
+     "restroom": 1
+    },
+    "2.0": {
+     "amenity": 3,
+     "food": 15,
+     "shop": 52,
+     "restroom": 2,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.5671,
+    -93.8085,
+    41.5721,
+    -93.8007
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Washington Square",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Washington Square Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "corridor": 1,
+    "footprint": 1,
+    "shop": 112,
+    "shop_named": 109,
+    "landside": 4,
+    "food": 22,
+    "food_named": 22,
+    "room": 17,
+    "overture_named": 1,
+    "stairs": 2,
+    "restroom": 4,
+    "amenity": 1,
+    "amenity_named": 1,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "corridor": 1,
+     "shop": 110,
+     "food": 11,
+     "room": 17,
+     "stairs": 2,
+     "restroom": 3,
+     "amenity": 1,
+     "elevator": 1
+    },
+    "1.0": {
+     "food": 11,
+     "room": 1,
+     "stairs": 2,
+     "shop": 3,
+     "restroom": 1,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    45.447,
+    -122.7838,
+    45.453,
+    -122.7772
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Galleria Dallas",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Galleria Dallas"
+   ],
+   "levels": [
+    1.0,
+    2.0,
+    3.0
+   ],
+   "all_levels": [
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 5,
+    "shop": 91,
+    "shop_named": 91,
+    "food": 13,
+    "food_named": 13
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 26,
+     "food": 3
+    },
+    "2.0": {
+     "shop": 36,
+     "food": 4
+    },
+    "3.0": {
+     "shop": 29,
+     "food": 6
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0,
+    3.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop Macy's (node/8978871112)",
+    "unreadable level '1:2': Macy's (node/8978871112)"
+   ],
+   "box": [
+    32.927,
+    -96.8219,
+    32.9334,
+    -96.8173
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Montclair Place",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Montclair Place"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 1,
+    "footprint": 1,
+    "amenity": 2,
+    "amenity_named": 2,
+    "shop": 73,
+    "shop_named": 73,
+    "food": 14,
+    "food_named": 14,
+    "restroom": 8
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 44,
+     "food": 2,
+     "restroom": 3
+    },
+    "1.0": {
+     "amenity": 2,
+     "shop": 29,
+     "food": 12,
+     "restroom": 5
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.0841,
+    -117.6981,
+    34.0895,
+    -117.6893
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Clackamas Town Center",
+   "kind": "mall",
+   "cells": 8,
+   "cells_expected": 8,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Clackamas Town Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 79,
+    "shop_named": 65,
+    "landside": 4,
+    "amenity": 4,
+    "amenity_named": 4,
+    "food": 19,
+    "food_named": 19,
+    "restroom": 4
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 40,
+     "restroom": 3,
+     "food": 3,
+     "amenity": 1
+    },
+    "1.0": {
+     "amenity": 3,
+     "food": 16,
+     "shop": 38,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: shop U-Haul (node/5134743937)"
+   ],
+   "box": [
+    45.432,
+    -122.5809,
+    45.4396,
+    -122.5658
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Rosedale Center",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Rosedale Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 4,
+    "shop": 75,
+    "shop_named": 75,
+    "food": 12,
+    "food_named": 12
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 26,
+     "food": 1
+    },
+    "1.0": {
+     "shop": 49,
+     "food": 11
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 2,
+   "issues": [
+    "duplicate 'sephora' on [1.0]: node/1551082517 and node/12810033187 23 m apart",
+    "duplicate 'ann taylor' on [1.0]: node/6982974928 and node/12810033186 14 m apart"
+   ],
+   "box": [
+    45.0103,
+    -93.1767,
+    45.0157,
+    -93.1676
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Eastridge",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Eastridge"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 3,
+    "amenity_named": 3,
+    "food": 18,
+    "food_named": 18,
+    "shop": 66,
+    "shop_named": 66,
+    "landside": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 36,
+     "food": 2,
+     "amenity": 2
+    },
+    "1.0": {
+     "amenity": 1,
+     "food": 16,
+     "shop": 32
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    37.3216,
+    -121.8178,
+    37.3287,
+    -121.81
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Springfield Town Center",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Springfield Town Center"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "landside": 2,
+    "footprint": 1,
+    "shop": 80,
+    "shop_named": 80,
+    "restroom": 2,
+    "food": 10,
+    "food_named": 10,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 36,
+     "restroom": 2,
+     "food": 1,
+     "elevator": 1
+    },
+    "1.0": {
+     "shop": 43,
+     "food": 9,
+     "elevator": 1
+    },
+    "2.0": {
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [
+    2.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    38.7719,
+    -77.1776,
+    38.7772,
+    -77.1713
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Mall in Columbia",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Mall in Columbia"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 7,
+    "shop": 97,
+    "shop_named": 97,
+    "footprint": 1,
+    "room": 67,
+    "food": 23,
+    "food_named": 23,
+    "overture_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 45,
+     "room": 25,
+     "food": 18
+    },
+    "1.0": {
+     "shop": 55,
+     "room": 42,
+     "food": 5
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.2131,
+    -76.8641,
+    39.2185,
+    -76.8576
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Short Pump Town Center",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Short Pump Town Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "shop": 85,
+    "shop_named": 76,
+    "footprint": 1,
+    "food": 11,
+    "food_named": 11,
+    "restroom": 4,
+    "room": 3,
+    "elevator": 1,
+    "amenity": 3,
+    "amenity_named": 1,
+    "restroom_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "food": 7,
+     "shop": 45,
+     "restroom": 4,
+     "elevator": 1,
+     "amenity": 1
+    },
+    "1.0": {
+     "shop": 41,
+     "room": 3,
+     "food": 4,
+     "elevator": 1,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    37.6532,
+    -77.6246,
+    37.659,
+    -77.6142
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "City Creek Center",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "City Creek Center"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    9.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    9.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 70,
+    "shop_named": 70,
+    "food": 17,
+    "food_named": 16,
+    "landside": 5,
+    "amenity": 7,
+    "amenity_named": 5,
+    "restroom": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "food": 1
+    },
+    "0.0": {
+     "shop": 37,
+     "food": 11,
+     "amenity": 5
+    },
+    "1.0": {
+     "shop": 31,
+     "restroom": 1,
+     "food": 4,
+     "amenity": 1
+    },
+    "2.0": {
+     "shop": 5,
+     "amenity": 1
+    },
+    "9.0": {
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "stray_levels": [
+    -1.0,
+    9.0
+   ],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'lululemon' on [1.0]: node/10287002027 and node/11382555717 12 m apart"
+   ],
+   "box": [
+    40.766,
+    -111.8956,
+    40.7706,
+    -111.8866
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Arden Fair",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Arden Fair Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 2,
+    "footprint": 1,
+    "food": 12,
+    "food_named": 12,
+    "shop": 57,
+    "shop_named": 57,
+    "restroom": 2
+   },
+   "per_level": {
+    "0.0": {
+     "food": 4,
+     "shop": 27,
+     "restroom": 1
+    },
+    "1.0": {
+     "shop": 30,
+     "food": 8,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'shoe palace' on [1.0]: node/13535340774 and node/13535340775 24 m apart"
+   ],
+   "box": [
+    38.5985,
+    -121.432,
+    38.6046,
+    -121.4229
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Ross Park Mall",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Ross Park Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 59,
+    "shop_named": 58,
+    "food": 4,
+    "food_named": 3,
+    "amenity": 2,
+    "amenity_named": 1,
+    "restroom": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 57,
+     "food": 3,
+     "amenity": 2,
+     "restroom": 1
+    },
+    "1.0": {
+     "food": 1,
+     "restroom": 1,
+     "shop": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.5393,
+    -80.0113,
+    40.5469,
+    -80.0037
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Stonestown Galleria",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Stonestown Galleria Mall"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "stairs": 7,
+    "food": 25,
+    "food_named": 25,
+    "footprint": 1,
+    "shop": 31,
+    "shop_named": 30,
+    "amenity": 8,
+    "amenity_named": 1,
+    "restroom": 4,
+    "landside": 1
+   },
+   "per_level": {
+    "-1.0": {
+     "restroom": 1
+    },
+    "0.0": {
+     "food": 1
+    },
+    "1.0": {
+     "stairs": 2,
+     "food": 8,
+     "shop": 9,
+     "amenity": 3
+    },
+    "2.0": {
+     "stairs": 3,
+     "food": 16,
+     "shop": 22,
+     "amenity": 5,
+     "restroom": 3
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [
+    -1.0,
+    0.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    37.7257,
+    -122.4797,
+    37.7303,
+    -122.4747
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Hillsdale Shopping Center",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Hillsdale Shopping Center"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 5,
+    "footprint": 1,
+    "shop": 55,
+    "shop_named": 55,
+    "food": 6,
+    "food_named": 6,
+    "amenity": 3,
+    "amenity_named": 3
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 20,
+     "food": 5,
+     "amenity": 1
+    },
+    "1.0": {
+     "shop": 35,
+     "food": 1,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    37.5347,
+    -122.3033,
+    37.5398,
+    -122.2974
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Danbury Fair",
+   "kind": "mall",
+   "cells": 9,
+   "cells_expected": 9,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Danbury Fair"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "amenity": 1,
+    "landside": 1,
+    "food": 8,
+    "food_named": 8,
+    "shop": 49,
+    "shop_named": 49,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 1,
+     "shop": 9,
+     "food": 3,
+     "elevator": 1
+    },
+    "1.0": {
+     "shop": 33,
+     "food": 1,
+     "elevator": 1
+    },
+    "2.0": {
+     "food": 4,
+     "shop": 7
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.3746,
+    -73.4878,
+    41.3842,
+    -73.4733
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Fashion Island",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Fashion Island"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 7,
+    "footprint": 1,
+    "shop": 29,
+    "shop_named": 25,
+    "food": 16,
+    "food_named": 16,
+    "amenity": 2,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "-1.0": {
+     "shop": 3,
+     "food": 12
+    },
+    "0.0": {
+     "shop": 26,
+     "food": 3,
+     "amenity": 1
+    },
+    "1.0": {
+     "amenity": 1,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    -1.0,
+    0.0
+   ],
+   "stray_levels": [
+    1.0
+   ],
+   "duplicates": 0,
+   "issues": [
+    "no floor: food Wahoo's Fish Taco (node/10158425914)",
+    "unreadable level '=1': Wahoo's Fish Taco (node/10158425914)"
+   ],
+   "box": [
+    33.6114,
+    -117.8801,
+    33.6205,
+    -117.8709
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Westfield Plaza Bonita",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Westfield Plaza Bonita"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 1,
+    "amenity": 2,
+    "amenity_named": 2,
+    "shop": 25,
+    "shop_named": 25,
+    "food": 21,
+    "food_named": 20,
+    "restroom": 3
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 4,
+     "food": 5,
+     "restroom": 2,
+     "amenity": 1
+    },
+    "1.0": {
+     "amenity": 1,
+     "shop": 21,
+     "food": 16,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    32.6524,
+    -117.0686,
+    32.6598,
+    -117.063
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "San Francisco Ferry Building",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "San Francisco Ferry Building",
+    "San Francisco Transition Structure"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 2,
+    "corridor": 2,
+    "stairs": 5,
+    "restroom": 7,
+    "food": 27,
+    "food_named": 27,
+    "shop": 26,
+    "shop_named": 26,
+    "area": 5,
+    "room": 11,
+    "wall": 7,
+    "amenity": 13,
+    "amenity_named": 6,
+    "elevator": 2,
+    "landside": 2
+   },
+   "per_level": {
+    "-1.0": {
+     "stairs": 3
+    },
+    "0.0": {
+     "stairs": 2,
+     "restroom": 7,
+     "food": 23,
+     "shop": 23,
+     "area": 5,
+     "room": 11,
+     "amenity": 9,
+     "elevator": 2,
+     "corridor": 1
+    },
+    "1.0": {
+     "corridor": 1,
+     "area": 1,
+     "elevator": 2,
+     "food": 3,
+     "shop": 3,
+     "amenity": 4
+    },
+    "2.0": {
+     "elevator": 2,
+     "food": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'the epicurean trader' on [0.0]: way/1189071432 and way/1189071452 10 m apart"
+   ],
+   "box": [
+    37.7933,
+    -122.3961,
+    37.7978,
+    -122.3908
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Westfield Oakridge",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Westfield Oakridge"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 2,
+    "shop": 33,
+    "shop_named": 33,
+    "amenity": 12,
+    "amenity_named": 12,
+    "food": 4,
+    "food_named": 4
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 33,
+     "amenity": 5,
+     "food": 4
+    },
+    "1.0": {
+     "amenity": 7
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    37.2497,
+    -121.8677,
+    37.2553,
+    -121.858
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Westfield Culver City",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Westfield Culver City"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "landside": 2,
+    "footprint": 1,
+    "shop": 25,
+    "shop_named": 25,
+    "food": 13,
+    "food_named": 13,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 14,
+     "food": 7
+    },
+    "1.0": {
+     "shop": 16,
+     "food": 4,
+     "amenity": 1
+    },
+    "2.0": {
+     "food": 2,
+     "shop": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.9825,
+    -118.3971,
+    33.9887,
+    -118.3893
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Crabtree Valley Mall",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Crabtree Valley Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 6,
+    "footprint": 1,
+    "shop": 36,
+    "shop_named": 36,
+    "food": 2,
+    "food_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 20,
+     "food": 2
+    },
+    "1.0": {
+     "shop": 16
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    35.8372,
+    -78.6842,
+    35.8437,
+    -78.6758
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Willow Grove Park",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Willow Grove Park Mall"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 29,
+    "shop_named": 29,
+    "food": 8,
+    "food_named": 8,
+    "landside": 4,
+    "restroom": 1
+   },
+   "per_level": {
+    "1.0": {
+     "shop": 18
+    },
+    "2.0": {
+     "shop": 11,
+     "food": 8,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.1374,
+    -75.1275,
+    40.143,
+    -75.1194
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Scottsdale Fashion Square",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Scottsdale Fashion Square"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 2,
+    "landside": 4,
+    "shop": 27,
+    "shop_named": 27,
+    "food": 16,
+    "food_named": 16,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 13,
+     "food": 15,
+     "amenity": 1
+    },
+    "1.0": {
+     "shop": 9
+    },
+    "2.0": {
+     "shop": 5,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    33.4988,
+    -111.9363,
+    33.5073,
+    -111.9246
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "CambridgeSide",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Cambridgeside"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "stairs": 1,
+    "food": 17,
+    "food_named": 17,
+    "shop": 15,
+    "shop_named": 15,
+    "landside": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 13,
+     "food": 15
+    },
+    "1.0": {
+     "food": 2,
+     "shop": 2
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.3657,
+    -71.0795,
+    42.3706,
+    -71.073
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Beverly Center",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Beverly Center",
+    "Beverly Connection Shopping Center"
+   ],
+   "levels": [
+    0.0,
+    2.0,
+    6.0,
+    7.0
+   ],
+   "all_levels": [
+    0.0,
+    2.0,
+    6.0,
+    7.0
+   ],
+   "counts": {
+    "footprint": 2,
+    "landside": 3,
+    "shop": 28,
+    "shop_named": 28,
+    "food": 5,
+    "food_named": 5
+   },
+   "per_level": {
+    "0.0": {
+     "food": 2
+    },
+    "2.0": {
+     "shop": 4
+    },
+    "6.0": {
+     "shop": 15,
+     "food": 2
+    },
+    "7.0": {
+     "shop": 11,
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    2.0,
+    6.0,
+    7.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.0722,
+    -118.3809,
+    34.0777,
+    -118.375
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "International Market Place",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "International Marketplace",
+    "Waikiki Shopping Plaza"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    4.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    4.0
+   ],
+   "counts": {
+    "footprint": 2,
+    "room": 1,
+    "landside": 10,
+    "food": 79,
+    "food_named": 79,
+    "shop": 53,
+    "shop_named": 51,
+    "amenity": 6,
+    "amenity_named": 4,
+    "restroom": 2,
+    "elevator": 2
+   },
+   "per_level": {
+    "-1.0": {
+     "food": 21,
+     "shop": 2
+    },
+    "0.0": {
+     "food": 44,
+     "shop": 46,
+     "amenity": 3,
+     "restroom": 1,
+     "elevator": 2
+    },
+    "1.0": {
+     "food": 9,
+     "amenity": 3,
+     "shop": 8,
+     "restroom": 1,
+     "elevator": 1
+    },
+    "2.0": {
+     "food": 5,
+     "elevator": 1,
+     "shop": 1
+    },
+    "4.0": {
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "stray_levels": [
+    4.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    21.276,
+    -157.8287,
+    21.2807,
+    -157.8236
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Santa Monica Place",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Santa Monica Place"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 5,
+    "stairs": 7,
+    "shop": 27,
+    "shop_named": 24,
+    "food": 4,
+    "food_named": 4,
+    "restroom": 2,
+    "elevator": 1,
+    "amenity": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 5,
+     "shop": 17,
+     "elevator": 1,
+     "restroom": 1
+    },
+    "1.0": {
+     "stairs": 6,
+     "shop": 10,
+     "elevator": 1,
+     "amenity": 1
+    },
+    "2.0": {
+     "stairs": 2,
+     "shop": 3,
+     "food": 4,
+     "restroom": 1,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    34.0114,
+    -118.4969,
+    34.0159,
+    -118.4906
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Forum Shops at Caesars",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Forum Shops at Caesars"
+   ],
+   "levels": [
+    0.0,
+    2.0,
+    3.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "corridor": 1,
+    "room": 15,
+    "shop": 34,
+    "shop_named": 31,
+    "footprint": 1,
+    "landside": 3,
+    "wall": 16,
+    "food": 6,
+    "food_named": 6,
+    "stairs": 12,
+    "amenity": 5,
+    "amenity_named": 1,
+    "area": 3,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "corridor": 1,
+     "shop": 26,
+     "food": 1,
+     "stairs": 4,
+     "amenity": 1,
+     "room": 1,
+     "area": 2,
+     "elevator": 1
+    },
+    "1.0": {
+     "stairs": 4,
+     "elevator": 1
+    },
+    "2.0": {
+     "amenity": 3,
+     "shop": 2,
+     "stairs": 3
+    },
+    "3.0": {
+     "food": 2
+    }
+   },
+   "bare_levels": [
+    2.0
+   ],
+   "stray_levels": [
+    3.0
+   ],
+   "duplicates": 0,
+   "issues": [
+    "no floor: room Sports Bar (relation/19554738)",
+    "no floor: shop Optica (relation/21116469)",
+    "no floor: shop Impulse (relation/21116470)",
+    "no floor: room Beatles Revolution (relation/21116475)",
+    "no floor: room Blizz Frozen Yogurt (relation/21116598)",
+    "no floor: room Bermuda (relation/21116599)",
+    "no floor: shop Kardashian Khaos (relation/21116603)",
+    "no floor: shop The Art of Music (relation/21116604)",
+    "no floor: room The Roasted Bean (relation/21116606)",
+    "no floor: room The Colosseum (way/34000314)",
+    "no floor: room Poker Room (way/195339650)",
+    "no floor: amenity Omnia (way/1419057390)",
+    "no floor: food Caesars Palace Race and Sports Book (way/1419057391)",
+    "no floor: food Nobu (way/1419057394)",
+    "no floor: food Cleopatra's Barge (way/1419057395)",
+    "no floor: room California Pizza Kitchen (relation/21116476)",
+    "no floor: room Starbucks (relation/21116477)",
+    "no floor: room Diablo's Cantina (relation/21116478)",
+    "no floor: room Carnegie Delicatessen (relation/21116479)",
+    "no floor: shop Essentials (relation/21116601)",
+    "no floor: shop  (way/180776992)"
+   ],
+   "box": [
+    36.1167,
+    -115.1805,
+    36.1212,
+    -115.1711
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Providence Place",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Providence Place Mall"
+   ],
+   "levels": [
+    -2.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0
+   ],
+   "all_levels": [
+    -2.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0
+   ],
+   "counts": {
+    "landside": 8,
+    "footprint": 1,
+    "amenity": 1,
+    "amenity_named": 1,
+    "shop": 20,
+    "shop_named": 20,
+    "food": 4,
+    "food_named": 4,
+    "stairs": 1
+   },
+   "per_level": {
+    "-2.0": {
+     "shop": 1
+    },
+    "1.0": {
+     "shop": 2
+    },
+    "2.0": {
+     "shop": 2,
+     "food": 1
+    },
+    "3.0": {
+     "amenity": 1,
+     "shop": 18,
+     "food": 2
+    },
+    "4.0": {
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    2.0,
+    3.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.8245,
+    -71.4196,
+    41.8306,
+    -71.4135
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Walden Galleria",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Walden Galleria"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 15,
+    "room": 2,
+    "stairs": 6,
+    "elevator": 1,
+    "shop": 23,
+    "shop_named": 23,
+    "amenity": 2,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "1.0": {
+     "elevator": 1,
+     "shop": 22,
+     "amenity": 1
+    },
+    "2.0": {
+     "room": 2,
+     "elevator": 1,
+     "shop": 1,
+     "amenity": 1
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.9102,
+    -78.7658,
+    42.9174,
+    -78.7583
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Shops at Crystals",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Park MGM Tram Station",
+    "The Shops at Crystals"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "counts": {
+    "footprint": 2,
+    "landside": 2,
+    "food": 12,
+    "food_named": 12,
+    "shop": 35,
+    "shop_named": 34,
+    "stairs": 1,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "amenity": 1,
+     "food": 3,
+     "shop": 1
+    },
+    "1.0": {
+     "shop": 20,
+     "food": 5
+    },
+    "2.0": {
+     "food": 3,
+     "shop": 14
+    },
+    "3.0": {
+     "food": 3,
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    36.1055,
+    -115.1774,
+    36.11,
+    -115.1716
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "CoolSprings Galleria",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Coolsprings Galleria"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 14,
+    "shop_named": 14,
+    "food": 12,
+    "food_named": 11,
+    "area": 1,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 11,
+     "area": 1,
+     "restroom": 1
+    },
+    "1.0": {
+     "shop": 7,
+     "food": 12
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    35.9536,
+    -86.8175,
+    35.961,
+    -86.8105
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Flatiron Crossing",
+   "kind": "mall",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Flatiron Crossing"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "landside": 9,
+    "room": 6,
+    "shop": 23,
+    "shop_named": 23,
+    "stairs": 1,
+    "footprint": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 21,
+     "room": 1
+    },
+    "1.0": {
+     "room": 1,
+     "shop": 3
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: room North Entrance (way/366022380)",
+    "no floor: room East Entrance (way/366022381)",
+    "no floor: room South Entrance (way/366022382)"
+   ],
+   "box": [
+    39.9306,
+    -105.1378,
+    39.9357,
+    -105.1298
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Royal Hawaiian Center",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "International Marketplace",
+    "Royal Hawaiian Center",
+    "T Galleria",
+    "Waikiki Beach Walk",
+    "Waikiki Shopping Plaza"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0
+   ],
+   "counts": {
+    "footprint": 5,
+    "landside": 7,
+    "food": 62,
+    "food_named": 62,
+    "shop": 51,
+    "shop_named": 49,
+    "elevator": 1,
+    "amenity": 7,
+    "amenity_named": 6,
+    "restroom": 3
+   },
+   "per_level": {
+    "-1.0": {
+     "food": 20,
+     "shop": 2
+    },
+    "0.0": {
+     "food": 25,
+     "shop": 42,
+     "elevator": 1,
+     "amenity": 4,
+     "restroom": 1
+    },
+    "1.0": {
+     "food": 9,
+     "shop": 9,
+     "elevator": 1,
+     "amenity": 3,
+     "restroom": 1
+    },
+    "2.0": {
+     "food": 8,
+     "elevator": 1,
+     "shop": 5,
+     "restroom": 1
+    },
+    "3.0": {
+     "amenity": 1
+    },
+    "4.0": {
+     "food": 1
+    }
+   },
+   "bare_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "stray_levels": [
+    3.0,
+    4.0
+   ],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'longs drugs' on [0.0, 1.0]: node/4912193691 and node/11911056767 7 m apart"
+   ],
+   "box": [
+    21.2757,
+    -157.8318,
+    21.2812,
+    -157.826
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Coronado Center",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Coronado Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "stairs": 6,
+    "food": 21,
+    "corridor": 3,
+    "food_named": 20,
+    "shop": 108,
+    "shop_named": 108,
+    "amenity": 5,
+    "amenity_named": 1,
+    "elevator": 5,
+    "restroom": 4
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 6,
+     "corridor": 2,
+     "food": 13,
+     "shop": 42,
+     "elevator": 5,
+     "restroom": 1,
+     "amenity": 2
+    },
+    "1.0": {
+     "stairs": 6,
+     "corridor": 1,
+     "shop": 67,
+     "food": 7,
+     "amenity": 3,
+     "elevator": 5,
+     "restroom": 3
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [
+    "no floor: food  (way/1124889118)"
+   ],
+   "box": [
+    35.1045,
+    -106.5775,
+    35.1098,
+    -106.5682
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Woodland Hills Mall",
+   "kind": "mall",
+   "cells": 9,
+   "cells_expected": 9,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 1290487995)",
+    "Centre 71",
+    "Southern Trails",
+    "Village at Woodland Hills",
+    "Woodland Hills Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 5,
+    "landside": 5,
+    "food": 21,
+    "food_named": 21,
+    "shop": 99,
+    "shop_named": 99,
+    "area": 14,
+    "corridor": 5,
+    "restroom": 7,
+    "room": 12,
+    "stairs": 8,
+    "overture_named": 1,
+    "amenity": 3,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 50,
+     "corridor": 3,
+     "restroom": 3,
+     "room": 6,
+     "stairs": 8,
+     "area": 1,
+     "food": 5,
+     "amenity": 1
+    },
+    "1.0": {
+     "food": 16,
+     "shop": 49,
+     "area": 11,
+     "stairs": 8,
+     "room": 7,
+     "corridor": 2,
+     "restroom": 4,
+     "amenity": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    36.0596,
+    -95.8879,
+    36.067,
+    -95.8758
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Park City Center",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Fountain Shoppes at Park City",
+    "Park City Center"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 2,
+    "shop": 90,
+    "shop_named": 90,
+    "food": 16,
+    "food_named": 16
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 4,
+     "food": 10
+    },
+    "1.0": {
+     "shop": 87,
+     "food": 6
+    },
+    "2.0": {
+     "shop": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [
+    2.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    40.0637,
+    -76.3439,
+    40.0706,
+    -76.3341
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "The Mall at Fairfield Commons",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "The Mall at Fairfield Commons"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 80,
+    "shop_named": 80,
+    "stairs": 2,
+    "food": 20,
+    "food_named": 19,
+    "elevator": 1,
+    "restroom": 2,
+    "amenity": 2,
+    "amenity_named": 2,
+    "landside": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 34,
+     "stairs": 2,
+     "food": 5,
+     "elevator": 1,
+     "restroom": 1,
+     "amenity": 2
+    },
+    "1.0": {
+     "shop": 50,
+     "stairs": 2,
+     "food": 15,
+     "elevator": 1,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.7639,
+    -84.0602,
+    39.7707,
+    -84.053
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Boise Towne Square",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Boise Towne Square"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "shop": 85,
+    "shop_named": 85,
+    "room": 41,
+    "corridor": 3,
+    "food": 13,
+    "food_named": 13,
+    "amenity": 2,
+    "amenity_named": 2,
+    "stairs": 8,
+    "restroom": 3,
+    "elevator": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 47,
+     "room": 12,
+     "corridor": 1,
+     "food": 4,
+     "stairs": 7,
+     "restroom": 1,
+     "elevator": 1
+    },
+    "1.0": {
+     "shop": 41,
+     "room": 30,
+     "corridor": 2,
+     "food": 9,
+     "amenity": 2,
+     "stairs": 8,
+     "restroom": 2,
+     "elevator": 1
+    },
+    "2.0": {
+     "shop": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    2.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    43.6057,
+    -116.2825,
+    43.6117,
+    -116.2737
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Pheasant Lane Mall",
+   "kind": "mall",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Pheasant Lane Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "landside": 1,
+    "shop": 100,
+    "shop_named": 94,
+    "amenity": 3,
+    "amenity_named": 3,
+    "food": 19,
+    "food_named": 18,
+    "restroom": 1
+   },
+   "per_level": {
+    "0.0": {
+     "shop": 56,
+     "amenity": 1,
+     "food": 13,
+     "restroom": 1
+    },
+    "1.0": {
+     "shop": 48,
+     "amenity": 3,
+     "food": 7
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.6986,
+    -71.4397,
+    42.704,
+    -71.4342
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Dayton Mall",
+   "kind": "mall",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Dayton Mall"
+   ],
+   "levels": [
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0
+   ],
+   "counts": {
+    "footprint": 1,
+    "stairs": 2,
+    "shop": 80,
+    "shop_named": 79,
+    "elevator": 1,
+    "food": 15,
+    "food_named": 14,
+    "landside": 1,
+    "restroom": 2,
+    "amenity": 1,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 2,
+     "shop": 68,
+     "elevator": 1,
+     "food": 6,
+     "restroom": 1
+    },
+    "1.0": {
+     "stairs": 2,
+     "shop": 14,
+     "elevator": 1,
+     "food": 9,
+     "amenity": 1,
+     "restroom": 1
+    }
+   },
+   "bare_levels": [
+    0.0,
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.631,
+    -84.226,
+    39.637,
+    -84.2151
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
    "name": "Denver Union Station",
    "kind": "station",
    "cells": 2,
@@ -6410,6 +11780,574 @@
     -87.6431,
     41.8845,
     -87.6379
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Salesforce Transit Center",
+   "kind": "station",
+   "cells": 6,
+   "cells_expected": 6,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 288645265)",
+    "Salesforce Transit Center"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    7.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    2.5,
+    3.0,
+    7.0
+   ],
+   "counts": {
+    "room": 11,
+    "area": 31,
+    "amenity": 20,
+    "amenity_named": 8,
+    "landside": 3,
+    "footprint": 2,
+    "wall": 23,
+    "restroom": 10,
+    "food": 38,
+    "food_named": 38,
+    "elevator": 10,
+    "corridor": 4,
+    "shop": 10,
+    "shop_named": 10,
+    "stairs": 12
+   },
+   "per_level": {
+    "0.0": {
+     "room": 6,
+     "food": 34,
+     "area": 16,
+     "elevator": 10,
+     "amenity": 8,
+     "stairs": 4,
+     "shop": 8
+    },
+    "1.0": {
+     "room": 4,
+     "area": 25,
+     "restroom": 2,
+     "amenity": 3,
+     "elevator": 10,
+     "shop": 1,
+     "stairs": 4,
+     "corridor": 2,
+     "food": 1
+    },
+    "2.0": {
+     "area": 15,
+     "room": 2,
+     "elevator": 9,
+     "stairs": 5,
+     "restroom": 4,
+     "amenity": 2,
+     "food": 1
+    },
+    "2.5": {
+     "stairs": 2
+    },
+    "3.0": {
+     "amenity": 7,
+     "elevator": 9,
+     "restroom": 4,
+     "room": 2,
+     "corridor": 2,
+     "stairs": 5,
+     "area": 3,
+     "food": 1,
+     "shop": 1
+    },
+    "7.0": {
+     "food": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    2.5,
+    7.0
+   ],
+   "duplicates": 0,
+   "issues": [
+    "no floor: room Green House (way/1010864205)"
+   ],
+   "box": [
+    37.7863,
+    -122.4004,
+    37.7919,
+    -122.3933
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Chicago Union Station",
+   "kind": "station",
+   "cells": 2,
+   "cells_expected": 2,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "Chicago Union Station",
+    "Union Station Adams Street Entrance"
+   ],
+   "levels": [
+    -2.0,
+    -1.0,
+    0.0
+   ],
+   "all_levels": [
+    -3.0,
+    -2.0,
+    -1.0,
+    0.0
+   ],
+   "counts": {
+    "footprint": 3,
+    "room": 44,
+    "wall": 24,
+    "corridor": 46,
+    "amenity": 4,
+    "amenity_named": 2,
+    "restroom": 3,
+    "stairs": 35,
+    "shop": 6,
+    "shop_named": 6,
+    "elevator": 6,
+    "food": 13,
+    "overture_named": 1,
+    "food_named": 13,
+    "landside": 4
+   },
+   "per_level": {
+    "-3.0": {
+     "elevator": 2
+    },
+    "-2.0": {
+     "corridor": 20,
+     "amenity": 1,
+     "room": 9,
+     "restroom": 1,
+     "stairs": 17,
+     "shop": 1,
+     "elevator": 6
+    },
+    "-1.0": {
+     "room": 31,
+     "corridor": 18,
+     "restroom": 2,
+     "stairs": 29,
+     "elevator": 3,
+     "food": 8,
+     "shop": 5,
+     "amenity": 2
+    },
+    "0.0": {
+     "corridor": 18,
+     "stairs": 24,
+     "room": 11,
+     "elevator": 5,
+     "amenity": 1,
+     "food": 5
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    -3.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    41.877,
+    -87.6416,
+    41.8804,
+    -87.6368
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "South Station",
+   "kind": "station",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 212123412)",
+    "(unnamed way 212123449)",
+    "(unnamed way 212123462)",
+    "(unnamed way 212123505)",
+    "(unnamed way 241929554)",
+    "South Station"
+   ],
+   "levels": [
+    -3.0,
+    -2.0,
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0
+   ],
+   "all_levels": [
+    -3.0,
+    -2.0,
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0
+   ],
+   "counts": {
+    "landside": 1,
+    "amenity": 4,
+    "amenity_named": 4,
+    "footprint": 6,
+    "elevator": 3,
+    "room": 11,
+    "food": 8,
+    "food_named": 8,
+    "area": 3,
+    "stairs": 5,
+    "overture_named": 1,
+    "corridor": 2,
+    "shop": 1,
+    "shop_named": 1
+   },
+   "per_level": {
+    "-3.0": {
+     "room": 4,
+     "area": 1
+    },
+    "-2.0": {
+     "room": 3,
+     "corridor": 2
+    },
+    "-1.0": {
+     "stairs": 5,
+     "room": 1
+    },
+    "0.0": {
+     "elevator": 3,
+     "room": 5,
+     "amenity": 2,
+     "food": 7,
+     "area": 2,
+     "stairs": 5,
+     "shop": 1
+    },
+    "1.0": {
+     "elevator": 3,
+     "room": 1,
+     "amenity": 1
+    },
+    "2.0": {
+     "elevator": 3,
+     "room": 1,
+     "food": 1
+    },
+    "3.0": {
+     "elevator": 3,
+     "room": 2
+    },
+    "4.0": {
+     "amenity": 1,
+     "elevator": 3,
+     "room": 1
+    },
+    "5.0": {
+     "room": 1
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    5.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.3479,
+    -71.0585,
+    42.3536,
+    -71.0525
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "North Station",
+   "kind": "station",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "North Station"
+   ],
+   "levels": [
+    -3.0,
+    -2.0,
+    -1.0,
+    0.0,
+    1.0
+   ],
+   "all_levels": [
+    -5.0,
+    -4.0,
+    -3.0,
+    -2.0,
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0,
+    7.0,
+    8.0,
+    9.0
+   ],
+   "counts": {
+    "landside": 3,
+    "footprint": 1,
+    "stairs": 12,
+    "area": 2,
+    "room": 20,
+    "corridor": 3,
+    "shop": 9,
+    "shop_named": 7,
+    "food": 10,
+    "food_named": 10,
+    "amenity": 7,
+    "amenity_named": 6,
+    "restroom": 2,
+    "elevator": 6
+   },
+   "per_level": {
+    "-5.0": {
+     "room": 1,
+     "elevator": 1
+    },
+    "-4.0": {
+     "room": 1,
+     "elevator": 1
+    },
+    "-3.0": {
+     "room": 1,
+     "amenity": 1,
+     "elevator": 1
+    },
+    "-2.0": {
+     "room": 3,
+     "elevator": 2,
+     "stairs": 2
+    },
+    "-1.0": {
+     "room": 6,
+     "elevator": 2,
+     "amenity": 2,
+     "stairs": 4,
+     "corridor": 1,
+     "shop": 1
+    },
+    "0.0": {
+     "stairs": 8,
+     "area": 2,
+     "room": 12,
+     "corridor": 2,
+     "shop": 9,
+     "food": 9,
+     "amenity": 3,
+     "restroom": 2,
+     "elevator": 4
+    },
+    "1.0": {
+     "room": 9,
+     "stairs": 3,
+     "elevator": 3,
+     "food": 2,
+     "amenity": 1
+    },
+    "2.0": {
+     "room": 5,
+     "elevator": 3
+    },
+    "3.0": {
+     "room": 5,
+     "elevator": 3
+    },
+    "4.0": {
+     "room": 5,
+     "elevator": 3
+    },
+    "5.0": {
+     "room": 5,
+     "elevator": 3
+    },
+    "6.0": {
+     "room": 5,
+     "elevator": 3
+    },
+    "7.0": {
+     "room": 5,
+     "elevator": 3
+    },
+    "8.0": {
+     "room": 5,
+     "elevator": 3
+    },
+    "9.0": {
+     "room": 5,
+     "elevator": 3
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [
+    -5.0,
+    -4.0
+   ],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.3643,
+    -71.0648,
+    42.3683,
+    -71.0594
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "Back Bay Station",
+   "kind": "station",
+   "cells": 4,
+   "cells_expected": 4,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 837464573)",
+    "Back Bay Station"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0,
+    7.0
+   ],
+   "counts": {
+    "landside": 3,
+    "room": 24,
+    "footprint": 2,
+    "stairs": 7,
+    "food": 6,
+    "food_named": 6,
+    "shop": 7,
+    "shop_named": 7,
+    "elevator": 6,
+    "amenity": 6,
+    "restroom": 2,
+    "amenity_named": 2
+   },
+   "per_level": {
+    "-1.0": {
+     "room": 18,
+     "stairs": 1,
+     "shop": 2,
+     "elevator": 4,
+     "amenity": 1
+    },
+    "0.0": {
+     "stairs": 2,
+     "room": 20,
+     "food": 6,
+     "shop": 6,
+     "elevator": 6,
+     "amenity": 5,
+     "restroom": 2
+    },
+    "1.0": {
+     "stairs": 1,
+     "room": 3,
+     "elevator": 2
+    },
+    "2.0": {
+     "room": 3,
+     "elevator": 2
+    },
+    "3.0": {
+     "room": 2,
+     "elevator": 2
+    },
+    "4.0": {
+     "room": 2,
+     "elevator": 2
+    },
+    "5.0": {
+     "room": 2,
+     "elevator": 2
+    },
+    "6.0": {
+     "room": 2,
+     "elevator": 2
+    },
+    "7.0": {
+     "room": 2,
+     "elevator": 2
+    }
+   },
+   "bare_levels": [],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    42.3458,
+    -71.0777,
+    42.349,
+    -71.0729
    ],
    "center": null,
    "radius": null
