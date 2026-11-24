@@ -107,6 +107,21 @@ struct KnownVenue: Equatable {
         // give the directory the airsides' gates. Radius: every terminal outline and gate + ~200 m.
         KnownVenue(name: "Tampa International Airport", shortName: "TPA",
                    center: CLLocationCoordinate2D(latitude: 27.9793, longitude: -82.5351), radius: 800, kind: .airport),
+        // Top-30 US airports with good OpenStreetMap indoor mapping, bundled after the 2026-11-23
+        // audit. Our plan draws (no Mapbox plan is known there). Centre and radius: every terminal
+        // and concourse outline and gate, plus ~200 m.
+        KnownVenue(name: "Denver International Airport", shortName: "DEN",
+                   center: CLLocationCoordinate2D(latitude: 39.8545, longitude: -104.6732), radius: 1_300, kind: .airport,
+                   hasMapboxPlan: false),
+        KnownVenue(name: "Seattle-Tacoma International Airport", shortName: "SEA",
+                   center: CLLocationCoordinate2D(latitude: 47.4439, longitude: -122.3006), radius: 850, kind: .airport,
+                   hasMapboxPlan: false),
+        KnownVenue(name: "Minneapolis-Saint Paul International Airport", shortName: "MSP",
+                   center: CLLocationCoordinate2D(latitude: 44.8836, longitude: -93.2133), radius: 1_950, kind: .airport,
+                   hasMapboxPlan: false),
+        KnownVenue(name: "George Bush Intercontinental Airport", shortName: "IAH",
+                   center: CLLocationCoordinate2D(latitude: 29.9870, longitude: -95.3419), radius: 1_200, kind: .airport,
+                   hasMapboxPlan: false),
         KnownVenue(name: "Grand Central Terminal", shortName: "Grand Central",
                    center: CLLocationCoordinate2D(latitude: 40.7527, longitude: -73.9772), radius: 230, kind: .station),
         KnownVenue(name: "Penn Station", shortName: "Penn Station",

@@ -152,9 +152,10 @@ nwr[railway=station]; nwr[public_transport=station]
 
 The query text lives in three places that must stay in step: `IndoorMapService.overpassQuery`,
 `query()` in the script (`BundledAirportCoverageTests` checks these two against each other), and
-the nightly `indoor-plans.yml` job in the `waypoint-site` repo, which builds the CDN cells and
-**still runs the old query** (no landside, `repeat_on`, lift or `shop=mall` clauses) until it is
-updated there. The `shop=mall` clause (added 2026-11-23) only adds outlines; a cell without it
+the nightly `indoor-plans.yml` job in the `waypoint-site` repo, which builds the CDN cells. On
+`main` it **still runs the old query** (no landside, `repeat_on`, lift or `shop=mall` clauses).
+Its `indoor/refresh-job` branch runs this script's own `query()` and trimming, from a verbatim copy
+in `scripts/kova_indoor/`. The `shop=mall` clause (added 2026-11-23) only adds outlines; a cell without it
 still works, its mall simply has no plan (as before).
 The app asks Overpass for the last two lines (landside) only when the camera is at an airport,
 so a downtown cell doesn't download every parking lot it will never show. "At an airport" is
@@ -206,6 +207,12 @@ element whose bounds touch the cell widened by 0.002 degrees). Bundled cells kee
 the app reads (`KEEP_TAGS`), drop clutter amenities (waste baskets, benches, clocks…) and unnamed
 surface lots, and round coordinates to 6 decimals. The app reads both the trimmed and the raw
 form, so a CDN cell may be either.
+
+`Scripts/indoor_enrich.py` then adds two kinds of data that OSM leaves out, both marked with tags a port
+may read or ignore. A gate with no `level` gets the one its neighbouring gates agree on
+(`level:inferred=gates`). An unnamed shop unit already on a floor gets a name from Overture Maps
+Places (`name:source=overture`, `ref:overture=<GERS id>`, and `overture:added=<key>` when it also
+got the `shop`/`amenity` key named there). Both are plain OSM-style tags, so a parser needs no change.
 
 ### Turning elements into features (`IndoorMapParsing`)
 

@@ -9,6 +9,10 @@ these venues load instantly and offline.
     python3 Scripts/fetch_indoor_venues.py --refresh JFK SFO   # rebuild only these areas
     python3 Scripts/fetch_indoor_venues.py --refresh "Roosevelt Field"   # or venues (VENUES)
     python3 Scripts/fetch_indoor_venues.py --osm-api       # skip Overpass, read OpenStreetMap's own API
+    python3 Scripts/fetch_indoor_venues.py --no-overture   # skip the Overture names (no duckdb needed)
+
+Every area it writes is then run through `indoor_enrich.py`: gates with no floor get the one
+their neighbouring gates agree on, and unnamed shop units get a name from Overture Maps Places.
 
 Airports are fetched with one Overpass request for the whole terminal area, then cut into cells
 locally: one busy-server round trip instead of twenty. Each cell keeps every element whose
@@ -68,6 +72,12 @@ AIRPORTS = {
     # Tampa: Mapbox draws its plan; ours gives the directory its gates' terminals and floors
     # (added by the 2026-11-23 indoor audit: 6 terminal outlines, 60 gates, 230 indoor features).
     "TPA": (27.970, -82.544, 27.988, -82.526),
+    # Top-30 US airports outside NY/FL with good indoor mapping (gates on floors, rooms, shops),
+    # added after the 2026-11-23 audit. Boxes from their terminal outlines plus the garages.
+    "DEN": (39.845, -104.684, 39.866, -104.662),
+    "SEA": (47.436, -122.307, 47.451, -122.294),
+    "MSP": (44.870, -93.230, 44.893, -93.193),
+    "IAH": (29.982, -95.355, 29.992, -95.329),
 }
 
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
@@ -330,7 +340,7 @@ def main():
     refresh, osm_api = "--refresh" in sys.argv, "--osm-api" in sys.argv
     OUT.mkdir(parents=True, exist_ok=True)
     areas = {**AIRPORTS, **MALLS}
-    done = set()
+    done, touched = set(), set()
     for name, box in areas.items():
         if args and name not in args:
             continue
@@ -338,6 +348,7 @@ def main():
         done.update(cells_in(box))
         if not todo:
             continue
+        touched.add(name)
         elements = None
         if not osm_api:
             # One request for the union of every cell's box.
@@ -361,6 +372,7 @@ def main():
         if (row, col) in done or not needs(row, col, refresh):
             continue
         done.add((row, col))
+        touched.add(name)
         elements = None if osm_api else overpass(query(cell_box(row, col)), timeout=60)
         if elements is None:
             elements = fetch_osm_api(row, col)
@@ -369,6 +381,9 @@ def main():
             continue
         write(row, col, elements, name)
         time.sleep(2)
+    if touched:
+        import indoor_enrich
+        indoor_enrich.enrich(touched, overture="--no-overture" not in sys.argv)
 
 
 if __name__ == "__main__":

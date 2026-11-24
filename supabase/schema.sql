@@ -240,6 +240,11 @@ insert into public.venues (short_name, name, latitude, longitude, radius_m, kind
     ('DFW', 'Dallas Fort Worth International Airport', 32.8998, -97.0403, 3000, 'airport', '{mapbox,osm}'),
     ('MIA', 'Miami International Airport', 25.7959, -80.2870, 2000, 'airport', '{mapbox,osm}'),
     ('TPA', 'Tampa International Airport', 27.9755, -82.5332, 1800, 'airport', '{mapbox,osm}'),
+    -- Bundled after the 2026-11-23 indoor audit; listed here so the nightly job keeps their CDN cells fresh.
+    ('DEN', 'Denver International Airport', 39.8545, -104.6732, 1300, 'airport', '{osm}'),
+    ('SEA', 'Seattle-Tacoma International Airport', 47.4439, -122.3006, 850, 'airport', '{osm}'),
+    ('MSP', 'Minneapolis-Saint Paul International Airport', 44.8836, -93.2133, 1950, 'airport', '{osm}'),
+    ('IAH', 'George Bush Intercontinental Airport', 29.9870, -95.3419, 1200, 'airport', '{osm}'),
     -- Florida beyond the three airports Mapbox maps inside: the other airports, the big malls
     -- and the rail stations, in the order the state is being filled in (Orlando and Kissimmee,
     -- Tampa, Miami, Fort Lauderdale and Palm Beach, Jacksonville). Centres and sizes are from

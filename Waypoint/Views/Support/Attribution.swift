@@ -35,6 +35,7 @@ struct DataSourcesSection: View {
         Source(name: "© ESA WorldCover project 2021", detail: "Where trees stand on the 3D map. Contains modified Copernicus Sentinel data (CC BY 4.0)", url: "https://esa-worldcover.org"),
         Source(name: "Meta and World Resources Institute", detail: "Single trees and their heights, from High Resolution Canopy Height Maps (CC BY 4.0)", url: "https://registry.opendata.aws/dataforgood-fb-forests/"),
         Source(name: "Overture Maps Foundation", detail: "Roads, buildings and water the trees keep clear of (ODbL, CDLA)", url: "https://overturemaps.org"),
+        Source(name: "Overture Maps Places", detail: "Names of some shops and cafés inside airports and stations (CDLA-Permissive-2.0; Foursquare Open Source Places, Apache-2.0; AllThePlaces, CC0)", url: "https://docs.overturemaps.org/attribution/"),
         Source(name: "NYC Open Data", detail: "New York City speed limits", url: "https://opendata.cityofnewyork.us"),
         Source(name: "NYC DOT", detail: "New York City traffic cameras and their live pictures", url: "https://webcams.nyctmc.org"),
         Source(name: "State DOT work zone feeds", detail: "Roadworks and closures (WZDx)", url: "https://www.transportation.gov/av/data/wzdx"),

@@ -420,12 +420,13 @@
     "footprint": 15,
     "landside": 14,
     "gate": 201,
-    "gate_with_floor": 182,
+    "gate_with_floor": 187,
     "shop": 10,
     "shop_named": 10,
     "food": 17,
     "food_named": 17,
     "stairs": 34,
+    "gate_floor_inferred": 5,
     "elevator": 2,
     "restroom": 3,
     "room": 1,
@@ -443,7 +444,7 @@
      "elevator": 2
     },
     "1.0": {
-     "gate": 182,
+     "gate": 187,
      "food": 17,
      "stairs": 18,
      "elevator": 2,
@@ -522,11 +523,12 @@
     "footprint": 18,
     "stairs": 86,
     "wall": 2,
-    "room": 11,
+    "room": 10,
     "area": 4,
     "food": 41,
-    "shop": 43,
-    "shop_named": 43,
+    "shop": 44,
+    "shop_named": 44,
+    "overture_named": 1,
     "amenity": 28,
     "amenity_named": 10,
     "gate": 118,
@@ -565,10 +567,10 @@
     },
     "4.0": {
      "stairs": 23,
-     "room": 11,
+     "room": 10,
      "area": 4,
      "food": 14,
-     "shop": 31,
+     "shop": 32,
      "gate": 10,
      "restroom": 7,
      "amenity": 12,
@@ -673,20 +675,22 @@
    "counts": {
     "footprint": 22,
     "stairs": 186,
-    "room": 697,
+    "room": 688,
+    "food": 98,
+    "overture_named": 9,
+    "food_named": 98,
     "restroom": 184,
     "wall": 88,
     "gate": 204,
-    "gate_with_floor": 195,
+    "gate_with_floor": 199,
     "amenity": 65,
-    "shop": 117,
-    "shop_named": 114,
-    "food": 91,
-    "food_named": 91,
+    "shop": 119,
+    "shop_named": 116,
     "landside": 15,
     "corridor": 104,
     "amenity_named": 24,
     "elevator": 43,
+    "gate_floor_inferred": 4,
     "restroom_named": 3,
     "area": 1
    },
@@ -721,12 +725,12 @@
     },
     "1.0": {
      "stairs": 130,
-     "room": 479,
+     "room": 470,
+     "food": 88,
      "restroom": 140,
-     "gate": 188,
+     "gate": 192,
      "amenity": 52,
-     "shop": 86,
-     "food": 81,
+     "shop": 88,
      "corridor": 37,
      "elevator": 39
     },
@@ -856,8 +860,9 @@
     "food_named": 75,
     "corridor": 17,
     "gate": 121,
-    "gate_with_floor": 75,
-    "restroom_named": 1
+    "gate_with_floor": 88,
+    "restroom_named": 1,
+    "gate_floor_inferred": 13
    },
    "per_level": {
     "-1.0": {
@@ -889,7 +894,7 @@
      "restroom": 67,
      "shop": 44,
      "food": 51,
-     "gate": 74,
+     "gate": 87,
      "corridor": 10
     },
     "1.5": {
@@ -1062,9 +1067,10 @@
     "gate": 151,
     "landside": 29,
     "stairs": 150,
-    "gate_with_floor": 20,
+    "gate_with_floor": 24,
     "food": 66,
     "food_named": 66,
+    "gate_floor_inferred": 4,
     "elevator": 85,
     "shop": 47,
     "shop_named": 47,
@@ -1086,7 +1092,7 @@
     },
     "1.0": {
      "stairs": 149,
-     "gate": 20,
+     "gate": 24,
      "food": 65,
      "elevator": 85,
      "shop": 47,
@@ -1162,7 +1168,7 @@
     "food": 68,
     "food_named": 68,
     "gate": 113,
-    "gate_with_floor": 102,
+    "gate_with_floor": 105,
     "shop": 60,
     "shop_named": 60,
     "restroom": 47,
@@ -1170,7 +1176,8 @@
     "stairs": 93,
     "amenity_named": 29,
     "elevator": 22,
-    "corridor": 16
+    "corridor": 16,
+    "gate_floor_inferred": 3
    },
    "per_level": {
     "-1.0": {
@@ -1195,7 +1202,7 @@
     "2.0": {
      "room": 19,
      "food": 57,
-     "gate": 90,
+     "gate": 91,
      "shop": 45,
      "restroom": 31,
      "amenity": 31,
@@ -1211,7 +1218,7 @@
      "restroom": 9,
      "amenity": 12,
      "shop": 14,
-     "gate": 12,
+     "gate": 14,
      "food": 11
     },
     "4.0": {
@@ -1406,14 +1413,15 @@
     "footprint": 4,
     "stairs": 30,
     "gate": 36,
-    "gate_with_floor": 32,
+    "gate_with_floor": 36,
+    "gate_floor_inferred": 4,
     "landside": 12,
     "elevator": 5
    },
    "per_level": {
     "0.0": {
      "stairs": 18,
-     "gate": 4,
+     "gate": 8,
      "elevator": 5
     },
     "1.0": {
@@ -1848,6 +1856,528 @@
     -82.544,
     27.988,
     -82.526
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "DEN",
+   "kind": "airport",
+   "cells": 25,
+   "cells_expected": 25,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 81468339)",
+    "(unnamed way 81468355)",
+    "Concourse A",
+    "Concourse B",
+    "Concourse C",
+    "D-2",
+    "DD1",
+    "E-3",
+    "J-2",
+    "Jeppesen Terminal",
+    "S-1",
+    "X-1"
+   ],
+   "levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0
+   ],
+   "all_levels": [
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0,
+    7.0
+   ],
+   "counts": {
+    "landside": 28,
+    "footprint": 12,
+    "stairs": 150,
+    "food": 65,
+    "food_named": 65,
+    "elevator": 81,
+    "gate": 177,
+    "gate_with_floor": 176,
+    "shop": 63,
+    "shop_named": 63,
+    "amenity": 15,
+    "amenity_named": 6,
+    "room": 27,
+    "restroom": 23,
+    "gate_floor_inferred": 4
+   },
+   "per_level": {
+    "0.0": {
+     "stairs": 25,
+     "elevator": 18,
+     "gate": 4
+    },
+    "1.0": {
+     "stairs": 61,
+     "food": 22,
+     "elevator": 62,
+     "restroom": 16,
+     "amenity": 7,
+     "shop": 17,
+     "gate": 71,
+     "room": 1
+    },
+    "2.0": {
+     "elevator": 66,
+     "gate": 101,
+     "room": 2,
+     "stairs": 62,
+     "food": 19,
+     "shop": 24,
+     "amenity": 5,
+     "restroom": 6
+    },
+    "3.0": {
+     "stairs": 32,
+     "room": 1,
+     "elevator": 39,
+     "food": 14,
+     "shop": 2
+    },
+    "4.0": {
+     "stairs": 33,
+     "elevator": 47,
+     "food": 1
+    },
+    "5.0": {
+     "stairs": 56,
+     "elevator": 50,
+     "food": 5,
+     "amenity": 3,
+     "room": 23,
+     "restroom": 1
+    },
+    "6.0": {
+     "stairs": 26,
+     "elevator": 41,
+     "food": 5,
+     "shop": 20
+    },
+    "7.0": {
+     "stairs": 2,
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    6.0
+   ],
+   "stray_levels": [],
+   "duplicates": 0,
+   "issues": [],
+   "box": [
+    39.845,
+    -104.684,
+    39.866,
+    -104.662
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "SEA",
+   "kind": "airport",
+   "cells": 9,
+   "cells_expected": 9,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 1166065552)",
+    "(unnamed way 1166065553)",
+    "(unnamed way 1167138987)",
+    "(unnamed way 734002402)",
+    "(unnamed way 734002403)",
+    "(unnamed way 939575460)",
+    "International Arrivals Facility",
+    "International Arrivals Facility Pedestrian Walkway",
+    "Sea-Tac Airport Main Terminal",
+    "Sea-Tac Airport North Satellite",
+    "Sea-Tac Airport South Satellite",
+    "SeaTac/Airport"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0
+   ],
+   "all_levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0
+   ],
+   "counts": {
+    "area": 7,
+    "corridor": 2,
+    "footprint": 12,
+    "stairs": 140,
+    "elevator": 43,
+    "shop": 37,
+    "room": 88,
+    "shop_named": 36,
+    "food": 53,
+    "food_named": 53,
+    "restroom": 43,
+    "overture_named": 1,
+    "restroom_named": 11,
+    "wall": 9,
+    "amenity": 33,
+    "gate": 103,
+    "gate_with_floor": 33,
+    "landside": 14,
+    "gate_floor_inferred": 3,
+    "amenity_named": 6
+   },
+   "per_level": {
+    "-1.0": {
+     "area": 4,
+     "corridor": 1,
+     "stairs": 17,
+     "elevator": 5
+    },
+    "0.0": {
+     "stairs": 25,
+     "room": 6,
+     "corridor": 1,
+     "area": 6,
+     "elevator": 1,
+     "gate": 10,
+     "amenity": 2,
+     "restroom": 3,
+     "shop": 1
+    },
+    "1.0": {
+     "stairs": 45,
+     "shop": 30,
+     "room": 47,
+     "food": 39,
+     "elevator": 17,
+     "restroom": 24,
+     "area": 3,
+     "amenity": 23,
+     "gate": 23
+    },
+    "2.0": {
+     "room": 5,
+     "food": 6,
+     "stairs": 15,
+     "elevator": 6,
+     "restroom": 3
+    },
+    "3.0": {
+     "stairs": 65,
+     "elevator": 29,
+     "amenity": 5
+    },
+    "4.0": {
+     "stairs": 66,
+     "elevator": 28,
+     "amenity": 3
+    },
+    "5.0": {
+     "stairs": 40,
+     "elevator": 16,
+     "food": 6,
+     "room": 30,
+     "shop": 6,
+     "restroom": 10
+    },
+    "6.0": {
+     "stairs": 2,
+     "elevator": 8,
+     "room": 5,
+     "food": 2,
+     "restroom": 3
+    }
+   },
+   "bare_levels": [
+    3.0,
+    4.0
+   ],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'all gender restroom' on [1.0]: way/1296568192 and way/1296568193 1 m apart"
+   ],
+   "box": [
+    47.436,
+    -122.307,
+    47.451,
+    -122.294
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "MSP",
+   "kind": "airport",
+   "cells": 35,
+   "cells_expected": 35,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 35167176)",
+    "(unnamed way 35167225)",
+    "(unnamed way 35168433)",
+    "(unnamed way 532963505)",
+    "Concourse A",
+    "Concourse B",
+    "Concourse C",
+    "Concourse D",
+    "Concourse E",
+    "Concourse F",
+    "Concourse G",
+    "Signature Flight Support",
+    "Terminal 1",
+    "Terminal 2"
+   ],
+   "levels": [
+    -1.0,
+    0.0,
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    -3.0,
+    -2.0,
+    -1.0,
+    0.0,
+    1.0,
+    2.0,
+    3.0,
+    4.0,
+    5.0
+   ],
+   "counts": {
+    "footprint": 14,
+    "stairs": 77,
+    "landside": 36,
+    "gate": 121,
+    "gate_with_floor": 121,
+    "elevator": 44,
+    "amenity": 2,
+    "food": 28,
+    "food_named": 28,
+    "shop": 10,
+    "shop_named": 10,
+    "restroom": 10,
+    "gate_floor_inferred": 3,
+    "room": 2,
+    "amenity_named": 1
+   },
+   "per_level": {
+    "-3.0": {
+     "stairs": 4,
+     "elevator": 1
+    },
+    "-2.0": {
+     "stairs": 7,
+     "elevator": 1
+    },
+    "-1.0": {
+     "stairs": 14,
+     "elevator": 7,
+     "food": 1,
+     "restroom": 1
+    },
+    "0.0": {
+     "stairs": 22,
+     "elevator": 31,
+     "food": 1
+    },
+    "1.0": {
+     "stairs": 59,
+     "gate": 36,
+     "elevator": 39,
+     "food": 14,
+     "shop": 8,
+     "restroom": 7,
+     "amenity": 1
+    },
+    "2.0": {
+     "amenity": 1,
+     "gate": 85,
+     "stairs": 33,
+     "elevator": 23,
+     "food": 12,
+     "room": 2,
+     "shop": 2,
+     "restroom": 2
+    },
+    "3.0": {
+     "stairs": 11,
+     "elevator": 20
+    },
+    "4.0": {
+     "stairs": 2,
+     "elevator": 6
+    },
+    "5.0": {
+     "stairs": 2,
+     "elevator": 6
+    }
+   },
+   "bare_levels": [
+    1.0
+   ],
+   "stray_levels": [],
+   "duplicates": 1,
+   "issues": [
+    "duplicate 'uptop' on [1.0]: node/13972088000 and node/13991537687 0 m apart"
+   ],
+   "box": [
+    44.87,
+    -93.23,
+    44.893,
+    -93.193
+   ],
+   "center": null,
+   "radius": null
+  },
+  {
+   "name": "IAH",
+   "kind": "airport",
+   "cells": 10,
+   "cells_expected": 10,
+   "missing_cells": [],
+   "landside_flag": true,
+   "generators": [
+    "Scripts/fetch_indoor_venues.py"
+   ],
+   "outlines": [
+    "(unnamed way 1524080827)",
+    "(unnamed way 422246841)",
+    "Terminal A",
+    "Terminal B",
+    "Terminal C",
+    "Terminal D",
+    "Terminal D West Pier",
+    "Terminal E"
+   ],
+   "levels": [
+    1.0,
+    2.0
+   ],
+   "all_levels": [
+    -1.0,
+    1.0,
+    1.5,
+    2.0,
+    3.0,
+    4.0,
+    5.0,
+    6.0,
+    7.0
+   ],
+   "counts": {
+    "footprint": 8,
+    "stairs": 73,
+    "gate": 149,
+    "elevator": 28,
+    "landside": 9,
+    "shop": 13,
+    "shop_named": 13,
+    "food": 18,
+    "food_named": 18,
+    "gate_with_floor": 26,
+    "restroom": 6,
+    "amenity": 6,
+    "amenity_named": 4
+   },
+   "per_level": {
+    "-1.0": {
+     "stairs": 9,
+     "elevator": 10
+    },
+    "1.0": {
+     "stairs": 43,
+     "elevator": 20,
+     "shop": 2,
+     "food": 1,
+     "amenity": 1
+    },
+    "1.5": {
+     "stairs": 15,
+     "elevator": 3
+    },
+    "2.0": {
+     "stairs": 57,
+     "elevator": 28,
+     "food": 17,
+     "shop": 11,
+     "gate": 26,
+     "restroom": 6,
+     "amenity": 5
+    },
+    "3.0": {
+     "stairs": 21,
+     "elevator": 7
+    },
+    "4.0": {
+     "elevator": 2
+    },
+    "5.0": {
+     "elevator": 2
+    },
+    "6.0": {
+     "elevator": 1
+    },
+    "7.0": {
+     "elevator": 1
+    }
+   },
+   "bare_levels": [
+    1.0,
+    2.0
+   ],
+   "stray_levels": [
+    4.0,
+    5.0,
+    6.0,
+    7.0
+   ],
+   "duplicates": 0,
+   "issues": [
+    "unreadable level '1:1,5': stairs (way/1180150830)"
+   ],
+   "box": [
+    29.982,
+    -95.355,
+    29.992,
+    -95.329
    ],
    "center": null,
    "radius": null
@@ -2471,13 +3001,14 @@
     "footprint": 1,
     "corridor": 48,
     "area": 23,
-    "room": 8,
+    "room": 7,
     "stairs": 35,
     "wall": 17,
     "shop": 6,
     "shop_named": 6,
-    "food": 8,
-    "food_named": 8,
+    "food": 9,
+    "overture_named": 1,
+    "food_named": 9,
     "amenity": 11,
     "landside": 5,
     "amenity_named": 2,
@@ -2515,11 +3046,11 @@
     },
     "0.0": {
      "corridor": 43,
-     "room": 6,
+     "room": 5,
      "stairs": 16,
      "shop": 4,
+     "food": 4,
      "amenity": 11,
-     "food": 3,
      "elevator": 1
     },
     "0.3": {
@@ -3068,11 +3599,12 @@
     "amenity_named": 6,
     "shop": 172,
     "shop_named": 138,
-    "room": 29,
-    "food": 35,
-    "food_named": 35,
+    "room": 28,
+    "food": 36,
+    "food_named": 36,
     "restroom": 3,
     "elevator": 2,
+    "overture_named": 1,
     "stairs": 10,
     "wall": 2
    },
@@ -3080,9 +3612,9 @@
     "0.0": {
      "elevator": 2,
      "shop": 97,
-     "room": 17,
+     "room": 16,
      "amenity": 17,
-     "food": 12,
+     "food": 13,
      "stairs": 10,
      "corridor": 2
     },
