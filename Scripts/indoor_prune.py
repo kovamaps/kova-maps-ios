@@ -13,7 +13,9 @@ escalators, shows a button for an empty plan. Such floors are taken out of the d
   restroom (the app calls an unnamed one "Restroom"), or any shop, amenity, room, area or
   corridor with a `name` or `ref`, spanning at most `MAX_FLOORS` floors (a shaft's floors are no
   floor of the plan). A room or area named only for a stair, lift or escalator ("Escalator" at
-  ABQ) is a stair, not a place.
+  ABQ) is a stair, not a place. A station, bus station, taxi or rental desk with a floor is an
+  amenity on that floor when it stands inside a terminal, station or mall outline, as in the app
+  (`IndoorMapParsing.isIndoorLandside`); outside every outline it is a ground place, with no floor.
 - A venue keeps every floor a named place inside it stands on (`kept_floors`), per the
   inventory's venue areas. An element inside two venues' areas keeps the floors either keeps.
 - Every other element that lists floors (rooms, corridors, areas, walls, amenities) loses the
@@ -21,8 +23,8 @@ escalators, shows a button for an empty plan. Such floors are taken out of the d
   removed ones are recorded in `level:pruned`. An element left on no floor is dropped from every
   cell it sits in. Stairs, lifts and shafts (more than `MAX_FLOORS` floors) list no floor while
   anything else does, so they're left whole, except in a venue that keeps no floor at all
-  (CVG, OAK, SAT): there they'd list theirs, and go. Gates, outlines and street-level landside
-  places are never changed.
+  (CVG, OAK, SAT): there they'd list theirs, and go. Gates, outlines, ground places and named
+  places are never changed; an unnamed station inside an outline loses its floor but stays.
 
 `fetch_indoor_venues.py` runs this after `indoor_enrich.py` (whose Overture names can make a floor
 named), over every venue, since a rebuilt cell can hold more than one venue's elements. Pruning is
@@ -50,6 +52,68 @@ def label(tags):
     return (tags.get("name") or "").strip() or (tags.get("ref") or "").strip()
 
 
+def indoor_landside(tags):
+    """IndoorMapParsing.isIndoorLandside: a station, bus station, taxi or rental desk or pick-up
+    point (not a car park) with a floor. Inside a terminal the app puts it on that plan floor
+    (DFW's Skylink stops, SEA's satellite trains); outside every outline it is a ground place."""
+    a = tags.get("amenity")
+    return (fv.landside(tags) and a not in ("parking",) and "indoor" not in tags
+            and ("level" in tags or "repeat_on" in tags))
+
+
+def stitch(segments):
+    """Closed rings from a relation's outline ways (IndoorMap.swift's `stitch`, roughly)."""
+    segs = [[(p["lat"], p["lon"]) for p in g] for g in segments if g and len(g) >= 2]
+    rings = []
+    while segs:
+        ring = segs.pop(0)
+        while ring[0] != ring[-1]:
+            for i, sg in enumerate(segs):
+                if sg[0] == ring[-1]:
+                    ring += sg[1:]
+                elif sg[-1] == ring[-1]:
+                    ring += sg[::-1][1:]
+                elif sg[-1] == ring[0]:
+                    ring = sg[:-1] + ring
+                elif sg[0] == ring[0]:
+                    ring = sg[::-1][:-1] + ring
+                else:
+                    continue
+                segs.pop(i)
+                break
+            else:
+                break
+        if len(ring) >= 4 and ring[0] == ring[-1]:
+            rings.append(ring)
+    return rings
+
+
+def outline_rings(el):
+    if el["type"] == "way":
+        return stitch([el.get("geometry") or []])
+    return stitch([m.get("geometry") for m in el.get("members") or [] if (m.get("role") or "") in ("outer", "")])
+
+
+def in_ring(point, ring):
+    lat, lon = point
+    hit = False
+    for (alat, alon), (blat, blon) in zip(ring, ring[1:]):
+        if (alat > lat) != (blat > lat) and lon < (blon - alon) * (lat - alat) / (blat - alat) + alon:
+            hit = not hit
+    return hit
+
+
+def plan_kind(el, rings=()):
+    """What the app's plan makes of an element: the inventory's class, except that a floored
+    station or desk inside a terminal, station or mall outline is an amenity on its floor."""
+    kind = inv.classify(el)
+    if kind == "landside" and indoor_landside(el.get("tags", {})) and rings:
+        c = inv.centre(el)
+        if c and any(in_ring(c, r) for r in rings):
+            return "amenity"
+    return kind
+
+
 def named_place(el, kind=None):
     """Whether this element makes its floors worth a button (see the module docstring)."""
     kind = kind if kind is not None else inv.classify(el)
@@ -66,12 +130,12 @@ def named_place(el, kind=None):
     return False
 
 
-def listed_floors(els, credited=lambda el, f: True):
+def listed_floors(els, credited=lambda el, f: True, kind=inv.classify):
     """IndoorViewModel.floorValues over a venue's elements: what the floor button lists.
     `credited(el, f)` says whether an element's floor counts for this venue (see `Bundle`)."""
     every, specific = set(), set()
     for el in els:
-        k = inv.classify(el)
+        k = kind(el)
         if k in (None, "footprint", "landside"):
             continue
         fl = [f for f in inv.floors(el.get("tags", {})) if credited(el, f)]
@@ -81,8 +145,8 @@ def listed_floors(els, credited=lambda el, f: True):
     return sorted(specific or every)
 
 
-def kept_floors(els):
-    return sorted({f for el in els if named_place(el) for f in inv.floors(el.get("tags", {}))})
+def kept_floors(els, kind=inv.classify):
+    return sorted({f for el in els if named_place(el, kind(el)) for f in inv.floors(el.get("tags", {}))})
 
 
 def venue_elements(cells, area):
@@ -142,11 +206,30 @@ class Bundle:
     def __init__(self, cells, areas):
         self.cells, self.areas = cells, areas
         self.els = {name: venue_elements(cells, area) for name, area in areas.items()}
-        self.keep = {name: set(kept_floors(els)) for name, els in self.els.items()}
         self.owners = collections.defaultdict(list)
         for name, els in self.els.items():
             for el in els:
                 self.owners[(el["type"], el["id"])].append(name)
+        # Every outline in a venue's cells (its centre may lie outside the venue's area).
+        self.rings = {}
+        for name, (_, _, area_cells, _) in areas.items():
+            seen, rings = set(), []
+            for rc in area_cells:
+                for el in cells.get(rc, {}).get("elements", []):
+                    if (el["type"], el["id"]) not in seen and inv.classify(el) == "footprint":
+                        seen.add((el["type"], el["id"]))
+                        rings += outline_rings(el)
+            self.rings[name] = rings
+        self._kinds = {}
+        self.keep = {name: set(kept_floors(els, self.kind)) for name, els in self.els.items()}
+
+    def kind(self, el):
+        """`plan_kind`, against the outlines of every venue holding the element."""
+        key = (el["type"], el["id"])
+        if key not in self._kinds:
+            rings = [r for v in self.owners.get(key, []) for r in self.rings[v]]
+            self._kinds[key] = plan_kind(el, rings)
+        return self._kinds[key]
 
     def credited(self, venue):
         def test(el, f):
@@ -155,7 +238,7 @@ class Bundle:
         return test
 
     def listed(self, venue):
-        return listed_floors(self.els[venue], self.credited(venue))
+        return listed_floors(self.els[venue], self.credited(venue), self.kind)
 
     def unnamed(self, venue):
         """Floors the venue lists with no named place on them: what the rule forbids."""
@@ -179,19 +262,20 @@ def prune_cells(cells, areas, names=None):
             venues = b.owners.get(key)
             if not venues or (names is not None and not set(venues) & set(names)):
                 continue
-            kind = inv.classify(el)
+            kind = b.kind(el)
             if kind in UNTOUCHED:
                 continue
             t = el.get("tags", {})
             fl = inv.floors(t)
-            if not fl:
-                continue
+            if not fl or named_place(el, kind) or (kind in ("shop", "food", "amenity") and label(t)):
+                continue  # a named place keeps every floor it's on, even a shaft's
             # Stairs, lifts and shafts list no floor while anything else does: they're left
             # whole, unless a venue holding them keeps no floor at all (then they'd list theirs).
             if (kind in ("stairs", "elevator") or len(fl) > MAX_FLOORS) and all(b.keep[v] for v in venues):
                 continue
             strip(t, set().union(*(b.keep[v] for v in venues)))
-            if not inv.floors(t) and t.get("level:pruned"):
+            # A station or desk left with no floor is still a ground place: it stays, unfloored.
+            if not inv.floors(t) and t.get("level:pruned") and not fv.landside(t):
                 dropped.add(key)
     for d in cells.values():
         d["elements"] = [el for el in d["elements"] if (el["type"], el["id"]) not in dropped]

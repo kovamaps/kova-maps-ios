@@ -188,6 +188,81 @@ class Overlap(unittest.TestCase):
         self.assertIn(5.0, b.unnamed("Mall"))
 
 
+class Stations(unittest.TestCase):
+    """IndoorMapParsing.isIndoorLandside: a floored station inside an outline is on the plan."""
+
+    def terminal(self):
+        return square(100, LAT - 0.001, LON - 0.001, size=0.002, aeroway="terminal", name="Terminal")
+
+    def test_a_named_station_inside_a_terminal_keeps_its_floor(self):
+        # SEA's satellite trains ("S Gates") on B1.
+        els, report, _ = run([self.terminal(), node(1, shop="books", name="Hudson", level="1"),
+                              node(2, railway="station", public_transport="station", name="S Gates", level="-1"),
+                              square(3, indoor="area", level="-1")])
+        self.assertNotIn("V", report)
+        self.assertEqual(by_id(els)[3]["tags"]["level"], "-1")
+
+    def test_an_unnamed_one_inside_lists_its_floor_and_loses_it_but_stays(self):
+        # Washington Union Station's bus station on 1.
+        els, report, dropped = run([self.terminal(), node(1, shop="books", name="Hudson", level="0"),
+                                    node(2, amenity="bus_station", public_transport="station", level="1")])
+        self.assertEqual(report["V"]["removed"], [1.0])
+        self.assertEqual(dropped, 0)
+        self.assertEqual(by_id(els)[2]["tags"], {"amenity": "bus_station", "public_transport": "station",
+                                                 "level:pruned": "1"})
+
+    def test_one_outside_every_outline_is_a_ground_place(self):
+        # The Blue Line's "O'Hare", under the car park outside ORD's terminals.
+        station = node(2, LAT + 0.01, LON + 0.01, railway="station", name="O'Hare", level="-2")
+        els, report, _ = run([self.terminal(), node(1, shop="books", name="Hudson", level="1"),
+                              station, square(3, indoor="room", level="-2")])
+        self.assertEqual(report["V"]["removed"], [-2.0])
+        self.assertEqual(by_id(els)[2]["tags"]["level"], "-2")  # untouched
+        self.assertNotIn(3, by_id(els))
+
+    def test_a_relation_outline_counts(self):
+        ring = square(0, LAT - 0.001, LON - 0.001, size=0.002)["geometry"]
+        rel = {"type": "relation", "id": 100, "tags": {"type": "multipolygon", "aeroway": "terminal"},
+               "members": [{"role": "outer", "geometry": ring[:3]}, {"role": "outer", "geometry": ring[2:]}]}
+        els, report, _ = run([rel, node(1, shop="books", name="Hudson", level="1"),
+                              node(2, railway="station", name="Skylink", level="2")])
+        self.assertNotIn("V", report)
+
+
+class Edges(unittest.TestCase):
+    def test_a_named_shop_on_many_floors_is_never_stripped(self):
+        shop = node(2, shop="department_store", name="Macy's", level="0;1;2;3;4")
+        els, _, dropped = run([square(1, highway="steps", level="0;1"), shop])
+        self.assertEqual(by_id(els)[2]["tags"]["level"], "0;1;2;3;4")
+        self.assertEqual(dropped, 1)
+
+    def test_a_lift_node_lists_no_floor(self):
+        els = [square(1, indoor="room", name="Lounge", level="1"), node(2, highway="elevator", level="0;1;2")]
+        self.assertEqual(pr.listed_floors(els), [1.0])
+
+    def test_names_limit_what_is_changed(self):
+        cells = {(0, 0): {"elements": [node(1, LAT, LON, shop="books", name="A", level="1"),
+                                       square(2, LAT, LON, indoor="room", level="0"),
+                                       node(3, LAT + 1, LON, shop="books", name="B", level="1"),
+                                       square(4, LAT + 1, LON, indoor="room", level="0")]}}
+        areas = {"A": area(39.5, -73.5, 40.5, -72.5), "B": area(40.5, -73.5, 41.5, -72.5)}
+        report, _ = pr.prune_cells(cells, areas, names=["A"])
+        self.assertEqual(list(report), ["A"])
+        self.assertEqual(set(by_id(cells[(0, 0)]["elements"])), {1, 3, 4})
+
+    def test_enrich_after_prune_changes_nothing(self):
+        import indoor_enrich as en
+        gates = [node(i, LAT, LON + i * 0.00035, aeroway="gate", ref=f"G{i}", level="1") for i in range(1, 5)]
+        gates.append(node(9, LAT, LON + 0.0035, aeroway="gate", ref="G9", **{"level:ways": "0"}))
+        elements = gates + [square(10, indoor="room", level="0;1"), square(11, indoor="corridor", level="0")]
+        cells = {(0, 0): {"elements": elements}}
+        pr.prune_cells(cells, {"V": EVERYWHERE})
+        before = copy.deepcopy(cells)
+        en.enrich_cells(cells, "V", True, None)
+        self.assertEqual(cells, before)
+        self.assertEqual(pr.prune_cells(cells, {"V": EVERYWHERE}), ({}, 0))
+
+
 class Listed(unittest.TestCase):
     def test_mirrors_floor_values(self):
         # Stairs, lifts and shafts list no floor while anything else does; walls do.
