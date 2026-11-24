@@ -6,6 +6,12 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 79 - 2026-11-23
+
+- Place card: the close, favorite and share buttons over the photo work again, and the photo viewer's close button closes it.
+- Closing a place card leaves the map where it was instead of jumping away.
+- Indoor maps: rebuilt airport, mall and station floor plans for 43 venues, with only real floors, fuller store directories, search by kind ("coffee", "gate b22"), and a Report a Problem option.
+
 ## [1.0.0] build 78 - 2026-11-23
 
 - Updated Settings, including navigation, notifications, offline maps and cache controls.
