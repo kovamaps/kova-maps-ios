@@ -11,6 +11,9 @@ import UIKit
 /// new one (two sets of plan layers take turns, `Phase`). Places are one symbol layer per zoom
 /// tier: Mapbox places, collides and thins them on the GPU, the most wanted first, which hundreds
 /// of SwiftUI annotations could not do while pinching.
+///
+/// Stepping inside, as Apple Maps does: the world outside the venue dims, the venue's slab casts
+/// a shadow so the floor reads as raised above the street, and its outline is drawn crisp.
 struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// How long the old floor takes to fade into the new one.
     static let floorFade: TimeInterval = 0.22
@@ -24,8 +27,13 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         let prefix: String
         let shapes: [Feature]
         let places: [Feature]
+        /// The dimmed world around the venue (`role` "mask") and the venue's slab ("slab"), whose
+        /// shadow lifts the plan off the street. Empty with no venue outline (a mall's places).
+        var venue: [Feature] = []
         let images: [PlanImage]
         let isDark: Bool
+        /// A unit disc's radius in pixels at zoom 15 (`unitRadius`), for this venue's latitude.
+        var unitRadius: Double = 0
 
         static func == (a: Content, b: Content) -> Bool { a.key == b.key && a.prefix == b.prefix && a.isDark == b.isDark }
 
@@ -67,12 +75,18 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             .data(.featureCollection(FeatureCollection(features: content.shapes)))
         GeoJSONSource(id: "\(prefix)-places")
             .data(.featureCollection(FeatureCollection(features: content.places)))
+        GeoJSONSource(id: "\(prefix)-venue")
+            .data(.featureCollection(FeatureCollection(features: content.venue)))
+
+        venueLayers
 
         planLayers(set: "a", level: phase.front ? phase.current : phase.previous, shown: phase.front)
         planLayers(set: "b", level: phase.front ? phase.previous : phase.current, shown: !phase.front)
 
         // Places: icon and name, by zoom tier. A place's icon stays when its name doesn't fit.
-        ForEvery(Tier.allCases, id: \.self) { tier in
+        // Mapbox places the topmost layer's symbols first, so the tiers go least wanted first:
+        // anchors win every collision but a gate's.
+        ForEvery(Tier.placementOrder, id: \.self) { tier in
             placeLayer(tier: tier)
         }
         gateLayer
@@ -91,6 +105,40 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         }
     }
 
+    // MARK: Stepping inside
+
+    /// Under the plan: the world outside dimmed, then the slab's shadow (a near, firm one and a
+    /// far, soft one, offset down the screen as if lit from above).
+    @MapboxMaps.MapContentBuilder
+    private var venueLayers: some MapboxMaps.MapContent {
+        let prefix = content.prefix
+        let dark = content.isDark
+        FillLayer(id: "\(prefix)-dim", source: "\(prefix)-venue")
+            .filter(Exp(.eq) { Exp(.get) { "role" }; "mask" })
+            .fillColor(UIColor(red: 0.02, green: 0.03, blue: 0.06, alpha: 1))
+            // Deepens as you zoom in, so the world dims as you step inside rather than at once.
+            .fillOpacity(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.5; 0; 17; dark ? 0.42 : 0.2 })
+            .fillAntialias(false)
+            .slot(.top)
+        ForEvery([(name: "far", x: 1.5, y: 7.0, opacity: dark ? 0.5 : 0.14),
+                  (name: "near", x: 0.5, y: 2.5, opacity: dark ? 0.55 : 0.2)], id: \.name) { shadow in
+            FillLayer(id: "\(prefix)-shadow-\(shadow.name)", source: "\(prefix)-venue")
+                .filter(Exp(.eq) { Exp(.get) { "role" }; "slab" })
+                .fillColor(UIColor.black)
+                .fillOpacity(shadow.opacity)
+                .fillTranslate(x: shadow.x, y: shadow.y)
+                .fillTranslateAnchor(.viewport)
+                .slot(.top)
+        }
+        // The floor itself, opaque and never faded: only the shadows' offset edge shows, and a
+        // floor change's cross-fade blends over the floor, not over the black of the shadow.
+        FillLayer(id: "\(prefix)-slab", source: "\(prefix)-venue")
+            .filter(Exp(.eq) { Exp(.get) { "role" }; "slab" })
+            .fillColor(Exp(.toColor) { dark ? IndoorPlanPalette.dark.footprint : IndoorPlanPalette.light.footprint })
+            .fillEmissiveStrength(1)
+            .slot(.top)
+    }
+
     // MARK: Plan
 
     @MapboxMaps.MapContentBuilder
@@ -98,6 +146,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         let prefix = content.prefix
         let fade = StyleTransition(duration: Self.floorFade, delay: 0)
         let opacity: Double = shown ? 1 : 0
+        let radius = content.unitRadius
         FillLayer(id: "\(prefix)-fill-\(set)", source: "\(prefix)-shapes")
             .filter(Exp(.all) { Self.onFloor(level); Exp(.eq) { Exp(.geometryType); "Polygon" } })
             .fillSortKey(Exp(.get) { "order" })
@@ -111,17 +160,40 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             .filter(Self.onFloor(level))
             .lineSortKey(Exp(.get) { "order" })
             .lineColor(Exp(.toColor) { Exp(.get) { "stroke" } })
-            // The venue's own outline reads as its edge; rooms get Apple's hairline walls.
+            // The venue's own outline reads as its edge; every unit gets a clear wall that
+            // thickens as you zoom in, as Apple's do.
             .lineWidth(Exp(.interpolate) {
                 Exp(.linear); Exp(.zoom)
-                15; Exp(.product) { Exp(.get) { "width" }; 0.5 }
-                19; Exp(.product) { Exp(.get) { "width" }; 1.4 }
+                15; Exp(.product) { Exp(.get) { "width" }; 0.55 }
+                17; Exp(.product) { Exp(.get) { "width" }; 0.9 }
+                20; Exp(.product) { Exp(.get) { "width" }; 1.7 }
             })
             .lineOpacity(opacity)
             .lineOpacityTransition(fade)
             .lineCap(.round)
             .lineJoin(.round)
             .lineEmissiveStrength(1)
+            .slot(.top)
+        // A place on a floor mapped with no unit outlines (Hudson Yards, Grand Central's dining
+        // concourse): a tinted disc of a shopfront's size where it stands, so the floor reads as
+        // stores and not as an empty slab. Metres, not pixels: it grows with the plan.
+        CircleLayer(id: "\(prefix)-units-\(set)", source: "\(prefix)-places")
+            .filter(Exp(.all) { Exp(.eq) { Exp(.get) { "unit" }; true }; Self.onFloor(level) })
+            .circleRadius(Exp(.interpolate) {
+                Exp(.exponential) { 2 }; Exp(.zoom)
+                15; radius
+                22; radius * 128
+            })
+            .circleColor(Exp(.toColor) { Exp(.get) { "unitFill" } })
+            .circleStrokeColor(Exp(.toColor) { Exp(.get) { "unitStroke" } })
+            .circleStrokeWidth(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 16; 0.6; 19; 1.4 })
+            // Soft, so neighbouring shopfronts read as a row rather than a pile.
+            .circleOpacity(opacity * 0.45)
+            .circleOpacityTransition(fade)
+            .circleStrokeOpacity(opacity * 0.9)
+            .circleStrokeOpacityTransition(fade)
+            .circlePitchAlignment(.map)
+            .circleEmissiveStrength(1)
             .slot(.top)
     }
 
@@ -137,24 +209,37 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
 
     // MARK: Places
 
-    /// When a place's icon and name join the map, as Apple's do: what people come for first,
-    /// then restrooms and information, then services and lifts once you're close.
+    /// When a place's icon and name join the map, as Apple's do: the anchors (a department store,
+    /// a big food hall) from afar, then what people come for, then restrooms and information, then
+    /// services and lifts once you're close. By zoom 18 every tier is in, and collisions alone
+    /// thin the names, so zooming to 19–20 names every unit that has room.
     enum Tier: Int, CaseIterable {
-        case wanted, amenities, services
+        case wanted, amenities, services, anchor
 
         var minZoom: Double {
             switch self {
-            case .wanted: 15.5
+            case .anchor: 15
+            case .wanted: 15.8
             case .amenities: 17
-            case .services: 18.2
+            case .services: 18
             }
         }
 
-        static func of(_ poi: IndoorPOI) -> Tier {
+        /// The order the layers are declared in: the last is placed first.
+        static let placementOrder: [Tier] = [.services, .amenities, .wanted, .anchor]
+
+        /// A store in a unit this large is an anchor: Macy's, Nordstrom, a food hall.
+        static let anchorArea = 1_800.0
+
+        static func of(_ poi: IndoorPOI, unitArea: Double? = nil) -> Tier {
             switch poi.category {
-            case .restroom, .info: .amenities
-            case .service, .other: .services
-            default: poi.isProminent ? .wanted : .amenities
+            case .restroom, .info: return .amenities
+            case .service, .other: return .services
+            default:
+                guard poi.isProminent else { return .amenities }
+                let anchors: Set<IndoorPOI.Category> = [.shop, .food, .attraction, .lounge]
+                if let unitArea, unitArea >= anchorArea, anchors.contains(poi.category) { return .anchor }
+                return .wanted
             }
         }
     }
@@ -169,23 +254,27 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         if let hiddenID {
             filter = Exp(.all) { filter; Exp(.neq) { Exp(.get) { "id" }; hiddenID } }
         }
+        let anchor = tier == .anchor
         return SymbolLayer(id: "\(prefix)-places-\(tier.rawValue)", source: "\(prefix)-places")
             .minZoom(tier.minZoom)
             .filter(filter)
             .iconImage(Exp(.get) { "icon" })
-            .iconSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.5; 0.72; 18; 0.9; 20; 1 })
+            .iconSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; anchor ? 0.85 : 0.7; 18; 0.9; 20; 1 })
             .textField(Exp(.get) { "name" })
-            .textFont(["DIN Pro Medium", "Arial Unicode MS Regular"])
-            .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 16; 10.5; 19; 13 })
+            .textFont(anchor ? ["DIN Pro Bold", "Arial Unicode MS Bold"] : ["DIN Pro Medium", "Arial Unicode MS Regular"])
+            .textSize(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15; anchor ? 11.5 : 10; 17; anchor ? 13 : 11; 20; anchor ? 15 : 13 })
             // Beside the icon on whichever side has room, as Apple and Standard place names.
             .textVariableAnchor([.left, .right, .top, .bottom])
             .textRadialOffset(1.05)
             .textMaxWidth(7)
             .textJustify(.auto)
             .textColor(Exp(.toColor) { Exp(.get) { "text" } })
-            .textHaloColor(content.isDark ? UIColor(red: 0.13, green: 0.15, blue: 0.21, alpha: 0.95)
+            .textHaloColor(content.isDark ? UIColor(red: 0.1, green: 0.11, blue: 0.15, alpha: 0.95)
                                           : UIColor(white: 1, alpha: 0.95))
             .textHaloWidth(1.4)
+            // Close in, names pack tighter, so a mall's every shopfront has room by zoom 19–20.
+            .textPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 2; 19; 0.5 })
+            .iconPadding(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 17; 2; 19; 0.5 })
             // A name that doesn't fit leaves its icon, so the place still shows; an icon that
             // doesn't fit takes its name with it.
             .textOptional(true)
@@ -238,18 +327,99 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         value == value.rounded() ? String(Int(value)) : String(value)
     }
 
+    /// A floor with fewer unit outlines than this is drawn as mapped without them: its places
+    /// get discs (Grand Central's dining concourse has one room and dozens of counters).
+    static let mappedFloorUnits = 5
+
+    /// A unit disc's radius on the ground (`planLayers`): a small shopfront.
+    static let unitDiscMetres = 4.5
+
+    /// `metres` in pixels at zoom 15, at `latitude` (Mapbox's 512-pixel tiles).
+    static func pixels(metres: Double, atZoom15Latitude latitude: Double) -> Double {
+        metres / (78_271.517 * cos(latitude * .pi / 180) / 32_768)
+    }
+
+    /// A mapped unit a place can stand in: a room, shop or amenity outline with a floor.
+    struct Unit {
+        let feature: IndoorFeature
+        let area: Double
+        let south, north, west, east: Double
+
+        init?(_ feature: IndoorFeature) {
+            guard [.room, .shop, .amenity].contains(feature.kind), feature.isArea, !feature.levels.isEmpty,
+                  feature.coordinates.count >= 4 else { return nil }
+            self.feature = feature
+            area = IndoorViewModel.area(of: feature.coordinates)
+            let lats = feature.coordinates.map(\.latitude), lons = feature.coordinates.map(\.longitude)
+            south = lats.min() ?? 0; north = lats.max() ?? 0; west = lons.min() ?? 0; east = lons.max() ?? 0
+        }
+
+        func holds(_ poi: IndoorPOI) -> Bool {
+            let point = poi.coordinate
+            guard point.latitude >= south, point.latitude <= north, point.longitude >= west, point.longitude <= east,
+                  !Set(poi.floors).isDisjoint(with: feature.levels) else { return false }
+            return IndoorViewModel.contains(feature.coordinates, point)
+        }
+    }
+
+    /// Which unit each place stands in (the smallest holding it on one of its floors), and each
+    /// unit's own place: the one named like the unit, else the one nearest its middle. Apple's
+    /// and OSM's places tint the bare rooms they stand in (Aventura maps 257 unnamed rooms) and
+    /// tell an anchor's big unit from a kiosk's.
+    static func placesInUnits(_ units: [Unit], pois: [IndoorPOI]) -> (unitOf: [String: Int], primary: [Int: IndoorPOI]) {
+        var unitOf: [String: Int] = [:]
+        var members: [Int: [IndoorPOI]] = [:]
+        for poi in pois where poi.category != .gate && !poi.floors.isEmpty {
+            var best: Int?
+            for (index, unit) in units.enumerated() where unit.holds(poi) {
+                if best.map({ unit.area < units[$0].area }) ?? true { best = index }
+            }
+            guard let best else { continue }
+            unitOf[poi.id] = best
+            members[best, default: []].append(poi)
+        }
+        var primary: [Int: IndoorPOI] = [:]
+        for (index, inside) in members {
+            let unit = units[index].feature
+            if let name = unit.name, let named = inside.first(where: { IndoorViewModel.sameName($0.name, name) }) {
+                primary[index] = named
+                continue
+            }
+            // A store before the restroom or cash machine whose pin landed in it.
+            let middle = unit.centroid
+            let candidates = inside.filter(\.isProminent).isEmpty
+                ? inside.filter { ![.service, .other].contains($0.category) } : inside.filter(\.isProminent)
+            primary[index] = candidates.min { a, b in
+                IndoorViewModel.metres(from: a.coordinate, to: middle) < IndoorViewModel.metres(from: b.coordinate, to: middle)
+            } ?? inside.first
+        }
+        return (unitOf, primary)
+    }
+
     /// The plan and places of one venue, every floor, built once (`IndoorViewModel.planContent`).
     /// `everyFloor` puts every place on every floor: a mall with no plan, the places around an
     /// airport.
     nonisolated static func content(features: [IndoorFeature], pois: [IndoorPOI], isAirport: Bool,
                                     isDark: Bool, key: String, prefix: String, everyFloor allFloors: Bool = false) -> Content {
         let palette = isDark ? IndoorPlanPalette.dark : IndoorPlanPalette.light
+        let units = allFloors ? [] : features.compactMap(Unit.init)
+        let (unitOf, primary) = placesInUnits(units, pois: pois)
+        // A unit's tint from the place in it, where its own tags don't say: an unnamed room, or
+        // one named like the place. A named room is something of its own (Grand Central's
+        // information booth), whatever pins landed in it.
+        var placeCategory: [Int64: IndoorPOI.Category] = [:]
+        for (index, poi) in primary where ![.service, .other].contains(poi.category) {
+            let unit = units[index].feature
+            guard unit.name.map({ IndoorViewModel.sameName($0, poi.name) }) ?? true else { continue }
+            placeCategory[unit.id] = poi.category
+        }
         var shapes: [Feature] = []
         for feature in features {
             // A room or corridor mapped with no floor could be on any of them: left off, as a shop
             // with no floor is. Only the venue's outline is under every floor.
             guard feature.kind == .footprint || !feature.levels.isEmpty,
-                  let style = shapeStyle(feature, isAirport: isAirport, palette: palette) else { continue }
+                  let style = shapeStyle(feature, isAirport: isAirport, palette: palette,
+                                         placeCategory: placeCategory[feature.id]) else { continue }
             let ring = feature.coordinates
             var shape: Feature
             if feature.isArea || feature.kind == .footprint {
@@ -272,6 +442,10 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         }
         var images: [String: PlanImage] = [:]
         var places: [Feature] = []
+        var discs: [IndoorPOI] = []
+        var unitsPerFloor: [Double: Int] = [:]
+        for unit in units { for level in unit.feature.levels { unitsPerFloor[level, default: 0] += 1 } }
+        let anchorIDs = Set(primary.compactMap { index, poi in units[index].area >= Tier.anchorArea ? poi.id : nil })
         for poi in pois {
             let isGate = poi.category == .gate
             // A gate mapped with no floor is still at its stand, so it shows on every floor; any
@@ -283,7 +457,22 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             images[icon.id] = icon
             var place = Feature(geometry: .point(Point(poi.coordinate)))
             place.identifier = .string(poi.id)
-            let tier = Tier.of(poi)
+            let unitArea = unitOf[poi.id].map { units[$0].area }
+            // A unit's size speaks for its own place only, not a restroom or cash machine in it.
+            let isUnitsOwn = unitOf[poi.id].map { primary[$0]?.id == poi.id } ?? false
+            let tier = Tier.of(poi, unitArea: anchorIDs.contains(poi.id) ? unitArea : nil)
+            // On a floor mapped with no units, its own disc stands for one (not a gate, a lift or
+            // a cash machine). Where units are mapped, one outside them is a kiosk or a pin off by
+            // a few metres, and a disc in the corridor would only clutter it.
+            var ownsDisc = !allFloors && !isGate && ![.service, .other].contains(poi.category)
+                && poi.floors.allSatisfy { (unitsPerFloor[$0] ?? 0) < Self.mappedFloorUnits }
+            // One disc per shopfront: a store listed twice a step apart is drawn once.
+            if ownsDisc {
+                ownsDisc = !discs.contains { Set($0.floors) == Set(poi.floors)
+                    && IndoorViewModel.metres(from: $0.coordinate, to: poi.coordinate) < Self.unitDiscMetres }
+                if ownsDisc { discs.append(poi) }
+            }
+            let tint = palette.room(for: poi.category)
             place.properties = [
                 "id": .string(poi.id),
                 "name": .string(poi.mapLabel),
@@ -293,16 +482,65 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 "floors": .string(allFloors ? everyFloor : floorsValue(poi.floors)),
                 "text": .string(isGate ? (poi.floors.isEmpty ? palette.gateHex : "#000000")
                                        : palette.textHex(for: poi.category)),
-                "rank": .number(rank(poi)),
+                "rank": .number(rank(poi, unitArea: isUnitsOwn ? unitArea : nil)),
+                "unit": .boolean(ownsDisc),
+                "unitFill": .string(tint.fill),
+                "unitStroke": .string(tint.stroke),
             ]
             places.append(place)
         }
-        return Content(key: key, prefix: prefix, shapes: shapes, places: places,
-                       images: images.values.sorted { $0.id < $1.id }, isDark: isDark)
+        let outlines = features.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
+        let latitude = outlines.first?.coordinates.first?.latitude ?? pois.first?.coordinate.latitude ?? 0
+        return Content(key: key, prefix: prefix, shapes: shapes, places: places, venue: venueFeatures(outlines),
+                       images: images.values.sorted { $0.id < $1.id }, isDark: isDark,
+                       unitRadius: pixels(metres: unitDiscMetres, atZoom15Latitude: latitude))
     }
 
-    /// Lower places first: within a tier, prominent places, then those whose floor is known.
-    static func rank(_ poi: IndoorPOI) -> Double {
+    /// How far past the venue the dimmed world reaches: further than the screen shows at the
+    /// widest zoom a plan is drawn at (`IndoorViewModel.maxCameraDistance`).
+    static let dimReach = 0.2
+
+    /// The dim around the venue (a box with the venue cut out of it) and the venue's slab.
+    /// The largest outline only: holes that overlap or nest (a wing inside its building) would
+    /// leave a dimmed patch inside the venue.
+    static func venueFeatures(_ outlines: [IndoorFeature]) -> [Feature] {
+        let largest = outlines.max { IndoorViewModel.area(of: $0.coordinates) < IndoorViewModel.area(of: $1.coordinates) }
+        let rings = (largest.map { [$0] } ?? []).map { outline -> [CLLocationCoordinate2D] in
+            var ring = outline.coordinates
+            if let first = ring.first, let last = ring.last, first.latitude != last.latitude || first.longitude != last.longitude {
+                ring.append(first)
+            }
+            return ring
+        }
+        guard !rings.isEmpty else { return [] }
+        let all = rings.flatMap { $0 }
+        let lats = all.map(\.latitude), lons = all.map(\.longitude)
+        guard let south = lats.min(), let north = lats.max(), let west = lons.min(), let east = lons.max() else { return [] }
+        let dLat = dimReach, dLon = dimReach / max(0.2, cos((south + north) / 2 * .pi / 180))
+        // RFC 7946 winding: the outside counter-clockwise, its holes clockwise, as Mapbox tells
+        // a hole from another polygon by its winding.
+        let box = [(south - dLat, west - dLon), (south - dLat, east + dLon), (north + dLat, east + dLon),
+                   (north + dLat, west - dLon), (south - dLat, west - dLon)]
+            .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        let holes = rings.map { signedArea($0) > 0 ? Array($0.reversed()) : $0 }
+        var mask = Feature(geometry: .polygon(Polygon([box] + holes)))
+        mask.properties = ["role": .string("mask")]
+        let slabs = rings.map { ring -> Feature in
+            var slab = Feature(geometry: .polygon(Polygon([signedArea(ring) < 0 ? Array(ring.reversed()) : ring])))
+            slab.properties = ["role": .string("slab")]
+            return slab
+        }
+        return [mask] + slabs
+    }
+
+    /// Positive when the ring runs counter-clockwise (longitude across, latitude up).
+    static func signedArea(_ ring: [CLLocationCoordinate2D]) -> Double {
+        zip(ring, ring.dropFirst()).reduce(0) { $0 + ($1.0.longitude * $1.1.latitude - $1.1.longitude * $1.0.latitude) } / 2
+    }
+
+    /// Lower places first: within a tier, prominent places, then those whose floor is known, and
+    /// among equals the one in the bigger unit (a flagship before a kiosk).
+    static func rank(_ poi: IndoorPOI, unitArea: Double? = nil) -> Double {
         if poi.category == .gate { return poi.floors.isEmpty ? 1 : 0 }
         let base: Double = switch poi.category {
         case .food, .shop, .lounge, .attraction: 10
@@ -310,7 +548,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         case .restroom, .info: 20
         default: 30
         }
-        return base + (poi.isProminent ? 0 : 4) + (poi.floorIsGuess ? 2 : 0)
+        let size = unitArea.map { min(1.5, log10(max(1, $0)) / 3) } ?? 0
+        return base + (poi.isProminent ? 0 : 4) + (poi.floorIsGuess ? 2 : 0) - size
     }
 
     struct ShapeStyle: Equatable {
@@ -320,13 +559,15 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         let order: Double
     }
 
-    /// A shape's fill and outline: Apple's pale grey venue, white corridors, and rooms tinted by
-    /// what they are (food orange, shops gold, restrooms blue, security red, lounges violet).
-    static func shapeStyle(_ feature: IndoorFeature, isAirport: Bool, palette: IndoorPlanPalette) -> ShapeStyle? {
+    /// A shape's fill and outline: the venue's floor a shade off the street, corridors lightest,
+    /// and units tinted by what they are (food orange, shops gold, restrooms blue, security red,
+    /// lounges violet), or, untagged, by the place standing in them (`placeCategory`).
+    static func shapeStyle(_ feature: IndoorFeature, isAirport: Bool, palette: IndoorPlanPalette,
+                           placeCategory: IndoorPOI.Category? = nil) -> ShapeStyle? {
         switch feature.kind {
         case .landside, .gate: return nil
         case .footprint:
-            return ShapeStyle(fill: palette.footprint, stroke: palette.footprintEdge, width: 2.2, order: 0)
+            return ShapeStyle(fill: palette.footprint, stroke: palette.footprintEdge, width: 2.6, order: 0)
         case .area:
             return ShapeStyle(fill: palette.area, stroke: palette.wall, width: 0.8, order: 1)
         case .corridor:
@@ -339,11 +580,12 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             guard feature.isArea else {
                 return ShapeStyle(fill: palette.wall, stroke: palette.wall, width: 1, order: 5)
             }
-            let category = feature.kind == .room && feature.subtype == nil
+            let own = feature.kind == .room && feature.subtype == nil
                 ? (isAirport ? feature.name.flatMap(IndoorPOI.airportService(named:)) : nil)
                 : IndoorPOI.category(osmKind: feature.kind, subtype: feature.subtype, name: feature.name, isAirport: isAirport)
+            let category = own.flatMap { [.service, .other].contains($0) ? nil : $0 } ?? placeCategory ?? own
             let tint = palette.room(for: category)
-            return ShapeStyle(fill: tint.fill, stroke: tint.stroke, width: 1, order: 3)
+            return ShapeStyle(fill: tint.fill, stroke: tint.stroke, width: 1.2, order: 3)
         }
     }
 
@@ -421,6 +663,10 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
 }
 
 /// The plan's colours, as hex strings the layers read from each shape (`Exp(.toColor)`).
+///
+/// Tints strong enough to tell a food court from a row of shops at a glance in either light:
+/// light units are pastel over a warm grey floor with white corridors; dark units are deep
+/// tones over a near-black floor with lighter corridors, each with a wall in the tint's own hue.
 struct IndoorPlanPalette {
     let footprint, footprintEdge, area, corridor, wall, stairs, gateHex: String
     let rooms: [IndoorPOI.Category: (fill: String, stroke: String)]
@@ -435,32 +681,34 @@ struct IndoorPlanPalette {
     func textHex(for category: IndoorPOI.Category) -> String { texts[category] ?? plainText }
 
     static let light = IndoorPlanPalette(
-        footprint: "#EEEEF2", footprintEdge: "#B9BAC4", area: "#E9E9EE", corridor: "#FCFCFD",
-        wall: "#C4C5CE", stairs: "#F0A040", gateHex: "#F2C200",
+        footprint: "#DEDBD3", footprintEdge: "#6F6A62", area: "#E7E4DD", corridor: "#FFFFFF",
+        wall: "#B3ADA2", stairs: "#E8902E", gateHex: "#F2C200",
         rooms: [
-            .food: ("#FCE6D6", "#EDB48E"), .shop: ("#FBF0CF", "#E5C766"), .restroom: ("#DFE8FB", "#9DB5EA"),
-            .lounge: ("#ECE3FA", "#B9A1E6"), .security: ("#F9DFE1", "#E3A0A6"), .checkIn: ("#DFE7F3", "#9EB3D3"),
-            .baggage: ("#EDE5DB", "#C3AE96"), .transit: ("#DCE6FB", "#93ADE6"), .attraction: ("#F1E2F8", "#C99BE0"),
-            .info: ("#DFE8FB", "#9DB5EA"), .ground: ("#D9F0EE", "#8CCBC4"), .parking: ("#DCE6FB", "#93ADE6"),
+            .food: ("#FFD2AE", "#E58A47"), .shop: ("#FBE39B", "#D4A520"), .restroom: ("#C9DBFF", "#5F8FE6"),
+            .lounge: ("#E2D2FF", "#946FE0"), .security: ("#FFCDD1", "#DE6A75"), .checkIn: ("#CFDDF4", "#6E8FC6"),
+            .baggage: ("#E9DAC4", "#AE8B5E"), .transit: ("#CAD9FF", "#5B84E3"), .attraction: ("#EED0FA", "#B874DA"),
+            .info: ("#C9DBFF", "#5F8FE6"), .ground: ("#C4ECE6", "#3FAFA2"), .parking: ("#CAD9FF", "#5B84E3"),
+            .service: ("#DDE2EA", "#8E99AB"), .gate: ("#FFF0A8", "#D9B300"),
         ],
-        plainRoom: ("#E3E3E9", "#C4C5CE"),
+        plainRoom: ("#F1EFEA", "#B7B1A6"),
         texts: [
-            .food: "#B4530F", .shop: "#8A6400", .lounge: "#6B44B8", .attraction: "#7E3AA6", .security: "#B3262F",
-            .restroom: "#3159B5", .transit: "#2253C2", .info: "#3159B5", .ground: "#11756F", .parking: "#2D5BB8",
-            .checkIn: "#3F5F8F", .baggage: "#6E5638",
+            .food: "#A9470A", .shop: "#7E5A00", .lounge: "#6338B5", .attraction: "#7A2FA3", .security: "#AE1F2B",
+            .restroom: "#2752B3", .transit: "#1E4FC0", .info: "#2752B3", .ground: "#0D6F68", .parking: "#2856B6",
+            .checkIn: "#3A5A8C", .baggage: "#6A5030",
         ],
-        plainText: "#4A4A52")
+        plainText: "#45454D")
 
     static let dark = IndoorPlanPalette(
-        footprint: "#4E576B", footprintEdge: "#8E98AE", area: "#59627A", corridor: "#727C95",
-        wall: "#8F99B0", stairs: "#E0963A", gateHex: "#FFD21A",
+        footprint: "#2F3646", footprintEdge: "#C3CCE0", area: "#363D52", corridor: "#48516A",
+        wall: "#6C7790", stairs: "#E0963A", gateHex: "#FFD21A",
         rooms: [
-            .food: ("#6E5A55", "#C48A66"), .shop: ("#6B6650", "#C2A852"), .restroom: ("#4F5F86", "#8099D6"),
-            .lounge: ("#5E5583", "#9F87D6"), .security: ("#6E5263", "#C9808A"), .checkIn: ("#52627F", "#8A9FC4"),
-            .baggage: ("#625C5A", "#A99680"), .transit: ("#4D6088", "#7E9BDA"), .attraction: ("#63527D", "#B08ACB"),
-            .info: ("#4F5F86", "#8099D6"), .ground: ("#4A6A72", "#6FB4AD"), .parking: ("#4D6088", "#7E9BDA"),
+            .food: ("#7D4522", "#F29A5C"), .shop: ("#6E5716", "#E9C04A"), .restroom: ("#26437F", "#79A3F2"),
+            .lounge: ("#4B3581", "#A98BF2"), .security: ("#7A2834", "#F08791"), .checkIn: ("#2F466C", "#86A6D8"),
+            .baggage: ("#584630", "#C9A276"), .transit: ("#26458A", "#78A0F2"), .attraction: ("#5B2F78", "#CB8CEB"),
+            .info: ("#26437F", "#79A3F2"), .ground: ("#1B5753", "#57CCBF"), .parking: ("#26458A", "#78A0F2"),
+            .service: ("#3B4456", "#8E99AE"), .gate: ("#6B5B10", "#F2CF2A"),
         ],
-        plainRoom: ("#5B647B", "#8F99B0"),
+        plainRoom: ("#3A4256", "#7B869E"),
         texts: [
             .food: "#FFB27A", .shop: "#FFD866", .lounge: "#C9B3FF", .attraction: "#E3B0FF", .security: "#FF9AA1",
             .restroom: "#A9C2FF", .transit: "#9DBBFF", .info: "#A9C2FF", .ground: "#7FDCD3", .parking: "#9DBBFF",

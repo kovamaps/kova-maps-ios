@@ -63,7 +63,7 @@ final class IndoorPlanLayersTests: XCTestCase {
         var guessed = place("g", .food, level: 0, name: "Cafe")
         guessed.floorIsGuess = true
         let ranks = [place("gate", .gate, level: 1), place("f", .food, level: 0, name: "Cafe"), guessed,
-                     place("r", .restroom, level: 0)].map(IndoorPlanLayers.rank)
+                     place("r", .restroom, level: 0)].map { IndoorPlanLayers.rank($0) }
         XCTAssertEqual(ranks, ranks.sorted())
     }
 
@@ -154,5 +154,265 @@ final class IndoorPlanLayersTests: XCTestCase {
         let everywhere = IndoorPlanLayers.content(features: [], pois: [place("nofloor", .shop, level: nil)], isAirport: false,
                                                   isDark: false, key: "k", prefix: "p", everyFloor: true)
         XCTAssertEqual(everywhere.places.count, 1, "a mall with no plan names every place")
+    }
+
+    // MARK: The look (indoor/look)
+
+    private func unit(_ id: Int64, south: Double, west: Double, size: Double, levels: [Double], name: String? = nil) -> IndoorFeature {
+        let ring = [(south, west), (south, west + size), (south + size, west + size), (south + size, west), (south, west)]
+            .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        return IndoorFeature(id: id, kind: .room, name: name, levels: levels, coordinates: ring, isArea: true)
+    }
+
+    private func place(_ id: String, _ category: IndoorPOI.Category, at latitude: Double, _ longitude: Double,
+                       level: Double = 0) -> IndoorPOI {
+        IndoorPOI(id: id, name: id, category: category, level: level,
+                  coordinate: CLLocationCoordinate2D(latitude: latitude, longitude: longitude))
+    }
+
+    private func shape(_ content: IndoorPlanLayers.Content, _ id: Int64) -> Feature? {
+        content.shapes.first { $0.identifier == .string("\(id)") }
+    }
+
+    func testABareRoomTakesTheTintOfTheStoreStandingInIt() {
+        // Aventura maps 257 unnamed rooms; Apple's stores stand in them.
+        let rooms = [unit(1, south: 40, west: -73, size: 0.0002, levels: [0]),
+                     unit(2, south: 40.001, west: -73, size: 0.0002, levels: [0]),
+                     unit(3, south: 40.002, west: -73, size: 0.0002, levels: [0], name: "Information Booth")]
+        let pois = [place("Cafe", .food, at: 40.0001, -72.9999),
+                    // On another floor: not in room 2 on floor 0.
+                    place("Shoes", .shop, at: 40.0011, -72.9999, level: 1),
+                    // A named room is something of its own, whatever pin landed in it.
+                    place("Oysters", .food, at: 40.0021, -72.9999)]
+        let palette = IndoorPlanPalette.light
+        let content = IndoorPlanLayers.content(features: rooms, pois: pois, isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(shape(content, 1).flatMap { property($0, "fill")?.string }, palette.room(for: .food).fill)
+        XCTAssertEqual(shape(content, 2).flatMap { property($0, "fill")?.string }, palette.plainRoom.fill)
+        XCTAssertEqual(shape(content, 3).flatMap { property($0, "fill")?.string }, palette.plainRoom.fill)
+    }
+
+    func testAStoreBeatsARestroomPinForItsUnitsTint() {
+        let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
+        let (_, primary) = IndoorPlanLayers.placesInUnits(
+            [IndoorPlanLayers.Unit(room)!],
+            pois: [place("Restroom", .restroom, at: 40.0001, -72.9999), place("Tory Burch", .shop, at: 40.00002, -72.99998)])
+        XCTAssertEqual(primary[0]?.name, "Tory Burch")
+    }
+
+    func testAnchorsAreTheStoresInTheBiggestUnits() {
+        // ~2,700 m²: a department store; ~11 m²: a kiosk.
+        let rooms = [unit(1, south: 40, west: -73, size: 0.0005, levels: [0]),
+                     unit(2, south: 40.001, west: -73, size: 0.00003, levels: [0])]
+        let content = IndoorPlanLayers.content(
+            features: rooms, pois: [place("Macy's", .shop, at: 40.00025, -72.99975), place("Kiosk", .shop, at: 40.001015, -72.999985),
+                                    place("Restroom", .restroom, at: 40.0001, -72.9999)],
+            isAirport: false, isDark: false, key: "k", prefix: "p")
+        let tiers = Dictionary(uniqueKeysWithValues: content.places.compactMap { place -> (String, Double)? in
+            guard let id = property(place, "id")?.string, let tier = property(place, "tier")?.number else { return nil }
+            return (id, tier)
+        })
+        XCTAssertEqual(tiers["Macy's"], Double(IndoorPlanLayers.Tier.anchor.rawValue))
+        XCTAssertEqual(tiers["Kiosk"], Double(IndoorPlanLayers.Tier.wanted.rawValue))
+        XCTAssertEqual(tiers["Restroom"], Double(IndoorPlanLayers.Tier.amenities.rawValue), "an anchor is a store, not the restroom inside it")
+        XCTAssertEqual(IndoorPlanLayers.Tier.placementOrder.last, .anchor, "the last layer is placed first")
+        XCTAssertLessThan(IndoorPlanLayers.Tier.anchor.minZoom, IndoorPlanLayers.Tier.wanted.minZoom)
+        XCTAssertLessThan(IndoorPlanLayers.rank(place("Big", .shop, at: 0, 0), unitArea: 3_000),
+                          IndoorPlanLayers.rank(place("Small", .shop, at: 0, 0), unitArea: 20))
+    }
+
+    func testPlacesOnAFloorWithNoUnitsGetDiscs() {
+        // Floor 0 has its units mapped; floor 1 (Hudson Yards' every floor) has none.
+        let rooms = (0..<5).map { unit(Int64($0 + 1), south: 40 + Double($0) * 0.001, west: -73, size: 0.0002, levels: [0]) }
+        let content = IndoorPlanLayers.content(
+            features: rooms,
+            pois: [place("InCorridor", .shop, at: 40.0005, -72.99), place("Upstairs", .shop, at: 40.0005, -72.99, level: 1),
+                   place("UpstairsTwin", .shop, at: 40.00051, -72.99, level: 1), place("ATM", .service, at: 40.0007, -72.99, level: 1)],
+            isAirport: false, isDark: false, key: "k", prefix: "p")
+        let discs = content.places.filter { property($0, "unit")?.boolean == true }.compactMap { property($0, "id")?.string }
+        XCTAssertEqual(discs, ["Upstairs"], "a corridor pin on a mapped floor, a twin a metre away and a cash machine get none")
+        XCTAssertGreaterThan(content.unitRadius, 1)
+    }
+
+    func testTheVenueIsCutOutOfTheDimmedWorld() throws {
+        let footprint = square(1, kind: .footprint, levels: [])
+        let venue = IndoorPlanLayers.venueFeatures([footprint])
+        XCTAssertEqual(venue.compactMap { property($0, "role")?.string }, ["mask", "slab"])
+        guard case .polygon(let mask) = venue[0].geometry, case .polygon(let slab) = venue[1].geometry else {
+            return XCTFail("polygons expected")
+        }
+        XCTAssertEqual(mask.coordinates.count, 2, "the box and the venue as its hole")
+        // Opposite windings: Mapbox tells a hole from a second polygon by it.
+        XCTAssertGreaterThan(IndoorPlanLayers.signedArea(mask.coordinates[0]), 0)
+        XCTAssertLessThan(IndoorPlanLayers.signedArea(mask.coordinates[1]), 0)
+        XCTAssertGreaterThan(IndoorPlanLayers.signedArea(slab.coordinates[0]), 0)
+        XCTAssertTrue(IndoorPlanLayers.venueFeatures([]).isEmpty)
+        // Only the venue plan has an outline: a mall's places and an airport's ground dim nothing.
+        let places = IndoorPlanLayers.content(features: [], pois: [place("a", .shop, level: 1)], isAirport: false,
+                                              isDark: false, key: "k", prefix: "p", everyFloor: true)
+        XCTAssertTrue(places.venue.isEmpty)
+        let plan = IndoorPlanLayers.content(features: [footprint], pois: [], isAirport: false, isDark: true, key: "k", prefix: "p")
+        XCTAssertEqual(plan.venue.count, 2)
+    }
+
+    func testOnlyTheLargestOutlineIsCutOutSoNestedWingsLeaveNoDimmedPatch() throws {
+        let wing = square(1, kind: .footprint, levels: [])
+        let ring = [(39.999, -73.001), (39.999, -72.998), (40.002, -72.998), (40.002, -73.001), (39.999, -73.001)]
+            .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        let building = IndoorFeature(id: 2, kind: .footprint, name: nil, levels: [], coordinates: ring, isArea: true, subtype: nil)
+        let venue = IndoorPlanLayers.venueFeatures([wing, building])
+        XCTAssertEqual(venue.compactMap { property($0, "role")?.string }, ["mask", "slab"])
+        guard case .polygon(let mask) = venue[0].geometry else { return XCTFail("polygon expected") }
+        XCTAssertEqual(mask.coordinates.count, 2, "one hole: the building, not the wing inside it")
+        XCTAssertEqual(Set(mask.coordinates[1].map(\.latitude)), [39.999, 40.002])
+    }
+
+    func testBothPalettesTellTheFloorCorridorsAndUnitsApart() {
+        for palette in [IndoorPlanPalette.light, .dark] {
+            let bases = [palette.footprint, palette.corridor, palette.plainRoom.fill]
+            XCTAssertEqual(Set(bases).count, 3)
+            for category in [IndoorPOI.Category.food, .shop, .restroom, .service, .gate] {
+                XCTAssertFalse(bases.contains(palette.room(for: category).fill), "\(category) stands out")
+            }
+            XCTAssertNotEqual(palette.room(for: .food).fill, palette.room(for: .shop).fill)
+        }
+    }
+}
+
+/// MapKit's place searches, paced and kept (`ApplePlacesPacer`, `ApplePlacesCache`).
+final class ApplePlacesPacingTests: XCTestCase {
+    func testAFullMinuteWaitsForTheOldestSearchToAgeOut() async {
+        let pacer = ApplePlacesPacer()
+        let start = Date(timeIntervalSince1970: 1_000)
+        for _ in 0..<ApplePlacesPacer.perMinute {
+            let granted = await pacer.reserve(now: { start })
+            XCTAssertTrue(granted)
+        }
+        // A minute later the slots are free again, at once.
+        let later = await pacer.reserve(now: { start.addingTimeInterval(ApplePlacesPacer.window + 1) })
+        XCTAssertTrue(later)
+        // A cancelled wait gives up rather than searching.
+        let full = ApplePlacesPacer()
+        for _ in 0..<ApplePlacesPacer.perMinute { _ = await full.reserve(now: { start }) }
+        let waiting = Task { await full.reserve(now: { start }) }
+        waiting.cancel()
+        let cancelled = await waiting.value
+        XCTAssertFalse(cancelled)
+    }
+
+    func testARefusedSearchHoldsTheNextUntilTheBackOffEnds() async {
+        let pacer = ApplePlacesPacer()
+        let start = Date(timeIntervalSince1970: 1_000)
+        await pacer.backOff(seconds: 30, now: start)
+        // Still blocked: the wait doesn't end on its own, only by cancelling it.
+        let waiting = Task { await pacer.reserve(now: { start.addingTimeInterval(5) }) }
+        try? await Task.sleep(for: .milliseconds(150))
+        waiting.cancel()
+        let blocked = await waiting.value
+        XCTAssertFalse(blocked)
+        let after = await pacer.reserve(now: { start.addingTimeInterval(31) })
+        XCTAssertTrue(after)
+    }
+
+    @MainActor
+    func testPartialPlacesWaitForTheIntervalAndAStillCamera() {
+        let now = Date(timeIntervalSince1970: 1_000)
+        let long = IndoorViewModel.applePlacesProgressInterval + 0.1
+        let settled = IndoorViewModel.applePlacesSettle + 0.1
+        XCTAssertTrue(IndoorViewModel.showsPartialPlaces(now: now, lastShown: .distantPast, lastCameraMotion: .distantPast))
+        XCTAssertTrue(IndoorViewModel.showsPartialPlaces(now: now, lastShown: now - long, lastCameraMotion: now - settled))
+        XCTAssertFalse(IndoorViewModel.showsPartialPlaces(now: now, lastShown: now - 1, lastCameraMotion: .distantPast),
+                       "too soon after the last redraw")
+        XCTAssertFalse(IndoorViewModel.showsPartialPlaces(now: now, lastShown: .distantPast, lastCameraMotion: now - 0.1),
+                       "mid-pinch")
+    }
+
+    /// A building about 600 m across: several search circles.
+    private let mall = [(40.0, -73.0), (40.0, -72.993), (40.005, -72.993), (40.005, -73.0), (40.0, -73.0)]
+        .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+
+    private actor Calls {
+        var points: [CLLocationCoordinate2D] = []
+        /// The first circle searched is refused this many times; the rest always answer.
+        var failuresLeft: Int
+        var failing: CLLocationCoordinate2D?
+        init(failures: Int) { failuresLeft = failures }
+        func search(_ point: CLLocationCoordinate2D) -> [IndoorPOI]? {
+            points.append(point)
+            if failing == nil { failing = point }
+            if let failing, failing.latitude == point.latitude, failing.longitude == point.longitude, failuresLeft > 0 {
+                failuresLeft -= 1
+                return nil
+            }
+            return [IndoorPOI(id: "apple:\(points.count)", name: "Shop \(points.count)", category: .shop, level: nil,
+                              coordinate: point)]
+        }
+    }
+
+    @MainActor
+    func testTheSearchGoesNearestFirstRetriesRefusalsAndCachesOnlyAFullAnswer() async {
+        let centre = mall[0]
+        let circles = AppleIndoorPlacesService.searchCentres(covering: mall, around: centre).count
+        XCTAssertGreaterThan(circles, 6, "more than one batch")
+
+        // Every search answers: nearest the centre first, progress between batches, then cached.
+        let calls = Calls(failures: 0)
+        let cache = ApplePlacesCache()
+        var heard: [Int] = []
+        let places = await AppleIndoorPlacesService.places(covering: mall, around: centre, search: { point, _ in
+            await calls.search(point)
+        }, cache: cache, progress: { heard.append($0.count) })
+        let searched = await calls.points
+        XCTAssertEqual(places.count, circles)
+        let here = CLLocation(latitude: centre.latitude, longitude: centre.longitude)
+        let firstBatch = searched.prefix(6).map { CLLocation(latitude: $0.latitude, longitude: $0.longitude).distance(from: here) }
+        let rest = searched.dropFirst(6).map { CLLocation(latitude: $0.latitude, longitude: $0.longitude).distance(from: here) }
+        XCTAssertLessThanOrEqual(firstBatch.max() ?? 0, rest.min() ?? .infinity, "the nearest circles go first")
+        XCTAssertFalse(heard.isEmpty)
+        XCTAssertLessThan(heard.last ?? .max, places.count, "progress never repeats the final answer")
+        let kept = await cache.places(for: ApplePlacesCache.key(for: mall, around: centre))
+        XCTAssertEqual(kept?.count, circles)
+
+        // A refused search is tried again, at most `maxRetryRounds` times; one never answered
+        // leaves the venue uncached, so the next visit searches again.
+        let stubborn = Calls(failures: 1 + AppleIndoorPlacesService.maxRetryRounds)
+        let uncached = ApplePlacesCache()
+        var heardStubborn: [Int] = []
+        let partial = await AppleIndoorPlacesService.places(covering: mall, around: centre, search: { point, _ in
+            await stubborn.search(point)
+        }, cache: uncached, progress: { heardStubborn.append($0.count) })
+        XCTAssertEqual(heardStubborn, heardStubborn.sorted().reduce(into: [Int]()) { if $0.last != $1 { $0.append($1) } },
+                       "progress only on news")
+        // Shown before the retries (which wait on the pacer), then not again for the same places.
+        XCTAssertEqual(heardStubborn.last, partial.count)
+        let tries = await stubborn.points.count
+        XCTAssertLessThanOrEqual(tries, circles + AppleIndoorPlacesService.maxRetryRounds)
+        XCTAssertEqual(partial.count, circles - 1)
+        let none = await uncached.places(for: ApplePlacesCache.key(for: mall, around: centre))
+        XCTAssertNil(none)
+
+        // Refused once, answered on the retry: everything found, and kept.
+        let once = Calls(failures: 1)
+        let retried = ApplePlacesCache()
+        let full = await AppleIndoorPlacesService.places(covering: mall, around: centre, search: { point, _ in
+            await once.search(point)
+        }, cache: retried)
+        XCTAssertEqual(full.count, circles)
+        let keptAfterRetry = await retried.places(for: ApplePlacesCache.key(for: mall, around: centre))
+        XCTAssertNotNil(keptAfterRetry)
+    }
+
+    func testAVenueAnsweredInFullIsKeptForTheSession() async {
+        let cache = ApplePlacesCache()
+        let ring = [(40.0, -73.0), (40.0, -72.99), (40.01, -72.99), (40.0, -73.0)]
+            .map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        let key = ApplePlacesCache.key(for: ring, around: ring[0])
+        let now = Date(timeIntervalSince1970: 1_000)
+        let place = IndoorPOI(id: "apple:x", name: "Shop", category: .shop, level: nil, coordinate: ring[0])
+        await cache.store([place], for: key, now: now)
+        let kept = await cache.places(for: key, now: now.addingTimeInterval(60))
+        XCTAssertEqual(kept?.map(\.id), ["apple:x"])
+        let expired = await cache.places(for: key, now: now.addingTimeInterval(ApplePlacesCache.lifetime + 1))
+        XCTAssertNil(expired)
+        XCTAssertNotEqual(key, ApplePlacesCache.key(for: Array(ring.dropLast()), around: ring[0]))
     }
 }

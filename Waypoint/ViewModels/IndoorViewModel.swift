@@ -57,6 +57,8 @@ final class IndoorViewModel {
     private var looseFeatures: [IndoorFeature] = []
     private var applePlacesCenter: CLLocation?
     private var placesTask: Task<Void, Never>?
+    /// When Apple's places were last redrawn while still arriving.
+    @ObservationIgnored private var lastApplePlacesShown = Date.distantPast
 
     private let service: IndoorMapService
 
@@ -416,11 +418,15 @@ final class IndoorViewModel {
 
     @ObservationIgnored private var lastLiveUpdate = Date.distantPast
     @ObservationIgnored private var lastLiveWasClose: Bool?
+    /// When the camera last moved under a gesture or animation: a partial redraw of Apple's
+    /// places waits for it to settle, so a plan rebuild never lands mid-pinch.
+    @ObservationIgnored private var lastCameraMotion = Date.distantPast
 
     /// The camera mid-move (`MapboxMapSurface.onLiveCamera`): passed on a few times a second, and
     /// at once when it crosses into or out of indoor range, so a venue comes up while you are
     /// still zooming in, as Apple Maps does, and goes when you zoom out.
     func cameraMoving(center: CLLocationCoordinate2D, distance: Double, now: Date = Date()) {
+        lastCameraMotion = now
         let isClose = distance <= Self.maxCameraDistance
         let crossed = isClose != lastLiveWasClose
         // Far out there is nothing to load or draw: only the crossing back in matters.
@@ -433,6 +439,8 @@ final class IndoorViewModel {
     nonisolated static let liveCameraInterval: TimeInterval = 0.3
 
     func cameraChanged(center: CLLocationCoordinate2D, distance: Double) {
+        // The settled camera counts too: a route preview sends no live camera.
+        lastCameraMotion = Date()
         cameraDistance = distance
         updateKnownVenue(center: center, distance: distance)
         latestCenter = center
@@ -1168,12 +1176,44 @@ final class IndoorViewModel {
         let requestedVenue = venueID
         let boundary = venueBoundary
         placesTask = Task {
-            let places = await AppleIndoorPlacesService.places(covering: boundary, around: center)
+            // A venue the camera only passes over (a pinch through one mall to the next) spends
+            // none of MapKit's allowance: the search starts once it has stayed a moment.
+            // A venue already answered this session draws at once.
+            if await AppleIndoorPlacesService.cachedPlaces(covering: boundary, around: center) == nil {
+                try? await Task.sleep(for: .seconds(Self.applePlacesDelay))
+            }
+            guard !Task.isCancelled else { return }
+            // Places found so far are drawn as the searches come in, nearest first, at most
+            // every `applePlacesProgressInterval` and only with the camera still, so the whole
+            // plan (every floor's shapes, tinted by these places) isn't rebuilt per answer or
+            // mid-pinch. The last answer is always drawn, below.
+            self.lastApplePlacesShown = .distantPast
+            let places = await AppleIndoorPlacesService.places(covering: boundary, around: center, progress: { [weak self] found in
+                guard let self, !Task.isCancelled, self.venueID == requestedVenue,
+                      Self.showsPartialPlaces(now: Date(), lastShown: self.lastApplePlacesShown,
+                                              lastCameraMotion: self.lastCameraMotion) else { return }
+                self.lastApplePlacesShown = Date()
+                self.applePlaces = found.filter { Self.contains(self.venueBoundary, $0.coordinate) }
+                self.rebuildPOIs()
+            })
             guard !Task.isCancelled, self.venueID == requestedVenue else { return }
             self.applePlaces = places.filter { Self.contains(self.venueBoundary, $0.coordinate) }
             self.applePlacesLoaded = true
             self.rebuildPOIs()
         }
+    }
+
+    /// How long the camera stays on a venue before its places are searched (`loadApplePlacesIfNeeded`).
+    nonisolated static let applePlacesDelay: TimeInterval = 0.35
+    /// The shortest gap between two partial redraws of Apple's places as they arrive.
+    nonisolated static let applePlacesProgressInterval: TimeInterval = 2.5
+    /// How long the camera must have been still before a partial redraw.
+    nonisolated static let applePlacesSettle: TimeInterval = 0.6
+
+    /// Whether places still arriving are drawn now (`loadApplePlacesIfNeeded`).
+    nonisolated static func showsPartialPlaces(now: Date, lastShown: Date, lastCameraMotion: Date) -> Bool {
+        now.timeIntervalSince(lastShown) >= applePlacesProgressInterval
+            && now.timeIntervalSince(lastCameraMotion) >= applePlacesSettle
     }
 
     /// OSM points carry floors; Apple's carry better names and coverage. An Apple place takes the

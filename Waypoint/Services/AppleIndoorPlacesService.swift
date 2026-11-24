@@ -11,37 +11,86 @@ enum AppleIndoorPlacesService {
 
     /// One request caps out around 50 results, so the building is covered by a grid of small
     /// searches sized to its outline — a 900m terminal needs far more than a station hall.
-    static func places(covering ring: [CLLocationCoordinate2D], around center: CLLocationCoordinate2D) async -> [IndoorPOI] {
-        var points = searchCentres(covering: ring, around: center)
+    ///
+    /// The circles nearest `center` go first, and `progress` hears every place found so far
+    /// after each batch, so the stores in view are named within seconds rather than after the
+    /// last of forty searches. A search MapKit refused (throttled, offline) is tried again once
+    /// the pacer allows; a venue answered in full is kept for the session (`ApplePlacesCache`), so
+    /// going back to it costs no searches. Kept in memory only: nothing of Apple's is written to disk.
+    ///
+    /// `search` and `cache` stand in for MapKit and the session cache in tests.
+    static func places(covering ring: [CLLocationCoordinate2D], around center: CLLocationCoordinate2D,
+                       search: (@Sendable (CLLocationCoordinate2D, Double) async -> [IndoorPOI]?)? = nil,
+                       cache: ApplePlacesCache = .shared,
+                       progress: (@MainActor @Sendable ([IndoorPOI]) -> Void)? = nil) async -> [IndoorPOI] {
+        let search = search ?? { await searchOrFail(at: $0, radius: $1) }
+        let key = ApplePlacesCache.key(for: ring, around: center)
+        if let cached = await cache.places(for: key) { return cached }
+        let here = CLLocation(latitude: center.latitude, longitude: center.longitude)
+        var points = searchCentres(covering: ring, around: center).sorted {
+            CLLocation(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude).distance(from: here)
+                < CLLocation(latitude: $1.coordinate.latitude, longitude: $1.coordinate.longitude).distance(from: here)
+        }
         var all: [IndoorPOI] = []
+        var seen = Set<String>()
         var refinements = 0
+        var failed: [(coordinate: CLLocationCoordinate2D, radius: Double)] = []
+        var retries = 0
+        var lastHeard = 0
         // A few at a time so a big terminal doesn't burn the whole per-minute allowance at once.
-        while !points.isEmpty, !Task.isCancelled {
+        while !Task.isCancelled {
+            if points.isEmpty {
+                // Refused searches go again, at most twice over, once the pacer has room.
+                guard !failed.isEmpty, retries < maxRetryRounds else { break }
+                retries += 1
+                points = failed
+                failed = []
+            }
             let batch = Array(points.prefix(6))
             points.removeFirst(batch.count)
-            let results = await withTaskGroup(of: (point: (coordinate: CLLocationCoordinate2D, radius: Double), found: [IndoorPOI]).self) { group in
+            let results = await withTaskGroup(of: (point: (coordinate: CLLocationCoordinate2D, radius: Double), found: [IndoorPOI]?).self) { group in
                 for point in batch {
-                    group.addTask { (point, await search(at: point.coordinate, radius: point.radius)) }
+                    group.addTask { (point, await search(point.coordinate, point.radius)) }
                 }
-                var answers: [(point: (coordinate: CLLocationCoordinate2D, radius: Double), found: [IndoorPOI])] = []
+                var answers: [(point: (coordinate: CLLocationCoordinate2D, radius: Double), found: [IndoorPOI]?)] = []
                 for await answer in group { answers.append(answer) }
                 return answers
             }
+            guard !Task.isCancelled else { break }
             for answer in results {
-                all += answer.found
+                guard let found = answer.found else {
+                    failed.append(answer.point)
+                    continue
+                }
+                all += found.filter { seen.insert($0.id).inserted }
                 // A full answer was cut short (MapKit stops at about 50): the Oculus's 140 m
                 // circles came back full, and the stores past the cut were missing from the
                 // directory. Searched again as quarters while the extra allowance lasts.
-                let quarters = refinedCentres(for: answer.point, answered: answer.found.count)
+                let quarters = refinedCentres(for: answer.point, answered: found.count)
                 if !quarters.isEmpty, refinements + quarters.count <= maxRefinements {
                     refinements += quarters.count
                     points += quarters
                 }
             }
+            // Only news, and never the final answer (returned below): a batch that found nothing
+            // new, or the last retry round, would rebuild the plan for the same places.
+            let continues = !points.isEmpty || (!failed.isEmpty && retries < maxRetryRounds)
+            if let progress, continues, all.count > lastHeard {
+                lastHeard = all.count
+                await progress(all)
+            }
         }
-        var seen = Set<String>()
-        return all.filter { seen.insert($0.id).inserted }
+        if !Task.isCancelled, failed.isEmpty { await cache.store(all, for: key) }
+        return all
     }
+
+    /// A venue's places if the session already holds them in full (`places(covering:around:)`).
+    static func cachedPlaces(covering ring: [CLLocationCoordinate2D], around center: CLLocationCoordinate2D) async -> [IndoorPOI]? {
+        await ApplePlacesCache.shared.places(for: ApplePlacesCache.key(for: ring, around: center))
+    }
+
+    /// How many times the searches MapKit refused are tried again.
+    static let maxRetryRounds = 2
 
     /// Searches a venue may add on top of `maxRequests` to split full answers.
     static let maxRefinements = 16
@@ -109,15 +158,21 @@ enum AppleIndoorPlacesService {
     /// Apple's places around one point, for naming a street's storefronts outside any venue. Nil
     /// when the search failed (refused, offline, throttled), so it can be tried again rather
     /// than taken for a street with nothing on it.
+    ///
+    /// Not paced by `ApplePlacesPacer`: `StreetPlacesViewModel` keeps its own budget and retries a
+    /// nil answer, and a street's names shouldn't queue for a minute behind a mall's searches.
+    /// The two budgets together exceed MapKit's allowance; they rarely overlap because street
+    /// places are off while a venue shows (`MapScreen.allowsStreetPlaces`), and a venue search
+    /// MapKit refuses at the handover backs the pacer off.
     static func places(around point: CLLocationCoordinate2D, radius: Double) async -> [IndoorPOI]? {
-        await searchOrFail(at: point, radius: radius)
+        await searchOrFail(at: point, radius: radius, paced: false)
     }
 
-    private static func search(at point: CLLocationCoordinate2D, radius: Double) async -> [IndoorPOI] {
-        await searchOrFail(at: point, radius: radius) ?? []
-    }
-
-    private static func searchOrFail(at point: CLLocationCoordinate2D, radius: Double) async -> [IndoorPOI]? {
+    private static func searchOrFail(at point: CLLocationCoordinate2D, radius: Double,
+                                     paced: Bool = true) async -> [IndoorPOI]? {
+        // Waits for room in MapKit's per-minute allowance rather than spending a search MapKit
+        // would refuse: a second venue right after a big mall used to get no places at all.
+        if paced { guard await ApplePlacesPacer.shared.reserve() else { return nil } }
         let request = MKLocalPointsOfInterestRequest(center: point, radius: radius)
         // Converted here: MKMapItem isn't Sendable, the plain values are.
         let items: [MKMapItem]
@@ -125,7 +180,15 @@ enum AppleIndoorPlacesService {
             items = try await MKLocalSearch(request: request).start().mapItems
         } catch let error as MKError where error.code == .placemarkNotFound {
             items = []          // MapKit's way of saying "nothing here", not a failure
+        } catch let error as MKError where error.code == .loadingThrottled {
+            // Someone else (the search screen) spent the allowance: the venue holds off before
+            // its next search.
+            if paced { await ApplePlacesPacer.shared.backOff() }
+            return nil
         } catch {
+            // Offline or refused: the venue's retry waits a moment rather than spending its
+            // allowance on the same failure at once.
+            if paced, !Task.isCancelled { await ApplePlacesPacer.shared.backOff(seconds: ApplePlacesPacer.failurePause) }
             return nil
         }
         return items.compactMap { item in
@@ -141,5 +204,77 @@ enum AppleIndoorPlacesService {
                 hint: item.pointOfInterestCategory?.rawValue,
                 statedFloor: StatedFloor.floor(in: item.address?.fullAddress) ?? StatedFloor.floor(in: name))
         }
+    }
+}
+
+/// Spaces MapKit's place searches to its allowance (about 50 a minute for an app). A search
+/// waits for a free slot rather than being refused: a refused search used to leave the next venue
+/// (Grand Central right after Aventura's forty) with no places but the handful OSM names.
+actor ApplePlacesPacer {
+    static let shared = ApplePlacesPacer()
+
+    /// Searches a rolling minute may hold, a little under MapKit's limit so the search screen
+    /// and routing keep some.
+    static let perMinute = 42
+    static let window: TimeInterval = 60
+
+    private var stamps: [Date] = []
+    private var blockedUntil = Date.distantPast
+
+    /// Takes a slot, waiting for one if the minute is full. False when cancelled while waiting.
+    func reserve(now: @Sendable () -> Date = { Date() }) async -> Bool {
+        while !Task.isCancelled {
+            let time = now()
+            stamps.removeAll { time.timeIntervalSince($0) >= Self.window }
+            let wait: TimeInterval
+            if time < blockedUntil {
+                wait = blockedUntil.timeIntervalSince(time)
+            } else if stamps.count < Self.perMinute {
+                stamps.append(time)
+                return true
+            } else {
+                wait = Self.window - time.timeIntervalSince(stamps[0])
+            }
+            try? await Task.sleep(for: .seconds(max(0.05, wait)))
+        }
+        return false
+    }
+
+    /// How long a search that failed for another reason (offline) holds the next one.
+    static let failurePause: TimeInterval = 4
+
+    /// MapKit refused a search: nothing more for a while.
+    func backOff(seconds: TimeInterval = 15, now: Date = Date()) {
+        blockedUntil = max(blockedUntil, now.addingTimeInterval(seconds))
+    }
+}
+
+/// A venue's places, kept for the session once answered in full: coming back to Grand Central
+/// names its shops at once, with no searches spent. Memory only, gone when the app quits.
+actor ApplePlacesCache {
+    static let shared = ApplePlacesCache()
+    static let lifetime: TimeInterval = 30 * 60
+    static let capacity = 12
+
+    private var entries: [String: (stored: Date, places: [IndoorPOI])] = [:]
+
+    func places(for key: String, now: Date = Date()) -> [IndoorPOI]? {
+        guard let entry = entries[key], now.timeIntervalSince(entry.stored) < Self.lifetime else { return nil }
+        return entry.places
+    }
+
+    func store(_ places: [IndoorPOI], for key: String, now: Date = Date()) {
+        entries[key] = (now, places)
+        if entries.count > Self.capacity, let oldest = entries.min(by: { $0.value.stored < $1.value.stored })?.key {
+            entries[oldest] = nil
+        }
+    }
+
+    /// The area searched, to about 10 m.
+    nonisolated static func key(for ring: [CLLocationCoordinate2D], around center: CLLocationCoordinate2D) -> String {
+        func r(_ value: Double) -> String { String(format: "%.4f", value) }
+        guard ring.count >= 3 else { return "c|\(r(center.latitude))|\(r(center.longitude))" }
+        let lats = ring.map(\.latitude), lons = ring.map(\.longitude)
+        return [lats.min()!, lats.max()!, lons.min()!, lons.max()!].map(r).joined(separator: "|") + "|\(ring.count)"
     }
 }

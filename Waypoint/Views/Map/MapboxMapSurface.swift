@@ -280,7 +280,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                              show3dFacades: fineDetail,
                              show3dLandmarks: shows3DBuildings,
                              show3dTrees: showsStyleTrees,
-                             showLandmarkIcons: fineDetail)
+                             showLandmarkIcons: fineDetail && !flattenBuildings)
         }
         // Transit takes the faded theme (Apple's muted transit base) and keeps
         // whatever light you picked — it no longer snaps to day.
@@ -297,7 +297,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                          show3dFacades: fineDetail,
                          show3dLandmarks: shows3DBuildings,
                          show3dTrees: showsStyleTrees,
-                         showLandmarkIcons: fineDetail)
+                         showLandmarkIcons: fineDetail && !flattenBuildings)
     }
 
     /// The map itself with its own (Mapbox) modifiers. Split from `body` so neither half is too

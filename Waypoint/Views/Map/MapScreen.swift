@@ -1391,13 +1391,15 @@ struct MapScreen: View {
     private var mapOverlays: some MapboxMaps.MapContent {
         // Airport floor plans from Mapbox. Always present: the tiles only exist at airports and
         // from street-level zoom, and floors are found by reading them.
-        MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: colorScheme == .dark)
+        // Coloured for the map's light (Profile → Map Light), not the phone's appearance: a dark
+        // plan on a Day map (or the reverse) read as grey on grey.
+        let dark = mapLook.drawsDark(in: colorScheme)
+        MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: dark)
         // Our floor plan, a mall's places and an airport's ground places stay mounted (empty when
         // not drawn): adding and removing layers re-lays every label, and the venue now comes and
         // goes mid-pinch. Every floor is in the plan's source; the floor shown is a filter, so a
         // floor change only cross-fades (`IndoorPlanLayers`). The directory's pick is named by its
         // marker, not a second time by its own tag.
-        let dark = colorScheme == .dark
         // Not on a trip: the drive's camera never reaches the model, so a plan left up would stay.
         IndoorPlanLayers(content: indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
                                       ? indoor.planContent(isDark: dark)
