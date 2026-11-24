@@ -6,6 +6,15 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 81 - 2026-11-24
+- Indoor maps look like you've stepped inside: rooms coloured by kind (food, shops, restrooms and more) with outlines, the outside dimmed, the venue floor raised.
+- Many more store names as you zoom in; Apple place searches paced so big malls no longer come up nameless.
+- 83 more venues: 24 airports (PHL, CLT, MDW, STL, PIT and more), 54 malls and 5 stations.
+- Floor buttons only for floors with something named on them.
+- More mall store names from open data, placed on their stated floor; Hudson Yards stores on their real floors.
+- Apple place results are kept in memory only, never saved on the phone.
+
+## Earlier unreleased
 - Indoor maps: Denver, Seattle, Minneapolis-Saint Paul and Houston Intercontinental airports, with their real floors; 45 more gates on their floor (from the gates around them); 13 unnamed shop units named from Overture Maps Places.
 
 ## [1.0.0] build 80 - 2026-11-24
