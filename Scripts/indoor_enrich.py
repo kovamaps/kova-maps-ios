@@ -30,7 +30,9 @@ earlier run added is taken out first and worked out again from OpenStreetMap's o
    `--report` as likely OpenStreetMap mistakes; they are not changed). Nothing else predicts a
    gate's floor this well: the floor of the rooms around a gate was right for 91% of ORD's gates.
    Added tags: `level`, and `level:inferred=gates` so the inventory and the app can tell. Gates
-   floored by pass 1 vote as well (they are run first); those inferred here don't.
+   floored by pass 1 vote as well (they are run first); those inferred here don't. A pass-1
+   floor that a unanimous vote of OSM's own levels contradicts is taken back (the gate then gets
+   the vote's floor), and only OSM's own levels are reported as suspects.
 
 3. **Names for unnamed shop units from Overture Maps Places.** OpenStreetMap often maps a unit
    on its floor (`indoor=room` or `shop=*`, with `level`) and leaves out what's in it. Overture
@@ -138,27 +140,40 @@ def way_floors(elements):
 
 
 def gate_floors(elements):
-    """{gate id: floor} for unfloored gate nodes, and the floored gates that disagree with every
-    neighbour [(id, label, floor, neighbours' floor)]. OSM's own levels vote, and those pass 1
-    took from the gate's ways."""
+    """Pass 2 over gate nodes. Returns (added, suspect, overruled):
+    - added: {gate id: floor} for unfloored gates their neighbours agree on;
+    - suspect: OSM-floored gates every neighbour disagrees with [(id, label, floor, neighbours')];
+    - overruled: ids of gates pass 1 floored from their ways that a unanimous vote of OSM's own
+      levels contradicts (ORD's L and M gates): the way-floor is taken back.
+    OSM's own levels vote, and so do pass 1's floors that stand."""
     gates = [e for e in elements if e["type"] == "node" and e["tags"].get("aeroway") == "gate"]
     known = [(g, floors(g["tags"])) for g in gates]
-    voters = [(g, f[0]) for g, f in known if len(f) == 1]
+    own = [(g, f[0]) for g, f in known if len(f) == 1 and not g["tags"].get("level:inferred")]
 
-    def vote(g):
+    def vote(g, voters):
         near = [f for h, f in voters if h is not g and metres((g["lat"], g["lon"]), (h["lat"], h["lon"])) <= GATE_REACH]
         return near[0] if len(near) >= GATE_NEIGHBOURS and len(set(near)) == 1 else None
 
+    overruled, from_ways = set(), []
+    for g, f in known:
+        if g["tags"].get("level:inferred") == "ways" and f:
+            v = vote(g, own)
+            if v is not None and v not in f:
+                overruled.add(g["id"])
+            else:
+                from_ways.append((g, f[0]))
+    voters = own + from_ways
     added, suspect = {}, []
     for g, f in known:
-        v = vote(g)
-        if v is None:
-            continue
-        if not f:
-            added[g["id"]] = v
-        elif v not in f:
-            suspect.append((g["id"], g["tags"].get("ref") or g["tags"].get("name"), f, v))
-    return added, suspect
+        if g["id"] in overruled or not f:
+            v = vote(g, voters)
+            if v is not None:
+                added[g["id"]] = v
+        elif not g["tags"].get("level:inferred"):
+            v = vote(g, own)
+            if v is not None and v not in f:
+                suspect.append((g["id"], g["tags"].get("ref") or g["tags"].get("name"), f, v))
+    return added, suspect, overruled
 
 
 # --- 2. Overture names ---------------------------------------------------------------------
@@ -288,7 +303,12 @@ def enrich_cells(data, venue, is_airport, places, within=lambda lat, lon: True):
         for e in copies[("node", gid)]:
             e["tags"]["level"] = level_text(level)
             e["tags"]["level:inferred"] = "ways"
-    gates, suspect = gate_floors(unique) if is_airport else ({}, [])
+    gates, suspect, overruled = gate_floors(unique) if is_airport else ({}, [], set())
+    for gid in overruled:
+        by_ways.pop(gid, None)
+        for e in copies[("node", gid)]:
+            for k in ADDED_GATE_TAGS:
+                e["tags"].pop(k, None)
     for gid, level in gates.items():
         for e in copies[("node", gid)]:
             e["tags"]["level"] = level_text(level)

@@ -212,7 +212,8 @@ form, so a CDN cell may be either.
 or ignore. A gate with no `level` first gets the floor of the indoor corridors, footways, rooms
 or areas it is a vertex of, when they all agree and no jet bridge of it says otherwise
 (`level:inferred=ways`; the fetch records the facts as `level:ways` and `level:jet_bridge`,
-since trimmed cells keep no node lists). Failing that, it gets the one its neighbouring gates agree on
+since trimmed cells keep no node lists), unless the gates around it unanimously say otherwise in
+their own tags. Failing that, it gets the one its neighbouring gates agree on
 (`level:inferred=gates`). An unnamed shop unit already on a floor gets a name from Overture Maps
 Places (`name:source=overture`, `ref:overture=<GERS id>`, and `overture:added=<key>` when it also
 got the `shop`/`amenity` key named there). Both are plain OSM-style tags, so a parser needs no change.
@@ -427,7 +428,8 @@ web have no Apple search; use the OSM places alone or a Google Places nearby sea
 Our plan is drawn with native style layers (`IndoorPlanLayers`), not view annotations. Every
 floor of the venue goes into one GeoJSON source, built once per change of the venue's shapes or
 places (`IndoorViewModel.planContent`); each feature carries its floors as a string (`",0,1,"`,
-or `"*"` for every floor: the footprint, a gate with no floor) and the floor shown is a layer
+or `"*"` for every floor: the venue outline and a gate with no floor; other shapes and places
+with no floor are left off) and the floor shown is a layer
 filter (`["in", ",1,", ["get", "floors"]]`). So a floor change uploads nothing. Two sets of
 fill and outline layers take turns (`IndoorPlanLayers.Phase`): the floor left fades out as the
 new one fades in (0.22 s opacity transitions). Rooms are tinted by what they are (food orange,
@@ -438,8 +440,9 @@ heavier edge. Light and dark palettes are `IndoorPlanPalette`.
 Places are one symbol layer per zoom tier, so Mapbox places and collides them on the GPU:
 what people come for (food, shops, lounges, transit, security, baggage, check-in) from zoom
 15.5, restrooms and information from 17, services and lifts from 18.2. Within a layer
-`symbol-sort-key` places gates first, then wanted places, then the rest, and a known floor before
-a guessed one. A name that doesn't fit leaves its icon (`text-optional`); an icon that doesn't
+`symbol-sort-key` places prominent places before the rest and a known floor before a guessed one;
+gate tags are their own layer, placed first. A room, corridor or place with no floor is left off
+the plan (only the outline and unfloored gates show on every floor). A name that doesn't fit leaves its icon (`text-optional`); an icon that doesn't
 fit takes its name with it. Gate tags are their own layer: black bold text on a yellow plate
 stretched around it (`icon-text-fit`), or a dark plate with a yellow edge for a gate whose floor
 isn't mapped (shown on every floor). The directory's pick is filtered out of both, as its marker

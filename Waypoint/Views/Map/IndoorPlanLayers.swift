@@ -15,8 +15,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// How long the old floor takes to fade into the new one.
     static let floorFade: TimeInterval = 0.22
 
-    /// What the layers draw. Equal by `key` alone: comparing thousands of features on every
-    /// SwiftUI pass would cost more than drawing them.
+    /// What the layers draw, built once per change (`IndoorViewModel.planContent`) so a SwiftUI
+    /// pass hands Mapbox the same arrays and its source check stays cheap. Equal by `key`.
     struct Content: Equatable {
         let key: String
         /// The layer, source and image ids' prefix: the venue plan, a mall's places and the
@@ -28,6 +28,11 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         let isDark: Bool
 
         static func == (a: Content, b: Content) -> Bool { a.key == b.key && a.prefix == b.prefix && a.isDark == b.isDark }
+
+        /// Nothing to draw: the layers stay mounted, empty.
+        static func empty(prefix: String) -> Content {
+            Content(key: "empty", prefix: prefix, shapes: [], places: [], images: [], isDark: false)
+        }
     }
 
     /// Which of the two plan layer sets shows the floor: the other holds the floor just left,
@@ -241,7 +246,10 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         let palette = isDark ? IndoorPlanPalette.dark : IndoorPlanPalette.light
         var shapes: [Feature] = []
         for feature in features {
-            guard let style = shapeStyle(feature, isAirport: isAirport, palette: palette) else { continue }
+            // A room or corridor mapped with no floor could be on any of them: left off, as a shop
+            // with no floor is. Only the venue's outline is under every floor.
+            guard feature.kind == .footprint || !feature.levels.isEmpty,
+                  let style = shapeStyle(feature, isAirport: isAirport, palette: palette) else { continue }
             let ring = feature.coordinates
             var shape: Feature
             if feature.isArea || feature.kind == .footprint {
@@ -266,6 +274,9 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         var places: [Feature] = []
         for poi in pois {
             let isGate = poi.category == .gate
+            // A gate mapped with no floor is still at its stand, so it shows on every floor; any
+            // other place with no floor is left to the directory.
+            guard allFloors || isGate || !poi.floors.isEmpty else { continue }
             let icon = isGate ? gateImage(floorKnown: !poi.floors.isEmpty, prefix: prefix)
                               : discImage(for: poi, prefix: prefix)
             guard let icon else { continue }

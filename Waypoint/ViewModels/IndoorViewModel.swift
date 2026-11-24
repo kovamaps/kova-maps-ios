@@ -32,11 +32,18 @@ final class IndoorViewModel {
         didSet { planRevision &+= 1 }
     }
     /// Bumped whenever the plan's shapes or places change, so `planContent` is built once per
-    /// change and not on every SwiftUI pass.
-    @ObservationIgnored private var planRevision = 0
+    /// change and not on every SwiftUI pass. Observed: a view reading the cached plan must still
+    /// redraw when Apple's places arrive after it.
+    private(set) var planRevision = 0
+    /// The same for the places around an airport.
+    private(set) var groundRevision = 0
+
+    nonisolated static let planPrefix = "kova-indoor"
+    nonisolated static let venuePrefix = "kova-venue"
+    nonisolated static let groundPrefix = "kova-ground"
     @ObservationIgnored private var planCache: (revision: Int, content: IndoorPlanLayers.Content)?
     @ObservationIgnored private var venuePlacesCache: (revision: Int, content: IndoorPlanLayers.Content)?
-    @ObservationIgnored private var groundCache: (key: String, content: IndoorPlanLayers.Content)?
+    @ObservationIgnored private var groundCache: (revision: Int, content: IndoorPlanLayers.Content)?
     /// What the "Browse" button calls the venue — "Grand Central Terminal", "Terminal 4".
     private(set) var venueName: String?
     private(set) var venueCenter: CLLocationCoordinate2D?
@@ -300,7 +307,9 @@ final class IndoorViewModel {
     /// Outside the terminals: garages and lots, rental cars, AirTrain and rail stations, bus
     /// stations, taxi ranks and pick-up curbs, from every loaded cell. Only airports show them
     /// (`groundContent`, while `isNearAirport`); a taxi rank on a city street isn't a venue's.
-    private(set) var groundPlaces: [IndoorPOI] = []
+    private(set) var groundPlaces: [IndoorPOI] = [] {
+        didSet { groundRevision &+= 1 }
+    }
 
     /// Whether the camera is at an airport: listed, or found from Mapbox's terminal names.
     var isAtAirport: Bool { knownVenue?.isAirport ?? false }
@@ -344,20 +353,21 @@ final class IndoorViewModel {
     /// The venue's plan, every floor of it, as the map's layers draw it: built once per change of
     /// shapes or places, then only filtered by floor (`IndoorPlanLayers`).
     func planContent(isDark: Bool) -> IndoorPlanLayers.Content {
-        let revision = planRevision &* 2 &+ (isDark ? 1 : 0)
+        // An airport tints and names rooms differently, and can be recognised after the plan is set.
+        let revision = planRevision &* 4 &+ (isDark ? 1 : 0) &+ (isAtAirport ? 2 : 0)
         if let planCache, planCache.revision == revision { return planCache.content }
         let content = IndoorPlanLayers.content(features: features, pois: pois, isAirport: isAtAirport, isDark: isDark,
-                                               key: "\(venueID ?? 0)-\(revision)", prefix: "kova-indoor")
+                                               key: "\(venueID ?? 0)-\(revision)", prefix: Self.planPrefix)
         planCache = (revision, content)
         return content
     }
 
     /// A listed venue with no plan: its places on the map, with no floor to filter by.
     func venuePlacesContent(isDark: Bool) -> IndoorPlanLayers.Content {
-        let revision = planRevision &* 2 &+ (isDark ? 1 : 0)
+        let revision = planRevision &* 4 &+ (isDark ? 1 : 0) &+ (isAtAirport ? 2 : 0)
         if let venuePlacesCache, venuePlacesCache.revision == revision { return venuePlacesCache.content }
         let content = IndoorPlanLayers.content(features: [], pois: pois, isAirport: isAtAirport,
-                                               isDark: isDark, key: "venue-\(revision)", prefix: "kova-venue",
+                                               isDark: isDark, key: "venue-\(revision)", prefix: Self.venuePrefix,
                                                everyFloor: true)
         venuePlacesCache = (revision, content)
         return content
@@ -365,11 +375,11 @@ final class IndoorViewModel {
 
     /// Garages, stations, curbs and rental cars around an airport.
     func groundContent(isDark: Bool) -> IndoorPlanLayers.Content {
-        let key = groundPlaces.map(Self.shownKey).joined(separator: "|") + (isDark ? "#dark" : "")
-        if let groundCache, groundCache.key == key { return groundCache.content }
+        let revision = groundRevision &* 2 &+ (isDark ? 1 : 0)
+        if let groundCache, groundCache.revision == revision { return groundCache.content }
         let content = IndoorPlanLayers.content(features: [], pois: groundPlaces, isAirport: true, isDark: isDark,
-                                               key: "\(key.hashValue)", prefix: "kova-ground", everyFloor: true)
-        groundCache = (key, content)
+                                               key: "ground-\(revision)", prefix: Self.groundPrefix, everyFloor: true)
+        groundCache = (revision, content)
         return content
     }
 
@@ -412,7 +422,9 @@ final class IndoorViewModel {
     /// still zooming in, as Apple Maps does, and goes when you zoom out.
     func cameraMoving(center: CLLocationCoordinate2D, distance: Double, now: Date = Date()) {
         let isClose = distance <= Self.maxCameraDistance
-        guard isClose != lastLiveWasClose || now.timeIntervalSince(lastLiveUpdate) >= Self.liveCameraInterval else { return }
+        let crossed = isClose != lastLiveWasClose
+        // Far out there is nothing to load or draw: only the crossing back in matters.
+        guard crossed || (isClose && now.timeIntervalSince(lastLiveUpdate) >= Self.liveCameraInterval) else { return }
         lastLiveWasClose = isClose
         lastLiveUpdate = now
         cameraChanged(center: center, distance: distance)

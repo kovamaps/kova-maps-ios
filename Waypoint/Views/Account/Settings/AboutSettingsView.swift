@@ -157,7 +157,7 @@ struct DataLicence: Identifiable, Equatable {
                     notice: "Floor plans, rooms, gates, stores and their floors: © OpenStreetMap contributors. The data is available under the Open Database License; the bundled indoor files are a derivative database, offered under the same licence.",
                     textFile: nil, url: "https://www.openstreetmap.org/copyright"),
         DataLicence(id: "foursquare", name: "Foursquare Open Source Places (via Overture Maps)", licence: "Apache License 2.0",
-                    notice: "Some store and café names inside venues come from Foursquare Open Source Places, distributed by the Overture Maps Foundation. Copyright Foursquare Labs, Inc. Licensed under the Apache License, Version 2.0 (below). The names were matched to OpenStreetMap rooms; no other change was made to them.",
+                    notice: "Some store and café names inside venues come from Foursquare Open Source Places, distributed by the Overture Maps Foundation. Copyright Foursquare Labs, Inc. Licensed under the Apache License, Version 2.0 (below). The names were matched to OpenStreetMap rooms, and a room with no kind was given a shop or food kind from the place's category; the names themselves are unchanged.",
                     textFile: "Apache-2.0", url: "https://docs.overturemaps.org/attribution/"),
         DataLicence(id: "overture", name: "Overture Maps Places", licence: "CDLA-Permissive-2.0",
                     notice: "Some store and café names inside venues come from Overture Maps Places (© Overture Maps Foundation, with data from Meta, Microsoft and others), under the Community Data License Agreement – Permissive, Version 2.0 (below).",

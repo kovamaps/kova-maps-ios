@@ -911,7 +911,9 @@ jet bridge, and those ways carry a `level`. The fetch now records those floors o
 (`level:ways`, `level:jet_bridge`; `fetch_indoor_venues.record_gate_ways`) and
 `indoor_enrich.way_floors` gives the gate the indoor ways' floor when they all agree, no jet bridge
 of it disagrees, and the venue already has that floor from OSM's own places (`level:inferred=ways`).
-Gates floored this way vote in the neighbour rule as well.
+Gates floored this way vote in the neighbour rule as well, but a unanimous vote of OSM's own
+gate levels around one overrules its way-floor (ORD's L gates), and only OSM's own levels are
+reported as suspects.
 
 Checked against the gates of 12 airports (ORD, SFO, BOS, DEN, SEA, DFW, LAX, ATL, MSP, JFK, EWR,
 JAX) whose own `level` is known and whose indoor ways give one: **683 agree, 16 don't**. The 16
@@ -931,9 +933,8 @@ have neither), **MIA** (129: jet bridges only), **FLL** (67: gates stand alone),
 bridges a floor above the concourse). **SEA**, **MCO**, **DFW** and **LAX** are now fully or
 nearly fully floored.
 
-New suspects (OSM gate tag against every neighbour, not changed): DFW C19/C20 (node 4297091188, 2 vs
-1), DFW A13 (node 3398235536, 3 vs 1), SJC 7a (node 10005542708, 0 vs 1), SNA 22 A,B,C (node
-5647854921) and 1 A,B,C (node 10559411162, 0 vs 1).
+New suspects (OSM gate tag against every neighbour's, not changed): SNA 22 A,B,C (node 5647854921)
+and 1 A,B,C (node 10559411162), both 0 where the neighbours say 1.
 
 ### New venues
 
@@ -988,12 +989,12 @@ Gates "with floor" counts OSM's own and both inferred kinds. Floors are the inve
 | DAB | airport | 7 (0) → 7 (0) | 0 → 0 | — |
 | TPA | airport | 60 (0) → 60 (2) | 9 → 9 | 0, 1, 2, 3, 8 |
 | DEN | airport | 177 (176) → 177 (177) | 128 → 128 | 0, 1, 2, 3, 4, 5, 6 |
-| SEA | airport | 103 (33) → 103 (101) | 90 → 90 | B1, 0, 1, 2, 3, 4, 5, 6 |
+| SEA | airport | 103 (33) → 103 (100) | 90 → 90 | B1, 0, 1, 2, 3, 4, 5, 6 |
 | MSP | airport | 121 (121) → 121 (121) | 38 → 38 | B1, 0, 1, 2 |
 | IAH | airport | 149 (26) → 149 (26) | 31 → 31 | 1, 2 |
 | SAN *(new)* | airport | 54 (54) | 68 | 0, 1, 2 |
 | IAD *(new)* | airport | 146 (131) | 88 | 0, 1, 2 |
-| LAS *(new)* | airport | 110 (95) | 47 | B1, 0, 1, 2 |
+| LAS *(new)* | airport | 110 (94) | 47 | B1, 0, 1, 2 |
 | SLC *(new)* | airport | 87 (87) | 71 | 1, 3 |
 | DCA *(new)* | airport | 59 (33) | 2 | 0, 1, 2 |
 | HNL *(new)* | airport | 59 (59) | 33 | 0, 1, 2 |
@@ -1004,7 +1005,7 @@ Gates "with floor" counts OSM's own and both inferred kinds. Floors are the inve
 | SMF *(new)* | airport | 34 (30) | 35 | 0, 1, 2 |
 | PHX *(new)* | airport | 111 (0) | 24 | 1, 2 |
 | AUS *(new)* | airport | 37 (4) | 42 | 1 |
-| BNA *(new)* | airport | 51 (43) | 24 | 1, 2 |
+| BNA *(new)* | airport | 51 (40) | 24 | 1, 2 |
 | PDX *(new)* | airport | 53 (48) | 26 | 0, 2 |
 | RDU *(new)* | airport | 45 (45) | 10 | 1, 2 |
 | MCI *(new)* | airport | 40 (35) | 41 | 0, 1, 2 |
@@ -1049,7 +1050,7 @@ Gates "with floor" counts OSM's own and both inferred kinds. Floors are the inve
 | Macy's Herald Square | mall | — | 1 → 1 | 0 |
 | Columbus Circle | mall | — | 34 → 34 | B3, B2, B1, 0, 1, 2, 3, 4 |
 
-**Totals:** 47 → 81 venues; gates 2252 → 3456, with a floor 1079 → 2411; shops and food 2595 → 5454.
+**Totals:** 47 → 81 venues; gates 2252 → 3456, with a floor 1079 → 2406; shops and food 2595 → 5454.
 
 
 ### Licences screen

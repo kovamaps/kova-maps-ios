@@ -389,9 +389,6 @@ struct IndoorPOI: Identifiable, Sendable {
             case .other: "Other"
             }
         }
-
-        /// Places that are only worth a dot from far out (they still show once you're close).
-        var isMinor: Bool { [.service, .other, .restroom, .info].contains(self) }
     }
 
     let id: String

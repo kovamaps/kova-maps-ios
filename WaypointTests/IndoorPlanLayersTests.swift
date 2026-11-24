@@ -127,7 +127,9 @@ final class IndoorPlanLayersTests: XCTestCase {
     func testAFollowingCameraStillEntersAndLeavesVenues() {
         // Following the dot, the map never settles: the live camera feed must still reach the
         // model, throttled, and at once when it crosses into or out of indoor range.
-        let model = IndoorViewModel()
+        StubURLProtocol.reset()
+        StubURLProtocol.respond = { _ in #"{"elements":[]}"# }
+        let model = IndoorViewModel(service: IndoorMapService(session: StubURLProtocol.session()))
         let grandCentral = CLLocationCoordinate2D(latitude: 40.7527, longitude: -73.9772)
         let start = Date(timeIntervalSince1970: 1_000)
         model.cameraMoving(center: grandCentral, distance: 5_000, now: start)
@@ -139,5 +141,18 @@ final class IndoorPlanLayersTests: XCTestCase {
         model.cameraMoving(center: grandCentral, distance: 5_500, now: start.addingTimeInterval(0.15))
         model.cameraMoving(center: grandCentral, distance: 6_000, now: start.addingTimeInterval(0.6))
         XCTAssertNil(model.browseTitle)
+    }
+
+    func testPlacesAndRoomsWithNoFloorStayOffThePlan() {
+        let content = IndoorPlanLayers.content(
+            features: [square(1, kind: .footprint, levels: []), square(2, kind: .room, levels: []),
+                       square(3, kind: .room, levels: [1])],
+            pois: [place("nofloor", .shop, level: nil), place("gate", .gate, level: nil), place("cafe", .food, level: 1)],
+            isAirport: true, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(content.shapes.compactMap { property($0, "floors")?.string }, ["*", ",1,"], "the outline, and the room on floor 1")
+        XCTAssertEqual(content.places.compactMap { property($0, "id")?.string }, ["gate", "cafe"])
+        let everywhere = IndoorPlanLayers.content(features: [], pois: [place("nofloor", .shop, level: nil)], isAirport: false,
+                                                  isDark: false, key: "k", prefix: "p", everyFloor: true)
+        XCTAssertEqual(everywhere.places.count, 1, "a mall with no plan names every place")
     }
 }

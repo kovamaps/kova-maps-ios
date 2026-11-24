@@ -1206,9 +1206,9 @@
     "amenity_named": 29,
     "elevator": 22,
     "corridor": 16,
-    "gate_floor_ways": 6,
+    "gate_floor_ways": 4,
     "area": 1,
-    "gate_floor_inferred": 1
+    "gate_floor_inferred": 3
    },
    "per_level": {
     "-1.0": {
@@ -1232,7 +1232,7 @@
     "2.0": {
      "room": 19,
      "food": 57,
-     "gate": 97,
+     "gate": 95,
      "shop": 45,
      "restroom": 31,
      "amenity": 31,
@@ -1249,7 +1249,7 @@
      "restroom": 9,
      "amenity": 12,
      "shop": 14,
-     "gate": 12,
+     "gate": 14,
      "food": 11
     },
     "4.0": {
@@ -2088,8 +2088,8 @@
     "wall": 9,
     "amenity": 33,
     "gate": 103,
-    "gate_with_floor": 101,
-    "gate_floor_ways": 70,
+    "gate_with_floor": 100,
+    "gate_floor_ways": 69,
     "landside": 14,
     "gate_floor_inferred": 1,
     "amenity_named": 6
@@ -2121,7 +2121,7 @@
      "restroom": 24,
      "area": 3,
      "amenity": 23,
-     "gate": 92
+     "gate": 91
     },
     "2.0": {
      "room": 5,
@@ -2659,9 +2659,9 @@
    "counts": {
     "footprint": 7,
     "gate": 110,
-    "gate_with_floor": 95,
-    "gate_floor_ways": 66,
-    "gate_floor_inferred": 3,
+    "gate_with_floor": 94,
+    "gate_floor_ways": 62,
+    "gate_floor_inferred": 6,
     "landside": 10,
     "stairs": 97,
     "food": 22,
@@ -2700,10 +2700,10 @@
      "area": 2,
      "elevator": 60,
      "amenity": 5,
-     "gate": 12
+     "gate": 15
     },
     "2.0": {
-     "gate": 83,
+     "gate": 79,
      "stairs": 61,
      "elevator": 48,
      "room": 10,
@@ -3654,14 +3654,14 @@
    "counts": {
     "footprint": 3,
     "gate": 51,
-    "gate_with_floor": 43,
+    "gate_with_floor": 40,
     "food": 12,
     "food_named": 12,
     "shop": 12,
     "shop_named": 12,
     "landside": 5,
     "stairs": 32,
-    "gate_floor_ways": 28,
+    "gate_floor_ways": 25,
     "restroom": 3,
     "elevator": 7,
     "amenity": 2,
@@ -3684,7 +3684,7 @@
     "2.0": {
      "food": 1,
      "stairs": 17,
-     "gate": 29,
+     "gate": 26,
      "elevator": 6
     },
     "3.0": {

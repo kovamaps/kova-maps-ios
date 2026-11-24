@@ -24,7 +24,7 @@ class GateFloors(unittest.TestCase):
         return [gate(i, 40.0, -73.0 + i * 0.00035, lv) for i, lv in enumerate(levels, 1)]
 
     def test_unfloored_gate_takes_its_neighbours_floor(self):
-        added, suspect = en.gate_floors(self.concourse(["1", "1", None, "1", "1"]))
+        added, suspect, _ = en.gate_floors(self.concourse(["1", "1", None, "1", "1"]))
         self.assertEqual(added, {3: 1.0})
         self.assertEqual(suspect, [])
 
@@ -34,7 +34,7 @@ class GateFloors(unittest.TestCase):
 
     def test_a_gate_every_neighbour_disagrees_with_is_reported_not_changed(self):
         gates = self.concourse(["1", "1", "0", "1", "1"])
-        added, suspect = en.gate_floors(gates)
+        added, suspect, _ = en.gate_floors(gates)
         self.assertEqual(added, {})
         self.assertEqual([s[0] for s in suspect], [3])
         self.assertEqual(gates[2]["tags"]["level"], "0")
@@ -77,6 +77,19 @@ class GateFloorsFromWays(unittest.TestCase):
         self.assertEqual(en.way_floors([self.gate(**{"level:ways": "1;2"})]), {})
         # The jet bridge a floor above the corridor (TPA, LGA): neither is trusted.
         self.assertEqual(en.way_floors([self.gate(**{"level:ways": "1", "level:jet_bridge": "2"})]), {})
+
+    def test_own_levels_overrule_a_way_floor_and_only_own_levels_are_suspects(self):
+        # ORD's L gates: the corridor says 1, every neighbouring gate's own tag says 0.
+        gates = [gate(i, 40.0, -73.0 + i * 0.00035, "0") for i in range(1, 6)]
+        odd = gates[2]
+        odd["tags"].pop("level")
+        odd["tags"]["level:ways"] = "1"
+        cell = {"elements": gates + [square(50, 40.0, -73.0, indoor="room", level="1")]}
+        _, suspect, _, by_ways = en.enrich_cells({(0, 0): cell}, "X", True, None)
+        self.assertEqual(by_ways, {})
+        self.assertEqual(odd["tags"]["level"], "0")
+        self.assertEqual(odd["tags"]["level:inferred"], "gates")
+        self.assertEqual(suspect, [])
 
     def test_a_jet_bridge_alone_says_nothing(self):
         # JFK Terminal 4: the bridges are a floor above the gates, shops around them included.

@@ -145,6 +145,8 @@ struct IndoorFloorButton: View {
                 }
                 .frame(width: 52, height: CGFloat(min(levels.count, 6)) * 46)
                 .defaultScrollAnchor(.bottom)
+                // Scrolling a tall venue's floors counts as using the list: it stays open.
+                .onScrollPhaseChange { _, _ in listTouches &+= 1 }
                 .padding(4)
                 .glassEffect(.regular, in: Capsule())
                 .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
@@ -163,8 +165,9 @@ struct IndoorFloorButton: View {
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: Circle())
-                // A swipe up or down on the button steps one floor without opening the list.
-                .simultaneousGesture(DragGesture(minimumDistance: 14).onEnded { drag in
+                // A swipe up or down on the button steps one floor without opening the list (high
+                // priority: the button's tap mustn't fire as well when the swipe ends on it).
+                .highPriorityGesture(DragGesture(minimumDistance: 14).onEnded { drag in
                     guard abs(drag.translation.height) > abs(drag.translation.width) else { return }
                     step(drag.translation.height < 0 ? 1 : -1)
                 })
@@ -185,7 +188,7 @@ struct IndoorFloorButton: View {
         // A different venue, or leaving one, shouldn't reopen on a stale list.
         .onChange(of: levels) { _, _ in isExpanded = false }
         // An open list nobody uses closes again, as Apple's does.
-        .task(id: isExpanded) {
+        .task(id: "\(isExpanded)-\(listTouches)") {
             guard isExpanded else { return }
             try? await Task.sleep(for: .seconds(5))
             if !Task.isCancelled { isExpanded = false }
@@ -194,6 +197,8 @@ struct IndoorFloorButton: View {
 
     /// -1 after stepping down, 1 after stepping up: which way the label rolls.
     @State private var stepDirection = 0
+    /// Bumped whenever the open list is scrolled, restarting its close-when-unused timer.
+    @State private var listTouches = 0
 
     /// The next floor up (1) or down (-1) from the selected one, if there is one.
     static func neighbour(of selected: Double?, in levels: [IndoorLevel], step: Int) -> Double? {

@@ -1299,7 +1299,11 @@ struct MapScreen: View {
             },
             // A camera following the dot never settles: zooming in on a venue while following
             // must still take you inside (and out again), so indoor also hears the live camera.
-            onLiveCamera: { center, distance in indoor.cameraMoving(center: center, distance: distance) },
+            // Not on a trip or a route preview: the navigation camera sits well inside indoor
+            // range, and venues along a drive are not to be loaded or drawn.
+            onLiveCamera: navigationViewModel.isActive || directionsViewModel.isActive ? nil : { center, distance in
+                indoor.cameraMoving(center: center, distance: distance)
+            },
             onFillInsStale: { streetPlaces.setFillInsSuspended(true) },
             startingCamera: Self.startingCamera,
             onIndoorData: { floors, structures in
@@ -1388,18 +1392,19 @@ struct MapScreen: View {
         // Airport floor plans from Mapbox. Always present: the tiles only exist at airports and
         // from street-level zoom, and floors are found by reading them.
         MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: colorScheme == .dark)
-        if indoor.drawsOwnFloorPlan {
-            // The directory's pick is named by its marker; not a second time by its own tag.
-            // Every floor is in the layers' source; the floor shown is a filter, so a floor change
-            // only cross-fades (`IndoorPlanLayers`).
-            IndoorPlanLayers(content: indoor.planContent(isDark: colorScheme == .dark), phase: indoor.planPhase,
-                             hiddenID: directoryPick?.id) { id in selectIndoorPlace(id) }
-        }
-        if drawsVenuePlaces {
-            // A mall, a district, a park: no floor plan, so its places are named on the map.
-            IndoorPlanLayers(content: indoor.venuePlacesContent(isDark: colorScheme == .dark),
-                             phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
-        }
+        // Our floor plan, a mall's places and an airport's ground places stay mounted (empty when
+        // not drawn): adding and removing layers re-lays every label, and the venue now comes and
+        // goes mid-pinch. Every floor is in the plan's source; the floor shown is a filter, so a
+        // floor change only cross-fades (`IndoorPlanLayers`). The directory's pick is named by its
+        // marker, not a second time by its own tag.
+        let dark = colorScheme == .dark
+        IndoorPlanLayers(content: indoor.drawsOwnFloorPlan ? indoor.planContent(isDark: dark)
+                                                           : .empty(prefix: IndoorViewModel.planPrefix),
+                         phase: indoor.planPhase, hiddenID: directoryPick?.id) { id in selectIndoorPlace(id) }
+        // A mall, a district, a park: no floor plan, so its places are named on the map.
+        IndoorPlanLayers(content: drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
+                                                   : .empty(prefix: IndoorViewModel.venuePrefix),
+                         phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
         if let pick = directoryPick, !navigationViewModel.isActive, !directionsViewModel.isActive {
             // The row picked in the directory, named where it is. A gate mapped without a floor
             // (JFK's B30) gives no floor to switch to, and the camera landing on it must still
@@ -1412,12 +1417,11 @@ struct MapScreen: View {
             .variableAnchors([ViewAnnotationAnchorConfig(anchor: .bottom)])
             .priority(100)
         }
-        if drawsAirportGround {
-            // Outside the terminals: garages, AirTrain stops, pick-up curbs and rental cars,
-            // named the way Apple Maps names them around an airport.
-            IndoorPlanLayers(content: indoor.groundContent(isDark: colorScheme == .dark),
-                             phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
-        }
+        // Outside the terminals: garages, AirTrain stops, pick-up curbs and rental cars, named the
+        // way Apple Maps names them around an airport.
+        IndoorPlanLayers(content: drawsAirportGround ? indoor.groundContent(isDark: dark)
+                                                     : .empty(prefix: IndoorViewModel.groundPrefix),
+                         phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
         if allowsStreetPlaces {
             // Anywhere else, at storefront zoom: the shops Mapbox's own labels leave out, from
             // Apple's place search, drawn among them in the same style. Kept on the map while
