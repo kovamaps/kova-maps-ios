@@ -1223,29 +1223,34 @@ Louis Vuitton. Sources looked at, and what each could give (nothing from Apple s
 ### What changed
 
 - **`indoor_enrich.py` pass 4, store points** (malls and stations, not airports): Overture's shops
-  and eateries (same licence, status, confidence and category rules as pass 3) become points,
-  only on a floor something real states. One source is the **address**, read in the venue's own
+  and eateries (same licence, status, confidence and category rules as pass 3) become points, only
+  on a floor something real states. One source is the **address**, read in the venue's own
   numbering. That numbering is settled by Overture–OSM twins or OSM's own `level:ref` inside the
   venue's circle. Where it isn't settled and the venue has a floor 0, the stated floor must pick
-  one of the floors of the units under it. The place must also stand inside the venue's outline
-  or a mapped unit, since a circle takes in the buildings next door. "Upper/Lower Level" picks
-  between the venue's two lowest floors when the units stacked under the spot are on exactly
-  those (Aventura: floor 1 over floor 0), or between a two-floor venue's two floors. Otherwise it
-  says nothing, and an address that says both says nothing too. A unit number after the word
-  ("Lower Level #2") is not a floor, and "Second Floor" reads like "2nd Floor". An address the units under it contradict
-  leaves the place out; the unit rule doesn't overrule it. The other source is **the unit** the place stands in, when
-  every other floor mapped within 50 m is mapped at that spot as corridor or open area. A venue mapped on one floor
-  counts only if its outline says `building:levels=1`; Altamonte (2) and Gurnee Mills (3) don't,
-  so a store over a ground-floor unit there could be upstairs and is left out. Everything else
-  is left out, with no guessed floors. So is a store OSM already names within 40 m (any floor,
-  any venue) or anywhere in the venue on the same floor: Overture's position would put a
-  second label in the wrong spot. Added as nodes with a stable negative id, `level:source`,
-  `name:source=overture`, `ref:overture`. Place reports call them "Overture store point".
-  `enrich()` widens any run to every venue sharing a cell with it. It strips pass 3's names and
-  pass 4's points once, runs passes 1–3 for every venue, then pass 4, and writes the points
-  together. A place two venues find goes to the first by name; if their numberings floor it
-  differently, it is left out. A subset run (the fetch's)
-  therefore writes the same cells as a full run, and a second run changes nothing (both checked).
+  one of the floors of the units under it. The place must also stand inside the venue's outline or
+  a mapped unit, since a circle takes in the buildings next door. "Upper/Lower Level" picks
+  between the venue's two lowest floors when the units stacked under the spot are on exactly those
+  (Aventura: floor 1 over floor 0), and every higher floor mapped within 50 m is mapped at the
+  spot as corridor or open area, or between a two-floor venue's two floors; never in a building
+  OSM gives another number of storeys. Otherwise it says nothing, and an address that says both
+  says nothing too. A unit number after the word ("Lower Level #2") is not a floor, and "Second
+  Floor" reads like "2nd Floor". An address the units under it contradict leaves the place out;
+  the unit rule doesn't overrule it. The other source is **the unit** the place stands in, when
+  every other floor mapped within 50 m is mapped at that spot as corridor or open area. A venue
+  mapped on one floor counts only if its outline says `building:levels=1`; Altamonte (2) and
+  Gurnee Mills (3) don't, so a store over a ground-floor unit there could be upstairs and is left
+  out. Everything else is left out, with no guessed floors. So is a store OSM already names within
+  40 m (any floor, any venue) or anywhere in the venue on the same floor: Overture's position
+  would put a second label in the wrong spot. Added as nodes with a stable negative id,
+  `level:source`, `name:source=overture`, `ref:overture`. Place reports call them "Overture store
+  point". `enrich()` widens any run to every venue sharing a cell with it. It strips pass 3's
+  names and pass 4's points once, runs passes 1–3 for every venue, then pass 4, and writes the
+  points together. A place two venues find goes to the first by name; if their numberings floor it
+  differently, it is left out. A subset run (the fetch's) therefore writes the same cells as a
+  full run, and a second run changes nothing (both checked). One label per name and floor: a
+  chain's second store on a floor is left to Apple. The committed cells are this code's output:
+  two full runs over every mall and station (Overture `2026-10-21.0`) after the last change
+  changed 0 cells.
 - **Pass 3 fix**: Aventura's `shop=mall` outline carries `level=0;1;2`, and was counted as a unit,
   so every spot in the mall looked three floors deep and no unit was ever named. Mall outlines
   and buildings without `indoor` are no longer units: Aventura gains 5 named units (Zumiez,

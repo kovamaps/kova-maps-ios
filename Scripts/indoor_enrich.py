@@ -444,6 +444,18 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=(),
             # below the pair the units happen to map, and "Upper" the middle or the top.
             lowest = set(sorted(venue_floors)[:2])
             pair = lowest if len(venue_floors) == 2 or (len(under) == 2 and under == lowest) else None
+            # A building OSM says has another number of storeys has floors its mapping lacks.
+            if storeys and storeys != {2}:
+                pair = None
+            # And in a venue of three or more, every higher floor mapped near the spot must be
+            # mapped at it, as corridor or open area: else the store could be up there.
+            if pair and len(venue_floors) > 2:
+                above = {f for f in venue_floors if f > max(pair)}
+                near = {f for e in shapes for f in floors(e["tags"])
+                        if f in above and any(metres((q["lat"], q["lon"]), (lat, lon)) <= UNIT_REACH for q in e["geometry"])}
+                covering = {f for e in shapes if inside((lat, lon), e["geometry"]) for f in floors(e["tags"])}
+                if near - covering:
+                    pair = None
             if pair:
                 level = max(pair) if side == "upper" else min(pair)
                 if under and level not in under:
@@ -459,7 +471,10 @@ def store_points(elements, places, venue, within=lambda lat, lon: True, skip=(),
         if level is None or level not in venue_floors or (key, level) in on_floor:
             continue
         if any(k == key and f == level for k, c, f in seen):
-            continue        # one store listed twice by Overture, or a chain's second listing
+            # One store listed twice by Overture, or a chain's second store on that floor: one
+            # label per name and floor, the listing with the lowest GERS id (so its spot is
+            # arbitrary between two real stores, but never its floor).
+            continue
         seen.append((key, (lat, lon), level))
         out.append((gers, label, category, lat, lon, level, source))
     return out

@@ -327,6 +327,30 @@ class StorePoints(unittest.TestCase):
         self.assertEqual(en.store_points(osm + tower, twins + [p], "X", within=inside), [])
         self.assertEqual([x[5] for x in en.store_points(osm + tower, twins + [p], "X")], [2.0], "inside the venue they would")
 
+    def test_upper_level_in_a_taller_venue_needs_the_floors_above_mapped_at_the_spot(self):
+        # Aventura-like: floors 0-2, a floor-0 and a floor-1 unit stacked at the spot.
+        stack = [square(10, 40.0, -73.0, indoor="room", level="0"), square(11, 40.0, -73.0, indoor="room", level="1")]
+        p = self.place(40.00005, -72.99995, address="Upper Level")
+        floor2_far = self.shop(1, "2", lat=40.01)                   # floor 2 exists, far from the spot
+        self.assertEqual([x[5] for x in en.store_points(stack + [floor2_far], [p], "X")], [1.0])
+        # Floor 2 mapped beside the spot but not over it: the store could be up there.
+        beside = square(20, 40.0002, -73.0, indoor="corridor", level="2")
+        self.assertEqual(en.store_points(stack + [floor2_far, beside], [p], "X"), [])
+        # ...and mapped over it as a corridor: it isn't.
+        over = square(21, 39.9999, -73.0001, size=0.0003, indoor="corridor", level="2")
+        self.assertEqual([x[5] for x in en.store_points(stack + [floor2_far, beside, over], [p], "X")], [1.0])
+        # A building OSM gives three storeys has a floor the mapping lacks.
+        tall = square(30, 39.99, -73.01, size=0.03, shop="mall", building="yes", **{"building:levels": "3"})
+        self.assertEqual(en.store_points(stack + [floor2_far, tall], [p], "X"), [])
+
+    def test_one_label_per_name_and_floor_whatever_order_overture_lists_them(self):
+        osm = [self.mall(), self.shop(1, "1"), self.shop(2, "2")]
+        a = self.place(40.0, -73.0, "Sunglass Hut", "Level 2", gers="b")
+        b = self.place(40.0, -72.998, "Sunglass Hut", "Level 2", gers="a")    # ~170 m away
+        first = en.store_points(osm, [a, b], "X")
+        self.assertEqual([x[0] for x in first], ["a"], "one point, the lowest GERS id")
+        self.assertEqual(en.store_points(osm, [b, a], "X"), first)
+
     def test_a_store_already_named_on_that_floor_anywhere_in_the_venue_is_not_repeated(self):
         osm = [self.mall(), self.shop(1, "1"),
                {"type": "node", "id": 3, "lat": 40.0015, "lon": -73.0, "tags": {"shop": "clothes", "name": "Madewell", "level": "2"}}]
@@ -379,6 +403,20 @@ class EnrichRuns(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             en.enrich(names, overture_path="stub")
         return json.loads(self.disk[self.rc])
+
+    def test_a_floor_one_venue_reads_but_leaves_out_still_disputes_anothers(self):
+        # B reads Lush on floor 1 but leaves it out (OSM names Lush on 1 elsewhere in B); A puts
+        # it on 2. Nothing says which: no point.
+        lush = {"type": "node", "id": 9, "lat": 40.02, "lon": -73.0, "tags": {"shop": "gift", "name": "Lush", "level": "1"}}
+        d = json.loads(self.fresh)
+        d["elements"].append(lush)
+        self.fresh = json.dumps(d)
+        self.disk[self.rc] = self.fresh
+        self.areas["A"] = (self.areas["A"][0], self.areas["A"][1], lambda lat, lon: lat < 40.015, False)
+        self.places["A"] = [("g2", "Lush", "gift_shop", 40.0, -72.999, "Level 2")]
+        self.places["B"] = [("g2", "Lush", "gift_shop", 40.0, -72.999, "Level 1")]
+        cell = self.run_enrich(None)
+        self.assertEqual([e for e in cell["elements"] if e["tags"].get("level:source")], [])
 
     def test_a_subset_run_writes_what_a_full_run_does_and_floors_in_dispute_are_dropped(self):
         full = self.run_enrich(None)
