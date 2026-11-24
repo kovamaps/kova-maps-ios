@@ -25,10 +25,24 @@ def area(s, w, n, e, cells=((0, 0),)):
 EVERYWHERE = area(-90, -180, 90, 180)
 
 
+def found(problems):
+    """{"area" or "area/outline": [floors]} from `prune_cells`' problems."""
+    return {(a if o is None else f"{a}/{o}"): g for a, o, g in problems}
+
+
 def run(elements, areas=None):
     cells = {(0, 0): {"elements": elements}}
-    report, dropped = pr.prune_cells(cells, areas or {"V": EVERYWHERE})
-    return cells[(0, 0)]["elements"], report, dropped
+    problems, dropped = pr.prune_cells(cells, areas or {"V": EVERYWHERE})
+    return cells[(0, 0)]["elements"], found(problems), dropped
+
+
+def terminal(i, lat, lon, size=0.002, **tags):
+    return square(i, lat, lon, size=size, **({"aeroway": "terminal", "name": f"T{i}"} | tags))
+
+
+def filler(start, lat, lon, level, n=8):
+    """n unnamed rooms on a floor: enough inside an outline to make it a venue."""
+    return [square(start + k, lat + k * 0.0001, lon, size=0.00005, indoor="room", level=level) for k in range(n)]
 
 
 def by_id(elements):
@@ -73,7 +87,7 @@ class Prune(unittest.TestCase):
             square(4, indoor="corridor", level="0;1"),
             square(5, indoor="wall", level="0"),
         ])
-        self.assertEqual(report["V"]["removed"], [0.0])
+        self.assertEqual(report["V"], [0.0])
         self.assertEqual(dropped, 2)
         els = by_id(els)
         self.assertEqual(set(els), {1, 2, 4})
@@ -122,7 +136,7 @@ class Prune(unittest.TestCase):
             square(5, aeroway="terminal", name="Terminal"),
         ])
         # Only the room's floor is listed; the stairs' and lift's would be once it went.
-        self.assertEqual(report["V"]["removed"], [2.0])
+        self.assertEqual(report["V"], [2.0])
         self.assertEqual(dropped, 3)
         self.assertEqual(set(by_id(els)), {1, 5})
         self.assertEqual(pr.listed_floors(els), [])
@@ -171,11 +185,12 @@ class Overlap(unittest.TestCase):
 
     def test_an_element_in_two_venues_keeps_either_venues_floors(self):
         cells = {(0, 0): {"elements": self.elements}}
-        report, dropped = pr.prune_cells(cells, self.areas)
+        problems, dropped = pr.prune_cells(cells, self.areas)
+        report = found(problems)
         els = by_id(cells[(0, 0)]["elements"])
         self.assertEqual(els[3]["tags"]["level"], "0;2")  # the mall keeps 2
         self.assertNotIn(4, els)  # the station keeps no 2 of its own
-        self.assertEqual(report["Station"]["removed"], [2.0])
+        self.assertEqual(report["Station"], [2.0])
         b = pr.Bundle(cells, self.areas)
         self.assertEqual(b.listed("Station"), [0.0])  # the corridor's 2 is credited to the mall
         self.assertEqual(b.listed("Mall"), [2.0])  # and its 0 to the station
@@ -189,44 +204,95 @@ class Overlap(unittest.TestCase):
 
 
 class Stations(unittest.TestCase):
-    """IndoorMapParsing.isIndoorLandside: a floored station inside an outline is on the plan."""
-
-    def terminal(self):
-        return square(100, LAT - 0.001, LON - 0.001, size=0.002, aeroway="terminal", name="Terminal")
+    """IndoorMapParsing.isIndoorLandside: a floored station is an amenity on its floor."""
 
     def test_a_named_station_inside_a_terminal_keeps_its_floor(self):
         # SEA's satellite trains ("S Gates") on B1.
-        els, report, _ = run([self.terminal(), node(1, shop="books", name="Hudson", level="1"),
-                              node(2, railway="station", public_transport="station", name="S Gates", level="-1"),
-                              square(3, indoor="area", level="-1")])
-        self.assertNotIn("V", report)
-        self.assertEqual(by_id(els)[3]["tags"]["level"], "-1")
+        els, report, _ = run([terminal(100, LAT, LON), *filler(1, LAT + 0.0001, LON + 0.0001, "1"),
+                              node(20, LAT + 0.001, LON + 0.001, shop="books", name="Hudson", level="1"),
+                              node(21, LAT + 0.001, LON + 0.0012, railway="station", name="S Gates", level="-1"),
+                              square(22, LAT + 0.0012, LON + 0.0012, indoor="area", level="-1")])
+        self.assertEqual(report, {})
+        self.assertEqual(by_id(els)[22]["tags"]["level"], "-1")
 
-    def test_an_unnamed_one_inside_lists_its_floor_and_loses_it_but_stays(self):
+    def test_an_unnamed_one_loses_its_floor_but_stays(self):
         # Washington Union Station's bus station on 1.
-        els, report, dropped = run([self.terminal(), node(1, shop="books", name="Hudson", level="0"),
+        els, report, dropped = run([node(1, shop="books", name="Hudson", level="0"),
                                     node(2, amenity="bus_station", public_transport="station", level="1")])
-        self.assertEqual(report["V"]["removed"], [1.0])
+        self.assertEqual(report["V"], [1.0])
         self.assertEqual(dropped, 0)
         self.assertEqual(by_id(els)[2]["tags"], {"amenity": "bus_station", "public_transport": "station",
                                                  "level:pruned": "1"})
 
-    def test_one_outside_every_outline_is_a_ground_place(self):
-        # The Blue Line's "O'Hare", under the car park outside ORD's terminals.
-        station = node(2, LAT + 0.01, LON + 0.01, railway="station", name="O'Hare", level="-2")
-        els, report, _ = run([self.terminal(), node(1, shop="books", name="Hudson", level="1"),
-                              station, square(3, indoor="room", level="-2")])
-        self.assertEqual(report["V"]["removed"], [-2.0])
-        self.assertEqual(by_id(els)[2]["tags"]["level"], "-2")  # untouched
-        self.assertNotIn(3, by_id(els))
+    def test_one_outside_the_terminals_names_its_floor_only_outside_them(self):
+        # The Blue Line's "O'Hare" under ORD's car park: B2 stays in the fallback plan (no
+        # outline under the camera), but a terminal with nothing named on B2 loses it.
+        els, report, _ = run([terminal(100, LAT, LON), *filler(1, LAT + 0.0001, LON + 0.0001, "1"),
+                              node(20, LAT + 0.001, LON + 0.001, shop="books", name="Hudson", level="1"),
+                              square(21, LAT + 0.0015, LON + 0.0015, indoor="room", level="-2"),  # in T100
+                              node(30, LAT + 0.01, LON + 0.01, railway="station", name="O'Hare", level="-2"),
+                              square(31, LAT + 0.01, LON + 0.0101, indoor="room", level="-2")])  # outside
+        self.assertEqual(report, {"V/T100": [-2.0]})
+        els = by_id(els)
+        self.assertNotIn(21, els)
+        self.assertEqual(els[31]["tags"]["level"], "-2")
+
+
+class Outlines(unittest.TestCase):
+    """The app's venue is one outline: its floor button lists what's inside it (and its piers)."""
+
+    def test_each_terminal_answers_for_its_own_floors(self):
+        t1 = [terminal(100, LAT, LON), *filler(1, LAT + 0.0001, LON + 0.0001, "1"),
+              node(20, LAT + 0.001, LON + 0.001, shop="books", name="Hudson", level="1"),
+              square(21, LAT + 0.0015, LON + 0.0015, indoor="room", level="2")]
+        t2 = [terminal(200, LAT + 0.01, LON), *filler(201, LAT + 0.0101, LON + 0.0001, "2"),
+              node(220, LAT + 0.011, LON + 0.001, shop="books", name="Relay", level="2"),
+              square(221, LAT + 0.0115, LON + 0.0015, indoor="room", level="1")]
+        els, report, _ = run(t1 + t2)
+        self.assertEqual(report, {"V/T100": [2.0], "V/T200": [1.0]})  # the airport as a whole: fine
+        self.assertEqual(set(by_id(els)) & {21, 221}, set())
+
+    def test_a_pier_gate_keeps_its_terminals_floor(self):
+        # ORD B22, 55 m outside Terminal 1's wall, on floor 3.
+        els, report, _ = run([terminal(100, LAT, LON), *filler(1, LAT + 0.0001, LON + 0.0001, "3"),
+                              node(20, LAT + 0.0025, LON + 0.001, aeroway="gate", ref="B22", level="3")])
+        self.assertEqual(report, {})
+        self.assertEqual(len(els), 10)
+
+    def test_a_terminal_with_only_stairs_lists_nothing(self):
+        # DTW's McNamara Terminal: the fallback lists the stairs' floors.
+        stairs = [square(k, LAT + 0.0001 * k, LON + 0.0001, size=0.00005, highway="steps", level="0;1")
+                  for k in range(1, 9)]
+        els, report, dropped = run([terminal(100, LAT, LON), *stairs,
+                                    node(20, LAT + 0.01, LON + 0.01, shop="books", name="Hudson", level="0")])
+        self.assertEqual(report, {"V/T100": [0.0, 1.0]})
+        self.assertEqual(dropped, 8)
+
+    def test_a_small_outline_is_no_venue(self):
+        els, report, _ = run([terminal(100, LAT, LON), *filler(1, LAT + 0.0001, LON + 0.0001, "1", n=7),
+                              node(20, LAT + 0.01, LON + 0.01, shop="books", name="Hudson", level="1")])
+        self.assertEqual(report, {})
+
+    def test_a_mall_needs_three_tenants(self):
+        mall = square(100, LAT, LON, size=0.002, shop="mall", name="Mall")
+        els, report, _ = run([mall, *filler(1, LAT + 0.0001, LON + 0.0001, "1"),
+                              square(20, LAT + 0.001, LON + 0.001, size=0.00005, indoor="room", name="Escalator", level="2"),
+                              node(30, LAT + 0.01, LON + 0.01, shop="books", name="Hudson", level="1")])
+        self.assertEqual(report, {"V": [2.0]})  # the mall isn't a venue, so only the area says so
 
     def test_a_relation_outline_counts(self):
-        ring = square(0, LAT - 0.001, LON - 0.001, size=0.002)["geometry"]
-        rel = {"type": "relation", "id": 100, "tags": {"type": "multipolygon", "aeroway": "terminal"},
+        ring = square(0, LAT, LON, size=0.002)["geometry"]
+        rel = {"type": "relation", "id": 100, "tags": {"type": "multipolygon", "aeroway": "terminal", "name": "T"},
                "members": [{"role": "outer", "geometry": ring[:3]}, {"role": "outer", "geometry": ring[2:]}]}
-        els, report, _ = run([rel, node(1, shop="books", name="Hudson", level="1"),
-                              node(2, railway="station", name="Skylink", level="2")])
-        self.assertNotIn("V", report)
+        els, report, _ = run([rel, *filler(1, LAT + 0.0001, LON + 0.0001, "1"),
+                              node(20, LAT + 0.01, LON + 0.01, shop="books", name="Hudson", level="1"),
+                              square(21, LAT + 0.0015, LON + 0.0015, indoor="room", level="2")])
+        self.assertEqual(report, {"V": [2.0], "V/T": [1.0, 2.0]})  # Hudson, outside T, names 1
+
+    def test_a_toilet_room_the_app_drops_names_nothing(self):
+        bare = square(1, room="toilets", level="1")
+        self.assertFalse(pr.named_place(bare, pr.plan_kind(bare)))
+        self.assertTrue(pr.named_place(square(1, room="toilets", indoor="room", level="1")))
 
 
 class Edges(unittest.TestCase):
@@ -246,7 +312,7 @@ class Edges(unittest.TestCase):
                                        node(3, LAT + 1, LON, shop="books", name="B", level="1"),
                                        square(4, LAT + 1, LON, indoor="room", level="0")]}}
         areas = {"A": area(39.5, -73.5, 40.5, -72.5), "B": area(40.5, -73.5, 41.5, -72.5)}
-        report, _ = pr.prune_cells(cells, areas, names=["A"])
+        report = found(pr.prune_cells(cells, areas, names=["A"])[0])
         self.assertEqual(list(report), ["A"])
         self.assertEqual(set(by_id(cells[(0, 0)]["elements"])), {1, 3, 4})
 
@@ -260,7 +326,7 @@ class Edges(unittest.TestCase):
         before = copy.deepcopy(cells)
         en.enrich_cells(cells, "V", True, None)
         self.assertEqual(cells, before)
-        self.assertEqual(pr.prune_cells(cells, {"V": EVERYWHERE}), ({}, 0))
+        self.assertEqual(pr.prune_cells(cells, {"V": EVERYWHERE}), ([], 0))
 
 
 class Listed(unittest.TestCase):

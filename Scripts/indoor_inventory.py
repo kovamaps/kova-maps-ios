@@ -166,8 +166,13 @@ def inventory():
     areas = venue_areas()
     # What the floor button lists, as the app works it out (walls count, stairs and lifts only when
     # nothing else has a floor), with an element in two venues' areas credited to the one that
-    # keeps its floor (indoor_prune.Bundle).
+    # keeps its floor, and each terminal, station or mall outline the app can pick checked on its
+    # own (indoor_prune.Bundle).
     bundle = indoor_prune.Bundle(cells, areas)
+    by_outline = collections.defaultdict(list)
+    for area, outline, gone in bundle.problems():
+        if outline:
+            by_outline[area].append((outline, gone))
     used = set()
     report = []
     for name, (kind, inside, area_cells, box) in areas.items():
@@ -245,7 +250,7 @@ def inventory():
             "missing_cells": missing_cells, "landside_flag": all(cells[rc].get("landside") for rc in present) if present else False,
             "generators": sorted({cells[rc].get("generator", "?").split(" 0")[0] for rc in present}),
             "outlines": sorted(set(outlines)), "levels": bundle.listed(name),
-            "unnamed_levels": bundle.unnamed(name),
+            "unnamed_levels": bundle.unnamed(name), "unnamed_outline_levels": by_outline.get(name, []),
             "all_levels": sorted(per_level),
             "counts": dict(counts), "per_level": {str(k): dict(v) for k, v in sorted(per_level.items())},
             "bare_levels": bare, "stray_levels": stray, "duplicates": dupes, "issues": issues,
@@ -317,7 +322,9 @@ REQUIRED_FLOORS = {"Grand Central": [-2.0]}
 def check():
     """Exit non-zero when the bundle has lost coverage: a listed venue with cells missing or
     without its outline, a cell that isn't valid or wasn't built by the pipeline with the
-    airport (landside) query, a cell no venue owns, or a listed floor with no named place on it. For CI or before committing a refresh."""
+    airport (landside) query, a cell no venue owns, or a floor the venue, or one of its terminal,
+    station or mall outlines, lists with no named place on it. For CI or before committing a
+    refresh."""
     report, orphans = inventory()
     problems = []
     for v in report:
@@ -328,6 +335,9 @@ def check():
         # indoor_prune.py: a floor gets a button only when a named place is on it.
         for f in v["unnamed_levels"]:
             problems.append(f"{v['name']}: floor {level_label(f)} is listed with no named place (run indoor_prune.py)")
+        for outline, gone in v["unnamed_outline_levels"]:
+            problems.append(f"{v['name']}: {outline} lists {', '.join(level_label(f) for f in gone)} "
+                            "with no named place inside it (run indoor_prune.py)")
         for f in REQUIRED_FLOORS.get(v["name"], []):
             if f not in v["levels"]:
                 problems.append(f"{v['name']}: floor {level_label(f)} is no longer listed")

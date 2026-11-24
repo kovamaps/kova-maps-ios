@@ -14,24 +14,25 @@ escalators, shows a button for an empty plan. Such floors are taken out of the d
   corridor with a `name` or `ref`, spanning at most `MAX_FLOORS` floors (a shaft's floors are no
   floor of the plan). A room or area named only for a stair, lift or escalator ("Escalator" at
   ABQ) is a stair, not a place. A station, bus station, taxi or rental desk with a floor is an
-  amenity on that floor when it stands inside a terminal, station or mall outline, as in the app
-  (`IndoorMapParsing.isIndoorLandside`); outside every outline it is a ground place, with no floor.
-- A venue keeps every floor a named place inside it stands on (`kept_floors`), per the
-  inventory's venue areas. An element inside two venues' areas keeps the floors either keeps.
+  amenity on that floor, as in the app (`plan_kind`, `IndoorMapParsing.isIndoorLandside`).
+- Floors are judged where the app lists them (`Bundle`): per venue outline (a terminal, station
+  or mall ring the app can pick, with the gates on its piers) for what's inside one, and per
+  inventory venue area, the app's fallback with no outline under the camera, for the rest. An
+  element keeps the floors its venues have named places on.
 - Every other element that lists floors (rooms, corridors, areas, walls, amenities) loses the
   floors its venues don't keep: `level` and `repeat_on` are rewritten to the kept ones and the
   removed ones are recorded in `level:pruned`. An element left on no floor is dropped from every
   cell it sits in. Stairs, lifts and shafts (more than `MAX_FLOORS` floors) list no floor while
   anything else does, so they're left whole, except in a venue that keeps no floor at all
-  (CVG, OAK, SAT): there they'd list theirs, and go. Gates, outlines, ground places and named
-  places are never changed; an unnamed station inside an outline loses its floor but stays.
+  (CVG, DTW's McNamara Terminal): there they'd be all it lists, and go. Gates, outlines, ground
+  places and named places are never changed; an unnamed station loses its floor but stays.
 
 `fetch_indoor_venues.py` runs this after `indoor_enrich.py` (whose Overture names can make a floor
 named), over every venue, since a rebuilt cell can hold more than one venue's elements. Pruning is
-idempotent: run again, it changes nothing. `indoor_inventory.py --check` fails on a listed floor
-with no named place.
+idempotent: run again, it changes nothing. `indoor_inventory.py --check` fails on a floor a venue
+area or outline lists with no named place.
 """
-import collections, json, re, sys
+import collections, json, math, re, sys
 import pathlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -103,20 +104,68 @@ def in_ring(point, ring):
     return hit
 
 
-def plan_kind(el, rings=()):
-    """What the app's plan makes of an element: the inventory's class, except that a floored
-    station or desk inside a terminal, station or mall outline is an amenity on its floor."""
+def plan_kind(el):
+    """What the app makes of an element: the inventory's class, except that a station or desk with
+    a floor is an amenity on it (`isIndoorLandside`), and a `room=toilets` with neither `indoor`
+    nor `amenity` is nothing (`IndoorMapParsing.kind` drops it)."""
     kind = inv.classify(el)
-    if kind == "landside" and indoor_landside(el.get("tags", {})) and rings:
-        c = inv.centre(el)
-        if c and any(in_ring(c, r) for r in rings):
-            return "amenity"
+    t = el.get("tags", {})
+    if kind == "landside" and indoor_landside(t):
+        return "amenity"
+    if kind == "restroom" and "indoor" not in t and "amenity" not in t:
+        return None
     return kind
 
 
-def named_place(el, kind=None):
+def ring_metres(point, ring):
+    """Distance from a point to a ring's edge, in metres (IndoorViewModel.boundaryDistance)."""
+    lat0 = point[0]
+    k = math.cos(math.radians(lat0)) * 111_320
+
+    def xy(p):
+        return ((p[1] - point[1]) * k, (p[0] - lat0) * 111_320)
+    best = float("inf")
+    for a, b in zip(ring, ring[1:]):
+        (ax, ay), (bx, by) = xy(a), xy(b)
+        dx, dy = bx - ax, by - ay
+        t = max(0.0, min(1.0, -(ax * dx + ay * dy) / max(dx * dx + dy * dy, 1e-12)))
+        best = min(best, math.hypot(ax + t * dx, ay + t * dy))
+    return best
+
+
+def ring_area(ring):
+    return abs(sum(a[1] * b[0] - b[1] * a[0] for a, b in zip(ring, ring[1:]))) / 2
+
+
+class Outline:
+    """One ring of a terminal, station or mall outline: a venue when the app would make it one."""
+
+    def __init__(self, el, ring):
+        t = el.get("tags", {})
+        self.key, self.ring, self.is_mall = (el["type"], el["id"]), ring, t.get("shop") == "mall"
+        self.name = t.get("name") or f"{el['type']} {el['id']}"
+        lats, lons = [p[0] for p in ring], [p[1] for p in ring]
+        self.bbox = (min(lats), min(lons), max(lats), max(lons))
+        self.area = ring_area(ring)
+        self.contents, self.piers = [], []
+
+    def holds(self, el, c):
+        """IndoorViewModel.isInside: the centroid `c` inside, or a point on the wall (within 1.5 m)."""
+        if not c:
+            return False
+        s, w, n, e = self.bbox
+        pad = 0.00003
+        if not (s - pad <= c[0] <= n + pad and w - pad <= c[1] <= e + pad):
+            return False
+        return in_ring(c, self.ring) or (el["type"] == "node" and ring_metres(c, self.ring) < 1.5)
+
+
+_UNSET = object()
+
+
+def named_place(el, kind=_UNSET):
     """Whether this element makes its floors worth a button (see the module docstring)."""
-    kind = kind if kind is not None else inv.classify(el)
+    kind = plan_kind(el) if kind is _UNSET else kind
     t = el.get("tags", {})
     fl = inv.floors(t)
     if not fl or len(fl) > MAX_FLOORS:
@@ -130,9 +179,10 @@ def named_place(el, kind=None):
     return False
 
 
-def listed_floors(els, credited=lambda el, f: True, kind=inv.classify):
+def listed_floors(els, credited=lambda el, f: True, kind=None):
     """IndoorViewModel.floorValues over a venue's elements: what the floor button lists.
     `credited(el, f)` says whether an element's floor counts for this venue (see `Bundle`)."""
+    kind = kind or plan_kind
     every, specific = set(), set()
     for el in els:
         k = kind(el)
@@ -145,7 +195,8 @@ def listed_floors(els, credited=lambda el, f: True, kind=inv.classify):
     return sorted(specific or every)
 
 
-def kept_floors(els, kind=inv.classify):
+def kept_floors(els, kind=None):
+    kind = kind or plan_kind
     return sorted({f for el in els if named_place(el, kind(el)) for f in inv.floors(el.get("tags", {}))})
 
 
@@ -193,99 +244,169 @@ def strip(tags, keep):
     return removed
 
 
-class Bundle:
-    """The venues' elements, the floors each venue keeps, and which venues hold each element.
+MIN_CONTENTS = 8  # IndoorViewModel.minimumFeatures
+MIN_TENANTS = 3  # IndoorViewModel.minimumMallTenants
+PIER_REACH = 150.0  # IndoorViewModel.owner(of:among:)
+PASSAGES = {"gate", "entrance", "exit", "door", "doors", "parking", "stairs", "escalator", "escalators",
+            "elevator", "elevators"}
 
-    The inventory's venue areas (boxes and circles) can overlap where the app's venues (terminal,
-    station and mall outlines) don't: Back Bay Station's circle takes in part of Copley Place,
-    which is Prudential Center's. An element in two areas keeps the floors either venue keeps,
-    and a floor of it counts toward a venue's buttons only when that venue keeps the floor or
-    no venue holding the element does: a Copley room on a Prudential floor doesn't give Back Bay
-    a button, as it doesn't in the app, whose Back Bay is the station's outline."""
+
+def mall_tenant(el, kind):
+    """IndoorViewModel.isMallTenant, roughly: a store, eatery or named room, not a lift or station."""
+    t = el.get("tags", {})
+    if kind == "room":
+        name = (t.get("name") or "").strip()
+        words = set(re.split(r"[^\w']+", name.lower()))
+        return (bool(name) and not name.replace(" ", "").isdigit() and not words & PASSAGES
+                and not words & {"restroom", "restrooms", "toilet", "toilets", "wc"} and "information" not in name.lower())
+    return kind in ("shop", "food", "amenity", "restroom") and not fv.landside(t)
+
+
+class Bundle:
+    """Which floors each venue lists and keeps, as the app works them out.
+
+    The app's venue is one outline (a terminal, station or mall ring with at least MIN_CONTENTS
+    things inside, MIN_TENANTS stores for a mall): its floor button lists the floors of what's
+    inside it plus the gates on its piers (`IndoorViewModel.venueOutlines`, `makeNeighbourhood`).
+    So an element inside venue outlines keeps the floors those outlines have named places on.
+    Away from every outline (a mall mapped with no outline, a garage) the app falls back to the
+    known venue's area (`looseFeatures`): an element inside no venue outline keeps the floors its
+    inventory venue areas have named places on.
+
+    Areas overlap where the app's venues don't (Back Bay Station's circle takes in Copley Place
+    corridors on Prudential Center's floors), and outlines nest: an element keeps the floors any
+    of its venues keeps, and a floor of it counts toward a venue's buttons only when that venue
+    keeps the floor or none of the element's venues does."""
 
     def __init__(self, cells, areas):
         self.cells, self.areas = cells, areas
         self.els = {name: venue_elements(cells, area) for name, area in areas.items()}
-        self.owners = collections.defaultdict(list)
+        self.area_of = collections.defaultdict(list)
         for name, els in self.els.items():
             for el in els:
-                self.owners[(el["type"], el["id"])].append(name)
-        # Every outline in a venue's cells (its centre may lie outside the venue's area).
-        self.rings = {}
-        for name, (_, _, area_cells, _) in areas.items():
-            seen, rings = set(), []
-            for rc in area_cells:
-                for el in cells.get(rc, {}).get("elements", []):
-                    if (el["type"], el["id"]) not in seen and inv.classify(el) == "footprint":
-                        seen.add((el["type"], el["id"]))
-                        rings += outline_rings(el)
-            self.rings[name] = rings
-        self._kinds = {}
-        self.keep = {name: set(kept_floors(els, self.kind)) for name, els in self.els.items()}
+                self.area_of[(el["type"], el["id"])].append(name)
+        unique = {}
+        for d in cells.values():
+            for el in d["elements"]:
+                unique.setdefault((el["type"], el["id"]), el)
+        self.kinds = {key: plan_kind(el) for key, el in unique.items()}
+        outlines = [Outline(el, ring) for key, el in unique.items() if self.kinds[key] == "footprint"
+                    for ring in outline_rings(el)]
+        placed = [(key, el) for key, el in unique.items() if self.kinds[key] not in (None, "footprint", "landside")]
+        centres = [inv.centre(el) for _, el in placed]
+        for o in outlines:
+            o.contents = [el for (_, el), c in zip(placed, centres) if o.holds(el, c)]
+        self.outlines = [o for o in outlines
+                         if sum(self.kinds[(e["type"], e["id"])] != "elevator" for e in o.contents) >= MIN_CONTENTS
+                         and (not o.is_mall or sum(mall_tenant(e, self.kinds[(e["type"], e["id"])]) for e in o.contents)
+                              >= MIN_TENANTS)]
+        self.outline_of = collections.defaultdict(list)
+        for i, o in enumerate(self.outlines):
+            for el in o.contents:
+                self.outline_of[(el["type"], el["id"])].append(i)
+        # A gate outside its building, nearest its wall: on its plan and floor list too.
+        for key, el in placed:
+            if self.kinds[key] != "gate" or el["type"] != "node":
+                continue
+            c = (el["lat"], el["lon"])
+            inside = [i for i, o in enumerate(self.outlines) if in_ring(c, o.ring)]
+            if inside:
+                owner = min(inside, key=lambda i: self.outlines[i].area)
+            else:
+                dlat = PIER_REACH / 111_320
+                dlon = dlat / math.cos(math.radians(c[0]))
+                near = [(ring_metres(c, o.ring), i) for i, o in enumerate(self.outlines)
+                        if o.bbox[0] - dlat <= c[0] <= o.bbox[2] + dlat and o.bbox[1] - dlon <= c[1] <= o.bbox[3] + dlon]
+                near = [(d, i) for d, i in near if d < PIER_REACH]
+                owner = min(near)[1] if near else None
+            if owner is not None and owner not in self.outline_of[key]:
+                self.outlines[owner].piers.append(el)
+        self.outline_keep = [set(kept_floors(o.contents + o.piers, self.kind)) for o in self.outlines]
+        self.area_keep = {name: set(kept_floors(els, self.kind)) for name, els in self.els.items()}
 
     def kind(self, el):
-        """`plan_kind`, against the outlines of every venue holding the element."""
         key = (el["type"], el["id"])
-        if key not in self._kinds:
-            rings = [r for v in self.owners.get(key, []) for r in self.rings[v]]
-            self._kinds[key] = plan_kind(el, rings)
-        return self._kinds[key]
+        return self.kinds[key] if key in self.kinds else plan_kind(el)
 
-    def credited(self, venue):
-        def test(el, f):
-            others = self.owners[(el["type"], el["id"])]
-            return f in self.keep[venue] or not any(f in self.keep[v] for v in others)
-        return test
+    def allowed(self, el):
+        """The floors an element may keep: its venue outlines', or, inside none, its areas'."""
+        key = (el["type"], el["id"])
+        if self.outline_of.get(key):
+            return set().union(*(self.outline_keep[i] for i in self.outline_of[key]))
+        return set().union(*(self.area_keep[a] for a in self.area_of.get(key, []))) if self.area_of.get(key) else None
+
+    def _credit(self, keep):
+        return lambda el, f: f in keep or f not in (self.allowed(el) or set())
 
     def listed(self, venue):
-        return listed_floors(self.els[venue], self.credited(venue), self.kind)
+        """What a venue area lists (the inventory's Floors column; the app's fallback)."""
+        return listed_floors(self.els[venue], self._credit(self.area_keep[venue]), self.kind)
 
     def unnamed(self, venue):
-        """Floors the venue lists with no named place on them: what the rule forbids."""
-        return [f for f in self.listed(venue) if f not in self.keep[venue]]
+        return [f for f in self.listed(venue) if f not in self.area_keep[venue]]
+
+    def outline_unnamed(self, i):
+        o, keep = self.outlines[i], self.outline_keep[i]
+        return [f for f in listed_floors(o.contents + o.piers, self._credit(keep), self.kind) if f not in keep]
+
+    def outline_area(self, i):
+        """The venue area an outline's centre (or first corner) is in, for reports."""
+        ring = self.outlines[i].ring
+        cen = (sum(p[0] for p in ring) / len(ring), sum(p[1] for p in ring) / len(ring))
+        for name, (_, inside, _, _) in self.areas.items():
+            if inside(*cen) or inside(*ring[0]):
+                return name
+        # Outside every area but in a bundled cell (Montgomery Street Station, in the Salesforce
+        # Transit Center's cells): the venue whose cells hold it.
+        rc = fv.cell(*cen)
+        return next((name for name, (_, _, cells, _) in self.areas.items() if rc in cells), None)
+
+    def problems(self):
+        """[(venue area, outline name or None, [floors listed with no named place])]."""
+        out = [(name, None, gone) for name in self.areas if (gone := self.unnamed(name))]
+        out += [(self.outline_area(i), o.name, gone) for i, o in enumerate(self.outlines)
+                if (gone := self.outline_unnamed(i))]
+        return out
 
 
 def prune_cells(cells, areas, names=None):
-    """Prunes {(row, col): cell JSON} in place over `areas` (inventory.venue_areas()); only the
-    named venues' elements when `names` is given. Returns ({venue: {"removed", "kept",
-    "listed_before"}} for venues that lose a floor, the number of elements dropped)."""
+    """Prunes {(row, col): cell JSON} in place over `areas` (inventory.venue_areas()); only
+    elements of the named venue areas when `names` is given. Returns (the problems found before,
+    as `Bundle.problems`, the number of elements dropped)."""
     b = Bundle(cells, areas)
-    report = {}
-    for name in areas:
-        gone = b.unnamed(name)
-        if gone and (names is None or name in names):
-            report[name] = {"removed": gone, "kept": sorted(b.keep[name]), "listed_before": b.listed(name)}
+    found = [p for p in b.problems() if names is None or p[0] in names]
     dropped = set()
     for d in cells.values():
         for el in d["elements"]:
             key = (el["type"], el["id"])
-            venues = b.owners.get(key)
-            if not venues or (names is not None and not set(venues) & set(names)):
+            if names is not None and not set(b.area_of.get(key, [])) & set(names):
                 continue
             kind = b.kind(el)
             if kind in UNTOUCHED:
                 continue
             t = el.get("tags", {})
             fl = inv.floors(t)
-            if not fl or named_place(el, kind) or (kind in ("shop", "food", "amenity") and label(t)):
+            keep = b.allowed(el)
+            if not fl or keep is None or named_place(el, kind) or (kind in ("shop", "food", "amenity") and label(t)):
                 continue  # a named place keeps every floor it's on, even a shaft's
             # Stairs, lifts and shafts list no floor while anything else does: they're left
-            # whole, unless a venue holding them keeps no floor at all (then they'd list theirs).
-            if (kind in ("stairs", "elevator") or len(fl) > MAX_FLOORS) and all(b.keep[v] for v in venues):
+            # whole, unless one of their venues keeps no floor at all (then they'd list theirs).
+            units = ([b.outline_keep[i] for i in b.outline_of[key]] if b.outline_of.get(key)
+                     else [b.area_keep[a] for a in b.area_of[key]])
+            if (kind in ("stairs", "elevator") or len(fl) > MAX_FLOORS) and all(units):
                 continue
-            strip(t, set().union(*(b.keep[v] for v in venues)))
+            strip(t, keep)
             # A station or desk left with no floor is still a ground place: it stays, unfloored.
             if not inv.floors(t) and t.get("level:pruned") and not fv.landside(t):
                 dropped.add(key)
     for d in cells.values():
         d["elements"] = [el for el in d["elements"] if (el["type"], el["id"]) not in dropped]
-    return report, len(dropped)
+    return found, len(dropped)
 
 
-def audit():
-    """{venue: [floors listed with no named place]} over the bundle, for `indoor_inventory --check`."""
-    b = Bundle(inv.load_cells(), inv.venue_areas())
-    return {name: gone for name in b.areas if (gone := b.unnamed(name))}
+def problems():
+    """`Bundle.problems` over the bundle, for `indoor_inventory --check`."""
+    return Bundle(inv.load_cells(), inv.venue_areas()).problems()
 
 
 def save(rc, data):
@@ -297,18 +418,23 @@ def save(rc, data):
     return False
 
 
+def describe(found):
+    lines = []
+    for area, outline, gone in found:
+        where = f"{area or '(no venue)'}" + (f" / {outline}" if outline else "")
+        lines.append(f"{where}: no named place on {', '.join(inv.level_label(f) for f in gone)}")
+    return lines
+
+
 def prune(names=None, dry_run=False):
-    """Prunes the bundle (only elements of the named venues when given); returns the report."""
+    """Prunes the bundle (only elements of the named venue areas when given); returns what it found."""
     cells = inv.load_cells()
-    report, dropped = prune_cells(cells, inv.venue_areas(), names)
+    found, dropped = prune_cells(cells, inv.venue_areas(), names)
     changed = 0 if dry_run else sum(save(rc, d) for rc, d in cells.items())
-    for name, r in report.items():
-        print(f"{name}: no named place on {', '.join(inv.level_label(f) for f in r['removed'])}"
-              f" (floors {', '.join(inv.level_label(f) for f in r['listed_before'])}"
-              f" -> {', '.join(inv.level_label(f) for f in r['listed_before'] if f in r['kept']) or 'none'})")
-    print(f"{len(report)} venues pruned, {dropped} elements dropped, {changed} cells changed"
+    print("\n".join(describe(found)))
+    print(f"{len(found)} venues or outlines with unnamed floors, {dropped} elements dropped, {changed} cells changed"
           f"{' (dry run)' if dry_run else ''}")
-    return report
+    return found
 
 
 def main():
