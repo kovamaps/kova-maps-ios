@@ -5,7 +5,8 @@
     python3 Scripts/indoor_enrich.py ORD "Grand Central"   # only these
     python3 Scripts/indoor_enrich.py --no-overture    # gate floors only (no duckdb, no network)
 
-`fetch_indoor_venues.py` runs this on the areas it rebuilds. Every pass is idempotent: what an
+`fetch_indoor_venues.py` runs this on the areas it rebuilds. `--overture-file=<parquet>` reads a
+local Overture extract instead of S3. Every pass is idempotent: what an
 earlier run added is taken out first and worked out again from OpenStreetMap's own data.
 
 1. **Gate floors from the gate's own ways.** `fetch_indoor_venues.record_gate_ways` records the
@@ -47,8 +48,19 @@ earlier run added is taken out first and worked out again from OpenStreetMap's o
    - no OSM place with the same name is within TWIN_REACH (it's already mapped next door).
    Added tags: `name`, a `shop` or `amenity` value when the unit had none, `name:source=overture`
    and `ref:overture=<GERS id>`. The unit keeps its OSM id and its OSM floor.
+
+4. **Store points in malls and stations** (not airports), so a mall's names show the moment its
+   plan does instead of waiting for Apple's search. The other Overture shops and eateries (same
+   licence, status, confidence and category rules) become points of their own, but only on a
+   floor something real states (`store_points`): the address ("Upper Level", "2nd Floor", read in
+   the venue's own numbering), or the one floor of the units it stands in where the venue's
+   other floors are mapped at that spot as corridor or open area. Anything else is left out:
+   nothing is put on a guessed floor. Added as nodes with a stable negative id and the tags
+   `name`, `shop`/`amenity`, `level`, `level:source=address|unit`, `name:source=overture` and
+   `ref:overture`. All venues' points are taken out and written back together (`enrich`), so
+   venues sharing a cell can't undo each other's.
 """
-import collections, json, math, os, pathlib, re, sys
+import collections, copy, json, math, os, pathlib, re, sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import fetch_indoor_venues as fv  # noqa: E402
@@ -207,7 +219,7 @@ def clean_name(name, venue):
 
 def overture_places(box, path=None):
     """Overture places inside box (s, w, n, e) that pass the licence, status and category rules:
-    [(gers id, name, basic_category, lat, lon)]. `path` reads a local extract instead of S3."""
+    [(gers id, name, basic_category, lat, lon, address)]. `path` reads a local extract instead of S3."""
     import duckdb  # pip install duckdb; only this pass needs it
     s, w, n, e = box
     c = duckdb.connect()
@@ -216,23 +228,31 @@ def overture_places(box, path=None):
     source = f"read_parquet('{path or OVERTURE_PLACES}', hive_partitioning=1)"
     rows = c.execute(f"""
         select id, names.primary, basic_category, (bbox.ymin + bbox.ymax) / 2, (bbox.xmin + bbox.xmax) / 2,
-               list_transform(sources, lambda x: x.license)
+               list_transform(sources, lambda x: x.license), addresses[1].freeform
         from {source}
         where bbox.xmin > ? and bbox.xmax < ? and bbox.ymin > ? and bbox.ymax < ?
           and operating_status = 'open' and confidence >= ? and names.primary is not null""",
                      [w, e, s, n, MIN_CONFIDENCE]).fetchall()
-    return [r[:5] for r in rows if r[2] in RETAIL and r[5] and all(l in LICENCES for l in r[5])]
+    return [r[:5] + (r[6],) for r in rows if r[2] in RETAIL and r[5] and all(l in LICENCES for l in r[5])]
+
+
+def floored_units(elements):
+    """Closed ways on a floor a place can stand in: rooms, areas and shop outlines. Not the mall's
+    own outline: Aventura's `shop=mall` building carries `level=0;1;2`, and counting it put every
+    spot in the mall under three floors, so no Overture place there ever looked single-floor."""
+    return [e for e in elements if e["type"] == "way" and len(e.get("geometry") or []) >= 4
+            and e["geometry"][0] == e["geometry"][-1] and floors(e["tags"])
+            and e["tags"].get("shop") != "mall" and ("building" not in e["tags"] or "indoor" in e["tags"])
+            and (e["tags"].get("indoor") in ("room", "area") or "shop" in e["tags"])]
 
 
 def overture_names(elements, places, venue, within=lambda lat, lon: True):
     """{unit id: (name, gers id, basic_category)} for unnamed units an Overture place names."""
-    units = [e for e in elements if e["type"] == "way" and len(e.get("geometry") or []) >= 4
-             and e["geometry"][0] == e["geometry"][-1] and floors(e["tags"])
-             and (e["tags"].get("indoor") in ("room", "area") or "shop" in e["tags"])]
+    units = floored_units(elements)
     rooms = [u for u in units if u["tags"].get("indoor") == "room" or "shop" in u["tags"]]
     named = [(normal(e["tags"]["name"]), centre(e)) for e in elements if e["tags"].get("name")]
     picks = collections.defaultdict(list)
-    for gers, name, category, lat, lon in places:
+    for gers, name, category, lat, lon, *_ in places:
         if not within(lat, lon):
             continue
         under = [u for u in units if inside((lat, lon), u["geometry"])]
@@ -251,6 +271,166 @@ def overture_names(elements, places, venue, within=lambda lat, lon: True):
             continue
         picks[hit[0]["id"]].append((name, gers, category))
     return {uid: p[0] for uid, p in picks.items() if len(p) == 1}
+
+
+# --- 4. store points ---------------------------------------------------------------------
+
+FLOOR_PATTERNS = (
+    re.compile(r"\b(?:level|lvl|floor|flr|fl)\.?\s*#?\s*(\d{1,2})\b"),
+    re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)\s+(?:floor|level|flr|fl)\b"),
+)
+FLOOR_WORDS = (("ground floor", 1), ("ground level", 1), ("street level", 1), ("first floor", 1),
+               ("lower level", 1), ("lowr level", 1), ("second floor", 2), ("upper level", 2),
+               ("uppr level", 2), ("third floor", 3))
+
+
+def stated_floor(text):
+    """StatedFloor.floor: the floor an address states, counted like the signs (1 = ground)."""
+    if not text:
+        return None
+    lower = text.lower()
+    for pattern in FLOOR_PATTERNS:
+        m = pattern.search(lower)
+        if m and 1 <= int(m.group(1)) <= 60:
+            return int(m.group(1))
+    return next((n for w, n in FLOOR_WORDS if w in lower), None)
+
+
+def calibrated_offset(pairs):
+    """StatedFloor.calibratedOffset: level = stated + offset (0 or -1), voted by places that have
+    both a stated floor and an OSM twin with levels. None unless two agree and outvote 2:1."""
+    same = lower = 0
+    for stated, levels in pairs:
+        a, b = stated in levels, stated - 1 in levels
+        same += a and not b
+        lower += b and not a
+    win, lose = max(same, lower), min(same, lower)
+    if win < 2 or win < 2 * lose:
+        return None
+    return 0.0 if same > lower else -1.0
+
+
+def own_floors(elements):
+    """The floors OSM's own shops, rooms and gates stand on (not stairs, not anything inferred)."""
+    import indoor_inventory as inv
+    return {f for e in elements
+            if inv.classify(e) not in (None, "stairs", "elevator", "footprint", "landside", "wall")
+            and not e["tags"].get("level:inferred") and not e["tags"].get("level:source")
+            for f in floors(e["tags"])}
+
+
+def point_id(gers):
+    """A stable negative id (never an OSM one) from the Overture GERS id."""
+    import hashlib
+    return -int(hashlib.sha1(gers.encode()).hexdigest()[:13], 16)
+
+
+def store_points(elements, places, venue, within=lambda lat, lon: True, skip=()):
+    """[(gers, name, category, lat, lon, level, source)]: Overture's shops and eateries in a mall,
+    as points on the floor a real source gives them, so a mall's names show without waiting for
+    Apple's search. Only a floor that is stated or mapped, never a guessed one:
+
+    - `unit`: every floored unit the place stands in is on one floor, and the venue's other
+      floors are mapped at that spot as corridor or open area (`floor_is_settled`);
+    - `address`: its address states the floor ("Upper Level", "2nd Floor"), read in the venue's
+      own numbering. That numbering is settled by Overture places whose OSM twin has a level, and
+      by OSM's own `level:ref` beside `level` (`calibrated_offset`); unsettled, a venue with no
+      floor 0 counts like its signs, and in one
+      with a floor 0 the stated floor must pick one of the floors the units under it are on
+      (Aventura's "Upper Level" over a floor-0 and a floor-1 unit: floor 1);
+    - and the floor must be one OSM's own places are on.
+
+    A place whose floor nothing states is left out: Apple's search names it on the phone, and
+    the directory lists it without a floor. Not a place OSM already maps by that name within
+    TWIN_REACH, nor one pass 3 used to name a unit (`skip`).
+    """
+    units = floored_units(elements)
+    venue_floors = own_floors(elements)
+    if not venue_floors:
+        return []
+    shapes = [e for e in elements if e["type"] == "way" and len(e.get("geometry") or []) >= 4
+              and e["geometry"][0] == e["geometry"][-1] and floors(e["tags"])
+              and e["tags"].get("indoor") in ("room", "area", "corridor") and e["tags"].get("shop") != "mall"]
+    storeys = {int(e["tags"]["building:levels"]) for e in elements
+               if e["tags"].get("shop") == "mall" and e["type"] != "node"
+               and re.fullmatch(r"\d{1,2}", e["tags"].get("building:levels", "").strip())
+               and within(*centre(e))}
+    named = [(normal(e["tags"]["name"]), centre(e), floors(e["tags"])) for e in elements
+             if e["tags"].get("name") and not e["tags"].get("level:source")]
+    rows = [p for p in places if p[0] not in skip and within(p[3], p[4])]
+    votes, voted = [], set()
+    for gers, name, category, lat, lon, *rest in rows:
+        stated = stated_floor(rest[0] if rest else None)
+        key = normal(clean_name(name, venue))
+        if stated is None or not key:
+            continue
+        twin = next((n for n in named if n[0] == key and n[1] and n[2] and metres(n[1], (lat, lon)) <= TWIN_REACH), None)
+        if twin and id(twin) not in voted:
+            voted.add(id(twin))
+            votes.append((stated, set(twin[2])))
+    # OSM's own `level:ref` (the sign's number) beside `level` is the same evidence: Hudson Yards'
+    # Shed tags "6" on level 6.
+    for e in elements:
+        ref, own = e["tags"].get("level:ref"), floors(e["tags"])
+        if ref and re.fullmatch(r"\d{1,2}", ref.strip()) and len(own) == 1 and not e["tags"].get("level:source"):
+            votes.append((int(ref), set(own)))
+    offset = calibrated_offset(votes)
+    out, seen = [], []
+    for gers, name, category, lat, lon, *rest in rows:
+        label = clean_name(name, venue)
+        key = normal(label)
+        if not key or any(k == key and c and metres(c, (lat, lon)) <= TWIN_REACH for k, c, _ in named):
+            continue
+        under = {f for u in units if inside((lat, lon), u["geometry"]) for f in floors(u["tags"])}
+        level, source = None, None
+        stated = stated_floor(rest[0] if rest else None)
+        if stated is not None:
+            if offset is not None:
+                level = stated + offset
+            elif 0 not in venue_floors:
+                level = float(stated)
+            else:
+                picks = {stated - 1.0, float(stated)} & under
+                level = next(iter(picks)) if len(picks) == 1 else None
+            if level is not None and under and level not in under:
+                level = None        # the address and the units under it disagree
+            source = "address" if level is not None else None
+        if level is None and len(under) == 1 and floor_is_settled((lat, lon), next(iter(under)), shapes, venue_floors, storeys):
+            level, source = next(iter(under)), "unit"
+        if level is None or level not in venue_floors:
+            continue
+        if any(k == key and f == level and metres(c, (lat, lon)) <= TWIN_REACH for k, c, f in seen):
+            continue        # one store listed twice by Overture
+        seen.append((key, (lat, lon), level))
+        out.append((gers, label, category, lat, lon, level, source))
+    return out
+
+
+UNIT_REACH = 50.0
+
+
+def floor_is_settled(point, floor, shapes, venue_floors, storeys):
+    """Whether a place in a unit on `floor` (and in no unit of another floor) is on that floor,
+    and not on a floor OpenStreetMap hasn't mapped there. Every other floor the venue's mapping
+    has within UNIT_REACH must be mapped at the spot itself, as a corridor or an open area (a
+    unit there would have made the spot ambiguous): an upper level's walkway over a ground-floor
+    shop. A venue mapped on one floor only counts when its outline says it has one storey
+    (`building:levels=1`): Altamonte Mall's OSM units are all on 0, but the mall has two levels."""
+    if len(venue_floors) == 1:
+        return storeys == {1}
+    near = {f for e in shapes for f in floors(e["tags"])
+            if any(metres((p["lat"], p["lon"]), point) <= UNIT_REACH for p in e["geometry"])}
+    if not near - {floor}:
+        return False        # nothing of another floor mapped around: no way to tell it isn't there
+    covering = {f for e in shapes if inside(point, e["geometry"]) for f in floors(e["tags"])}
+    return (near - {floor}) <= covering
+
+
+def strip_store_points(data, within=lambda lat, lon: True):
+    """Takes out this venue's pass-4 points; a neighbouring venue's in a shared cell stay."""
+    for d in data.values():
+        d["elements"] = [e for e in d["elements"]
+                         if not (e["type"] == "node" and e["tags"].get("level:source") and within(e["lat"], e["lon"]))]
 
 
 def centre(e):
@@ -286,11 +466,36 @@ def save(rc, data):
     return False
 
 
-def enrich_cells(data, venue, is_airport, places, within=lambda lat, lon: True):
-    """Both passes over one venue's cells ({(row, col): cell JSON}, changed in place). `places` are
-    `overture_places` rows, or None to leave names alone. Returns (gates, suspect, names, by_ways):
-    what was added, the floored gates every neighbour disagrees with, and the gates floored from
-    their ways."""
+def place_points(data, points):
+    """Writes pass 4's points into every cell whose box holds them (as the fetch writes an element
+    into every cell it touches), once each, after the cell's OSM elements and in id order."""
+    for gers, label, category, lat, lon, level, source in points:
+        k, v = RETAIL[category]
+        node = {"type": "node", "id": point_id(gers), "lat": round(lat, 6), "lon": round(lon, 6),
+                "tags": {"name": label, k: v, "level": level_text(level), "level:source": source,
+                         "name:source": "overture", "ref:overture": gers}}
+        for rc, d in data.items():
+            s, w, n, e = fv.cell_box(*rc)
+            # Two venues whose circles overlap (Penn Station, Moynihan) find the same place.
+            if s <= lat <= n and w <= lon <= e and not any(
+                    x["type"] == "node" and x["id"] == node["id"] for x in d["elements"]):
+                d["elements"].append(copy.deepcopy(node))
+    for d in data.values():
+        rest = [e for e in d["elements"] if not (e["type"] == "node" and e["tags"].get("level:source"))]
+        mine = sorted((e for e in d["elements"] if e["type"] == "node" and e["tags"].get("level:source")),
+                      key=lambda e: e["id"])
+        d["elements"] = rest + mine
+
+
+def enrich_cells(data, venue, is_airport, places, within=lambda lat, lon: True, add_points=True):
+    """Every pass over one venue's cells ({(row, col): cell JSON}, changed in place). `places` are
+    `overture_places` rows, or None to leave names and points alone. Returns (gates, suspect,
+    names, by_ways, points): what was added, the floored gates every neighbour disagrees with, the
+    gates floored from their ways, and pass 4's points (written into the cells unless
+    `add_points` is false: `enrich` writes every venue's at once, so two venues sharing a cell
+    can't undo each other's)."""
+    if places is not None and add_points:
+        strip_store_points(data, within)  # pass 4's points are worked out again below
     copies = collections.defaultdict(list)  # an element sits in every cell its bounds touch
     for d in data.values():
         for e in d["elements"]:
@@ -313,7 +518,7 @@ def enrich_cells(data, venue, is_airport, places, within=lambda lat, lon: True):
         for e in copies[("node", gid)]:
             e["tags"]["level"] = level_text(level)
             e["tags"]["level:inferred"] = "gates"
-    names = {}
+    names, points = {}, []
     if places is not None:
         strip_overture_names(every)
         names = overture_names(unique, places, venue, within)
@@ -324,28 +529,48 @@ def enrich_cells(data, venue, is_airport, places, within=lambda lat, lon: True):
                 if "shop" not in t and "amenity" not in t:
                     k, v = RETAIL[category]
                     t[k], t["overture:added"] = v, k
-    return gates, suspect, names, by_ways
+        if not is_airport:
+            used = {gers for _, gers, _ in names.values()}
+            points = store_points(unique, places, venue, within, skip=used)
+            if add_points:
+                place_points(data, points)
+    return gates, suspect, names, by_ways, points
 
 
 def enrich(names=None, overture=True, overture_path=None, report=None):
-    """Runs both passes over the named bundled areas (all when None); returns the changed cells' count."""
-    changed = 0
-    for name, (cells, box, test, is_airport) in areas().items():
-        if names and name not in names:
-            continue
-        data = load(cells)
+    """Runs every pass over the named bundled areas (all when None); returns the changed cells' count.
+
+    The cells are loaded once and shared: venues whose boxes overlap (Penn Station and Moynihan,
+    the Oculus and Brookfield Place) see one copy of a cell. Pass 4's points are taken out of every
+    cell first, worked out per venue, and written back together, so the result doesn't depend on
+    the order the venues run in."""
+    chosen = {n: a for n, a in areas().items() if not names or n in names}
+    data = load(sorted({rc for cells, *_ in chosen.values() for rc in cells}))
+    before = {rc: json.dumps(d, sort_keys=True) for rc, d in data.items()}
+    if overture:
+        for cells, box, test, is_airport in chosen.values():
+            if not is_airport:
+                strip_store_points(data, test)
+    every_point = []
+    for name, (cells, box, test, is_airport) in chosen.items():
+        mine = {rc: data[rc] for rc in cells if rc in data}
         places = overture_places(box, overture_path) if overture else None
-        gates, suspect, added, by_ways = enrich_cells(data, name, is_airport, places, test)
-        n = sum(save(rc, d) for rc, d in data.items())
-        changed += n
-        print(f"{name}: {len(by_ways)} gates floored from their ways, {len(gates)} from neighbours, {len(added)} units named from Overture, {n} cells changed")
+        gates, suspect, added, by_ways, points = enrich_cells(mine, name, is_airport, places, test, add_points=False)
+        every_point += points
+        print(f"{name}: {len(by_ways)} gates floored from their ways, {len(gates)} from neighbours, {len(added)} units named from Overture, "
+              f"{len(points)} store points ({sum(p[6] == 'address' for p in points)} by address)")
         for gid, label, f, v in suspect:
             print(f"  gate {label or gid} (node {gid}) is on {f} in OSM, every neighbour on {v}: check in OSM")
         if report is not None:
             report[name] = {"gates_floored": {str(k): v for k, v in sorted(gates.items())},
                             "gates_floored_from_ways": {str(k): v for k, v in sorted(by_ways.items())},
                             "suspect_gate_levels": suspect,
-                            "units_named": {str(k): v[0] for k, v in sorted(added.items())}}
+                            "units_named": {str(k): v[0] for k, v in sorted(added.items())},
+                            "store_points": [{"name": p[1], "level": p[5], "source": p[6], "ref:overture": p[0]} for p in points]}
+    if overture:
+        place_points(data, every_point)
+    changed = sum(save(rc, d) for rc, d in data.items() if json.dumps(d, sort_keys=True) != before[rc])
+    print(f"{changed} cells changed")
     return changed
 
 

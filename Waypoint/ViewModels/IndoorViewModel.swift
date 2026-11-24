@@ -1168,6 +1168,11 @@ final class IndoorViewModel {
     }
 
     private func loadApplePlacesIfNeeded(around center: CLLocationCoordinate2D) {
+        #if DEBUG
+        // `-WaypointNoApplePlaces YES`: only the bundled places, as on a first visit before
+        // Apple's search answers (screenshots of what the bundle alone names).
+        if UserDefaults.standard.bool(forKey: "WaypointNoApplePlaces") { return }
+        #endif
         let here = CLLocation(latitude: center.latitude, longitude: center.longitude)
         if let previous = applePlacesCenter, previous.distance(from: here) < 150 { return }
         applePlacesCenter = here

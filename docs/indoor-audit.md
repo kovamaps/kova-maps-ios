@@ -1204,3 +1204,86 @@ All are in `KnownVenue.bundled` and the `venues` seed. The bundle is now 1,245 c
 | South Station | station | — | 9 | B3, B2, B1, 0, 1, 2, 3, 4 |
 | North Station | station | — | 19 | B3, B2, B1, 0, 1 |
 | Back Bay Station | station | — | 13 | B1, 0, 1, 2 |
+
+## 11. Mall names without waiting for Apple (2026-11-24, branch `indoor/mall-names`)
+
+Build 81 on a device: at Aventura Mall (z17.3) only Macy's was named for the first 12 s, because
+every other name came from Apple's search; Hudson Yards showed a grey floor with Fendi and
+Louis Vuitton. Sources looked at, and what each could give (nothing from Apple stored):
+
+| Source | Licence | Store outlines | Store floors |
+|---|---|---|---|
+| OSM (refetched Hudson Yards, Altamonte, Gurnee Mills on 2026-11-24) | ODbL | Aventura: 257 unnamed rooms; Hudson Yards: none | Aventura: 75 named stores have no `level` |
+| Overture places (`2026-10-21.0`, section 8's licence allow-list) | CDLA-P-2.0 / Apache-2.0 / CC0 | none (points) | none as a field; some addresses state one ("Upper Level", "2nd Floor") |
+| Overture building parts | ODbL (all from OSM) | 3D massing only: 39 parts at Hudson Yards, 3 at Aventura, no shop units | none |
+| OSM `indoor=area` | ODbL | none at Hudson Yards | — |
+| The Shops at Hudson Yards' directory | Terms: "personal non-commercial purposes", all other rights reserved | — | has "Level N", but can't be used |
+| Aventura Mall's directory | no terms published (`/terms-of-use` is a 404); no floors listed | — | — |
+
+### What changed
+
+- **`indoor_enrich.py` pass 4, store points** (malls and stations, not airports): Overture's shops
+  and eateries (same licence, status, confidence and category rules as pass 3) become points,
+  only on a floor something real states: the **address** in the venue's own numbering (settled by
+  Overture–OSM twins or OSM's own `level:ref`; unsettled with a floor 0, the stated floor must pick
+  one of the floors of the units under it), or **the unit** it stands in when every other floor
+  mapped within 50 m is mapped at that spot as corridor or open area. A venue mapped on one floor
+  counts only if its outline says `building:levels=1`; Altamonte (2) and Gurnee Mills (3) don't,
+  so a store over a ground-floor unit there could be upstairs and is left out. Everything else
+  is left out, with no guessed floors. Added as nodes with a stable negative id, `level:source`,
+  `name:source=overture`, `ref:overture`. All venues' points are stripped and written together, so
+  overlapping venues (Penn Station and Moynihan) give the same cells in any order; two runs in a
+  row change nothing.
+- **Pass 3 fix**: Aventura's `shop=mall` outline carries `level=0;1;2`, and was counted as a unit,
+  so every spot in the mall looked three floors deep and no unit was ever named. Mall outlines
+  and buildings without `indoor` are no longer units: Aventura gains 5 named units (Zumiez,
+  Valentino, Mia Jewels, Genuine Pizza, Apple Store), nowhere else. One name went: South
+  Station's Auntie Anne's unit now holds a second Overture place (Chick-fil-A), so pass 3's
+  one-place-per-unit rule leaves it unnamed.
+- **`level:ref` and `building:levels`** are now kept in the cells (for the numbering and the
+  one-storey check). Cells pick them up as they are refreshed; Hudson Yards, Altamonte Mall and
+  Gurnee Mills were refreshed now. Hudson Yards' numbering is settled by The Shed's three
+  `level:ref` tags (6, 8, 2 on levels 6, 8, 2): levels match the signs.
+- **Guessed floors stay off the plan** (`IndoorPlanLayers.content`): an Apple place nothing
+  floors (the main-floor fallback, `floorIsGuess`) is in the directory with no floor but no
+  longer drawn on the main floor or tinting a unit there. At Hudson Yards these were most of
+  floor 1 (Madewell, whose address says "2nd Floor", among them).
+- **Names join by unit size** (`IndoorPlanLayers.Tier`): anchors from z15, stores in units of
+  400 m² and up (or with no unit, as at Hudson Yards) from 15.9, shopfronts from 16.6, kiosks from
+  17.2; restrooms 17, services 18.
+- `-WaypointNoApplePlaces YES` (debug builds): no Apple search, to see what the bundle alone names.
+
+### Before and after
+
+Stores the plan names from the bundle alone (named shops, eateries and tenant rooms with a floor,
+every floor), for the 10 largest bundled malls by published leasable area, and Hudson Yards:
+
+| Mall | Before | After | Added from |
+|---|---|---|---|
+| King of Prussia | 74 | 74 | — |
+| Mall of America | 252 | 252 | — |
+| Aventura Mall | 8 | 24 | 5 units named, 9 points by unit, 2 by address |
+| South Coast Plaza | 216 | 216 | — |
+| Del Amo Fashion Center | 92 | 92 | — |
+| Roosevelt Field | 218 | 218 | — |
+| Tysons Corner Center | 210 | 210 | — |
+| Ala Moana Center | 140 | 140 | — |
+| Westfield Valley Fair | 272 | 273 | 1 by address |
+| Gurnee Mills | 167 | 167 | — (one floor mapped, 3-storey outline) |
+| Hudson Yards | 15 | 19 | 4 by address: Madewell 2, PIQ 2, Moschino 1, Beyond the Edge 4 |
+
+All venues: +47 stores. Others that gained: International Market Place and Royal Hawaiian Center
++7 (the same 7 by address, their boxes overlap), Boise Towne Square +3, Chandler Fashion Center
+and Walden Galleria +2. The other big malls already name most of their stores from OSM, and
+Overture's extra stores there stand over stacked units or unmapped floors.
+
+**What this does not fix.** Aventura still names only 24 of its ~300 stores before Apple
+answers: its stores stand over a floor-0 unit and a floor-1 unit, and nothing licensable says
+which. Overture has 356 shops and eateries there; 132 stand over units of two floors, 164 over
+none. Ways to close it, none done here: map the stores' `level` in OSM (Aventura's 75 named but
+unfloored stores are the quickest win); or, at run time, give an Apple place the floor of the
+unit it stands in only when no unit of another floor holds the spot. That was tried and taken
+back: it left Aventura's upper floor with two names after 15 s, as nearly every pin there
+stands over two units. Apple's room and neighbour rules are unchanged, so an Apple place over
+stacked units still takes the smallest unit's floor, and at Hudson Yards the nearest store's
+within 25 m (H&M, mapped on 3 and 4 in OSM, can show on 2).

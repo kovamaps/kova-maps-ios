@@ -85,7 +85,7 @@ class GateFloorsFromWays(unittest.TestCase):
         odd["tags"].pop("level")
         odd["tags"]["level:ways"] = "1"
         cell = {"elements": gates + [square(50, 40.0, -73.0, indoor="room", level="1")]}
-        _, suspect, _, by_ways = en.enrich_cells({(0, 0): cell}, "X", True, None)
+        _, suspect, _, by_ways, _ = en.enrich_cells({(0, 0): cell}, "X", True, None)
         self.assertEqual(by_ways, {})
         self.assertEqual(odd["tags"]["level"], "0")
         self.assertEqual(odd["tags"]["level:inferred"], "gates")
@@ -104,7 +104,7 @@ class GateFloorsFromWays(unittest.TestCase):
             g["tags"]["level:ways"] = "1"
         cell = {"elements": gates + [square(50, 40.0, -73.0, indoor="room", level="1")]}
         data = {(0, 0): cell}
-        _, _, _, by_ways = en.enrich_cells(data, "X", True, None)
+        _, _, _, by_ways, _ = en.enrich_cells(data, "X", True, None)
         self.assertEqual(sorted(by_ways), [1, 2, 3, 4])
         self.assertEqual(gates[4]["tags"].get("level:inferred"), "gates")
         first = copy.deepcopy(cell)
@@ -136,7 +136,7 @@ class OvertureNames(unittest.TestCase):
     def test_names_an_unnamed_unit_and_keeps_its_osm_floor(self):
         unit = square(10, 40.0, -73.0, indoor="room", level="2")
         data = {(0, 0): {"elements": [unit]}}
-        _, _, names, _ = en.enrich_cells(data, "ORD", False, [self.place(40.00005, -72.99995)])
+        _, _, names, _, _ = en.enrich_cells(data, "ORD", False, [self.place(40.00005, -72.99995)])
         self.assertEqual(names, {10: ("Starbucks", "gers-1", "coffee_shop")})
         self.assertEqual(unit["tags"], {"indoor": "room", "level": "2", "name": "Starbucks", "name:source": "overture",
                                         "ref:overture": "gers-1", "amenity": "cafe", "overture:added": "amenity"})
@@ -166,3 +166,82 @@ class OvertureNames(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StorePoints(unittest.TestCase):
+    """Pass 4: Overture stores as points, only on a floor something real states."""
+
+    def place(self, lat, lon, name="Zumiez", address=None, gers="g-1", category="fashion_and_apparel_store"):
+        return (gers, name, category, lat, lon, address)
+
+    def shop(self, i, level, lat=40.01, lon=-73.01):
+        return {"type": "node", "id": i, "lat": lat, "lon": lon, "tags": {"shop": "clothes", "name": f"S{i}", "level": level}}
+
+    def test_reads_the_floor_an_address_states(self):
+        self.assertEqual(en.stated_floor("19575 Biscayne Blvd, Upper Level, #1273"), 2)
+        self.assertEqual(en.stated_floor("19501 Biscayne Blvd  Lowr Level"), 1)
+        self.assertEqual(en.stated_floor("20 Hudson Yards Suite RU225 2nd Floor"), 2)
+        self.assertEqual(en.stated_floor("20 Hudson Yards level 5"), 5)
+        self.assertIsNone(en.stated_floor("20 Hudson Yards Suite 131B"))
+        self.assertIsNone(en.stated_floor(None))
+
+    def test_upper_level_picks_the_upper_of_two_stacked_units(self):
+        # Aventura: a floor-0 and a floor-1 unit under the spot, numbering unsettled.
+        units = [square(10, 40.0, -73.0, indoor="room", level="0"), square(11, 40.0, -73.0, indoor="room", level="1")]
+        p = self.place(40.00005, -72.99995, address="19575 Biscayne Blvd, Upper Level, #1273")
+        self.assertEqual([(x[1], x[5], x[6]) for x in en.store_points(units, [p], "Aventura Mall")], [("Zumiez", 1.0, "address")])
+        # No floor stated, and units on two floors: nothing says which.
+        self.assertEqual(en.store_points(units, [self.place(40.00005, -72.99995)], "Aventura Mall"), [])
+
+    def test_a_unit_floor_counts_only_where_the_other_floors_are_mapped_at_the_spot(self):
+        p = self.place(40.00005, -72.99995)
+        shop = square(10, 40.0, -73.0, indoor="room", level="0")
+        corridor = square(20, 39.9999, -73.0001, size=0.0003, indoor="corridor", level="1")
+        self.assertEqual([x[5] for x in en.store_points([shop, corridor], [p], "X")], [0.0])
+        # Floor 1 is mapped nearby but not over the spot: the store could be up there.
+        far = square(20, 40.0002, -73.0, indoor="corridor", level="1")
+        self.assertEqual(en.store_points([shop, far], [p], "X"), [])
+        # Mapped on one floor only, in a mall whose outline has two storeys (Altamonte).
+        mall = square(30, 39.99, -73.01, size=0.03, shop="mall", building="yes", **{"building:levels": "2"})
+        self.assertEqual(en.store_points([shop, mall], [p], "X"), [])
+        mall["tags"]["building:levels"] = "1"
+        self.assertEqual([x[5] for x in en.store_points([shop, mall], [p], "X")], [0.0])
+
+    def test_a_numbered_floor_needs_the_venues_numbering_settled(self):
+        # Hudson Yards: floors 0-4 and no units; "2nd Floor" is floor 1 or 2 depending on numbering.
+        osm = [self.shop(i, lv) for i, lv in enumerate(["0", "1", "2", "3"], 1)]
+        p = self.place(40.0, -73.0, "Madewell", "20 Hudson Yards Suite RU225 2nd Floor")
+        self.assertEqual(en.store_points(osm, [p], "Hudson Yards"), [])
+        signs = [{"type": "node", "id": 90 + i, "lat": 40.02, "lon": -73.02,
+                  "tags": {"amenity": "theatre", "indoor": "room", "level": lv, "level:ref": lv}} for i, lv in enumerate(["2", "3"])]
+        self.assertEqual([x[5] for x in en.store_points(osm + signs, [p], "Hudson Yards")], [2.0])
+        # A floor the venue doesn't have is not taken.
+        high = self.place(40.0, -73.0, "Milos", "20 Hudson Yards 5th Floor", gers="g-2")
+        self.assertEqual(en.store_points(osm + signs, [high], "Hudson Yards"), [])
+
+    def test_twins_and_repeats_are_left_out(self):
+        # A venue numbered from 1, like its signs: "Level 2" is floor 2.
+        osm = [self.shop(1, "1"), self.shop(2, "2"),
+               {"type": "node", "id": 3, "lat": 40.0001, "lon": -73.0, "tags": {"shop": "clothes", "name": "Madewell", "level": "2"}}]
+        twin = self.place(40.0, -73.0, "Madewell", "Level 2")
+        self.assertEqual(en.store_points(osm, [twin], "X"), [])
+        a = self.place(40.0, -72.99, "PIQ", "Level 2", gers="a")
+        b = self.place(40.00001, -72.99, "PIQ", "2nd floor", gers="b")
+        self.assertEqual(len(en.store_points(osm, [a, b], "X")), 1)
+
+    def test_points_go_in_every_cell_that_holds_them_once_and_strip_again(self):
+        import fetch_indoor_venues as fv
+        rc = fv.cell(40.0, -73.0)
+        data = {rc: {"elements": [self.shop(1, "0")]}}
+        point = ("g-9", "PIQ", "gift_shop", 40.0, -73.0, 1.0, "address")
+        en.place_points(data, [point])
+        en.place_points(data, [point])
+        added = [e for e in data[rc]["elements"] if e["tags"].get("level:source")]
+        self.assertEqual(len(added), 1)
+        self.assertEqual(added[0]["tags"], {"name": "PIQ", "shop": "gift", "level": "1", "level:source": "address",
+                                            "name:source": "overture", "ref:overture": "g-9"})
+        self.assertLess(added[0]["id"], 0, "never an OSM id")
+        en.strip_store_points(data, lambda lat, lon: False)
+        self.assertEqual(len(data[rc]["elements"]), 2, "another venue's points stay")
+        en.strip_store_points(data)
+        self.assertEqual(data[rc]["elements"], [self.shop(1, "0")])

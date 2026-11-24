@@ -212,8 +212,11 @@ STATIONS = {
 
 # Tags the app reads (IndoorMapParsing); everything else is dropped from the bundle.
 KEEP_TAGS = {
-    "name", "ref", "level", "repeat_on", "indoor", "shop", "amenity", "aeroway", "highway", "building",
+    "name", "ref", "level", "level:ref", "building:levels", "repeat_on", "indoor", "shop", "amenity", "aeroway", "highway", "building",
     "parking", "railway", "public_transport", "station", "type", "operator", "cuisine", "room", "access", "bus", "train",
+    # `level:ref` is the floor as the building's signs number it, and `building:levels` how many
+    # storeys a mall's outline has: indoor_enrich.py's pass 4 reads the venue's floor numbering
+    # and whether a mall mapped on one floor really has one.
     # Recorded by record_gate_ways (the floors of the ways a gate stands on), for indoor_enrich.py.
     "level:ways", "level:jet_bridge",
 }
