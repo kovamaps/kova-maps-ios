@@ -1568,13 +1568,23 @@ final class LaneGuidanceService {
         func extended(_ start: ArraySlice<MKMapPoint>, from road: Int) -> [MKMapPoint]? {
             var line = Array(start), used: Set<Int> = [road]
             while let end = line.last, junction.distance(to: end) < 120, used.count < 4 {
-                guard let next = roads.indices.first(where: { i in
-                    !used.contains(i) && ((roads[i].forward && roads[i].points[0].distance(to: end) <= 2)
-                        || (roads[i].backward && roads[i].points[roads[i].points.count - 1].distance(to: end) <= 2))
-                }) else { break }
-                used.insert(next)
-                let way = roads[next].points
-                line += (roads[next].forward && way[0].distance(to: end) <= 2 ? way : way.reversed()).dropFirst()
+                // Each way that carries on from here, oriented away from it; the straightest one,
+                // so a second split before 120 m is followed the same way every time.
+                let onward: [(index: Int, points: [MKMapPoint])] = roads.indices.compactMap { i in
+                    guard !used.contains(i) else { return nil }
+                    let way = roads[i].points
+                    if roads[i].forward, way[0].distance(to: end) <= 2 { return (i, way) }
+                    if roads[i].backward, way[way.count - 1].distance(to: end) <= 2 { return (i, way.reversed()) }
+                    return nil
+                }
+                let heading = line.count > 1 ? RouteGeometry.bearing(line[line.count - 2].coordinate, end.coordinate) : nil
+                func turn(_ way: [MKMapPoint]) -> Double {
+                    guard let heading, way.count > 1 else { return 0 }
+                    return angleDifference(heading, RouteGeometry.bearing(way[0].coordinate, way[1].coordinate))
+                }
+                guard let next = onward.min(by: { turn($0.points) < turn($1.points) }) else { break }
+                used.insert(next.index)
+                line += next.points.dropFirst()
             }
             return point(atRadius: 60, along: line[...]) == nil ? nil : line
         }
@@ -1617,9 +1627,10 @@ final class LaneGuidanceService {
             return nil
         }
         guard let first = side(route: MKMapPoint(near), among: arms.map(\.near)) else { return nil }
-        // Checked again at 120 m when the route's own arm reaches it: the same arm, the same side.
-        if let far = trace.farPoint, arms[first.arm].far != nil, arms.compactMap(\.far).count >= 2 {
-            guard let again = side(route: MKMapPoint(far), among: arms.map(\.far)),
+        // Checked again at 120 m wherever the arms reach it: the route on the same arm (which
+        // must reach it too), on the same side.
+        if let far = trace.farPoint, arms.contains(where: { $0.far != nil }) {
+            guard arms[first.arm].far != nil, let again = side(route: MKMapPoint(far), among: arms.map(\.far)),
                   again.arm == first.arm, again.side == first.side else { return nil }
         }
         return first.side
