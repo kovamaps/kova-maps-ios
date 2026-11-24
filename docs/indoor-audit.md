@@ -1119,30 +1119,32 @@ Square, Eastridge, Back Bay): `on conflict (short_name)` overwrites them.
 All are in `KnownVenue.bundled` and the `venues` seed. The bundle is now 1,245 cells, 43 MB
 (741 cells, 31 MB before); 26 of the new cells hold no elements.
 
+Floors struck through were taken off in section 11 (no named place on them).
+
 | Venue | Kind | Gates (with floor) | Shops + food | Floors |
 |---|---|---|---|---|
 | PHL | airport | 127 (43) | 0 | 1, 2 |
 | CLT | airport | 124 (90) | 8 | 1, 2 |
 | MDW | airport | 43 (0) | 32 | 0, 1, 2 |
-| STL | airport | 54 (0) | 25 | 0, 1 |
+| STL | airport | 54 (0) | 25 | ~~0~~, 1 |
 | PIT | airport | 56 (0) | 18 | 1, 2, 3 |
 | IND | airport | 40 (40) | 5 | 0, 1, 2 |
 | SJU | airport | 35 (29) | 32 | 2, 3 |
 | CMH | airport | 34 (34) | 7 | 1 |
 | HOU | airport | 30 (30) | 18 | 1, 2 |
 | SDF | airport | 23 (23) | 51 | 0, 1, 2, 3 |
-| ABQ | airport | 24 (2) | 21 | B1, 0, 1, 2, 3 |
+| ABQ | airport | 24 (2) | 21 | ~~B1, 0, 1~~, 2, ~~3~~ |
 | BOI | airport | 23 (2) | 10 | 0, 1, 2 |
 | TUS | airport | 21 (1) | 14 | 0, 1 |
 | TUL | airport | 22 (11) | 0 | 1 |
 | DAL | airport | 20 (20) | 1 | 1 |
 | BHM | airport | 19 (19) | 15 | 0, 1 |
 | MHT | airport | 14 (14) | 15 | 2 |
-| OAK | airport | 29 (0) | 0 | 0, 1 |
-| SAT | airport | 28 (0) | 0 | B1, 0, 1, 2 |
+| OAK | airport | 29 (0) | 0 | ~~0, 1~~ (none) |
+| SAT | airport | 28 (0) | 0 | ~~B1, 0, 1, 2~~ (none) |
 | MSY | airport | 35 (0) | 1 | 0 |
 | MKE | airport | 48 (0) | 0 | 2 |
-| CVG | airport | 47 (0) | 0 | 0, 1, 2 |
+| CVG | airport | 47 (0) | 0 | ~~0, 1, 2~~ (none) |
 | ONT | airport | 27 (0) | 5 | 1 |
 | BDL | airport | 22 (22) | 1 | 1 |
 | Westfield Southcenter | mall | — | 171 | B1, 0, 1, 2 |
@@ -1201,6 +1203,75 @@ All are in `KnownVenue.bundled` and the `venues` seed. The bundle is now 1,245 c
 | Dayton Mall | mall | — | 95 | 0, 1 |
 | Salesforce Transit Center | station | — | 48 | 0, 1, 2, 3, 7 |
 | Chicago Union Station | station | — | 19 | B2, B1, 0 |
-| South Station | station | — | 9 | B3, B2, B1, 0, 1, 2, 3, 4 |
-| North Station | station | — | 19 | B3, B2, B1, 0, 1 |
-| Back Bay Station | station | — | 13 | B1, 0, 1, 2 |
+| South Station | station | — | 9 | B3, B2, ~~B1~~, 0, 1, 2, ~~3~~, 4 |
+| North Station | station | — | 19 | B3, ~~B2~~, B1, 0, 1 |
+| Back Bay Station | station | — | 13 | B1, 0 (1, 2 were Copley Place's) |
+
+## 11. Floor buttons only for floors with named places (2026-11-24, branch `indoor/prune-floors`)
+
+The rule: a floor gets a floor-picker button only when at least one named place is on it. A floor
+that only stairs, lifts or escalators reach, or that holds only unnamed rooms, corridors and walls,
+showed a button for an empty plan. `Scripts/indoor_prune.py` (tests in
+`Scripts/test_indoor_prune.py`) takes such floors off the bundled cells, and
+`fetch_indoor_venues.py` runs it after `indoor_enrich.py` on every refresh, over every venue.
+`indoor_inventory.py --check` now fails on any listed floor with no named place
+("listed with no named place (run indoor_prune.py)"): 32 failures before, 0 after.
+
+- **Named place**: a gate (named or not; the app labels it by its `ref`), a restroom (an unnamed
+  one is "Restroom" in the app), or a shop, amenity, room, area or corridor with a `name` or
+  `ref`, on at most 4 floors (more is a shaft). A room or area named only for a way up or down
+  ("Escalator", "Emergency Stairs West") counts as stairs.
+- **What changes**: rooms, corridors, areas, walls and amenities lose the floors their venue
+  doesn't keep (`level`/`repeat_on` rewritten, removed floors in `level:pruned`); one left on no
+  floor is dropped. Stairs, lifts and shafts list no floor while anything else does, so they stay
+  whole, except at a venue that keeps no floor at all. Gates, outlines, street-level landside
+  places and every named place are untouched. 112 elements dropped and 12 rewritten, in 55 cells;
+  no named place or gate among them except ABQ's three "Escalator" areas. Run again, or followed
+  by `indoor_enrich.py`, nothing changes.
+- **Overlapping venue areas**: an element inside two venues' inventory areas keeps the floors
+  either keeps, and its floor counts toward a venue's buttons only when that venue keeps it (or
+  neither does). This is the only change to the inventory's Floors column: Back Bay Station's 1
+  and 2 came only from two Copley Place corridors (ways 841958341, 842508170), inside Prudential
+  Center's outline and outside the station's, on floors Prudential keeps. They are kept, and
+  Back Bay now lists B1, 0, as the app does for the station's outline.
+
+| Venue | Floors taken off | Floors left | On the removed floors |
+|---|---|---|---|
+| STL | 0 | 1 | one unnamed electronics shop; its gates have no floor |
+| ABQ | B1, 0, 1, 3 | 2 | B1–1: "Escalator" areas, stairs and lifts · 3: the top of an unnamed area from 2 |
+| OAK | 0, 1 | none | stairs and lifts only; its 29 gates have no floor |
+| SAT | B1, 0, 1, 2 | none | stairs and lifts only; its 28 gates have no floor |
+| CVG | 0, 1, 2 | none | stairs, a lift and 3 unnamed rooms; its 47 gates have no floor |
+| MCO | 3 | 2, 6 | 44 stairs, 19 lifts, one unnamed room |
+| ORD | B2 | B1, 0–5 | 3 unnamed rooms, 3 walls, stairs |
+| SFO | 1.5 | B1, 0, 0.5, 1–5 | 7 unnamed rooms, shafts and lifts |
+| BOS | B1 | 0–4 | one unnamed corridor, stairs, lifts |
+| TPA | 3, 8 | 0, 1, 2 | 3: one unnamed room, stairs, lifts · 8: 4 unnamed corridors, lift shafts |
+| SEA | B1, 4 | 0–3, 5, 6 | B1: unnamed areas, a corridor, walls · 4: 3 unnamed charging stations (section 8's "chargers"), stairs, lifts |
+| MCI | 0 | 1, 2 | one unnamed room, stairs, lifts |
+| Dadeland Mall | 2 | 0, 1 | one unnamed car wash |
+| South Coast Plaza | B1 | 0–3 | one unnamed loading dock |
+| Washington Union Station | 1 | B1, 0 | 14 unnamed rooms, a corridor, stairs |
+| Los Angeles Union Station | B2, B1, 1 | 0 | unnamed rooms and corridors, stairs, lifts |
+| South Station | B1, 3 | B3, B2, 0, 1, 2, 4 | an unnamed room or two, stairs, shafts (B3 keeps its platforms, which have refs; B2 the Silver Line Busway) |
+| North Station | B2 | B3, B1, 0, 1 | two unnamed rooms tagged `-1;-2`, stairs, a shaft |
+| Back Bay Station | (1, 2: see above) | B1, 0 | nothing taken off |
+
+CVG, OAK and SAT stay listed venues with no indoor floors: their terminal outlines and gates stay
+(for the outline, Browse and the gate directory), and nothing floored is left to draw. ABQ, OAK,
+SAT and North Station B2 were not in the list of known bad floors; the rule catches them.
+
+Named things the rule doesn't count, on floors taken off: rail stations tagged `railway=station`
+with a `level` but no `indoor` (ORD B2 the Blue Line's "O'Hare", SEA B1 the satellite trains' "A
+Gates" to "S Gates", LA Union B2 the Metro's "Union Station") are street-level transit to the app:
+they are listed under Trains & Transit with no floor and never put on a plan floor, so they don't
+keep one. They are untouched and stay in the directory. BOS B1's "Underground Walkway to Satellite
+Terminal" is an `indoor=level` outline, which the app doesn't draw. If those floors should come back
+as a plan, the app has to floor these stations first.
+
+Checked: floors kept only by gates with neither a name nor a ref: none. Floors of section 8's DEN,
+MSP and IAH tables are unchanged.
+
+Still to do outside this repo: copy `indoor_prune.py` into `waypoint-site`'s `scripts/kova_indoor/`
+and run it after both `indoor_enrich.py` passes in `build_indoor_plans.py`; until then a CDN cell the
+refresh job rebuilds brings these floors back for the app's downloaded cells.
