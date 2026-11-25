@@ -95,12 +95,15 @@ enum GoogleCallGate {
             return (true, used + 1)
         }
         guard ok else {
-            if used >= config.budget(for: bucket), used > 0 {
+            if used >= config.budget(for: bucket), used > 0, loggedBudgetHit.withLock({ $0.insert("\(bucket.rawValue)|\(today())").inserted }) {
                 Logger.googleGate.notice("Daily Google \(bucket.rawValue, privacy: .public) budget reached (\(used, privacy: .public)); using free fallbacks")
             }
             throw GooglePlacesError.disabled
         }
     }
+
+    /// One budget-hit log line per bucket per day, not one per refused call.
+    private static let loggedBudgetHit = Mutex<Set<String>>([])
 
     // MARK: - Quota errors
 

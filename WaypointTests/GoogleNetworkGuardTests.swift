@@ -5,11 +5,11 @@ import XCTest
 /// Proves the guard is live, and that the app's own gate keeps tests off Google.
 final class GoogleNetworkGuardTests: XCTestCase {
     func testGuardInterceptsSharedAndFreshSessions() async {
-        BlockGoogleURLProtocol.reset()
+        let before = BlockGoogleURLProtocol.probes
         let url = URL(string: "https://places.googleapis.com/v1/places/guard-probe")!
         _ = try? await URLSession.shared.data(from: url)
         _ = try? await URLSession(configuration: .ephemeral).data(from: url)
-        XCTAssertEqual(BlockGoogleURLProtocol.reset().count, 2, "both requests stopped in-process")
+        XCTAssertEqual(BlockGoogleURLProtocol.probes - before, 2, "both requests stopped in-process")
     }
 
     func testCustomProtocolListsKeepTheGuard() throws {
@@ -29,14 +29,13 @@ final class GoogleNetworkGuardTests: XCTestCase {
     func testAppGateRefusesInTests() async {
         XCTAssertThrowsError(try GoogleCallGate.spend(.details))
         // Through the real service with a key set: must fail before any request is made.
-        BlockGoogleURLProtocol.reset()
         let service = GooglePlacesService(apiKey: "test-key")
         do {
             _ = try await service.details(placeID: "never-cached-\(UUID().uuidString)")
             XCTFail("expected the gate to refuse")
         } catch GooglePlacesError.disabled {
         } catch { XCTFail("unexpected \(error)") }
-        XCTAssertTrue(BlockGoogleURLProtocol.reset().isEmpty, "the gate stops it before the network")
+        // Any request that got past the gate is recorded and fails this test via the guard.
     }
 }
 

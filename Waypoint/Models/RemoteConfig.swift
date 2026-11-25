@@ -183,6 +183,21 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         var dailyBudget = GoogleCallGate.defaultDailyBudget
         var dailyPhotoBudget = GoogleCallGate.defaultDailyPhotoBudget
 
+        init(enabled: Bool = true, dailyBudget: Int = GoogleCallGate.defaultDailyBudget,
+             dailyPhotoBudget: Int = GoogleCallGate.defaultDailyPhotoBudget) {
+            self.enabled = enabled
+            self.dailyBudget = dailyBudget
+            self.dailyPhotoBudget = dailyPhotoBudget
+        }
+
+        /// Every key optional, so a config cached by any earlier build still reads back.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
+            dailyBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyBudget)) ?? GoogleCallGate.defaultDailyBudget
+            dailyPhotoBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyPhotoBudget)) ?? GoogleCallGate.defaultDailyPhotoBudget
+        }
+
         func budget(for bucket: GoogleCallGate.Bucket) -> Int {
             bucket == .photos ? dailyPhotoBudget : dailyBudget
         }

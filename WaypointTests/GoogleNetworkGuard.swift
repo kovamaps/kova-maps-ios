@@ -25,8 +25,7 @@ final class GoogleNetworkGuard: NSObject, XCTestObservation {
     /// the previous test) is blamed on whichever test is running, and still counted below.
     func testCaseDidFinish(_ testCase: XCTestCase) {
         let hits = BlockGoogleURLProtocol.reset()
-        // The guard's own self-test makes its probe requests on purpose.
-        guard !hits.isEmpty, !testCase.name.contains("GoogleNetworkGuardTests") else { return }
+        guard !hits.isEmpty else { return }
         BlockGoogleURLProtocol.addUnexpected(hits.count)
         testCase.record(XCTIssue(type: .assertionFailure,
                                  compactDescription: "Live Google call attempted: \(hits.joined(separator: ", "))"))
@@ -35,7 +34,7 @@ final class GoogleNetworkGuard: NSObject, XCTestObservation {
     /// Backstop for a failure recorded too late to stick to its test: the run itself fails.
     func testBundleDidFinish(_ testBundle: Bundle) {
         let unexpected = BlockGoogleURLProtocol.unexpectedTotal + BlockGoogleURLProtocol.reset().count
-        print("GoogleNetworkGuard: blocked Google requests total=\(BlockGoogleURLProtocol.total) unexpected=\(unexpected)")
+        print("GoogleNetworkGuard: blocked Google requests total=\(BlockGoogleURLProtocol.total) probes=\(BlockGoogleURLProtocol.probes) unexpected=\(unexpected)")
         if unexpected > 0 {
             fatalError("GoogleNetworkGuard: \(unexpected) live Google request(s) attempted during tests")
         }
@@ -94,8 +93,18 @@ final class BlockGoogleURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool { isGoogle(request.url) }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
+    /// The self-test's deliberate requests: counted apart, so they can't mask a real hit.
+    nonisolated(unsafe) private static var _probes = 0
+    static var probes: Int { lock.lock(); defer { lock.unlock() }; return _probes }
+
     override func startLoading() {
         Self.lock.lock()
+        if request.url?.path.hasSuffix("/guard-probe") == true {
+            Self._probes += 1
+            Self.lock.unlock()
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
         Self.hits.append("\(request.url?.host ?? "")\(request.url?.path ?? "")")
         Self._total += 1
         Self.lock.unlock()
