@@ -44,12 +44,12 @@ final class GoogleCallGateTests: XCTestCase {
                                                      forceEnabled: false, forceDisabled: false)
 
     func testReleaseWithinBudgetIsAllowed() {
-        XCTAssertTrue(GoogleCallGate.allows(environment: release, config: .init(), usedToday: 0))
-        XCTAssertTrue(GoogleCallGate.allows(environment: release, config: .init(), usedToday: 299))
+        XCTAssertTrue(GoogleCallGate.allows(environment: release, config: .init(enabled: true), usedToday: 0))
+        XCTAssertTrue(GoogleCallGate.allows(environment: release, config: .init(enabled: true), usedToday: 299))
     }
 
     func testBudgetExhaustedRefuses() {
-        XCTAssertFalse(GoogleCallGate.allows(environment: release, config: .init(), usedToday: 300))
+        XCTAssertFalse(GoogleCallGate.allows(environment: release, config: .init(enabled: true), usedToday: 300))
         XCTAssertFalse(GoogleCallGate.allows(environment: release, config: .init(enabled: true, dailyBudget: 5), usedToday: 5))
     }
 
@@ -70,17 +70,17 @@ final class GoogleCallGateTests: XCTestCase {
         var env = release
         env.isRunningTests = true
         env.forceEnabled = true
-        XCTAssertFalse(GoogleCallGate.allows(environment: env, config: .init(), usedToday: 0))
+        XCTAssertFalse(GoogleCallGate.allows(environment: env, config: .init(enabled: true), usedToday: 0))
     }
 
     func testDebugNeedsOptIn() {
         var env = release
         env.isDebugBuild = true
-        XCTAssertFalse(GoogleCallGate.allows(environment: env, config: .init(), usedToday: 0))
+        XCTAssertFalse(GoogleCallGate.allows(environment: env, config: .init(enabled: true), usedToday: 0))
         env.forceEnabled = true
-        XCTAssertTrue(GoogleCallGate.allows(environment: env, config: .init(), usedToday: 0))
+        XCTAssertTrue(GoogleCallGate.allows(environment: env, config: .init(enabled: true), usedToday: 0))
         env.forceDisabled = true
-        XCTAssertFalse(GoogleCallGate.allows(environment: env, config: .init(), usedToday: 0))
+        XCTAssertFalse(GoogleCallGate.allows(environment: env, config: .init(enabled: true), usedToday: 0))
     }
 
     func testRemoteConfigParsesGoogleRow() throws {
@@ -88,8 +88,19 @@ final class GoogleCallGateTests: XCTestCase {
         let config = try XCTUnwrap(RemoteConfig.parse(Data(rows.utf8)))
         XCTAssertEqual(config.googleSpendOrDefault, .init(enabled: false, dailyBudget: 40, dailyPhotoBudget: 90))
         let bad = try XCTUnwrap(RemoteConfig.parse(Data(#"[{"key":"google","value":{"daily_budget":0}}]"#.utf8)))
-        XCTAssertEqual(bad.googleSpendOrDefault, .init(), "a bad budget keeps the default and stays on")
+        XCTAssertEqual(bad.googleSpendOrDefault, .init(), "a bad budget keeps the default; no enabled key means off")
         XCTAssertNil(try XCTUnwrap(RemoteConfig.parse(Data("[]".utf8))).googleSpend)
+    }
+
+    func testGoogleIsOffWhenConfigIsMissing() throws {
+        XCTAssertFalse(RemoteConfig().googleSpendOrDefault.enabled, "no google row means no billed calls")
+        XCTAssertFalse(GoogleCallGate.allows(environment: release, config: RemoteConfig().googleSpendOrDefault, usedToday: 0))
+        let noKey = try XCTUnwrap(RemoteConfig.parse(Data(#"[{"key":"google","value":{"daily_budget":10}}]"#.utf8)))
+        XCTAssertFalse(noKey.googleSpendOrDefault.enabled, "a row without enabled stays off")
+        let on = try XCTUnwrap(RemoteConfig.parse(Data(#"[{"key":"google","value":{"enabled":true}}]"#.utf8)))
+        XCTAssertTrue(on.googleSpendOrDefault.enabled)
+        let decoded = try JSONDecoder().decode(RemoteConfig.GoogleSpend.self, from: Data("{}".utf8))
+        XCTAssertFalse(decoded.enabled)
     }
 
     func testCachedConfigFromOlderBuildStillDecodes() throws {

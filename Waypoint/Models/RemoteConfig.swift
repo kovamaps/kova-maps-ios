@@ -176,14 +176,16 @@ struct RemoteConfig: Codable, Equatable, Sendable {
     }
 
     /// Tower's Google Maps Platform spend controls (`app_config` key `google`):
-    /// `{"enabled": true, "daily_budget": 300, "daily_photo_budget": 800}`. `enabled: false` is
+    /// `{"enabled": true, "daily_budget": 300, "daily_photo_budget": 800}`. Google is opt-in:
+    /// a missing row, a missing `enabled` key or `enabled: false` all mean off, so a fresh install
+    /// makes no billed calls until Tower turns it on. `enabled: false` is
     /// the kill switch; the budgets are billed calls per device per local day. See `GoogleCallGate`.
     struct GoogleSpend: Codable, Equatable, Sendable {
-        var enabled = true
+        var enabled = false
         var dailyBudget = GoogleCallGate.defaultDailyBudget
         var dailyPhotoBudget = GoogleCallGate.defaultDailyPhotoBudget
 
-        init(enabled: Bool = true, dailyBudget: Int = GoogleCallGate.defaultDailyBudget,
+        init(enabled: Bool = false, dailyBudget: Int = GoogleCallGate.defaultDailyBudget,
              dailyPhotoBudget: Int = GoogleCallGate.defaultDailyPhotoBudget) {
             self.enabled = enabled
             self.dailyBudget = dailyBudget
@@ -193,7 +195,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         /// Every key optional, so a config cached by any earlier build still reads back.
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
+            enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
             dailyBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyBudget)) ?? GoogleCallGate.defaultDailyBudget
             dailyPhotoBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyPhotoBudget)) ?? GoogleCallGate.defaultDailyPhotoBudget
         }
@@ -292,7 +294,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             case "google":
                 if let v = value as? [String: Any] {
                     var spend = GoogleSpend()
-                    spend.enabled = v["enabled"] as? Bool ?? true
+                    spend.enabled = v["enabled"] as? Bool ?? false
                     // A missing, zero-or-less or non-number budget keeps the default: a typo
                     // in Tower must not switch Google off for everyone.
                     if let budget = (v["daily_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyBudget = budget }
