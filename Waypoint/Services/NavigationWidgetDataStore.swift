@@ -46,9 +46,16 @@ enum NavigationWidgetDataStore {
     static let driveHomeURL = URL(string: "kovamaps://home")!
     static let openURL = URL(string: "kovamaps://carplay")!
 
+    /// How long past its arrival time a trip still shows (traffic, a last stop, parking).
+    static let staleAfterArrival: TimeInterval = 30 * 60
+
     static func currentSnapshot() -> TripSnapshot? {
         guard let defaults = UserDefaults(suiteName: appGroupID),
-              let data = defaults.data(forKey: storageKey) else { return nil }
-        return try? JSONDecoder().decode(TripSnapshot.self, from: data)
+              let data = defaults.data(forKey: storageKey),
+              let snapshot = try? JSONDecoder().decode(TripSnapshot.self, from: data) else { return nil }
+        // A trip whose app was killed or crashed never calls `clear()`, so the widget would show
+        // its destination forever. Long past its arrival time, it's over.
+        guard snapshot.arrivalDate > Date.now.addingTimeInterval(-staleAfterArrival) else { return nil }
+        return snapshot
     }
 }
