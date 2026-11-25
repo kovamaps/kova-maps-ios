@@ -112,6 +112,8 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        # Installs the live-Google guard before any test runs (see GoogleNetworkGuard.swift).
+        INFOPLIST_KEY_NSPrincipalClass: GoogleNetworkGuard
     dependencies:
       - target: Waypoint
 

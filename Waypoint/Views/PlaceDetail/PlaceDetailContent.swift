@@ -511,7 +511,10 @@ struct PlaceDetailContent: View {
     /// Horizontally scrolling photo cards, mirroring Apple's "From the Business / All Photos".
     private func photoShowcase(_ photos: [DetailedPlace.Photo]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 10) {
+            // Lazy: every photo is a billed request, and a plain HStack fetched all ten the
+            // moment the card opened. Now only the cards on screen load, the rest as they're
+            // swiped to.
+            LazyHStack(spacing: 10) {
                 ForEach(Array(photos.prefix(10).enumerated()), id: \.element.id) { index, photo in
                     Button {
                         openLightbox(photos, at: index)
@@ -632,7 +635,12 @@ struct PlaceDetailContent: View {
                 let candidates = photos.prefix(10).compactMap { photo in
                     viewModel.photoURL(for: photo).map { (name: photo.name, url: $0) }
                 }
+                // Reads only photos already on the device (no billed fetch of its own), so it's
+                // rerun as the showcase is swiped and more photos arrive.
                 menuPhotoNames = Set(await MenuPhotoDetector.shared.menuPhotoNames(placeID: place.id, photos: candidates))
+                for await _ in NotificationCenter.default.notifications(named: GooglePhotoLoader.didLoad) {
+                    menuPhotoNames = Set(await MenuPhotoDetector.shared.menuPhotoNames(placeID: place.id, photos: candidates))
+                }
             }
         }
     }

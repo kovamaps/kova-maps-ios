@@ -76,6 +76,9 @@ final class PlaceDetailViewModel {
             return try await work()
         } catch GooglePlacesError.noMatch {
             throw GooglePlacesError.noMatch
+        } catch GooglePlacesError.disabled {
+            // The spend gate said no; asking again 600ms later would only delay the fallback.
+            throw GooglePlacesError.disabled
         } catch {
             try? await Task.sleep(for: .milliseconds(600))
             return try await work()

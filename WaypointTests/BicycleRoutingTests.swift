@@ -98,7 +98,7 @@ final class BicycleRoutingTests: XCTestCase {
     private func service() -> GoogleBicycleService {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubbedURLProtocol.self]
-        return GoogleBicycleService(apiKey: "test-key", session: URLSession(configuration: configuration))
+        return GoogleBicycleService(apiKey: "test-key", session: URLSession(configuration: configuration), gated: false)
     }
 
     /// The service caches by rounded coordinate, so every test uses a fresh pair to guarantee it

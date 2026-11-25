@@ -5,6 +5,8 @@ enum GooglePlacesError: Error {
     case missingAPIKey
     case noMatch
     case requestFailed(Int)
+    /// `GoogleCallGate` said no: a test/debug run, the remote kill switch, or the daily budget.
+    case disabled
 }
 
 /// The one remaining Google dependency in the app, deliberately scoped as narrowly as possible.
@@ -35,6 +37,17 @@ struct GooglePlacesService {
 
     private static let reviewFields = "id,reviews,editorialSummary"
 
+    /// Nearby Search on the Pro SKU only. Rating, rating count, price level and opening hours
+    /// are Enterprise fields: asking for any one of them moved every shelf call to Enterprise
+    /// ($35/1k, 1k free a month) — November's bill was 4,085 of those. Pro is $32/1k with 5k
+    /// free. The shelves show the stars and hours they get (none, now) and the card fetches
+    /// them in its one Details call when a place is actually opened. Google's own POPULARITY
+    /// ranking still orders the results.
+    static let nearbyFields = [
+        "places.id", "places.displayName", "places.primaryTypeDisplayName", "places.primaryType",
+        "places.photos", "places.formattedAddress", "places.location",
+    ].joined(separator: ",")
+
     /// Reviews and Google's blurb for a place that came without them: one cached by an older
     /// build, or a nearby-search result. A place from `details(placeID:)` already has them, and
     /// this returns at once.
@@ -46,6 +59,7 @@ struct GooglePlacesService {
         request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
         GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
         request.setValue(Self.reviewFields, forHTTPHeaderField: "X-Goog-FieldMask")
+        try GoogleCallGate.spend(.reviews)
         let (data, response) = try await session.data(for: request)
         try Self.validate(response)
         struct Extra: Decodable { let reviews: [DetailedPlace.Review]?; let editorialSummary: DetailedPlace.LocalizedText? }
@@ -94,6 +108,7 @@ struct GooglePlacesService {
             ],
         ])
 
+        try GoogleCallGate.spend(.textSearch)
         let (data, response) = try await session.data(for: request)
         try Self.validate(response)
         guard let placeID = try JSONDecoder().decode(TextSearchResponse.self, from: data).places?.first?.id else {
@@ -166,6 +181,7 @@ struct GooglePlacesService {
 
         // Two views asking for the same place at the same moment share one billed request.
         return try await Self.detailsInFlight.run(placeID) { [session, request] in
+            try GoogleCallGate.spend(.details)
             let (data, response) = try await session.data(for: request)
             try Self.validate(response)
             // DetailedPlace's Codable keys already mirror the Places v1 JSON exactly, so the API
@@ -216,15 +232,7 @@ struct GooglePlacesService {
         request.httpMethod = "POST"
         request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
         GoogleAPIRequest.addBundleIdentifierHeader(to: &request)
-        request.setValue(
-            [
-                "places.id", "places.displayName", "places.primaryTypeDisplayName", "places.primaryType",
-                "places.rating", "places.userRatingCount", "places.photos",
-                "places.formattedAddress", "places.location", "places.priceLevel",
-                "places.currentOpeningHours.openNow", "places.currentOpeningHours.periods",
-            ].joined(separator: ","),
-            forHTTPHeaderField: "X-Goog-FieldMask"
-        )
+        request.setValue(Self.nearbyFields, forHTTPHeaderField: "X-Goog-FieldMask")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             (primaryTypesOnly ? "includedPrimaryTypes" : "includedTypes"): includedTypes,
@@ -241,6 +249,7 @@ struct GooglePlacesService {
         // A shelf asked to load twice before its first answer is back (the search sheet and the
         // home screen both ask) shares that one billed search.
         return try await Self.nearbyInFlight.run("\(key)|\(longLived)") { [session, request] in
+            try GoogleCallGate.spend(.nearby)
             let (data, response) = try await session.data(for: request)
             try Self.validate(response)
             let places = try JSONDecoder().decode(NearbyResponse.self, from: data).places ?? []
@@ -265,12 +274,20 @@ struct GooglePlacesService {
     /// them all, so a photo seen as a thumbnail, a card and full screen is paid for at most three
     /// times instead of once per view.
     static func photoWidth(for wanted: Int) -> Int {
-        wanted <= 400 ? 400 : wanted <= 800 ? 800 : 1600
+        photoWidths.first { wanted <= $0 } ?? photoWidths[photoWidths.count - 1]
     }
+
+    static let photoWidths = [400, 800, 1600]
 
     private static func validate(_ response: URLResponse) throws {
         guard let http = response as? HTTPURLResponse else { return }
         guard (200..<300).contains(http.statusCode) else {
+            if GoogleCallGate.isQuotaError(status: http.statusCode) {
+                // Console quota hit (429 / RESOURCE_EXHAUSTED): stop asking for a while and
+                // let the MapKit fallbacks answer, instead of retrying into the same wall.
+                GoogleCallGate.reportQuotaExceeded()
+                throw GooglePlacesError.disabled
+            }
             throw GooglePlacesError.requestFailed(http.statusCode)
         }
     }

@@ -175,6 +175,18 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         var announcement = Announcement()
     }
 
+    /// Tower's Google Maps Platform spend controls (`app_config` key `google`):
+    /// `{"enabled": true, "daily_budget": 300}`. `enabled: false` is the kill switch; the
+    /// budget is billed calls per device per local day. See `GoogleCallGate`.
+    struct GoogleSpend: Codable, Equatable, Sendable {
+        var enabled = true
+        var dailyBudget = GoogleCallGate.defaultDailyBudget
+    }
+
+    /// Nil when Tower sends no `google` row (and in configs cached by older builds).
+    var googleSpend: GoogleSpend?
+    var googleSpendOrDefault: GoogleSpend { googleSpend ?? GoogleSpend() }
+
     /// The global maintenance switch as Tower sent it. Use `maintenance` to act on.
     var globalMaintenance = Maintenance()
     var globalAnnouncement = Announcement()
@@ -202,7 +214,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case globalMaintenance = "maintenance", globalAnnouncement = "announcement"
-        case minimumVersion, latestVersion, features, platformOverride
+        case minimumVersion, latestVersion, features, platformOverride, googleSpend
     }
 
     var minimumVersion = MinimumVersion()
@@ -257,6 +269,15 @@ struct RemoteConfig: Codable, Equatable, Sendable {
                     override.announcement = announcement
                 }
                 config.platformOverride = override
+            case "google":
+                if let v = value as? [String: Any] {
+                    var spend = GoogleSpend()
+                    spend.enabled = v["enabled"] as? Bool ?? true
+                    // A missing, zero-or-less or non-number budget keeps the default: a typo
+                    // in Tower must not switch Google off for everyone.
+                    if let budget = (v["daily_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyBudget = budget }
+                    config.googleSpend = spend
+                }
             case "announcement":
                 if let a = try? decoder.decode(Announcement.self, from: json) { config.announcement = a }
             default:
@@ -362,7 +383,7 @@ enum ClientCheckIn {
     /// Every `app_config` key and feature switch this build honours, so Tower can show which
     /// builds a switch actually reaches before someone flips it. One entry per `Feature` case:
     /// a switch added to the app has to be named here or the test fails.
-    static let configKeys: [String] = ["maintenance", "min_version", "latest_version", "announcement", "platform_overrides"]
+    static let configKeys: [String] = ["maintenance", "min_version", "latest_version", "announcement", "platform_overrides", "google"]
         + RemoteConfig.Feature.allCases.map { "features." + key(for: $0) }
 
     static func key(for feature: RemoteConfig.Feature) -> String {

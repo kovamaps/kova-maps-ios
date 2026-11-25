@@ -349,6 +349,13 @@ final class DirectionsViewModel {
             guard !Task.isCancelled else { return }
             // Naming the actual cause beats a generic failure someone can't act on.
             errorMessage = "Bike routing needs the Routes API enabled for this app's Google key."
+        } catch GooglePlacesError.disabled {
+            guard !Task.isCancelled else { return }
+            // Google is paused by the spend gate: transit has no free planner, and bike only
+            // gets here when Apple had no route either.
+            errorMessage = mode == .transit
+                ? "Transit directions are paused right now. Try again later."
+                : "Couldn't calculate a \(mode.label.lowercased()) route."
         } catch GooglePlacesError.missingAPIKey {
             guard !Task.isCancelled else { return }
             errorMessage = mode == .cycling

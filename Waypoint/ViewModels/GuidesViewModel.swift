@@ -73,11 +73,11 @@ final class GuidesViewModel {
         }
 
         guides = Self.themes.enumerated().compactMap { index, theme in
-            // Rated places only — a guide of "top rated" places can't include unrated ones, and
-            // a cover card with no photo looks broken.
             let ranked = (loaded[index] ?? [])
-                .filter { ($0.rating ?? 0) > 0 && $0.photos?.isEmpty == false }
-                .sorted { ($0.rating ?? 0) > ($1.rating ?? 0) }
+                // Google's popularity order, as returned: the shelf call no longer carries
+                // ratings (they are an Enterprise field — see `GooglePlacesService.nearbyFields`).
+                // A cover card with no photo looks broken, so those still drop out.
+                .filter { $0.photos?.isEmpty == false }
 
             // Below three places it isn't a collection, it's a search result.
             guard ranked.count >= 3 else { return nil }
