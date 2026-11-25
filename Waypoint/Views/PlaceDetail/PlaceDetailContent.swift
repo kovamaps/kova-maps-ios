@@ -111,14 +111,25 @@ struct PlaceDetailContent: View {
                                 if near { viewModel.loadReviews() }
                             }
 
-                        if !place.isFromGoogle {
-                            appleCardPrompt
+                        if !place.isFromGoogle, let appleMapItem {
+                            // Apple's free place details, inline: photos, ratings, hours,
+                            // contact. Kova's Directions/Save row stays above it.
+                            AppleMapItemDetailView(mapItem: appleMapItem)
+                                .frame(height: 640)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .padding(.horizontal)
+                                .padding(.top, 16)
+                                .accessibilityIdentifier("appleMapItemDetail")
+                        } else {
+                            if !place.isFromGoogle {
+                                appleCardPrompt
+                            }
+                            aboutSection(place)
+                            ratingsSection(place)
+                            goodToKnowSection(place)
+                            hoursSection(place)
+                            detailsSection(place)
                         }
-                        aboutSection(place)
-                        ratingsSection(place)
-                        goodToKnowSection(place)
-                        hoursSection(place)
-                        detailsSection(place)
                         if place.isFromGoogle {
                             GoogleMapsAttribution()
                                 .padding(.horizontal)
@@ -168,11 +179,19 @@ struct PlaceDetailContent: View {
         }
         .coordinateSpace(name: Self.cardSurface)
         .task(id: result.id) {
+            appleMapItem = nil
             let request = MKLookAroundSceneRequest(coordinate: result.coordinate)
             let isKnown = knownPlace?.isFromGoogle == true
             if let knownPlace, isKnown { viewModel.adopt(knownPlace) }
             lookAroundScene = try? await request.scene
             if !isKnown { await viewModel.load(for: result) }
+            // Google is off by default, so this is the usual path: resolve Apple's record now
+            // (MapKit, free) so its details can sit inline in the card.
+            if viewModel.place?.isFromGoogle != true, appleMapItem == nil {
+                appleMapItem = await AppleMapItemResolver.resolve(
+                    result.mapItem, name: result.title, coordinate: result.coordinate
+                )
+            }
         }
         .fullScreenCover(item: $lightbox) { selection in
             PhotoLightbox(
@@ -463,13 +482,9 @@ struct PlaceDetailContent: View {
     private func showAppleCard() async {
         if appleMapItem == nil {
             isResolvingAppleCard = true
-            let request = MKLocalSearch.Request()
-            request.naturalLanguageQuery = result.title
-            request.region = MKCoordinateRegion(
-                center: result.coordinate, latitudinalMeters: 300, longitudinalMeters: 300
-            )
-            let matches = try? await MKLocalSearch(request: request).start().mapItems
-            appleMapItem = matches?.first ?? result.mapItem
+            appleMapItem = await AppleMapItemResolver.resolve(
+                result.mapItem, name: result.title, coordinate: result.coordinate
+            ) ?? result.mapItem
             isResolvingAppleCard = false
         }
         isShowingAppleCard = true
