@@ -2,13 +2,15 @@
 
 Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 82 - 2026-11-24
-- Lower Google costs: photos load as you view them, cheaper nearby search, Apple-first category lists, a per-device daily limit and a remote off switch.
-- Indoor: about 100 more gates placed on the right floor (Houston, Philadelphia, JFK and more) and Capital One Arena added.
-
-## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
+Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+
+## [1.0.0] build 82 - 2026-11-25
+- Lower Google costs: photos load as you view them, cheaper nearby search, Apple-first category lists, a per-device daily limit and a remote off switch.
+- Indoor maps closer to Apple Maps: "Look Inside" labels, a floor list with a close button, zoom fade-in, 3D walls and dots for unlabelled places.
+- Indoor: about 100 more gates placed on the right floor (Houston, Philadelphia, JFK and more), plus Capital One Arena, Boston Logan, SFO, Mall of America and King of Prussia.
+- Lane guidance now covers Rhode Island and Massachusetts.
 
 ## [1.0.0] build 81 - 2026-11-24
 - Indoor maps look like you've stepped inside: rooms coloured by kind (food, shops, restrooms and more) with outlines, the outside dimmed, the venue floor raised.
