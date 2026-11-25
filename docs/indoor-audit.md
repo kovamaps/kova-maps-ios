@@ -1543,5 +1543,5 @@ The listed venues were refreshed (`--refresh`, enrich, prune; `indoor_inventory 
 venues, 0 problems). Changes: Providence Place and North Station gained an outline (1 → 2);
 South Station food 7 → 8 (1 unit named from Overture), rooms 17 → 16; BOS rooms 52 → 51; Back Bay
 rooms 24 → 23. Prune dropped B1 at BOS, B1 and 3 at South Station, B2 at North Station and B1/0 on
-one Prudential outline (no named place). BOS was listed in the app but missing from
-`public.venues`; it is now in `schema.sql`.
+one Prudential outline (no named place). BOS (and, outside RI/MA, SFO, Mall of America and King of Prussia) were listed in the app
+but missing from `public.venues`; they are now in `schema.sql`.

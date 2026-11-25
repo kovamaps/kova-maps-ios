@@ -240,6 +240,9 @@ insert into public.venues (short_name, name, latitude, longitude, radius_m, kind
     ('DFW', 'Dallas Fort Worth International Airport', 32.8998, -97.0403, 3000, 'airport', '{mapbox,osm}'),
     ('MIA', 'Miami International Airport', 25.7959, -80.2870, 2000, 'airport', '{mapbox,osm}'),
     ('BOS', 'Boston Logan International Airport', 42.3650, -71.0230, 1300, 'airport', '{osm}'),
+    ('SFO', 'San Francisco International Airport', 37.6155, -122.3880, 1300, 'airport', '{osm}'),
+    ('Mall of America', 'Mall of America', 44.8549, -93.2422, 380, 'mall', '{osm}'),
+    ('King of Prussia', 'King of Prussia', 40.0880, -75.3920, 500, 'mall', '{osm}'),
     ('TPA', 'Tampa International Airport', 27.9755, -82.5332, 1800, 'airport', '{mapbox,osm}'),
     -- Bundled after the 2026-11-23 indoor audit; listed here so the nightly job keeps their CDN cells fresh.
     ('DEN', 'Denver International Airport', 39.8545, -104.6732, 1300, 'airport', '{osm}'),
