@@ -1465,7 +1465,7 @@ leave-one-out against every OSM-floored gate in the 66 bundled airports:
 | Rule | Right | Wrong | Used |
 |---|---|---|---|
 | 2 gates within 200 m, every OSM-floored gate there on one floor | 1,646 | 6 (99.6%) | yes, `level:inferred=gates` |
-| A terminal outline (`aeroway=terminal` / `building=terminal`) holding 3+ OSM-floored gates, all on one floor, and no other outline over the gate disagreeing | 740 | 3 (99.6%) | yes, `level:inferred=outline` |
+| A terminal outline (`aeroway=terminal` way) holding 3+ OSM-floored gates, with every OSM-floored gate in every outline over the gate on one floor | 740 | 3 (99.6%) | yes, `level:inferred=outline` |
 | The named, floored shops/rooms within 60 m (3+, one floor) | 542 | 34 (94.1%) | no |
 | Same, stricter (4+ within 40 m, no other floor within 200 m) | 97 | 4 (96.0%) | no |
 
@@ -1494,22 +1494,27 @@ is licensable; mapping the 75 named, unfloored stores' `level` in OSM remains th
 
 ### Stadiums, arenas, convention centres
 
-Stadium and convention-centre outlines (`leisure=stadium`, `building=stadium`,
-`amenity=conference_centre|exhibition_centre`) are now venue outlines, drawn like a mall
-(`IndoorMapParsing.isHall`, `fetch_indoor_venues.is_hall`; the fetch, the app's Overpass query,
-the inventory, the prune and pass 4 all read it; `leisure` is kept in the cells). Probed ~70
-stadiums, arenas, convention centres and remaining big malls. Added (`HALLS`, kind `other`, in
-`KnownVenue.bundled` and the `venues` seed):
+Roofed stadium and convention-centre outlines (`building=stadium`, or `leisure=stadium` /
+`amenity=conference_centre|exhibition_centre` with a `building` tag) are now venue outlines, drawn
+like a mall (`IndoorMapParsing.isHall`, `fetch_indoor_venues.is_hall`; the fetch, the app's
+Overpass query, the inventory, the prune and pass 4 all read it; `leisure` is kept in the cells).
+An open-air `leisure=stadium` (a school's field) is not one, so the app's live query can't turn
+one into a "mall" next to a real venue. Probed ~70 stadiums, arenas, convention centres and
+remaining big malls. Added (`HALLS`, kind `other`, in `KnownVenue.bundled` and the `venues` seed):
 
-| Venue | Shops + food | Other named | Floors |
-|---|---|---|---|
-| Capital One Arena | 5 | — | B3, B2, B1, 0, 1 |
-| Fenway Park | 5 | 2 | B1, 1, 2, 5 |
+| Venue | Shops + food | Floors |
+|---|---|---|
+| Capital One Arena | 5 | B3, B2, B1, 0, 1 |
 
-Fetched and dropped (no named place on a floor after the bundle's filter): Allegiant Stadium,
-Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena. Left out: Madison Square Garden,
-Barclays Center and TD Garden, built over Penn Station, Atlantic Terminal and North Station.
-Nothing on floors at SoFi, AT&T, MetLife, Lincoln Financial, Hard Rock, Superdome, Lucas Oil, NRG,
-State Farm, Citi Field, Dodger Stadium, T-Mobile Park. Convention centres: the ones with floored
-places (Moscone, Seattle, San Diego) have `building=yes` outlines only, so nothing to anchor them.
-No remaining mall passed section 10's bar. Venues 164 → 166.
+Fetched and dropped: Fenway Park (5 stores on B1–5, but its outline is open-air, with no
+`building`), Allegiant Stadium, Lumen Field, U.S. Bank Stadium, Ball Arena and Climate Pledge
+Arena (no named place on a floor after the bundle's filter: the probe's counts were seat sections
+and suites). Left out: Madison Square Garden, Barclays Center and TD Garden, built over Penn
+Station, Atlantic Terminal and North Station. Nothing on floors at SoFi, AT&T, MetLife, Lincoln
+Financial, Hard Rock, Superdome, Lucas Oil, NRG, State Farm, Citi Field, Dodger Stadium, T-Mobile
+Park. Convention centres: the ones with floored places (Moscone, Seattle, San Diego) have
+`building=yes` outlines only. No remaining mall passed section 10's bar. Venues 164 → 165.
+
+**On the next refetch**, existing venues next to a roofed stadium or convention centre gain it as
+an outline (the query asks for them everywhere). Diff the existing venues' counts then; none of
+the cells refetched here changed another venue's places.

@@ -443,10 +443,8 @@ struct KnownVenue: Equatable {
                    center: CLLocationCoordinate2D(latitude: 42.3663, longitude: -71.0621), radius: 190, kind: .station),
         KnownVenue(name: "Back Bay Station", shortName: "Back Bay",
                    center: CLLocationCoordinate2D(latitude: 42.3474, longitude: -71.0753), radius: 140, kind: .station),
-        // Arenas whose concourses OSM maps inside (fetch_indoor_venues.HALLS).
+        // An arena whose concourses OSM maps inside (fetch_indoor_venues.HALLS).
         KnownVenue(name: "Capital One Arena", shortName: "Capital One Arena",
                    center: CLLocationCoordinate2D(latitude: 38.8981, longitude: -77.0210), radius: 150, kind: .other),
-        KnownVenue(name: "Fenway Park", shortName: "Fenway Park",
-                   center: CLLocationCoordinate2D(latitude: 42.3464, longitude: -71.0972), radius: 190, kind: .other),
     ]
 }

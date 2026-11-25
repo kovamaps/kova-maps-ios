@@ -178,11 +178,13 @@ enum IndoorMapParsing {
             || ["train_station", "transportation"].contains(tags["building"] ?? ""))
     }
 
-    /// A stadium, arena or convention centre: drawn like a mall, its concourse stands and
-    /// eateries its tenants (`fetch_indoor_venues.is_hall`).
+    /// A roofed stadium, arena or convention centre: drawn like a mall, its concourse stands and
+    /// eateries its tenants (`fetch_indoor_venues.is_hall`). A `leisure=stadium` with no
+    /// `building` (a school's open-air field) is not one.
     static func isHall(_ tags: [String: String]) -> Bool {
-        tags["leisure"] == "stadium" || tags["building"] == "stadium"
-            || ["conference_centre", "exhibition_centre"].contains(tags["amenity"] ?? "")
+        if tags["building"] == "stadium" { return true }
+        guard tags["building"] != nil else { return false }
+        return tags["leisure"] == "stadium" || ["conference_centre", "exhibition_centre"].contains(tags["amenity"] ?? "")
     }
 
     /// A shop or amenity the public can't use: a tower's staff café on the 64th floor (1 WTC,
