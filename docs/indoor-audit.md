@@ -1518,3 +1518,30 @@ Park. Convention centres: the ones with floored places (Moscone, Seattle, San Di
 **On the next refetch**, existing venues next to a roofed stadium or convention centre gain it as
 an outline (the query asks for them everywhere). Diff the existing venues' counts then; none of
 the cells refetched here changed another venue's places.
+
+## 13. Rhode Island and Massachusetts (2026-11-25, branch `data/ri-ma`)
+
+Every candidate was probed in Geofabrik's 2026-11-24 RI and MA extracts (Overpass was down)
+for elements with a `level`, named places on floors and their outlines. Only venues with real
+floors qualify (section 11), so none of these was added:
+
+| Candidate | Elements with `level` | Named places on floors | Verdict |
+|---|---|---|---|
+| Providence Station | 0 | 0 | No indoor data |
+| T.F. Green / PVD | 0 | 0 (21 shops with no floor) | No indoor data |
+| RI Convention Center | 2 | 1 | Too little |
+| Amica Mutual Pavilion | 0 | 0 | No indoor data |
+| Copley Place | 192 | 14 (0: 11, 1: 1, B1: 2) | Already inside Prudential Center's box and circle (410 m), so its cells are bundled and shown there; a separate circle would split the venue |
+| Natick Mall | 1 | 1 (35 shops with no floor) | Too little |
+| Burlington Mall | 8 | 8, all on `0` of a 2-storey outline | One floor only, under the 20-store bar |
+| Square One Mall | 0 | 0 | No indoor data |
+| Northshore Mall | 0 | 0 | No indoor data |
+| Worcester (ORH) | 0 | 0 | No indoor data |
+| Gillette Stadium | 0 | 0 | No stadium outline with floors |
+
+The listed venues were refreshed (`--refresh`, enrich, prune; `indoor_inventory --check`: 165
+venues, 0 problems). Changes: Providence Place and North Station gained an outline (1 → 2);
+South Station food 7 → 8 (1 unit named from Overture), rooms 17 → 16; BOS rooms 52 → 51; Back Bay
+rooms 24 → 23. Prune dropped B1 at BOS, B1 and 3 at South Station, B2 at North Station and B1/0 on
+one Prudential outline (no named place). BOS was listed in the app but missing from
+`public.venues`; it is now in `schema.sql`.

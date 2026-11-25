@@ -239,6 +239,7 @@ insert into public.venues (short_name, name, latitude, longitude, radius_m, kind
     ('ORD', 'O''Hare International Airport', 41.9742, -87.9073, 2500, 'airport', '{mapbox,osm}'),
     ('DFW', 'Dallas Fort Worth International Airport', 32.8998, -97.0403, 3000, 'airport', '{mapbox,osm}'),
     ('MIA', 'Miami International Airport', 25.7959, -80.2870, 2000, 'airport', '{mapbox,osm}'),
+    ('BOS', 'Boston Logan International Airport', 42.3650, -71.0230, 1300, 'airport', '{osm}'),
     ('TPA', 'Tampa International Airport', 27.9755, -82.5332, 1800, 'airport', '{mapbox,osm}'),
     -- Bundled after the 2026-11-23 indoor audit; listed here so the nightly job keeps their CDN cells fresh.
     ('DEN', 'Denver International Airport', 39.8545, -104.6732, 1300, 'airport', '{osm}'),
