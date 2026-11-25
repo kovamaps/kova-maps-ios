@@ -17,7 +17,7 @@ struct KnownVenue: Equatable {
 
     var kind: Kind = .other
 
-    enum Kind: String {
+    enum Kind: String, CaseIterable {
         case airport, station, mall, other
     }
 

@@ -63,6 +63,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     let phase: Phase
     /// A place drawn by another marker (the directory's pick): not named twice.
     var hiddenID: String? = nil
+    /// The map is tilted: the floor's units rise as short walls and the venue's slab as a block.
+    var is3D = false
     var onSelect: @MainActor @Sendable (String) -> Void = { _ in }
 
     var body: some MapboxMaps.MapContent {
@@ -82,6 +84,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
 
         planLayers(set: "a", level: phase.front ? phase.current : phase.previous, shown: phase.front)
         planLayers(set: "b", level: phase.front ? phase.previous : phase.current, shown: !phase.front)
+        extrusionLayers
+        dotLayer
 
         // Places: icon and name, by zoom tier. A place's icon stays when its name doesn't fit.
         // Mapbox places the topmost layer's symbols first, so the tiers go least wanted first:
@@ -107,6 +111,15 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
 
     // MARK: Stepping inside
 
+    /// The plan comes in while you zoom, as Apple's does, rather than switching on: it's mounted
+    /// from about zoom 15.6 (`IndoorViewModel.maxCameraDistance`) and fully drawn by 16.4.
+    static let fadeIn: (start: Double, end: Double) = (15.6, 16.4)
+
+    /// `value` once zoomed in, fading from nothing across `fadeIn`.
+    static func zoomFade(_ value: Double) -> Exp {
+        Exp(.interpolate) { Exp(.linear); Exp(.zoom); fadeIn.start; 0; fadeIn.end; value }
+    }
+
     /// Under the plan: the world outside dimmed, then the slab's shadow (a near, firm one and a
     /// far, soft one, offset down the screen as if lit from above).
     @MapboxMaps.MapContentBuilder
@@ -125,17 +138,38 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             FillLayer(id: "\(prefix)-shadow-\(shadow.name)", source: "\(prefix)-venue")
                 .filter(Exp(.eq) { Exp(.get) { "role" }; "slab" })
                 .fillColor(UIColor.black)
-                .fillOpacity(shadow.opacity)
+                .fillOpacity(Self.zoomFade(shadow.opacity))
                 .fillTranslate(x: shadow.x, y: shadow.y)
                 .fillTranslateAnchor(.viewport)
                 .slot(.top)
         }
-        // The floor itself, opaque and never faded: only the shadows' offset edge shows, and a
-        // floor change's cross-fade blends over the floor, not over the black of the shadow.
+        // The floor itself, opaque once in (it fades in only with the zoom): only the shadows'
+        // offset edge shows, and a floor change's cross-fade blends over the floor, not over the
+        // black of the shadow.
         FillLayer(id: "\(prefix)-slab", source: "\(prefix)-venue")
             .filter(Exp(.eq) { Exp(.get) { "role" }; "slab" })
             .fillColor(Exp(.toColor) { dark ? IndoorPlanPalette.dark.footprint : IndoorPlanPalette.light.footprint })
+            .fillOpacity(Self.zoomFade(1))
             .fillEmissiveStrength(1)
+            .slot(.top)
+        // Tilted, the venue stands as a block from afar and settles to a slab's edge as you step
+        // in. Under the plan: flat layers after it paint over its top, so the floor shows on it.
+        let rise = StyleTransition(duration: Self.riseDuration, delay: 0)
+        FillExtrusionLayer(id: "\(prefix)-block", source: "\(prefix)-venue")
+            .filter(Exp(.eq) { Exp(.get) { "role" }; "slab" })
+            .fillExtrusionColor(Exp(.toColor) { dark ? IndoorPlanPalette.dark.footprint : IndoorPlanPalette.light.footprint })
+            .fillExtrusionHeight(Exp(.interpolate) {
+                Exp(.linear); Exp(.zoom)
+                Self.fadeIn.start; is3D ? Self.blockMetres : 0
+                Self.fadeIn.end + 0.4; is3D ? Self.slabMetres : 0
+            })
+            .fillExtrusionHeightTransition(rise)
+            .fillExtrusionBase(0)
+            .fillExtrusionOpacity(0.92)
+            // Hidden, not just transparent, when flat: a layer at zero opacity gets no tile
+            // buckets, so tilting a map opened flat drew nothing until new tiles loaded.
+            .shown(is3D)
+            .fillExtrusionEmissiveStrength(0.6)
             .slot(.top)
     }
 
@@ -151,7 +185,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             .filter(Exp(.all) { Self.onFloor(level); Exp(.eq) { Exp(.geometryType); "Polygon" } })
             .fillSortKey(Exp(.get) { "order" })
             .fillColor(Exp(.toColor) { Exp(.get) { "fill" } })
-            .fillOpacity(opacity)
+            .fillOpacity(Self.zoomFade(opacity))
             .fillOpacityTransition(fade)
             // Unlit, like the route line: Standard's night lighting turns a floor plan near black.
             .fillEmissiveStrength(1)
@@ -168,7 +202,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 17; Exp(.product) { Exp(.get) { "width" }; 0.9 }
                 20; Exp(.product) { Exp(.get) { "width" }; 1.7 }
             })
-            .lineOpacity(opacity)
+            .lineOpacity(Self.zoomFade(opacity))
             .lineOpacityTransition(fade)
             .lineCap(.round)
             .lineJoin(.round)
@@ -188,10 +222,68 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             .circleStrokeColor(Exp(.toColor) { Exp(.get) { "unitStroke" } })
             .circleStrokeWidth(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 16; 0.6; 19; 1.4 })
             // Soft, so neighbouring shopfronts read as a row rather than a pile.
-            .circleOpacity(opacity * 0.45)
+            .circleOpacity(Self.zoomFade(opacity * 0.45))
             .circleOpacityTransition(fade)
-            .circleStrokeOpacity(opacity * 0.9)
+            .circleStrokeOpacity(Self.zoomFade(opacity * 0.9))
             .circleStrokeOpacityTransition(fade)
+            .circlePitchAlignment(.map)
+            .circleEmissiveStrength(1)
+            .slot(.top)
+    }
+
+    // MARK: 3D
+
+    /// How tall the floor's unit walls stand when tilted: short, so the floor reads as a cut-away
+    /// rather than a stack of boxes hiding the places.
+    static let unitWallMetres = 3.0
+    /// The venue as a block when tilted and zoomed out, settling to a slab's edge as you step in.
+    static let blockMetres = 14.0, slabMetres = 1.2
+    /// How long the walls take to rise or settle when the map tilts or flattens.
+    static let riseDuration: TimeInterval = 0.35
+
+    /// The floor's units as short walls, drawn only while tilted: hidden on a flat map, which
+    /// pays nothing for them. Only the floor shown (not the one fading
+    /// out) rises.
+    @MapboxMaps.MapContentBuilder
+    private var extrusionLayers: some MapboxMaps.MapContent {
+        let prefix = content.prefix
+        let rise = StyleTransition(duration: Self.riseDuration, delay: 0)
+        FillExtrusionLayer(id: "\(prefix)-walls", source: "\(prefix)-shapes")
+            .filter(Exp(.all) {
+                Self.onFloor(phase.current)
+                Exp(.eq) { Exp(.geometryType); "Polygon" }
+                Exp(.eq) { Exp(.get) { "order" }; 3 }
+            })
+            .fillExtrusionColor(Exp(.toColor) { Exp(.get) { "fill" } })
+            .fillExtrusionHeight(is3D ? Self.unitWallMetres : 0)
+            .fillExtrusionHeightTransition(rise)
+            .fillExtrusionOpacity(0.9)
+            // Hidden, not just transparent, when flat: a layer at zero opacity gets no tile
+            // buckets, so tilting a map opened flat drew nothing until new tiles loaded.
+            .shown(is3D)
+            .fillExtrusionEmissiveStrength(0.7)
+            .slot(.top)
+    }
+
+    /// Apple's small coloured dot for a place whose icon has no room yet. Under the icons: once a
+    /// place's icon is placed it covers its dot, so only the unnamed ones show as dots.
+    private var dotLayer: CircleLayer {
+        let prefix = content.prefix
+        var filter = Exp(.all) {
+            Exp(.eq) { Exp(.get) { "gate" }; false }
+            Self.onFloor(phase.current)
+        }
+        if let hiddenID {
+            filter = Exp(.all) { filter; Exp(.neq) { Exp(.get) { "id" }; hiddenID } }
+        }
+        return CircleLayer(id: "\(prefix)-dots", source: "\(prefix)-places")
+            .filter(filter)
+            .circleColor(Exp(.toColor) { Exp(.get) { "dot" } })
+            .circleRadius(Exp(.interpolate) { Exp(.linear); Exp(.zoom); 15.6; 2; 18; 3.5 })
+            .circleStrokeColor(content.isDark ? UIColor(white: 0.1, alpha: 0.6) : UIColor.white)
+            .circleStrokeWidth(0.8)
+            .circleOpacity(Self.zoomFade(1))
+            .circleStrokeOpacity(Self.zoomFade(1))
             .circlePitchAlignment(.map)
             .circleEmissiveStrength(1)
             .slot(.top)
@@ -501,6 +593,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 "unit": .boolean(ownsDisc),
                 "unitFill": .string(tint.fill),
                 "unitStroke": .string(tint.stroke),
+                "dot": .string(Self.hex(UIColor(IndoorPOIStyle.color(for: poi.category)))),
             ]
             places.append(place)
         }
@@ -546,6 +639,12 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             return slab
         }
         return [mask] + slabs
+    }
+
+    nonisolated static func hex(_ colour: UIColor) -> String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        colour.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return String(format: "#%02X%02X%02X", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
     }
 
     /// Positive when the ring runs counter-clockwise (longitude across, latitude up).

@@ -178,6 +178,11 @@ struct MapScreen: View {
     @State private var airportIndoor = MapboxIndoorViewModel()
     /// The buildings in Mapbox's last indoor report (see `reportMapboxCoverage`).
     @State private var mapboxStructures: [MapboxIndoorStructure] = []
+    /// The zoomed-out "Look Inside" labels (`IndoorLookInsideLayer`), rebuilt only when the
+    /// venues or Mapbox's terminals change, so the map's source isn't re-sent every pass.
+    @State private var lookInsideSpots: [IndoorLookInsideLayer.Spot] = []
+    /// The floor list is open: Apple's floor banner shows along the bottom.
+    @State private var isFloorListOpen = false
     @State private var venueArrival = VenueArrival()
     @State private var airportFloorFollower = DeviceFloorFollower()
     @State private var venueFloorFollower = DeviceFloorFollower()
@@ -1357,6 +1362,9 @@ struct MapScreen: View {
         // root is where SwiftUI reads this from; the sheet carries its own copy below.
         .horizontalStatusBarOnDuo(wantsHorizontalStatusBar)
         .task { await VenueDirectory.shared.refreshIfNeeded() }
+        .task(id: LookInsideInputs(venues: VenueDirectory.shared.venues, structures: mapboxStructures)) {
+            lookInsideSpots = IndoorLookInsideLayer.spots(venues: VenueDirectory.shared.venues, structures: mapboxStructures)
+        }
         .onChange(of: airportIndoor.visibleFloorIDs, initial: true) { _, floorIDs in
             indoor.mapboxFloorsChanged(to: floorIDs)
             if indoor.mapboxStructureCenters != nil { reportMapboxCoverage() }
@@ -1405,7 +1413,16 @@ struct MapScreen: View {
         // Coloured for the map's light (Profile → Map Light), not the phone's appearance: a dark
         // plan on a Day map (or the reverse) read as grey on grey.
         let dark = mapLook.drawsDark(in: colorScheme)
-        MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: dark)
+        MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: dark, is3D: is3D)
+        if !navigationViewModel.isActive, !directionsViewModel.isActive {
+            // A venue from afar: its name and a blue "Look Inside"; a tap steps inside.
+            IndoorLookInsideLayer(spots: lookInsideSpots, isDark: dark) { coordinate in
+                Haptics.tap()
+                isCameraUserControlled = true
+                trackingMode = .off
+                flyCamera(to: coordinate, distance: 650)
+            }
+        }
         // Our floor plan, a mall's places and an airport's ground places stay mounted (empty when
         // not drawn): adding and removing layers re-lays every label, and the venue now comes and
         // goes mid-pinch. Every floor is in the plan's source; the floor shown is a filter, so a
@@ -1415,7 +1432,7 @@ struct MapScreen: View {
         IndoorPlanLayers(content: indoor.drawsOwnFloorPlan && !navigationViewModel.isActive
                                       ? indoor.planContent(isDark: dark)
                                       : .empty(prefix: IndoorViewModel.planPrefix, isDark: dark),
-                         phase: indoor.planPhase, hiddenID: directoryPick?.id) { id in selectIndoorPlace(id) }
+                         phase: indoor.planPhase, hiddenID: directoryPick?.id, is3D: is3D) { id in selectIndoorPlace(id) }
         // A mall, a district, a park: no floor plan, so its places are named on the map.
         IndoorPlanLayers(content: drawsVenuePlaces ? indoor.venuePlacesContent(isDark: dark)
                                                    : .empty(prefix: IndoorViewModel.venuePrefix, isDark: dark),
@@ -2861,10 +2878,10 @@ struct MapScreen: View {
                             // The floors of the plan that's drawn: ours when it draws (a terminal
                             // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
                             if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
-                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
+                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel) { isFloorListOpen = $0 }
                                     .transition(.scale.combined(with: .opacity))
                             } else if airportIndoor.levels.count > 1 {
-                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel)
+                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel) { isFloorListOpen = $0 }
                                     .transition(.scale.combined(with: .opacity))
                             }
                             ClearMapButton {
@@ -2878,15 +2895,6 @@ struct MapScreen: View {
                     }
                     .padding(.bottom, Self.creditsClearance)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-                if let venue = indoor.browseTitle, visibleMapHeight >= 300 {
-                    IndoorBrowseButton(venueName: venue) {
-                        Haptics.tap()
-                        isShowingVenueDirectory = true
-                    }
-                    .padding(.leading, 8)
-                    .padding(.bottom, Self.creditsClearance)
-                    .transition(.scale.combined(with: .opacity))
                 }
                 Spacer()
                 GlassEffectContainer(spacing: 12) {
@@ -2919,8 +2927,10 @@ struct MapScreen: View {
                     }
                 }
             }
+            .overlay(alignment: .bottom) { browsePill(hidden: false) }
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
             .padding(.bottom, 12)
+            floorBanner
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)
@@ -2943,10 +2953,10 @@ struct MapScreen: View {
                             // The floors of the plan that's drawn: ours when it draws (a terminal
                             // Mapbox doesn't map, even with a mapped one nearby), else Mapbox's.
                             if indoor.drawsOwnFloorPlan, indoor.levels.count > 1 {
-                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel)
+                                IndoorFloorButton(levels: indoor.levels, selected: $indoor.selectedLevel) { isFloorListOpen = $0 }
                                     .transition(.scale.combined(with: .opacity))
                             } else if airportIndoor.levels.count > 1 {
-                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel)
+                                IndoorFloorButton(levels: airportIndoor.levels, selected: $airportIndoor.pickedLevel) { isFloorListOpen = $0 }
                                     .transition(.scale.combined(with: .opacity))
                             }
                             ClearMapButton {
@@ -2965,15 +2975,6 @@ struct MapScreen: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
-                if let venue = indoor.browseTitle, !navigationViewModel.isActive, visibleMapHeight >= 300 {
-                    IndoorBrowseButton(venueName: venue) {
-                        Haptics.tap()
-                        isShowingVenueDirectory = true
-                    }
-                    .padding(.leading, 8)
-                    .padding(.bottom, Self.creditsClearance)
-                    .transition(.scale.combined(with: .opacity))
-                }
 
                 Spacer()
 
@@ -3013,6 +3014,7 @@ struct MapScreen: View {
                 // rail, which covered them; step left of whatever the rail reserves.
                 .clearsReservedRegions()
             }
+            .overlay(alignment: .bottom) { browsePill(hidden: navigationViewModel.isActive) }
             // The unfolded panel's corners are deeply rounded and its edge sits right at the
             // bezel; controls at the usual 12 pt hug the corner.
             .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
@@ -3022,9 +3024,45 @@ struct MapScreen: View {
             .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.isShowing)
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.browseTitle)
+            if !navigationViewModel.isActive { floorBanner }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)
+        .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: isFloorListOpen)
+    }
+
+    /// Apple's "Browse <Venue>", centred along the bottom between the control columns.
+    @ViewBuilder
+    private func browsePill(hidden: Bool) -> some View {
+        if let venue = indoor.browseTitle, !hidden, visibleMapHeight >= 300 {
+            IndoorBrowseButton(venueName: venue) {
+                Haptics.tap()
+                isShowingVenueDirectory = true
+            }
+            .padding(.bottom, Self.creditsClearance)
+            .transition(.scale.combined(with: .opacity))
+        }
+    }
+
+    /// While the floor list is open: "Level 3" over the venue's name, as Apple's banner reads.
+    @ViewBuilder
+    private var floorBanner: some View {
+        if isFloorListOpen {
+            let ownPlan = indoor.drawsOwnFloorPlan && indoor.levels.count > 1
+            let level = ownPlan ? indoor.selectedLevel : airportIndoor.pickedLevel
+            let venue = indoor.knownVenue.map { $0.isAirport && $0.shortName != $0.name ? "\($0.name) (\($0.shortName))" : $0.name }
+                ?? indoor.directoryTitle
+            IndoorFloorBanner(level: level, venue: venue)
+                .padding(.horizontal, isWideLayout ? Self.wideCornerInset : 12)
+                .padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    /// What the "Look Inside" labels are built from (`lookInsideSpots`).
+    private struct LookInsideInputs: Equatable {
+        let venues: [KnownVenue]
+        let structures: [MapboxIndoorStructure]
     }
 
     /// The accuracy halo's radius in screen points, or 0 when there's nothing worth drawing.

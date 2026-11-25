@@ -111,6 +111,8 @@ struct DirectoryPickMarker: View {
 struct IndoorFloorButton: View {
     let levels: [IndoorLevel]
     @Binding var selected: Double?
+    /// Told when the list opens and closes, for the floor banner (`IndoorFloorBanner`).
+    var onExpandedChange: (Bool) -> Void = { _ in }
     @State private var isExpanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -119,6 +121,22 @@ struct IndoorFloorButton: View {
     var body: some View {
         Group {
             if isExpanded {
+                VStack(spacing: 6) {
+                // Apple's X over the open list closes it without changing floor.
+                Button {
+                    Haptics.tap()
+                    isExpanded = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .accessibilityLabel("Close floors")
+                .accessibilityIdentifier("indoorFloorClose")
                 ScrollView {
                 VStack(spacing: 2) {
                     ForEach(levels.reversed()) { level in
@@ -149,6 +167,7 @@ struct IndoorFloorButton: View {
                 .onScrollPhaseChange { _, _ in listTouches &+= 1 }
                 .padding(4)
                 .glassEffect(.regular, in: Capsule())
+                }
                 .transition(.scale(scale: 0.6, anchor: .bottom).combined(with: .opacity))
             } else {
                 Button {
@@ -187,6 +206,9 @@ struct IndoorFloorButton: View {
         .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: selected)
         // A different venue, or leaving one, shouldn't reopen on a stale list.
         .onChange(of: levels) { _, _ in isExpanded = false }
+        .onChange(of: isExpanded) { _, open in onExpandedChange(open) }
+        // Gone mid-list (zoomed out past the venue): the banner goes with it.
+        .onDisappear { if isExpanded { onExpandedChange(false) } }
         // An open list nobody uses closes again, as Apple's does.
         .task(id: "\(isExpanded)-\(listTouches)") {
             guard isExpanded else { return }
@@ -213,6 +235,36 @@ struct IndoorFloorButton: View {
         Haptics.select()
         stepDirection = direction
         selected = next
+    }
+}
+
+/// Apple's banner while the floor list is open: the floor in words over the venue's name,
+/// "Level 3 / John F. Kennedy International Airport (JFK)".
+struct IndoorFloorBanner: View {
+    let level: Double?
+    let venue: String
+
+    static func title(for level: Double?) -> String {
+        guard let level else { return "Level" }
+        return "Level \(IndoorLevel(value: level).label)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(Self.title(for: level))
+                .font(.system(size: 17, weight: .semibold))
+                .contentTransition(.numericText())
+            Text(venue)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("indoorFloorBanner")
     }
 }
 
