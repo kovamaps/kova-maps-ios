@@ -17,6 +17,24 @@ enum CarPlayTemplateResult {
             Logger.navigation.error("CarPlay template change failed (\(what, privacy: .public)): \(error?.localizedDescription ?? "no reason given", privacy: .public)")
         }
     }
+
+    /// Logs the result, then runs `action` on the main actor.
+    ///
+    /// Built here, outside the main actor, on purpose. A closure written inside the
+    /// main-actor controller is main-actor isolated, and Swift 6 checks that isolation when the
+    /// closure runs: CarPlay does not promise to call template completions on the main thread,
+    /// and one called anywhere else stops the app at that check. The hop is explicit instead.
+    static func then(_ what: String, _ action: @escaping @MainActor @Sendable () -> Void) -> (Bool, Error?) -> Void {
+        { success, error in
+            logged(what)(success, error)
+            Task { @MainActor in action() }
+        }
+    }
+
+    /// For `dismissNavigationAlert`, whose completion carries only whether it went.
+    static func afterDismiss(_ action: @escaping @MainActor @Sendable () -> Void = {}) -> (Bool) -> Void {
+        { _ in Task { @MainActor in action() } }
+    }
 }
 
 /// Everything the car screen does, driving the same engine the phone does.
@@ -76,7 +94,6 @@ final class CarPlayController: NSObject {
     private var sessionTrip = -1
     private var roadNameTrip = -1
     private var shownThen = false
-    private var searchGeneration = 0
     private var isTornDown = false
     private var dashboardObserver: NSObjectProtocol?
     private var flagObserver: NSObjectProtocol?
@@ -117,8 +134,10 @@ final class CarPlayController: NSObject {
     private var shownRouteID: RouteOption.ID?
     /// The driver asked to see the whole route; the map stops following until they tap back.
     private var isShowingOverview = false
-    private var searchCompletion: (([CPListItem]) -> Void)?
-    private var searchResults: [MKMapItem] = []
+    /// The car keyboard's search: debounced, one handler answered per edit.
+    private lazy var search = CarPlaySearch(lookup: CarPlaySearch.mapKitLookup { [weak self] in
+        self?.locationManager.currentLocation
+    })
 
     init(interfaceController: CPInterfaceController, mapViewController: CarPlayMapViewController,
          navigation: NavigationViewModel = .shared) {
@@ -136,10 +155,10 @@ final class CarPlayController: NSObject {
         observeFavorites()
         // Shortcuts from the Dashboard card once the map is the root, so a list pushed for
         // one has something to go on top of.
-        interfaceController.setRootTemplate(mapTemplate, animated: false) { [weak self] done, error in
-            CarPlayTemplateResult.logged("set map")(done, error)
-            Task { @MainActor in self?.observeDashboardShortcuts() }
-        }
+        interfaceController.setRootTemplate(mapTemplate, animated: false,
+                                             completion: CarPlayTemplateResult.then("set map") { [weak self] in
+            self?.observeDashboardShortcuts()
+        })
         // The phone's screen wires up the voice when it's running; plugged into a car with the
         // phone screen never opened, nothing would speak the turns.
         if navigation.onAnnouncement == nil {
@@ -182,6 +201,9 @@ final class CarPlayController: NSObject {
         // The sign comes down on the service's clock too, with no fix to prompt it.
         speedLimits.onExpire = { [weak self] in self?.applySpeedLimit() }
         observeTrip()
+        // Places chosen on the phone from now on; one chosen before the car connected is old news.
+        handledHandoff = CarHandoff.shared.latest?.sequence ?? 0
+        observeHandoff()
         // A trip already under way on the phone when the car connects.
         syncWithTrip()
 
@@ -334,6 +356,31 @@ final class CarPlayController: NSObject {
                 self?.observeTrip()
             }
         }
+    }
+
+    /// Watches places chosen on the phone, so the driver gets the trip there without typing.
+    private func observeHandoff() {
+        withObservationTracking {
+            _ = CarHandoff.shared.latest
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self, !self.isTornDown else { return }
+                self.takeHandoff()
+                self.observeHandoff()
+            }
+        }
+    }
+
+    private var handledHandoff = 0
+
+    private func takeHandoff() {
+        guard let place = CarHandoff.shared.latest, place.sequence > handledHandoff else { return }
+        handledHandoff = place.sequence
+        // A drive under way is not replaced by a place browsed on the phone. One the phone
+        // starts arrives through the shared trip instead (`syncWithTrip`).
+        guard navigationSession == nil, RemoteFlags.allows(.carPlay) else { return }
+        dashboardWait?.cancel()
+        previewTrip(to: place.coordinate, named: place.name)
     }
 
     private func syncWithTrip() {
@@ -553,6 +600,7 @@ final class CarPlayController: NSObject {
         speedLimits.onExpire = nil
         CameraAlertCenter.shared.onNewAlert[ownerToken] = nil
         arrivalTask?.cancel()
+        search.cancel()
     }
 
     /// Directions the way the phone asks for them: the same service, the driver's toll and
@@ -896,14 +944,12 @@ final class CarPlayController: NSObject {
         // CarPlay may refuse to show two at once.
         let isToll = alert.camera.type.isToll
         if mapTemplate.currentNavigationAlert != nil {
-            mapTemplate.dismissNavigationAlert(animated: false) { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, !self.isTornDown, self.navigationSession != nil,
-                          !isToll || RemoteFlags.allows(.tollTrafficCameras) else { return }
-                    self.mapTemplate.present(navigationAlert: banner, animated: true)
-                    self.presentedTollBanner = isToll ? banner : nil
-                }
-            }
+            mapTemplate.dismissNavigationAlert(animated: false, completion: CarPlayTemplateResult.afterDismiss { [weak self] in
+                guard let self, !self.isTornDown, self.navigationSession != nil,
+                      !isToll || RemoteFlags.allows(.tollTrafficCameras) else { return }
+                self.mapTemplate.present(navigationAlert: banner, animated: true)
+                self.presentedTollBanner = isToll ? banner : nil
+            })
         } else {
             mapTemplate.present(navigationAlert: banner, animated: true)
             presentedTollBanner = isToll ? banner : nil
@@ -916,7 +962,7 @@ final class CarPlayController: NSObject {
         guard !isTornDown, !RemoteFlags.allows(.tollTrafficCameras), let banner = presentedTollBanner else { return }
         presentedTollBanner = nil
         guard mapTemplate.currentNavigationAlert === banner else { return }
-        mapTemplate.dismissNavigationAlert(animated: true) { _ in }
+        mapTemplate.dismissNavigationAlert(animated: true, completion: CarPlayTemplateResult.afterDismiss())
     }
 
     private func presentAlert(_ message: String) {
@@ -1173,7 +1219,7 @@ final class CarPlayController: NSObject {
             CameraAlertCenter.shared.clear()
             NavigationNotificationService.shared.clear()
         }
-        if mapTemplate.currentNavigationAlert != nil { mapTemplate.dismissNavigationAlert(animated: false) { _ in } }
+        if mapTemplate.currentNavigationAlert != nil { mapTemplate.dismissNavigationAlert(animated: false, completion: CarPlayTemplateResult.afterDismiss()) }
         navigationSession = nil
         setTripTracking(false)
         activeTrip = nil
@@ -1253,44 +1299,8 @@ extension CarPlayController: CPSearchTemplateDelegate {
         updatedSearchText searchText: String,
         completionHandler: @escaping ([CPListItem]) -> Void
     ) {
-        // Every edit makes earlier searches stale, cleared text included: counted after this
-        // check, deleting back to one letter let the search before it refill the list.
-        searchGeneration += 1
-        let generation = searchGeneration
-        guard searchText.count >= 2 else {
-            searchResults = []
-            completionHandler([])
-            return
-        }
-        // Only the latest search fills the list; an earlier one that answers late hands back
-        // what is showing now.
-        Task { [weak self] in
-            guard let self else { return completionHandler([]) }
-            let request = MKLocalSearch.Request()
-            request.naturalLanguageQuery = searchText
-            if let location = self.locationManager.currentLocation {
-                request.region = MKCoordinateRegion(
-                    center: location.coordinate, latitudinalMeters: 30_000, longitudinalMeters: 30_000
-                )
-            }
-            let response = try? await MKLocalSearch(request: request).start()
-            guard generation == self.searchGeneration, !self.isTornDown else {
-                return completionHandler(self.searchResults.map(Self.searchRow))
-            }
-            // CarPlay caps how many rows a car will show while moving, so this is trimmed here
-            // rather than handing over a list the system silently truncates.
-            let items = Array((response?.mapItems ?? []).prefix(12))
-            self.searchResults = items
-            // Each row carries the place it stands for. Matched back by name, two branches of
-            // one chain both led to whichever came first.
-            completionHandler(items.map(Self.searchRow))
-        }
-    }
-
-    private static func searchRow(_ item: MKMapItem) -> CPListItem {
-        let row = CPListItem(text: item.name ?? "Place", detailText: item.placemark.title)
-        row.userInfo = item
-        return row
+        guard !isTornDown else { return completionHandler([]) }
+        search.update(text: searchText, completion: completionHandler)
     }
 
     func searchTemplate(
@@ -1298,12 +1308,24 @@ extension CarPlayController: CPSearchTemplateDelegate {
         selectedResult item: CPListItem,
         completionHandler: @escaping () -> Void
     ) {
-        if let match = item.userInfo as? MKMapItem ?? searchResults.first(where: { $0.name == item.text }) {
-            interfaceController.popToRootTemplate(animated: true) { [weak self] _, _ in
-                self?.previewTrip(to: match)
-            }
-        }
+        // Answered first and once, whatever happens next.
         completionHandler()
+        let match = search.place(for: item)
+        // Any search still out is answered and dropped: the search screen is going.
+        search.cancel()
+        guard let match, !isTornDown else { return }
+        recents.add(SearchResult(mapItem: match))
+        // The preview pops the search off itself once its route is in. Build 82 popped here
+        // too, from a main-actor closure CarPlay may call off the main thread.
+        previewTrip(to: match)
+    }
+
+    /// The keyboard's Search key: the first result, if there is one, as Apple's car map does.
+    func searchTemplateSearchButtonPressed(_ searchTemplate: CPSearchTemplate) {
+        guard !isTornDown, let first = search.results.first else { return }
+        search.cancel()
+        recents.add(SearchResult(mapItem: first))
+        previewTrip(to: first)
     }
 }
 
