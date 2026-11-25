@@ -1449,3 +1449,67 @@ together). Calling `enrich_cells` per venue is not safe for points: its points a
 venue is last), and venues run one at a time can strip each other's. Its Overture cache
 key (release and box) also needs a schema version: cached rows have no address column, so no
 address-based points would appear until the release changes.
+
+## 12. More mapping (2026-11-24, branch `indoor/more-mapping`)
+
+OSM and Overture only (section 8's licence allow-list); nothing from Apple Maps was looked up or
+stored. Airport-published terminal maps were not used: none of the ones checked earlier
+(sections 9 and 11) publishes terms that allow bundling.
+
+### Gate floors: two more rules
+
+Pass 2 of `indoor_enrich.py` gains two fallbacks, used only when the strict vote (3 gates within
+120 m) says nothing, and both read only OSM's own gate levels. Every rule was tested
+leave-one-out against every OSM-floored gate in the 66 bundled airports:
+
+| Rule | Right | Wrong | Used |
+|---|---|---|---|
+| 2 gates within 200 m, every OSM-floored gate there on one floor | 1,646 | 6 (99.6%) | yes, `level:inferred=gates` |
+| A terminal outline (`aeroway=terminal` / `building=terminal`) holding 3+ OSM-floored gates, all on one floor, and no other outline over the gate disagreeing | 740 | 3 (99.6%) | yes, `level:inferred=outline` |
+| The named, floored shops/rooms within 60 m (3+, one floor) | 542 | 34 (94.1%) | no |
+| Same, stricter (4+ within 40 m, no other floor within 200 m) | 97 | 4 (96.0%) | no |
+
+The shops rule fails where gates sit a floor below the concourse shops (HOU, MSP, JFK), so it isn't
+used. The wrong answers of the used rules are the known suspects (DEN C31, RSW D9, SNA, SFO).
+
+Gates with a floor, all airports: 2,786 → 2,885 (of 4,401). Changed: IAH 26 → 63, PHL 43 → 55,
+JFK 91 → 101, AUS 4 → 11, BWI 18 → 22, SFO 108 → 112, PDX 48 → 53, MCI 35 → 40, SMF 30 → 34,
+BNA 40 → 43, ATL, BOS, LAS +2, ORD, SJU +1.
+
+**Still zero**: LGA, MIA, FLL, MDW, PIT, MSY, CVG, OAK, SAT, STL, MKE, ONT. No gate there has an
+OSM level, so no gate-based rule can start, and the shops rule isn't accurate enough. The fix is
+upstream: tag a few gates' `level` in OSM and both rules fill the rest.
+
+### CVG, OAK, SAT
+
+Queried again: at OAK the only named things with a floor are the jet bridges ("Jetway"), at SAT
+nothing, at CVG only unnamed rooms and corridors (pruned, section 9's rule). Overture places have no
+floor. No licensable source gives these three floors with named places; they stay without floor
+buttons.
+
+### Aventura
+
+Refetched from OSM: no upstream edits, the same 23 stores (5 units named, 10 points). Nothing new
+is licensable; mapping the 75 named, unfloored stores' `level` in OSM remains the way.
+
+### Stadiums, arenas, convention centres
+
+Stadium and convention-centre outlines (`leisure=stadium`, `building=stadium`,
+`amenity=conference_centre|exhibition_centre`) are now venue outlines, drawn like a mall
+(`IndoorMapParsing.isHall`, `fetch_indoor_venues.is_hall`; the fetch, the app's Overpass query,
+the inventory, the prune and pass 4 all read it; `leisure` is kept in the cells). Probed ~70
+stadiums, arenas, convention centres and remaining big malls. Added (`HALLS`, kind `other`, in
+`KnownVenue.bundled` and the `venues` seed):
+
+| Venue | Shops + food | Other named | Floors |
+|---|---|---|---|
+| Capital One Arena | 5 | — | B3, B2, B1, 0, 1 |
+| Fenway Park | 5 | 2 | B1, 1, 2, 5 |
+
+Fetched and dropped (no named place on a floor after the bundle's filter): Allegiant Stadium,
+Lumen Field, U.S. Bank Stadium, Ball Arena, Climate Pledge Arena. Left out: Madison Square Garden,
+Barclays Center and TD Garden, built over Penn Station, Atlantic Terminal and North Station.
+Nothing on floors at SoFi, AT&T, MetLife, Lincoln Financial, Hard Rock, Superdome, Lucas Oil, NRG,
+State Farm, Citi Field, Dodger Stadium, T-Mobile Park. Convention centres: the ones with floored
+places (Moscone, Seattle, San Diego) have `building=yes` outlines only, so nothing to anchor them.
+No remaining mall passed section 10's bar. Venues 164 → 166.

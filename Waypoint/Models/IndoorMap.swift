@@ -174,8 +174,15 @@ enum IndoorMapParsing {
     /// The building a venue's plan is drawn in: an airport terminal, a station or transport hall,
     /// or a shopping mall (`shop=mall`, so a mall gets its own floors and floor switching).
     static func isVenueOutline(_ tags: [String: String]) -> Bool {
-        tags["indoor"] == nil && (tags["aeroway"] == "terminal" || tags["shop"] == "mall"
+        tags["indoor"] == nil && (tags["aeroway"] == "terminal" || tags["shop"] == "mall" || isHall(tags)
             || ["train_station", "transportation"].contains(tags["building"] ?? ""))
+    }
+
+    /// A stadium, arena or convention centre: drawn like a mall, its concourse stands and
+    /// eateries its tenants (`fetch_indoor_venues.is_hall`).
+    static func isHall(_ tags: [String: String]) -> Bool {
+        tags["leisure"] == "stadium" || tags["building"] == "stadium"
+            || ["conference_centre", "exhibition_centre"].contains(tags["amenity"] ?? "")
     }
 
     /// A shop or amenity the public can't use: a tower's staff café on the 64th floor (1 WTC,
@@ -325,7 +332,7 @@ struct OverpassIndoorResponse: Decodable {
         // outline mustn't count as "inside the terminal" for a train stop).
         if kind == .footprint {
             if tags["aeroway"] == "terminal" { return "terminal" }
-            return tags["shop"] == "mall" ? "mall" : "station"
+            return tags["shop"] == "mall" || IndoorMapParsing.isHall(tags) ? "mall" : "station"
         }
         if kind == .landside || IndoorMapParsing.isIndoorLandside(tags) { return IndoorMapParsing.landside(for: tags)?.rawValue }
         if tags["highway"] == "elevator" { return "elevator" }

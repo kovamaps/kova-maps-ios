@@ -366,6 +366,9 @@ insert into public.venues (short_name, name, latitude, longitude, radius_m, kind
     ('South Station', 'South Station', 42.3507, -71.0555, 280, 'station', '{osm}'),
     ('North Station', 'North Station', 42.3663, -71.0621, 190, 'station', '{osm}'),
     ('Back Bay', 'Back Bay Station', 42.3474, -71.0753, 140, 'station', '{osm}'),
+    -- Arenas whose concourses OSM maps inside (branch indoor/more-mapping).
+    ('Capital One Arena', 'Capital One Arena', 38.8981, -77.0210, 150, 'other', '{osm}'),
+    ('Fenway Park', 'Fenway Park', 42.3464, -71.0972, 190, 'other', '{osm}'),
     -- Florida beyond the three airports Mapbox maps inside: the other airports, the big malls
     -- and the rail stations, in the order the state is being filled in (Orlando and Kissimmee,
     -- Tampa, Miami, Fort Lauderdale and Palm Beach, Jacksonville). Centres and sizes are from

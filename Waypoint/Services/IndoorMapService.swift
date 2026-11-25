@@ -233,7 +233,9 @@ actor IndoorMapService {
         way[highway=steps][level](\(b));node[highway=elevator][level](\(b));nwr[aeroway=gate](\(b));\
         way[aeroway=terminal](\(b));way[building=train_station](\(b));way[building=transportation](\(b));\
         rel[aeroway=terminal](\(b));rel[building=train_station](\(b));rel[building=transportation](\(b));\
-        way[shop=mall](\(b));rel[shop=mall](\(b));
+        way[shop=mall](\(b));rel[shop=mall](\(b));\
+        way[leisure=stadium](\(b));way[building=stadium](\(b));rel[leisure=stadium](\(b));\
+        way[amenity~"^(conference_centre|exhibition_centre)$"](\(b));
         """
         let landside = """
         nwr[amenity~"^(parking|car_rental|taxi|bus_station)$"](\(b));nwr[aeroway=passenger_pickup](\(b));\
