@@ -14,7 +14,7 @@ struct IndoorLookInsideLayer: MapboxMaps.MapContent {
         let coordinate: CLLocationCoordinate2D
 
         static func == (a: Spot, b: Spot) -> Bool {
-            a.id == b.id && a.name == b.name && a.coordinate.latitude == b.coordinate.latitude
+            a.id == b.id && a.name == b.name && a.kind == b.kind && a.coordinate.latitude == b.coordinate.latitude
                 && a.coordinate.longitude == b.coordinate.longitude
         }
     }

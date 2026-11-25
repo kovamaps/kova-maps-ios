@@ -3024,7 +3024,7 @@ struct MapScreen: View {
             .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.isShowing)
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.browseTitle)
-            if !navigationViewModel.isActive { floorBanner }
+            floorBanner
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchViewModel.showSearchHereButton)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isMapRotated)
@@ -3047,7 +3047,7 @@ struct MapScreen: View {
     /// While the floor list is open: "Level 3" over the venue's name, as Apple's banner reads.
     @ViewBuilder
     private var floorBanner: some View {
-        if isFloorListOpen {
+        if isFloorListOpen, !navigationViewModel.isActive {
             let ownPlan = indoor.drawsOwnFloorPlan && indoor.levels.count > 1
             let level = ownPlan ? indoor.selectedLevel : airportIndoor.pickedLevel
             let venue = indoor.knownVenue.map { $0.isAirport && $0.shortName != $0.name ? "\($0.name) (\($0.shortName))" : $0.name }

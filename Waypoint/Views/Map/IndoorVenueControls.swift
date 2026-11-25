@@ -277,6 +277,9 @@ struct IndoorBrowseButton: View {
         Button(action: action) {
             Text("Browse \(Self.shortName(venueName))")
                 .font(.system(size: 15, weight: .semibold))
+                // Centred over the map, outside the control columns' layout: one line, and
+                // `shortName` keeps it under 24 characters, so it never reaches them.
+                .lineLimit(1)
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 16)
                 .frame(height: 44)

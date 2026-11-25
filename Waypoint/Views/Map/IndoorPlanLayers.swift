@@ -236,6 +236,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// How tall the floor's unit walls stand when tilted: short, so the floor reads as a cut-away
     /// rather than a stack of boxes hiding the places.
     static let unitWallMetres = 3.0
+    /// A room, shop or amenity's draw order (`shapeStyle`): the shapes that rise as walls.
+    static let unitOrder = 3.0
     /// The venue as a block when tilted and zoomed out, settling to a slab's edge as you step in.
     static let blockMetres = 14.0, slabMetres = 1.2
     /// How long the walls take to rise or settle when the map tilts or flattens.
@@ -252,7 +254,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             .filter(Exp(.all) {
                 Self.onFloor(phase.current)
                 Exp(.eq) { Exp(.geometryType); "Polygon" }
-                Exp(.eq) { Exp(.get) { "order" }; 3 }
+                Exp(.eq) { Exp(.get) { "order" }; Self.unitOrder }
             })
             .fillExtrusionColor(Exp(.toColor) { Exp(.get) { "fill" } })
             .fillExtrusionHeight(is3D ? Self.unitWallMetres : 0)
@@ -270,7 +272,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     private var dotLayer: CircleLayer {
         let prefix = content.prefix
         var filter = Exp(.all) {
-            Exp(.eq) { Exp(.get) { "gate" }; false }
+            Exp(.eq) { Exp(.coalesce) { Exp(.get) { "gate" }; false }; false }
             Self.onFloor(phase.current)
         }
         if let hiddenID {
@@ -644,6 +646,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     nonisolated static func hex(_ colour: UIColor) -> String {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         colour.getRed(&r, green: &g, blue: &b, alpha: &a)
+        // Extended sRGB can step outside 0...1.
+        (r, g, b) = (min(max(r, 0), 1), min(max(g, 0), 1), min(max(b, 0), 1))
         return String(format: "#%02X%02X%02X", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
     }
 
@@ -699,7 +703,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 : IndoorPOI.category(osmKind: feature.kind, subtype: feature.subtype, name: feature.name, isAirport: isAirport)
             let category = own.flatMap { [.service, .other].contains($0) ? nil : $0 } ?? placeCategory ?? own
             let tint = palette.room(for: category)
-            return ShapeStyle(fill: tint.fill, stroke: tint.stroke, width: 1.2, order: 3)
+            return ShapeStyle(fill: tint.fill, stroke: tint.stroke, width: 1.2, order: unitOrder)
         }
     }
 

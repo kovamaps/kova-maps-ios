@@ -14,6 +14,8 @@ final class DebugPerfSweep {
     static let stepFloor = Notification.Name("WaypointDebugStepFloor")
 
     private static var running: DebugPerfSweep?
+    /// Once per launch: a style reload mustn't run it again.
+    private static var hasRun = false
 
     private var intervals: [CFTimeInterval] = []
     private var last: CFTimeInterval = 0
@@ -23,7 +25,8 @@ final class DebugPerfSweep {
     private var renderMax = 0.0
 
     static func start(on map: MapboxMap) {
-        guard isRequested, running == nil else { return }
+        guard isRequested, !hasRun else { return }
+        hasRun = true
         let sweep = DebugPerfSweep()
         running = sweep
         Task { @MainActor in await sweep.run(on: map) }
