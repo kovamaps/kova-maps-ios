@@ -285,7 +285,7 @@ struct GooglePlacesService {
             if GoogleCallGate.isQuotaError(status: http.statusCode) {
                 // Console quota hit (429 / RESOURCE_EXHAUSTED): stop asking for a while and
                 // let the MapKit fallbacks answer, instead of retrying into the same wall.
-                GoogleCallGate.reportQuotaExceeded()
+                GoogleCallGate.reportQuotaExceeded(.places)
                 throw GooglePlacesError.disabled
             }
             throw GooglePlacesError.requestFailed(http.statusCode)

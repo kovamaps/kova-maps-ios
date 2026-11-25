@@ -25,12 +25,26 @@ final class PlaceDetailViewModel {
         errorMessage = nil
         isLoading = false
         place = known
+        // A shelf or along-route result comes off the Pro-tier Nearby Search, which carries no
+        // rating, hours, phone or Maps link (`GooglePlacesService.nearbyFields`). Show it at
+        // once, then fill those in with the same single Details call a searched card makes.
+        guard known.isFromGoogle, known.googleMapsUri == nil else { return }
+        detailsTask?.cancel()
+        detailsTask = Task { [googleService] in
+            guard let full = try? await googleService.details(placeID: known.id),
+                  !Task.isCancelled, self.place?.id == full.id else { return }
+            self.place = full
+        }
     }
+
+    private var detailsTask: Task<Void, Never>?
 
     func load(for result: SearchResult) async {
         isLoading = true
         errorMessage = nil
         place = nil
+        detailsTask?.cancel()
+        detailsTask = nil
         reviewsTask?.cancel()
         reviewsTask = nil
         defer { isLoading = false }

@@ -774,7 +774,7 @@ final class StubURLProtocol: URLProtocol {
 
     static func session() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [StubURLProtocol.self]
+        configuration.protocolClasses = [StubURLProtocol.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
         return URLSession(configuration: configuration)
     }
 

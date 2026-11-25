@@ -164,6 +164,14 @@ final class SearchViewModel {
     // their own (default-valued) initializers have already run.
     init(categorySearch: (@MainActor ([String], CLLocationCoordinate2D) async throws -> [DetailedPlace])? = nil) {
         self.categorySearch = categorySearch ?? { types, coordinate in
+            // Category chips are a list of names and pins, so Apple answers them for free.
+            // Opening one still builds the full Google card (photos, rating, reviews, hours)
+            // through `PlaceDetailViewModel.load`. Google's Pro Nearby Search only steps in
+            // when Apple finds nothing — rural areas, odd categories.
+            let apple = (try? await ApplePlacesService().searchNearby(
+                includedTypes: types, coordinate: coordinate, radius: 5000, maxResults: 20
+            )) ?? []
+            if !apple.isEmpty || Task.isCancelled { return apple }
             let service = GooglePlacesService()
             let places = try await service.searchNearby(
                 includedTypes: types, coordinate: coordinate, radius: 5000, maxResults: 20

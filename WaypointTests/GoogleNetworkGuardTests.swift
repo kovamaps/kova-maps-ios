@@ -12,8 +12,21 @@ final class GoogleNetworkGuardTests: XCTestCase {
         XCTAssertEqual(BlockGoogleURLProtocol.reset().count, 2, "both requests stopped in-process")
     }
 
+    func testCustomProtocolListsKeepTheGuard() throws {
+        let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        for file in try FileManager.default.contentsOfDirectory(atPath: dir.path) where file.hasSuffix(".swift") && !file.hasPrefix("GoogleNetworkGuard") {
+            let text = try String(contentsOf: dir.appendingPathComponent(file), encoding: .utf8)
+            for line in text.split(separator: "\n") where line.contains(".protocolClasses = ") && !line.contains("BlockGoogleURLProtocol") {
+                XCTFail("\(file): replaces protocolClasses and drops the Google guard: \(line)")
+            }
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [URLProtocol.self] + (config.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
+        // Fixtures answer first; the guard catches whatever they let through.
+        XCTAssertTrue(config.protocolClasses?.last == BlockGoogleURLProtocol.self)
+    }
+
     func testAppGateRefusesInTests() async {
-        XCTAssertFalse(GoogleCallGate.isOpen)
         XCTAssertThrowsError(try GoogleCallGate.spend(.details))
         // Through the real service with a key set: must fail before any request is made.
         BlockGoogleURLProtocol.reset()
@@ -41,6 +54,15 @@ final class GoogleCallGateTests: XCTestCase {
         XCTAssertFalse(GoogleCallGate.allows(environment: release, config: .init(enabled: true, dailyBudget: 5), usedToday: 5))
     }
 
+    func testPhotosHaveTheirOwnBudget() {
+        let config = RemoteConfig.GoogleSpend(enabled: true, dailyBudget: 300, dailyPhotoBudget: 800)
+        XCTAssertTrue(GoogleCallGate.allows(environment: release, config: config, bucket: .photos, usedToday: 500))
+        XCTAssertFalse(GoogleCallGate.allows(environment: release, config: config, bucket: .data, usedToday: 500))
+        XCTAssertFalse(GoogleCallGate.allows(environment: release, config: config, bucket: .photos, usedToday: 800))
+        XCTAssertEqual(GoogleCallGate.Kind.transitRoute.api, .routes)
+        XCTAssertEqual(GoogleCallGate.Kind.photo.api, .places)
+    }
+
     func testKillSwitchRefuses() {
         XCTAssertFalse(GoogleCallGate.allows(environment: release, config: .init(enabled: false), usedToday: 0))
     }
@@ -63,9 +85,9 @@ final class GoogleCallGateTests: XCTestCase {
     }
 
     func testRemoteConfigParsesGoogleRow() throws {
-        let rows = #"[{"key":"google","value":{"enabled":false,"daily_budget":40}}]"#
+        let rows = #"[{"key":"google","value":{"enabled":false,"daily_budget":40,"daily_photo_budget":90}}]"#
         let config = try XCTUnwrap(RemoteConfig.parse(Data(rows.utf8)))
-        XCTAssertEqual(config.googleSpendOrDefault, .init(enabled: false, dailyBudget: 40))
+        XCTAssertEqual(config.googleSpendOrDefault, .init(enabled: false, dailyBudget: 40, dailyPhotoBudget: 90))
         let bad = try XCTUnwrap(RemoteConfig.parse(Data(#"[{"key":"google","value":{"daily_budget":0}}]"#.utf8)))
         XCTAssertEqual(bad.googleSpendOrDefault, .init(), "a bad budget keeps the default and stays on")
         XCTAssertNil(try XCTUnwrap(RemoteConfig.parse(Data("[]".utf8))).googleSpend)

@@ -111,6 +111,9 @@ struct PlaceDetailContent: View {
                                 if near { viewModel.loadReviews() }
                             }
 
+                        if !place.isFromGoogle {
+                            appleCardPrompt
+                        }
                         aboutSection(place)
                         ratingsSection(place)
                         goodToKnowSection(place)
@@ -137,6 +140,7 @@ struct PlaceDetailContent: View {
                                     .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 14))
                             }
                             .buttonStyle(.plain)
+                            appleCardPrompt
                             Text(errorMessage)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
@@ -417,6 +421,38 @@ struct PlaceDetailContent: View {
         }
     }
 
+    /// Shown when the card is built from Apple's data instead of Google's (Google unreachable,
+    /// paused by `GoogleCallGate`, or no Google match): MapKit's own place card has Apple's
+    /// photos, ratings and hours, so the user is one tap from them rather than left with a
+    /// name and a phone number.
+    private var appleCardPrompt: some View {
+        Button {
+            Task { await showAppleCard() }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "apple.logo")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Photos, ratings and hours")
+                        .font(.subheadline.weight(.semibold))
+                    Text(isResolvingAppleCard ? "Loading…" : "View in Apple Maps")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal)
+        .padding(.top, 16)
+        .accessibilityHint("Opens Apple's place card")
+    }
+
     /// Resolves and presents Apple's card for this place.
     ///
     /// The pin the rest of the card is built from is usually synthetic — a name and a coordinate
@@ -638,7 +674,12 @@ struct PlaceDetailContent: View {
                 // Reads only photos already on the device (no billed fetch of its own), so it's
                 // rerun as the showcase is swiped and more photos arrive.
                 menuPhotoNames = Set(await MenuPhotoDetector.shared.menuPhotoNames(placeID: place.id, photos: candidates))
-                for await _ in NotificationCenter.default.notifications(named: GooglePhotoLoader.didLoad) {
+                let urls = Set(candidates.map(\.url))
+                for await loaded in NotificationCenter.default.notifications(named: GooglePhotoLoader.didLoad) {
+                    // Only this place's photos (at any width the detector would accept).
+                    guard let url = loaded.object as? URL,
+                          urls.contains(url) || candidates.contains(where: { GooglePhotoLoader.largerVariants(of: $0.url).contains(url) })
+                    else { continue }
                     menuPhotoNames = Set(await MenuPhotoDetector.shared.menuPhotoNames(placeID: place.id, photos: candidates))
                 }
             }

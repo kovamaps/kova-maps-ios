@@ -8,6 +8,10 @@ import XCTest
 /// It intercepts every request to `*.googleapis.com` / `maps.google.com` made through
 /// `URLSession.shared` or any session built from `.default` / `.ephemeral` configurations,
 /// answers it with an error without touching the network, and fails the test that made it.
+/// A test that sets its own `protocolClasses` must keep the guard after its fixture
+/// (`[Fixture.self] + (config.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }`),
+/// so a fixture answers what it stubs and anything it lets through still can't reach Google.
+/// `GoogleNetworkGuardTests.testCustomProtocolListsKeepTheGuard` enforces it.
 @objc(GoogleNetworkGuard)
 final class GoogleNetworkGuard: NSObject, XCTestObservation {
     override init() {
@@ -17,19 +21,24 @@ final class GoogleNetworkGuard: NSObject, XCTestObservation {
         XCTestObservationCenter.shared.addTestObserver(self)
     }
 
-    func testCaseWillStart(_ testCase: XCTestCase) {
-        BlockGoogleURLProtocol.reset()
-    }
-
+    /// Hits are not cleared when a test starts: one that lands late (an un-awaited task from
+    /// the previous test) is blamed on whichever test is running, and still counted below.
     func testCaseDidFinish(_ testCase: XCTestCase) {
         let hits = BlockGoogleURLProtocol.reset()
+        // The guard's own self-test makes its probe requests on purpose.
         guard !hits.isEmpty, !testCase.name.contains("GoogleNetworkGuardTests") else { return }
+        BlockGoogleURLProtocol.addUnexpected(hits.count)
         testCase.record(XCTIssue(type: .assertionFailure,
                                  compactDescription: "Live Google call attempted: \(hits.joined(separator: ", "))"))
     }
 
+    /// Backstop for a failure recorded too late to stick to its test: the run itself fails.
     func testBundleDidFinish(_ testBundle: Bundle) {
-        print("GoogleNetworkGuard: total blocked Google requests = \(BlockGoogleURLProtocol.total)")
+        let unexpected = BlockGoogleURLProtocol.unexpectedTotal + BlockGoogleURLProtocol.reset().count
+        print("GoogleNetworkGuard: blocked Google requests total=\(BlockGoogleURLProtocol.total) unexpected=\(unexpected)")
+        if unexpected > 0 {
+            fatalError("GoogleNetworkGuard: \(unexpected) live Google request(s) attempted during tests")
+        }
     }
 
     private static func swizzleConfigurations() {
@@ -62,7 +71,12 @@ extension URLSessionConfiguration {
 final class BlockGoogleURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var hits: [String] = []
-    nonisolated(unsafe) private(set) static var total = 0
+    nonisolated(unsafe) private static var _total = 0
+    nonisolated(unsafe) private static var _unexpected = 0
+
+    static var total: Int { lock.lock(); defer { lock.unlock() }; return _total }
+    static var unexpectedTotal: Int { lock.lock(); defer { lock.unlock() }; return _unexpected }
+    static func addUnexpected(_ n: Int) { lock.lock(); _unexpected += n; lock.unlock() }
 
     static func isGoogle(_ url: URL?) -> Bool {
         guard let host = url?.host?.lowercased() else { return false }
@@ -83,7 +97,7 @@ final class BlockGoogleURLProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         Self.lock.lock()
         Self.hits.append("\(request.url?.host ?? "")\(request.url?.path ?? "")")
-        Self.total += 1
+        Self._total += 1
         Self.lock.unlock()
         client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
     }

@@ -12,7 +12,7 @@ final class OfflineURLProtocol: URLProtocol {
 
     static var session: URLSession {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [OfflineURLProtocol.self]
+        configuration.protocolClasses = [OfflineURLProtocol.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
         return URLSession(configuration: configuration)
     }
 }

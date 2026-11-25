@@ -62,9 +62,17 @@ final class AroundMeViewModel {
             isLoading = true
             defer { isLoading = false }
             do {
-                var places = try await service.searchNearby(
+                // A list of names and pins: Apple answers it for free, and opening a result
+                // still builds the full Google card. Google's Pro Nearby Search is the fallback
+                // when Apple has nothing here.
+                var places = (try? await ApplePlacesService().searchNearby(
                     includedTypes: category.includedTypes, coordinate: coordinate, radius: 8000, maxResults: 10
-                )
+                )) ?? []
+                if places.isEmpty, !Task.isCancelled {
+                    places = try await service.searchNearby(
+                        includedTypes: category.includedTypes, coordinate: coordinate, radius: 8000, maxResults: 10
+                    )
+                }
                 // Rural areas: widen once to Google's 50 km maximum rather than showing nothing.
                 if places.isEmpty, !Task.isCancelled {
                     places = try await service.searchNearby(

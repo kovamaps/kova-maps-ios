@@ -176,11 +176,16 @@ struct RemoteConfig: Codable, Equatable, Sendable {
     }
 
     /// Tower's Google Maps Platform spend controls (`app_config` key `google`):
-    /// `{"enabled": true, "daily_budget": 300}`. `enabled: false` is the kill switch; the
-    /// budget is billed calls per device per local day. See `GoogleCallGate`.
+    /// `{"enabled": true, "daily_budget": 300, "daily_photo_budget": 800}`. `enabled: false` is
+    /// the kill switch; the budgets are billed calls per device per local day. See `GoogleCallGate`.
     struct GoogleSpend: Codable, Equatable, Sendable {
         var enabled = true
         var dailyBudget = GoogleCallGate.defaultDailyBudget
+        var dailyPhotoBudget = GoogleCallGate.defaultDailyPhotoBudget
+
+        func budget(for bucket: GoogleCallGate.Bucket) -> Int {
+            bucket == .photos ? dailyPhotoBudget : dailyBudget
+        }
     }
 
     /// Nil when Tower sends no `google` row (and in configs cached by older builds).
@@ -276,6 +281,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
                     // A missing, zero-or-less or non-number budget keeps the default: a typo
                     // in Tower must not switch Google off for everyone.
                     if let budget = (v["daily_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyBudget = budget }
+                    if let budget = (v["daily_photo_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyPhotoBudget = budget }
                     config.googleSpend = spend
                 }
             case "announcement":

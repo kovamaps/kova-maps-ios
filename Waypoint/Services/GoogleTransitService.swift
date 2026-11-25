@@ -79,7 +79,7 @@ struct GoogleTransitService {
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         if GoogleCallGate.isQuotaError(status: status) {
-            GoogleCallGate.reportQuotaExceeded()
+            GoogleCallGate.reportQuotaExceeded(.routes)
             throw GooglePlacesError.disabled
         }
         guard (200..<300).contains(status) else {

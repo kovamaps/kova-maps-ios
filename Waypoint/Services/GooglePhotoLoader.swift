@@ -5,8 +5,8 @@ import UIKit
 enum GooglePhotoLoader {
     private static let inFlight = InFlight<UIImage?>()
 
-    /// Posted (main thread) after a photo comes off the network, so cache-only readers such as
-    /// `MenuPhotoDetector` can look again.
+    /// Posted (main thread) after a photo comes off the network, with its URL as the object, so
+    /// cache-only readers such as `MenuPhotoDetector` can look again.
     static let didLoad = Notification.Name("GooglePhotoLoaderDidLoad")
 
     /// The photo from the cache, or nil if it isn't there. Costs nothing.
@@ -33,14 +33,14 @@ enum GooglePhotoLoader {
             GoogleAPIRequest.authorize(&request)
             guard let (data, response) = try? await URLSession.shared.data(for: request) else { return nil }
             if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
-                if GoogleCallGate.isQuotaError(status: status) { GoogleCallGate.reportQuotaExceeded() }
+                if GoogleCallGate.isQuotaError(status: status) { GoogleCallGate.reportQuotaExceeded(.places) }
                 return nil
             }
             guard let image = UIImage(data: data) else { return nil }
             // The decoded copy the cache produces: the raw `UIImage(data:)` would defer the
             // bitmap decode to the main thread at draw time.
             let ready = await PhotoCache.shared.store(data, image: image, for: url, startedAt: generation)
-            await MainActor.run { NotificationCenter.default.post(name: didLoad, object: nil) }
+            await MainActor.run { NotificationCenter.default.post(name: didLoad, object: url) }
             return ready
         }
     }

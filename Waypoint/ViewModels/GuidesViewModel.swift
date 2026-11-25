@@ -85,7 +85,7 @@ final class GuidesViewModel {
             return Guide(
                 id: theme.id,
                 title: theme.title,
-                subtitle: "\(ranked.count) top-rated nearby",
+                subtitle: "\(ranked.count) popular nearby",
                 symbol: theme.symbol,
                 places: ranked
             )

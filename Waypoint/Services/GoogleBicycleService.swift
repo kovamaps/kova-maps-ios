@@ -89,7 +89,7 @@ struct GoogleBicycleService {
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         if GoogleCallGate.isQuotaError(status: status) {
-            GoogleCallGate.reportQuotaExceeded()
+            GoogleCallGate.reportQuotaExceeded(.routes)
             throw GooglePlacesError.disabled
         }
         if status == 403 { throw BicycleRoutingError.apiNotEnabled }

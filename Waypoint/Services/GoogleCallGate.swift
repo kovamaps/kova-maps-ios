@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Synchronization
 
 /// The one place every billed Google Maps Platform request asks before it goes out.
@@ -9,8 +10,10 @@ import Synchronization
 ///   `KOVA_ENABLE_GOOGLE=1` — dev runs were most of the bill;
 /// - `KOVA_DISABLE_GOOGLE=1`, `-KovaDisableGoogle YES`, or any `-WaypointDebug…` launch flag is set;
 /// - Tower's `google.enabled` is false (the remote kill switch);
-/// - this device has already spent `google.daily_budget` billed calls today;
-/// - Google answered 429 (a Cloud Console quota) within the last hour.
+/// - this device has already spent today's budget for that kind of call (`google.daily_budget`
+///   for data calls, `google.daily_photo_budget` for photos — separate, so a day of browsing
+///   photos can't take place cards or transit away);
+/// - that API (Places or Routes) answered 429 (a Cloud Console quota) within the last hour.
 ///
 /// A "no" throws `GooglePlacesError.disabled`, which every caller already treats like Google
 /// being unreachable: the shelves, search-along-route and place cards fall back to MapKit, and
@@ -19,12 +22,26 @@ import Synchronization
 enum GoogleCallGate {
     enum Kind: String, CaseIterable, Sendable {
         case textSearch, details, reviews, nearby, photo, transitRoute, bicycleRoute
+
+        /// Which daily allowance this call draws on.
+        var bucket: Bucket { self == .photo ? .photos : .data }
+        /// Which Cloud Console API (and so which quota) it hits.
+        var api: API {
+            switch self {
+            case .transitRoute, .bicycleRoute: .routes
+            case .textSearch, .details, .reviews, .nearby, .photo: .places
+            }
+        }
     }
 
-    /// Calls allowed per device per local day when Tower doesn't say. A heavy real user opens
-    /// ~15 cards and ~60 photos a day; this leaves headroom while capping a runaway loop at
-    /// roughly $10/device/day worst case.
+    enum Bucket: String, Sendable { case data, photos }
+    enum API: String, Sendable { case places, routes }
+
+    /// Data calls (details, nearby, routes) per device per local day when Tower doesn't say.
+    /// A heavy real user opens ~15 cards and a few dozen shelf searches a day.
     static let defaultDailyBudget = 300
+    /// Photo requests per device per local day. A cold home screen in a new area is ~50.
+    static let defaultDailyPhotoBudget = 800
 
     struct Environment: Sendable {
         var isRunningTests: Bool
@@ -44,7 +61,6 @@ enum GoogleCallGate {
                 || env["XCTestConfigurationFilePath"] != nil
                 || env["XCTestSessionIdentifier"] != nil
                 || env["XCTestBundlePath"] != nil
-                // UI-test runs launch the app as its own process; they all pass debug flags or this.
                 || args.contains("-KovaUITesting")
             let disabled = env["KOVA_DISABLE_GOOGLE"] == "1"
                 || UserDefaults.standard.bool(forKey: "KovaDisableGoogle")
@@ -57,32 +73,33 @@ enum GoogleCallGate {
     private static let environment = Environment.current
 
     /// Pure decision, for tests.
-    static func allows(environment: Environment, config: RemoteConfig.GoogleSpend, usedToday: Int) -> Bool {
+    static func allows(environment: Environment, config: RemoteConfig.GoogleSpend,
+                       bucket: Bucket = .data, usedToday: Int) -> Bool {
         if environment.isRunningTests || environment.forceDisabled { return false }
         if environment.isDebugBuild && !environment.forceEnabled { return false }
         guard config.enabled else { return false }
-        return usedToday < config.dailyBudget
-    }
-
-    /// Whether Google may be called at all right now (no spend recorded). For deciding up front
-    /// whether to even build a photo URL.
-    static var isOpen: Bool {
-        !isPausedForQuota && allows(environment: environment, config: RemoteFlags.config.googleSpendOrDefault,
-               usedToday: counter.withLock { $0.used(on: today()) })
+        return usedToday < config.budget(for: bucket)
     }
 
     /// Checks and spends one call of the budget. Throws `.disabled` when the call may not go.
     static func spend(_ kind: Kind) throws {
+        if isPaused(kind.api) { throw GooglePlacesError.disabled }
         let config = RemoteFlags.config.googleSpendOrDefault
         let env = environment
-        if isPausedForQuota { throw GooglePlacesError.disabled }
-        let ok = counter.withLock { state -> Bool in
+        let bucket = kind.bucket
+        let (ok, used) = counters.withLock { state -> (Bool, Int) in
             let day = today()
-            guard allows(environment: env, config: config, usedToday: state.used(on: day)) else { return false }
-            state.record(on: day)
-            return true
+            let used = state[bucket, default: Counter()].used(on: day)
+            guard allows(environment: env, config: config, bucket: bucket, usedToday: used) else { return (false, used) }
+            state[bucket, default: Counter()].record(on: day, bucket: bucket)
+            return (true, used + 1)
         }
-        guard ok else { throw GooglePlacesError.disabled }
+        guard ok else {
+            if used >= config.budget(for: bucket), used > 0 {
+                Logger.googleGate.notice("Daily Google \(bucket.rawValue, privacy: .public) budget reached (\(used, privacy: .public)); using free fallbacks")
+            }
+            throw GooglePlacesError.disabled
+        }
     }
 
     // MARK: - Quota errors
@@ -90,45 +107,55 @@ enum GoogleCallGate {
     /// Google's answer when a Cloud Console quota is used up: 429 RESOURCE_EXHAUSTED.
     static func isQuotaError(status: Int) -> Bool { status == 429 }
 
-    /// How long to stay off Google after a quota error. Console quotas reset at midnight
+    /// How long to stay off an API after a quota error. Console quotas reset at midnight
     /// Pacific; an hour keeps a quota-capped day from turning into a retry storm while still
     /// picking back up the same day if the cap was per-minute.
     static let quotaBackoff: TimeInterval = 3600
-    private static let pausedUntilKey = "googleCallGate.pausedUntil"
-    private static let pausedUntil = Mutex(UserDefaults.standard.double(forKey: pausedUntilKey))
+    private static func pauseKey(_ api: API) -> String { "googleCallGate.pausedUntil.\(api.rawValue)" }
+    private static let pausedUntil = Mutex<[API: Double]>([
+        .places: UserDefaults.standard.double(forKey: pauseKey(.places)),
+        .routes: UserDefaults.standard.double(forKey: pauseKey(.routes)),
+    ])
 
-    static func reportQuotaExceeded(now: Date = Date()) {
+    /// Pauses only the API that ran out: a Routes quota leaves place cards alone, and vice versa.
+    static func reportQuotaExceeded(_ api: API, now: Date = Date()) {
         let until = now.addingTimeInterval(quotaBackoff).timeIntervalSince1970
-        pausedUntil.withLock { $0 = until }
-        UserDefaults.standard.set(until, forKey: pausedUntilKey)
+        pausedUntil.withLock { $0[api] = until }
+        UserDefaults.standard.set(until, forKey: pauseKey(api))
+        Logger.googleGate.notice("Google \(api.rawValue, privacy: .public) quota exhausted (429); pausing for an hour")
     }
 
-    private static var isPausedForQuota: Bool {
-        Date().timeIntervalSince1970 < pausedUntil.withLock { $0 }
+    private static func isPaused(_ api: API) -> Bool {
+        Date().timeIntervalSince1970 < pausedUntil.withLock { $0[api] ?? 0 }
     }
 
-    // MARK: - Per-device daily counter
+    // MARK: - Per-device daily counters
 
     private struct Counter {
-        var day: String
-        var count: Int
+        var day = ""
+        var count = 0
         func used(on d: String) -> Int { d == day ? count : 0 }
-        mutating func record(on d: String) {
+        mutating func record(on d: String, bucket: Bucket) {
             if d != day { day = d; count = 0 }
             count += 1
-            UserDefaults.standard.set(day, forKey: GoogleCallGate.dayKey)
-            UserDefaults.standard.set(count, forKey: GoogleCallGate.countKey)
+            UserDefaults.standard.set(day, forKey: GoogleCallGate.dayKey(bucket))
+            UserDefaults.standard.set(count, forKey: GoogleCallGate.countKey(bucket))
         }
     }
 
-    private static let dayKey = "googleCallGate.day"
-    private static let countKey = "googleCallGate.count"
-    private static let counter = Mutex(Counter(
-        day: UserDefaults.standard.string(forKey: dayKey) ?? "",
-        count: UserDefaults.standard.integer(forKey: countKey)))
+    private static func dayKey(_ b: Bucket) -> String { "googleCallGate.day.\(b.rawValue)" }
+    private static func countKey(_ b: Bucket) -> String { "googleCallGate.count.\(b.rawValue)" }
+    private static let counters = Mutex<[Bucket: Counter]>(Dictionary(uniqueKeysWithValues: [Bucket.data, .photos].map {
+        ($0, Counter(day: UserDefaults.standard.string(forKey: dayKey($0)) ?? "",
+                     count: UserDefaults.standard.integer(forKey: countKey($0))))
+    }))
 
     private static func today() -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: Date())
         return "\(c.year ?? 0)-\(c.month ?? 0)-\(c.day ?? 0)"
     }
+}
+
+extension Logger {
+    static let googleGate = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.danielguzman.waypoint", category: "google-gate")
 }

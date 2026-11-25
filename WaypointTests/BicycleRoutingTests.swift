@@ -97,7 +97,7 @@ final class BicycleRoutingTests: XCTestCase {
 
     private func service() -> GoogleBicycleService {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [StubbedURLProtocol.self]
+        configuration.protocolClasses = [StubbedURLProtocol.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
         return GoogleBicycleService(apiKey: "test-key", session: URLSession(configuration: configuration), gated: false)
     }
 
