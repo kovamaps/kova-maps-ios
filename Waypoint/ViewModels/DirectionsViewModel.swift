@@ -166,6 +166,8 @@ final class DirectionsViewModel {
         }
         self.destination = destination
         self.origin = origin
+        // Directions asked for on the phone: the car screen previews the same trip.
+        CarHandoff.shared.post(name: destination.name ?? "Destination", coordinate: destination.placemark.coordinate)
         scheduleCalculation()
     }
 

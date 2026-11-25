@@ -9,7 +9,10 @@ final class SearchViewModel {
         didSet { completerService.updateQuery(queryText) }
     }
 
-    private(set) var selectedResult: SearchResult?
+    private(set) var selectedResult: SearchResult? {
+        // Chosen on the phone with the car connected: the car offers the trip there too.
+        didSet { if let selectedResult { CarHandoff.shared.post(name: selectedResult.title, coordinate: selectedResult.coordinate) } }
+    }
     private(set) var isSearching = false
     private(set) var errorMessage: String?
     
