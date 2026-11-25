@@ -436,6 +436,17 @@ struct MapScreen: View {
             guard newValue != nil else { return }
             Task { await handlePendingIntent() }
         }
+        #if DEBUG
+        // `-WaypointPerfSweep`: the sweep steps a floor the way the floor button does.
+        .onReceive(NotificationCenter.default.publisher(for: DebugPerfSweep.stepFloor)) { note in
+            let step = note.object as? Int ?? 1
+            if indoor.drawsOwnFloorPlan, let next = IndoorFloorButton.neighbour(of: indoor.selectedLevel, in: indoor.levels, step: step) {
+                indoor.selectedLevel = next
+            } else if let next = IndoorFloorButton.neighbour(of: airportIndoor.pickedLevel, in: airportIndoor.levels, step: step) {
+                airportIndoor.pickedLevel = next
+            }
+        }
+        #endif
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
             // Profile → Map Light writes the same key the map-modes card does; follow it without
             // a relaunch. Only assigned when it differs so the style isn't reloaded on every save.

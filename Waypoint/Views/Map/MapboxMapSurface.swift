@@ -366,6 +366,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 MapboxGreenLayers.sync(on: map, cover: greenery)
                 MapboxExtraBuildingLayers.sync(on: map, buildings: extraBuildings)
                 syncWideRoads(on: map)
+                #if DEBUG
+                DebugPerfSweep.start(on: map)
+                #endif
             }
             // Hold more decoded tiles in memory than the default screen-sized budget, so
             // zooming back out or swinging the map around after a fold/unfold redraws
