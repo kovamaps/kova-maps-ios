@@ -57,6 +57,8 @@ final class CarPlaySearch {
             return
         }
         pending = completion
+        // The rows on show belong to the old text; the Search key must not pick from them.
+        results = []
         let debounce = self.debounce
         task = Task { [weak self] in
             try? await Task.sleep(for: debounce)

@@ -365,13 +365,20 @@ final class CarPlayController: NSObject {
         } onChange: { [weak self] in
             Task { @MainActor in
                 guard let self, !self.isTornDown else { return }
-                self.takeHandoff()
                 self.observeHandoff()
+                // Tapping through results on the phone settles on one before the car is told.
+                self.handoffWait?.cancel()
+                self.handoffWait = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    guard !Task.isCancelled, let self, !self.isTornDown else { return }
+                    self.takeHandoff()
+                }
             }
         }
     }
 
     private var handledHandoff = 0
+    private var handoffWait: Task<Void, Never>?
 
     private func takeHandoff() {
         guard let place = CarHandoff.shared.latest, place.sequence > handledHandoff else { return }
@@ -379,6 +386,8 @@ final class CarPlayController: NSObject {
         // A drive under way is not replaced by a place browsed on the phone. One the phone
         // starts arrives through the shared trip instead (`syncWithTrip`).
         guard navigationSession == nil, RemoteFlags.allows(.carPlay) else { return }
+        // The driver is busy on the car (search, a list, an alert): leave the screen alone.
+        guard interfaceController.templates.count <= 1, interfaceController.presentedTemplate == nil else { return }
         dashboardWait?.cancel()
         previewTrip(to: place.coordinate, named: place.name)
     }
@@ -578,6 +587,7 @@ final class CarPlayController: NSObject {
         trackingTask = nil
         locationManager.stop()
         isTornDown = true
+        handoffWait?.cancel()
         dashboardWait?.cancel()
         if let dashboardObserver { NotificationCenter.default.removeObserver(dashboardObserver) }
         if let flagObserver { NotificationCenter.default.removeObserver(flagObserver) }
