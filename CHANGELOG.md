@@ -6,6 +6,11 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 
+## [1.0.0] build 83 - 2026-11-25
+- CarPlay: fixed a crash when typing an address on the car keyboard; search waits for a pause in typing and the Search key previews the top result.
+- CarPlay: places you pick or route to on your phone show up on the car screen with a Go button, and phone searches appear in CarPlay Recents.
+- Widgets and Live Activities: old trips no longer linger after you arrive.
+
 ## [1.0.0] build 82 - 2026-11-25
 - Lower Google costs: photos load as you view them, cheaper nearby search, Apple-first category lists, a per-device daily limit and a remote off switch.
 - Indoor maps closer to Apple Maps: "Look Inside" labels, a floor list with a close button, zoom fade-in, 3D walls and dots for unlabelled places.
