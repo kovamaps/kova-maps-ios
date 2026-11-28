@@ -201,8 +201,10 @@ final class CarPlayController: NSObject {
             // column of four left no room for the speed limit sign above it (2026-11-19).
             let mute = CPBarButton(image: UIImage(systemName: CarScreen.shared.isVoiceMuted
                                                   ? "speaker.slash.fill" : "speaker.wave.2.fill")!) { [weak self] _ in
-                CarScreen.shared.isVoiceMuted.toggle()
-                self?.voice.isMuted = CarScreen.shared.isVoiceMuted
+                // From what the voice really is, so the tap always flips what is heard.
+                let muted = !(self?.voice.isMuted ?? CarScreen.shared.isVoiceMuted)
+                CarScreen.shared.isVoiceMuted = muted
+                self?.voice.isMuted = muted
                 self?.configureButtons()
             }
             // Zoom as on Apple's car map: on top of the automatic zoom, kept for the trip.
@@ -912,6 +914,11 @@ final class CarPlayController: NSObject {
         previewAsk += 1
         setTripTracking(true)
         isShowingOverview = false
+        // The trip starts from Settings' Voice Guidance as it is now, changed on the phone with
+        // the car connected or not: the speaker button and the voice both, before the button is
+        // drawn, so its icon and its first tap agree with what is spoken.
+        CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
+        voice.resetToPreference()
         configureButtons()
         maneuvers = [:]
         shownRouteID = route.id
