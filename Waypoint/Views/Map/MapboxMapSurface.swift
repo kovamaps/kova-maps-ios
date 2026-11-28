@@ -117,6 +117,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @State private var glideDriver = MapboxGlideDriver()
     @State private var cameraReports = MapboxCameraReports()
     @State private var baseMapQuery = MapboxBaseMapQuery()
+    @State private var buildingLookup: Task<Void, Never>?
     /// Bumped when Low Power Mode or the thermal state changes, to redraw with the new budget.
     @State private var powerStateTick = 0
     let position: MapCameraPosition
@@ -244,6 +245,25 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         return true
     }
 
+    private func selectVenue(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
+        guard let item = MapboxTapSelection.venueItem(properties: feature.properties, geometry: feature.geometry)
+        else { return false }
+        onSelectPlace(item)
+        return true
+    }
+
+    /// Looks the building's address up, then opens its card. A second tap drops the first lookup.
+    private func selectBuilding(at coordinate: CLLocationCoordinate2D) {
+        buildingLookup?.cancel()
+        let select = onSelectPlace
+        buildingLookup = Task { @MainActor in
+            let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+            let found = try? await MKReverseGeocodingRequest(location: location)?.mapItems.first
+            guard !Task.isCancelled else { return }
+            select(MapboxTapSelection.buildingItem(at: coordinate, found: found))
+        }
+    }
+
     private static func setTileCache(on map: MapboxMap?, megabytes: UInt64) {
         map?.setTileCacheBudget(size: .megabytes(Int(megabytes)))
     }
@@ -322,6 +342,25 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             TapInteraction(.layer("waypoint-indoor-dots"), action: selectIndoorPlace)
             TapInteraction(.layer("waypoint-indoor-connectors"), action: selectIndoorPlace)
             TapInteraction(.layer("waypoint-indoor-gates"), action: selectIndoorPlace)
+            // Standard's landmark icons (a library, a tower), named as its POIs are.
+            TapInteraction(.standardLandmarkIcons) { landmark, _ in
+                guard let item = MapboxTapSelection.landmarkItem(name: landmark.name, shortName: landmark.shortName,
+                                                                  geometry: landmark.geometry) else { return false }
+                onSelectPlace(item)
+                return true
+            }
+            // Our venue's outline: the mall or station itself. Places and gates drawn over it
+            // are hit first, as they lie on top.
+            ForEvery([IndoorViewModel.planPrefix, IndoorViewModel.venuePrefix], id: \.self) { prefix in
+                TapInteraction(.layer("\(prefix)-slab"), action: selectVenue)
+                TapInteraction(.layer("\(prefix)-block"), action: selectVenue)
+            }
+            // A building: Standard gives it no name, so its card is its address, as Apple's is.
+            TapInteraction(.standardBuildings) { building, _ in
+                guard let at = MapboxBaseMapQuery.anchor(of: building.geometry), CLLocationCoordinate2DIsValid(at) else { return false }
+                selectBuilding(at: at)
+                return true
+            }
         }
         .mapStyle(chosenStyle)
         // Every camera this app sets carries its own padding (`MapboxCameraBridge`, the glide,

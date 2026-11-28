@@ -638,6 +638,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         let slabs = rings.map { ring -> Feature in
             var slab = Feature(geometry: .polygon(Polygon([signedArea(ring) < 0 ? Array(ring.reversed()) : ring])))
             slab.properties = ["role": .string("slab")]
+            // Named so a tap on the venue opens its card (`MapboxTapSelection.venueItem`).
+            if let name = largest?.name { slab.properties?["name"] = .string(name) }
             return slab
         }
         return [mask] + slabs

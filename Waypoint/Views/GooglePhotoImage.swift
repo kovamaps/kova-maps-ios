@@ -40,7 +40,7 @@ struct GooglePhotoImage<Content: View>: View {
             .task(id: LoadKey(url: url, attempt: attempt)) { await load() }
             .onChange(of: url) { failedOffline = false }
             .onChange(of: NetworkMonitor.shared.isConnected) { _, connected in
-                guard connected, failedOffline else { return }
+                guard GooglePhotoRetry.retries(connected: connected, failedOffline: failedOffline) else { return }
                 failedOffline = false
                 attempt += 1
             }
@@ -65,16 +65,26 @@ struct GooglePhotoImage<Content: View>: View {
         // Scrolled away or the card closed: not a failure. The next appearance asks again
         // (and the download, shared by `GooglePhotoLoader`, carries on for it).
         guard !Task.isCancelled else { return }
-        switch outcome {
-        case .image(let ready):
+        if case .image(let ready) = outcome {
             phase = .success(Image(uiImage: ready))
-        case .networkFailure:
-            failedOffline = true
-            phase = .failure
-        case .unavailable:
+        } else {
+            failedOffline = GooglePhotoRetry.waitsForConnection(after: outcome)
             phase = .failure
         }
     }
+}
+
+/// When a failed photo is asked for again.
+enum GooglePhotoRetry {
+    /// Only a load that never got an answer is retried: nothing was billed for it. Google
+    /// refusing, or the day's photo budget being spent, would cost another request for nothing.
+    nonisolated static func waitsForConnection(after outcome: GooglePhotoLoader.Outcome) -> Bool {
+        if case .networkFailure = outcome { return true }
+        return false
+    }
+
+    /// The phone came back online (or reported a change) over a photo that failed offline.
+    nonisolated static func retries(connected: Bool, failedOffline: Bool) -> Bool { connected && failedOffline }
 }
 
 extension GooglePhotoImage {

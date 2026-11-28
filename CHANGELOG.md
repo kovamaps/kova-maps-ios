@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Mapbox map: tapping a landmark icon, a building or a mall or station's outline opens its place card, as on Apple Maps. A building's card is its address.
 - Place card photos: a photo cut short by scrolling or closing the card no longer shows as failed, a photo that failed for want of a connection loads again when the phone is back online, and a photo that can't load shows a photo icon instead of looking like it's still loading.
 - Indoor maps: checked 31 more airports, stations, malls, stadiums and hospitals in the Northeast, Florida and Atlanta for floor plans. None has enough mapped on its floors in open data yet, so none were added; the list is kept in the fetch script.
 - Indoor maps: Denver gate C31 and O'Hare gate L28 now show on the same floor as the gates and shops around them (OpenStreetMap had them one floor off). A new floor check went through every bundled venue; the other gates and stores it flagged were left alone because nothing showed they were wrong.

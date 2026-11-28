@@ -31,6 +31,15 @@ enum GooglePhotoLoader {
         case unavailable
     }
 
+    /// What Google's answer comes to: none at all is a network failure, an HTTP error or bytes
+    /// that aren't an image are unavailable. The image is the raw decode, before the cache.
+    nonisolated static func outcome(of answer: (Data, URLResponse)?) -> Outcome {
+        guard let (data, response) = answer else { return .networkFailure }
+        if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) { return .unavailable }
+        guard let image = UIImage(data: data) else { return .unavailable }
+        return .image(image)
+    }
+
     /// The photo, from the cache or the network, decoded and ready to draw.
     static func image(at url: URL) async -> UIImage? {
         if case .image(let image) = await load(url) { return image }
@@ -48,12 +57,11 @@ enum GooglePhotoLoader {
             let generation = await PhotoCache.shared.generation
             var request = URLRequest(url: url)
             GoogleAPIRequest.authorize(&request)
-            guard let (data, response) = try? await URLSession.shared.data(for: request) else { return .networkFailure }
-            if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) {
-                if GoogleCallGate.isQuotaError(status: status) { GoogleCallGate.reportQuotaExceeded(.places) }
-                return .unavailable
+            let answer = try? await URLSession.shared.data(for: request)
+            if let status = (answer?.1 as? HTTPURLResponse)?.statusCode, GoogleCallGate.isQuotaError(status: status) {
+                GoogleCallGate.reportQuotaExceeded(.places)
             }
-            guard let image = UIImage(data: data) else { return .unavailable }
+            guard case .image(let image) = outcome(of: answer), let data = answer?.0 else { return outcome(of: answer) }
             // The decoded copy the cache produces: the raw `UIImage(data:)` would defer the
             // bitmap decode to the main thread at draw time.
             let ready = await PhotoCache.shared.store(data, image: image, for: url, startedAt: generation)
