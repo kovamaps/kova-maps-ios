@@ -233,10 +233,12 @@ final class DirectionsViewModel {
     func start(destination: MKMapItem, from origin: CLLocation?) {
         // Ride is a hand-off to another app, not a way a trip opens: not a new one, and not one
         // that replaces the destination mid-preview (from Siri, a widget or a search).
-        if mode == .ride { mode = .automobile }
         resetRideCountry()
+        // The destination goes in before the mode change, so the change never schedules a
+        // route to the old one.
         self.destination = destination
         self.origin = origin
+        if mode == .ride { mode = .automobile }
         scheduleCalculation()
     }
 

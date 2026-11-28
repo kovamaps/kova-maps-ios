@@ -5,7 +5,7 @@ permalink: /privacy
 
 # Waypoint Privacy Policy
 
-**Effective date:** [EFFECTIVE DATE]
+**Effective date:** November 28, 2026
 
 Waypoint is a maps and navigation app for iPhone, made by Daniel Lantigua ("I", "me"). This policy explains what information Waypoint uses, where it goes, and the choices you have. The short version:
 
