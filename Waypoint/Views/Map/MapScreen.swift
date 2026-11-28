@@ -783,7 +783,13 @@ struct MapScreen: View {
             }
         }
         .onChange(of: CarScreen.shared.isVoiceMuted) { _, muted in
-            voiceGuidance.isMuted = muted
+            if voiceGuidance.isMuted != muted { voiceGuidance.isMuted = muted }
+        }
+        // And back: `CarScreen.isVoiceMuted` is the trip's one mute state. A trip started on the
+        // phone (reset from Settings) or the phone's speaker button shows on the car's button too,
+        // so its icon and its first tap agree with what is spoken.
+        .onChange(of: voiceGuidance.isMuted) { _, muted in
+            if CarScreen.shared.isVoiceMuted != muted { CarScreen.shared.isVoiceMuted = muted }
         }
         .onChange(of: navigationViewModel.tripGeneration) { _, _ in
             fasterRoute = nil
