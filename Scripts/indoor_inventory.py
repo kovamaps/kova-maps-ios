@@ -8,7 +8,7 @@
     python3 Scripts/indoor_inventory.py --check    # exit 1 on lost coverage (missing cells, outlines)
                                                    # or a floor button with no named place on it
 
-Reads only `Waypoint/Resources/IndoorVenues`. Venues are the areas `fetch_indoor_venues.py`
+Reads only `IndoorCells/` (every cell, bundled or on R2). Venues are the areas `fetch_indoor_venues.py`
 builds (AIRPORTS and MALLS boxes, VENUES points with the radius the app lists them with); a
 bundled cell inside none of them is reported as an orphan.
 

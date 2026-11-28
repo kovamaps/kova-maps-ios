@@ -116,10 +116,23 @@ Where a cell comes from, in order:
 
 1. Memory.
 2. Disk cache, if younger than 14 days.
-3. Bundled in the app: `Resources/IndoorVenues/indoor_<row>_<column>.json`.
-4. CDN: `https://kovamaps.com/indoor/indoor_<row>_<column>.json` (10 s timeout). Built nightly
-   by the `indoor-plans.yml` job in the `waypoint-site` repo for every venue in the table.
-5. Public Overpass servers, as a last resort (they time out under load).
+3. Bundled in the app: `Resources/IndoorVenues/indoor_<row>_<column>.json`, the core only
+   (New York metro and MCO, picked by `Scripts/indoor_bundle_core.py`). Cells the build found
+   empty are not files: their `row_column` names are in `Resources/IndoorEmptyCells.json` and
+   answer as an empty airport-query cell, so Overpass is never asked about them.
+4. R2: `https://tiles.kovamaps.com/indoor/v1/indoor_<row>_<column>.json` (10 s timeout), every
+   cell in `IndoorCells/`, published by `supabase/imports/publish_indoor.py` (uploads only changed
+   files, never deletes). Saved to the disk cache like any download.
+5. CDN: `https://kovamaps.com/indoor/indoor_<row>_<column>.json` (10 s timeout). Built nightly
+   by the `indoor-plans.yml` job in the `waypoint-site` repo for every venue in the table. Builds
+   up to 4 read only this one; keep it.
+6. Public Overpass servers, as a last resort (they time out under load).
+
+`IndoorCells/` (repo root) is the source of truth for every built cell: `fetch_indoor_venues.py`,
+`indoor_enrich.py` and `indoor_prune.py` write there, then `indoor_bundle_core.py` refreshes the
+bundled core. The test target bundles all of `IndoorCells/`, and `IndoorMapService.bundledURL`
+looks in test bundles too, so venue tests cover every cell. After rebuilding cells, publish:
+`set -a; . ~/.kova-import/r2.env; set +a; ~/.kova-import/venv/bin/python supabase/imports/publish_indoor.py`.
 
 The centre cell may hit the network; its eight neighbours load from memory, disk or bundle only.
 A failed load is not cached, and is retried up to 3 times with a growing pause.

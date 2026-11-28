@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Pre-fetches OpenStreetMap indoor data for airports and major venues into the app bundle.
+"""Pre-fetches OpenStreetMap indoor data for airports and major venues into IndoorCells/.
+
+The core cells are then copied into the app bundle (`indoor_bundle_core.py`); publish every cell
+to R2 with `supabase/imports/publish_indoor.py`.
 
 Writes one file per map cell, named and bounded exactly as IndoorMapService requests them, so
 these venues load instantly and offline.
@@ -26,7 +29,7 @@ which roughly halves the bundle against a raw Overpass response.
 import collections, json, math, pathlib, sys, time, urllib.error, urllib.parse, urllib.request
 
 CELL, MARGIN = 0.006, 0.002
-OUT = pathlib.Path(__file__).resolve().parent.parent / "Waypoint/Resources/IndoorVenues"
+OUT = pathlib.Path(__file__).resolve().parent.parent / "IndoorCells"  # all cells; indoor_bundle_core.py picks what ships
 # Public Overpass instances, tried in turn. They are volunteer-run and often busy (504, refused,
 # timeouts), so each round goes through all of them before backing off.
 ENDPOINTS = [
@@ -599,6 +602,9 @@ def main():
         # cell can hold another venue's elements.
         import indoor_prune
         indoor_prune.prune()
+        # The app ships only the core cells; the rest go to R2 (supabase/imports/publish_indoor.py).
+        import indoor_bundle_core
+        indoor_bundle_core.main()
 
 
 if __name__ == "__main__":

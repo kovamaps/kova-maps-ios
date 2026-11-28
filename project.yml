@@ -109,6 +109,10 @@ targets:
     deploymentTarget: "26.0"
     sources:
       - path: WaypointTests
+      # Every indoor cell (the app bundles only the core; the rest is on R2), so the venue tests
+      # check the whole set. Ships in the test bundle only.
+      - path: IndoorCells
+        buildPhase: resources
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

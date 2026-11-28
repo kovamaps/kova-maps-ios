@@ -168,6 +168,10 @@ actor IndoorMapService {
     /// waypoint-site repo runs the same query and publishes the cells), served from GitHub
     /// Pages' CDN: fast, keyless, and not at the mercy of the public Overpass servers.
     static let publishedPlansBaseURL = URL(string: "https://kovamaps.com/indoor/")!
+    /// Every cell `Scripts/fetch_indoor_venues.py` builds (`IndoorCells/`), on Cloudflare R2 via
+    /// `supabase/imports/publish_indoor.py`: the venues no longer bundled come from here first,
+    /// then from the Pages copy above, then Overpass. Older builds read only the Pages copy.
+    static let r2PlansBaseURL = URL(string: "https://tiles.kovamaps.com/indoor/v1/")!
 
     private func fetch(_ cell: Cell, includesLandside: Bool) async -> Fetched? {
         // The CDN copy is returned at once, even at an airport: if it predates the landside query,
@@ -181,7 +185,15 @@ actor IndoorMapService {
     }
 
     private func fetchPublished(_ cell: Cell) async -> Stored? {
-        let url = Self.publishedPlansBaseURL.appendingPathComponent("indoor_\(cell.row)_\(cell.column).json")
+        for base in [Self.r2PlansBaseURL, Self.publishedPlansBaseURL] {
+            if let stored = await fetchPublished(cell, from: base) { return stored }
+            if Task.isCancelled { return nil }
+        }
+        return nil
+    }
+
+    private func fetchPublished(_ cell: Cell, from base: URL) async -> Stored? {
+        let url = base.appendingPathComponent("indoor_\(cell.row)_\(cell.column).json")
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
         guard let (data, response) = try? await session.data(for: request),
@@ -271,9 +283,30 @@ actor IndoorMapService {
         return try? JSONSerialization.data(withJSONObject: top)
     }
 
-    static func stored(_ cell: Cell) -> Stored? {
+    /// The bundled copy of a cell. The app ships only the core venues (`Scripts/indoor_bundle_core.py`);
+    /// a test bundle carries every cell (`IndoorCells/`), so tests see the whole set.
+    nonisolated static func bundledURL(for cell: Cell) -> URL? {
         let name = "indoor_\(cell.row)_\(cell.column)"
-        let bundled = Bundle.main.url(forResource: name, withExtension: "json")
+        if let url = Bundle.main.url(forResource: name, withExtension: "json") { return url }
+        return testBundles.lazy.compactMap { $0.url(forResource: name, withExtension: "json") }.first
+    }
+
+    private nonisolated static let testBundles = Bundle.allBundles.filter { $0.bundlePath.hasSuffix(".xctest") }
+
+    /// Cells the bundle script found empty ("we asked, nothing here"), as "row_column": answered
+    /// from this list rather than shipped as files, so Overpass isn't asked about them again.
+    nonisolated static let emptyCells: Set<String> = {
+        guard let url = Bundle.main.url(forResource: "IndoorEmptyCells", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let names = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return Set(names)
+    }()
+
+    /// The answer an indexed empty cell stands for: an airport-query answer with nothing in it.
+    static let emptyCellData = Data(#"{"version":0.6,"landside":true,"elements":[]}"#.utf8)
+
+    static func stored(_ cell: Cell) -> Stored? {
+        let bundled = bundledURL(for: cell)
         func fresh(_ url: URL?) -> URL? {
             guard let url, let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
                   let modified = attributes[.modificationDate] as? Date,
@@ -296,7 +329,10 @@ actor IndoorMapService {
         let saved = read(fresh(cacheURL(for: cell, answersLandside: false)))
         let bundle = saved == nil || saved?.0.landside != true ? read(bundled) : nil
         let pick = bundle?.0.landside == true && saved?.0.landside != true ? bundle : (saved ?? bundle)
-        guard let (response, data, url) = pick else { return nil }
+        guard let (response, data, url) = pick else {
+            guard emptyCells.contains("\(cell.row)_\(cell.column)") else { return nil }
+            return Stored(features: [], answersLandside: true, data: emptyCellData)
+        }
         return Stored(features: response.features, answersLandside: response.landside == true, data: data, url: url)
     }
 
@@ -304,8 +340,7 @@ actor IndoorMapService {
     /// plain copy, however old, else the bundle's.
     static func storedUpgradeBase(_ cell: Cell) -> Data? {
         let plain = cacheURL(for: cell, answersLandside: false).flatMap { try? Data(contentsOf: $0) }
-        let bundled = Bundle.main.url(forResource: "indoor_\(cell.row)_\(cell.column)", withExtension: "json")
-            .flatMap { try? Data(contentsOf: $0) }
+        let bundled = bundledURL(for: cell).flatMap { try? Data(contentsOf: $0) }
         return plain ?? bundled
     }
 
