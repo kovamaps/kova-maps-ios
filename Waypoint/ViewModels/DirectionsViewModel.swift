@@ -6,7 +6,10 @@ import Observation
 @MainActor
 final class DirectionsViewModel {
     enum Mode: String, CaseIterable, Hashable {
-        case automobile, walking, transit, cycling
+        /// `ride` is Apple Maps' Ride tab: the trip is driven by someone else, so the card lists
+        /// Uber and Lyft instead of a Go button. It routes like a drive, for the line on the map
+        /// and the trip's time and distance.
+        case automobile, walking, transit, cycling, ride
 
         var symbolName: String {
             switch self {
@@ -14,6 +17,7 @@ final class DirectionsViewModel {
             case .walking: "figure.walk"
             case .transit: "tram.fill"
             case .cycling: "bicycle"
+            case .ride: "figure.wave"
             }
         }
 
@@ -23,24 +27,38 @@ final class DirectionsViewModel {
             case .walking: "Walk"
             case .transit: "Transit"
             case .cycling: "Bike"
+            case .ride: "Ride"
             }
         }
 
         var mkTransportType: MKDirectionsTransportType {
             switch self {
-            case .automobile: return .automobile
+            case .automobile, .ride: return .automobile
             case .walking: return .walking
             case .transit: return .transit
             case .cycling: return .cycling
             }
         }
 
+        /// The modes Settings offers as the card's opening tab. A ride is handed to another app,
+        /// so it isn't a way to travel the card should open on, as in Apple Maps.
+        static var preferable: [Mode] { allCases.filter { $0 != .ride } }
+
+        /// The saved preference, or nil when it's missing or not one Settings offers.
+        static func preferred(_ defaults: UserDefaults = .standard) -> Mode? {
+            Mode(rawValue: defaults.string(forKey: Preferences.preferredTravelModeKey) ?? "")
+                .flatMap { preferable.contains($0) ? $0 : nil }
+        }
+
+        /// Kova Maps navigates every mode but a ride, which the provider's driver navigates.
+        var startsNavigation: Bool { self != .ride }
+
         /// Driving and cycling both travel roads at speed, so they get the tilted, speed-linked
         /// follow camera. Walking and transit get the flat overhead view instead.
         var usesRoadCamera: Bool { self == .automobile || self == .cycling }
     }
 
-    var mode: Mode = Mode(rawValue: UserDefaults.standard.string(forKey: Preferences.preferredTravelModeKey) ?? "") ?? .automobile {
+    var mode: Mode = Mode.preferred() ?? .automobile {
         didSet { scheduleCalculation() }
     }
 
@@ -103,6 +121,26 @@ final class DirectionsViewModel {
     var destinationTitle: String { destination?.name ?? "Destination" }
     var originCoordinate: CLLocationCoordinate2D? { origin?.coordinate }
 
+    /// The trip as Uber and Lyft are asked for it: from wherever the rider is now (the origin is
+    /// always My Location) to the destination. Stops are left out, since a ride link carries a
+    /// single drop-off.
+    var rideRequest: RideRequest? {
+        guard let destination else { return nil }
+        let coordinate = destination.placemark.coordinate
+        return RideRequest(
+            pickup: .currentLocation,
+            dropoff: RidePlace(coordinate: coordinate, name: destination.name, address: destination.address?.fullAddress)
+        )
+    }
+
+    /// Ride mode routes as a drive, but as one hailed now, straight to the destination, on the
+    /// driver's choice of roads: none of the card's stops, times or avoidances reach the provider,
+    /// so they don't shape the time and distance shown either.
+    private var routesForRide: Bool { mode == .ride }
+    private var routedStops: [RouteStop] { routesForRide ? [] : stops }
+    private var routedDeparture: Date? { routesForRide ? nil : departureDate }
+    private var routedArrival: Date? { routesForRide ? nil : arrivalDate }
+
     var selectedRoute: RouteOption? {
         routeOptions.first { $0.id == selectedRouteID } ?? routeOptions.first
     }
@@ -137,13 +175,13 @@ final class DirectionsViewModel {
         let end = destination.placemark.coordinate
         var points = [round(origin.coordinate.latitude, 1e3), round(origin.coordinate.longitude, 1e3),
                       round(end.latitude, 1e5), round(end.longitude, 1e5)]
-        for stop in stops { points += [round(stop.coordinate.latitude, 1e5), round(stop.coordinate.longitude, 1e5)] }
+        for stop in routedStops { points += [round(stop.coordinate.latitude, 1e5), round(stop.coordinate.longitude, 1e5)] }
         return RouteCacheKey(
             mode: mode,
             points: points,
-            flags: [avoidTolls, avoidHighways, avoidFerries],
-            times: [departureDate.map { ($0.timeIntervalSince1970 / 60).rounded() } ?? -1,
-                    arrivalDate.map { ($0.timeIntervalSince1970 / 60).rounded() } ?? -1]
+            flags: routesForRide ? [] : [avoidTolls, avoidHighways, avoidFerries],
+            times: [routedDeparture.map { ($0.timeIntervalSince1970 / 60).rounded() } ?? -1,
+                    routedArrival.map { ($0.timeIntervalSince1970 / 60).rounded() } ?? -1]
         )
     }
 
@@ -160,8 +198,7 @@ final class DirectionsViewModel {
     func start(destination: MKMapItem, from origin: CLLocation?) {
         // Every new trip opens in the preferred mode; switching modes on one trip doesn't
         // change the preference, the way Apple Maps keeps the two apart.
-        if let preferred = Mode(rawValue: UserDefaults.standard.string(forKey: Preferences.preferredTravelModeKey) ?? ""),
-           preferred != mode, self.destination == nil {
+        if let preferred = Mode.preferred(), preferred != mode, self.destination == nil {
             mode = preferred
         }
         self.destination = destination
@@ -279,11 +316,11 @@ final class DirectionsViewModel {
     /// would refit the camera under someone who may already be panning the map.
     private func colorTraffic(on routeID: RouteOption.ID) {
         // Arrive-by has no single departure to measure traffic at.
-        guard mode == .automobile, arrivalDate == nil,
+        guard mode == .automobile || mode == .ride, routedArrival == nil,
               let route = routeOptions.first(where: { $0.id == routeID }),
               route.congestionSpans.isEmpty else { return }
         trafficTask?.cancel()
-        let departure = departureDate
+        let departure = routedDeparture
         trafficTask = Task { [weak self] in
             let spans = await AppleTrafficEstimator.shared.spans(along: route.coordinates, departureDate: departure)
             guard let self, !Task.isCancelled, let spans, !spans.isEmpty,
@@ -320,6 +357,18 @@ final class DirectionsViewModel {
                     departureDate: departureDate,
                     arrivalDate: arrivalDate
                 )
+            } else if mode == .ride {
+                options = try await drivingService.routes(
+                    from: origin.coordinate,
+                    to: destination,
+                    stops: [],
+                    avoidTolls: false,
+                    avoidHighways: false,
+                    avoidFerries: false,
+                    departureDate: nil,
+                    arrivalDate: nil,
+                    avoiding: []
+                )
             } else if mode == .automobile {
                 options = try await drivingService.routes(
                     from: origin.coordinate,
@@ -346,7 +395,9 @@ final class DirectionsViewModel {
                 )
             }
             guard !Task.isCancelled else { return }
-            applyOptions(options, emptyMessage: "No \(mode.label.lowercased()) route found.")
+            applyOptions(options, emptyMessage: mode == .ride
+                ? "No driving route found, so there's no ride to offer."
+                : "No \(mode.label.lowercased()) route found.")
         } catch BicycleRoutingError.apiNotEnabled {
             guard !Task.isCancelled else { return }
             // Naming the actual cause beats a generic failure someone can't act on.
@@ -373,6 +424,9 @@ final class DirectionsViewModel {
     }
 
     private func applyOptions(_ options: [RouteOption], emptyMessage: String) {
+        // A ride takes the driver's way; only the quickest drive is drawn and timed, as in
+        // Apple Maps' Ride tab, rather than alternates nobody will be choosing between.
+        let options = mode == .ride ? Array(options.prefix(1)) : options
         guard !options.isEmpty else {
             errorMessage = emptyMessage
             return

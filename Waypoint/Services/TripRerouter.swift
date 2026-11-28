@@ -268,8 +268,9 @@ final class TripRerouter {
             options = try? await BicycleRoutesService().routes(from: request.origin, to: destination, stops: stops)
         case .transit:
             options = try? await GoogleTransitService().routes(from: request.origin, to: request.destination, departureDate: nil)
-        case .automobile:
-            // Through the same service a planned drive uses, so the route keeps its traffic
+        case .automobile, .ride:
+            // A ride never navigates in Kova Maps (the provider's driver does); it's listed
+            // only so the switch stays exhaustive. Through the same service a planned drive uses, so the route keeps its traffic
             // colours and the driver's settings.
             options = try? await DrivingRoutesService().routes(
                 from: request.origin, to: destination, stops: stops,

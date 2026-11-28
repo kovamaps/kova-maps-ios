@@ -52,8 +52,9 @@ To work, Waypoint sends requests to the services below. Each request includes on
 | NYC Open Data | Requests for NYC speed limit data | Speed limits in New York City |
 | MTA | Requests for the stops and routes you're viewing | Subway and bus arrival times |
 | Open-Meteo | Approximate coordinates | Backup weather and air quality |
+| Uber, Lyft | Only when you tap one in the Ride tab: the destination's location (and, for Uber, its name and address). The app or website then finds your pickup itself | Booking a ride in that app or on its website |
 
-Privacy policies: [Apple](https://www.apple.com/legal/privacy/) · [Google](https://policies.google.com/privacy) · [Supabase](https://supabase.com/privacy) · [OpenStreetMap Foundation](https://osmfoundation.org/wiki/Privacy_Policy) · [Open-Meteo](https://open-meteo.com/en/terms#privacy)
+Privacy policies: [Apple](https://www.apple.com/legal/privacy/) · [Google](https://policies.google.com/privacy) · [Supabase](https://supabase.com/privacy) · [OpenStreetMap Foundation](https://osmfoundation.org/wiki/Privacy_Policy) · [Open-Meteo](https://open-meteo.com/en/terms#privacy) · [Uber](https://www.uber.com/legal/privacy/) · [Lyft](https://www.lyft.com/privacy)
 
 ## 3. How long information is kept
 

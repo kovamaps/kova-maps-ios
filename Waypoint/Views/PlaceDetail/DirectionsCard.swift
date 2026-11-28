@@ -22,6 +22,9 @@ struct DirectionsCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The status rail's width on iPhone Duo's closed screen, measured once at the card's root.
     @Environment(\.horizontalSafeAreaInsets) private var safeAreaInsets
+    /// Read so the Ride rows are redrawn on returning to the app, in case Uber or Lyft was
+    /// installed or removed meanwhile.
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var viewModel: DirectionsViewModel
     @Binding var detent: PresentationDetent
     @Binding var contentHeight: CGFloat
@@ -105,7 +108,7 @@ struct DirectionsCard: View {
                     .truncationMode(.tail)
                 Text(timingSummary)
                     .font(.caption)
-                    .foregroundStyle(viewModel.hasAvoidPreferences || viewModel.departureDate != nil || viewModel.arrivalDate != nil ? Color.accentColor : .secondary)
+                    .foregroundStyle(viewModel.mode != .ride && (viewModel.hasAvoidPreferences || viewModel.departureDate != nil || viewModel.arrivalDate != nil) ? Color.accentColor : .secondary)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -137,6 +140,9 @@ struct DirectionsCard: View {
 
     /// "Leave now · Avoid tolls" — the choices that shape every route, one line under the title.
     private var timingSummary: String {
+        // A ride link books for now, by the driver's roads; the card's timing and avoidances
+        // don't travel with it, so they aren't shown as if they did.
+        if viewModel.mode == .ride { return "Ride now · prices in each app" }
         var parts: [String] = []
         if let arrival = viewModel.arrivalDate {
             parts.append("Arrive by " + Formatters.bareClockTime.string(from: arrival))
@@ -152,25 +158,27 @@ struct DirectionsCard: View {
     /// Everything that isn't picking a route: timing, avoidances, sharing, the step list.
     private var optionsMenu: some View {
         Menu {
-            Section("Leave") {
-                Button("Now") {
-                    viewModel.departureDate = nil
-                    viewModel.arrivalDate = nil
-                }
-                Button("In 1 hour") {
-                    viewModel.departureDate = Date().addingTimeInterval(3600)
-                    viewModel.arrivalDate = nil
-                }
-                Button("Tomorrow morning") {
-                    if let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date()),
-                       let morning = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: tomorrow) {
-                        viewModel.departureDate = morning
+            if viewModel.mode != .ride {
+                Section("Leave") {
+                    Button("Now") {
+                        viewModel.departureDate = nil
                         viewModel.arrivalDate = nil
                     }
-                }
-                Button("Choose a time…") {
-                    if !isWideLayout { detent = .large }
-                    showsTiming = true
+                    Button("In 1 hour") {
+                        viewModel.departureDate = Date().addingTimeInterval(3600)
+                        viewModel.arrivalDate = nil
+                    }
+                    Button("Tomorrow morning") {
+                        if let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date()),
+                           let morning = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: tomorrow) {
+                            viewModel.departureDate = morning
+                            viewModel.arrivalDate = nil
+                        }
+                    }
+                    Button("Choose a time…") {
+                        if !isWideLayout { detent = .large }
+                        showsTiming = true
+                    }
                 }
             }
             if viewModel.mode == .automobile {
@@ -240,9 +248,11 @@ struct DirectionsCard: View {
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
             optimizeStopsRow
-            if showsTiming { timingPanel }
+            if showsTiming, viewModel.mode != .ride { timingPanel }
 
-            if viewModel.isCalculating {
+            if viewModel.mode == .ride {
+                ridePanel
+            } else if viewModel.isCalculating {
                 calculatingHero
             } else if let errorMessage = viewModel.errorMessage {
                 errorView(errorMessage)
@@ -297,7 +307,7 @@ struct DirectionsCard: View {
                 Image(systemName: "arrow.right")
                     .font(.caption.weight(.bold))
                     .foregroundStyle(.secondary)
-                if !viewModel.stops.isEmpty {
+                if !viewModel.stops.isEmpty, viewModel.mode != .ride {
                     Text("\(viewModel.stops.count) stop\(viewModel.stops.count == 1 ? "" : "s")")
                         .foregroundStyle(.orange)
                         .lineLimit(1)
@@ -360,6 +370,122 @@ struct DirectionsCard: View {
         .frame(maxWidth: .infinity)
         .frame(height: 150)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    // MARK: Ride
+
+    /// The Ride tab: the trip's drive time and distance as Kova Maps worked them out, then one row
+    /// per provider that opens its app with pickup and drop-off filled in. No price is shown —
+    /// see `RideProvider` for why there's no quote to show.
+    private var ridePanel: some View {
+        let links = rideLinks
+        return VStack(alignment: .leading, spacing: 10) {
+            rideTripFacts
+            Text("Drive time and distance from Kova Maps. Each app shows its own price and pickup time.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if links.isEmpty {
+                Text("Ride apps can't be offered for this place.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(links.enumerated()), id: \.element.provider) { index, link in
+                        if index > 0 { Divider().padding(.leading, 52) }
+                        rideRow(link)
+                    }
+                }
+            }
+            if !viewModel.stops.isEmpty {
+                Label("Ride apps take one drop-off, so your stops aren't included.", systemImage: "info.circle")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ridePanel")
+    }
+
+    @ViewBuilder
+    private var rideTripFacts: some View {
+        if viewModel.isCalculating {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Working out the drive…").font(.subheadline).foregroundStyle(.secondary)
+            }
+            .frame(height: 40, alignment: .leading)
+        } else if let route = viewModel.selectedRoute {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(route.shortDuration)
+                    .scaledFont(size: 34, weight: .bold, design: .rounded, relativeTo: .largeTitle)
+                    .foregroundStyle(route.hasTraffic ? .orange : .primary)
+                Text("drive")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Text(route.formattedDistance)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
+        } else {
+            // The ride rows don't depend on Kova's route, so they stay offered without it.
+            Label(viewModel.errorMessage ?? "Drive time unavailable", systemImage: "exclamationmark.triangle")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var rideLinks: [RideLink] {
+        _ = scenePhase
+        guard let request = viewModel.rideRequest else { return [] }
+        return RideLinkBuilder.links(for: request) { UIApplication.shared.canOpenURL($0) }
+    }
+
+    private func rideRow(_ link: RideLink) -> some View {
+        Button {
+            Haptics.tap()
+            Task { await RideLinkBuilder.open(link) { await UIApplication.shared.open($0) } }
+        } label: {
+            HStack(spacing: 12) {
+                Text(String(link.provider.name.prefix(1)))
+                    .scaledFont(size: 17, weight: .bold, design: .rounded, relativeTo: .body)
+                    .foregroundStyle(Color(.systemBackground))
+                    .frame(width: 40, height: 40)
+                    .background(Color.primary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(link.provider.name)
+                        .font(.body.weight(.semibold))
+                    Text(link.opensApp ? "Pickup at your location" : "App not installed · opens \(link.provider.webName)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                Text(link.actionTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .lineLimit(1)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+            }
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(link.actionTitle)
+        .accessibilityHint(link.opensApp
+            ? "Opens \(link.provider.name) with pickup at your location and drop-off at \(viewModel.destinationTitle)"
+            : "\(link.provider.name) isn't installed. Opens its website with the trip filled in")
+        .accessibilityAddTraits(.isLink)
+        .accessibilityIdentifier("ride-\(link.provider.rawValue)")
     }
 
     // MARK: Hero
