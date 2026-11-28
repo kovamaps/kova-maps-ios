@@ -117,6 +117,11 @@ final class LaneGuidanceService {
     /// The junction being approached within lookup distance, if any: until it has its answer,
     /// OpenStreetMap's slot is not spent on prefetching.
     private var liveKey: Key?
+    /// The junction being approached whose lookup failed and is waiting to retry.
+    private var liveWaiting: Key?
+    /// Nothing about to ask OpenStreetMap for the junction being approached: it has its answer,
+    /// or its lookup failed and waits (a Mapbox outage, when OSM matters most for the next).
+    private var liveSettled: Bool { liveKey == nil || loaded == liveKey || liveWaiting == liveKey }
 
     /// The lanes, only if they are the ones loaded for this trip and step: a lookup still
     /// out for the junction just passed must not label the next one.
@@ -295,6 +300,8 @@ final class LaneGuidanceService {
         prefetchTask?.cancel()
         prefetchTask = nil
         prefetchSignature = nil
+        liveKey = nil
+        liveWaiting = nil
         prefetchQueued = []
         prefetchJunctions = []
         prefetchQueue = []
@@ -346,6 +353,7 @@ final class LaneGuidanceService {
         for request in mapboxRequests.values { request.task.cancel() }
         mapboxRequests = [:]
         prefetchQueue = []; prefetchQueued = []; prefetchJunctions = []; osmPending = []; prefetchSignature = nil
+        liveKey = nil; liveWaiting = nil
         activeLoad = nil
         lanes = []; loaded = nil; staleRetry = nil
     }
@@ -395,7 +403,7 @@ final class LaneGuidanceService {
             prefetchQueue = []
             osmPending = []
         }
-        guard prefetchJunctions.count < 2 else { return }
+        // (Two junctions queued stops only the search below: a pending OSM retry still runs.)
         var j = navigation.currentStepIndex + 2
         // Junctions further than 1,200 m now are looked at again on later fixes as they close.
         while prefetchJunctions.count < 2, route.steps.indices.contains(j) {
@@ -423,7 +431,7 @@ final class LaneGuidanceService {
         }
         // A junction whose OSM fallback found the slot busy: tried again once it is free and
         // the junction being approached has nothing running (Mapbox's answer is reused).
-        if !osmPending.isEmpty, prefetchTask == nil, inFlight == nil, liveKey == nil || loaded == liveKey,
+        if !osmPending.isEmpty, prefetchTask == nil, inFlight == nil, liveSettled,
            Self.uptime >= lastOverpassRequest + 4 {
             prefetchQueue.append(contentsOf: osmPending)
             osmPending = []
@@ -466,7 +474,7 @@ final class LaneGuidanceService {
     /// usable row is stored as the live lookup would store it.
     private func warmFromOSM(_ junction: Junction) async {
         guard Self.osmCanPaint(junction.maneuver) else { return }
-        guard inFlight == nil, liveKey == nil || loaded == liveKey, Self.uptime >= lastOverpassRequest + 4 else {
+        guard inFlight == nil, liveSettled, Self.uptime >= lastOverpassRequest + 4 else {
             // Busy: kept for a later fix, not dropped.
             if !osmPending.contains(where: { $0.cacheKey == junction.cacheKey }) { osmPending.append(junction) }
             return
@@ -781,6 +789,7 @@ final class LaneGuidanceService {
                 if self.loaded == key, self.lanes.isEmpty { self.loaded = nil }
                 // A stale strip stays up, and its refresh is retried after the wait.
                 if self.loaded == key, !self.lanes.isEmpty { self.staleRetry = key }
+                self.liveWaiting = key
                 // Mapbox bills each request: a junction that failed waits 8 s, then 5 min.
                 let wait: TimeInterval = self.retryAfter[cacheKey] == nil ? 8 : 300
                 self.retryAfter[cacheKey] = Self.uptime + wait
