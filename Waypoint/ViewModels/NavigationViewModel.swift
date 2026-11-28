@@ -601,7 +601,8 @@ final class NavigationViewModel {
         // A Settings voice sample stops as any trip starts, from the phone or the car.
         VoicePreview.cutOff(handingOver: false)
         self.origin = origin
-        travelMode = mode
+        // Nothing navigates a ride; driving-only behaviour keys on this, so a ride can't land here.
+        travelMode = mode.startsNavigation ? mode : .automobile
         tripGeneration += 1
         pendingStops = []
         resetMatching()

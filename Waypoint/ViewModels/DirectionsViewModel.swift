@@ -259,16 +259,19 @@ final class DirectionsViewModel {
     func start(destination: MKMapItem, from origin: CLLocation?) {
         // Every new trip opens in the preferred mode; switching modes on one trip doesn't
         // change the preference, the way Apple Maps keeps the two apart.
-        if self.destination == nil, let preferred = Mode.preferred(defaults) {
+        let isNewTrip = self.destination == nil
+        resetRideCountry()
+        // The destination goes in before any mode change, so the change never schedules a
+        // route to the old one.
+        self.destination = destination
+        self.origin = origin
+        if isNewTrip, let preferred = Mode.preferred(defaults) {
             if preferred != mode { mode = preferred }
         } else if mode == .ride {
             // Ride is a hand-off to another app, not a way a trip opens: not a new one, and not
             // one that replaces the destination mid-preview (from Siri, a widget or a search).
             mode = Mode.preferred(defaults) ?? .automobile
         }
-        resetRideCountry()
-        self.destination = destination
-        self.origin = origin
         // Directions asked for on the phone: the car screen previews the same trip.
         CarHandoff.shared.post(name: destination.name ?? "Destination", coordinate: destination.placemark.coordinate)
         scheduleCalculation()

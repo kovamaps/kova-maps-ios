@@ -22,9 +22,6 @@ struct DirectionsCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The status rail's width on iPhone Duo's closed screen, measured once at the card's root.
     @Environment(\.horizontalSafeAreaInsets) private var safeAreaInsets
-    /// Watched so the Ride rows are checked again on returning to the app, in case Uber or Lyft
-    /// was installed or removed meanwhile.
-    @Environment(\.scenePhase) private var scenePhase
     /// Which ride apps are installed, asked of `canOpenURL` on appearing and on each return to
     /// the foreground rather than on every redraw.
     @State private var installedRideApps: Set<RideProvider> = []
@@ -102,8 +99,12 @@ struct DirectionsCard: View {
                  ? "The \(link.provider.name) app didn't open. Try again, or open \(link.provider.name) yourself."
                  : "The App Store didn't open. Check your connection and try again.")
         }
-        .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .active { refreshInstalledRideApps() }
+        // Which ride apps are installed is asked on appearing and on every return to the app
+        // (one may have been installed from a Get row meanwhile). The app-wide notification,
+        // rather than `scenePhase`, which sheet content doesn't reliably see change.
+        .onAppear { refreshInstalledRideApps() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refreshInstalledRideApps()
         }
         // A Try Again is for the trip it failed on: a new destination or leaving Ride drops it.
         .onChange(of: viewModel.rideRequest) { failedRide = nil }
@@ -493,8 +494,14 @@ struct DirectionsCard: View {
     /// Opens the row's app (or its App Store page), and says so with a Try Again if it didn't.
     /// A link is only opened while it's still one of the card's rows: a Try Again left up while
     /// Siri replaced the destination must not book the old trip.
-    private func openRide(_ link: RideLink) {
-        guard rideLinks.contains(link) else {
+    private func openRide(_ tapped: RideLink) {
+        // Asked again at the tap, so a Get row for an app installed since opens the app.
+        refreshInstalledRideApps()
+        // The row as the card shows it now: the one tapped, or the app itself if a Get row's app
+        // has since been installed. Anything else (a Try Again for a trip since replaced) is
+        // dropped rather than sent.
+        guard let link = rideLinks.first(where: { $0.provider == tapped.provider }),
+              link == tapped || (!tapped.opensApp && link.opensApp) else {
             failedRide = nil
             return
         }
@@ -524,7 +531,7 @@ struct DirectionsCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(link.provider.name)
                         .font(.body.weight(.semibold))
-                    Text(link.opensApp ? "Pickup at your location" : "Not installed · Get \(link.provider.name)")
+                    Text(link.opensApp ? "Pickup at your location" : "Not installed")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)

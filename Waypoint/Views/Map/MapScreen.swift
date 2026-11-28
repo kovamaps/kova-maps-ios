@@ -957,7 +957,9 @@ struct MapScreen: View {
                 searchDetent = .directionsRest
             } else if oldValue == true {
                 searchDetent = .home
-                viewModel.resetTo2D(from: currentCamera)
+                // A car-screen trip that ended a Ride preview has its follow camera being set
+                // up right now; flattening the map would fight it.
+                if !navigationViewModel.isActive { viewModel.resetTo2D(from: currentCamera) }
             }
         }
         .onChange(of: navigationViewModel.isActive) { oldValue, active in

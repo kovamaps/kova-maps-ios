@@ -388,13 +388,20 @@ struct RideHailingTests {
         directions.stop()
     }
 
-    @Test func aCarScreenTripIsADriveWhateverTheCardShows() {
+    @Test func aTripCanNeverNavigateAsARide() {
         // CarPlay starts navigation without a mode, so the trip's own mode is a drive even
         // with the phone's card on Ride; MapScreen keys driving-only behaviour on it.
         let navigation = NavigationViewModel()
         let route = DebugNavigationFixture.route
         navigation.start(route: route, destinationName: "Car trip",
                          destinationCoordinate: route.coordinates.last!, origin: .carPlay)
+        #expect(navigation.travelMode == .automobile)
+        navigation.end()
+
+        // Every caller blocks it, but driving-only behaviour keys on the trip's mode, so a ride
+        // handed in by mistake is navigated as a drive.
+        navigation.start(route: route, destinationName: "Car trip",
+                         destinationCoordinate: route.coordinates.last!, origin: .phone, mode: .ride)
         #expect(navigation.travelMode == .automobile)
         navigation.end()
     }
