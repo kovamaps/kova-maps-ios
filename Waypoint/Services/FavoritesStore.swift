@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import Observation
 
@@ -81,27 +82,49 @@ final class FavoritesStore {
         favorites.first { $0.role == role }
     }
 
+    /// Two places closer than this are the same place. Labels never decide it: two branches of
+    /// a chain, or "Home" typed for two houses, share a title but are miles apart.
+    static let samePlaceMeters = 50.0
+
+    /// The other role `favorite` already holds, which `setRole(_:for:)` would take from it.
+    /// The picker asks before doing that, instead of silently clearing Work to set Home.
+    func conflictingRole(setting role: FavoritePlace.Role, on favorite: FavoritePlace) -> FavoritePlace.Role? {
+        guard let held = favorites.first(where: { $0.id == favorite.id })?.role, held != role else { return nil }
+        return held
+    }
+
     /// Makes `favorite` the Home (or Work) place, taking the role away from whichever favorite
-    /// held it before. `nil` clears the role from everything.
+    /// held it before. `nil` clears the role from everything. A favorite that holds the other
+    /// role loses it (the picker confirms first; see `conflictingRole`). An entry the picker
+    /// made for the old holder, with nothing else customised on it, is removed with its role.
     func setRole(_ role: FavoritePlace.Role, for favorite: FavoritePlace?) {
-        for index in favorites.indices where favorites[index].role == role {
+        for index in favorites.indices where favorites[index].role == role && favorites[index].id != favorite?.id {
             favorites[index].role = nil
         }
         if let favorite, let index = favorites.firstIndex(where: { $0.id == favorite.id }) {
             favorites[index].role = role
         }
+        favorites.removeAll { $0.role == nil && $0.addedForRole == true && $0.customTitle == nil && $0.emoji == nil && $0.colorHex == nil }
         save()
     }
 
     /// Sets Home (or Work) to an address picked straight from Settings, as Apple Maps does. An
-    /// existing favorite at the same place is reused; otherwise the place is saved as a new
-    /// favorite, so it syncs through iCloud and shows in CarPlay like any other.
+    /// existing favorite within `samePlaceMeters` is reused, unless it already holds the other
+    /// role: Home and Work at one address then stay two entries, so neither is lost. Otherwise
+    /// the place is saved as a new favorite, so it syncs through iCloud and shows in CarPlay.
     @discardableResult
     func setRole(_ role: FavoritePlace.Role, title: String, subtitle: String, latitude: Double, longitude: Double) -> FavoritePlace {
-        let existing = favorites.first { $0.title == title && $0.subtitle == subtitle }
-            ?? favorites.first { abs($0.latitude - latitude) < 0.000_1 && abs($0.longitude - longitude) < 0.000_1 }
-        let place = existing ?? FavoritePlace(id: UUID(), title: title, subtitle: subtitle, latitude: latitude, longitude: longitude)
-        if existing == nil { favorites.append(place) }
+        let target = CLLocation(latitude: latitude, longitude: longitude)
+        let existing = favorites
+            .filter { $0.role == nil || $0.role == role }
+            .map { ($0, CLLocation(latitude: $0.latitude, longitude: $0.longitude).distance(from: target)) }
+            .filter { $0.1 <= Self.samePlaceMeters }
+            .min { $0.1 < $1.1 }?.0
+        var place = existing ?? FavoritePlace(id: UUID(), title: title, subtitle: subtitle, latitude: latitude, longitude: longitude)
+        if existing == nil {
+            place.addedForRole = true
+            favorites.append(place)
+        }
         setRole(role, for: place)
         return favorites.first { $0.id == place.id } ?? place
     }

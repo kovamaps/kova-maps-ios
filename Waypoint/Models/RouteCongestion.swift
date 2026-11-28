@@ -1,27 +1,40 @@
 import CoreLocation
 import Foundation
 import SwiftUI
+import UIKit
 
 /// How well traffic is moving on one stretch of road.
 ///
 /// Raw values `normal`, `slow` and `jam` predate the finer scale and are kept so routes saved
-/// by older builds still decode; `slow` now means heavy (orange).
+/// by older builds still decode; `slow` now means heavy.
 enum CongestionLevel: String, Codable, CaseIterable {
     case normal, moderate, slow, jam, severe
 
+    /// A level this build doesn't know (written by a newer one into a saved route) reads as
+    /// clear road rather than failing the whole route's decode.
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = CongestionLevel(rawValue: raw) ?? .normal
+    }
+
     /// Apple only paints the trouble; clear road draws nothing so the route's own blue shows.
-    /// Yellow is moderate, orange heavy, red a jam and dark red standing traffic, as Apple and
-    /// Google Maps grade it. Each is saturated enough to read on the day and the night map, and
-    /// distinct from the route blue and from each other.
-    var overlayColor: Color? {
+    /// The same three colours as the Mapbox road traffic layer (`MapboxTrafficLayers`), so the
+    /// route line and the roads around it agree: yellow moderate, red heavy, dark red for a jam
+    /// or standing traffic.
+    var overlayUIColor: UIColor? {
         switch self {
         case .normal: nil
-        case .moderate: Color(red: 1.0, green: 0.80, blue: 0.0)
-        case .slow: Color(red: 1.0, green: 0.52, blue: 0.0)
-        case .jam: Color(red: 0.92, green: 0.17, blue: 0.16)
-        case .severe: Color(red: 0.62, green: 0.04, blue: 0.10)
+        case .moderate: Self.moderateColor
+        case .slow: Self.heavyColor
+        case .jam, .severe: Self.severeColor
         }
     }
+
+    var overlayColor: Color? { overlayUIColor.map(Color.init(uiColor:)) }
+
+    static let moderateColor = UIColor(red: 1.0, green: 0.84, blue: 0.0, alpha: 1)
+    static let heavyColor = UIColor(red: 0.95, green: 0.15, blue: 0.15, alpha: 1)
+    static let severeColor = UIColor(red: 0.50, green: 0.02, blue: 0.06, alpha: 1)
 
     /// Heavy enough that the route row should say there's traffic.
     var isHeavy: Bool { self == .jam || self == .severe }

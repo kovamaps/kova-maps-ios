@@ -52,10 +52,41 @@ final class AppleTrafficEstimatorTests: XCTestCase {
         for row in fixture {
             XCTAssertEqual(AppleTrafficEstimator.level(nowSeconds: row.now, freeFlowSeconds: row.night), row.expected)
         }
-        let colours = CongestionLevel.allCases.compactMap(\.overlayColor)
-        XCTAssertEqual(colours.count, 4)
-        XCTAssertEqual(Set(colours.map { "\($0)" }).count, 4)
         XCTAssertNil(CongestionLevel.normal.overlayColor)
+    }
+
+    /// The route line uses the Mapbox road traffic layer's colours: yellow, red, dark red.
+    func testRouteColoursMatchMapboxTrafficLayer() {
+        let mapbox = Dictionary(uniqueKeysWithValues: MapboxTrafficLayers.levels.map { ($0.name, $0.color) })
+        XCTAssertEqual(CongestionLevel.moderate.overlayUIColor, mapbox["moderate"])
+        XCTAssertEqual(CongestionLevel.slow.overlayUIColor, mapbox["heavy"])
+        XCTAssertEqual(CongestionLevel.jam.overlayUIColor, mapbox["severe"])
+        XCTAssertEqual(CongestionLevel.severe.overlayUIColor, mapbox["severe"])
+        XCTAssertNil(CongestionLevel.normal.overlayUIColor)
+    }
+
+    /// A level from a newer build reads as clear road instead of failing the saved route.
+    func testUnknownLevelDecodesAsNormal() throws {
+        let data = Data(#"["moderate","gridlock","severe"]"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode([CongestionLevel].self, from: data), [.moderate, .normal, .severe])
+    }
+
+    /// CarPlay's route line carries spans only while traffic is on, so a toggle mid-trip
+    /// changes the line (and `MapboxLiveRoute` equality, which triggers the redraw).
+    @MainActor
+    func testCarPlayRouteLineFollowsTrafficSetting() {
+        let coords = (0..<5).map { CLLocationCoordinate2D(latitude: 37 + Double($0) * 0.001, longitude: -122) }
+        var route = RouteOption(coordinates: coords, travelTime: 600, distanceMeters: 500, summary: "Test", transitSteps: [])
+        route.congestionSpans = CongestionSpan.spans(from: [(start: 1, end: 3, level: .jam)], on: coords)
+        let on = CarPlayController.liveRoute(for: route, showsTraffic: true)
+        let off = CarPlayController.liveRoute(for: route, showsTraffic: false)
+        XCTAssertEqual(on.spans.count, 1)
+        XCTAssertTrue(off.spans.isEmpty)
+        XCTAssertNotEqual(on, off)
+
+        let defaults = UserDefaults(suiteName: "traffic-\(UUID())")!
+        defaults.set(false, forKey: Preferences.showsTrafficKey)
+        XCTAssertFalse(CarPlayController.trafficColoringOn(defaults))
     }
 
     /// Routes saved by older builds stored only normal/slow/jam.
@@ -98,5 +129,19 @@ final class AppleTrafficEstimatorTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(ahead.first).latitude, car.latitude, accuracy: 0.000_001)
         // Still drawn when the car is exactly on the span's first segment.
         XCTAssertEqual(span.coordinates(after: 2, startingAt: car).first?.latitude ?? 0, car.latitude, accuracy: 0.000_001)
+    }
+}
+
+final class FreshLocationTests: XCTestCase {
+    func testOnlyRecentTightFixesCount() {
+        let now = Date()
+        func fix(age: TimeInterval, accuracy: Double) -> CLLocation {
+            CLLocation(coordinate: .init(latitude: 37, longitude: -122), altitude: 0, horizontalAccuracy: accuracy,
+                       verticalAccuracy: 5, timestamp: now.addingTimeInterval(-age))
+        }
+        XCTAssertTrue(FreshLocation.isAcceptable(fix(age: 5, accuracy: 20), now: now))
+        XCTAssertFalse(FreshLocation.isAcceptable(fix(age: 3_600, accuracy: 20), now: now))
+        XCTAssertFalse(FreshLocation.isAcceptable(fix(age: 5, accuracy: 900), now: now))
+        XCTAssertFalse(FreshLocation.isAcceptable(fix(age: 5, accuracy: -1), now: now))
     }
 }

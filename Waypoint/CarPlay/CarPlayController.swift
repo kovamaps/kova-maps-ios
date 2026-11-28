@@ -97,6 +97,10 @@ final class CarPlayController: NSObject {
     private var isTornDown = false
     private var dashboardObserver: NSObjectProtocol?
     private var flagObserver: NSObjectProtocol?
+    /// Watches the traffic setting so the route line drops or regains its colours mid-trip
+    /// straight away, not only on the next GPS fix (which never comes while stopped).
+    private var trafficSettingObserver: NSObjectProtocol?
+    private var drawsTraffic = CarPlayController.trafficColoringOn()
     /// The toll banner on screen, if one is: taken down if Tower turns tolls off under it.
     private var presentedTollBanner: CPNavigationAlert?
     private var limitGeneration = 0
@@ -297,7 +301,16 @@ final class CarPlayController: NSObject {
         guard !isTornDown else { return }
         if flagObserver == nil {
             flagObserver = NotificationCenter.default.addObserver(forName: RemoteFlags.didChange, object: nil, queue: nil) { [weak self] _ in
-                MainActor.assumeIsolated { self?.dismissTollBannerIfSwitchedOff() }
+                MainActor.assumeIsolated {
+                    self?.dismissTollBannerIfSwitchedOff()
+                    self?.redrawIfTrafficSettingChanged()
+                }
+            }
+        }
+        if trafficSettingObserver == nil {
+            trafficSettingObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil,
+                                                                            queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.redrawIfTrafficSettingChanged() }
             }
         }
         dashboardObserver = NotificationCenter.default.addObserver(forName: CarDashboardShortcut.notification, object: nil,
@@ -551,13 +564,28 @@ final class CarPlayController: NSObject {
         if CarScreen.shared.speedLimit != limit?.value { CarScreen.shared.speedLimit = limit?.value; mapViewController.refreshSpeedBadge() }
     }
 
+    nonisolated static func trafficColoringOn(_ defaults: UserDefaults = .standard) -> Bool {
+        RemoteFlags.allows(.trafficColoring) && Preferences.showsTraffic(defaults)
+    }
+
+    /// The route line as the car should draw it: congestion spans only while traffic is on.
+    static func liveRoute(for route: RouteOption, showsTraffic: Bool) -> MapboxLiveRoute {
+        MapboxLiveRoute(routeID: route.id, coordinates: route.coordinates,
+                        spans: showsTraffic
+                            ? route.congestionSpans.map { .init(start: $0.range.lowerBound, end: $0.range.upperBound - 1, level: $0.level) }
+                            : [])
+    }
+
+    private func redrawIfTrafficSettingChanged() {
+        let now = Self.trafficColoringOn()
+        guard now != drawsTraffic else { return }
+        drawsTraffic = now
+        if navigation.route != nil, let location = locationManager.currentLocation { follow(location) }
+    }
+
     private func follow(_ location: CLLocation) {
-        let live = navigation.route.map {
-            MapboxLiveRoute(routeID: $0.id, coordinates: $0.coordinates,
-                            spans: RemoteFlags.allows(.trafficColoring) && Preferences.showsTraffic()
-                                ? $0.congestionSpans.map { .init(start: $0.range.lowerBound, end: $0.range.upperBound - 1, level: $0.level) }
-                                : [])
-        }
+        drawsTraffic = Self.trafficColoringOn()
+        let live = navigation.route.map { Self.liveRoute(for: $0, showsTraffic: drawsTraffic) }
         mapViewController.follow(location, matchedCourse: navigation.matchedCourse,
                                  heading: locationManager.currentHeading,
                                  route: live, matched: navigation.matchedCoordinate,
@@ -591,6 +619,7 @@ final class CarPlayController: NSObject {
         dashboardWait?.cancel()
         if let dashboardObserver { NotificationCenter.default.removeObserver(dashboardObserver) }
         if let flagObserver { NotificationCenter.default.removeObserver(flagObserver) }
+        if let trafficSettingObserver { NotificationCenter.default.removeObserver(trafficSettingObserver) }
         flagObserver = nil
         presentedTollBanner = nil
         previewAsk += 1
