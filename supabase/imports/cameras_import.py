@@ -457,6 +457,21 @@ SOURCES = {
         "4000 Midlothian Turnpike", "6300 Hull Street Road", "3100 Midlothian Turnpike",
         "3400 Hopkins Road", "1300 Malvern Avenue",
     ]),
+    # Miami Beach Police red-light cameras: the 10 intersections and directions of travel on
+    # miamibeachfl.gov/yourmbpd/services/camera-enforcement-violations (2025), placed where OSM's
+    # two named roads meet (Overpass).
+    "fl_miami_beach": listed("fl_miami_beach", "red_light", "25.76,-80.16,25.88,-80.11", "Miami Beach, FL", [
+        "17th Street & Washington Ave Eastbound",
+        "Indian Creek Dr & Abbott Ave Southbound",
+        "Alton Rd & Chase Ave Northbound",
+        "Indian Creek Dr & 63rd Street Southbound",
+        "Prairie Ave & 41st Street Northbound",
+        "Indian Creek Dr & 71st Street Northbound",
+        "23rd Street & Prairie Ave Westbound",
+        "17th Street & Alton Rd Westbound",
+        "Dade Blvd & Washington Ave Eastbound",
+        "Washington Ave & 17th Street Southbound",
+    ]),
 }
 
 def upload(source, rows):

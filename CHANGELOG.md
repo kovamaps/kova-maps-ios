@@ -5,7 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
-- Speed cameras: official city and state camera lists join OpenStreetMap's, so far 2,138 from Washington DC, Arlington VA, Fairfax County and Richmond VA, Baltimore, Montgomery County MD, Delaware, Providence RI, Hamden CT and CTDOT work zones, Lakeland and Osceola County FL, Chicago, New Orleans, Boulder, Seattle and Bellevue WA (exact spot, and direction where the agency gives one). Stop-sign cameras are stored but not shown yet.
+- Speed cameras: official city and state camera lists join OpenStreetMap's, so far 2,227 from Washington DC, Arlington VA, Fairfax County and Richmond VA, Baltimore, Montgomery County MD, Delaware, Providence RI, Hamden CT and CTDOT work zones, Philadelphia, Tampa, Miami Beach, Lakeland and Osceola County FL, Chicago, New Orleans, Boulder, Seattle and Bellevue WA (exact spot, and direction where the agency gives one). Stop-sign cameras are stored but not shown yet.
 - Place card: all of a place's photos load when the card opens again, instead of only as you swipe to them, so menu photos show up straight away.
 - CarPlay: lane guidance is also sent to the car as lane data, so cars that support it can show lanes on the instrument cluster and head-up display. The CarPlay screen still shows the lane row.
 - Lanes: the lookup tries three Overpass servers with an app name instead of one anonymous server, so a busy or blocking server no longer hides lanes.
