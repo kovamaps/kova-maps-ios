@@ -403,7 +403,7 @@ class CameraTests {
         service.refresh(bridge)
         service(http).refresh(bridge)
         assertEquals(3, http.asked.size)
-        assertEquals("the cache is the one that knows about the agencies' lists", "speed-cameras-v3", SpeedCameraService.CACHE_NAME)
+        assertEquals("the cache is the one that knows about the agencies' lists", "speed-cameras-v4", SpeedCameraService.CACHE_NAME)
     }
 
     @Test fun aFailedAreaIsNotAskedForAgainOnEveryFix() {

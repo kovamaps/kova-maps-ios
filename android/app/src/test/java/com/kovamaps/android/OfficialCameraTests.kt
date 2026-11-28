@@ -407,4 +407,23 @@ class OfficialCameraTests {
         service.refresh(washington)
         assertTrue(http.posts.size > asked)
     }
+
+    @Test fun aStaleCopyShownWhenNobodyAnswersIsAskedForAgainAfterTheWait() {
+        // Last week's copy, past its freshness.
+        clock -= 8 * 24 * 3_600_000L
+        val old = service(FakeHttp { url -> if (url.endsWith(SpeedCameraService.OFFICIAL_PATH)) dc else osmCameras })
+        old.refresh(washington)
+        clock += 8 * 24 * 3_600_000L
+
+        val http = FakeHttp { throw HttpException(504, "busy") }
+        val service = service(http)
+        service.refresh(washington)
+        assertTrue("the old copy is shown", service.cameras.value.isNotEmpty())
+        val asked = http.posts.size + http.official.size
+        repeat(3) { clock += 1_000; service.refresh(washington) }
+        assertEquals("waits", asked, http.posts.size + http.official.size)
+        clock += SpeedCameraService.RETRY_AFTER_MS
+        service.refresh(washington)
+        assertTrue("asked again once the wait is over", http.posts.size + http.official.size > asked)
+    }
 }

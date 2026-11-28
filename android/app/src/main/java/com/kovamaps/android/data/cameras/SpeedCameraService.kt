@@ -112,6 +112,8 @@ class SpeedCameraService(
      * it is not the whole area; kept here so that only the agencies are asked again.
      */
     private val mappedOnly = HashMap<String, List<SpeedCamera>>()
+    /** When each [mappedOnly] answer came: one older than [MAPPED_REUSE_MS] is asked for again. */
+    private val mappedAt = HashMap<String, Long>()
 
     private var trafficCameras: List<SpeedCamera> = emptyList()
     private var trafficJob: Job? = null
@@ -163,7 +165,8 @@ class SpeedCameraService(
         if (cached != null && cached.isFresh) { partial.remove(key); mappedOnly.remove(key); return remember(cached.value, key) }
         // Both sources at once: the agencies' lists must not wait out a slow Overpass server.
         // OpenStreetMap's answer from a try the agencies failed is not asked for twice.
-        val known = mappedOnly[key]
+        // Only a recent one: stored with the agencies' answer, it gets a whole new week.
+        val known = mappedOnly[key]?.takeIf { mappedAt[key]?.let { now() - it in 0L until MAPPED_REUSE_MS } == true }
         val (mapped, agency) = coroutineScope {
             val agency = async { fetchOfficial(key) }
             (known ?: fetch(key, tolls)) to agency.await()
@@ -187,6 +190,7 @@ class SpeedCameraService(
             mapped != null -> {
                 failedAt[key] = now()
                 partial += key
+                if (known == null) mappedAt[key] = now()
                 mappedOnly[key] = mapped
                 remember(addingOfficial((current ?: cached?.value).orEmpty().filter { it.isOfficial }, mapped), key)
             }
@@ -206,7 +210,8 @@ class SpeedCameraService(
                     current != null -> remember(current, key)
                     // Last month's cameras are still where they were; a blank map because a busy
                     // server said 429 is the worse answer.
-                    cached != null -> remember(cached.value, key)
+                    // Shown as owed a source, so it is asked for again once the wait is over.
+                    cached != null -> { partial += key; remember(cached.value, key) }
                 }
             }
         }
@@ -219,6 +224,7 @@ class SpeedCameraService(
         val kept = areas.mapTo(HashSet()) { it.key }
         partial.retainAll(kept)
         mappedOnly.keys.retainAll(kept)
+        mappedAt.keys.retainAll(kept)
         publish()
     }
 
@@ -308,7 +314,9 @@ class SpeedCameraService(
     companion object {
         private const val DAY_MS = 24L * 3600 * 1000
         /** v3: the agencies' camera lists joined OpenStreetMap's; a week-old answer from before them would hide every one. */
-        const val CACHE_NAME = "speed-cameras-v3"
+        const val CACHE_NAME = "speed-cameras-v4"
+        /** How long OpenStreetMap's answer from a try the agencies failed is reused. */
+        const val MAPPED_REUSE_MS = 60 * 60 * 1000L
         const val OFFICIAL_PATH = "/rest/v1/rpc/cameras_in_box"
         /** An OpenStreetMap camera this close to an agency's camera of the same kind is the same camera. */
         const val OFFICIAL_MATCH_METERS = 40.0
