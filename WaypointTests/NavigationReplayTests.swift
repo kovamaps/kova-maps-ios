@@ -1857,4 +1857,72 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
                                            course: 90, speed: 15, timestamp: now))
         XCTAssertEqual(navigation.offRouteRerouteCount, 0)
     }
+
+    // MARK: Review round 13 (Sol, Fable)
+
+    /// Steady 4 m/s on speedless 10 m fixes: two seconds of movement is inside the doubt, six
+    /// is not, and the recent rate matches it. The speed is kept, not decayed while moving.
+    func testSteadySlowSpeedFromSpeedlessFixesIsKept() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        for t in 0...12 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(500 + Double(t) * 4, 0), altitude: 0, horizontalAccuracy: 10, verticalAccuracy: 5,
+                                               course: -1, speed: -1, timestamp: now))
+        }
+        XCTAssertEqual(navigation.currentSpeed ?? 0, 4, accuracy: 1)
+    }
+
+    /// A missed turn onto a street 40 m beside the route whose first fix sat 44 m off: the
+    /// settled gap still reroutes without waiting for that fix to age out.
+    func testMissedTurnWithAHighFirstFixStillReroutes() {
+        let path = Path([(0, 0), (3_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 800, "TURN_RIGHT"), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        navigation.rerouter.fetch = { _ in nil }
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(3_000, 0))
+        for t in 0...10 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(640 + Double(t) * 15, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: 15, timestamp: now))
+        }
+        for t in 11...20 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(640 + Double(t) * 15, t == 11 ? -44 : -40), altitude: 0, horizontalAccuracy: 5,
+                                               verticalAccuracy: 5, course: 90, speed: 15, timestamp: now))
+        }
+        XCTAssertGreaterThanOrEqual(navigation.offRouteRerouteCount, 1)
+    }
+
+    /// A 4.5 s gap after steady 1 Hz fixes: judged against the 1 s cadence from before it, not
+    /// one the gap raised, so it breaks the run beside the route.
+    func testShortGapIsJudgedAgainstTheCadenceBeforeIt() {
+        let path = Path([(0, 0), (3_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 800, "TURN_RIGHT"), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        navigation.rerouter.fetch = { _ in nil }
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(3_000, 0))
+        for t in 0...10 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(600 + Double(t) * 15, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: 15, timestamp: now))
+        }
+        for t in [11.0, 12, 13, 17.5] {
+            now = base.addingTimeInterval(t)
+            navigation.update(with: CLLocation(coordinate: at(600 + t * 15, -40), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: 15, timestamp: now))
+        }
+        XCTAssertEqual(navigation.offRouteRerouteCount, 0)
+    }
 }

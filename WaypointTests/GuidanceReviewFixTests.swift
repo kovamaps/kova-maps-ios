@@ -281,6 +281,11 @@ final class LaneVerificationTests: XCTestCase {
         // by the two maps. Taken.
         let split = response([node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes)])
         XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: split, at: junction, trace: trace))
+        // Two shallow legs, but the second is a one-way feeder coming in: no split. Refused.
+        let feeder = response([node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes, entry: [true, false, false])])
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: feeder, at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .displaced)
+        }
         let atJunction = response([node(junction, bearings: [3, 180, 270], into: 1, out: 0, lanes: lanes)])
         XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: atJunction, at: junction, trace: trace))
     }

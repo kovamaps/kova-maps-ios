@@ -1148,7 +1148,11 @@ final class LaneGuidanceService {
             var isSplit = false
             if let bearings = node.bearings, let incoming = node.incoming, bearings.indices.contains(incoming) {
                 let ahead = (bearings[incoming] + 180).truncatingRemainder(dividingBy: 360)
-                isSplit = bearings.indices.filter { $0 != incoming && angleDifference(bearings[$0], ahead) <= 45 }.count >= 2
+                // Only ways the car may take (a one-way feeder coming in is no way out).
+                isSplit = bearings.indices.filter { i in
+                    let enterable = node.entry.map { e in e.indices.contains(i) ? e[i] : true } ?? true
+                    return i != incoming && angleDifference(bearings[i], ahead) <= 45 && enterable
+                }.count >= 2
             }
             if !isSplit { throw MapboxLaneError.displaced }
         }

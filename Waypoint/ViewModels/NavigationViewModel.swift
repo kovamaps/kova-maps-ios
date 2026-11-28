@@ -73,6 +73,9 @@ final class NavigationViewModel {
     /// behind by however late fixes are delivered), and the usual gap between fixes.
     @ObservationIgnored private var lastUsableFixReceivedAt: Date?
     @ObservationIgnored private var fixInterval: TimeInterval = 1
+    /// The fix interval before the latest update: a gap is judged against the cadence from
+    /// before it, not one the gap itself has just raised.
+    @ObservationIgnored private var priorFixInterval: TimeInterval = 1
     /// The last fix refused as a jump: a second fix that agrees with it is the real position.
     @ObservationIgnored private var lastRejectedFix: CLLocation?
     /// When fixes came back after an outage (a gap, or a run of vague fixes), and whether the
@@ -656,6 +659,7 @@ final class NavigationViewModel {
         measuredAlong = 0
         lastUsableFixReceivedAt = nil
         fixInterval = 1
+        priorFixInterval = 1
         lastRejectedFix = nil
         reacquiredAt = nil
         snappedAtReacquire = false
@@ -1191,7 +1195,10 @@ final class NavigationViewModel {
         if location.horizontalAccuracy <= Self.poorAccuracy {
             if lastFixWasUsable, let received = lastUsableFixReceivedAt {
                 let interval = now.timeIntervalSince(received)
-                if interval > 0, interval < Self.outageSeconds { fixInterval = fixInterval * 0.8 + interval * 0.2 }
+                if interval > 0, interval < Self.outageSeconds {
+                    priorFixInterval = fixInterval
+                    fixInterval = fixInterval * 0.8 + interval * 0.2
+                }
             }
             lastFixWasUsable = true
         } else {
@@ -1269,16 +1276,20 @@ final class NavigationViewModel {
         // The most recent fix at least two seconds back first (least lag), then the oldest.
         let candidates = [window.last(where: { location.timestamp.timeIntervalSince($0.timestamp) >= 2 }),
                           window.first(where: { location.timestamp.timeIntervalSince($0.timestamp) >= 2 })].compactMap { $0 }
-        // The oldest only while the recent one shows movement too (over half the doubt): a car
-        // that has just stopped is not given the speed of six seconds ago.
-        for (i, earlier) in candidates.enumerated() {
-            let seconds = location.timestamp.timeIntervalSince(earlier.timestamp)
-            let moved = location.distance(from: earlier)
-            let doubt = max(location.horizontalAccuracy, 0) + max(earlier.horizontalAccuracy, 0)
-            if moved > doubt { return min(moved / seconds, 70) }
-            if i == 0, moved <= doubt / 2 { return nil }
+        // The oldest only while the recent one keeps at least half its rate: a car that has just
+        // stopped is not given the speed of six seconds ago, a steady slow one keeps its speed.
+        guard let recent = candidates.first else { return nil }
+        let recentSeconds = location.timestamp.timeIntervalSince(recent.timestamp)
+        let recentMoved = location.distance(from: recent)
+        if recentMoved > max(location.horizontalAccuracy, 0) + max(recent.horizontalAccuracy, 0) {
+            return min(recentMoved / recentSeconds, 70)
         }
-        return nil
+        guard candidates.count > 1, let oldest = candidates.last else { return nil }
+        let seconds = location.timestamp.timeIntervalSince(oldest.timestamp)
+        let moved = location.distance(from: oldest)
+        guard moved > max(location.horizontalAccuracy, 0) + max(oldest.horizontalAccuracy, 0) else { return nil }
+        let rate = moved / seconds
+        return recentMoved / recentSeconds >= rate / 2 ? min(rate, 70) : nil
     }
 
     /// The fix states its own speed and how accurate it is.
@@ -1767,7 +1778,7 @@ final class NavigationViewModel {
     private func settledBesideAManeuver() -> Bool {
         guard !isParallelOffset else { return false }
         // A gap in fixes breaks the run: time without fixes is not time seen off the route.
-        let gap = max(3, 3 * fixInterval)
+        let gap = max(3, 3 * min(fixInterval, priorFixInterval))
         var later: Date?
         let outside = evidence.reversed().prefix { fix in
             defer { later = fix.time }
@@ -1776,7 +1787,10 @@ final class NavigationViewModel {
         }
         // And not coming back toward the route (GPS drift settling back onto it).
         guard outside.count >= 3, let newest = outside.first, let oldest = outside.last,
-              newest.time.timeIntervalSince(oldest.time) >= 6, newest.speed > 3, newest.offset >= oldest.offset - 3 else { return false }
+              newest.time.timeIntervalSince(oldest.time) >= 6, newest.speed > 3 else { return false }
+        // Judged over the latest six seconds: one high early fix must not hold off a settled gap.
+        guard let windowStart = outside.first(where: { newest.time.timeIntervalSince($0.time) >= 6 }),
+              newest.offset >= windowStart.offset - 3 else { return false }
         return besideAManeuver(oldest, newest)
     }
 
