@@ -121,6 +121,8 @@ struct MapScreen: View {
     @State private var navBannerHeight: CGFloat = 140
     @State private var topSafeArea: CGFloat = 62
     @State private var bottomSafeArea: CGFloat = 34
+    /// How far the software keyboard reaches above the window's bottom safe area; 0 when it's down.
+    @State private var keyboardOverlap: CGFloat = 0
     /// Measured from the transit card, which replaces the driving bottom bar during a transit
     /// trip — without this the map controls were spaced off a bar that wasn't on screen and ended
     /// up sitting directly on the card.
@@ -454,6 +456,19 @@ struct MapScreen: View {
             }
         }
         #endif
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            // In the screen's coordinates, which follow the interface orientation. Measured past
+            // the window's own bottom inset, which the map's credits already sit above; SwiftUI's
+            // bottom inset can't be used, as it grows by the keyboard itself.
+            let screenBottom = (note.object as? UIScreen)?.bounds.height ?? end.maxY
+            let window = UIApplication.shared.connectedScenes
+                .compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+            keyboardOverlap = max(0, screenBottom - end.minY - (window?.safeAreaInsets.bottom ?? 0))
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardOverlap = 0
+        }
         .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
             // Profile → Map Light writes the same key the map-modes card does; follow it without
             // a relaunch. Only assigned when it differs so the style isn't reloaded on every save.
@@ -1289,9 +1304,9 @@ struct MapScreen: View {
             topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 8,
             // Unfolded Duo: the card docked down the leading edge covered half the route it framed.
             leadingCoverage: isSheetDockedLeading && isSearchSheetPresented ? searchSheetWidth : 0,
-            ornamentBottomInset: isSearchSheetPresented
+            ornamentBottomInset: max(keyboardOrnamentLift, isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
-                : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8),
+                : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8)),
             ornamentLeadingInset: ornamentLeadingInset,
             navigationOrnamentBottom: isWideLayout ? 8 : nil,
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
@@ -2786,6 +2801,14 @@ struct MapScreen: View {
             height = HomeDetent.height(forWindow: screenHeight)
         }
         return min(max(height / max(screenHeight, 1), 0), 0.9)
+    }
+
+    /// On a wide window the map stays live beside the search panel, and the search page opens
+    /// with the keyboard up across the whole width; the credits ride above it instead of
+    /// sitting underneath, where the unfolded Duo showed no wordmark at all.
+    private var keyboardOrnamentLift: CGFloat {
+        guard isWideLayout, !navigationViewModel.isActive, keyboardOverlap > 0 else { return 0 }
+        return keyboardOverlap + 8
     }
 
     /// The credits start past a panel or card down the leading edge of a wide window. Bottom
