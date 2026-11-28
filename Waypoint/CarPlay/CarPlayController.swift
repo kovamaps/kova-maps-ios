@@ -130,6 +130,7 @@ final class CarPlayController: NSObject {
         mapTemplate.tripEstimateStyle = .dark
         configureButtons()
         observeFavorites()
+        observeVoiceMute()
         // Shortcuts from the Dashboard card once the map is the root, so a list pushed for
         // one has something to go on top of.
         interfaceController.setRootTemplate(mapTemplate, animated: false) { [weak self] done, error in
@@ -201,11 +202,9 @@ final class CarPlayController: NSObject {
             // column of four left no room for the speed limit sign above it (2026-11-19).
             let mute = CPBarButton(image: UIImage(systemName: CarScreen.shared.isVoiceMuted
                                                   ? "speaker.slash.fill" : "speaker.wave.2.fill")!) { [weak self] _ in
-                // From what the voice really is, so the tap always flips what is heard.
-                let muted = !(self?.voice.isMuted ?? CarScreen.shared.isVoiceMuted)
-                CarScreen.shared.isVoiceMuted = muted
-                self?.voice.isMuted = muted
-                self?.configureButtons()
+                // The trip's one mute state, kept in step with the phone's voice (MapScreen), so
+                // the tap flips what is heard whichever screen owns the voice.
+                CarScreen.shared.isVoiceMuted.toggle()
             }
             // Zoom as on Apple's car map: on top of the automatic zoom, kept for the trip.
             mapTemplate.mapButtons = [overview, zoomIn, zoomOut]
@@ -296,6 +295,22 @@ final class CarPlayController: NSObject {
     }
 
     /// Re-lays the bar out when Home is set or cleared on the phone while the car is connected.
+    /// The trip's mute state, from whichever screen changed it: the car's own voice follows it
+    /// and the speaker button is redrawn, including for a trip the phone started or one already
+    /// running when the car connected.
+    private func observeVoiceMute() {
+        withObservationTracking {
+            _ = CarScreen.shared.isVoiceMuted
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                guard let self else { return }
+                self.voice.isMuted = CarScreen.shared.isVoiceMuted
+                self.configureButtons()
+                self.observeVoiceMute()
+            }
+        }
+    }
+
     private func observeFavorites() {
         withObservationTracking {
             _ = favorites.favorites
@@ -508,7 +523,10 @@ final class CarPlayController: NSObject {
         if let dashboardObserver { NotificationCenter.default.removeObserver(dashboardObserver) }
         previewAsk += 1
         CarScreen.shared.speedLimit = nil
-        CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
+        // Not mid-trip: the mute state is the trip's, and the phone carries on speaking it.
+        if !navigation.isActive {
+            CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
+        }
         // Hand the shared trip's callbacks back, so the next car to connect installs its own.
         // Left in place, a reconnected car's mute button muted a voice nothing was using.
         // Only if they are still the car's. Opened after the car connected, the phone's screen
