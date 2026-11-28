@@ -8,7 +8,8 @@
 test target). The app bundles only the core: the New York metro (JFK, LGA, EWR, the Manhattan
 stations and malls, Roosevelt Field, Staten Island) and Orlando's MCO, so they open offline on
 first launch. Cells with no elements ("we asked, nothing here") are not copied as files: their
-names go in `IndoorEmptyCells.json`, a sorted list of "row_column", so the app never asks
+names go in `IndoorEmptyCells.json`, a sorted list of "row_column" ("row_column/i" when only the
+indoor query was asked), so the app never asks
 Overpass for them again.
 """
 import json, pathlib, re, shutil
@@ -44,6 +45,9 @@ def plan(src=SRC):
         if rc is None: continue
         blank, landside = is_empty(path)
         if blank and landside: empty.append(f"{rc[0]}_{rc[1]}")
+        # Empty from the indoor-only query outside the core: indexed too ("/i"), so the app doesn't
+        # ask R2 for it each time; in the core it ships as a file as before.
+        elif blank and not in_core(*rc): empty.append(f"{rc[0]}_{rc[1]}/i")
         elif in_core(*rc): core.append(path)
     return core, sorted(empty)
 

@@ -471,6 +471,9 @@ final class IndoorViewModel {
                 // shows straight away, while the network or the airport's surroundings load.
                 await service.loadStoredOnly(cell)
                 for neighbour in neighbours { await service.loadStoredOnly(neighbour) }
+                // Off the bundled core, a venue's other cells come from the CDN (Overpass is asked
+                // for the camera's cell only), a few at a time, alongside the camera's own cell.
+                async let cdnNeighbours: Void = service.loadNeighboursFromCDN(neighbours)
                 // Draws whatever is on hand for the cell and its neighbours: over an airport road
                 // whose own cell has nothing (or failed), the bundled terminal next door still shows;
                 // and over open water nothing is on hand, which clears the terminal just left (the
@@ -503,6 +506,9 @@ final class IndoorViewModel {
                 }
                 guard !Task.isCancelled, generation == self.loadGeneration else { return }
                 if !loaded { self.loadTask = nil }
+                await show()
+                await cdnNeighbours
+                guard !Task.isCancelled, generation == self.loadGeneration else { return }
                 await show()
             }
         } else {

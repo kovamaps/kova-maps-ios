@@ -42,8 +42,13 @@ actor IndoorMapService {
     /// Where each cell still owed its airport surroundings was drawn from, so its upgrade merges
     /// into exactly that: the file it was read from (the bundle, or a saved copy whatever its
     /// age by now), or the answer itself when saving it failed. Nothing is held for complete cells.
-    enum Source { case file(URL), data(Data) }
+    enum Source: Sendable { case file(URL), data(Data) }
     private var sources: [Cell: Source] = [:]
+    /// Cells answered from the empty-cell index whose R2 check is due (none in the last
+    /// `emptyCellRecheckInterval`): drawn empty at once, then asked about once this session.
+    private var pendingRecheck: Set<Cell> = []
+    /// CDN-only loads of neighbouring cells running now, so a load of the same cell waits for one.
+    private var publishedInFlight: [Cell: Task<Void, Never>] = [:]
     private var lastNeighbourhood: (key: [Cell: Int], cells: [Cell], value: IndoorViewModel.Neighbourhood)?
     private let session: URLSession
 
@@ -67,7 +72,13 @@ actor IndoorMapService {
     }
 
     func hasLoaded(_ cell: Cell, includesLandside: Bool = false) -> Bool {
-        cache[cell] != nil && (!includesLandside || landsideCells.contains(cell) || landsideFailures[cell, default: 0] >= 2)
+        cache[cell] != nil && !pendingRecheck.contains(cell) && (!includesLandside || landsideCells.contains(cell) || landsideFailures[cell, default: 0] >= 2)
+    }
+
+    /// A stored answer: from the empty-cell index, it is drawn now and checked against R2 when due.
+    private func remember(_ stored: Stored, for cell: Cell) {
+        remember(stored.features, for: cell, askedForLandside: stored.answersLandside, source: stored.source)
+        if stored.fromIndex, Self.emptyCellCheckIsDue(cell) { pendingRecheck.insert(cell) }
     }
 
     private func remember(_ features: [IndoorFeature], for cell: Cell, askedForLandside: Bool, source: Source?) {
@@ -90,8 +101,59 @@ actor IndoorMapService {
     /// Loads a cell only from what's bundled or already on disk — never the network, so
     /// neighbouring cells cost nothing.
     func loadStoredOnly(_ cell: Cell) {
-        if cache[cell] == nil, let stored = Self.stored(cell) {
+        if cache[cell] == nil, let stored = Self.stored(cell) { remember(stored, for: cell) }
+    }
+
+    /// Loads neighbouring cells the way the camera's own cell loads, but from the CDN only (never
+    /// Overpass: eight cells of it per pan would swamp it), a few at a time. A venue outside the
+    /// bundled core spills over cell edges; without this its other halves stay blank on a cold cache.
+    func loadNeighboursFromCDN(_ cells: [Cell], maxConcurrent: Int = 3) async {
+        guard RemoteFlags.allows(.indoorMaps) else { return }
+        let wanted = cells.filter { !hasLoaded($0) }
+        await withTaskGroup(of: Void.self) { group in
+            var next = wanted.makeIterator()
+            for _ in 0..<maxConcurrent { if let cell = next.next() { group.addTask { await self.loadFromCDN(cell) } } }
+            while await group.next() != nil {
+                if Task.isCancelled { group.cancelAll(); return }
+                if let cell = next.next() { group.addTask { await self.loadFromCDN(cell) } }
+            }
+        }
+    }
+
+    private func loadFromCDN(_ cell: Cell) async {
+        if cache[cell] == nil, let stored = Self.stored(cell) { remember(stored, for: cell) }
+        if hasLoaded(cell) || Task.isCancelled { return }
+        if let running = publishedInFlight[cell] { await running.value; return }
+        if inFlight[cell] != nil { return }
+        let task = Task { await self.fetchFromCDNAndRemember(cell) }
+        publishedInFlight[cell] = task
+        await task.value
+    }
+
+    private func fetchFromCDNAndRemember(_ cell: Cell) async {
+        defer { publishedInFlight[cell] = nil }
+        if pendingRecheck.contains(cell) { await recheckEmptyCell(cell); return }
+        if case .hit(let stored) = await fetchPublished(cell), cache[cell] == nil {
             remember(stored.features, for: cell, askedForLandside: stored.answersLandside, source: stored.source)
+        }
+    }
+
+    /// An indexed empty cell is asked about on R2 once its last check is old: a venue mapped since
+    /// the build shows up without waiting for an app update. Offline it stays empty, asked again
+    /// next session; a 404 (or an empty copy) is the index confirmed, and not asked again for a while.
+    private func recheckEmptyCell(_ cell: Cell) async {
+        let result = await fetchPublished(cell)
+        pendingRecheck.remove(cell)
+        switch result {
+        case .hit(let stored) where !stored.features.isEmpty:
+            Self.clearEmptyCellCheck(cell)
+            remember(stored.features, for: cell, askedForLandside: stored.answersLandside, source: stored.source)
+        case .hit, .missing:
+            Self.markEmptyCellChecked(cell)
+            revisionCounter += 1
+            revisions[cell] = revisionCounter
+        case .failed:
+            break
         }
     }
 
@@ -103,12 +165,20 @@ actor IndoorMapService {
         guard RemoteFlags.allows(.indoorMaps) else { return cache[cell] != nil }
         if hasLoaded(cell, includesLandside: includesLandside) { return true }
         if cache[cell] == nil, let stored = Self.stored(cell) {
-            remember(stored.features, for: cell, askedForLandside: stored.answersLandside, source: stored.source)
+            remember(stored, for: cell)
             if hasLoaded(cell, includesLandside: includesLandside) { return true }
         }
         // Another load of this cell is running: wait for it to finish, cache written and all. If it
         // asked for as much as this one (the airport's surroundings, or just the indoor plan this
         // one wants too), its outcome is this one's; if it asked for less, go on and ask for more.
+        if let running = publishedInFlight[cell] {
+            await running.value
+            if hasLoaded(cell, includesLandside: includesLandside) { return true }
+        }
+        if pendingRecheck.contains(cell) {
+            await recheckEmptyCell(cell)
+            if hasLoaded(cell, includesLandside: includesLandside) { return true }
+        }
         while let running = inFlight[cell] {
             await running.task.value
             if hasLoaded(cell, includesLandside: includesLandside) { return true }
@@ -176,7 +246,7 @@ actor IndoorMapService {
     private func fetch(_ cell: Cell, includesLandside: Bool) async -> Fetched? {
         // The CDN copy is returned at once, even at an airport: if it predates the landside query,
         // the next load upgrades it from Overpass while this one is already on screen.
-        if let published = await fetchPublished(cell) {
+        if case .hit(let published) = await fetchPublished(cell) {
             return Fetched(features: published.features, hasLandside: published.answersLandside, data: published.data,
                            savedTo: published.url)
         }
@@ -184,26 +254,64 @@ actor IndoorMapService {
             .map { Fetched(features: $0.features, hasLandside: includesLandside, data: $0.data, savedTo: $0.savedTo) }
     }
 
-    private func fetchPublished(_ cell: Cell) async -> Stored? {
-        for base in [Self.r2PlansBaseURL, Self.publishedPlansBaseURL] {
-            if let stored = await fetchPublished(cell, from: base) { return stored }
-            if Task.isCancelled { return nil }
+    /// A CDN answer: a copy, "no such cell" (404: R2 carries every cell the build script made, so
+    /// there is nothing to publish and Pages is skipped), or no answer at all.
+    enum Published: Sendable { case hit(Stored), missing, failed }
+
+    /// One deadline for both CDNs, so a slow R2 and then Pages can't hold Overpass back for long.
+    nonisolated(unsafe) static var publishedDeadline: TimeInterval = 6
+    /// How long R2 has before the Pages copy is asked as well (or at once, when R2 fails sooner).
+    nonisolated(unsafe) static var pagesHedgeDelay: TimeInterval = 1.5
+
+    func fetchPublished(_ cell: Cell) async -> Published {
+        let start = Date()
+        let deadline = Self.publishedDeadline
+        func remaining() -> TimeInterval { max(0.5, deadline - Date().timeIntervalSince(start)) }
+        // nil: the hedge timer.
+        return await withTaskGroup(of: (fromR2: Bool, result: Published)?.self) { group in
+            group.addTask { (true, await self.fetchPublished(cell, from: Self.r2PlansBaseURL, timeout: deadline)) }
+            group.addTask { try? await Task.sleep(for: .seconds(Self.pagesHedgeDelay)); return nil }
+            var pagesStarted = false
+            var r2Missing = false
+            func startPages() {
+                guard !pagesStarted else { return }
+                pagesStarted = true
+                let timeout = remaining()
+                group.addTask { (false, await self.fetchPublished(cell, from: Self.publishedPlansBaseURL, timeout: timeout)) }
+            }
+            while let item = await group.next() {
+                guard let item else {
+                    if !r2Missing { startPages() }
+                    continue
+                }
+                if case .hit = item.result { group.cancelAll(); return item.result }
+                if item.fromR2 {
+                    if case .missing = item.result {
+                        r2Missing = true
+                        if !pagesStarted { group.cancelAll(); return .missing }
+                    } else if !Task.isCancelled {
+                        startPages()
+                    }
+                }
+            }
+            return r2Missing ? .missing : .failed
         }
-        return nil
     }
 
-    private func fetchPublished(_ cell: Cell, from base: URL) async -> Stored? {
+    private func fetchPublished(_ cell: Cell, from base: URL, timeout: TimeInterval) async -> Published {
         let url = base.appendingPathComponent("indoor_\(cell.row)_\(cell.column).json")
         var request = URLRequest(url: url)
-        request.timeoutInterval = 10
+        request.timeoutInterval = timeout
         guard let (data, response) = try? await session.data(for: request),
-              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let http = response as? HTTPURLResponse else { return .failed }
+        if http.statusCode == 404 { return .missing }
+        guard http.statusCode == 200,
               let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data),
-              response.remark == nil else { return nil }
+              response.remark == nil else { return .failed }
         let features = response.features
         Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) published features")
         let saved = Self.save(data, for: cell, answersLandside: response.landside == true)
-        return Stored(features: features, answersLandside: response.landside == true, data: data, url: saved)
+        return .hit(Stored(features: features, answersLandside: response.landside == true, data: data, url: saved))
     }
 
     private func fetchFromOverpass(_ cell: Cell, includesLandside: Bool, persist: Bool = true) async
@@ -263,10 +371,12 @@ actor IndoorMapService {
     /// Anywhere else is kept on disk after its first successful load.
     /// A cell from disk or the bundle, and whether it answers the landside query (so an airport
     /// with no garages in this cell doesn't ask Overpass again every session).
-    struct Stored {
+    struct Stored: Sendable {
         let features: [IndoorFeature]; let answersLandside: Bool; let data: Data
         /// The file it was read from or saved to; nil when saving it failed.
         var url: URL? = nil
+        /// Answered by the empty-cell index rather than a file.
+        var fromIndex = false
         var source: Source { url.map(Source.file) ?? .data(data) }
     }
 
@@ -288,22 +398,58 @@ actor IndoorMapService {
     nonisolated static func bundledURL(for cell: Cell) -> URL? {
         let name = "indoor_\(cell.row)_\(cell.column)"
         if let url = Bundle.main.url(forResource: name, withExtension: "json") { return url }
+        if bundledFromAppOnly { return nil }
         return testBundles.lazy.compactMap { $0.url(forResource: name, withExtension: "json") }.first
     }
+
+    /// Tests set this to see only what the app bundles (the core), as on a phone.
+    nonisolated(unsafe) static var bundledFromAppOnly = false
 
     private nonisolated static let testBundles = Bundle.allBundles.filter { $0.bundlePath.hasSuffix(".xctest") }
 
     /// Cells the bundle script found empty ("we asked, nothing here"), as "row_column": answered
     /// from this list rather than shipped as files, so Overpass isn't asked about them again.
-    nonisolated static let emptyCells: Set<String> = {
+    /// Entries ending "/i" were asked the indoor query only (outside an airport): empty, but an
+    /// airport there would still ask Overpass for its surroundings.
+    nonisolated static let emptyCells: Set<String> = Set(emptyIndex.filter { !$0.hasSuffix("/i") })
+    nonisolated static let emptyIndoorOnlyCells: Set<String> = Set(emptyIndex.filter { $0.hasSuffix("/i") }.map { String($0.dropLast(2)) })
+    private nonisolated static let emptyIndex: [String] = {
         guard let url = Bundle.main.url(forResource: "IndoorEmptyCells", withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let names = try? JSONDecoder().decode([String].self, from: data) else { return [] }
-        return Set(names)
+        return names
     }()
 
     /// The answer an indexed empty cell stands for: an airport-query answer with nothing in it.
     static let emptyCellData = Data(#"{"version":0.6,"landside":true,"elements":[]}"#.utf8)
+    static let emptyIndoorOnlyCellData = Data(#"{"version":0.6,"elements":[]}"#.utf8)
+
+    /// The index is the build's answer; R2 is asked again once this long has passed since the last check.
+    static let emptyCellRecheckInterval: TimeInterval = 30 * 24 * 3600
+
+    /// When each indexed empty cell was last confirmed on R2: a file's date, kept apart from the
+    /// saved cells so the once-per-build clear doesn't reset it.
+    static func emptyCellCheckURL(for cell: Cell) -> URL? {
+        let base = cacheDirectoryOverride ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        return base?.appendingPathComponent("IndoorMapsChecked/\(cell.row)_\(cell.column)")
+    }
+
+    static func emptyCellCheckIsDue(_ cell: Cell) -> Bool {
+        guard let url = emptyCellCheckURL(for: cell),
+              let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        else { return true }
+        return Date().timeIntervalSince(modified) >= emptyCellRecheckInterval
+    }
+
+    static func markEmptyCellChecked(_ cell: Cell) {
+        guard let url = emptyCellCheckURL(for: cell) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data().write(to: url, options: .atomic)
+    }
+
+    static func clearEmptyCellCheck(_ cell: Cell) {
+        if let url = emptyCellCheckURL(for: cell) { try? FileManager.default.removeItem(at: url) }
+    }
 
     static func stored(_ cell: Cell) -> Stored? {
         let bundled = bundledURL(for: cell)
@@ -330,8 +476,12 @@ actor IndoorMapService {
         let bundle = saved == nil || saved?.0.landside != true ? read(bundled) : nil
         let pick = bundle?.0.landside == true && saved?.0.landside != true ? bundle : (saved ?? bundle)
         guard let (response, data, url) = pick else {
-            guard emptyCells.contains("\(cell.row)_\(cell.column)") else { return nil }
-            return Stored(features: [], answersLandside: true, data: emptyCellData)
+            let key = "\(cell.row)_\(cell.column)"
+            if emptyCells.contains(key) { return Stored(features: [], answersLandside: true, data: emptyCellData, fromIndex: true) }
+            if emptyIndoorOnlyCells.contains(key) {
+                return Stored(features: [], answersLandside: false, data: emptyIndoorOnlyCellData, fromIndex: true)
+            }
+            return nil
         }
         return Stored(features: response.features, answersLandside: response.landside == true, data: data, url: url)
     }

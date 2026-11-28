@@ -7,7 +7,7 @@ import Foundation
 /// Apple's indoor maps come from venue owners through its own programme and aren't available to
 /// other apps, so this is built from the open data instead. Coverage is whatever volunteers have
 /// mapped: rich at Grand Central and JFK, thin at LaGuardia.
-struct IndoorFeature: Identifiable {
+struct IndoorFeature: Identifiable, Sendable {
     enum Kind: Equatable {
         case room, corridor, area, shop, amenity, gate, stairs, wall
         /// The terminal or station building itself, drawn under every floor as the venue's base.
