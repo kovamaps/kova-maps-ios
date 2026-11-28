@@ -68,7 +68,7 @@ struct NavigationSettingsView: View {
             } header: {
                 Text("Voice")
             } footer: {
-                Text("Music is turned down under each prompt. Pause Spoken Audio also pauses podcasts and audiobooks until the prompt ends. Volume is relative to your phone's volume; use its volume buttons during a prompt for louder. Samples play when no trip is under way.")
+                Text("Music is turned down under each prompt. Pause Spoken Audio also pauses podcasts and audiobooks until the prompt ends. Volume is relative to your phone's volume; use its volume buttons during a prompt for louder. Voice Guidance sets how each trip starts; during a trip, use its speaker button. Samples play when no trip is under way.")
             }
 
             Section {
