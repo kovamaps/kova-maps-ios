@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Indoor maps: Denver gate C31 and O'Hare gate L28 now show on the same floor as the gates and shops around them (OpenStreetMap had them one floor off). A new floor check went through every bundled venue; the other gates and stores it flagged were left alone because nothing showed they were wrong.
 - Indoor maps: venue floor plans now come from Kova's own CDN (Cloudflare R2, all 1,249 cells, 43 MB) and are saved on the phone after the first load. The app carries only New York (JFK, LaGuardia, Newark, the Manhattan stations and malls) and Orlando's airport for offline use, so it is about 41 MB smaller. Cells known to be empty are a short list in the app, so they are never looked up again. Older builds keep reading the existing copy.
 - Speed cameras: official city and state camera lists join OpenStreetMap's, so far 1,220 from Washington DC, Arlington VA, Baltimore, Lakeland and Osceola County FL, and Chicago (exact spot, and direction where the agency gives one). Stop-sign cameras are stored but not shown yet.
 - Place card: all of a place's photos load when the card opens again, instead of only as you swipe to them, so menu photos show up straight away.

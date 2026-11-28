@@ -344,6 +344,27 @@ NAME_FIXES = {
     ("way", 284907690): "Terminal 8",  # JFK, the west half of Terminal 8's outline
 }
 
+# Floors OSM states wrongly, found by the 2026-11-28 floor audit (a gate on a different floor from
+# every gate, shop and room within 40 m, and from 80%+ of its concourse's gates within 150 m).
+# Checked against the venue's own OSM mapping only. Applied at fetch time; `apply_level_fixes`
+# rewrites the cells already built.
+LEVEL_FIXES = {
+    ("node", 2412802669): "1",   # DEN gate C31: on 2; Concourse C's gates and shops around it are on 1
+    ("node", 13522893199): "1",  # ORD gate L28: on 0; the L concourse's rooms and gates around it are on 1
+}
+
+
+def apply_level_fixes(elements):
+    """LEVEL_FIXES on compacted elements, in place; how many changed."""
+    changed = 0
+    for e in elements:
+        fixed = LEVEL_FIXES.get((e.get("type"), e.get("id")))
+        tags = e.get("tags") or {}
+        if fixed and "level" in tags and tags["level"] != fixed:
+            tags["level"] = fixed
+            changed += 1
+    return changed
+
 
 def compact(element):
     """Only what the app decodes: type, id, kept tags, geometry or point, outline members."""
@@ -351,6 +372,9 @@ def compact(element):
     fixed = NAME_FIXES.get((element["type"], element["id"]))
     if fixed and "name" in tags:
         tags["name"] = fixed
+    level = LEVEL_FIXES.get((element["type"], element["id"]))
+    if level and "level" in tags:
+        tags["level"] = level
     kind = element["type"]
     if not tags or not wanted(kind, tags):
         return None
