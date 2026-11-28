@@ -45,25 +45,26 @@ enum PhotoCategorizer {
     private static let atmosphereWords: Set<String> = ["restaurant", "bar", "cafe", "indoor", "room", "interior", "building", "patio", "outdoor", "street", "storefront", "table", "furniture"]
 
     /// Runs Vision over one decoded photo. Returns nil when nothing confident came back.
-    static func category(of image: UIImage) async -> PhotoCategory? {
+    @concurrent static func category(of image: UIImage) async -> PhotoCategory? {
         guard let cgImage = image.cgImage else { return nil }
         // A photo taken sideways is stored sideways with an orientation flag; Vision needs the
         // flag, or it reads rotated text (missing menus) and classifies a rotated scene.
         let orientation = CGImagePropertyOrientation(image.imageOrientation)
-        return await Task.detached(priority: .utility) {
-            let text = VNRecognizeTextRequest()
-            // Fast is enough to count lines and spot prices, and it runs ten photos in well
-            // under a second where accurate would not.
-            text.recognitionLevel = .fast
-            text.usesLanguageCorrection = false
-            let classify = VNClassifyImageRequest()
-            let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation)
-            try? handler.perform([text, classify])
+        // Run in the caller's task (this nonisolated function runs off the main actor), so a
+        // card that's been left cancels it; an unstructured Task would outlive the card.
+        guard !Task.isCancelled else { return nil }
+        let text = VNRecognizeTextRequest()
+        // Fast is enough to count lines and spot prices, and it runs ten photos in well
+        // under a second where accurate would not.
+        text.recognitionLevel = .fast
+        text.usesLanguageCorrection = false
+        let classify = VNClassifyImageRequest()
+        let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation)
+        try? handler.perform([text, classify])
 
-            let lines = (text.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-            let labels = (classify.results ?? []).map { ($0.identifier, $0.confidence) }
-            return category(textLines: lines, labels: labels)
-        }.value
+        let lines = (text.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        let labels = (classify.results ?? []).map { ($0.identifier, $0.confidence) }
+        return category(textLines: lines, labels: labels)
     }
 }
 

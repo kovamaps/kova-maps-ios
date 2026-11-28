@@ -25,6 +25,9 @@ final class PlaceDetailViewModel {
     func load(for result: SearchResult) async {
         // The card's task is cancelled when another place opens, but a superseded load could
         // still finish afterwards: it must not clear the next place's spinner or write its photos.
+        // A task already cancelled (its place was left while Look Around loaded) must not take
+        // over: it would replace the newer place's load and then discard both answers.
+        guard !Task.isCancelled else { return }
         let generation = UUID()
         currentLoad = generation
         isLoading = true
@@ -67,17 +70,21 @@ final class PlaceDetailViewModel {
     private func categorizePhotos(_ generation: UUID) async {
         guard let photos = place?.photos else { return }
         let urls = photos.prefix(10).compactMap { photo in photoURL(for: photo).map { (photo.name, $0) } }
+        // Two photos at a time: when the place is left, the ones not yet started never are.
         await withTaskGroup(of: (String, PhotoCategory?).self) { group in
-            for (name, url) in urls {
+            var pending = urls[...]
+            func startNext() {
+                guard let (name, url) = pending.popFirst() else { return }
                 group.addTask {
-                    // A place that has been left stops sorting: no more downloads or Vision runs.
                     guard !Task.isCancelled, let image = await PhotoCache.shared.load(url), !Task.isCancelled else { return (name, nil) }
                     return (name, await PhotoCategorizer.category(of: image))
                 }
             }
+            startNext(); startNext()
             for await (name, category) in group {
                 guard currentLoad == generation, !Task.isCancelled else { group.cancelAll(); return }
                 if let category { photoCategories[name] = category }
+                startNext()
             }
         }
     }
