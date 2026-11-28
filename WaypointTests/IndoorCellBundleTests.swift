@@ -444,7 +444,10 @@ final class IndoorCellBundleTests: XCTestCase {
             request.url?.lastPathComponent == "indoor_30_30.json" ? .init(status: 404) : .init(status: 503)
         }
         let service = makeService()
-        await service.loadNeighboursFromCDN([missing, broken])
+        // One after the other: R2's 404 for `missing` says R2 is answering, so it would clear the
+        // "R2 slow" mark `broken`'s 503 sets if it came second.
+        await service.loadNeighboursFromCDN([missing])
+        await service.loadNeighboursFromCDN([broken])
         let first = CDNStub.hosts.count
         XCTAssertEqual(first, 4, "R2 and Pages for each")
         await service.loadNeighboursFromCDN([missing, broken])
@@ -1117,7 +1120,7 @@ final class CDNStub: URLProtocol {
 
     static func session() -> URLSession {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [CDNStub.self]
+        configuration.protocolClasses = [CDNStub.self] + (configuration.protocolClasses ?? []).filter { $0 == BlockGoogleURLProtocol.self }
         return URLSession(configuration: configuration)
     }
 
