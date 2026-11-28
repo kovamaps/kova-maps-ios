@@ -327,7 +327,17 @@ class LaneGuidanceService(
             _lanes.value = cached.value.raw?.let { parse(it, maneuver) } ?: emptyList()
             // Fresh is the whole answer. An expired entry still goes up straight away, but it is
             // refreshed underneath instead of being trusted forever.
-            if (cached.isFresh) return
+            if (cached.isFresh) {
+                // A stored "no lanes" predates our own tiles, or their newest generation: the
+                // tile still gets its say, as it would have on a fresh lookup. Not stored.
+                val tileSource = tiles
+                if (cached.value.raw == null && tileSource != null && osmCanPaint(maneuver)) scope.launch {
+                    val tiled = tileSource.ways(coordinate)?.let { approachLanes(it, coordinate, trace.inBearing) }
+                        ?.let { parse(it, maneuver) }.orEmpty()
+                    if (tiled.isNotEmpty() && activeLoad === load && loadedGeometry == geometry && loaded == key) _lanes.value = tiled
+                }
+                return
+            }
             showingStale = true
             // Due a refresh from now on, even if the gap below makes this fix skip it.
             staleRetry = key

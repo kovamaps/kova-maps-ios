@@ -199,7 +199,10 @@ class SpeedCameraService(
             !agency.isNullOrEmpty() -> {
                 failedAt[key] = now()
                 partial += key
-                remember(addingOfficial(agency, cached?.value.orEmpty()), key)
+                // What OpenStreetMap last said here (on screen, or held from the try the agencies
+                // failed) is newer than the disk's copy, and an area with no copy keeps its tolls.
+                val base = current?.filter { !it.isOfficial } ?: mappedOnly[key] ?: cached?.value.orEmpty()
+                remember(addingOfficial(agency, base), key)
             }
             // Nobody answered. Every failure starts the wait, or an area still owed a source
             // would be asked for again on every fix.
