@@ -684,9 +684,10 @@ struct MapScreen: View {
                 // NavigationNotificationService for why this isn't real push.
                 navigationNotifications.postNextTurn(text)
             }
-            // Spoken only, like CarPlay's: the notification is the next turn, and a camera or
-            // speed warning posted in its place would hide the turn still to come.
-            navigationViewModel.onAlert = { text in voiceGuidance.speak(text, isAlert: true) }
+            navigationViewModel.onAlert = { text in
+                voiceGuidance.speak(text, isAlert: true)
+                navigationNotifications.postNextTurn(text, isAlert: true)
+            }
             // The view model can tell us we've drifted off the path, or that a stop was added
             // mid-trip via search-along-route — either way it doesn't fetch routes itself,
             // that's recomputeActiveRoute()'s job.

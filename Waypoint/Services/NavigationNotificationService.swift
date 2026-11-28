@@ -13,24 +13,27 @@ final class NavigationNotificationService {
     /// One for the app, so the phone's screen and CarPlay post (and clear) through the same one.
     static let shared = NavigationNotificationService()
     private static let identifier = "com.danielguzman.waypoint.nextTurn"
-    /// Asks once, when a trip first starts from the phone; iOS answers at once after that.
-    func requestAuthorization() async {
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-    }
-
-    /// Only actually posts when backgrounded — the on-screen banner and spoken guidance already
-    /// cover the foreground case, so duplicating it there would just be noise.
-    ///
-    /// Posted at once, with no permission look-up first: iOS drops a request the app isn't
-    /// allowed to show, and permission granted since in Settings, or never asked for on a trip
-    /// started from CarPlay, is iOS's to judge. A look-up per turn also meant every turn waited
-    /// on the notification service, and a slow answer held back or reordered the turns.
-    func postNextTurn(_ text: String) {
+    func postNextTurn(_ text: String, isAlert: Bool = false) {
         guard Preferences.turnNotifications(), UIApplication.shared.applicationState != .active else { return }
-        Self.post(text)
+        // Permission read live, not cached at the start of the trip: it may have been granted
+        // since in Settings, or the trip started from CarPlay or a resumed trip, which never ask.
+        if isAlert { alertSequence += 1 } else { postSequence += 1 }
+        let sequence = isAlert ? alertSequence : postSequence
+        Task {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            // Two quick updates can come back from the check in either order; only the newest
+            // posts, so an older instruction never replaces it.
+            // Nor after the trip ended (`clear()` bumps the sequence) or the app came forward.
+            guard sequence == (isAlert ? alertSequence : postSequence), Preferences.turnNotifications(),
+                  UIApplication.shared.applicationState != .active else { return }
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral: Self.post(text, identifier: isAlert ? Self.alertIdentifier : Self.identifier)
+            default: break
+            }
+        }
     }
 
-    private static func post(_ text: String) {
+    private static func post(_ text: String, identifier: String) {
         let content = UNMutableNotificationContent()
         content.title = "Kova Maps"
         content.body = text
@@ -42,7 +45,10 @@ final class NavigationNotificationService {
     }
 
     func clear() {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [Self.identifier])
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [Self.identifier])
+        postSequence += 1
+        alertSequence += 1
+        let ids = [Self.identifier, Self.alertIdentifier]
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
     }
 }
