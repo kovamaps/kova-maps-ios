@@ -1922,9 +1922,11 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
             navigation.update(with: CLLocation(coordinate: at(500 + Double(t) * 8, 0), altitude: 0, horizontalAccuracy: 10, verticalAccuracy: 5,
                                                course: -1, speed: -1, timestamp: now))
         }
+        // Irregular wander, so the fix two seconds back is not always on the same side.
+        let wander: [Double] = [1.5, -1.0, 0.5, -1.5, 1.0, -0.5]
         for t in 9...14 {
             now = base.addingTimeInterval(Double(t))
-            navigation.update(with: CLLocation(coordinate: at(564, t % 2 == 0 ? 1.5 : -1.5), altitude: 0, horizontalAccuracy: 10,
+            navigation.update(with: CLLocation(coordinate: at(564, wander[t - 9]), altitude: 0, horizontalAccuracy: 10,
                                                verticalAccuracy: 5, course: -1, speed: -1, timestamp: now))
         }
         XCTAssertLessThan(navigation.currentSpeed ?? 0, 1, "wander in place is not speed")
@@ -1934,6 +1936,63 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
                                                verticalAccuracy: 5, course: -1, speed: -1, timestamp: now))
         }
         XCTAssertEqual(navigation.currentSpeed ?? 0, 4, accuracy: 1, "moving again: the rate comes back")
+    }
+
+    /// 5 Hz speedless fixes at 10 m/s, then stopped with sub-metre jitter: each step sits
+    /// inside the fixes' doubt, so only the window sees the movement. Once the last second has
+    /// stopped moving forward the old rate is not kept, and two seconds on the car is stopped
+    /// and stays stopped through the jitter.
+    func testStopOnFiveHertzSpeedlessFixesDropsTheSpeed() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        func fix(_ i: Int, east: Double, north: Double = 0) {
+            now = base.addingTimeInterval(Double(i) * 0.2)
+            navigation.update(with: CLLocation(coordinate: at(east, north), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: -1, speed: -1, timestamp: now))
+        }
+        for i in 0...50 { fix(i, east: 500 + Double(i) * 2) }
+        XCTAssertEqual(navigation.currentSpeed ?? 0, 10, accuracy: 1.5, "moving: the window gives the rate")
+        let jitter: [Double] = [0.3, -0.2, 0.1, -0.3, 0.2, 0, -0.1]
+        var speeds: [Double] = []
+        for i in 51...85 {
+            let j = jitter[i % jitter.count]
+            fix(i, east: 600 + j, north: -j)
+            speeds.append(navigation.currentSpeed ?? 0)
+        }
+        // speeds[k] is the fix (k + 1) * 0.2 s after the stop.
+        XCTAssertLessThan(speeds[5], 8, "a second after the stop the old rate is not kept")
+        for k in 10..<speeds.count {
+            XCTAssertEqual(speeds[k], 0, accuracy: 0.01, "stopped from two seconds on (fix \(k))")
+        }
+    }
+
+    /// 5 Hz speedless fixes at a steady 3 m/s with sub-metre jitter: every step is inside the
+    /// doubt and some go backwards a little, but the car keeps moving forward each second, so
+    /// the rate holds.
+    func testSteadySlowSpeedOnFiveHertzJitteryFixesIsKept() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        let jitter: [Double] = [0.3, -0.2, 0.1, -0.3, 0.2, 0, -0.1]
+        var low = Double.infinity
+        for i in 0...75 {
+            now = base.addingTimeInterval(Double(i) * 0.2)
+            let j = jitter[i % jitter.count]
+            navigation.update(with: CLLocation(coordinate: at(500 + Double(i) * 0.6 + j, j), altitude: 0, horizontalAccuracy: 5,
+                                               verticalAccuracy: 5, course: -1, speed: -1, timestamp: now))
+            if i >= 30 { low = min(low, navigation.currentSpeed ?? 0) }
+        }
+        XCTAssertEqual(navigation.currentSpeed ?? 0, 3, accuracy: 0.8)
+        XCTAssertGreaterThan(low, 1.5, "the rate never drops out while the car keeps moving")
     }
 
     /// A missed turn onto a street 40 m beside the route whose first fix sat 44 m off: the
