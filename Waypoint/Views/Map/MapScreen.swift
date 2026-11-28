@@ -2129,7 +2129,7 @@ struct MapScreen: View {
                     // Contextual, not upfront: this is the moment background tracking actually
                     // becomes useful, which is exactly when Apple expects an Always-location ask.
                     viewModel.beginBackgroundTracking(driving: directionsViewModel.mode == .automobile)
-                    // Not asked at all with Next Turn in Background switched off in Settings.
+                    // Not asked at all with Turns and Alerts in Background switched off in Settings.
                     if Preferences.turnNotifications() {
                         Task { await navigationNotifications.requestAuthorization() }
                     }
