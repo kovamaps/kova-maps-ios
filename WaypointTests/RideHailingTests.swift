@@ -102,9 +102,10 @@ struct RideHailingTests {
         #expect(providers("ca") == [.uber, .lyft])
         #expect(providers("GB") == [.uber])
         #expect(providers("FR") == [.uber])
-        // Unknown country: offer both rather than neither.
-        #expect(providers(nil) == [.uber, .lyft])
-        #expect(providers("") == [.uber, .lyft])
+        // Unknown country (a dropped pin, say): Lyft waits until the card has looked it up, so a
+        // pin in Paris is never offered Lyft.
+        #expect(providers(nil) == [.uber])
+        #expect(providers("") == [.uber])
     }
 
     // MARK: Escaping and text
@@ -241,18 +242,22 @@ struct RideHailingTests {
     @Test func refusedAppLinkFallsBackToTheUniversalLink() async throws {
         let link = try #require(RideLinkBuilder.links(for: request()) { _ in true }.first)
         var opened: [URL] = []
-        let result = await RideLinkBuilder.open(link) { url in
+        var appOnly: [Bool] = []
+        let result = await RideLinkBuilder.open(link) { url, onlyInApp in
             opened.append(url)
+            appOnly.append(onlyInApp)
             return url.scheme == "https"
         }
         #expect(opened == [link.url, link.fallbackURL])
+        // The universal link carries the trip, so it may only open the app, never Safari.
+        #expect(appOnly == [false, true])
         #expect(result == link.fallbackURL)
     }
 
     @Test func openedAppLinkDoesNotAlsoOpenTheFallback() async throws {
         let link = try #require(RideLinkBuilder.links(for: request()) { _ in true }.first)
         var opened: [URL] = []
-        let result = await RideLinkBuilder.open(link) { url in
+        let result = await RideLinkBuilder.open(link) { url, _ in
             opened.append(url)
             return true
         }
@@ -263,7 +268,7 @@ struct RideHailingTests {
     @Test func twoFailedOpensReportFailure() async throws {
         let link = try #require(RideLinkBuilder.links(for: request()) { _ in true }.first)
         var opened: [URL] = []
-        let result = await RideLinkBuilder.open(link) { url in
+        let result = await RideLinkBuilder.open(link) { url, _ in
             opened.append(url)
             return false
         }
@@ -276,7 +281,7 @@ struct RideHailingTests {
     @Test func appStoreRowThatFailsHasNothingElseToTry() async throws {
         let link = try #require(RideLinkBuilder.links(for: request()) { _ in false }.first)
         var opened: [URL] = []
-        let result = await RideLinkBuilder.open(link) { url in
+        let result = await RideLinkBuilder.open(link) { url, _ in
             opened.append(url)
             return false
         }
@@ -392,6 +397,38 @@ struct RideHailingTests {
                          destinationCoordinate: route.coordinates.last!, origin: .carPlay)
         #expect(navigation.travelMode == .automobile)
         navigation.end()
+    }
+
+    /// Lets the country lookup started by entering Ride finish.
+    private func settle(_ directions: DirectionsViewModel) async {
+        for _ in 0..<50 where directions.rideCountryCode == nil { await Task.yield() }
+    }
+
+    @Test func aDroppedPinGetsLyftOnlyOnceItsCountryIsKnownToBeUSOrCanada() async throws {
+        for (country, expected) in [("FR", [RideProvider.uber]), ("US", [.uber, .lyft])] {
+            let directions = DirectionsViewModel(defaults: makeDefaults())
+            var looked: [CLLocation] = []
+            directions.lookUpCountry = { location in
+                looked.append(location)
+                return country
+            }
+            directions.start(destination: place("Dropped Pin", 48.8584, 2.2945), from: nil)
+            let before = try #require(directions.rideRequest)
+            #expect(RideLinkBuilder.links(for: before) { _ in false }.map(\.provider) == [.uber])
+            #expect(looked.isEmpty, "Nothing is looked up until Ride is picked")
+
+            directions.mode = .ride
+            await settle(directions)
+            #expect(looked.count == 1)
+            let after = try #require(directions.rideRequest)
+            #expect(after.dropoff.countryCode == country)
+            #expect(RideLinkBuilder.links(for: after) { _ in false }.map(\.provider) == expected)
+
+            // A new destination forgets the old one's country.
+            directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+            #expect(directions.rideCountryCode == nil)
+            directions.stop()
+        }
     }
 
     @Test func rideRequestPicksUpHereAndDropsOffAtTheDestination() throws {

@@ -647,24 +647,7 @@ final class WaypointUITests: XCTestCase {
     // reachable at the card's resting height, and offers no Go button — Kova Maps doesn't
     // navigate a ride. Neither app is installed on a simulator, so both rows say Get.
     func test19_rideTabListsProvidersWithoutGo() throws {
-        openSearch()
-        let searchField = app.textFields["searchField"]
-        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
-        searchField.tap()
-        searchField.typeText("Empire State Building")
-
-        let suggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Empire State'")).firstMatch
-        XCTAssertTrue(suggestion.waitForExistence(timeout: 10))
-        suggestion.tap()
-
-        let getDirections = app.buttons["getDirectionsButton"]
-        XCTAssertTrue(getDirections.waitForExistence(timeout: 10))
-        getDirections.tap()
-
-        let ride = app.buttons["Ride"]
-        XCTAssertTrue(ride.waitForExistence(timeout: 5), "Ride should be one of the modes")
-        ride.tap()
-        XCTAssertTrue(ride.isSelected)
+        openRideTab(to: "Empire State Building")
 
         let uber = app.buttons["ride-uber"]
         let lyft = app.buttons["ride-lyft"]
@@ -679,6 +662,54 @@ final class WaypointUITests: XCTestCase {
         // Back to Drive: the route and its Go come back.
         app.buttons["Drive"].tap()
         XCTAssertTrue(app.buttons["goButton"].waitForExistence(timeout: 20))
+    }
+
+    /// Searches for `place`, opens directions to it, and picks the Ride tab.
+    private func openRideTab(to place: String) {
+        openSearch()
+        let searchField = app.textFields["searchField"]
+        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
+        searchField.tap()
+        searchField.typeText(place)
+
+        let suggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", String(place.prefix(12)))).firstMatch
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 10))
+        suggestion.tap()
+
+        let getDirections = app.buttons["getDirectionsButton"]
+        XCTAssertTrue(getDirections.waitForExistence(timeout: 10))
+        getDirections.tap()
+
+        let ride = app.buttons["Ride"]
+        XCTAssertTrue(ride.waitForExistence(timeout: 5), "Ride should be one of the modes")
+        ride.tap()
+        XCTAssertTrue(ride.isSelected)
+    }
+
+    // With the apps "installed" (a debug stand-in; a simulator has neither), the rows say Open.
+    // Neither the app link nor the universal link can open here (universal links may only open
+    // the app, never Safari), so the card says so and offers Try Again; Cancel leaves the card
+    // as it was.
+    func test20_rideOpenThatFailsOffersTryAgain() throws {
+        app.terminate()
+        app.launchArguments += ["-WaypointRideInstalled", "uber,lyft"]
+        app.launch()
+        grantLocationPermissionIfAsked()
+        openRideTab(to: "Empire State Building")
+
+        let uber = app.buttons["ride-uber"]
+        XCTAssertTrue(uber.waitForExistence(timeout: 10))
+        XCTAssertEqual(uber.label, "Open in Uber")
+        XCTAssertEqual(app.buttons["ride-lyft"].label, "Open in Lyft")
+        uber.tap()
+
+        let alert = app.alerts["Couldn't open Uber"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 10), "A failed hand-off is reported, not silent")
+        XCTAssertTrue(alert.buttons["Try Again"].exists)
+        attachScreenshot("20-ride-try-again")
+        alert.buttons["Cancel"].tap()
+        XCTAssertFalse(alert.waitForExistence(timeout: 2))
+        XCTAssertTrue(uber.isHittable)
     }
 
 }

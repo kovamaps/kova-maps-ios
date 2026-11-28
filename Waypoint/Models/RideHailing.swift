@@ -49,10 +49,13 @@ enum RideProvider: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// Whether to offer the provider for a drop-off in `countryCode`. An unknown country (a
-    /// pin in the sea, or a place MapKit couldn't place) gets every provider rather than none.
+    /// Whether to offer the provider for a drop-off in `countryCode`. A provider limited to a
+    /// few countries is left out until the country is known: a dropped pin in Paris arrives with
+    /// no country, and must not be offered Lyft. The card works the country out from the
+    /// coordinate (`DirectionsViewModel.rideCountryCode`) for such places.
     func serves(countryCode: String?) -> Bool {
-        guard let countries, let code = countryCode?.uppercased(), !code.isEmpty else { return true }
+        guard let countries else { return true }
+        guard let code = countryCode?.uppercased(), !code.isEmpty else { return false }
         return countries.contains(code)
     }
 }
@@ -280,13 +283,16 @@ enum RideLinkBuilder {
     }
 
     /// Opens a row's link, and its fallback if that is refused. `open` is `UIApplication.open`
-    /// in the app and a recorder in tests. Returns the link that opened, or nil when none did,
+    /// in the app and a recorder in tests; its second argument asks for the link to open only in
+    /// the app that claims it (`universalLinksOnly`), never Safari. The fallback is always asked
+    /// for that way: it carries the trip, and a website would only offer the app's download page
+    /// after being handed the destination. Returns the link that opened, or nil when none did,
     /// which the card reports with a Try Again.
     @MainActor
     @discardableResult
-    static func open(_ link: RideLink, using open: @MainActor (URL) async -> Bool) async -> URL? {
-        if await open(link.url) { return link.url }
-        if let fallback = link.fallbackURL, await open(fallback) { return fallback }
+    static func open(_ link: RideLink, using open: @MainActor (_ url: URL, _ appOnly: Bool) async -> Bool) async -> URL? {
+        if await open(link.url, false) { return link.url }
+        if let fallback = link.fallbackURL, await open(fallback, true) { return fallback }
         return nil
     }
 }

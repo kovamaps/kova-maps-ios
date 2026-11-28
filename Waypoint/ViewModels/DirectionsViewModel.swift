@@ -67,7 +67,10 @@ final class DirectionsViewModel {
     }
 
     var mode: Mode {
-        didSet { scheduleCalculation() }
+        didSet {
+            if mode == .ride { resolveRideCountryIfNeeded() }
+            scheduleCalculation()
+        }
     }
 
     /// Where the preferred travel mode is read from: the app's settings, or a test's own suite.
@@ -146,8 +149,46 @@ final class DirectionsViewModel {
         return RideRequest(
             pickup: .currentLocation,
             dropoff: RidePlace(coordinate: coordinate, name: destination.name, address: destination.address?.fullAddress,
-                               countryCode: destination.addressRepresentations?.region?.identifier)
+                               countryCode: Self.countryCode(of: destination) ?? rideCountryCode)
         )
+    }
+
+    /// The destination's country, when its map item says. A dropped pin or a saved coordinate
+    /// doesn't, and Ride works it out instead (`rideCountryCode`).
+    private static func countryCode(of item: MKMapItem) -> String? {
+        item.addressRepresentations?.region?.identifier
+    }
+
+    /// The country of a destination whose map item doesn't name one, looked up from its
+    /// coordinate on entering Ride. Only decides which providers are offered (Lyft is US and
+    /// Canada only, and stays hidden until this is known); never sent anywhere but Apple's
+    /// geocoder, which already serves the app's searches.
+    private(set) var rideCountryCode: String?
+    private var rideCountryTask: Task<Void, Never>?
+    /// Reverse-geocodes a coordinate to an ISO country code. Replaced in tests.
+    var lookUpCountry: @MainActor (CLLocation) async -> String? = { location in
+        guard let request = MKReverseGeocodingRequest(location: location) else { return nil }
+        return try? await request.mapItems.first?.addressRepresentations?.region?.identifier
+    }
+
+    private func resolveRideCountryIfNeeded() {
+        guard let destination, Self.countryCode(of: destination) == nil,
+              rideCountryCode == nil, rideCountryTask == nil else { return }
+        let location = destination.location
+        rideCountryTask = Task { [weak self] in
+            guard let self else { return }
+            let code = await lookUpCountry(location)
+            // A destination replaced or a card closed meanwhile cancelled this lookup.
+            guard !Task.isCancelled else { return }
+            rideCountryCode = code
+            rideCountryTask = nil
+        }
+    }
+
+    private func resetRideCountry() {
+        rideCountryTask?.cancel()
+        rideCountryTask = nil
+        rideCountryCode = nil
     }
 
     /// Ride mode routes as a drive, but as one hailed now, straight to the destination, on the
@@ -225,6 +266,7 @@ final class DirectionsViewModel {
             // one that replaces the destination mid-preview (from Siri, a widget or a search).
             mode = Mode.preferred(defaults) ?? .automobile
         }
+        resetRideCountry()
         self.destination = destination
         self.origin = origin
         // Directions asked for on the phone: the car screen previews the same trip.
@@ -261,6 +303,7 @@ final class DirectionsViewModel {
         // A closed card doesn't stay on Ride: whatever opens next (a trip on the car screen, a
         // Siri request, a resumed drive) must not be read as a ride.
         if mode == .ride { mode = Mode.preferred(defaults) ?? .automobile }
+        resetRideCountry()
     }
 
     func addStop(_ item: MKMapItem) {
@@ -430,8 +473,9 @@ final class DirectionsViewModel {
                 )
             }
             guard !Task.isCancelled else { return }
+            // In Ride the route only times the trip; the ride rows stay offered without it.
             applyOptions(options, emptyMessage: mode == .ride
-                ? "No driving route found, so there's no ride to offer."
+                ? "Drive time unavailable"
                 : "No \(mode.label.lowercased()) route found.")
         } catch BicycleRoutingError.apiNotEnabled {
             guard !Task.isCancelled else { return }
@@ -451,7 +495,9 @@ final class DirectionsViewModel {
                 : "Couldn't calculate a \(mode.label.lowercased()) route."
         } catch {
             guard !Task.isCancelled else { return }
-            errorMessage = "Couldn't calculate a \(mode.label.lowercased()) route."
+            errorMessage = mode == .ride
+                ? "Drive time unavailable"
+                : "Couldn't calculate a \(mode.label.lowercased()) route."
         }
 
         if Task.isCancelled { return }

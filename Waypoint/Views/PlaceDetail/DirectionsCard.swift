@@ -105,6 +105,9 @@ struct DirectionsCard: View {
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active { refreshInstalledRideApps() }
         }
+        // A Try Again is for the trip it failed on: a new destination or leaving Ride drops it.
+        .onChange(of: viewModel.rideRequest) { failedRide = nil }
+        .onChange(of: viewModel.mode) { failedRide = nil }
         .alert("Offline Maps", isPresented: $showsOfflineNotice) {
             Button("OK", role: .cancel) { }
         } message: { Text(offlineNotice ?? "") }
@@ -264,8 +267,11 @@ struct DirectionsCard: View {
             modePicker
                 .padding(.trailing, isExpanded && !isWideLayout ? safeAreaInsets.trailing : 0)
             tripRow
-            // A ride's rows don't need a route, so a failed one doesn't open the editor over them.
-            if showsEndpoints || (viewModel.mode != .ride && viewModel.routeOptions.isEmpty && !viewModel.isCalculating) {
+            // Ride has no editor: a ride link takes only the drop-off, which the trip row above
+            // already names, and the editor would push both rows below the resting height (it
+            // used to, once a stop had opened it).
+            if viewModel.mode != .ride,
+               showsEndpoints || (viewModel.routeOptions.isEmpty && !viewModel.isCalculating) {
                 endpointsCard
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -341,9 +347,11 @@ struct DirectionsCard: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
-                Image(systemName: showsEndpoints ? "chevron.up" : "chevron.down")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                if viewModel.mode != .ride {
+                    Image(systemName: showsEndpoints ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
             }
             .font(.subheadline.weight(.medium))
             .foregroundStyle(.primary)
@@ -354,8 +362,10 @@ struct DirectionsCard: View {
             .glassEffect(.regular.interactive(), in: Capsule())
         }
         .buttonStyle(.plain)
+        // In Ride it's only the trip's summary: pickup here, drop-off there.
+        .disabled(viewModel.mode == .ride)
         .accessibilityLabel("Trip from My Location to \(viewModel.destinationTitle)")
-        .accessibilityHint("Shows the stops editor")
+        .accessibilityHint(viewModel.mode == .ride ? "" : "Shows the stops editor")
     }
 
     private var timingPanel: some View {
@@ -457,7 +467,7 @@ struct DirectionsCard: View {
             .accessibilityElement(children: .combine)
         } else {
             // The ride rows don't depend on Kova's route, so they stay offered without it.
-            Label(viewModel.errorMessage ?? "Drive time unavailable", systemImage: "exclamationmark.triangle")
+            Label("Drive time unavailable", systemImage: "exclamationmark.triangle")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
@@ -469,13 +479,30 @@ struct DirectionsCard: View {
     }
 
     private func refreshInstalledRideApps() {
+        #if DEBUG
+        // UI tests stand in for installed apps (`-WaypointRideInstalled uber,lyft`); a simulator
+        // has neither, so their Open rows fail and show Try Again.
+        if let stand = UserDefaults.standard.string(forKey: "WaypointRideInstalled") {
+            installedRideApps = Set(stand.split(separator: ",").compactMap { RideProvider(rawValue: String($0)) })
+            return
+        }
+        #endif
         installedRideApps = RideLinkBuilder.installedProviders { UIApplication.shared.canOpenURL($0) }
     }
 
     /// Opens the row's app (or its App Store page), and says so with a Try Again if it didn't.
+    /// A link is only opened while it's still one of the card's rows: a Try Again left up while
+    /// Siri replaced the destination must not book the old trip.
     private func openRide(_ link: RideLink) {
+        guard rideLinks.contains(link) else {
+            failedRide = nil
+            return
+        }
         Task {
-            if await RideLinkBuilder.open(link, using: { await UIApplication.shared.open($0) }) == nil {
+            let opened = await RideLinkBuilder.open(link) { url, appOnly in
+                await UIApplication.shared.open(url, options: appOnly ? [.universalLinksOnly: true] : [:])
+            }
+            if opened == nil {
                 Haptics.warning()
                 failedRide = link
             }
@@ -519,7 +546,7 @@ struct DirectionsCard: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(link.accessibilityTitle)
         .accessibilityHint(link.opensApp
-            ? "Opens \(link.provider.name) with pickup at your location and drop-off at \(viewModel.destinationTitle)"
+            ? "Opens \(link.provider.name) with drop-off at \(viewModel.destinationTitle). \(link.provider.name) sets the pickup from your location"
             : "\(link.provider.name) isn't installed. Opens its App Store page")
         .accessibilityAddTraits(.isLink)
         .accessibilityIdentifier("ride-\(link.provider.rawValue)")
