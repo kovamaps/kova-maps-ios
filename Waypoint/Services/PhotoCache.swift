@@ -93,24 +93,54 @@ actor PhotoCache {
         return ready
     }
 
-    private var inFlight: [URL: Task<UIImage?, Never>] = [:]
+    private struct Flight {
+        let id: UUID
+        let task: Task<UIImage?, Never>
+        var waiters: Set<UUID>
+    }
+    private var inFlight: [URL: Flight] = [:]
 
     /// Cache, else network — and one network request per URL however many callers ask at once.
     /// The shelf thumbnail and the menu detector both want the same photo at the same moment,
-    /// and photos are billed per request.
+    /// and photos are billed per request. The download is cancelled once every caller waiting on
+    /// it has been (a thumbnail scrolled away, a place card closed).
     func load(_ url: URL) async -> UIImage? {
         if let cached = await image(for: url) { return cached }
-        if let running = inFlight[url] { return await running.value }
-        let task = Task<UIImage?, Never> {
-            var request = URLRequest(url: url)
-            GoogleAPIRequest.authorize(&request)
-            guard let (data, _) = try? await URLSession.shared.data(for: request),
-                  let uiImage = UIImage(data: data) else { return nil }
-            return await store(data, image: uiImage, for: url)
+        guard !Task.isCancelled else { return nil }
+        let caller = UUID()
+        let flight: Flight
+        if var running = inFlight[url] {
+            running.waiters.insert(caller)
+            inFlight[url] = running
+            flight = running
+        } else {
+            let task = Task<UIImage?, Never> {
+                var request = URLRequest(url: url)
+                GoogleAPIRequest.authorize(&request)
+                guard let (data, _) = try? await URLSession.shared.data(for: request),
+                      let uiImage = UIImage(data: data) else { return nil }
+                return await self.store(data, image: uiImage, for: url)
+            }
+            flight = Flight(id: UUID(), task: task, waiters: [caller])
+            inFlight[url] = flight
         }
-        inFlight[url] = task
-        let result = await task.value
-        inFlight[url] = nil
+        let result = await withTaskCancellationHandler {
+            await flight.task.value
+        } onCancel: {
+            Task { await self.leave(url, flight: flight.id, caller: caller) }
+        }
+        leave(url, flight: flight.id, caller: caller)
         return result
+    }
+
+    private func leave(_ url: URL, flight id: UUID, caller: UUID) {
+        guard var flight = inFlight[url], flight.id == id else { return }
+        flight.waiters.remove(caller)
+        if flight.waiters.isEmpty {
+            flight.task.cancel() // nothing if it already finished
+            inFlight[url] = nil
+        } else {
+            inFlight[url] = flight
+        }
     }
 }

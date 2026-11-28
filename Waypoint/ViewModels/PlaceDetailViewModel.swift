@@ -44,6 +44,9 @@ final class PlaceDetailViewModel {
                 await categorizePhotos(generation)
                 return
             } catch {
+                // Leaving the place cancels the lookup: that isn't a Google failure, and there's
+                // no card left to fill from MapKit.
+                if Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled { return }
                 Logger.places.error("Google Places details failed, falling back to MapKit: \(error.localizedDescription)")
                 // Fall through to MapKit rather than leaving the card empty.
             }
@@ -51,7 +54,7 @@ final class PlaceDetailViewModel {
 
         do {
             let found = try await appleService.findPlace(name: result.title, coordinate: result.coordinate)
-            guard currentLoad == generation else { return }
+            guard currentLoad == generation, !Task.isCancelled else { return }
             place = found
         } catch {
             guard currentLoad == generation, !Task.isCancelled else { return }

@@ -25,7 +25,7 @@ enum PhotoCategorizer {
         // special has text but not this much of it.
         if textLines.count >= 10 && prices >= 3 { return .menu }
 
-        let top = labels.filter { $0.confidence >= 0.2 }.prefix(8).map { words(in: $0.identifier) }
+        let top = labels.filter { $0.confidence >= 0.2 }.sorted { $0.confidence > $1.confidence }.prefix(8).map { words(in: $0.identifier) }
         if top.contains(where: { !$0.isDisjoint(with: foodWords) }) { return .food }
         if top.contains(where: { !$0.isDisjoint(with: atmosphereWords) }) { return .atmosphere }
         return nil
