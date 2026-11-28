@@ -642,4 +642,43 @@ final class WaypointUITests: XCTestCase {
         // Left as found, so later runs start from no favorite.
         favoriteButton.tap()
     }
+
+    // Ride is Apple Maps' Ride tab: picking it lists Uber and Lyft for a US destination, both
+    // reachable at the card's resting height, and offers no Go button — Kova Maps doesn't
+    // navigate a ride. Neither app is installed on a simulator, so both rows say Get.
+    func test19_rideTabListsProvidersWithoutGo() throws {
+        openSearch()
+        let searchField = app.textFields["searchField"]
+        XCTAssertTrue(searchField.waitForExistence(timeout: 10))
+        searchField.tap()
+        searchField.typeText("Empire State Building")
+
+        let suggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Empire State'")).firstMatch
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 10))
+        suggestion.tap()
+
+        let getDirections = app.buttons["getDirectionsButton"]
+        XCTAssertTrue(getDirections.waitForExistence(timeout: 10))
+        getDirections.tap()
+
+        let ride = app.buttons["Ride"]
+        XCTAssertTrue(ride.waitForExistence(timeout: 5), "Ride should be one of the modes")
+        ride.tap()
+        XCTAssertTrue(ride.isSelected)
+
+        let uber = app.buttons["ride-uber"]
+        let lyft = app.buttons["ride-lyft"]
+        XCTAssertTrue(uber.waitForExistence(timeout: 10), "Uber row should appear")
+        XCTAssertTrue(lyft.exists, "Lyft row should appear for a US destination")
+        XCTAssertTrue(uber.isHittable && lyft.isHittable, "Both rows fit at the resting height")
+        XCTAssertEqual(uber.label, "Get Uber on the App Store")
+        XCTAssertEqual(lyft.label, "Get Lyft on the App Store")
+        XCTAssertFalse(app.buttons["goButton"].exists, "A ride has no Go button")
+        attachScreenshot("19-ride-tab")
+
+        // Back to Drive: the route and its Go come back.
+        app.buttons["Drive"].tap()
+        XCTAssertTrue(app.buttons["goButton"].waitForExistence(timeout: 20))
+    }
+
 }

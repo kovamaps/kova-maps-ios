@@ -5,7 +5,7 @@ permalink: /privacy
 
 # Waypoint Privacy Policy
 
-**Effective date:** November 8, 2026
+**Effective date:** November 28, 2026
 
 Waypoint is a maps and navigation app for iPhone, made by Daniel Lantigua ("I", "me"). This policy explains what information Waypoint uses, where it goes, and the choices you have. The short version:
 
@@ -52,7 +52,7 @@ To work, Waypoint sends requests to the services below. Each request includes on
 | NYC Open Data | Requests for NYC speed limit data | Speed limits in New York City |
 | MTA | Requests for the stops and routes you're viewing | Subway and bus arrival times |
 | Open-Meteo | Approximate coordinates | Backup weather and air quality |
-| Uber, Lyft | Only when you tap one in the Ride tab: the destination's location (and, for Uber, its name and address). The app or website then finds your pickup itself | Booking a ride in that app or on its website |
+| Uber, Lyft | Only when you tap Open for an installed app in the Ride tab: the destination's exact coordinates, and for Uber also its name and address. For a saved place, the name is the label you gave it. Your pickup isn't sent; the app may ask for location access or a pickup address. Get opens the App Store and sends nothing about the trip | Booking a ride in the app you chose |
 
 Privacy policies: [Apple](https://www.apple.com/legal/privacy/) · [Google](https://policies.google.com/privacy) · [Supabase](https://supabase.com/privacy) · [OpenStreetMap Foundation](https://osmfoundation.org/wiki/Privacy_Policy) · [Open-Meteo](https://open-meteo.com/en/terms#privacy) · [Uber](https://www.uber.com/legal/privacy/) · [Lyft](https://www.lyft.com/privacy)
 

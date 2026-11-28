@@ -964,6 +964,7 @@ struct MapScreen: View {
             if active, !oldValue, navigationViewModel.origin == .carPlay {
                 // Started on the car screen: none of the GO button's setup ran here, so do the
                 // parts the phone needs to guide alongside it.
+                directionsViewModel.endRidePreviewForCarTrip()
                 viewModel.navigationUsesRoadCamera = true
                 viewModel.navigationIsWalking = false
                 voiceGuidance.resetToPreference()
@@ -1149,7 +1150,7 @@ struct MapScreen: View {
     /// Trees stand wherever the map shows its other 3D objects: not on the flat transit map,
     /// not over a floor plan, and not on satellite, which has the real ones.
     private var showsTrees: Bool {
-        let mode = navigationViewModel.isActive ? (directionsViewModel.mode == .automobile ? MapMode.driving : .explore) : mapMode
+        let mode = navigationViewModel.isActive ? (tripMode == .automobile ? MapMode.driving : .explore) : mapMode
         return mode != .transit && mode != .satellite
             && !(indoor.drawsOwnFloorPlan || airportIndoor.isShowing)
             && RemoteFlags.allows(.mapTrees)
@@ -1160,9 +1161,16 @@ struct MapScreen: View {
     /// The buildings Mapbox lacks stand with its own 3D buildings, and go when they're off.
     private var drawsExtraBuildings: Bool { showsTrees && shows3DBuildings }
 
+    /// The mode that decides driving-only behaviour (speed sign, cameras, lanes, road widths).
+    /// During a trip it's the trip's own mode, not the directions card's: a drive started on the
+    /// car screen while the phone showed a Ride preview is still a drive.
+    private var tripMode: DirectionsViewModel.Mode {
+        navigationViewModel.isActive ? navigationViewModel.travelMode : directionsViewModel.mode
+    }
+
     /// Ends the trip from the phone, whichever screen the button was on.
     private func endRoute() {
-        ParkedCarStore.shared.tripEnded(mode: directionsViewModel.mode, at: viewModel.currentLocation)
+        ParkedCarStore.shared.tripEnded(mode: navigationViewModel.travelMode, at: viewModel.currentLocation)
         navigationViewModel.end()
         speedLimitService.reset()
         laneGuidance.reset()
@@ -1262,7 +1270,7 @@ struct MapScreen: View {
             position: viewModel.cameraPosition,
             flight: cameraFlight,
             mode: navigationViewModel.isActive
-                ? (directionsViewModel.mode == .automobile ? .driving : .explore) : mapMode,
+                ? (tripMode == .automobile ? .driving : .explore) : mapMode,
             look: mapLook,
             bottomCoverage: navigationViewModel.isActive ? bottomControlClearance + bottomSafeArea : screenHeight * sheetCoveredFraction,
             cameraEaseDuration: navigationViewModel.isActive ? 0.9 : (trackingMode == .off ? 0.4 : 0.6),
@@ -1282,7 +1290,7 @@ struct MapScreen: View {
             extraBuildings: drawsExtraBuildings ? buildingFootprints.buildings : nil,
             shows3DBuildings: shows3DBuildings,
             showsStyleTrees: showsTreesSetting,
-            widensRoads: navigationViewModel.isActive && directionsViewModel.mode == .automobile,
+            widensRoads: navigationViewModel.isActive && tripMode == .automobile,
             topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 8,
             ornamentBottomInset: isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
@@ -1544,7 +1552,8 @@ struct MapScreen: View {
         }
         // Numbered rather than three identical pins: the whole point of a stop list is the
         // order, and a map with matching markers on it doesn't say which one comes first.
-        ForEvery(Array(directionsViewModel.stops.enumerated()), id: \.element.id) { index, stop in
+        // Only the stops the shown route takes: a ride has none, though the card keeps them.
+        ForEvery(Array(directionsViewModel.routedStops.enumerated()), id: \.element.id) { index, stop in
             MapViewAnnotation(coordinate: stop.coordinate) {
                 VStack(spacing: 2) {
                     RouteStopMarker(number: index + 1)
@@ -1558,7 +1567,7 @@ struct MapScreen: View {
         // Only while driving a route, so the map at rest stays as clean as it was.
         // Each kind only while its switch in Settings is on.
         let _ = (observedSpeedCameraAlerts, observedTollAlerts, observedTrafficCameras)
-        if navigationViewModel.isActive, directionsViewModel.mode == .automobile, Preferences.anyCameraAlerts() {
+        if navigationViewModel.isActive, tripMode == .automobile, Preferences.anyCameraAlerts() {
             ForEvery(speedCameras.cameras.filter { Preferences.alerts(for: $0.type) }) { camera in
                 MapViewAnnotation(coordinate: camera.coordinate) {
                     CameraMarker(camera: camera, usesMiles: Preferences.usesMiles())
@@ -1570,7 +1579,7 @@ struct MapScreen: View {
             }
         }
         // The streets of the next two turns, named at their junctions.
-        if navigationViewModel.isActive, directionsViewModel.mode == .automobile, let steps = navigationViewModel.route?.steps {
+        if navigationViewModel.isActive, tripMode == .automobile, let steps = navigationViewModel.route?.steps {
             ForEvery(RoadName.bubbles(steps: steps, currentIndex: navigationViewModel.currentStepIndex)) { bubble in
                 MapViewAnnotation(coordinate: bubble.coordinate) {
                     StreetNameBubble(name: bubble.name)
@@ -1586,7 +1595,7 @@ struct MapScreen: View {
             }
         }
         // Traffic lights and stop signs on the route ahead, as Google's driving map shows them.
-        if navigationViewModel.isActive, directionsViewModel.mode == .automobile,
+        if navigationViewModel.isActive, tripMode == .automobile,
            let here = viewModel.currentLocation?.coordinate {
             ForEvery(TrafficSignalService.nearest(trafficSignals.onRoute, to: here)) { signal in
                 MapViewAnnotation(coordinate: signal.coordinate) {
@@ -2119,7 +2128,7 @@ struct MapScreen: View {
                     directionsViewModel.stop()
                     // Contextual, not upfront: this is the moment background tracking actually
                     // becomes useful, which is exactly when Apple expects an Always-location ask.
-                    viewModel.beginBackgroundTracking(driving: directionsViewModel.mode == .automobile)
+                    viewModel.beginBackgroundTracking(driving: navigationViewModel.travelMode == .automobile)
                     // Not asked at all with Next Turn in Background switched off in Settings.
                     if Preferences.turnNotifications() {
                         Task { await navigationNotifications.requestAuthorization() }
@@ -2468,7 +2477,7 @@ struct MapScreen: View {
 
     /// Picks a trip back up after the app went away mid-drive.
     private func resume(_ trip: ActiveTripStore.SavedTrip) {
-        let mode = trip.travelMode.flatMap(DirectionsViewModel.Mode.init(rawValue:)) ?? .automobile
+        let mode = DirectionsViewModel.Mode.restoring(trip.travelMode)
         directionsViewModel.mode = mode
         navigationViewModel.isWalking = mode == .walking
         viewModel.navigationUsesRoadCamera = mode.usesRoadCamera
@@ -3478,7 +3487,7 @@ struct MapScreen: View {
 
                         // Slides in and out as the shared warning (`CameraAlertCenter`) changes.
                         VStack(spacing: 0) {
-                            if let cameraAlert = cameraAlerts.current, directionsViewModel.mode == .automobile {
+                            if let cameraAlert = cameraAlerts.current, tripMode == .automobile {
                                 SpeedCameraAlertBar(alert: cameraAlert, usesMiles: Preferences.usesMiles())
                                     .padding(.top, 6)
                                     .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
@@ -3494,7 +3503,7 @@ struct MapScreen: View {
                         // junction's arrows never show for a frame after a step change.
                         // Latched in the shared service (on within 400 m, 800 m at highway speed,
                         // off past 850 m), so slowing for the exit no longer blinks it off.
-                        if directionsViewModel.mode == .automobile,
+                        if tripMode == .automobile,
                            let stepLanes = laneGuidance.visibleLanes(forTrip: navigationViewModel.route?.id,
                                                                      step: navigationViewModel.currentStepIndex + 1) {
                             LaneGuidanceBar(lanes: stepLanes)
@@ -3520,7 +3529,7 @@ struct MapScreen: View {
                                 .transition(.move(edge: .top).combined(with: .opacity))
                         }
 
-                        if directionsViewModel.mode == .automobile, Preferences.showsSpeedLimit(), speedLimitSignFits, let limit = speedLimitService.display {
+                        if tripMode == .automobile, Preferences.showsSpeedLimit(), speedLimitSignFits, let limit = speedLimitService.display {
                             HStack {
                                 SpeedLimitSign(speedLimit: limit.value, unitLabel: limit.unit)
                                     .padding(.leading, 16)
@@ -3570,7 +3579,7 @@ struct MapScreen: View {
                         }
                         // The road being driven, under the car. Gone while the map is being
                         // looked around by hand: it names where the car is, not what is on screen.
-                        if directionsViewModel.mode == .automobile, !isCameraUserControlled, fasterRoute == nil,
+                        if tripMode == .automobile, !isCameraUserControlled, fasterRoute == nil,
                            !isTripListExpanded, let road = currentRoad.name {
                             RoadNamePill(name: road)
                                 // Center above the trip bar. Equal insets keep long names
@@ -3588,7 +3597,7 @@ struct MapScreen: View {
                             distance: navigationViewModel.formattedRemainingDistance,
                             destinationName: navigationViewModel.destinationName,
                             isMuted: voiceGuidance.isMuted,
-                            isDriving: directionsViewModel.mode == .automobile,
+                            isDriving: tripMode == .automobile,
                             // Everything under the turn banner, less the card's own summary row and
                             // padding (about 100pt) and a gap below the banner.
                             // The turn banner is hidden while the list is up, so the list has
@@ -3757,7 +3766,7 @@ struct MapScreen: View {
                 .accessibilityLabel(voiceGuidance.isMuted ? "Sound off" : "Sound on")
                 .accessibilityIdentifier("muteButton")
 
-                if directionsViewModel.mode == .automobile {
+                if tripMode == .automobile {
                     Button {
                         isReportingIncident = true
                     } label: {

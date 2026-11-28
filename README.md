@@ -16,7 +16,7 @@ Built by one developer, it brings the project previously called Waypoint under a
 
 - Drive with live traffic and estimated arrival times. Add stops and compare routes.
 - Walk, bike, or take transit without opening another maps app.
-- Book a ride from the Ride tab: Uber or Lyft opens with pickup and drop-off filled in, and shows its own prices.
+- Hand a trip to Uber or Lyft from the Ride tab: the installed app opens with pickup and drop-off filled in and shows its own prices.
 - Plan when to leave or arrive. Compare transit trips by time, walking, or transfers.
 - See live New York subway and bus arrivals. Other cities use scheduled transit times.
 - Try Connection Lab to see how a delay could affect a transfer. It is a schedule simulation, not a live prediction.

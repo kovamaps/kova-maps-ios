@@ -53,13 +53,29 @@ final class DirectionsViewModel {
         /// Kova Maps navigates every mode but a ride, which the provider's driver navigates.
         var startsNavigation: Bool { self != .ride }
 
+        /// The mode a saved trip resumes in. A trip is only ever saved once navigation starts, so
+        /// a stored `ride` can only be corrupt and resumes as a drive; so do records older than
+        /// the field, which were all drives.
+        static func restoring(_ rawValue: String?) -> Mode {
+            guard let mode = rawValue.flatMap(Mode.init(rawValue:)), mode.startsNavigation else { return .automobile }
+            return mode
+        }
+
         /// Driving and cycling both travel roads at speed, so they get the tilted, speed-linked
         /// follow camera. Walking and transit get the flat overhead view instead.
         var usesRoadCamera: Bool { self == .automobile || self == .cycling }
     }
 
-    var mode: Mode = Mode.preferred() ?? .automobile {
+    var mode: Mode {
         didSet { scheduleCalculation() }
+    }
+
+    /// Where the preferred travel mode is read from: the app's settings, or a test's own suite.
+    private let defaults: UserDefaults
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        mode = Mode.preferred(defaults) ?? .automobile
     }
 
     /// Start from the Profile sheet's choices and remember changes made on the route card, so
@@ -129,7 +145,8 @@ final class DirectionsViewModel {
         let coordinate = destination.location.coordinate
         return RideRequest(
             pickup: .currentLocation,
-            dropoff: RidePlace(coordinate: coordinate, name: destination.name, address: destination.address?.fullAddress)
+            dropoff: RidePlace(coordinate: coordinate, name: destination.name, address: destination.address?.fullAddress,
+                               countryCode: destination.addressRepresentations?.region?.identifier)
         )
     }
 
@@ -137,7 +154,9 @@ final class DirectionsViewModel {
     /// driver's choice of roads: none of the card's stops, times or avoidances reach the provider,
     /// so they don't shape the time and distance shown either.
     private var routesForRide: Bool { mode == .ride }
-    private var routedStops: [RouteStop] { routesForRide ? [] : stops }
+    /// The stops the drawn route goes through, and so the ones the map pins: none in Ride.
+    /// `stops` itself is kept, so switching back to Drive brings them straight back.
+    var routedStops: [RouteStop] { routesForRide ? [] : stops }
     private var routedDeparture: Date? { routesForRide ? nil : departureDate }
     private var routedArrival: Date? { routesForRide ? nil : arrivalDate }
 
@@ -159,7 +178,7 @@ final class DirectionsViewModel {
     /// Routes recently shown, so flipping Drive → Walk → Drive (or toggling an avoid option back)
     /// puts the line straight back up — traffic colours included — instead of blanking the map
     /// and asking MapKit again. Two minutes, because traffic moves on.
-    private struct RouteCacheKey: Hashable {
+    struct RouteCacheKey: Hashable {
         let mode: Mode
         let points: [Double]
         let flags: [Bool]
@@ -168,7 +187,8 @@ final class DirectionsViewModel {
     private var routeCache: [RouteCacheKey: (storedAt: Date, options: [RouteOption], selected: RouteOption.ID?)] = [:]
     private let routeCacheLifetime: TimeInterval = 120
 
-    private var routeCacheKey: RouteCacheKey? {
+    /// Internal for tests: a ride's key must not change with stops, times or avoidances.
+    var routeCacheKey: RouteCacheKey? {
         guard let destination, let origin else { return nil }
         // Three decimals of origin (~100m): a few seconds of walking is still the same trip.
         func round(_ value: Double, _ places: Double) -> Double { (value * places).rounded() / places }
@@ -198,17 +218,26 @@ final class DirectionsViewModel {
     func start(destination: MKMapItem, from origin: CLLocation?) {
         // Every new trip opens in the preferred mode; switching modes on one trip doesn't
         // change the preference, the way Apple Maps keeps the two apart.
-        if let preferred = Mode.preferred(), preferred != mode, self.destination == nil {
-            mode = preferred
-        } else if mode == .ride, self.destination == nil {
-            // Ride is a hand-off to another app, not a way to travel a new trip opens on.
-            mode = .automobile
+        if self.destination == nil, let preferred = Mode.preferred(defaults) {
+            if preferred != mode { mode = preferred }
+        } else if mode == .ride {
+            // Ride is a hand-off to another app, not a way a trip opens: not a new one, and not
+            // one that replaces the destination mid-preview (from Siri, a widget or a search).
+            mode = Mode.preferred(defaults) ?? .automobile
         }
         self.destination = destination
         self.origin = origin
         // Directions asked for on the phone: the car screen previews the same trip.
         CarHandoff.shared.post(name: destination.name ?? "Destination", coordinate: destination.placemark.coordinate)
         scheduleCalculation()
+    }
+
+    /// A drive started on the car screen while the phone previewed a ride. The preview is for a
+    /// trip that isn't happening, and leaving Ride selected would have the phone treat the drive
+    /// as something other than a drive, so it goes, and the next trip opens normally.
+    func endRidePreviewForCarTrip() {
+        guard mode == .ride else { return }
+        stop()
     }
 
     func updateOrigin(_ location: CLLocation) {
@@ -229,6 +258,9 @@ final class DirectionsViewModel {
         selectedRouteID = nil
         errorMessage = nil
         onRoutesChanged?([], nil)
+        // A closed card doesn't stay on Ride: whatever opens next (a trip on the car screen, a
+        // Siri request, a resumed drive) must not be read as a ride.
+        if mode == .ride { mode = Mode.preferred(defaults) ?? .automobile }
     }
 
     func addStop(_ item: MKMapItem) {

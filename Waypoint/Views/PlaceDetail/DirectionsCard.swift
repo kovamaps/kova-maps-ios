@@ -22,9 +22,12 @@ struct DirectionsCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The status rail's width on iPhone Duo's closed screen, measured once at the card's root.
     @Environment(\.horizontalSafeAreaInsets) private var safeAreaInsets
-    /// Read so the Ride rows are redrawn on returning to the app, in case Uber or Lyft was
-    /// installed or removed meanwhile.
+    /// Watched so the Ride rows are checked again on returning to the app, in case Uber or Lyft
+    /// was installed or removed meanwhile.
     @Environment(\.scenePhase) private var scenePhase
+    /// Which ride apps are installed, asked of `canOpenURL` on appearing and on each return to
+    /// the foreground rather than on every redraw.
+    @State private var installedRideApps: Set<RideProvider> = []
     @Bindable var viewModel: DirectionsViewModel
     @Binding var detent: PresentationDetent
     @Binding var contentHeight: CGFloat
@@ -42,6 +45,9 @@ struct DirectionsCard: View {
     @State private var offlineRegionID: String?
     @State private var offlineNotice: String?
     @State private var showsOfflineNotice = false
+    /// The ride row that didn't open (app link and its universal link, or the App Store page),
+    /// for the Try Again alert.
+    @State private var failedRide: RideLink?
     @State private var showsTiming = false
     @State private var showsEndpoints = false
     @State private var transitPreference: MapboxTransitTradeoffs.Preference = .fastest
@@ -84,6 +90,21 @@ struct DirectionsCard: View {
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showsTiming)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: showsEndpoints)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: isCollapsed)
+        .alert(
+            "Couldn't open \(failedRide?.provider.name ?? "the ride app")",
+            isPresented: Binding(get: { failedRide != nil }, set: { if !$0 { failedRide = nil } }),
+            presenting: failedRide
+        ) { link in
+            Button("Try Again") { openRide(link) }
+            Button("Cancel", role: .cancel) { }
+        } message: { link in
+            Text(link.opensApp
+                 ? "The \(link.provider.name) app didn't open. Try again, or open \(link.provider.name) yourself."
+                 : "The App Store didn't open. Check your connection and try again.")
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { refreshInstalledRideApps() }
+        }
         .alert("Offline Maps", isPresented: $showsOfflineNotice) {
             Button("OK", role: .cancel) { }
         } message: { Text(offlineNotice ?? "") }
@@ -99,7 +120,9 @@ struct DirectionsCard: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            optionsMenu
+            // Nothing in it applies to a ride: no time, avoidances, steps, download or share
+            // reach the ride app. Hidden, as the MapKit edition's Options chip is.
+            if viewModel.mode != .ride { optionsMenu }
 
             VStack(alignment: .leading, spacing: 1) {
                 Text("To \(viewModel.destinationTitle)")
@@ -158,27 +181,25 @@ struct DirectionsCard: View {
     /// Everything that isn't picking a route: timing, avoidances, sharing, the step list.
     private var optionsMenu: some View {
         Menu {
-            if viewModel.mode != .ride {
-                Section("Leave") {
-                    Button("Now") {
-                        viewModel.departureDate = nil
+            Section("Leave") {
+                Button("Now") {
+                    viewModel.departureDate = nil
+                    viewModel.arrivalDate = nil
+                }
+                Button("In 1 hour") {
+                    viewModel.departureDate = Date().addingTimeInterval(3600)
+                    viewModel.arrivalDate = nil
+                }
+                Button("Tomorrow morning") {
+                    if let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date()),
+                       let morning = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: tomorrow) {
+                        viewModel.departureDate = morning
                         viewModel.arrivalDate = nil
                     }
-                    Button("In 1 hour") {
-                        viewModel.departureDate = Date().addingTimeInterval(3600)
-                        viewModel.arrivalDate = nil
-                    }
-                    Button("Tomorrow morning") {
-                        if let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: Date()),
-                           let morning = Calendar.current.date(bySettingHour: 8, minute: 0, second: 0, of: tomorrow) {
-                            viewModel.departureDate = morning
-                            viewModel.arrivalDate = nil
-                        }
-                    }
-                    Button("Choose a time…") {
-                        if !isWideLayout { detent = .large }
-                        showsTiming = true
-                    }
+                }
+                Button("Choose a time…") {
+                    if !isWideLayout { detent = .large }
+                    showsTiming = true
                 }
             }
             if viewModel.mode == .automobile {
@@ -243,7 +264,8 @@ struct DirectionsCard: View {
             modePicker
                 .padding(.trailing, isExpanded && !isWideLayout ? safeAreaInsets.trailing : 0)
             tripRow
-            if showsEndpoints || (viewModel.routeOptions.isEmpty && !viewModel.isCalculating) {
+            // A ride's rows don't need a route, so a failed one doesn't open the editor over them.
+            if showsEndpoints || (viewModel.mode != .ride && viewModel.routeOptions.isEmpty && !viewModel.isCalculating) {
                 endpointsCard
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -381,10 +403,6 @@ struct DirectionsCard: View {
         let links = rideLinks
         return VStack(alignment: .leading, spacing: 10) {
             rideTripFacts
-            Text("Drive time and distance from Kova Maps. Each app shows its own price and pickup time.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
             if links.isEmpty {
                 Text("Ride apps can't be offered for this place.")
                     .font(.subheadline)
@@ -397,6 +415,11 @@ struct DirectionsCard: View {
                     }
                 }
             }
+            // Under the rows, so both rows fit at the resting height on the smallest phones.
+            Text("Drive time and distance from Kova Maps. Each app shows its own price and pickup time.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             if !viewModel.stops.isEmpty {
                 Label("Ride apps take one drop-off, so your stops aren't included.", systemImage: "info.circle")
                     .font(.caption)
@@ -441,15 +464,28 @@ struct DirectionsCard: View {
     }
 
     private var rideLinks: [RideLink] {
-        _ = scenePhase
         guard let request = viewModel.rideRequest else { return [] }
-        return RideLinkBuilder.links(for: request) { UIApplication.shared.canOpenURL($0) }
+        return RideLinkBuilder.links(for: request, installed: installedRideApps)
+    }
+
+    private func refreshInstalledRideApps() {
+        installedRideApps = RideLinkBuilder.installedProviders { UIApplication.shared.canOpenURL($0) }
+    }
+
+    /// Opens the row's app (or its App Store page), and says so with a Try Again if it didn't.
+    private func openRide(_ link: RideLink) {
+        Task {
+            if await RideLinkBuilder.open(link, using: { await UIApplication.shared.open($0) }) == nil {
+                Haptics.warning()
+                failedRide = link
+            }
+        }
     }
 
     private func rideRow(_ link: RideLink) -> some View {
         Button {
             Haptics.tap()
-            Task { await RideLinkBuilder.open(link) { await UIApplication.shared.open($0) } }
+            openRide(link)
         } label: {
             HStack(spacing: 12) {
                 Text(String(link.provider.name.prefix(1)))
@@ -461,7 +497,7 @@ struct DirectionsCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(link.provider.name)
                         .font(.body.weight(.semibold))
-                    Text(link.opensApp ? "Pickup at your location" : "App not installed · opens \(link.provider.webName)")
+                    Text(link.opensApp ? "Pickup at your location" : "Not installed · Get \(link.provider.name)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -471,19 +507,20 @@ struct DirectionsCard: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
                     .lineLimit(1)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, 16)
                     .padding(.vertical, 7)
                     .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    .fixedSize()
             }
             .padding(.vertical, 8)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(link.actionTitle)
+        .accessibilityLabel(link.accessibilityTitle)
         .accessibilityHint(link.opensApp
             ? "Opens \(link.provider.name) with pickup at your location and drop-off at \(viewModel.destinationTitle)"
-            : "\(link.provider.name) isn't installed. Opens its website with the trip filled in")
+            : "\(link.provider.name) isn't installed. Opens its App Store page")
         .accessibilityAddTraits(.isLink)
         .accessibilityIdentifier("ride-\(link.provider.rawValue)")
     }
@@ -818,7 +855,9 @@ struct DirectionsCard: View {
                     isPlaceholder: false
                 )
                 
-                ForEach(Array(viewModel.stops.enumerated()), id: \.element.id) { index, stop in
+                // A ride link has one drop-off, so stops can't be seen or edited in Ride. They're
+                // kept, and come back with Drive.
+                ForEach(Array(viewModel.routedStops.enumerated()), id: \.element.id) { index, stop in
                     Divider().padding(.leading, 44)
                     endpointRow(
                         symbol: "mappin.circle.fill",

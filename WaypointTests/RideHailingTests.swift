@@ -3,12 +3,13 @@ import MapKit
 import Testing
 @testable import Waypoint
 
-/// The Ride tab's links: what each provider is sent, how names are escaped, and which link a
-/// row opens with and without the app installed.
+/// The Ride tab's links: what each provider is sent, how names are escaped, which link a row
+/// opens with and without the app installed, and how the Ride mode behaves in the card.
 @MainActor
 struct RideHailingTests {
     private let empireState = RidePlace(latitude: 40.748817, longitude: -73.985428,
-                                        name: "Empire State Building", address: "20 W 34th St, New York, NY 10001")
+                                        name: "Empire State Building", address: "20 W 34th St, New York, NY 10001",
+                                        countryCode: "US")
 
     private func request(_ dropoff: RidePlace? = nil, pickup: RideRequest.Pickup = .currentLocation) -> RideRequest {
         RideRequest(pickup: pickup, dropoff: dropoff ?? empireState)
@@ -41,11 +42,12 @@ struct RideHailingTests {
         #expect(url.absoluteString.contains("dropoff%5Blatitude%5D=40.748817"))
     }
 
-    @Test func uberWebFallbackCarriesTheSameQuery() throws {
+    @Test func uberUniversalLinkUsesThePathItsAppClaims() throws {
         let app = try #require(RideLinkBuilder.appURL(for: .uber, request: request()))
-        let web = try #require(RideLinkBuilder.webURL(for: .uber, request: request()))
-        #expect(web.absoluteString.hasPrefix("https://m.uber.com/ul/?action=setPickup"))
-        #expect(web.query(percentEncoded: true) == app.query(percentEncoded: true))
+        let universal = try #require(RideLinkBuilder.universalURL(for: .uber, request: request()))
+        // Uber's apple-app-site-association lists "/ul", without a trailing slash.
+        #expect(universal.absoluteString.hasPrefix("https://m.uber.com/ul?action=setPickup"))
+        #expect(universal.query(percentEncoded: true) == app.query(percentEncoded: true))
     }
 
     @Test func uberSetPickupSendsCoordinatesAndNickname() throws {
@@ -56,6 +58,14 @@ struct RideHailingTests {
         #expect(value("pickup[longitude]", in: url) == "-73.977200")
         #expect(value("pickup[nickname]", in: url) == "Grand Central")
         #expect(value("pickup[formatted_address]", in: url) == nil)
+    }
+
+    @Test func coordinateOnlyDropoffStillHasATitle() throws {
+        let pin = RidePlace(latitude: 40.7, longitude: -74.0)
+        let url = try #require(RideLinkBuilder.appURL(for: .uber, request: request(pin)))
+        #expect(value("dropoff[nickname]", in: url) == "Dropped Pin")
+        #expect(value("dropoff[formatted_address]", in: url) == nil)
+        #expect(value("dropoff[latitude]", in: url) == "40.700000")
     }
 
     // MARK: Lyft
@@ -70,18 +80,34 @@ struct RideHailingTests {
         #expect(!items(url).contains { $0.0.contains("nickname") || $0.0.contains("address") })
     }
 
-    @Test func lyftSendsAnExplicitPickupAndWebFallback() throws {
+    @Test func lyftSendsAnExplicitPickupAndItsUniversalLink() throws {
         let pickup = RidePlace(latitude: 37.7749, longitude: -122.4194)
         let req = request(pickup: .place(pickup))
         let app = try #require(RideLinkBuilder.appURL(for: .lyft, request: req))
         #expect(value("pickup[latitude]", in: app) == "37.774900")
         #expect(value("pickup[longitude]", in: app) == "-122.419400")
-        let web = try #require(RideLinkBuilder.webURL(for: .lyft, request: req))
-        #expect(web.absoluteString.hasPrefix("https://ride.lyft.com/u?id=lyft&"))
-        #expect(web.query(percentEncoded: true) == app.query(percentEncoded: true))
+        let universal = try #require(RideLinkBuilder.universalURL(for: .lyft, request: req))
+        // `/ride` on www.lyft.com is in Lyft's apple-app-site-association.
+        #expect(universal.absoluteString.hasPrefix("https://www.lyft.com/ride?id=lyft&"))
+        #expect(universal.query(percentEncoded: true) == app.query(percentEncoded: true))
     }
 
-    // MARK: Escaping
+    @Test func lyftIsOfferedOnlyInTheUnitedStatesAndCanada() {
+        func providers(_ country: String?) -> [RideProvider] {
+            var place = empireState
+            place.countryCode = country
+            return RideLinkBuilder.links(for: request(place)) { _ in true }.map(\.provider)
+        }
+        #expect(providers("US") == [.uber, .lyft])
+        #expect(providers("ca") == [.uber, .lyft])
+        #expect(providers("GB") == [.uber])
+        #expect(providers("FR") == [.uber])
+        // Unknown country: offer both rather than neither.
+        #expect(providers(nil) == [.uber, .lyft])
+        #expect(providers("") == [.uber, .lyft])
+    }
+
+    // MARK: Escaping and text
 
     @Test func namesWithQuerySyntaxAreEscapedAndSurviveTheRoundTrip() throws {
         let tricky = "Barnes & Noble #2 = C++ 50% off? [Café] / Ünïcødé 🚕"
@@ -108,10 +134,22 @@ struct RideHailingTests {
         #expect(RideLinkBuilder.cleaned(long)?.count == RideLinkBuilder.maxTextLength)
     }
 
-    @Test func emptyNameAndDuplicateAddressAreLeftOut() throws {
-        let place = RidePlace(latitude: 1, longitude: 2, name: "  ", address: nil)
-        let url = try #require(RideLinkBuilder.appURL(for: .uber, request: request(place)))
-        #expect(value("dropoff[nickname]", in: url) == nil)
+    @Test func formatCharactersLikeTheZeroWidthJoinerSurvive() {
+        // 👩‍💻 is three scalars held together by U+200D; a Hindi conjunct uses U+200C/D too.
+        let family = "Café 👩\u{200D}💻 Lab"
+        #expect(RideLinkBuilder.cleaned(family) == family)
+        #expect(RideLinkBuilder.cleaned("क्\u{200D}ष") == "क्\u{200D}ष")
+    }
+
+    @Test func titleFallsBackFromNameToAddressToDroppedPin() throws {
+        #expect(RideLinkBuilder.title(for: RidePlace(latitude: 1, longitude: 2, name: "Home")) == "Home")
+        #expect(RideLinkBuilder.title(for: RidePlace(latitude: 1, longitude: 2, name: "  ", address: "5 Elm St")) == "5 Elm St")
+        #expect(RideLinkBuilder.title(for: RidePlace(latitude: 1, longitude: 2)) == "Dropped Pin")
+
+        // An address that only repeats the title isn't sent twice.
+        let addressOnly = RidePlace(latitude: 1, longitude: 2, name: nil, address: "5 Elm St")
+        let url = try #require(RideLinkBuilder.appURL(for: .uber, request: request(addressOnly)))
+        #expect(value("dropoff[nickname]", in: url) == "5 Elm St")
         #expect(value("dropoff[formatted_address]", in: url) == nil)
 
         let same = RidePlace(latitude: 1, longitude: 2, name: "Main St", address: "Main St")
@@ -120,10 +158,20 @@ struct RideHailingTests {
         #expect(value("dropoff[formatted_address]", in: sameURL) == nil)
     }
 
-    @Test func coordinatesIgnoreThePhonesLocale() {
-        // `String(format:)` without a locale always writes a full stop.
+    @Test func coordinatesUseAFullStopEvenInACommaDecimalLocale() throws {
+        let german = Locale(identifier: "de_DE")
+        // The trap: the same style in German writes a decimal comma…
+        #expect(52.520008.formatted(RideLinkBuilder.coordinateStyle.locale(german)) == "52,520008")
+        #expect(String(format: "%.6f", locale: german, 52.520008) == "52,520008")
+        // …and the builder's own doesn't, because its locale is fixed, not the phone's.
+        #expect(RideLinkBuilder.coordinateStyle.locale.identifier == "en_US_POSIX")
         #expect(RideLinkBuilder.coordinate(52.520008) == "52.520008")
         #expect(RideLinkBuilder.coordinate(-0.1) == "-0.100000")
+        #expect(RideLinkBuilder.coordinate(-122.4194) == "-122.419400")
+        let url = try #require(RideLinkBuilder.appURL(for: .uber, request: request()))
+        for (key, value) in items(url) where key.hasSuffix("tude]") {
+            #expect(!value.contains(","), "\(key) = \(value)")
+        }
     }
 
     @Test func noLinksForAnInvalidDropoffOrPickup() {
@@ -132,7 +180,7 @@ struct RideHailingTests {
         let notANumber = RidePlace(latitude: .nan, longitude: 1)
         for bad in [nowhere, outOfRange, notANumber] {
             #expect(RideLinkBuilder.appURL(for: .uber, request: request(bad)) == nil)
-            #expect(RideLinkBuilder.webURL(for: .lyft, request: request(bad)) == nil)
+            #expect(RideLinkBuilder.universalURL(for: .lyft, request: request(bad)) == nil)
             #expect(RideLinkBuilder.links(for: request(bad)) { _ in true }.isEmpty)
         }
         #expect(RideLinkBuilder.appURL(for: .lyft, request: request(pickup: .place(outOfRange))) == nil)
@@ -140,18 +188,19 @@ struct RideHailingTests {
 
     // MARK: Installed apps and fallbacks
 
-    @Test func installedAppsOpenDirectlyWithTheWebsiteAsFallback() throws {
+    @Test func installedAppsOpenDirectlyWithTheirUniversalLinkAsFallback() throws {
         let links = RideLinkBuilder.links(for: request()) { _ in true }
         #expect(links.map(\.provider) == [.uber, .lyft])
         for link in links {
             #expect(link.opensApp)
             #expect(link.url.scheme == link.provider.appScheme)
             #expect(link.fallbackURL?.scheme == "https")
-            #expect(link.actionTitle == "Open in \(link.provider.name)")
+            #expect(link.actionTitle == "Open")
+            #expect(link.accessibilityTitle == "Open in \(link.provider.name)")
         }
     }
 
-    @Test func withNoAppsInstalledEveryRowOpensTheWebsite() throws {
+    @Test func withNoAppsInstalledEveryRowIsAGetToTheAppStoreAndSendsNoTrip() throws {
         var asked: [String] = []
         let links = RideLinkBuilder.links(for: request()) { url in
             asked.append(url.scheme ?? "")
@@ -160,8 +209,15 @@ struct RideHailingTests {
         // canOpenURL is only ever asked about the two schemes listed in Info.plist.
         #expect(asked == ["uber", "lyft"])
         #expect(links.count == 2)
-        #expect(links.allSatisfy { !$0.opensApp && $0.url.scheme == "https" && $0.fallbackURL == nil })
-        #expect(links.map(\.actionTitle) == ["Open m.uber.com", "Open ride.lyft.com"])
+        for link in links {
+            #expect(!link.opensApp)
+            #expect(link.url == link.provider.appStoreURL)
+            #expect(link.url.host == "apps.apple.com")
+            #expect(link.url.query == nil, "The App Store link carries nothing about the trip")
+            #expect(link.fallbackURL == nil)
+        }
+        #expect(links.map(\.actionTitle) == ["Get", "Get"])
+        #expect(links.map(\.accessibilityTitle) == ["Get Uber on the App Store", "Get Lyft on the App Store"])
     }
 
     @Test func onlyTheInstalledAppOpensDirectly() {
@@ -170,7 +226,19 @@ struct RideHailingTests {
         #expect(links.first { $0.provider == .lyft }?.opensApp == true)
     }
 
-    @Test func refusedAppLinkFallsBackToTheWebsite() async throws {
+    @Test func installedSetIsAskedOncePerSchemeAndDrivesTheRows() {
+        var asked: [URL] = []
+        let installed = RideLinkBuilder.installedProviders { url in
+            asked.append(url)
+            return url.scheme == "uber"
+        }
+        #expect(asked.map(\.absoluteString) == ["uber://", "lyft://"])
+        #expect(installed == [.uber])
+        let links = RideLinkBuilder.links(for: request(), installed: installed)
+        #expect(links.map(\.opensApp) == [true, false])
+    }
+
+    @Test func refusedAppLinkFallsBackToTheUniversalLink() async throws {
         let link = try #require(RideLinkBuilder.links(for: request()) { _ in true }.first)
         var opened: [URL] = []
         let result = await RideLinkBuilder.open(link) { url in
@@ -181,7 +249,7 @@ struct RideHailingTests {
         #expect(result == link.fallbackURL)
     }
 
-    @Test func openedAppLinkDoesNotAlsoOpenTheWebsite() async throws {
+    @Test func openedAppLinkDoesNotAlsoOpenTheFallback() async throws {
         let link = try #require(RideLinkBuilder.links(for: request()) { _ in true }.first)
         var opened: [URL] = []
         let result = await RideLinkBuilder.open(link) { url in
@@ -192,7 +260,20 @@ struct RideHailingTests {
         #expect(result == link.url)
     }
 
-    @Test func websiteThatFailsToOpenHasNothingElseToTry() async throws {
+    @Test func twoFailedOpensReportFailure() async throws {
+        let link = try #require(RideLinkBuilder.links(for: request()) { _ in true }.first)
+        var opened: [URL] = []
+        let result = await RideLinkBuilder.open(link) { url in
+            opened.append(url)
+            return false
+        }
+        // Both the app link and its universal link were tried, and the card is told nothing
+        // opened, so it can offer Try Again.
+        #expect(opened == [link.url, link.fallbackURL])
+        #expect(result == nil)
+    }
+
+    @Test func appStoreRowThatFailsHasNothingElseToTry() async throws {
         let link = try #require(RideLinkBuilder.links(for: request()) { _ in false }.first)
         var opened: [URL] = []
         let result = await RideLinkBuilder.open(link) { url in
@@ -205,10 +286,22 @@ struct RideHailingTests {
 
     // MARK: Mode
 
-    @Test func rideIsATabButNeverTheSavedOpeningMode() {
+    private func makeDefaults(preferred: DirectionsViewModel.Mode? = nil) -> UserDefaults {
         let name = "RideHailingTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: name)!
-        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.removePersistentDomain(forName: name)
+        if let preferred { defaults.set(preferred.rawValue, forKey: Preferences.preferredTravelModeKey) }
+        return defaults
+    }
+
+    private func place(_ name: String, _ latitude: Double, _ longitude: Double) -> MKMapItem {
+        let item = MKMapItem(location: CLLocation(latitude: latitude, longitude: longitude), address: nil)
+        item.name = name
+        return item
+    }
+
+    @Test func rideIsATabButNeverTheSavedOpeningMode() {
+        let defaults = makeDefaults()
         #expect(DirectionsViewModel.Mode.allCases.contains(.ride))
         #expect(!DirectionsViewModel.Mode.preferable.contains(.ride))
         #expect(!DirectionsViewModel.Mode.ride.startsNavigation)
@@ -218,6 +311,136 @@ struct RideHailingTests {
         #expect(DirectionsViewModel.Mode.preferred(defaults) == nil)
         defaults.set("transit", forKey: Preferences.preferredTravelModeKey)
         #expect(DirectionsViewModel.Mode.preferred(defaults) == .transit)
+    }
+
+    @Test func savedTripsNeverResumeAsARide() {
+        #expect(DirectionsViewModel.Mode.restoring("ride") == .automobile)
+        // Records from before the field existed were all drives.
+        #expect(DirectionsViewModel.Mode.restoring(nil) == .automobile)
+        #expect(DirectionsViewModel.Mode.restoring("hovercraft") == .automobile)
+        #expect(DirectionsViewModel.Mode.restoring("walking") == .walking)
+        #expect(DirectionsViewModel.Mode.restoring("transit") == .transit)
+        #expect(DirectionsViewModel.Mode.restoring("cycling") == .cycling)
+    }
+
+    @Test func aNewTripWithTheCardClosedOpensOnDriveNotRide() {
+        let directions = DirectionsViewModel(defaults: makeDefaults())
+        directions.mode = .ride
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        #expect(directions.mode == .automobile)
+        directions.stop()
+    }
+
+    @Test func aNewTripOpensOnThePreferredModeWhenOneIsSet() {
+        let directions = DirectionsViewModel(defaults: makeDefaults(preferred: .transit))
+        #expect(directions.mode == .transit)
+        directions.mode = .ride
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        #expect(directions.mode == .transit)
+        directions.stop()
+    }
+
+    @Test func replacingTheDestinationWithTheCardOpenLeavesRide() {
+        let directions = DirectionsViewModel(defaults: makeDefaults())
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        directions.mode = .ride
+        #expect(directions.rideRequest?.dropoff.latitude == 40.75)
+        // Siri, a widget or a new search replaces the destination while Ride is showing.
+        directions.start(destination: place("Dropped Pin", 40.70, -74.01), from: nil)
+        #expect(directions.mode == .automobile)
+        #expect(directions.rideRequest?.dropoff.latitude == 40.70)
+
+        // A walk on the card stays a walk when the destination changes.
+        directions.mode = .walking
+        directions.start(destination: place("Dropped Pin", 40.71, -74.00), from: nil)
+        #expect(directions.mode == .walking)
+        directions.stop()
+    }
+
+    @Test func closingTheCardLeavesRide() {
+        let directions = DirectionsViewModel(defaults: makeDefaults(preferred: .walking))
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        directions.mode = .ride
+        directions.stop()
+        #expect(directions.mode == .walking)
+        #expect(!directions.isActive)
+    }
+
+    @Test func aCarScreenDriveEndsTheRidePreview() {
+        let directions = DirectionsViewModel(defaults: makeDefaults())
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        directions.mode = .ride
+        directions.endRidePreviewForCarTrip()
+        #expect(!directions.isActive)
+        #expect(directions.mode == .automobile)
+
+        // Any other preview is the phone's business and stays.
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        directions.mode = .walking
+        directions.endRidePreviewForCarTrip()
+        #expect(directions.isActive)
+        #expect(directions.mode == .walking)
+        directions.stop()
+    }
+
+    @Test func aCarScreenTripIsADriveWhateverTheCardShows() {
+        // CarPlay starts navigation without a mode, so the trip's own mode is a drive even
+        // with the phone's card on Ride; MapScreen keys driving-only behaviour on it.
+        let navigation = NavigationViewModel()
+        let route = DebugNavigationFixture.route
+        navigation.start(route: route, destinationName: "Car trip",
+                         destinationCoordinate: route.coordinates.last!, origin: .carPlay)
+        #expect(navigation.travelMode == .automobile)
+        navigation.end()
+    }
+
+    @Test func rideRequestPicksUpHereAndDropsOffAtTheDestination() throws {
+        let directions = DirectionsViewModel(defaults: makeDefaults())
+        #expect(directions.rideRequest == nil)
+        directions.start(destination: place("Empire State Building", 40.748817, -73.985428), from: nil)
+        let ride = try #require(directions.rideRequest)
+        #expect(ride.pickup == .currentLocation)
+        #expect(ride.dropoff.latitude == 40.748817)
+        #expect(ride.dropoff.longitude == -73.985428)
+        #expect(ride.dropoff.name == "Empire State Building")
+        directions.stop()
+        #expect(directions.rideRequest == nil)
+    }
+
+    @Test func switchingToRideKeepsTheStopsForDrive() {
+        let directions = DirectionsViewModel(defaults: makeDefaults())
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: nil)
+        directions.addStop(place("Coffee", 40.74, -73.99))
+        directions.addStop(place("Pharmacy", 40.73, -73.99))
+        #expect(directions.routedStops.count == 2)
+
+        directions.mode = .ride
+        #expect(directions.stops.count == 2, "The stops are kept")
+        #expect(directions.routedStops.isEmpty, "…but a ride neither routes through nor pins them")
+
+        directions.mode = .automobile
+        #expect(directions.routedStops.map(\.title) == ["Coffee", "Pharmacy"])
+        directions.stop()
+    }
+
+    @Test func rideRouteCacheKeyIgnoresStopsTimesAndAvoidances() throws {
+        let directions = DirectionsViewModel(defaults: makeDefaults())
+        let here = CLLocation(latitude: 40.70, longitude: -74.00)
+        directions.start(destination: place("Dropped Pin", 40.75, -73.98), from: here)
+        directions.mode = .ride
+        let plain = try #require(directions.routeCacheKey)
+
+        directions.addStop(place("Coffee", 40.74, -73.99))
+        directions.departureDate = Date().addingTimeInterval(7200)
+        directions.avoidFerries = true
+        #expect(directions.routeCacheKey == plain, "A ride leaves now, straight there, by the driver's roads")
+
+        // A drive's key does change with them.
+        directions.mode = .automobile
+        let drive = try #require(directions.routeCacheKey)
+        directions.avoidFerries = false
+        #expect(directions.routeCacheKey != drive)
+        directions.stop()
     }
 
     @Test func infoPlistListsBothSchemesForCanOpenURL() {
