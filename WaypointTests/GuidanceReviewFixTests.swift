@@ -275,8 +275,12 @@ final class LaneVerificationTests: XCTestCase {
         let displaced = at(15 * sin(angle), 300 + 15 * cos(angle))
         let data = response([node(displaced, bearings: [3, 183, 270], into: 1, out: 0, lanes: lanes)])
         XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: junction, trace: trace)) {
-            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive)
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .displaced)
         }
+        // A split node (two shallow ways out) 15 m on: the fork's own gore, placed differently
+        // by the two maps. Taken.
+        let split = response([node(displaced, bearings: [3, 183, 350], into: 1, out: 0, lanes: lanes)])
+        XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: split, at: junction, trace: trace))
         let atJunction = response([node(junction, bearings: [3, 180, 270], into: 1, out: 0, lanes: lanes)])
         XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: atJunction, at: junction, trace: trace))
     }

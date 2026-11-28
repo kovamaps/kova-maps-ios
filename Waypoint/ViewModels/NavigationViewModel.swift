@@ -100,8 +100,8 @@ final class NavigationViewModel {
     /// Usable fixes of the last six seconds, for a speed over several of them.
     @ObservationIgnored private var speedWindow: [CLLocation] = []
     /// Dead reckoning paused by the jam brake: it runs on again only on a fix with its own
-    /// reading of movement, not at the speed the car had going in. The speed shown is left as
-    /// measured (a false brake does not show the car stopped).
+    /// reading of movement, not at the speed the car had going in. Entering it drops the speed
+    /// (nil): both screens show none, neither the entry speed nor 0, until one is measured.
     @ObservationIgnored private var coastPausedForJam = false
     @ObservationIgnored private var previousVague: CLLocation?
     @ObservationIgnored private var lastFixWasUsable = false
@@ -1269,10 +1269,14 @@ final class NavigationViewModel {
         // The most recent fix at least two seconds back first (least lag), then the oldest.
         let candidates = [window.last(where: { location.timestamp.timeIntervalSince($0.timestamp) >= 2 }),
                           window.first(where: { location.timestamp.timeIntervalSince($0.timestamp) >= 2 })].compactMap { $0 }
-        for earlier in candidates {
+        // The oldest only while the recent one shows movement too (over half the doubt): a car
+        // that has just stopped is not given the speed of six seconds ago.
+        for (i, earlier) in candidates.enumerated() {
             let seconds = location.timestamp.timeIntervalSince(earlier.timestamp)
             let moved = location.distance(from: earlier)
-            if moved > max(location.horizontalAccuracy, 0) + max(earlier.horizontalAccuracy, 0) { return min(moved / seconds, 70) }
+            let doubt = max(location.horizontalAccuracy, 0) + max(earlier.horizontalAccuracy, 0)
+            if moved > doubt { return min(moved / seconds, 70) }
+            if i == 0, moved <= doubt / 2 { return nil }
         }
         return nil
     }
@@ -1770,8 +1774,9 @@ final class NavigationViewModel {
             if let later, later.timeIntervalSince(fix.time) > gap { return false }
             return fix.offset > 1.5 * fix.radius && fix.offset - fix.accuracy > fix.radius
         }
+        // And not coming back toward the route (GPS drift settling back onto it).
         guard outside.count >= 3, let newest = outside.first, let oldest = outside.last,
-              newest.time.timeIntervalSince(oldest.time) >= 6, newest.speed > 3 else { return false }
+              newest.time.timeIntervalSince(oldest.time) >= 6, newest.speed > 3, newest.offset >= oldest.offset - 3 else { return false }
         return besideAManeuver(oldest, newest)
     }
 

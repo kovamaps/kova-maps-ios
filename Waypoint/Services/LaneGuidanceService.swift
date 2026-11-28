@@ -114,6 +114,9 @@ final class LaneGuidanceService {
     /// the arrows for it rather than leaving them up over the next — and so a second trip that
     /// happens to start at the same step number doesn't inherit the first one's lanes.
     private var loaded: Key?
+    /// The junction being approached within lookup distance, if any: until it has its answer,
+    /// OpenStreetMap's slot is not spent on prefetching.
+    private var liveKey: Key?
 
     /// The lanes, only if they are the ones loaded for this trip and step: a lookup still
     /// out for the junction just passed must not label the next one.
@@ -420,7 +423,8 @@ final class LaneGuidanceService {
         }
         // A junction whose OSM fallback found the slot busy: tried again once it is free and
         // the junction being approached has nothing running (Mapbox's answer is reused).
-        if !osmPending.isEmpty, prefetchTask == nil, inFlight == nil, Self.uptime >= lastOverpassRequest + 4 {
+        if !osmPending.isEmpty, prefetchTask == nil, inFlight == nil, liveKey == nil || loaded == liveKey,
+           Self.uptime >= lastOverpassRequest + 4 {
             prefetchQueue.append(contentsOf: osmPending)
             osmPending = []
         }
@@ -462,7 +466,7 @@ final class LaneGuidanceService {
     /// usable row is stored as the live lookup would store it.
     private func warmFromOSM(_ junction: Junction) async {
         guard Self.osmCanPaint(junction.maneuver) else { return }
-        guard inFlight == nil, Self.uptime >= lastOverpassRequest + 4 else {
+        guard inFlight == nil, liveKey == nil || loaded == liveKey, Self.uptime >= lastOverpassRequest + 4 else {
             // Busy: kept for a later fix, not dropped.
             if !osmPending.contains(where: { $0.cacheKey == junction.cacheKey }) { osmPending.append(junction) }
             return
@@ -571,7 +575,7 @@ final class LaneGuidanceService {
                 await Self.rowFailsTurnCache.store(true, forKey: junction.cacheKey)
             case .notMatched:
                 mapboxUnmatched = true
-            case .failed:
+            case .failed, .displaced:
                 lookup = .failed
             }
             SpeedLimitService.diag("lanes mapbox \(junction.cacheKey) unmatched=\(mapboxUnmatched) -> \(lookup.summary)")
@@ -643,9 +647,11 @@ final class LaneGuidanceService {
 
         // Far enough out that this junction isn't the one being driven into yet.
         guard distanceToManeuver <= fetchWithinMetres else {
+            liveKey = nil
             clearIfShowing()
             return
         }
+        liveKey = key
         // New geometry for the same step (road matching landed): what was worked out for the
         // old line goes, shown arrows included.
         let geometry = Self.fingerprint(route, pivot: pivotIndex)
@@ -1057,6 +1063,9 @@ final class LaneGuidanceService {
         /// The match past the junction moved away from the route's arm: Mapbox followed the
         /// other arm of a fork. Not asked again for a day (it would follow it again).
         case armMismatch
+        /// The node found sits along the road from the maneuver and is no split (a signal on
+        /// past a gentle maneuver): the same answer each time, so held for ten minutes.
+        case displaced
     }
 
     /// The lanes Mapbox gives for the intersection at the junction, encoded for the cache as
@@ -1121,10 +1130,18 @@ final class LaneGuidanceService {
         // A gentle maneuver on a straight road: the bearings cannot tell this junction from a
         // signal 15 m on along the same road. A node displaced more than 12 m along the route
         // from the maneuver point (the junction itself missing from Mapbox's list) is not
-        // taken; retried, not stored.
+        // taken, unless it is itself a split: a second way out within 45 degrees of straight on
+        // (a fork or exit node, whose gore two maps often place 12-20 m apart). A signal's other
+        // ways are at right angles. Remembered for ten minutes, not asked again on each fix.
         if let trace, let along = all[k].along, angleDifference(trace.inBearing, trace.exitBearing) <= 45,
            abs(along - trace.pivotAlong) > 12 {
-            throw MapboxLaneError.inconclusive
+            let node = all[k].intersection
+            var isSplit = false
+            if let bearings = node.bearings, let incoming = node.incoming, bearings.indices.contains(incoming) {
+                let ahead = (bearings[incoming] + 180).truncatingRemainder(dividingBy: 360)
+                isSplit = bearings.indices.filter { $0 != incoming && angleDifference(bearings[$0], ahead) <= 45 }.count >= 2
+            }
+            if !isSplit { throw MapboxLaneError.displaced }
         }
         // Past the junction, every trace point must have been matched onto the route's own arm:
         // at a shallow fork both arms fit the bearing check, and a point snapped more than 12 m
@@ -1143,6 +1160,9 @@ final class LaneGuidanceService {
             // longer run.
             var late: [(index: Int, value: Double)] = []
             let gentle = angleDifference(trace.inBearing, trace.sideBearing) <= 45
+            // The late run ends where the route itself turns away (onto the next road, drawn
+            // as one line by one map and two carriageways by the other).
+            var lateEnded = false
             var earlyAlong: [Int: Double] = [:]
             var sentAfter = 0
             for (index, sent) in trace.path.enumerated() {
@@ -1165,9 +1185,13 @@ final class LaneGuidanceService {
                     if candidate.along > trace.pivotAlong + from, candidate.along <= trace.pivotAlong + 170 {
                         early.append((index, signed))
                         earlyAlong[index] = candidate.along
-                    } else if gentle, candidate.along > trace.pivotAlong + 170 {
-                        late.append((index, signed))
-                        earlyAlong[index] = candidate.along
+                    } else if gentle, candidate.along > trace.pivotAlong + 170, !lateEnded {
+                        if angleDifference(candidate.course, trace.exitBearing) > 30 {
+                            lateEnded = true
+                        } else {
+                            late.append((index, signed))
+                            earlyAlong[index] = candidate.along
+                        }
                     }
                 }
             }
@@ -1343,6 +1367,8 @@ final class LaneGuidanceService {
         case noLanes
         case notMatched
         case armMismatch
+        /// See `MapboxLaneError.displaced`: not usable, but remembered (unlike `failed`).
+        case displaced
         case failed
     }
 
@@ -1359,6 +1385,8 @@ final class LaneGuidanceService {
             return .notMatched
         } catch MapboxLaneError.armMismatch {
             return .armMismatch
+        } catch MapboxLaneError.displaced {
+            return .displaced
         } catch {
             return .failed
         }
