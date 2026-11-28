@@ -6,6 +6,12 @@ Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by 
 
 ## [Unreleased]
 - Review round 1 (Opus 6/7/7, Sol 5/6/7): CarPlay opts in to sharing guidance with the instrument cluster and head-up display, lane guidance is cleared on arrival and is no longer linked to a turn card it could outlive; agency and OpenStreetMap cameras are cached separately, so one source failing no longer hides the other's cameras for a week, and an area shown with a source missing is asked again after 90 s; a camera on the other approach of a junction is no longer merged away, and a directionless agency row never replaces a directional OSM camera; the camera importer keeps decimal speed limits, uses Arlington's school-zone limit, never collides rows without an id, and refuses an empty pull; the camera table and function are recorded in `supabase/imports/enforcement_cameras.sql`.
+
+### Added
+- Settings → Home & Work: tap Home or Work to search for any address or use your current location, pick a saved favorite, or remove it, as Apple Maps does. The place no longer has to be saved as a favorite first; the chosen address is stored as a favorite with the role, so iCloud sync, Siri and CarPlay's favorites list keep showing it.
+
+### Changed
+- Route traffic colours now grade like Apple and Google Maps: yellow for moderate, orange for heavy, red for a jam and dark red for standing traffic (clear road stays route blue). The estimator gains moderate (1.4x) and standing (3.0x) steps and heavy moves to 1.7x, so it reports more than jams. Applies in directions preview and during navigation on the phone and CarPlay, still behind the traffic setting and the Tower `traffic_coloring` flag. CarPlay now also honours the traffic setting.
 - Speed cameras: official city and state camera lists join OpenStreetMap's, so far 1,220 from Washington DC, Arlington VA, Baltimore, Lakeland and Osceola County FL, and Chicago (exact spot, and direction where the agency gives one). Stop-sign cameras are stored but not shown yet.
 - Place card: all of a place's photos load when the card opens again, instead of only as you swipe to them, so menu photos show up straight away.
 - CarPlay: lane guidance is also sent to the car as lane data, so cars that support it can show lanes on the instrument cluster and head-up display. The CarPlay screen still shows the lane row.

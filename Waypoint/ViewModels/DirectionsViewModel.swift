@@ -289,7 +289,7 @@ final class DirectionsViewModel {
             guard let self, !Task.isCancelled, let spans, !spans.isEmpty,
                   let index = self.routeOptions.firstIndex(where: { $0.id == routeID }) else { return }
             self.routeOptions[index].congestionSpans = spans
-            if spans.contains(where: { $0.level == .jam }) { self.routeOptions[index].hasTraffic = true }
+            if spans.contains(where: { $0.level.isHeavy }) { self.routeOptions[index].hasTraffic = true }
             self.rememberRoutes()
         }
     }

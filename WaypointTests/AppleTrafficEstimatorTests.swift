@@ -33,8 +33,35 @@ final class AppleTrafficEstimatorTests: XCTestCase {
     /// Thresholds from the LA probe: 1.1–1.4x stays blue, 2x+ is red.
     func testLevelsFromRatioToEmptyRoads() {
         XCTAssertEqual(AppleTrafficEstimator.level(nowSeconds: 130, freeFlowSeconds: 100), .normal)
-        XCTAssertEqual(AppleTrafficEstimator.level(nowSeconds: 160, freeFlowSeconds: 100), .slow)
-        XCTAssertEqual(AppleTrafficEstimator.level(nowSeconds: 517, freeFlowSeconds: 100), .jam)
+        XCTAssertEqual(AppleTrafficEstimator.level(nowSeconds: 150, freeFlowSeconds: 100), .moderate)
+        XCTAssertEqual(AppleTrafficEstimator.level(nowSeconds: 190, freeFlowSeconds: 100), .slow)
+        XCTAssertEqual(AppleTrafficEstimator.level(nowSeconds: 250, freeFlowSeconds: 100), .jam)
+        XCTAssertEqual(AppleTrafficEstimator.level(nowSeconds: 517, freeFlowSeconds: 100), .severe)
+    }
+
+    /// Saved chunk timings (now vs 3am seconds) from a weekday-evening drive: the scale must
+    /// produce every level, not only jams, and each level needs its own colour.
+    func testSavedFixtureProducesEveryLevelWithDistinctColours() {
+        let fixture: [(now: Double, night: Double, expected: CongestionLevel)] = [
+            (212, 180, .normal),   // 1.18x, signals only
+            (301, 205, .moderate), // 1.47x
+            (412, 228, .slow),     // 1.81x
+            (590, 241, .jam),      // 2.45x
+            (812, 236, .severe),   // 3.44x
+        ]
+        for row in fixture {
+            XCTAssertEqual(AppleTrafficEstimator.level(nowSeconds: row.now, freeFlowSeconds: row.night), row.expected)
+        }
+        let colours = CongestionLevel.allCases.compactMap(\.overlayColor)
+        XCTAssertEqual(colours.count, 4)
+        XCTAssertEqual(Set(colours.map { "\($0)" }).count, 4)
+        XCTAssertNil(CongestionLevel.normal.overlayColor)
+    }
+
+    /// Routes saved by older builds stored only normal/slow/jam.
+    func testOldSavedLevelsStillDecode() throws {
+        let data = Data(#"["normal","slow","jam"]"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode([CongestionLevel].self, from: data), [.normal, .slow, .jam])
     }
 
     /// A chunk faster now than at 3am means the two answers took different roads (a night closure).
