@@ -35,10 +35,10 @@ struct NotificationSettingsView: View {
             }
 
             Section {
-                Toggle("Next Turn in Background", isOn: $turnNotifications)
+                Toggle("Turns and Alerts in Background", isOn: $turnNotifications)
                     .disabled(status == .denied)
             } footer: {
-                Text("While you navigate with another app open or the phone locked, the next instruction appears as a notification. The Live Activity on the Lock Screen shows the trip either way.")
+                Text("While you navigate with another app open or the phone locked, the next instruction appears as a notification, and so do camera, toll and road alerts. The Live Activity on the Lock Screen shows the trip either way.")
             }
         }
         .navigationTitle("Notifications")
