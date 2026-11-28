@@ -5,9 +5,14 @@
 -- Run as postgres with three psql variables, sent on stdin so no secret reaches a process list:
 --   token_sha256  hex sha256 of the session's KOVA_IMPORT_TOKEN
 --   verifier      the SCRAM-SHA-256 verifier of a fresh random password for kova_camera_importer
---                 (cameras_import.py --scram-verifier < password-file), so the clear password
---                 never reaches the server or its log; KOVA_IMPORT_DSN carries the password
---   valid_until   when the login stops working, e.g. 2026-11-29T18:00Z (a few hours ahead)
+--                 (cameras_import.py --scram-verifier < password-file); the server stores and
+--                 logs only that, and KOVA_IMPORT_DSN carries the password. (A clear password sent
+--                 here by mistake is refused below, but has then reached the server.)
+--   valid_until   when the login stops working, e.g. 2026-11-29T18:00Z: at most 24 hours ahead
+--
+-- The token travels as a literal in each kova_import call, so a refused call (shrink, stale,
+-- count) may write it to the server log. It is worthless without the login, and both end with
+-- the session; use KOVA_IMPORT_DSN with sslmode=verify-full (Supabase's CA) where available.
 --   { printf "\\set token_sha256 '%s'\n\\set verifier '%s'\n\\set valid_until '%s'\n" \
 --       "$SHA" "$VERIFIER" "$UNTIL"
 --     cat camera_import_session.sql; } | psql -X -v ON_ERROR_STOP=1
@@ -37,6 +42,11 @@ select :'verifier' ~ '^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A
 \if :is_verifier
 \else
   select 'verifier is not a SCRAM-SHA-256 verifier'::int;   -- fails, so psql exits 3
+\endif
+select :'valid_until'::timestamptz between now() and now() + interval '24 hours' as soon_enough \gset
+\if :soon_enough
+\else
+  select 'valid_until must be within the next 24 hours'::int;
 \endif
 
 begin;
@@ -119,18 +129,20 @@ begin
 end $$;
 
 -- Swaps an import in for its live source in one transaction, under a per-source lock (and the
--- import's own, so no batch lands while it runs). Refuses an import staged for another source,
+-- import's own, so no batch lands while it runs). Refused: an import staged for another source;
 -- one downloaded before an import of the source already published (a stalled run must not put
--- back older rows), a count other than p_expected, a non-finite or out-of-range point, and
--- (unless p_allow_shrink) losing more than 10% of the live rows. Calling it again for a published import returns its
--- count without changing anything.
+-- back older rows); a count other than p_expected; a non-finite or out-of-range point; live rows
+-- it would remove that are not exactly p_removed (the set the importer reported, so nothing
+-- published since is lost unseen); and, unless p_approved, removing more than 10% of the live
+-- rows. Calling it again for a published import returns its count without changing anything.
 create function kova_import.publish(p_token text, p_import uuid, p_source text, p_expected int,
-  p_allow_shrink boolean) returns int language plpgsql security definer
+  p_removed jsonb, p_approved boolean) returns int language plpgsql security definer
 set search_path = pg_catalog, pg_temp as $$
-declare n int; live int; owner kova_import.camera_import; done kova_import.camera_publish;
+declare n int; live int; removing text[]; owner kova_import.camera_import; done kova_import.camera_publish;
 begin
   perform kova_import.check_token(p_token);
-  if p_import is null or p_source is null or p_expected is null or p_allow_shrink is null then
+  if p_import is null or p_source is null or p_expected is null or p_approved is null
+     or jsonb_typeof(p_removed) is distinct from 'array' then
     raise exception 'bad arguments';
   end if;
   perform pg_advisory_xact_lock(hashtext('kova_import:' || p_import::text));
@@ -157,8 +169,16 @@ begin
     raise exception 'a staged row of another source or with a point out of range';
   end if;
   select count(*) into live from public.enforcement_cameras where source = p_source;
-  if not p_allow_shrink and live > 0 and n < live * 0.9 then
-    raise exception '% rows would replace %', n, live;
+  select coalesce(array_agg(c.id order by c.id), '{}') into removing from public.enforcement_cameras c
+  where c.source = p_source
+    and not exists (select 1 from kova_import.camera_stage s where s.import_id = p_import and s.id = c.id);
+  if removing is distinct from (select coalesce(array_agg(x order by x), '{}')
+                                from jsonb_array_elements_text(p_removed) x) then
+    raise exception 'the live rows changed: this would remove % rows, not the % reported',
+      cardinality(removing), jsonb_array_length(p_removed);
+  end if;
+  if not p_approved and live > 0 and cardinality(removing) > live * 0.1 then
+    raise exception 'removes % of % live rows without approval', cardinality(removing), live;
   end if;
   delete from public.enforcement_cameras where source = p_source;
   insert into public.enforcement_cameras (id, source, kind, lat, lon, travel_bearing, mph, name)
@@ -174,5 +194,5 @@ end $$;
 revoke all on all functions in schema kova_import from public, anon, authenticated;
 grant execute on function kova_import.live_ids(text, text),
   kova_import.stage(text, uuid, text, timestamptz, jsonb),
-  kova_import.publish(text, uuid, text, int, boolean) to kova_camera_importer;
+  kova_import.publish(text, uuid, text, int, jsonb, boolean) to kova_camera_importer;
 commit;

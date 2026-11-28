@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Enforcement cameras from official agency data, published into public.enforcement_cameras.
 
-Usage: cameras_import.py SOURCE [--plan | --upload [--allow-shrink=N]] [--stale-ok]
+Usage: cameras_import.py SOURCE [--plan | --upload [--allow-removed=DIGEST]] [--stale-ok]
        cameras_import.py SOURCE --refresh-placements   (text-list sources; rewrites the file only)
        cameras_import.py --status   (each source's check and list age; REVIEW past 120 days)
        cameras_import.py --scram-verifier < password-file   (for camera_import_session.sql)
   SOURCE is a key of SOURCES; without --upload, the rows are printed as JSON. --upload needs
   KOVA_IMPORT_DSN and KOVA_IMPORT_TOKEN for a session's temporary importer role
   (camera_import_session.sql); --plan reads the live ids and prints what an upload would add and
-  remove, sending nothing. A run that would lose more than 10% of a source's rows is refused
-  unless --allow-shrink=N gives exactly the number of live rows it removes. Text-list sources are placed only from the committed
+  remove, with a digest of the removed set, sending nothing. A run that removes more than 10% of
+  a source's live rows is refused unless --allow-removed=DIGEST names exactly that set. Text-list sources are placed only from the committed
   camera_placements.json; --refresh-placements asks Overpass afresh for every entry and rewrites
   it. KOVA_CAMERA_SOURCE_CACHE=<dir> keeps each download for reuse in dry runs (not uploads).
 Only agency-published camera positions are used; nothing is inferred from tickets or guessed.
@@ -190,22 +190,38 @@ def mapped(source, field, table):
     return kind
 
 
-def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda a: True, notes=None):
+def squash(text):
+    """Text compared without case, spacing or punctuation ("Vineyard Drive/ Fortune Drive" =
+    "Vineyard Drive/Fortune Drive")."""
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
+
+
+def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda a: True, notes=None,
+          held_back=None, held_key=None):
     """Rows of an ArcGIS point layer, id'd by the layer's object-id field. A feature without a
-    point is reported and left out; with `notes` (the exact texts already acted on, see Ottawa)
-    the import fails on one whose text is not among them, since publishers use such rows for
-    notices such as "this camera has been deactivated"."""
+    point is reported and left out. With `notes` (the texts already acted on, see Ottawa), the
+    import fails on such a row whose text is not among them, since publishers use them for
+    notices like "this camera has been deactivated", and fails when an acknowledged note is
+    gone (its camera may be back). `held_back` maps held_key(attributes) to why the camera is
+    left out; each must match exactly one row, or the import fails, so a renamed row cannot slip
+    back in and a removed one is noticed. Notes and keys are compared squashed (see squash)."""
     def run():
+        notes_seen, held = set(), {k: 0 for k in (held_back or {})}
         feats = arcgis(url, where)
         oid = getattr(feats, "oid", None)
         for f in feats:
             a, g = f["attributes"], f.get("geometry") or {}
             if not g.get("x") or not g.get("y"):
-                text = (name(a) or "").strip() if notes is not None else ""
-                if notes is not None and text not in notes:
-                    raise ImportFailed(f"{source}: a row without a point says {text!r}; read it, act on it "
-                                       "and add it to the source's notes")
+                if notes is not None:
+                    text = squash(name(a))
+                    if text not in {squash(n) for n in notes}:
+                        raise ImportFailed(f"{source}: a row without a point says {name(a)!r}; read it, act "
+                                           "on it and add it to the source's notes")
+                    notes_seen.add(text)
                 print(f"  {source}: {a.get(oid) if oid else ''} has no point, left out", file=sys.stderr)
+                continue
+            if held_back and held_key(a) in held:
+                held[held_key(a)] += 1
                 continue
             if not keep(a):
                 continue
@@ -225,6 +241,12 @@ def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda 
                    "travel_bearing": travel_bearing(*(a.get(t) for t in texts)),
                    "mph": limit if k == "speed" and limit else None,
                    "name": nice(name(a))}
+        if notes is not None and notes_seen != {squash(n) for n in notes}:
+            raise ImportFailed(f"{source}: acknowledged notes no longer in the layer; check whether the "
+                               "cameras they switched off are back")
+        wrong = {k: n for k, n in held.items() if n != 1}
+        if wrong:
+            raise ImportFailed(f"{source}: held-back entries matching other than one row: {wrong}")
     return run
 
 
@@ -654,8 +676,10 @@ OTTAWA_NOTES = {
     "intersection has been deactivated since 2024.",
 }
 OTTAWA_OFF = {
-    ("Greenbank Road and Berrigan Drive/Wessex Road", "Southbound"),
-    ("Jeanne D'Arc Boulevard and Vineyard Drive/ Fortune Drive", "Northbound"),   # its only camera
+    (squash("Greenbank Road and Berrigan Drive/Wessex Road"), squash("Southbound")):
+        "deactivated since 2023 (city note)",
+    (squash("Jeanne D'Arc Boulevard and Vineyard Drive/Fortune Drive"), squash("Northbound")):
+        "deactivated since 2024 (city note; its only camera)",
 }
 
 
@@ -855,8 +879,8 @@ SOURCES = {
     "on_ottawa": layer("on_ottawa",
         "https://services.arcgis.com/G6F8XLCl5KtAlZ2G/arcgis/rest/services/Red_Light_Camera_Locations/FeatureServer/0",
         "red_light", lambda a: a["location_desc"], texts=("CAMERA_FACING",),
-        keep=lambda a: (a.get("location_desc"), a.get("CAMERA_FACING")) not in OTTAWA_OFF,
-        notes=OTTAWA_NOTES),
+        notes=OTTAWA_NOTES, held_back=OTTAWA_OFF,
+        held_key=lambda a: (squash(a.get("location_desc")), squash(a.get("CAMERA_FACING")))),
     # York Region red-light cameras (York Region Open Data Licence), active ones.
     "on_york": layer("on_york", "https://ww8.yorkmaps.ca/arcgis/rest/services/OpenData/Traffic/MapServer/1",
         "red_light", lambda a: a["LOCATIONDESC"], where="LIFECYCLESTATUS='Active'"),
@@ -982,30 +1006,54 @@ _NOT_STREET = {"and", "at", "of", "blk", "block", "the", "nb", "sb", "eb", "wb",
                "southbound", "eastbound", "westbound", "bound", "&", "@", "/"}
 
 
-def street_words(name):
-    """The words of a place name that name streets: lower case, suffixes spelled one way
-    ("St" = "Street"), without directions of travel, connectors, house numbers or single letters
-    ("E", the "B" of "N/B")."""
+SUFFIXES = set(ABBR)   # street, avenue, ...: not enough on their own to say two names agree
+
+
+def place_words(name):
+    """(house number or None, street words) of a place name: lower case, suffixes spelled one
+    way ("St" = "Street"), without directions of travel, connectors or single letters ("E", the
+    "B" of "N/B"). A number that starts the name or comes before "Blk" is the house number;
+    other numbers are street names ("170 Street At 118 Avenue")."""
+    tokens = re.findall(r"[a-z0-9']+", (name or "").lower())
+    house = None
+    if len(tokens) > 1 and tokens[0].isdigit():
+        house, tokens = tokens[0], tokens[1:]
     words = set()
-    for w in re.findall(r"[a-z0-9']+", (name or "").lower()):
+    for i, w in enumerate(tokens):
         w = SHORT.get(w, w)
-        if w in _NOT_STREET or len(w) == 1 or w.isdigit():
+        if w in _NOT_STREET or (len(w) == 1 and not w.isdigit()):
+            continue
+        if w.isdigit() and i + 1 < len(tokens) and tokens[i + 1] in ("blk", "block"):
+            house = house or w
             continue
         words.add(w)
-    return words
+    return house, words
+
+
+def _alike(w, v):
+    """Two street words that are the same word, or the same long word misspelt (same first
+    letter, close spelling: "Poyrdas" for "Poydras", not "Madison" for "Addison")."""
+    import difflib
+    return w == v or (len(w) >= 5 and len(v) >= 5 and w[0] == v[0]
+                      and difflib.SequenceMatcher(None, w, v).ratio() >= 0.8)
 
 
 def same_streets(a, b):
-    """Whether two names name the same streets: every street word of the shorter name is in the
-    other, allowing a misspelling of a long word (New Orleans lists "Poyrdas St @ Loyola Ave" next
-    to its own "Poydras St @ Loyola Ave")."""
-    import difflib
-    wa, wb = street_words(a), street_words(b)
-    if not wa or not wb:
+    """Whether two names name the same place: the same street words, each matched one to one
+    (allowing a misspelling, see _alike), at least one of them more than a suffix, and no two
+    different house numbers ("100 Main St" and "120 Main St" are two places)."""
+    (ha, wa), (hb, wb) = place_words(a), place_words(b)
+    if ha and hb and ha != hb:
         return False
-    small, big = sorted((wa, wb), key=len)
-    return all(w in big or (len(w) >= 5 and difflib.get_close_matches(w, big, n=1, cutoff=0.8))
-               for w in small)
+    if len(wa) != len(wb) or not (wa - SUFFIXES):
+        return False
+    left = set(wb)
+    for w in sorted(wa, key=lambda x: (x not in wb, x)):
+        match = w if w in left else next((v for v in sorted(left) if _alike(w, v)), None)
+        if match is None:
+            return False
+        left.discard(match)
+    return True
 
 
 def collapse(rows, near=NEAR_METERS, near_undirected=NEAR_UNDIRECTED):
@@ -1033,8 +1081,10 @@ def collapse(rows, near=NEAR_METERS, near_undirected=NEAR_UNDIRECTED):
                             or (kept is not None and i > kept[0]):
                         continue
                     d = _meters((k["lat"], k["lon"]), (lat, lon))
-                    if d <= SAME_SPOT or (d <= radius and same_streets(k["name"], r["name"])):
-                        kept = (i, k)
+                    if d <= SAME_SPOT:
+                        kept, why = (i, k), "at the same spot"
+                    elif d <= radius and same_streets(k["name"], r["name"]):
+                        kept, why = (i, k), "same streets"
         if kept:
             kept = kept[1]
             if kept["mph"] != r["mph"]:
@@ -1042,17 +1092,12 @@ def collapse(rows, near=NEAR_METERS, near_undirected=NEAR_UNDIRECTED):
                       "limit left unknown", file=sys.stderr)
                 kept["mph"] = None
             print(f"  {r['source']}: {r['id']} is {_meters((kept['lat'], kept['lon']), (lat, lon)):.0f} m "
-                  f"from {kept['id']}, same kind, direction and streets; merged", file=sys.stderr)
+                  f"from {kept['id']}, same kind and direction, {why}; merged", file=sys.stderr)
             continue
         r = dict(r)
         cells.setdefault(cell, []).append((len(out), r))
         out.append(r)
     return out
-
-
-def shrink_refused(live, new, allow=False):
-    """Whether replacing `live` rows with `new` loses more than 10% of the source."""
-    return not allow and live > 0 and new < live * 0.9
 
 
 def prepared(rows):
@@ -1093,8 +1138,10 @@ def dsn_env(dsn):
         if k not in DSN_PARAMS:
             raise ImportFailed(f"KOVA_IMPORT_DSN: parameter {k!r} is not supported here")
         env[DSN_PARAMS[k]] = v
-    if "PGSSLMODE" not in env and u.hostname not in ("localhost", "127.0.0.1", "::1"):
-        env["PGSSLMODE"] = "require"        # never libpq's "prefer" to a remote server
+    if u.hostname not in ("localhost", "127.0.0.1", "::1"):
+        env.setdefault("PGSSLMODE", "require")      # never libpq's "prefer" to a remote server
+        if env["PGSSLMODE"] in ("disable", "allow", "prefer"):
+            raise ImportFailed(f"KOVA_IMPORT_DSN: sslmode={env['PGSSLMODE']} is not allowed for a remote host")
     return {k: v for k, v in env.items() if v}
 
 
@@ -1102,7 +1149,7 @@ def dsn_env(dsn):
 DSN_PARAMS = {"sslmode": "PGSSLMODE", "sslrootcert": "PGSSLROOTCERT", "sslcert": "PGSSLCERT",
               "sslkey": "PGSSLKEY", "sslcrl": "PGSSLCRL", "connect_timeout": "PGCONNECT_TIMEOUT",
               "application_name": "PGAPPNAME", "target_session_attrs": "PGTARGETSESSIONATTRS",
-              "options": "PGOPTIONS"}
+              "options": "PGOPTIONS", "channel_binding": "PGCHANNELBINDING"}
 
 
 def psql_binary():
@@ -1148,16 +1195,30 @@ def _literal(rows):
     return f"${tag}${body}${tag}$::jsonb"
 
 
-def upload(rows, allow_removed=None, fetched_at=None, run=psql, attempts=3, plan=False):
+def removal_digest(removed):
+    """A short fingerprint of a set of removed ids, printed by --plan and given back to
+    --allow-removed, so an upload can remove only the exact set that was reviewed."""
+    import hashlib
+    return hashlib.sha256("\n".join(sorted(removed)).encode()).hexdigest()[:12]
+
+
+def removal_refused(live, removed):
+    """Whether a run removes more than 10% of a source's live rows (whatever it adds), which
+    needs the removed set approved."""
+    return live > 0 and removed > live * 0.1
+
+
+def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=False):
     """Publishes rows through kova_import (camera_import_session.sql) as the temporary importer
-    role. It first reads the source's live ids and reports what the run adds and removes. A run
-    that loses more than 10% of the live rows is refused unless allow_removed is exactly the
-    number of live rows it removes (checked against the list printed by a --plan run). Every
-    batch is staged under one import id (a retried batch is a no-op), then publish swaps the
-    staged rows in for the live source in one locked transaction, after checking the staged
-    count, sources, bounds and shrink guard, and that no import of the source downloaded later
-    (fetched_at) has been published since. A failed run leaves the table as it was. With plan,
-    nothing is staged."""
+    role. It first reads the source's live ids and reports what the run adds and removes, with
+    removal_digest of the removed set. A run that removes more than 10% of the live rows is
+    refused unless `approved` is that digest (from a --plan run whose list was checked). Every
+    batch is staged under one import id (a retried batch is a no-op); publish then swaps the
+    staged rows in for the live source in one locked transaction, after checking under the lock
+    that the rows it removes are exactly the set reported here (so nothing published in between
+    is lost unseen), the staged count, sources and bounds, and that no import of the source
+    downloaded later (fetched_at) has been published. A failed run leaves the table as it was.
+    With plan, nothing is staged."""
     import uuid
     if os.environ.get("KOVA_CAMERA_SOURCE_CACHE"):
         raise ImportFailed("KOVA_CAMERA_SOURCE_CACHE is set: cached downloads are for dry runs only")
@@ -1179,14 +1240,15 @@ def upload(rows, allow_removed=None, fetched_at=None, run=psql, attempts=3, plan
     live = set(json.loads(retried(f"select kova_import.live_ids(:'token', '{source}');")))
     new = {r["id"] for r in rows}
     removed, added = sorted(live - new), sorted(new - live)
+    digest = removal_digest(removed)
     print(f"  {source}: {len(live)} live, {len(rows)} new: {len(added)} added, {len(removed)} removed"
-          + (f": {', '.join(removed)}" if removed else ""), file=sys.stderr)
-    shrink = shrink_refused(len(live), len(rows))
-    if allow_removed is not None and allow_removed != len(removed):
-        raise ImportFailed(f"{source}: --allow-shrink={allow_removed}, but this run removes {len(removed)}")
-    if shrink and allow_removed is None:
-        raise ImportFailed(f"{source}: {len(rows)} rows would replace {len(live)}; check the removed ids "
-                           f"and pass --allow-shrink={len(removed)}")
+          f" (removal {digest})" + (f": {', '.join(removed)}" if removed else ""), file=sys.stderr)
+    big = removal_refused(len(live), len(removed))
+    if approved is not None and approved != digest:
+        raise ImportFailed(f"{source}: --allow-removed={approved}, but this run removes set {digest}")
+    if big and approved is None:
+        raise ImportFailed(f"{source}: removes {len(removed)} of {len(live)} live rows; check the list "
+                           f"(--plan) and pass --allow-removed={digest}")
     if plan:
         return source, 0
     imp = uuid.uuid4()
@@ -1194,7 +1256,7 @@ def upload(rows, allow_removed=None, fetched_at=None, run=psql, attempts=3, plan
     for i in range(0, len(rows), 500):
         retried(f"select kova_import.stage(:'token', '{imp}', '{source}', '{at}', {_literal(rows[i:i + 500])});")
     total = int(retried(f"select kova_import.publish(:'token', '{imp}', '{source}', {len(rows)}, "
-                        f"{'true' if allow_removed is not None else 'false'});"))
+                        f"{_literal(removed)}, {'true' if approved is not None else 'false'});"))
     if total != len(rows):
         raise ImportFailed(f"{source}: published {total} rows, expected {len(rows)}")
     return source, total
@@ -1246,12 +1308,16 @@ def main(argv):
                          "the diff, then upload in a separate run")
     if sending and os.environ.get("KOVA_CAMERA_SOURCE_CACHE"):
         raise SystemExit("KOVA_CAMERA_SOURCE_CACHE is set: cached downloads are for dry runs only")
-    shrink = [a for a in argv if a.startswith("--allow-shrink")]
-    allow_removed = None
-    if shrink:
-        if not re.fullmatch(r"--allow-shrink=\d+", shrink[0]):
-            raise SystemExit("--allow-shrink=N, N the number of live rows the run removes (see --plan)")
-        allow_removed = int(shrink[0].split("=")[1])
+    approved = None
+    for a in argv[2:]:
+        if a.startswith("--allow-removed="):
+            if approved is not None or not re.fullmatch(r"--allow-removed=[0-9a-f]{12}", a):
+                raise SystemExit("--allow-removed=DIGEST, once: the removal digest --plan printed")
+            approved = a.split("=", 1)[1]
+        elif a not in ("--upload", "--plan", "--stale-ok", "--refresh-placements"):
+            raise SystemExit(f"unknown argument {a!r}\n" + __doc__)
+    if "--upload" in argv and "--plan" in argv:
+        raise SystemExit("--plan or --upload, not both")
     if review_due(key) and "--stale-ok" not in argv:
         raise SystemExit(f"{key}: last checked {SOURCE_INFO[key][2]} against {SOURCE_INFO[key][0]}; "
                          "check it again and update SOURCE_INFO, then import")
@@ -1262,7 +1328,7 @@ def main(argv):
     print(f"{source}: {len(rows)} cameras, {sum(r['travel_bearing'] is not None for r in rows)} with direction"
           + (f", {len(SKIPPED[key])} listed entries not placed" if SKIPPED.get(key) else ""), file=sys.stderr)
     if sending:
-        source, n = upload(rows, allow_removed, fetched_at, plan="--plan" in argv)
+        source, n = upload(rows, approved, fetched_at, plan="--plan" in argv)
         print(f"planned {source}, nothing sent" if "--plan" in argv else f"uploaded {source} {n}", file=sys.stderr)
     else:
         json.dump(rows, sys.stdout, indent=1)

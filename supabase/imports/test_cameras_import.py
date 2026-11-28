@@ -307,7 +307,7 @@ def server(live=(), publish=None, log=None):
             return json.dumps(sorted(live))
         if "stage" in sql:
             return str(sql.count('"id"'))
-        return str(publish if publish is not None else int(re.search(r", (\d+), (true|false)\);", sql).group(1)))
+        return str(publish if publish is not None else int(re.search(r"publish\(:'token', '[^']+', '[^']+', (\d+),", sql).group(1)))
     return run
 
 
@@ -335,25 +335,34 @@ class Publishing(unittest.TestCase):
         source, kept = ci.prepared(rows)
         self.assertEqual([r["id"] for r in kept], ["fl_osceola:4"])
 
-    def test_shrink_guard(self):
-        self.assertTrue(ci.shrink_refused(46, 40))
-        self.assertFalse(ci.shrink_refused(46, 42))
-        self.assertFalse(ci.shrink_refused(46, 40, allow=True))
-        self.assertFalse(ci.shrink_refused(0, 5))
+    def test_removal_guard(self):
+        self.assertTrue(ci.removal_refused(46, 6))
+        self.assertFalse(ci.removal_refused(46, 4))
+        self.assertFalse(ci.removal_refused(0, 5))
         live = [f"dc_ddot:{i}" for i in range(20)]
+        removed = [f"dc_ddot:{i}" for i in range(20) if i != 1]
+        digest = ci.removal_digest(removed)
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
-            with self.assertRaisesRegex(ci.ImportFailed, "--allow-shrink=19"):
+            with self.assertRaisesRegex(ci.ImportFailed, f"--allow-removed={digest}"):
                 ci.upload([row(1, 38.9, -77.0)], run=server(live))
-            with self.assertRaisesRegex(ci.ImportFailed, "removes 19"):    # the count must be exact
-                ci.upload([row(1, 38.9, -77.0)], allow_removed=18, run=server(live))
+            with self.assertRaisesRegex(ci.ImportFailed, "removes set"):    # another set is refused
+                ci.upload([row(1, 38.9, -77.0)], approved=ci.removal_digest(removed[1:]), run=server(live))
             calls = []
-            self.assertEqual(ci.upload([row(1, 38.9, -77.0)], allow_removed=19, run=server(live, log=calls)),
+            self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, run=server(live, log=calls)),
                              ("dc_ddot", 1))
-            self.assertIn(", 1, true);", calls[-1])
+            self.assertTrue(calls[-1].endswith("::jsonb, true);"))
+            self.assertIn(json.dumps(sorted(removed)), calls[-1])          # the server checks the set
             calls = []                                                       # a plan sends nothing
-            self.assertEqual(ci.upload([row(1, 38.9, -77.0)], allow_removed=19, plan=True,
+            self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, plan=True,
                                        run=server(live, log=calls)), ("dc_ddot", 0))
             self.assertEqual(len(calls), 1)
+
+    def test_swapped_ids_need_approval_though_the_count_holds(self):
+        live = ["dc_ddot:1", "dc_ddot:2", "dc_ddot:3"]
+        rows = [row(i, 38.9 + i * 0.01, -77.0) for i in (7, 8, 9)]
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
+            with self.assertRaisesRegex(ci.ImportFailed, "removes 3 of 3"):
+                ci.upload(rows, run=server(live))
 
     def test_retried_batch_and_publish(self):
         seen = []
@@ -393,7 +402,7 @@ class Publishing(unittest.TestCase):
             self.assertEqual(ci.upload(rows, run=run), ("dc_ddot", 1200))
         kinds = [c.split("(")[0].split(".")[-1] for c in calls]
         self.assertEqual(kinds, ["live_ids", "stage", "stage", "stage", "publish"])
-        self.assertIn(", 1200, false);", calls[-1])
+        self.assertIn(", 1200, '[]'::jsonb, false);", calls[-1].replace("$rows$[]$rows$", "'[]'"))
         ids = {re.search(r"'([0-9a-f-]{36})'", c).group(1) for c in calls[1:]}
         self.assertEqual(len(ids), 1)   # one import id for every batch and the publish
 
@@ -510,7 +519,7 @@ class NearDuplicates(unittest.TestCase):
         a = row(8, 39.286594, -76.614023, name="Light St SB & Pratt St EB")
         b = row(24, 39.286902, -76.613695, name="E Pratt St EB @ Light St SB")
         self.assertEqual(len(ci.collapse([a, b])), 1)
-        self.assertEqual(len(ci.collapse([row(1, 39.0, -77.0, name="A St"), row(2, 39.0006, -77.0, name="A St")])), 2)
+        self.assertEqual(len(ci.collapse([row(1, 39.0, -77.0, name="Oak St"), row(2, 39.0006, -77.0, name="Oak St")])), 2)
 
     def test_different_streets_kept_however_close(self):
         # Chicago's two northbound cameras 27 m apart on Cornell Dr and Stony Island Ave.
@@ -522,17 +531,25 @@ class NearDuplicates(unittest.TestCase):
         self.assertEqual(len(ci.collapse([a, dict(b, lat=41.77301)])), 1)   # 1 m: one spot whatever the name
 
     def test_street_words(self):
-        self.assertEqual(ci.street_words("E Pratt St EB @ Light St SB"), {"pratt", "street", "light"})
+        self.assertEqual(ci.place_words("E Pratt St EB @ Light St SB"), (None, {"pratt", "street", "light"}))
+        self.assertEqual(ci.place_words("6715 S Cornell Dr NB"), ("6715", {"cornell", "drive"}))
         self.assertTrue(ci.same_streets("Eastbound N. Dale Mabry Highway at W. Columbus Drive",
                                         "Westbound N. Dale Mabry Highway at W. Columbus Drive"))
         self.assertFalse(ci.same_streets(None, "A St"))
         self.assertTrue(ci.same_streets("Poydras St @ Loyola Ave", "Poyrdas St @ Loyola Ave"))
+        self.assertFalse(ci.same_streets("100 Main St NB", "120 Main St NB"))          # two addresses
+        self.assertTrue(ci.same_streets("100 Main St NB", "100 Main Street"))
+        self.assertFalse(ci.same_streets("170 Street At 118 Avenue", "170 Street At 111 Avenue"))
+        self.assertFalse(ci.same_streets("Ave", "5th Ave"))
+        self.assertFalse(ci.same_streets("Main St", "Main St & Oak Ave"))             # both streets needed
+        self.assertFalse(ci.same_streets("Madison St", "Addison St"))
+        self.assertFalse(ci.same_streets("1200 Blk Main St", "1400 Blk Main St"))
         self.assertFalse(ci.same_streets("6715 S Cornell Dr NB", "6717 S Stony Island Ave NB"))
         self.assertFalse(ci.same_streets("Main St & 1st Ave", "Main St & 2nd Ave"))
 
     def test_first_of_group_not_chain(self):
         # 0 m, 25 m, 50 m along one road: the third is 50 m from the first, so it stays.
-        rows = [row(i, 39.0 + i * 0.000225, -77.0, bearing=0, name="A St") for i in range(3)]
+        rows = [row(i, 39.0 + i * 0.000225, -77.0, bearing=0, name="Oak St") for i in range(3)]
         self.assertEqual([r["id"] for r in ci.collapse(rows)], ["dc_ddot:0", "dc_ddot:2"])
 
 
@@ -594,17 +611,26 @@ class Round3(unittest.TestCase):
             return {"attributes": {"ObjectId": oid, "location_desc": desc, "CAMERA_FACING": facing},
                     "geometry": {"x": -75.7, "y": 45.3} if point else None}
         notes = [f(87, n, point=False) for n in sorted(ci.OTTAWA_NOTES)]
-        feats = ci.Features([f(1, "Kent Street and Gloucester Street", "Northbound"),
-                             f(18, "Greenbank Road and Berrigan Drive/Wessex Road", "Southbound"),
-                             f(19, "Greenbank Road and Berrigan Drive/Wessex Road", "Northbound"),
-                             f(80, "Jeanne D'Arc Boulevard and Vineyard Drive/ Fortune Drive", "Northbound")]
-                            + notes, "ObjectId")
-        with mock.patch.object(ci, "arcgis", return_value=feats):
-            self.assertEqual([r["id"] for r in ci.SOURCES["on_ottawa"]()], ["on_ottawa:1", "on_ottawa:19"])
-        feats.append(f(89, "*Please note that the camera at Bank Street has been deactivated.", point=False))
-        with mock.patch.object(ci, "arcgis", return_value=feats):
-            with self.assertRaisesRegex(ci.ImportFailed, "Bank Street"):
-                list(ci.SOURCES["on_ottawa"]())
+        cams = [f(1, "Kent Street and Gloucester Street", "Northbound"),
+                f(18, "Greenbank Road and Berrigan Drive/Wessex Road", "Southbound"),
+                f(19, "Greenbank Road and Berrigan Drive/Wessex Road", "Northbound"),
+                f(80, "Jeanne D'Arc Boulevard and Vineyard Drive/ Fortune Drive", "Northbound")]
+
+        def run(feats):
+            with mock.patch.object(ci, "arcgis", return_value=ci.Features(feats, "ObjectId")):
+                return [r["id"] for r in ci.SOURCES["on_ottawa"]()]
+        self.assertEqual(run(cams + notes), ["on_ottawa:1", "on_ottawa:19"])
+        # the city tidies the text: still held back
+        tidy = cams[:3] + [f(80, "Jeanne D'Arc Boulevard and Vineyard Drive/Fortune Drive ", "Northbound")]
+        self.assertEqual(run(tidy + notes), ["on_ottawa:1", "on_ottawa:19"])
+        with self.assertRaisesRegex(ci.ImportFailed, "Bank Street"):        # a new note
+            run(cams + notes + [f(89, "*Please note that the camera at Bank Street has been deactivated.", point=False)])
+        with self.assertRaisesRegex(ci.ImportFailed, "notes no longer"):    # a note removed
+            run(cams + notes[:1])
+        with self.assertRaisesRegex(ci.ImportFailed, "other than one row"): # a held-back row renamed away
+            run(cams[:3] + [f(80, "Jeanne D'Arc Blvd & Vineyard Dr", "Northbound")] + notes)
+        with self.assertRaisesRegex(ci.ImportFailed, "other than one row"): # or doubled
+            run(cams + [f(81, "Jeanne D'Arc Boulevard and Vineyard Drive/ Fortune Drive", "Northbound")] + notes)
 
     def test_rows_take_the_layers_own_id_field(self):
         feats = ci.Features([{"attributes": {"OBJECTID_1": 5, "OBJECTID": 9, "NAME": "A Rd @ B Rd"},
@@ -630,8 +656,10 @@ class Round3(unittest.TestCase):
         with mock.patch.dict(os.environ, {"KOVA_CAMERA_SOURCE_CACHE": "/tmp/x"}), NO_NETWORK:
             with self.assertRaisesRegex(SystemExit, "dry runs only"):     # refused before downloading
                 ci.main(["cameras_import.py", "dc_ddot", "--upload"])
-        with NO_NETWORK, self.assertRaisesRegex(SystemExit, "allow-shrink=N"):
-            ci.main(["cameras_import.py", "dc_ddot", "--upload", "--allow-shrink"])
+        with NO_NETWORK, self.assertRaisesRegex(SystemExit, "allow-removed=DIGEST"):
+            ci.main(["cameras_import.py", "dc_ddot", "--upload", "--allow-removed=19"])
+        with NO_NETWORK, self.assertRaisesRegex(SystemExit, "unknown argument '--uplaod'"):
+            ci.main(["cameras_import.py", "dc_ddot", "--uplaod"])
 
     def test_dsn_parameters(self):
         env = ci.dsn_env("postgresql://u:p@db.example:6543/postgres?sslmode=verify-full&sslrootcert=/ca.pem")
