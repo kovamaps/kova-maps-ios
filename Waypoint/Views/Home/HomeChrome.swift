@@ -291,6 +291,7 @@ struct YouTabView: View {
                 }
             }
             .navigationTitle("You")
+            .readableListWidth()
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Profile", systemImage: "person.crop.circle") { isShowingProfile = true }
@@ -388,6 +389,7 @@ struct DiscoverTabView: View {
             }
             .listStyle(.plain)
             .navigationTitle("Discover")
+            .readableListWidth()
             .refreshable { searchViewModel.loadDiscover(fallback: currentLocation?.coordinate) }
             .onAppear {
                 searchViewModel.loadDiscover(fallback: currentLocation?.coordinate)

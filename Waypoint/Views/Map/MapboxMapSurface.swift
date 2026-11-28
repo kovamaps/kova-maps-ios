@@ -159,12 +159,17 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// Roads drawn wider, for a drive (see `MapboxWideRoadLayers`).
     var widensRoads = false
     var topCoverage: CGFloat = 0
+    /// Width of a card docked down the leading edge, which a fitted route must stay clear of.
+    var leadingCoverage: CGFloat = 0
     /// Extra room the top-right credits and scale bar step down by, so the home screen's glass
     /// search pill, chips and layers button never cover the required Mapbox attribution.
     var ornamentTopInset: CGFloat = 0
     /// How far above the bottom edge the credits ride, so they sit clear of the tab bar or the
     /// card instead of under the search chrome at the top.
     var ornamentBottomInset: CGFloat = 0
+    /// How far right of the leading edge the credits start, past a card docked down that edge,
+    /// so the wordmark and (i) are never underneath it.
+    var ornamentLeadingInset: CGFloat = 0
     /// Satellite imagery failed to load (e.g. the account can't fetch raster tiles), so the
     /// "satellite" map is really a blank base with labels. Lets the screen say so.
     var onImageryUnavailable: () -> Void = {}
@@ -798,9 +803,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
             // Mapbox's terms, so they stay visible.
             options.logo.position = .bottomLeft
-            options.logo.margins = CGPoint(x: 12, y: ornamentBottomInset)
+            options.logo.margins = CGPoint(x: 12 + ornamentLeadingInset, y: ornamentBottomInset)
             options.attributionButton.position = .bottomLeft
-            options.attributionButton.margins = CGPoint(x: 96, y: ornamentBottomInset + 2)
+            options.attributionButton.margins = CGPoint(x: 96 + ornamentLeadingInset, y: ornamentBottomInset + 2)
         }
         return options
     }
@@ -821,7 +826,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             let bounds = CoordinateBounds(
                 southwest: MKMapPoint(x: rect.minX, y: rect.maxY).coordinate,
                 northeast: MKMapPoint(x: rect.maxX, y: rect.minY).coordinate)
-            options = map.camera(for: bounds, padding: UIEdgeInsets(top: 80, left: 40, bottom: bottomCoverage + 30, right: 40),
+            options = map.camera(for: bounds, padding: UIEdgeInsets(top: 80, left: 40 + leadingCoverage, bottom: bottomCoverage + 30, right: 40),
                                  bearing: 0, pitch: 0, maxZoom: 19, offset: nil)
         } else { return }
         if animated { proxy.camera?.ease(to: options, duration: cameraEaseDuration, curve: .linear) }

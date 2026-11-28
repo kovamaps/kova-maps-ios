@@ -235,3 +235,38 @@ enum DuoStatusBar {
         replaceGetter(on: UIViewController.self)
     }
 }
+
+extension View {
+    /// Keeps lists and forms at a readable line length on a wide window (iPhone Duo open, in
+    /// landscape), the way Settings on iPad centres its column. Ordinary iPhones are left alone.
+    /// Put it on the `NavigationStack`: the margin reaches every list pushed inside it.
+    func readableListWidth() -> some View {
+        modifier(ReadableListWidth())
+    }
+}
+
+/// Widest a list's rows run before the rest of the window becomes margin.
+let readableListMaxWidth: CGFloat = 640
+
+/// The side margin that centres a `readableListMaxWidth` column in a window `width` wide, or
+/// nil when the window is narrow enough to keep the system's own margins.
+func readableListMargin(forWidth width: CGFloat) -> CGFloat? {
+    // 700 leaves the open Duo in portrait (669pt) and every iPhone on the system margins.
+    guard width > 700 else { return nil }
+    return ((width - readableListMaxWidth) / 2).rounded()
+}
+
+private struct ReadableListWidth: ViewModifier {
+    @State private var width: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        Group {
+            if let margin = readableListMargin(forWidth: width) {
+                content.contentMargins(.horizontal, margin, for: .scrollContent)
+            } else {
+                content
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}

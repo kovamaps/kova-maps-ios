@@ -78,6 +78,8 @@ struct MapScreen: View {
     @State private var screenHeight: CGFloat = 956
     /// Measured height of the presented search/place/directions sheet; 0 when none is up.
     @State private var searchSheetHeight: CGFloat = 0
+    /// Width of the card docked down the leading edge on a wide window (see `isSheetDockedLeading`).
+    @State private var searchSheetWidth: CGFloat = 0
     /// iPhone Duo's closed screen reserves a status rail down the right edge; its width, and
     /// whether this window has ever shown it (see `usesInlineCard`).
     @State private var railWidth: CGFloat = 0
@@ -831,6 +833,7 @@ struct MapScreen: View {
             // The sheet's real height, not the detent's nominal one: the detents floor at
             // ~430pt, and on a short window the sheet is taller than the fraction suggests.
             .onGeometryChange(for: CGFloat.self) { ($0.size.height / 4).rounded() * 4 } action: { searchSheetHeight = $0 }
+            .onGeometryChange(for: CGFloat.self) { ($0.size.width / 4).rounded() * 4 } action: { searchSheetWidth = $0 }
             .presentationDetents(sheetDetents, selection: $searchDetent)
             .presentationDragIndicator(.visible)
             .horizontalStatusBarOnDuo(true)
@@ -1284,9 +1287,12 @@ struct MapScreen: View {
             showsStyleTrees: showsTreesSetting,
             widensRoads: navigationViewModel.isActive && directionsViewModel.mode == .automobile,
             topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 8,
+            // Unfolded Duo: the card docked down the leading edge covered half the route it framed.
+            leadingCoverage: isSheetDockedLeading && isSearchSheetPresented ? searchSheetWidth : 0,
             ornamentBottomInset: isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
                 : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8),
+            ornamentLeadingInset: ornamentLeadingInset,
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
             onBearingChange: { bearing in
@@ -2781,6 +2787,16 @@ struct MapScreen: View {
         return min(max(height / max(screenHeight, 1), 0), 0.9)
     }
 
+    /// The credits start past a panel or card down the leading edge of a wide window. Bottom
+    /// left, the unfolded Duo's search page and docked place card both covered the wordmark
+    /// and (i), which Mapbox's terms need visible.
+    private var ornamentLeadingInset: CGFloat {
+        guard isWideLayout, !navigationViewModel.isActive else { return 0 }
+        if isShowingSearchScreen { return wideSearchPanelWidth + 16 }
+        if isSheetDockedLeading, isSearchSheetPresented, searchSheetWidth > 0 { return searchSheetWidth + 8 }
+        return 0
+    }
+
     /// The sheet docks to the leading edge on a wide window (iOS 27's leading placement).
     private var isSheetDockedLeading: Bool {
         guard #available(iOS 27.0, *) else { return false }
@@ -2845,8 +2861,12 @@ struct MapScreen: View {
                         isShowingSearchScreen = true
                     }
                 }
+                // Unfolded iPhone Duo: the clock and signal ring sit in the top-right corner, and
+                // the chip row ran on underneath them.
+                .clearsReservedRegions(isWideLayout)
             }
-            .padding(.top, 8)
+            // Unfolded Duo in landscape has no top inset, and the pill sat on the glass's edge.
+            .padding(.top, isWideLayout ? max(8, Self.wideCornerInset / 2 - topSafeArea) : 8)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { homeChromeHeight = $0 }
 
             HStack(alignment: .top) {
@@ -3497,6 +3517,10 @@ struct MapScreen: View {
                                                                      step: navigationViewModel.currentStepIndex + 1) {
                             LaneGuidanceBar(lanes: stepLanes)
                                 .padding(.top, 6)
+                                // Under the banner and no wider than it on a wide window; the
+                                // row was stretched across the whole unfolded Duo.
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
                         // The route already in hand keeps working with no signal — the line, the
@@ -3505,6 +3529,8 @@ struct MapScreen: View {
                         if !networkMonitor.isConnected {
                             OfflineBanner(message: "Offline · Navigating on the saved route")
                                 .padding(.top, 6)
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
                         // In the stack, under whatever else is showing (a camera alert, the
@@ -3535,6 +3561,9 @@ struct MapScreen: View {
                     // Beside the rail, as far from the top and the rail as Apple's banner is.
                     .padding(.trailing, usesRailColumn ? Self.railBannerTrailing : 0)
                     .padding(.top, usesRailColumn ? max(0, Self.cornerBannerTopMargin - topSafeArea) : 0)
+                    // Unfolded Duo in landscape reports no top inset, and the banner touched the
+                    // top edge of the glass.
+                    .padding(.top, isWideLayout ? max(0, Self.cornerBannerTopMargin - topSafeArea) : 0)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: speedLimitService.display?.value)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.signature)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.shownKey)
