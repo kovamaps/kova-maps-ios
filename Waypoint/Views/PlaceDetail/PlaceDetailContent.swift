@@ -437,6 +437,7 @@ struct PlaceDetailContent: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 14))
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(index == 0 ? "All Photos, photo 1 of \(min(shown.count, 10))" : "Photo \(index + 1) of \(min(shown.count, 10))")
                     }
                 }
                 .padding(.horizontal)

@@ -25,4 +25,9 @@ final class PhotoCategorizerTests: XCTestCase {
         XCTAssertEqual(PhotoCategorizer.category(textLines: [], labels: [("dining_room", 0.8)]), .atmosphere)
         XCTAssertEqual(PhotoCategorizer.category(textLines: [], labels: [("desserts", 0.8)]), .food)
     }
+
+    func testMostConfidentLabelDecides() {
+        XCTAssertEqual(PhotoCategorizer.category(textLines: [], labels: [("food", 0.21), ("restaurant", 0.95)]), .atmosphere)
+        XCTAssertEqual(PhotoCategorizer.category(textLines: [], labels: [("pizza", 0.9), ("restaurant", 0.4)]), .food)
+    }
 }

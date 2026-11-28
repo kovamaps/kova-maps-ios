@@ -41,7 +41,10 @@ struct GooglePhotoImage<Content: View>: View {
                 }
                 fadesIn = true
                 phase = .empty
-                guard let image = await PhotoCache.shared.load(url) else {
+                let image = await PhotoCache.shared.load(url)
+                // Switched to another photo meanwhile: this answer belongs to the old one.
+                guard !Task.isCancelled else { return }
+                guard let image else {
                     phase = .failure
                     return
                 }

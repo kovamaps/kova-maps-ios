@@ -8,7 +8,7 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 - Place cards get a dedicated Menu section and a Photos section with All / Menu / Food & drink / Atmosphere tabs, like Google Maps. Google doesn't label photos, so Waypoint sorts them on-device with Vision text recognition and image classification (menus are photos with many lines and several prices). Nothing is uploaded.
 - A photo tab chosen on one place no longer carries over to the next, where it could leave an empty strip with no way back to All.
 - Leaving a place stops sorting its photos: two are looked at a time, so the rest never start, and Vision runs in the card's own task, so it's cancelled with it. A place left mid-load, even one still waiting on Look Around, can no longer blank the next card, and leaving no longer logs a Google failure or searches MapKit. A shared photo download is cancelled once nothing is waiting for it, so thumbnails scrolled away stop downloading again.
-- Photos taken sideways are given to Vision the right way up, so rotated menus are recognised. Labels are matched by whole word, so "room" no longer matches "mushroom".
+- Photos taken sideways are given to Vision the right way up, so rotated menus are recognised. Labels are matched by whole word, so "room" no longer matches "mushroom", and the most confident label decides ("restaurant" at 95% beats "food" at 21%). Photo tiles have VoiceOver labels again ("All Photos, photo 1 of 10"), and a photo view switched to another photo never shows the old one's late answer.
 - One request per photo: the thumbnail and the sorter now share a single in-flight fetch.
 
 ### Category results — October 30, 2026

@@ -25,9 +25,14 @@ enum PhotoCategorizer {
         // special has text but not this much of it.
         if textLines.count >= 10 && prices >= 3 { return .menu }
 
-        let top = labels.filter { $0.confidence >= 0.2 }.sorted { $0.confidence > $1.confidence }.prefix(8).map { words(in: $0.identifier) }
-        if top.contains(where: { !$0.isDisjoint(with: foodWords) }) { return .food }
-        if top.contains(where: { !$0.isDisjoint(with: atmosphereWords) }) { return .atmosphere }
+        // The most confident label that names food or a place decides, so "restaurant" at 0.95
+        // beats "food" at 0.21. A label naming both counts as food.
+        let top = labels.filter { $0.confidence >= 0.2 }.sorted { $0.confidence > $1.confidence }.prefix(8)
+        for label in top {
+            let w = words(in: label.identifier)
+            if !w.isDisjoint(with: foodWords) { return .food }
+            if !w.isDisjoint(with: atmosphereWords) { return .atmosphere }
+        }
         return nil
     }
 
