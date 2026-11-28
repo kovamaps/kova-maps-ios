@@ -1828,4 +1828,33 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         XCTAssertEqual(navigation.currentSpeed ?? 0, 8, accuracy: 1)
         XCTAssertEqual(navigation.vehicle?.speed ?? 0, 8, accuracy: 1)
     }
+
+    // MARK: Review round 12 (Sol)
+
+    /// Two fixes 40 m beside the route near a turn, an eight-second outage, one more beside it:
+    /// the outage is not six seconds seen off the route. No reroute on the first fix back.
+    func testOutageDoesNotCountAsTimeBesideTheRoute() {
+        let path = Path([(0, 0), (3_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 800, "TURN_RIGHT"), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        navigation.rerouter.fetch = { _ in nil }
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(3_000, 0))
+        for t in 0...10 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(600 + Double(t) * 15, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: 15, timestamp: now))
+        }
+        for t in 11...12 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(600 + Double(t) * 15, -40), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: 90, speed: 15, timestamp: now))
+        }
+        now = base.addingTimeInterval(20)
+        navigation.update(with: CLLocation(coordinate: at(900, -40), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 15, timestamp: now))
+        XCTAssertEqual(navigation.offRouteRerouteCount, 0)
+    }
 }

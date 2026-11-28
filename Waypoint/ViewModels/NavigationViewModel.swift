@@ -1762,7 +1762,14 @@ final class NavigationViewModel {
     /// hold (each beyond its radius by more than its own doubt) while moving is leaving.
     private func settledBesideAManeuver() -> Bool {
         guard !isParallelOffset else { return false }
-        let outside = evidence.reversed().prefix { $0.offset > 1.5 * $0.radius && $0.offset - $0.accuracy > $0.radius }
+        // A gap in fixes breaks the run: time without fixes is not time seen off the route.
+        let gap = max(3, 3 * fixInterval)
+        var later: Date?
+        let outside = evidence.reversed().prefix { fix in
+            defer { later = fix.time }
+            if let later, later.timeIntervalSince(fix.time) > gap { return false }
+            return fix.offset > 1.5 * fix.radius && fix.offset - fix.accuracy > fix.radius
+        }
         guard outside.count >= 3, let newest = outside.first, let oldest = outside.last,
               newest.time.timeIntervalSince(oldest.time) >= 6, newest.speed > 3 else { return false }
         return besideAManeuver(oldest, newest)

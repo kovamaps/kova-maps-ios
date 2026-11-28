@@ -139,6 +139,8 @@ final class LaneGuidanceService {
     /// Steps of this signature already queued or skipped, and the junctions still to warm.
     /// Steps already looked at for prefetching (duplicates included).
     private var prefetchQueued: Set<Int> = []
+    /// Junctions ahead whose OSM prefetch waits for a free slot.
+    private var osmPending: [Junction] = []
     /// The distinct junctions queued for this step: only these count toward the two.
     /// (Metres left to the end of the route at each.)
     private var prefetchJunctions: [Double] = []
@@ -293,6 +295,7 @@ final class LaneGuidanceService {
         prefetchQueued = []
         prefetchJunctions = []
         prefetchQueue = []
+        osmPending = []
         for request in mapboxRequests.values { request.task.cancel() }
         mapboxRequests = [:]
         mapboxAnswers = [:]
@@ -339,7 +342,7 @@ final class LaneGuidanceService {
         // The network requests themselves, not only the tasks waiting on them.
         for request in mapboxRequests.values { request.task.cancel() }
         mapboxRequests = [:]
-        prefetchQueue = []; prefetchQueued = []; prefetchJunctions = []; prefetchSignature = nil
+        prefetchQueue = []; prefetchQueued = []; prefetchJunctions = []; osmPending = []; prefetchSignature = nil
         activeLoad = nil
         lanes = []; loaded = nil; staleRetry = nil
     }
@@ -387,6 +390,7 @@ final class LaneGuidanceService {
             prefetchQueued = []
             prefetchJunctions = []
             prefetchQueue = []
+            osmPending = []
         }
         guard prefetchJunctions.count < 2 else { return }
         var j = navigation.currentStepIndex + 2
@@ -413,6 +417,12 @@ final class LaneGuidanceService {
             prefetchQueued.insert(j)
             prefetchJunctions.append(leftAt)
             prefetchQueue.append(junction)
+        }
+        // A junction whose OSM fallback found the slot busy: tried again once it is free and
+        // the junction being approached has nothing running (Mapbox's answer is reused).
+        if !osmPending.isEmpty, prefetchTask == nil, inFlight == nil, Self.uptime >= lastOverpassRequest + 4 {
+            prefetchQueue.append(contentsOf: osmPending)
+            osmPending = []
         }
         guard !prefetchQueue.isEmpty, prefetchTask == nil else { return }
         let token = UUID()
@@ -451,7 +461,12 @@ final class LaneGuidanceService {
     /// once and the junction being approached has no lookup running (it keeps priority); a
     /// usable row is stored as the live lookup would store it.
     private func warmFromOSM(_ junction: Junction) async {
-        guard Self.osmCanPaint(junction.maneuver), inFlight == nil, Self.uptime >= lastOverpassRequest + 4 else { return }
+        guard Self.osmCanPaint(junction.maneuver) else { return }
+        guard inFlight == nil, Self.uptime >= lastOverpassRequest + 4 else {
+            // Busy: kept for a later fix, not dropped.
+            if !osmPending.contains(where: { $0.cacheKey == junction.cacheKey }) { osmPending.append(junction) }
+            return
+        }
         lastOverpassRequest = Self.uptime
         let osm = await fetch(at: junction.coordinate, bearing: junction.trace.inBearing, approach: junction.trace.approach)
         guard !Task.isCancelled, case .answered(let raw?) = osm,
