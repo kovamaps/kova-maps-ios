@@ -388,9 +388,12 @@ final class SearchViewModel {
     /// name and coordinate the Google details lookup keys off, so this costs nothing extra.
     func selectMapItem(_ item: MKMapItem, keepsCamera: Bool = false) {
         guard !justClosedACard else { return }
-        // The pin of the card already up: it stays as it is. A new result would load the card
-        // again, and turn a building's address card into a billed Google lookup.
-        if let current = selectedResult, current.mapItem === item { return }
+        // The pin of the card already up: selected again as what it is (raising a minimised
+        // card), so a building's address card doesn't turn into a billed Google lookup.
+        if let current = selectedResult, current.mapItem === item {
+            show(SearchResult(mapItem: item, isAddress: current.isAddress, keepsCamera: true))
+            return
+        }
         show(SearchResult(mapItem: item, keepsCamera: keepsCamera))
     }
 

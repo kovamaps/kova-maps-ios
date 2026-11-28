@@ -38,6 +38,8 @@ final class PlaceDetailViewModel {
     }
 
     private var detailsTask: Task<Void, Never>?
+    /// Finds an address card's street line when it came without one (free: Apple's).
+    var addressGeocoder: any BuildingGeocoder = AppleBuildingGeocoder()
 
     func load(for result: SearchResult) async {
         isLoading = true
@@ -51,7 +53,17 @@ final class PlaceDetailViewModel {
 
         // A tapped building's address: Apple's own answer is the card, at no cost.
         if result.isAddress {
-            place = DetailedPlace(mapItem: result.mapItem, addressLine: result.mapItem.address?.fullAddress)
+            var card = DetailedPlace(mapItem: result.mapItem, addressLine: result.addressLine)
+            place = card
+            // Saved before favourites kept the full address: Apple's (free) reverse lookup
+            // gives the street line back.
+            if card.formattedAddress == nil,
+               let found = await SearchViewModel.lookUp(result.coordinate, with: addressGeocoder,
+                                                        deadline: { try? await Task.sleep(for: SearchViewModel.buildingLookupTimeout) }),
+               let line = found.fullAddress, !Task.isCancelled, place?.id == card.id {
+                card.formattedAddress = line
+                place = card
+            }
             return
         }
 

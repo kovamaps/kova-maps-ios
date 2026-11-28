@@ -1,5 +1,6 @@
 import Network
 import Observation
+import Synchronization
 
 /// Tracks whether the device currently has a usable network path.
 ///
@@ -32,12 +33,13 @@ final class NetworkMonitor {
     nonisolated(unsafe) private(set) static var isOffline = false
     /// `reconnects`, readable from any isolation domain (the photo fetcher's actor): bumped on
     /// the monitor's queue the moment the path comes back, before the main actor hears of it.
-    nonisolated(unsafe) private(set) static var reconnectCount = 0
+    nonisolated static var reconnectCount: Int { reconnectCounter.load(ordering: .relaxed) }
+    nonisolated private static let reconnectCounter = Atomic<Int>(0)
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
             let connected = path.status == .satisfied
-            if connected, NetworkMonitor.isOffline { NetworkMonitor.reconnectCount += 1 }
+            if connected, NetworkMonitor.isOffline { NetworkMonitor.reconnectCounter.add(1, ordering: .relaxed) }
             NetworkMonitor.isOffline = !connected
             Task { @MainActor in
                 self?.isConnected = connected

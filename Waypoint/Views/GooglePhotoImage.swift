@@ -53,10 +53,11 @@ struct GooglePhotoImage<Content: View>: View {
         switch effect {
         case .none: break
         case .retryNow: attempt += 1
-        case .retryAfterDelay:
+        case .retryAfterDelay, .retryLater:
             let timer = retry.timer
+            let wait = effect == .retryLater ? GooglePhotoRetry.laterDelay : GooglePhotoRetry.delay
             Task { @MainActor in
-                try? await Task.sleep(for: GooglePhotoRetry.delay)
+                try? await Task.sleep(for: wait)
                 // Only the timer last set for this photo: one set before a reconnect's retry
                 // failed again would otherwise go off early, on the new failure's clock.
                 if retry.isCurrent(ticket), retry.timerFires(timer) { attempt += 1 }
@@ -107,7 +108,12 @@ struct GooglePhotoImage<Content: View>: View {
 /// nothing, or be refused again without one. Everything is scoped to the photo shown: a load or
 /// timer started for an earlier URL carries an old `Ticket` and changes nothing.
 struct GooglePhotoRetry: Equatable {
-    enum Effect: Equatable { case none, retryNow, retryAfterDelay }
+    enum Effect: Equatable {
+        case none, retryNow, retryAfterDelay
+        /// Once, after the fetcher's rest (`GooglePhotoFetcher.placesCooldown`) has had time to
+        /// end: for a photo waiting on a reconnect that never comes (the path never dropped).
+        case retryLater
+    }
 
     /// Which photo, and which showing of it, a load or timer belongs to.
     struct Ticket: Equatable {
@@ -120,6 +126,7 @@ struct GooglePhotoRetry: Equatable {
     /// one off. Past it, the photo waits for a reconnect.
     static let delayedRetryCap = 2
     static let delay: Duration = .seconds(3)
+    static let laterDelay: Duration = .seconds(GooglePhotoFetcher.placesCooldown + 5)
 
     private(set) var ticket = Ticket(url: nil, generation: 0)
     /// `NetworkMonitor.reconnects` when the failed load started; nil while nothing waits.
@@ -128,6 +135,8 @@ struct GooglePhotoRetry: Equatable {
         didSet { timer += 1 }
     }
     private(set) var delayedRetries = 0
+    /// Whether the one `retryLater` has been used for this photo.
+    private(set) var retriedLater = false
     /// The delayed retry that may go off: bumped by every later failure, reconnect or retry.
     private(set) var timer = 0
 
@@ -169,7 +178,12 @@ struct GooglePhotoRetry: Equatable {
             return .retryNow
         }
         waitingSince = startedAt
-        if !onReconnectOnly, connected, delayedRetries < Self.delayedRetryCap {
+        if onReconnectOnly {
+            guard connected, !retriedLater else { return .none }
+            retriedLater = true
+            return .retryLater
+        }
+        if connected, delayedRetries < Self.delayedRetryCap {
             delayedRetries += 1
             return .retryAfterDelay
         }

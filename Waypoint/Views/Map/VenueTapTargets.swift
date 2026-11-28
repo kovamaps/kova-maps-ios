@@ -8,28 +8,21 @@ import UIKit
 /// neighbourhood (from zoom 14) as Apple Maps' do, not only in the sliver of zoom after its
 /// floor plan loads.
 ///
-/// Kept apart from the floor plan (`IndoorPlanLayers`): its outline comes from the venue's stored
-/// indoor cell (bundled or already on disk, never the network) or, failing that, a disc of the
-/// venue's size around its listed centre, and later the plan's own outline once the plan shows.
-/// Where a venue has a floor plan, the target stops at `MapboxTapSelection.venueTapMaxZoom`, as the
-/// plan starts coming in, and its units take the taps from there; a venue with no plan (a mall
-/// Apple's places alone describe) keeps its target until the "Look Inside" badge goes.
+/// Kept apart from the floor plan (`IndoorPlanLayers`). Each venue has two targets:
+/// - from afar (`minZoom` to `handOverZoom`): its outline, from its stored
+///   indoor cell (bundled or already on disk, never the network) or the plan's, else a disc,
+///   never narrower than a finger (`minimumWidth`) at zoom 14;
+/// - up close (to `nearMaxZoom`, where the "Look Inside" badge goes): its outline, or a disc of
+///   its own listed size, so the buildings around a small venue keep their own taps. Dropped
+///   while the venue's floor plan is actually on screen: its units take the taps then. A plan
+///   still loading, or one that never draws, leaves the target up.
 ///
 /// Costs nothing: a tap opens the venue's card like any map place. Airports are left to their
 /// terminals (Mapbox's plans and "Look Inside" spots).
 @MainActor
 @Observable
 final class VenueTapTargets {
-    /// A venue's outline and whether it is its floor plan's (the plan takes over from it).
-    struct Outline: Equatable, Sendable {
-        var ring: [CLLocationCoordinate2D]
-        var hasPlan: Bool
-
-        static func == (a: Outline, b: Outline) -> Bool {
-            a.hasPlan == b.hasPlan && a.ring.count == b.ring.count
-                && zip(a.ring, b.ring).allSatisfy { $0.latitude == $1.latitude && $0.longitude == $1.longitude }
-        }
-    }
+    typealias Ring = [CLLocationCoordinate2D]
 
     /// What the layers draw. Equal by `key`, so an unchanged set uploads nothing.
     struct Content: Equatable {
@@ -40,56 +33,73 @@ final class VenueTapTargets {
     }
 
     nonisolated static let sourceID = "waypoint-venue-targets"
-    /// The target of a venue with a floor plan: handed to the plan as it comes in.
-    nonisolated static let plannedLayerID = "waypoint-venue-target-plan"
-    /// The target of a venue with no plan of its own: up until the "Look Inside" badge goes.
-    nonisolated static let unplannedLayerID = "waypoint-venue-target"
+    /// The targets from afar.
+    nonisolated static let farLayerID = "waypoint-venue-target-far"
+    /// The targets up close.
+    nonisolated static let nearLayerID = "waypoint-venue-target-near"
     /// From here a venue opens its card (Apple's venues do from about this far out).
     nonisolated static let minZoom = 14.0
-    /// A venue with no plan keeps its target until here (`IndoorLookInsideLayer.zoomRange.end`).
-    nonisolated static let unplannedMaxZoom = IndoorLookInsideLayer.zoomRange.end
+    /// The close-up targets last until here (`IndoorLookInsideLayer.zoomRange.end`).
+    nonisolated static let nearMaxZoom = IndoorLookInsideLayer.zoomRange.end
+    /// Where far targets give way to near ones: a little past where the plan starts coming in
+    /// (`MapboxTapSelection.venueTapMaxZoom`), since the plan's floor is still all but transparent
+    /// there and may not take taps yet.
+    nonisolated static let handOverZoom = MapboxTapSelection.venueTapMaxZoom + 0.2
 
     /// The visible map, in degrees of latitude, past which no target is worked out: about zoom 12
     /// on the tallest phone (Pro Max), well before any target's own `minZoom`. Targets are kept by
     /// zoom, not by camera distance, so a smaller screen (SE) shows them at the same zoom.
     nonisolated static let maxRegionSpan = 0.12
-    /// Venues given a target at once, nearest the middle of the map first.
-    nonisolated static let maxVenues = 8
-    /// A disc stand-in's radius bounds: wide enough to hit from zoom 14 anywhere (44 pt across at
+    /// Venues given a target at once: those on screen first, nearest the middle.
+    nonisolated static let maxVenues = 16
+    /// The far disc's radius bounds: wide enough to hit from zoom 14 anywhere (44 pt across at
     /// the equator's 4.8 m a point), and never wider than a big mall, so the streets round a
     /// venue listed with a generous radius keep their own building taps.
     nonisolated static let discRadius: ClosedRange<Double> = 110...220
-    /// The narrowest a target may be at `minZoom`, in points: Apple's smallest tap target.
+    /// The near disc's: the venue's own size, within reason.
+    nonisolated static let nearDiscRadius: ClosedRange<Double> = 25...220
+    /// The narrowest a far target may be at `minZoom`, in points: Apple's smallest tap target.
     nonisolated static let minimumWidth = 44.0
 
     private(set) var content: Content = .empty
 
-    /// Outlines found, by venue name (nil: looked for in the stored cells, none there).
-    @ObservationIgnored private var found: [String: Outline?] = [:]
+    /// Stored outlines found, by venue (`key(of:)`; nil: looked for, none stored).
+    @ObservationIgnored private var found: [String: Ring?] = [:]
     /// Outlines being looked for.
     @ObservationIgnored private var looking: Set<String> = []
     @ObservationIgnored private var shown: [KnownVenue] = []
-    @ObservationIgnored private var enabled = true
+    /// The floor plan on screen: its outline, and the listed venue it is of (nil: one the
+    /// directory doesn't list, or an airport drawing our own plan; it gets a target of its own).
+    @ObservationIgnored private var plan: (venue: String?, ring: Ring, name: String?)?
+
+    /// A venue's identity: its name and where it is, since two cities have a "Union Station".
+    nonisolated static func key(of venue: KnownVenue) -> String {
+        "\(venue.name)@\((venue.center.latitude * 1000).rounded()),\((venue.center.longitude * 1000).rounded())"
+    }
 
     /// Whether the visible map is close enough to work out targets for. Pure, for tests.
     nonisolated static func isCloseEnough(_ region: MKCoordinateRegion) -> Bool {
         region.span.latitudeDelta > 0 && region.span.latitudeDelta <= maxRegionSpan
     }
 
-    /// The venues to give targets to: not airports, inside the visible map (with a margin of
-    /// half a screen), nearest the middle first. Pure, for tests.
+    /// The venues to give targets to: not airports, on screen or within half a screen of it,
+    /// those on screen first, each group nearest the middle first. Pure, for tests.
     nonisolated static func candidates(in region: MKCoordinateRegion, venues: [KnownVenue]) -> [KnownVenue] {
         guard isCloseEnough(region) else { return [] }
-        // Half a screen past each edge: a venue just off screen has its target when panned to.
-        let reachLat = region.span.latitudeDelta, reachLon = region.span.longitudeDelta
         let center = region.center
-        func distance(_ venue: KnownVenue) -> Double {
-            IndoorViewModel.metres(from: venue.center, to: center)
+        let halfLat = region.span.latitudeDelta / 2, halfLon = region.span.longitudeDelta / 2
+        func offset(_ venue: KnownVenue) -> (lat: Double, lon: Double) {
+            (abs(venue.center.latitude - center.latitude), abs(venue.center.longitude - center.longitude))
         }
+        func onScreen(_ venue: KnownVenue) -> Bool { offset(venue).lat <= halfLat && offset(venue).lon <= halfLon }
+        func distance(_ venue: KnownVenue) -> Double { IndoorViewModel.metres(from: venue.center, to: center) }
+        // Half a screen past each edge: a venue just off screen has its target when panned to.
         return venues
-            .filter { !$0.isAirport && abs($0.center.latitude - center.latitude) <= reachLat
-                && abs($0.center.longitude - center.longitude) <= reachLon }
-            .sorted { distance($0) < distance($1) }
+            .filter { !$0.isAirport && offset($0).lat <= 2 * halfLat && offset($0).lon <= 2 * halfLon }
+            .sorted { a, b in
+                let (left, right) = (onScreen(a), onScreen(b))
+                return left != right ? left : distance(a) < distance(b)
+            }
             .prefix(maxVenues)
             .map { $0 }
     }
@@ -97,78 +107,109 @@ final class VenueTapTargets {
     /// The camera settled. `lookUp` finds a venue's outline in what's stored (`IndoorViewModel`);
     /// each venue is looked for once a session.
     func cameraChanged(region: MKCoordinateRegion, venues: [KnownVenue], enabled: Bool,
-                       lookUp: @escaping @MainActor (KnownVenue) async -> Outline?) {
-        self.enabled = enabled
-        let nearby = enabled ? Self.candidates(in: region, venues: venues) : []
-        shown = nearby
+                       lookUp: @escaping @MainActor (KnownVenue) async -> Ring?) {
+        shown = enabled ? Self.candidates(in: region, venues: venues) : []
         rebuild()
-        for venue in nearby where found[venue.name] == nil && !looking.contains(venue.name) {
-            looking.insert(venue.name)
+        for venue in shown {
+            let key = Self.key(of: venue)
+            guard found[key] == nil, !looking.contains(key) else { continue }
+            looking.insert(key)
             Task { @MainActor [weak self] in
-                let outline = await lookUp(venue)
+                let ring = await lookUp(venue)
                 guard let self else { return }
-                self.looking.remove(venue.name)
-                // The plan's own outline may have come in meanwhile: it is the better one.
-                if case .some(.some(let known)) = self.found[venue.name], known.hasPlan { return }
-                self.found[venue.name] = .some(outline)
+                self.looking.remove(key)
+                self.found[key] = .some(ring)
                 self.rebuild()
             }
         }
     }
 
-    /// The floor plan on screen, by its outline: the venues it holds have a plan, and that is
-    /// their outline from now on.
-    func planShown(_ ring: [CLLocationCoordinate2D], venues: [KnownVenue]) {
-        guard ring.count >= 4 else { return }
-        var changed = false
-        for venue in venues where !venue.isAirport && IndoorViewModel.contains(ring, venue.center) {
-            let outline = Outline(ring: ring, hasPlan: true)
-            if case .some(.some(let known)) = found[venue.name], known == outline { continue }
-            found[venue.name] = .some(outline)
-            changed = true
+    /// The floor plan on screen, by its outline and the venue's name, or nil when none is. It is
+    /// the outline of the one listed venue it is the plan of, whose close-up target gives way to
+    /// it; a plan of no listed venue gets a target of its own, from afar.
+    func planShown(_ ring: Ring?, name: String?, venues: [KnownVenue]) {
+        if let ring, ring.count >= 4 {
+            plan = (Self.venue(ofPlan: ring, among: venues).map(Self.key(of:)), ring, name)
+        } else {
+            plan = nil
         }
-        if changed { rebuild() }
+        rebuild()
+    }
+
+    /// The venue a plan's outline is of: the smallest listed venue (not an airport) whose centre
+    /// it holds, as `KnownVenue.at` picks one. Pure, for tests.
+    nonisolated static func venue(ofPlan ring: Ring, among venues: [KnownVenue]) -> KnownVenue? {
+        guard ring.count >= 4 else { return nil }
+        return venues.filter { !$0.isAirport && IndoorViewModel.contains(ring, $0.center) }.min { $0.radius < $1.radius }
     }
 
     private func rebuild() {
-        let targets = shown.map { venue in (venue, Self.target(for: venue, outline: found[venue.name] ?? nil)) }
-        let key = targets.map { venue, outline in
-            "\(venue.name)|\(outline.hasPlan)|\(outline.ring.count)|\(outline.ring.first?.latitude ?? 0)"
-        }.joined(separator: ";")
-        guard key != content.key else { return }
-        content = Content(key: key, features: targets.map { Self.feature(venue: $0, outline: $1) })
+        var features: [Feature] = []
+        var key: [String] = []
+        for venue in shown {
+            let id = Self.key(of: venue)
+            let planRing = plan?.venue == id ? plan?.ring : nil
+            let outline = planRing ?? (found[id] ?? nil)
+            let far = Self.farTarget(for: venue, outline: outline)
+            features.append(Self.feature(venue: venue, ring: far, reach: "far"))
+            key.append("\(id)|f\(far.count)|\(far.first?.latitude ?? 0)")
+            // Up close, the plan on screen takes the taps.
+            guard planRing == nil else { continue }
+            let near = Self.nearTarget(for: venue, outline: outline)
+            features.append(Self.feature(venue: venue, ring: near, reach: "near"))
+            key.append("n\(near.count)|\(near.first?.latitude ?? 0)")
+        }
+        // A plan no listed venue owns: its outline opens it from afar; up close its units do.
+        if let plan, plan.venue == nil, let name = plan.name?.trimmingCharacters(in: .whitespaces), !name.isEmpty,
+           let middle = MapboxTapSelection.interiorPoint(of: [plan.ring]) {
+            let venue = KnownVenue(name: name, shortName: name, center: middle, radius: 0)
+            features.append(Self.feature(venue: venue, ring: plan.ring, reach: "far"))
+            key.append("plan|\(name)|\(plan.ring.count)|\(plan.ring.first?.latitude ?? 0)")
+        }
+        let joined = key.joined(separator: ";")
+        guard joined != content.key else { return }
+        content = Content(key: joined, features: features)
     }
 
-    /// What a venue's target is: its outline, or a disc of its size where there is none or where
-    /// the outline is too small to hit from `minZoom` (a station's entrance hall). Pure, for tests.
-    nonisolated static func target(for venue: KnownVenue, outline: Outline?) -> Outline {
-        guard let outline, widthInPoints(outline.ring, atZoom: minZoom) >= minimumWidth else {
-            return Outline(ring: disc(around: venue.center, radius: venue.radius), hasPlan: outline?.hasPlan ?? false)
+    /// The target from afar: the outline, or a disc where there is none or where the outline is
+    /// too small to hit from `minZoom` (a station's entrance hall). Pure, for tests.
+    nonisolated static func farTarget(for venue: KnownVenue, outline: Ring?) -> Ring {
+        guard let outline, widthInPoints(outline, atZoom: minZoom) >= minimumWidth else {
+            return disc(around: venue.center, radius: venue.radius, within: discRadius)
         }
         return outline
     }
 
-    /// The target's feature: the venue's name and listed centre (where its card opens), and
-    /// which layer it is in.
-    nonisolated static func feature(venue: KnownVenue, outline: Outline) -> Feature {
-        var ring = outline.ring
+    /// The target up close: the outline, else a disc of the venue's own size. Pure, for tests.
+    nonisolated static func nearTarget(for venue: KnownVenue, outline: Ring?) -> Ring {
+        guard let outline, outline.count >= 3 else {
+            return disc(around: venue.center, radius: venue.radius, within: nearDiscRadius)
+        }
+        return outline
+    }
+
+    /// A target's feature: the venue's name and listed centre (where its card opens), and which
+    /// layer draws it (`reach`: "far" or "near").
+    nonisolated static func feature(venue: KnownVenue, ring: Ring, reach: String) -> Feature {
+        var ring = ring
         if let first = ring.first, let last = ring.last, first.latitude != last.latitude || first.longitude != last.longitude {
             ring.append(first)
         }
         var feature = Feature(geometry: .polygon(Polygon([ring])))
-        feature.identifier = .string(venue.name)
+        feature.identifier = .string("\(key(of: venue))|\(reach)")
         feature.properties = [
             "name": .string(venue.name),
             "latitude": .number(venue.center.latitude),
             "longitude": .number(venue.center.longitude),
-            "plan": .boolean(outline.hasPlan),
+            "reach": .string(reach),
         ]
         return feature
     }
 
-    /// A 32-sided stand-in for a venue with no outline on hand.
-    nonisolated static func disc(around center: CLLocationCoordinate2D, radius: Double) -> [CLLocationCoordinate2D] {
-        let metres = min(max(radius, discRadius.lowerBound), discRadius.upperBound)
+    /// A 32-sided stand-in for a venue with no outline on hand, its radius kept `within`.
+    nonisolated static func disc(around center: CLLocationCoordinate2D, radius: Double,
+                                 within bounds: ClosedRange<Double>) -> Ring {
+        let metres = min(max(radius, bounds.lowerBound), bounds.upperBound)
         let dLat = metres / 111_320
         let dLon = metres / (111_320 * max(cos(center.latitude * .pi / 180), 0.01))
         return (0..<32).map { step in
@@ -180,13 +221,11 @@ final class VenueTapTargets {
 
     /// The venue's outline among stored indoor features: the venue outline (with enough inside
     /// it to be one) holding its listed centre, the smallest when they nest. Pure, for tests.
-    nonisolated static func outline(for venue: KnownVenue, in features: [IndoorFeature]) -> Outline? {
-        let outlines = IndoorViewModel.venueOutlines(in: features).map(\.footprint)
-        if let holding = outlines.filter({ IndoorViewModel.contains($0.coordinates, venue.center) })
-            .min(by: { IndoorViewModel.area(of: $0.coordinates) < IndoorViewModel.area(of: $1.coordinates) }) {
-            return Outline(ring: holding.coordinates, hasPlan: true)
-        }
-        return nil
+    nonisolated static func outline(for venue: KnownVenue, in features: [IndoorFeature]) -> Ring? {
+        IndoorViewModel.venueOutlines(in: features).map(\.footprint)
+            .filter { IndoorViewModel.contains($0.coordinates, venue.center) }
+            .min { IndoorViewModel.area(of: $0.coordinates) < IndoorViewModel.area(of: $1.coordinates) }?
+            .coordinates
     }
 
     /// The target's width on screen at `zoom`, in points (Mapbox's 512-point tiles): what a
@@ -210,19 +249,19 @@ struct VenueTargetLayers: MapboxMaps.MapContent {
     var body: some MapboxMaps.MapContent {
         GeoJSONSource(id: VenueTapTargets.sourceID)
             .data(.featureCollection(FeatureCollection(features: content.features)))
-        FillLayer(id: VenueTapTargets.plannedLayerID, source: VenueTapTargets.sourceID)
-            .filter(Exp(.eq) { Exp(.get) { "plan" }; true })
+        FillLayer(id: VenueTapTargets.farLayerID, source: VenueTapTargets.sourceID)
+            .filter(Exp(.eq) { Exp(.get) { "reach" }; "far" })
             .fillColor(UIColor.black)
             .fillOpacity(0.004)
             .minZoom(VenueTapTargets.minZoom)
-            .maxZoom(MapboxTapSelection.venueTapMaxZoom)
+            .maxZoom(VenueTapTargets.handOverZoom)
             .slot(.top)
-        FillLayer(id: VenueTapTargets.unplannedLayerID, source: VenueTapTargets.sourceID)
-            .filter(Exp(.eq) { Exp(.get) { "plan" }; false })
+        FillLayer(id: VenueTapTargets.nearLayerID, source: VenueTapTargets.sourceID)
+            .filter(Exp(.eq) { Exp(.get) { "reach" }; "near" })
             .fillColor(UIColor.black)
             .fillOpacity(0.004)
-            .minZoom(VenueTapTargets.minZoom)
-            .maxZoom(VenueTapTargets.unplannedMaxZoom)
+            .minZoom(VenueTapTargets.handOverZoom)
+            .maxZoom(VenueTapTargets.nearMaxZoom)
             .slot(.top)
     }
 }

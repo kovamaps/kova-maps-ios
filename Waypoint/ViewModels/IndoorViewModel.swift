@@ -82,7 +82,7 @@ final class IndoorViewModel {
 
     /// A venue's outline from what is stored for its cell and the ones around it (bundled or
     /// already on disk; never the network), for its tap target (`VenueTapTargets`).
-    func storedOutline(for venue: KnownVenue) async -> VenueTapTargets.Outline? {
+    func storedOutline(for venue: KnownVenue) async -> [CLLocationCoordinate2D]? {
         let cell = IndoorMapService.Cell(venue.center)
         let cells = [cell] + IndoorMapService.neighbours(of: cell)
         let features = await service.storedFeatures(in: cells)

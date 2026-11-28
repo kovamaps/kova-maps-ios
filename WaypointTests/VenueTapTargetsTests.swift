@@ -40,20 +40,34 @@ final class VenueTapTargetsTests: XCTestCase {
             }
             // With no outline on hand: a disc a finger can hit at zoom 14 (sizes are in points, the
             // same on every phone).
-            let target = VenueTapTargets.target(for: venue, outline: nil)
-            XCTAssertFalse(target.hasPlan)
-            XCTAssertGreaterThanOrEqual(VenueTapTargets.widthInPoints(target.ring, atZoom: VenueTapTargets.minZoom),
+            let far = VenueTapTargets.farTarget(for: venue, outline: nil)
+            XCTAssertGreaterThanOrEqual(VenueTapTargets.widthInPoints(far, atZoom: VenueTapTargets.minZoom),
                                         VenueTapTargets.minimumWidth, venue.name)
         }
     }
 
-    func testTheLayersCoverZoom14UpToThePlanOrTheLookInsideBadge() {
+    func testTheLayersCoverZoom14UpToTheLookInsideBadge() {
         XCTAssertLessThanOrEqual(VenueTapTargets.minZoom, 14)
-        // With a plan: handed over as it starts coming in.
+        // Far targets hand over to near ones a little past where the plan starts coming in, so
+        // its all-but-transparent floor never leaves a band with nothing to tap…
         XCTAssertEqual(MapboxTapSelection.venueTapMaxZoom, IndoorPlanLayers.fadeIn.start)
-        // Without one: as long as the venue is named on the map.
-        XCTAssertEqual(VenueTapTargets.unplannedMaxZoom, IndoorLookInsideLayer.zoomRange.end)
+        XCTAssertGreaterThan(VenueTapTargets.handOverZoom, IndoorPlanLayers.fadeIn.start)
+        XCTAssertLessThan(VenueTapTargets.handOverZoom, IndoorPlanLayers.fadeIn.end)
+        // …and near ones last as long as the venue is named on the map.
+        XCTAssertEqual(VenueTapTargets.nearMaxZoom, IndoorLookInsideLayer.zoomRange.end)
         XCTAssertGreaterThan(MapboxTapSelection.venueTapMaxZoom - VenueTapTargets.minZoom, 1.5, "more than a sliver of zoom")
+    }
+
+    /// Up close a small venue's disc is its own size, so the buildings around it keep their taps.
+    func testUpCloseASmallVenueIsItsOwnSize() {
+        let small = KnownVenue(name: "Kiosk Hall", shortName: "Kiosk", center: brookfield.center, radius: 40, kind: .other)
+        let near = VenueTapTargets.nearTarget(for: small, outline: nil)
+        let far = VenueTapTargets.farTarget(for: small, outline: nil)
+        func radius(_ ring: [CLLocationCoordinate2D]) -> Double {
+            (ring.map(\.latitude).max()! - small.center.latitude) * 111_320
+        }
+        XCTAssertEqual(radius(near), 40, accuracy: 1)
+        XCTAssertEqual(radius(far), VenueTapTargets.discRadius.lowerBound, accuracy: 1)
     }
 
     func testFarOutWorksNothingOut() {
@@ -70,7 +84,7 @@ final class VenueTapTargetsTests: XCTestCase {
     func testAGenerousRadiusDoesNotSwallowTheStreets() {
         let big = KnownVenue(name: "King of Prussia", shortName: "KOP",
                              center: CLLocationCoordinate2D(latitude: 40.088, longitude: -75.392), radius: 500, kind: .mall)
-        let ring = VenueTapTargets.target(for: big, outline: nil).ring
+        let ring = VenueTapTargets.farTarget(for: big, outline: nil)
         let east = ring.map(\.longitude).max()! - big.center.longitude
         let metres = east * 111_320 * cos(big.center.latitude * .pi / 180)
         XCTAssertEqual(metres, VenueTapTargets.discRadius.upperBound, accuracy: 1)
@@ -90,24 +104,30 @@ final class VenueTapTargetsTests: XCTestCase {
             return IndoorFeature(id: Int64(10 + index), kind: .shop, name: "Shop \(index)", levels: [0], coordinates: room, isArea: true)
         }
         let outline = try XCTUnwrap(VenueTapTargets.outline(for: aventura, in: [footprint] + rooms))
-        XCTAssertTrue(outline.hasPlan)
-        XCTAssertEqual(outline.ring.count, ring.count)
-        XCTAssertEqual(VenueTapTargets.target(for: aventura, outline: outline), outline)
+        XCTAssertEqual(outline.count, ring.count)
+        XCTAssertEqual(VenueTapTargets.farTarget(for: aventura, outline: outline).count, ring.count)
+        XCTAssertEqual(VenueTapTargets.nearTarget(for: aventura, outline: outline).count, ring.count)
         // Elsewhere, nothing.
         XCTAssertNil(VenueTapTargets.outline(for: ion, in: [footprint] + rooms))
     }
 
-    func testAnOutlineTooSmallToHitBecomesADisc() {
+    func testAnOutlineTooSmallToHitFromAfarBecomesADisc() {
         let c = ion.center
         let tiny = [(0.0, 0.0), (0.0, 0.0002), (0.0002, 0.0002), (0.0002, 0.0), (0.0, 0.0)]
             .map { CLLocationCoordinate2D(latitude: c.latitude - 0.0001 + $0.0, longitude: c.longitude - 0.0001 + $0.1) }
-        let target = VenueTapTargets.target(for: ion, outline: .init(ring: tiny, hasPlan: true))
-        XCTAssertTrue(target.hasPlan, "still handed to its plan")
-        XCTAssertGreaterThanOrEqual(VenueTapTargets.widthInPoints(target.ring, atZoom: VenueTapTargets.minZoom), VenueTapTargets.minimumWidth)
+        let far = VenueTapTargets.farTarget(for: ion, outline: tiny)
+        XCTAssertGreaterThanOrEqual(VenueTapTargets.widthInPoints(far, atZoom: VenueTapTargets.minZoom), VenueTapTargets.minimumWidth)
+        XCTAssertEqual(VenueTapTargets.nearTarget(for: ion, outline: tiny).count, tiny.count, "up close, the real outline")
     }
 
+    @MainActor private func reaches(_ targets: VenueTapTargets) -> [String] {
+        targets.content.features.compactMap { $0.properties?["reach"]??.string }
+    }
+
+    /// Up close the target stays until the plan is on screen: a plan still loading, or one that
+    /// never draws, leaves nothing untappable.
     @MainActor
-    func testThePlansOutlineReplacesTheDiscAndMovesItToThePlannedLayer() async {
+    func testTheCloseUpTargetGivesWayOnlyWhileThePlanIsOnScreen() async {
         let targets = VenueTapTargets()
         let visible = region(at: brookfield.center, zoom: 14.5, width: 402, height: 874)
         let looked = expectation(description: "looked up")
@@ -116,17 +136,65 @@ final class VenueTapTargetsTests: XCTestCase {
             return nil
         }
         await fulfillment(of: [looked], timeout: 5)
-        await Task.yield()
-        XCTAssertEqual(targets.content.features.count, 1)
-        XCTAssertEqual(targets.content.features.first?.properties?["plan"], .boolean(false))
+        XCTAssertEqual(reaches(targets), ["far", "near"])
         let c = brookfield.center
         let d = 150 / 111_320.0, dLon = 150 / (111_320.0 * cos(c.latitude * .pi / 180))
         let ring = [(-d, -dLon), (-d, dLon), (d, dLon), (d, -dLon), (-d, -dLon)]
             .map { CLLocationCoordinate2D(latitude: c.latitude + $0.0, longitude: c.longitude + $0.1) }
-        targets.planShown(ring, venues: [brookfield])
-        XCTAssertEqual(targets.content.features.first?.properties?["plan"], .boolean(true))
+        targets.planShown(ring, name: "Brookfield Place", venues: [brookfield])
+        XCTAssertEqual(reaches(targets), ["far"], "the plan takes the taps up close")
+        targets.planShown(nil, name: nil, venues: [brookfield])
+        XCTAssertEqual(reaches(targets), ["far", "near"], "the plan went: the target is back")
         // On a trip: nothing to tap.
         targets.cameraChanged(region: visible, venues: [brookfield], enabled: false) { _ in nil }
+        XCTAssertTrue(targets.content.features.isEmpty)
+    }
+
+    /// A plan's outline holding two listed venues' centres (a station inside a mall) is only the
+    /// smaller one's.
+    func testAPlanIsTheOutlineOfOneVenue() {
+        let station = KnownVenue(name: "WTC PATH", shortName: "PATH", center: brookfield.center, radius: 80, kind: .station)
+        let c = brookfield.center
+        let ring = [(-0.002, -0.002), (-0.002, 0.002), (0.002, 0.002), (0.002, -0.002), (-0.002, -0.002)]
+            .map { CLLocationCoordinate2D(latitude: c.latitude + $0.0, longitude: c.longitude + $0.1) }
+        XCTAssertEqual(VenueTapTargets.venue(ofPlan: ring, among: [brookfield, station])?.name, "WTC PATH")
+    }
+
+    /// In a dense area the venues on screen come before ones off it, however near the middle.
+    func testVenuesOnScreenComeFirst() {
+        let visible = region(at: brookfield.center, zoom: 14, width: 402, height: 874)
+        let offScreen = KnownVenue(name: "Off", shortName: "Off",
+                                   center: CLLocationCoordinate2D(latitude: brookfield.center.latitude,
+                                                                  longitude: brookfield.center.longitude + visible.span.longitudeDelta * 0.7),
+                                   radius: 100, kind: .mall)
+        let onScreenFar = KnownVenue(name: "On", shortName: "On",
+                                     center: CLLocationCoordinate2D(latitude: brookfield.center.latitude + visible.span.latitudeDelta * 0.45,
+                                                                    longitude: brookfield.center.longitude),
+                                     radius: 100, kind: .mall)
+        XCTAssertEqual(VenueTapTargets.candidates(in: visible, venues: [offScreen, onScreenFar]).map(\.name), ["On", "Off"])
+    }
+
+    /// Two cities' "Union Station" are two venues, each with its own outline.
+    func testVenuesAreKeptApartByWhereTheyAre() {
+        let dc = KnownVenue(name: "Union Station", shortName: "Union Sta",
+                            center: CLLocationCoordinate2D(latitude: 38.8977, longitude: -77.0063), radius: 150, kind: .station)
+        let chicago = KnownVenue(name: "Union Station", shortName: "Union Sta",
+                                 center: CLLocationCoordinate2D(latitude: 41.8789, longitude: -87.6403), radius: 150, kind: .station)
+        XCTAssertNotEqual(VenueTapTargets.key(of: dc), VenueTapTargets.key(of: chicago))
+    }
+
+    /// A plan the directory doesn't list (an airport drawing our own plan) still opens from afar.
+    @MainActor
+    func testAPlanOfNoListedVenueHasATargetOfItsOwn() {
+        let targets = VenueTapTargets()
+        let c = CLLocationCoordinate2D(latitude: 26.0726, longitude: -80.1527)
+        let ring = [(-0.001, -0.001), (-0.001, 0.001), (0.001, 0.001), (0.001, -0.001), (-0.001, -0.001)]
+            .map { CLLocationCoordinate2D(latitude: c.latitude + $0.0, longitude: c.longitude + $0.1) }
+        targets.planShown(ring, name: "Terminal 1", venues: [])
+        XCTAssertEqual(targets.content.features.count, 1)
+        XCTAssertEqual(targets.content.features.first?.properties?["name"], .string("Terminal 1"))
+        XCTAssertEqual(reaches(targets), ["far"])
+        targets.planShown(nil, name: nil, venues: [])
         XCTAssertTrue(targets.content.features.isEmpty)
     }
 }

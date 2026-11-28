@@ -136,4 +136,21 @@ final class PlaceMatchingTests: XCTestCase {
         XCTAssertFalse(GooglePlacesService.resolved(try place(named: "Joe's Shanghai", at: nil), matches: "Joe's Pizza", near: tapped))
         XCTAssertTrue(GooglePlacesService.resolved(try place(named: "Joe's Pizza Broadway", at: nil), matches: "Joe's Pizza", near: tapped))
     }
+
+    func testCompoundSpellingsAgreeWithoutMatchingInsideAWord() {
+        XCTAssertTrue(GooglePlacesService.namesAgree("Wal-Mart", "Walmart Supercenter"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("Fed Ex", "FedEx Office"))
+        XCTAssertFalse(GooglePlacesService.namesAgree("Bar", "Barclays Center"))
+        XCTAssertFalse(GooglePlacesService.namesAgree("Pizza Joe's", "Joe's Pizza"))
+    }
+
+    /// A lookup that found nothing isn't paid for again when the card reopens.
+    func testAMissIsRememberedForADay() {
+        let key = "test-miss-\(UUID().uuidString)"
+        let now = Date()
+        XCTAssertFalse(GooglePlacesService.knownNoMatch(key, now: now))
+        GooglePlacesService.rememberNoMatch(key, now: now)
+        XCTAssertTrue(GooglePlacesService.knownNoMatch(key, now: now.addingTimeInterval(3600)))
+        XCTAssertFalse(GooglePlacesService.knownNoMatch(key, now: now.addingTimeInterval(GooglePlacesService.noMatchLifetime + 1)))
+    }
 }

@@ -182,7 +182,7 @@ final class MapboxTapSelectionTests: XCTestCase {
     func testAVenueTargetOpensAtTheVenuesListedCentre() throws {
         let venue = KnownVenue(name: "Brookfield Place", shortName: "Brookfield Pl",
                                center: CLLocationCoordinate2D(latitude: 40.7128, longitude: -74.0155), radius: 200, kind: .mall)
-        let target = VenueTapTargets.feature(venue: venue, outline: .init(ring: VenueTapTargets.disc(around: venue.center, radius: 200), hasPlan: false))
+        let target = VenueTapTargets.feature(venue: venue, ring: VenueTapTargets.farTarget(for: venue, outline: nil), reach: "far")
         let item = try XCTUnwrap(MapboxTapSelection.venueItem(properties: target.properties ?? [:], geometry: target.geometry!))
         XCTAssertEqual(item.name, "Brookfield Place")
         XCTAssertEqual(item.location.coordinate.latitude, venue.center.latitude, accuracy: 1e-9)
@@ -408,10 +408,25 @@ final class BuildingSelectionTests: XCTestCase {
                                         fullAddress: "625 Atlantic Ave, Brooklyn, NY 11217"))
         await lookup?.value
         let shown = try? XCTUnwrap(model.selectedResult)
-        // The pin drawn for it is tapped: the same card, still an address (no Google lookup).
+        // The pin drawn for it is tapped: the same place, still an address (no Google lookup),
+        // with the camera left where it is.
         model.selectMapItem(shown!.mapItem)
-        XCTAssertEqual(model.selectedResult?.id, shown?.id)
+        XCTAssertTrue(model.selectedResult?.mapItem === shown?.mapItem)
         XCTAssertEqual(model.selectedResult?.isAddress, true)
+        XCTAssertEqual(model.selectedResult?.keepsCamera, true)
+        XCTAssertEqual(model.queryText, "625 Atlantic Ave")
+    }
+
+    func testTheSameAddressWrittenAnotherWayIsStillTheFavorite() {
+        let store = FavoritesStore(store: MemoryKeyValueStore())
+        let at = CLLocationCoordinate2D(latitude: 40.6826, longitude: -73.9754)
+        func result(_ full: String) -> SearchResult {
+            SearchResult(mapItem: SearchViewModel.addressItem(title: "625 Atlantic Ave", address: full, coordinate: at), isAddress: true)
+        }
+        store.toggle(result("625 Atlantic Ave, Brooklyn, NY 11217"))
+        XCTAssertTrue(store.isFavorite(result("625 Atlantic Ave, Brooklyn, NY 11217, United States")))
+        store.toggle(result("625 Atlantic Ave, Brooklyn, NY 11217, United States"))
+        XCTAssertTrue(store.favorites.isEmpty, "the toggle removed it rather than adding a second")
     }
 
     func testASavedAddressReopensWithItsStreetLine() {

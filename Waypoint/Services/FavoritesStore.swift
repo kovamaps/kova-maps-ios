@@ -47,13 +47,14 @@ final class FavoritesStore {
     }
 
     /// Whether `favorite` is `result` saved. A place by its name and subtitle; a building's
-    /// address by its full address (else where it is), since "100 Main St" is in every town and
-    /// an address card's subtitle is empty.
+    /// address by its full address or by where it is, since "100 Main St" is in every town and
+    /// an address card's subtitle is empty. (Where it is also covers the geocoder writing the same
+    /// address another way between two taps: two towns' Main Streets are never 100 m apart.)
     static func matches(_ favorite: FavoritePlace, _ result: SearchResult) -> Bool {
         guard favorite.title == result.title else { return false }
         guard result.isAddress || favorite.isAddress == true else { return favorite.subtitle == result.subtitle }
         guard result.isAddress, favorite.isAddress == true else { return false }
-        if let saved = favorite.address, let shown = result.addressLine { return saved == shown }
+        if let saved = favorite.address, let shown = result.addressLine, saved == shown { return true }
         return CLLocation(latitude: favorite.latitude, longitude: favorite.longitude)
             .distance(from: CLLocation(latitude: result.coordinate.latitude, longitude: result.coordinate.longitude)) <= 100
     }

@@ -1385,9 +1385,10 @@ struct MapScreen: View {
         .task(id: LookInsideInputs(venues: VenueDirectory.shared.venues, structures: mapboxStructures)) {
             lookInsideSpots = IndoorLookInsideLayer.spots(venues: VenueDirectory.shared.venues, structures: mapboxStructures)
         }
-        // The plan on screen: its venue's target takes its outline and hands taps to it.
+        // The plan on screen (or none): its venue's target takes its outline and, up close,
+        // hands taps to it.
         .onChange(of: indoor.shownPlanOutline.map(PlanOutlineKey.init)) { _, _ in
-            if let ring = indoor.shownPlanOutline { venueTargets.planShown(ring, venues: VenueDirectory.shared.venues) }
+            venueTargets.planShown(indoor.shownPlanOutline, name: indoor.knownVenue?.name ?? indoor.venueName, venues: VenueDirectory.shared.venues)
         }
         .onChange(of: airportIndoor.visibleFloorIDs, initial: true) { _, floorIDs in
             indoor.mapboxFloorsChanged(to: floorIDs)

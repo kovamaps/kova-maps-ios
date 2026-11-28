@@ -1,5 +1,6 @@
 import CoreLocation
 import Foundation
+import Synchronization
 
 enum GooglePlacesError: Error {
     case missingAPIKey
@@ -92,6 +93,8 @@ struct GooglePlacesService {
         if let cached = await DetailsCache.place(forKey: key), Self.resolved(cached, matches: name, near: coordinate) {
             return cached
         }
+        // Already paid to learn Google has nothing that matches here: reopening asks nothing.
+        if Self.knownNoMatch(key) { throw GooglePlacesError.noMatch }
 
         var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchText")!)
         request.httpMethod = "POST"
@@ -115,15 +118,36 @@ struct GooglePlacesService {
         let (data, response) = try await session.data(for: request)
         try Self.validate(response)
         guard let placeID = try JSONDecoder().decode(TextSearchResponse.self, from: data).places?.first?.id else {
+            Self.rememberNoMatch(key)
             throw GooglePlacesError.noMatch
         }
 
         let place = try await details(placeID: placeID)
         guard Self.resolved(place, matches: name, near: coordinate) else {
+            Self.rememberNoMatch(key)
             throw GooglePlacesError.noMatch
         }
         await DetailsCache.store(place, forKey: key)
         return place
+    }
+
+    /// Lookups that found no matching place, this session: each cost a Text Search (and maybe a
+    /// Details call), and reopening the same card would pay for the same answer.
+    private static let noMatches = Mutex<[String: Date]>([:])
+    /// How long a miss is believed.
+    static let noMatchLifetime: TimeInterval = 86_400
+
+    static func knownNoMatch(_ key: String, now: Date = Date()) -> Bool {
+        noMatches.withLock { misses in
+            guard let at = misses[key] else { return false }
+            if now.timeIntervalSince(at) < noMatchLifetime { return true }
+            misses[key] = nil
+            return false
+        }
+    }
+
+    static func rememberNoMatch(_ key: String, now: Date = Date()) {
+        noMatches.withLock { $0[key] = now }
     }
 
     /// Text Search matches on a name string, so "Starbucks" or "Duane Reade" can resolve to the
@@ -196,9 +220,20 @@ struct GooglePlacesService {
             .filter { !$0.isEmpty }
     }
 
+    /// Whether some run of whole words in `words`, written together, is `run` written together:
+    /// "Fed Ex" in "FedEx Office", "Wal-Mart" in "Walmart Supercenter". Never part of a word.
     private static func contains(_ words: [String], run: [String]) -> Bool {
-        guard !run.isEmpty, run.count <= words.count else { return false }
-        return (0...(words.count - run.count)).contains { Array(words[$0..<($0 + run.count)]) == run }
+        let target = run.joined()
+        guard !target.isEmpty else { return false }
+        for start in words.indices {
+            var joined = ""
+            for word in words[start...] {
+                joined += word
+                if joined == target { return true }
+                if joined.count >= target.count || !target.hasPrefix(joined) { break }
+            }
+        }
+        return false
     }
 
     /// Whether two names share a word that says something: not a word every city's place names
