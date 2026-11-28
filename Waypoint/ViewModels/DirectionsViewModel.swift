@@ -126,7 +126,7 @@ final class DirectionsViewModel {
     /// single drop-off.
     var rideRequest: RideRequest? {
         guard let destination else { return nil }
-        let coordinate = destination.placemark.coordinate
+        let coordinate = destination.location.coordinate
         return RideRequest(
             pickup: .currentLocation,
             dropoff: RidePlace(coordinate: coordinate, name: destination.name, address: destination.address?.fullAddress)
@@ -200,6 +200,9 @@ final class DirectionsViewModel {
         // change the preference, the way Apple Maps keeps the two apart.
         if let preferred = Mode.preferred(), preferred != mode, self.destination == nil {
             mode = preferred
+        } else if mode == .ride, self.destination == nil {
+            // Ride is a hand-off to another app, not a way to travel a new trip opens on.
+            mode = .automobile
         }
         self.destination = destination
         self.origin = origin
