@@ -94,7 +94,7 @@ def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda 
             limit = mph(a) if mph else None
             ident = a.get("OBJECTID", a.get("FID", a.get("ObjectId")))
             if ident is None:
-                ident = f"{round(g['y'], 5)},{round(g['x'], 5)}"
+                ident = f"{k}@{round(g['y'], 5)},{round(g['x'], 5)}"
             try:
                 limit = int(float(limit)) if limit not in (None, "") else None
             except ValueError:
@@ -136,7 +136,9 @@ SOURCES = {
     "va_arlington": layer("va_arlington",
         "https://arlgis.arlingtonva.us/arcgis/rest/services/Open_Data/od_DES_Signal_PhotoSpeed_Cameras_pnt/FeatureServer/0",
         "speed", lambda a: f"{int(a['AddressNumber'] or 0) or ''} {a['Street']} {a['Direction'] or ''}",
-        texts=("Direction",), mph=lambda a: a.get("BeaconSpeedLimit") or a.get("NonSchoolSpeedLimit"),
+        # No limit: the camera enforces the 20 mph beacon limit only while the beacon flashes and
+        # 30 otherwise, and one number would be wrong half the day.
+        texts=("Direction",),
         keep=lambda a: a.get("Active") == "Yes" and not a.get("Retired")),
     # Baltimore City DOT ATVES: fixed and portable speed sites and red-light cameras.
     "md_baltimore_speed": layer("md_baltimore_speed", BALTIMORE + "/ATVES_Speed_Cameras_Fixed/FeatureServer/3",

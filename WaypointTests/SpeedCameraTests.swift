@@ -570,6 +570,14 @@ final class OfficialCameraMergeTests: XCTestCase {
         XCTAssertEqual(SpeedCameraService.addingOfficial([agency], to: [osm]).map(\.id), [osm.id])
     }
 
+    /// A directional agency row covers the spot: the all-round agency row beside it is dropped.
+    func testDirectionalAgencyRowWinsOverADirectionlessOne() {
+        let osm = camera(38.9, heading: 0)
+        let directional = camera(38.90003, heading: 5)
+        let roundAbout = camera(38.90005, heading: nil)
+        XCTAssertEqual(SpeedCameraService.addingOfficial([directional, roundAbout], to: [osm]).map(\.id), [directional.id])
+    }
+
     func testStableIDIsStable() {
         XCTAssertEqual(SpeedCameraService.stableID(officialID: "dc:1"), SpeedCameraService.stableID(officialID: "dc:1"))
         XCTAssertNotEqual(SpeedCameraService.stableID(officialID: "dc:1"), SpeedCameraService.stableID(officialID: "dc:2"))
