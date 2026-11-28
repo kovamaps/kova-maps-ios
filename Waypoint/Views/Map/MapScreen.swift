@@ -2810,6 +2810,12 @@ struct MapScreen: View {
             // the search bar's row instead of a bottom offset that'd sit under the sheet.
             return screenHeight - 140
         }
+        // The sheet's measured height, when there is one: the detents floor at ~430pt, so on
+        // a short window (iPhone Duo, either screen) the nominal fraction put the buttons
+        // under the sheet's top edge.
+        if isSearchSheetPresented, searchSheetHeight > 0 {
+            return min(searchSheetHeight, screenHeight - 140) + 12
+        }
         if directionsViewModel.isActive {
             if searchDetent == .directionsCollapsed { return 78 + 12 }
             return DirectionsRestDetent.height(forWindow: screenHeight) + 12
