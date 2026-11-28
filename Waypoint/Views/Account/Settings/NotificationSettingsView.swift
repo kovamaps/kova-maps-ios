@@ -7,13 +7,20 @@ struct NotificationSettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Preferences.turnNotificationsKey) private var turnNotifications = true
     @State private var status: UNAuthorizationStatus?
+    /// iOS hasn't answered the permission lookup after 3 seconds (seen on a fresh simulator,
+    /// where it never did): the row says so and offers iOS Settings instead of "…" for good.
+    @State private var isUnavailable = false
 
     var body: some View {
         Form {
             Section {
-                LabeledContent("Notifications", value: Self.title(for: status))
+                LabeledContent("Notifications", value: statusTitle)
+                    // VoiceOver would read the "…" placeholder out as punctuation.
+                    .accessibilityValue(statusTitle == "…" ? "Checking" : statusTitle)
                     .accessibilityIdentifier("notificationStatusRow")
                 switch status {
+                case nil where isUnavailable:
+                    Button("Open iOS Settings") { SystemSettings.open() }
                 case .notDetermined:
                     Button("Allow Notifications") {
                         Task {
@@ -29,9 +36,7 @@ struct NotificationSettingsView: View {
             } header: {
                 Text("iOS Permission")
             } footer: {
-                Text(status == .denied
-                     ? "Notifications are off for Kova Maps in iOS Settings, so the switch below can't take effect until they're allowed there."
-                     : "Kova Maps only notifies on a trip. Nothing is sent from a server.")
+                Text(permissionFooter)
             }
 
             Section {
@@ -49,8 +54,31 @@ struct NotificationSettingsView: View {
         }
     }
 
+    private var statusTitle: String {
+        status == nil && isUnavailable ? "Unavailable" : Self.title(for: status)
+    }
+
+    private var permissionFooter: String {
+        switch status {
+        case .denied:
+            "Notifications are off for Kova Maps in iOS Settings, so the switch below can't take effect until they're allowed there."
+        case nil where isUnavailable:
+            "iOS hasn't said whether Kova Maps may notify. You can check in iOS Settings."
+        default:
+            "Kova Maps only notifies on a trip. Nothing is sent from a server."
+        }
+    }
+
     private func refresh() async {
-        status = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        // Gives up waiting after 3 seconds, but keeps the answer if it comes later.
+        let timeout = Task {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled, status == nil { isUnavailable = true }
+        }
+        let answer = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        timeout.cancel()
+        status = answer
+        isUnavailable = false
     }
 
     static func title(for status: UNAuthorizationStatus?) -> String {
