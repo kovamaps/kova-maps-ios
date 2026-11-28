@@ -435,11 +435,30 @@ final class LaneGuidanceService {
         // approached, which asks it itself if Mapbox has nothing. Only a usable row is stored:
         // Mapbox's "no lanes" alone is not the final answer for a turn OSM may paint.
         let result = await mapboxShared(junction)
-        guard !Task.isCancelled, case .lanes(let raw) = result, Self.isRenderable(raw),
-              !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty else { return }
+        guard !Task.isCancelled else { return }
+        guard case .lanes(let raw) = result, Self.isRenderable(raw),
+              !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty else {
+            await warmFromOSM(junction)
+            return
+        }
         await Self.laneCache.store(CachedLanes(raw: raw, arm: [junction.trace.armPoint.latitude, junction.trace.armPoint.longitude]),
                                    forKey: junction.cacheKey)
         SpeedLimitService.diag("lanes prefetched \(junction.cacheKey) -> \(raw)")
+    }
+
+    /// No usable Mapbox row for a junction ahead: OpenStreetMap's paint fetched now, so a turn
+    /// close behind the current one has it ready. Only when the four-second slot is free at
+    /// once and the junction being approached has no lookup running (it keeps priority); a
+    /// usable row is stored as the live lookup would store it.
+    private func warmFromOSM(_ junction: Junction) async {
+        guard Self.osmCanPaint(junction.maneuver), inFlight == nil, Self.uptime >= lastOverpassRequest + 4 else { return }
+        lastOverpassRequest = Self.uptime
+        let osm = await fetch(at: junction.coordinate, bearing: junction.trace.inBearing, approach: junction.trace.approach)
+        guard !Task.isCancelled, case .answered(let raw?) = osm,
+              !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty else { return }
+        await Self.laneCache.store(CachedLanes(raw: raw, arm: [junction.trace.armPoint.latitude, junction.trace.armPoint.longitude]),
+                                   forKey: junction.cacheKey)
+        SpeedLimitService.diag("lanes prefetched from osm \(junction.cacheKey) -> \(raw)")
     }
 
     /// One junction's lookup, worked out once: where it is, the route around it, the turn.
@@ -1084,6 +1103,14 @@ final class LaneGuidanceService {
             k = near.min { all[$0].distance < all[$1].distance }
         }
         guard let k else { throw MapboxLaneError.notMatched }
+        // A gentle maneuver on a straight road: the bearings cannot tell this junction from a
+        // signal 15 m on along the same road. A node displaced more than 12 m along the route
+        // from the maneuver point (the junction itself missing from Mapbox's list) is not
+        // taken; retried, not stored.
+        if let trace, let along = all[k].along, angleDifference(trace.inBearing, trace.exitBearing) <= 45,
+           abs(along - trace.pivotAlong) > 12 {
+            throw MapboxLaneError.inconclusive
+        }
         // Past the junction, every trace point must have been matched onto the route's own arm:
         // at a shallow fork both arms fit the bearing check, and a point snapped more than 12 m
         // from where it was sent means Mapbox followed the other one (whose lanes these are).

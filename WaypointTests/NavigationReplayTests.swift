@@ -1773,4 +1773,59 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         XCTAssertFalse(navigation.isMeasuredOnRoute)
         XCTAssertNil(navigation.measuredRouteCoordinate)
     }
+
+    // MARK: Review round 11 (Sol)
+
+    /// A missed turn onto a street 40 m beside the route, 5 m fixes: outside the snap hold but
+    /// never "clear" by the margin. Beside the maneuver, six seconds of that is leaving.
+    func testMissedTurnOntoAStreetJustBesideTheRouteReroutes() {
+        let path = Path([(0, 0), (3_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Turn right", 800, "TURN_RIGHT"), ("Arrive", 3_000, nil)])
+        let drive = Path([(0, 0), (790, 0), (800, -40), (3_000, -40)])
+        let fixes = trace(drive, speed: { _ in 15 }, hz: 1, duration: 90, faults: Faults(accuracy: { _ in 5 }))
+        let (outcome, _) = replay(r, fixes, until: 72)
+        XCTAssertGreaterThanOrEqual(outcome.reroutes, 1)
+    }
+
+    /// Paused by the jam brake (a repeated coordinate reading standstill), then the receiver
+    /// reads movement while the coordinate stays cached: dead reckoning resumes.
+    func testMovingReadingsReleaseTheJamBrake() {
+        let path = Path([(0, 0), (4_000, 0)])
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 4_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(4_000, 0))
+        navigation.update(with: CLLocation(coordinate: at(500, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                           course: 90, speed: 20, timestamp: now))
+        func vague(_ t: Double, speed: Double) {
+            now = base.addingTimeInterval(t)
+            navigation.update(with: CLLocation(coordinate: at(560, 10), altitude: 0, horizontalAccuracy: 100, verticalAccuracy: 50,
+                                               course: -1, courseAccuracy: -1, speed: speed, speedAccuracy: 1, timestamp: now))
+        }
+        for t in 1...30 { vague(Double(t), speed: 0) }
+        let paused = navigation.remainingDistance
+        for t in 31...40 { vague(Double(t), speed: 10) }
+        XCTAssertLessThan(navigation.remainingDistance, paused - 50, "carried on at the speed read")
+    }
+
+    /// Speedless fixes at 5 Hz, each step inside the fixes' doubt: the trip works the speed out
+    /// over two seconds, and that one number is the vehicle's for both screens.
+    func testSpeedFromSeveralFixesWhenEachStepIsInsideTheDoubt() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        for i in 0...20 {
+            now = base.addingTimeInterval(Double(i) * 0.2)
+            navigation.update(with: CLLocation(coordinate: at(500 + Double(i) * 1.6, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
+                                               course: -1, speed: -1, timestamp: now))
+        }
+        XCTAssertEqual(navigation.currentSpeed ?? 0, 8, accuracy: 1)
+        XCTAssertEqual(navigation.vehicle?.speed ?? 0, 8, accuracy: 1)
+    }
 }

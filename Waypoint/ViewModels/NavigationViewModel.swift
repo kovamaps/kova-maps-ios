@@ -95,6 +95,10 @@ final class NavigationViewModel {
     @ObservationIgnored private var divergedSinceEntry = false
     /// Vague fixes in a row that sat well behind the dead-reckoned position.
     @ObservationIgnored private var vagueBehind = 0
+    /// Vague fixes in a row that read their own movement (≥ 1 m/s).
+    @ObservationIgnored private var vagueMoving = 0
+    /// Usable fixes of the last six seconds, for a speed over several of them.
+    @ObservationIgnored private var speedWindow: [CLLocation] = []
     /// Dead reckoning paused by the jam brake: it runs on again only on a fix with its own
     /// reading of movement, not at the speed the car had going in. The speed shown is left as
     /// measured (a false brake does not show the car stopped).
@@ -642,7 +646,9 @@ final class NavigationViewModel {
         beyondEntrySince = nil
         divergedSinceEntry = false
         vagueBehind = 0
+        vagueMoving = 0
         previousVague = nil
+        speedWindow = []
         coastPausedForJam = false
         lastFixWasUsable = false
         previousFixCourse = nil
@@ -1195,7 +1201,19 @@ final class NavigationViewModel {
         currentLocation = location
         // After a jump the distance from the fix before it is not driving: speed only from the
         // fix's own reading.
-        if let speed = Self.measuredSpeed(of: location, after: jumped ? nil : previous, last: currentSpeed) { currentSpeed = speed }
+        if jumped { speedWindow = [] }
+        if location.horizontalAccuracy <= Self.poorAccuracy {
+            speedWindow.append(location)
+            speedWindow.removeAll { location.timestamp.timeIntervalSince($0.timestamp) > 6 }
+        }
+        // The fix's own reading, or movement from the fix before beyond both their doubt; else
+        // movement over the last few seconds; else the last speed decaying.
+        let after = jumped ? nil : previous
+        if let speed = Self.measuredSpeed(of: location, after: after, last: nil)
+            ?? Self.windowSpeed(of: location, window: speedWindow)
+            ?? Self.measuredSpeed(of: location, after: after, last: currentSpeed) {
+            currentSpeed = speed
+        }
         if location.speed >= 1, location.speedAccuracy < 0 || location.speedAccuracy <= max(3, location.speed) {
             lastMovementAt = location.timestamp
         } else if lastMovementAt == nil {
@@ -1240,6 +1258,23 @@ final class NavigationViewModel {
         let doubt = max(location.horizontalAccuracy, 0) + max(previous.horizontalAccuracy, 0)
         if moved > doubt { return min(moved / seconds, 70) }
         return last.map { $0 * pow(0.8, seconds) }
+    }
+
+    /// Speed over the last few seconds of usable fixes, for fixes without a credible speed of
+    /// their own: at 5 Hz each step can sit inside the fixes' doubt while the movement over two
+    /// seconds or more is plain. Worked out here once, for both screens.
+    nonisolated static func windowSpeed(of location: CLLocation, window: [CLLocation]) -> Double? {
+        guard location.horizontalAccuracy <= poorAccuracy, !hasCredibleSpeed(location),
+              !(location.speed >= 0 && location.speedAccuracy < 0) else { return nil }
+        // The most recent fix at least two seconds back first (least lag), then the oldest.
+        let candidates = [window.last(where: { location.timestamp.timeIntervalSince($0.timestamp) >= 2 }),
+                          window.first(where: { location.timestamp.timeIntervalSince($0.timestamp) >= 2 })].compactMap { $0 }
+        for earlier in candidates {
+            let seconds = location.timestamp.timeIntervalSince(earlier.timestamp)
+            let moved = location.distance(from: earlier)
+            if moved > max(location.horizontalAccuracy, 0) + max(earlier.horizontalAccuracy, 0) { return min(moved / seconds, 70) }
+        }
+        return nil
     }
 
     /// The fix states its own speed and how accurate it is.
@@ -1300,6 +1335,18 @@ final class NavigationViewModel {
                 // Released by a fix level with the estimate: runs on again only on a fix's own
                 // reading of movement.
                 if coastPausedForJam, Self.hasCredibleSpeed(location), location.speed >= 1 { coastPausedForJam = false }
+            }
+            // The receiver reading movement of its own (Doppler) twice running, whatever the
+            // coordinate says (a cached one repeated): traffic is moving again. The brake comes
+            // off and dead reckoning resumes from the pause, at the speed read.
+            if Self.hasCredibleSpeed(location), location.speed >= 1 {
+                vagueMoving += 1
+                if vagueMoving >= 2 {
+                    vagueBehind = 0
+                    coastPausedForJam = false
+                }
+            } else {
+                vagueMoving = 0
             }
             coast(at: now, poorFix: true)
             // Arriving in a garage: fixes this vague are all there is. Stopped (by the fix's own
@@ -1691,7 +1738,7 @@ final class NavigationViewModel {
     /// route by more than its own doubt plus `offRouteMargin`, and the car either heading
     /// another way, getting further off, or no longer moving along the route as it drives.
     private func judgesOffRoute() -> Bool {
-        if judgesWrongWay() { return true }
+        if judgesWrongWay() || settledBesideAManeuver() { return true }
         let suspect = evidence.reversed().prefix { $0.clear }
         guard suspect.count >= 3, let newest = suspect.first, let oldest = suspect.last else { return false }
         let span = newest.time.timeIntervalSince(oldest.time)
@@ -1707,6 +1754,18 @@ final class NavigationViewModel {
         // or no course to tell. Leaving.
         let refused = newest.speed > 3 && span >= 6 && !isParallelOffset
         return crossing || growing || stalled || besideTurn || refused
+    }
+
+    /// A missed turn onto a street just beside the route (40 m off with 5 m fixes): outside the
+    /// snap hold, but short of `offRouteMargin` past the fixes' doubt, so never "clear". Beside a
+    /// maneuver a parallel GPS offset is ruled out, so six seconds of accurate fixes outside the
+    /// hold (each beyond its radius by more than its own doubt) while moving is leaving.
+    private func settledBesideAManeuver() -> Bool {
+        guard !isParallelOffset else { return false }
+        let outside = evidence.reversed().prefix { $0.offset > 1.5 * $0.radius && $0.offset - $0.accuracy > $0.radius }
+        guard outside.count >= 3, let newest = outside.first, let oldest = outside.last,
+              newest.time.timeIntervalSince(oldest.time) >= 6, newest.speed > 3 else { return false }
+        return besideAManeuver(oldest, newest)
     }
 
     /// Dead reckoning: with the car on the route and no usable fix for a moment (a tunnel, an

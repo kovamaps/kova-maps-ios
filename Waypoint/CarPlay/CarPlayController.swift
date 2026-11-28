@@ -488,7 +488,7 @@ final class CarPlayController: NSObject {
                                  path: Self.pathAhead(navigation),
                                  followsCamera: !isShowingOverview,
                                  distanceToTurn: navigation.distanceToNextManeuver,
-                                 vehicle: navigation.vehicle)
+                                 vehicle: navigation.isActive ? navigation.vehicle : nil)
     }
 
     /// The next 64 points of the route, without copying the rest of it first.

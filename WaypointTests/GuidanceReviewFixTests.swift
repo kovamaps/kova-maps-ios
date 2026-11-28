@@ -263,6 +263,24 @@ final class LaneVerificationTests: XCTestCase {
         }
     }
 
+    /// A gentle maneuver whose own node is missing from Mapbox's list: a signal 15 m on along
+    /// the same road passes every bearing check, but is not this junction. Inconclusive.
+    func testGentleManeuverNodeDisplacedAlongTheRoadIsNotTaken() throws {
+        let approach = (0...15).map { at(0, Double($0) * 20) }
+        let angle = 3.0 * .pi / 180
+        let exit = (1...15).map { at(Double($0) * 20 * sin(angle), 300 + Double($0) * 20 * cos(angle)) }
+        let junction = at(0, 300)
+        let trace = try XCTUnwrap(LaneGuidanceService.junctionTrace(approach + exit, pivot: 15, around: junction))
+        let lanes = #"[{"valid":false,"indications":["straight"]},{"valid":true,"indications":["slight right"]}]"#
+        let displaced = at(15 * sin(angle), 300 + 15 * cos(angle))
+        let data = response([node(displaced, bearings: [3, 183, 270], into: 1, out: 0, lanes: lanes)])
+        XCTAssertThrowsError(try LaneGuidanceService.mapboxRaw(from: data, at: junction, trace: trace)) {
+            XCTAssertEqual($0 as? LaneGuidanceService.MapboxLaneError, .inconclusive)
+        }
+        let atJunction = response([node(junction, bearings: [3, 180, 270], into: 1, out: 0, lanes: lanes)])
+        XCTAssertNoThrow(try LaneGuidanceService.mapboxRaw(from: atJunction, at: junction, trace: trace))
+    }
+
     /// One-way streets 25 m apart in opposite directions look like a divided road; a row whose
     /// lit lane is shared with going straight is the earlier street's own, not borrowed.
     func testSharedThroughLeftRowIsNotBorrowed() throws {
