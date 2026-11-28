@@ -92,10 +92,17 @@ def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda 
             if not k:
                 continue
             limit = mph(a) if mph else None
-            yield {"id": f"{source}:{a.get('OBJECTID', a.get('FID', a.get('ObjectId')))}", "source": source,
+            ident = a.get("OBJECTID", a.get("FID", a.get("ObjectId")))
+            if ident is None:
+                ident = f"{round(g['y'], 5)},{round(g['x'], 5)}"
+            try:
+                limit = int(float(limit)) if limit not in (None, "") else None
+            except ValueError:
+                limit = None
+            yield {"id": f"{source}:{ident}", "source": source,
                    "kind": k, "lat": round(g["y"], 6), "lon": round(g["x"], 6),
                    "travel_bearing": travel_bearing(*(a.get(t) for t in texts)),
-                   "mph": int(limit) if k == "speed" and limit and str(limit).isdigit() else None,
+                   "mph": limit if k == "speed" and limit else None,
                    "name": (name(a) or "").strip().title() or None}
     return run
 
@@ -273,7 +280,7 @@ SOURCES = {
     "va_arlington": layer("va_arlington",
         "https://arlgis.arlingtonva.us/arcgis/rest/services/Open_Data/od_DES_Signal_PhotoSpeed_Cameras_pnt/FeatureServer/0",
         "speed", lambda a: f"{int(a['AddressNumber'] or 0) or ''} {a['Street']} {a['Direction'] or ''}",
-        texts=("Direction",), mph=lambda a: a.get("NonSchoolSpeedLimit"),
+        texts=("Direction",), mph=lambda a: a.get("BeaconSpeedLimit") or a.get("NonSchoolSpeedLimit"),
         keep=lambda a: a.get("Active") == "Yes" and not a.get("Retired")),
     # Baltimore City DOT ATVES: fixed and portable speed sites and red-light cameras.
     "md_baltimore_speed": layer("md_baltimore_speed", BALTIMORE + "/ATVES_Speed_Cameras_Fixed/FeatureServer/3",
@@ -481,6 +488,8 @@ def upload(source, rows):
     url = os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1/rpc/tmp_import_cameras"
     key = os.environ["SUPABASE_ANON_KEY"]
     total = 0
+    if not rows:
+        raise SystemExit(f"{source}: no rows; nothing replaced")
     for i in range(0, len(rows), 1000):
         body = json.dumps({"p_token": os.environ["KOVA_IMPORT_TOKEN"], "p_source": rows[0]["source"],
                            "p_rows": rows[i:i + 1000], "p_replace": i == 0}).encode()
