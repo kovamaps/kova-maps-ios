@@ -9,7 +9,7 @@ struct DetailedPlace: Codable, Identifiable {
     /// Google's machine type for the place's main business ("french_restaurant", "hotel"). Only
     /// nearby searches request it; nil from every other source.
     var primaryType: String? = nil
-    let formattedAddress: String?
+    var formattedAddress: String?
     let internationalPhoneNumber: String?
     let websiteUri: String?
     let rating: Double?
@@ -209,6 +209,13 @@ struct DetailedPlace: Codable, Identifiable {
 }
 
 extension DetailedPlace {
+    /// `addressLine` stands in for the placemark's when it says nothing (an item built from an
+    /// address rather than a placemark: a tapped building's).
+    init(mapItem: MKMapItem, addressLine: String?) {
+        self.init(mapItem: mapItem)
+        if formattedAddress == nil, let addressLine, !addressLine.isEmpty { formattedAddress = addressLine }
+    }
+
     init(mapItem: MKMapItem) {
         self.id = mapItem.name ?? UUID().uuidString
         self.displayName = LocalizedText(text: mapItem.name ?? "Unknown", languageCode: nil)

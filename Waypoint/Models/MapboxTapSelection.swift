@@ -4,6 +4,16 @@ import MapKit
 /// What a tap on one of Mapbox Standard's own features, or on our venue's outline, opens: the
 /// place card for it, as Apple Maps opens one for a landmark, a building or a mall.
 enum MapboxTapSelection {
+    /// The venue's outline opens its card only from outside, before its plan starts coming in
+    /// (`IndoorPlanLayers.fadeIn`); inside, taps belong to the floor's units.
+    static let venueTapMaxZoom = IndoorPlanLayers.fadeIn.start
+
+    /// Whether a tap on a building opens its address: not over another card (a near-miss on a
+    /// store would swap its card for a street address), not on a trip or route preview.
+    static func buildingOpens(hasOpenCard: Bool, allowsBuildingTaps: Bool) -> Bool {
+        !hasOpenCard && allowsBuildingTaps
+    }
+
     /// A landmark icon (a library, a tower): its name, where it stands.
     static func landmarkItem(name: String?, shortName: String?, geometry: Geometry) -> MKMapItem? {
         guard let title = [name, shortName].lazy.compactMap(trimmed).first,
@@ -23,11 +33,17 @@ enum MapboxTapSelection {
     /// geocoder's name for it, else its short address. Nil when neither came back.
     static func buildingItem(at coordinate: CLLocationCoordinate2D, found: BuildingAddress?) -> MKMapItem? {
         guard let found, let title = trimmed(found.name) ?? trimmed(found.address) else { return nil }
-        return item(named: title, at: CLLocationCoordinate2DIsValid(found.coordinate) ? found.coordinate : coordinate)
+        let at = CLLocationCoordinate2DIsValid(found.coordinate) ? found.coordinate : coordinate
+        guard CLLocationCoordinate2DIsValid(at) else { return nil }
+        // The full address rides along, so the card shows street and city under a name too.
+        let address = trimmed(found.fullAddress).flatMap { MKAddress(fullAddress: $0, shortAddress: trimmed(found.address)) }
+        let item = MKMapItem(location: CLLocation(latitude: at.latitude, longitude: at.longitude), address: address)
+        item.name = title
+        return item
     }
 
     /// Where a building's card opens: the tap, when it is inside one of the building's outlines
-    /// (a building can be several); else a point certainly inside its first outline, never the
+    /// (a building can be several); else a point certainly inside its nearest outline, never the
     /// average of its corners, which falls outside an L or a U. The tap when there is no outline.
     static func buildingAnchor(of geometry: Geometry, tappedAt tap: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
         let parts: [[[CLLocationCoordinate2D]]]
@@ -39,24 +55,37 @@ enum MapboxTapSelection {
         let usable = parts.filter { ($0.first?.count ?? 0) >= 3 }
         // The finger landed inside: that is the building's point, as near the tap as it gets.
         if let part = usable.first(where: { contains($0, tap) }) { return CLLocationCoordinate2DIsValid(tap) ? tap : interiorPoint(of: part) ?? tap }
-        guard let part = usable.first else { return tap }
-        return interiorPoint(of: part) ?? tap
+        // Just outside (the hit radius): the nearest part's own inside point.
+        let inside = usable.compactMap(interiorPoint(of:))
+        return inside.min { squaredDegrees($0, tap) < squaredDegrees($1, tap) } ?? tap
+    }
+
+    private static func squaredDegrees(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
+        let dLon = (a.longitude - b.longitude) * cos(b.latitude * .pi / 180)
+        return (a.latitude - b.latitude) * (a.latitude - b.latitude) + dLon * dLon
     }
 
     /// The area centroid when it lies inside (holes count), else the middle of the widest stretch
     /// of the outline along the centroid's latitude.
     static func interiorPoint(of rings: [[CLLocationCoordinate2D]]) -> CLLocationCoordinate2D? {
         guard let outer = rings.first, outer.count >= 3 else { return nil }
+        // Measured from the first corner: at real coordinates (-73.97, 40.68) a 10 m building's
+        // cross products are differences of numbers near 3,000, and its area was lost to
+        // rounding. Relative to a corner they are a few millionths, and exact enough.
+        let origin = outer[0]
         var area = 0.0, cx = 0.0, cy = 0.0
         for (a, b) in zip(outer, outer.dropFirst() + [outer[0]]) {
-            let cross = a.longitude * b.latitude - b.longitude * a.latitude
+            let ax = a.longitude - origin.longitude, ay = a.latitude - origin.latitude
+            let bx = b.longitude - origin.longitude, by = b.latitude - origin.latitude
+            let cross = ax * by - bx * ay
             area += cross
-            cx += (a.longitude + b.longitude) * cross
-            cy += (a.latitude + b.latitude) * cross
+            cx += (ax + bx) * cross
+            cy += (ay + by) * cross
         }
         let latitude: Double
-        if abs(area) > 1e-18 {
-            let centroid = CLLocationCoordinate2D(latitude: cy / (3 * area), longitude: cx / (3 * area))
+        if area != 0 {
+            let centroid = CLLocationCoordinate2D(latitude: origin.latitude + cy / (3 * area),
+                                                  longitude: origin.longitude + cx / (3 * area))
             if contains(rings, centroid) { return centroid }
             latitude = centroid.latitude
         } else {
@@ -107,11 +136,14 @@ enum MapboxTapSelection {
 /// What a reverse lookup found at a tapped building.
 struct BuildingAddress: Sendable, Equatable {
     var name: String?
+    /// The short address ("625 Atlantic Ave"): the card's title when there is no name.
     var address: String?
     var coordinate: CLLocationCoordinate2D
+    /// Street, city and the rest, for the card's address line.
+    var fullAddress: String? = nil
 
     static func == (a: Self, b: Self) -> Bool {
-        a.name == b.name && a.address == b.address
+        a.name == b.name && a.address == b.address && a.fullAddress == b.fullAddress
             && a.coordinate.latitude == b.coordinate.latitude && a.coordinate.longitude == b.coordinate.longitude
     }
 }
@@ -138,7 +170,8 @@ struct AppleBuildingGeocoder: BuildingGeocoder {
             guard let item = try? await box.request.mapItems.first else { return nil }
             return BuildingAddress(name: item.name,
                                    address: item.address?.shortAddress ?? item.address?.fullAddress,
-                                   coordinate: item.location.coordinate)
+                                   coordinate: item.location.coordinate,
+                                   fullAddress: item.address?.fullAddress)
         } onCancel: {
             box.request.cancel()
         }

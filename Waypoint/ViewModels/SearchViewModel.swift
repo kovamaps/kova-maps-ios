@@ -20,7 +20,6 @@ final class SearchViewModel {
 
     /// Finds a tapped building's address (`selectBuilding(at:)`).
     var buildingGeocoder: any BuildingGeocoder = AppleBuildingGeocoder()
-    private var buildingLookup: Task<Void, Never>?
     /// Bumped by every newer selection, dismiss or map teardown, so an address that lands after
     /// one is dropped instead of opening a card over it.
     private var buildingToken = 0
@@ -333,7 +332,10 @@ final class SearchViewModel {
         // Deliberately searches by `favorite.title` (the real place name), not `displayTitle` —
         // a custom nickname like "Mom's House" would go straight into Google's text search and
         // fail to resolve. The nickname is a label for browsing the Favorites list, not a query.
-        selectedResult = syntheticResult(title: favorite.title, coordinate: favorite.coordinate)
+        var result = syntheticResult(title: favorite.title, coordinate: favorite.coordinate)
+        // A saved building address opens as one again: Apple's answer, no Google lookup.
+        result.isAddress = favorite.isAddress == true
+        selectedResult = result
         queryText = favorite.title
     }
 
@@ -369,15 +371,19 @@ final class SearchViewModel {
     /// name and coordinate the Google details lookup keys off, so this costs nothing extra.
     func selectMapItem(_ item: MKMapItem, keepsCamera: Bool = false) {
         guard !justClosedACard else { return }
-        // Nothing to call it: no card, rather than "Unknown Place" in the card, Recents and
-        // the search field.
-        // (MapKit calls an item it has no name for "Unknown Location".)
-        guard let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !name.isEmpty, name != "Unknown Location" else { return }
         show(SearchResult(mapItem: item, keepsCamera: keepsCamera))
     }
 
+    /// Nothing to call it: no card, rather than "Unknown Place" in the card, Recents and the
+    /// search field. (MapKit calls an item it has no name for "Unknown Location".)
+    nonisolated static func isNameless(_ item: MKMapItem) -> Bool {
+        guard let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines) else { return true }
+        return name.isEmpty || name == "Unknown Location" || name == "Unknown Place"
+    }
+
+    /// Every map tap's card goes through here, a building's address included.
     private func show(_ result: SearchResult) {
+        guard !Self.isNameless(result.mapItem) else { return }
         selectedResult = result
         lastSearchCenter = result.coordinate
         showSearchHereButton = false
@@ -387,20 +393,24 @@ final class SearchViewModel {
     }
 
     /// A building on the map was tapped: its card is its address, once the address is found.
-    /// Nothing opens when none is (a light haptic says the tap was heard): a nameless card would
+    /// Nothing opens when none is (a warning haptic says the tap was heard but found nothing):
+    /// a nameless card would
     /// be "Unknown Place", and its Google lookup a billed request for nothing.
     func selectBuilding(at coordinate: CLLocationCoordinate2D) {
         // At tap time: the touch that closed a card can land on the building under its X.
-        guard !justClosedACard else { return }
+        guard !justClosedACard, allowsBuildingSelection() else { return }
         cancelBuildingLookup()
         let token = buildingToken
         let geocoder = buildingGeocoder
         let timeout = buildingLookupTimeout
         buildingLookup = Task { [weak self] in
             let found = await Self.lookUp(coordinate, with: geocoder, timeout: timeout)
-            guard let self, !Task.isCancelled, self.buildingToken == token, !self.justClosedACard else { return }
-            self.buildingLookup = nil
-            guard let item = MapboxTapSelection.buildingItem(at: coordinate, found: found) else {
+            // Still this tap's to answer: no newer selection, dismiss or gesture, no card just
+            // closed, and not since a route preview or a trip began.
+            guard let self, !Task.isCancelled, self.buildingToken == token,
+                  !self.justClosedACard, self.allowsBuildingSelection() else { return }
+            guard let item = MapboxTapSelection.buildingItem(at: coordinate, found: found),
+                  !Self.isNameless(item) else {
                 Haptics.warning()
                 return
             }
@@ -408,21 +418,37 @@ final class SearchViewModel {
         }
     }
 
+    /// Whether a building's card may open now: not on a route preview or a trip. Set by the map.
+    var allowsBuildingSelection: @MainActor () -> Bool = { true }
+
+    /// The building lookup on its way, if any (tests wait on it).
+    private(set) var buildingLookup: Task<Void, Never>?
+
     /// How long a building's address may take before the tap is given up on.
     var buildingLookupTimeout: Duration = .seconds(3)
 
-    /// The geocoder's answer, or nil once `timeout` passes; the lookup is cancelled either way.
+    /// The geocoder's answer, or nil at the deadline. The answer comes at the deadline itself, not
+    /// once the lookup has wound down: the lookup is cancelled, and whatever it says later is
+    /// dropped. Cancelling the caller ends it the same way.
     nonisolated static func lookUp(_ coordinate: CLLocationCoordinate2D, with geocoder: any BuildingGeocoder,
                                    timeout: Duration) async -> BuildingAddress? {
-        await withTaskGroup(of: BuildingAddress??.self) { group in
-            group.addTask { .some(await geocoder.address(at: coordinate)) }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return .none
+        let race = FirstAnswer<BuildingAddress?>()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                race.install(continuation)
+                let work = Task {
+                    let found = await geocoder.address(at: coordinate)
+                    race.answer(found)
+                }
+                let timer = Task {
+                    try? await Task.sleep(for: timeout)
+                    work.cancel()
+                    race.answer(nil)
+                }
+                race.onAnswer { work.cancel(); timer.cancel() }
             }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first ?? nil
+        } onCancel: {
+            race.answer(nil)
         }
     }
 
@@ -431,6 +457,11 @@ final class SearchViewModel {
         buildingToken += 1
         buildingLookup?.cancel()
         buildingLookup = nil
+    }
+
+    /// A route preview or a trip began: a building's card shouldn't open over it.
+    func routeDidStart() {
+        cancelBuildingLookup()
     }
 
     /// Opens the place card for a POI the user tapped directly on the map, exactly as if they
@@ -494,5 +525,45 @@ struct CategoryPin: Identifiable {
         let item = MKMapItem(placemark: MKPlacemark(coordinate: coordinate))
         item.name = place.displayName?.text ?? "Place"
         self.mapItem = item
+    }
+}
+
+/// The first of several answers, delivered once; later ones are dropped.
+final class FirstAnswer<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Never>?
+    private var early: Value??
+    private var done = false
+    private var cleanup: (@Sendable () -> Void)?
+
+    func install(_ continuation: CheckedContinuation<Value, Never>) {
+        let pending: Value?? = lock.withLock {
+            if let early { done = true; return early }
+            self.continuation = continuation
+            return nil
+        }
+        if let pending { continuation.resume(returning: pending!) }
+    }
+
+    func onAnswer(_ cleanup: @escaping @Sendable () -> Void) {
+        let run = lock.withLock { () -> Bool in
+            if done { return true }
+            self.cleanup = cleanup
+            return false
+        }
+        if run { cleanup() }
+    }
+
+    func answer(_ value: Value) {
+        let (waiting, cleanup) = lock.withLock { () -> (CheckedContinuation<Value, Never>?, (@Sendable () -> Void)?) in
+            guard !done, early == nil else { return (nil, nil) }
+            guard let continuation else { early = .some(value); return (nil, nil) }
+            done = true
+            self.continuation = nil
+            defer { self.cleanup = nil }
+            return (continuation, self.cleanup)
+        }
+        waiting?.resume(returning: value)
+        cleanup?()
     }
 }

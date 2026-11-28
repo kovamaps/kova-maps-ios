@@ -37,58 +37,63 @@ struct GooglePhotoImage<Content: View>: View {
         content(phase)
             .animation(fadesIn ? .easeOut(duration: 0.22) : nil, value: isLoaded)
             .task(id: LoadKey(url: url, attempt: attempt)) { await load() }
-            .onChange(of: url) {
-                // Another photo in this view: nothing of the last one's state carries over.
-                retry = GooglePhotoRetry()
-                phase = .empty
+            .onChange(of: url) { _, url in
+                // Another photo in this view: nothing of the last one's state carries over, and
+                // whatever the last one still has on its way (a load, a timer) no longer lands.
+                // (The new load may have got there first: then this changes nothing.)
+                if retry.show(url) { phase = .empty }
             }
             .onChange(of: NetworkMonitor.shared.reconnects) { _, reconnects in
-                apply(retry.reconnected(reconnects: reconnects, connected: NetworkMonitor.shared.isConnected))
+                apply(retry.reconnected(reconnects: reconnects, connected: NetworkMonitor.shared.isConnected),
+                      for: retry.ticket)
             }
     }
 
-    private func apply(_ effect: GooglePhotoRetry.Effect) {
+    private func apply(_ effect: GooglePhotoRetry.Effect, for ticket: GooglePhotoRetry.Ticket) {
         switch effect {
         case .none: break
         case .retryNow: attempt += 1
         case .retryAfterDelay:
-            let scheduled = attempt
             Task { @MainActor in
                 try? await Task.sleep(for: GooglePhotoRetry.delay)
-                // Only if nothing else asked again meanwhile (a reconnect, another photo).
-                if attempt == scheduled, retry.isWaiting { attempt += 1 }
+                // Only for the same photo, still waiting (no reconnect asked again meanwhile).
+                if retry.isCurrent(ticket), retry.isWaiting { attempt += 1 }
             }
         }
     }
 
     private func load() async {
-        guard let url else {
-            phase = .empty
-            return
-        }
+        // SwiftUI may start this before `onChange(of: url)` runs: the photo is taken on here too.
+        if retry.show(url) { phase = .empty }
+        let ticket = retry.ticket
+        guard let url else { return }
+        // Every write after an await checks the photo is still this one and still wanted.
+        func stillMine() -> Bool { !Task.isCancelled && retry.isCurrent(ticket) }
         // Photos are billed per request, so check the disk cache before spending one.
         if let cached = await GooglePhotoLoader.cached(url) {
+            guard stillMine() else { return }
             fadesIn = false
             phase = .success(Image(uiImage: cached))
             return
         }
+        guard stillMine() else { return }
         // A retry after a failure keeps the failed tile up until it has something better;
         // anything else (a new photo in a reused view) starts from the loading tile.
         if case .failure = phase {} else { phase = .empty }
         fadesIn = true
         let startedAt = NetworkMonitor.shared.reconnects
         let outcome = await GooglePhotoLoader.load(url)
-        let effect = retry.finished(outcome, cancelled: Task.isCancelled, startedAt: startedAt,
+        // Scrolled away, the card closed, another photo: not a failure, and not this view's to
+        // show. The load, shared by `GooglePhotoFetcher`, carries on for whoever asks next.
+        guard stillMine() else { return }
+        let effect = retry.finished(outcome, for: ticket, startedAt: startedAt,
                                     reconnects: NetworkMonitor.shared.reconnects,
                                     connected: NetworkMonitor.shared.isConnected)
-        // Scrolled away or the card closed: not a failure. The next appearance asks again
-        // (and the load, shared by `GooglePhotoFetcher`, carries on for it).
-        guard !Task.isCancelled else { return }
         switch outcome {
         case .image(let ready): phase = .success(Image(uiImage: ready))
         default: phase = .failure
         }
-        apply(effect)
+        apply(effect, for: ticket)
     }
 }
 
@@ -96,25 +101,49 @@ struct GooglePhotoImage<Content: View>: View {
 ///
 /// Only a load that cost nothing is retried on its own (`GooglePhotoLoader.Outcome.retryable`);
 /// one that may have been billed, Google's refusal or the spend gate's would cost a request for
-/// nothing, or be refused again without one.
+/// nothing, or be refused again without one. Everything is scoped to the photo shown: a load or
+/// timer started for an earlier URL carries an old `Ticket` and changes nothing.
 struct GooglePhotoRetry: Equatable {
     enum Effect: Equatable { case none, retryNow, retryAfterDelay }
 
-    /// Retries while the phone looked online all along (a Wi-Fi to cellular hand-over, a
-    /// dropped download): a reconnect would never come to set them off.
+    /// Which photo, and which showing of it, a load or timer belongs to.
+    struct Ticket: Equatable {
+        let url: URL?
+        let generation: Int
+    }
+
+    /// Delayed retries for one photo after free failures while the phone still looked online
+    /// (a Wi-Fi to cellular hand-over, a dropped download), when no reconnect will come to set
+    /// one off. Past it, the photo waits for a reconnect.
     static let delayedRetryCap = 2
     static let delay: Duration = .seconds(3)
 
+    private(set) var ticket = Ticket(url: nil, generation: 0)
     /// `NetworkMonitor.reconnects` when the failed load started; nil while nothing waits.
     private(set) var waitingSince: Int?
     private(set) var delayedRetries = 0
 
     var isWaiting: Bool { waitingSince != nil }
 
+    func isCurrent(_ other: Ticket) -> Bool { other == ticket }
+
+    /// A new photo: earlier tickets go stale and the retry state starts over. The photo already
+    /// shown changes nothing. True when it was a new one.
+    @discardableResult
+    mutating func show(_ url: URL?) -> Bool {
+        guard url != ticket.url || ticket.generation == 0 else { return false }
+        self = GooglePhotoRetry(ticket: Ticket(url: url, generation: ticket.generation + 1))
+        return true
+    }
+
+    private init(ticket: Ticket) { self.ticket = ticket }
+    init() {}
+
     /// A load ended. A reconnect since it started counts, even one before its failure was known.
-    mutating func finished(_ outcome: GooglePhotoLoader.Outcome, cancelled: Bool, startedAt: Int,
-                           reconnects: Int, connected: Bool) -> Effect {
-        guard !cancelled else { return .none }
+    /// A load for an earlier photo, or one cancelled, changes nothing.
+    mutating func finished(_ outcome: GooglePhotoLoader.Outcome, for loaded: Ticket, cancelled: Bool = false,
+                           startedAt: Int, reconnects: Int, connected: Bool) -> Effect {
+        guard !cancelled, isCurrent(loaded) else { return .none }
         guard case .retryable = outcome else {
             waitingSince = nil
             return .none

@@ -74,9 +74,41 @@ final class PlaceMatchingTests: XCTestCase {
         XCTAssertTrue(GooglePlacesService.resolved(found, matches: "Barclays Arena", near: tapped))
     }
 
-    func testPlaceWithNoCoordinateIsAccepted() throws {
-        // Nothing to check against; rejecting here would lose a usable card for no reason.
-        let found = try place(named: "Somewhere", at: nil)
-        XCTAssertTrue(GooglePlacesService.resolved(found, matches: "Anything", near: tapped))
+    func testGenericWordsAreNotJustNewYorks() {
+        XCTAssertFalse(GooglePlacesService.shareAWord("Main Street Bank", "Main Street Bakery"))
+        XCTAssertFalse(GooglePlacesService.shareAWord("Chase Bank", "Citi Bank"))
+        XCTAssertFalse(GooglePlacesService.shareAWord("Hotel Central", "Hotel Royal"))
+    }
+
+    func testAcronymsCount() {
+        XCTAssertTrue(GooglePlacesService.shareAWord("BAM Harvey Theater", "BAM"))
+        XCTAssertTrue(GooglePlacesService.shareAWord("MoMA Design Store", "The MoMA"))
+    }
+
+    func testNamesInOtherScriptsCount() throws {
+        XCTAssertTrue(GooglePlacesService.shareAWord("東京タワー メインデッキ", "東京タワー"))
+        XCTAssertTrue(GooglePlacesService.shareAWord("鼎泰 本店", "鼎泰"))
+        let found = try place(named: "東京タワー展望台", at: north(of: tapped, metres: 30))
+        XCTAssertTrue(GooglePlacesService.resolved(found, matches: "東京タワー", near: tapped))
+        let other = try place(named: "増上寺", at: north(of: tapped, metres: 30))
+        XCTAssertFalse(GooglePlacesService.resolved(other, matches: "東京タワー", near: tapped))
+    }
+
+    func testPlaceWithNoCoordinateNeedsItsName() throws {
+        // Nothing to check the spot against: the name has to agree instead.
+        XCTAssertFalse(GooglePlacesService.resolved(try place(named: "Somewhere", at: nil), matches: "Anything", near: tapped))
+        XCTAssertTrue(GooglePlacesService.resolved(try place(named: "Joe's Pizza", at: nil), matches: "Joe's Pizza", near: tapped))
+    }
+
+    func testAPlaceWithNoNameIsRejected() throws {
+        let found = try place(named: "", at: north(of: tapped, metres: 10))
+        XCTAssertFalse(GooglePlacesService.resolved(found, matches: "Chase Bank", near: tapped))
+    }
+
+    /// Generic words are no evidence: two places on Union Square share them.
+    func testGenericWordsDoNotMakeAMatch() throws {
+        let found = try place(named: "Union Square Barnes & Noble", at: north(of: tapped, metres: 50))
+        XCTAssertFalse(GooglePlacesService.resolved(found, matches: "Union Square Cafe", near: tapped))
+        XCTAssertFalse(GooglePlacesService.shareAWord("Union Square Park", "Union Square Station"))
     }
 }

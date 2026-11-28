@@ -88,7 +88,10 @@ struct GooglePlacesService {
         guard isConfigured else { throw GooglePlacesError.missingAPIKey }
 
         let key = DetailsCache.lookupKey(name: name, coordinate: coordinate)
-        if let cached = await DetailsCache.place(forKey: key) { return cached }
+        // A match cached by an older, looser rule is checked again, not trusted.
+        if let cached = await DetailsCache.place(forKey: key), Self.resolved(cached, matches: name, near: coordinate) {
+            return cached
+        }
 
         var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchText")!)
         request.httpMethod = "POST"
@@ -135,7 +138,11 @@ struct GooglePlacesService {
     static func resolved(_ place: DetailedPlace,
                          matches name: String,
                          near coordinate: CLLocationCoordinate2D) -> Bool {
-        guard let found = place.coordinate else { return true }
+        let foundName = place.displayName?.text ?? ""
+        // A candidate with no name can't be told from the business next door.
+        guard !normalized(foundName).isEmpty else { return false }
+        // Nowhere to check it against: only a name that agrees carries it.
+        guard let found = place.coordinate else { return namesAgree(foundName, name) || shareAWord(foundName, name) }
         let metres = CLLocation(latitude: found.latitude, longitude: found.longitude)
             .distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
         // A campus, park or stadium can put its map pin a long way from Google's centre point —
@@ -158,18 +165,45 @@ struct GooglePlacesService {
 
     private static func namesAgree(_ a: String, _ b: String) -> Bool {
         let left = normalized(a), right = normalized(b)
-        guard !left.isEmpty, !right.isEmpty else { return true }
+        // An empty name agrees with nothing, and a short Latin one ("Bar") is inside too much;
+        // two characters of Chinese or Japanese can already be a name.
+        func longEnough(_ name: String) -> Bool {
+            name.count >= 3 || (name.count == 2 && name.unicodeScalars.contains { !$0.isASCII })
+        }
+        guard longEnough(left), longEnough(right) else { return left == right && !left.isEmpty }
         return left.contains(right) || right.contains(left)
     }
 
-    private static func shareAWord(_ a: String, _ b: String) -> Bool {
-        let filler: Set<String> = ["the", "and", "of", "at", "inc", "llc", "co", "nyc", "new", "york"]
-        func words(_ value: String) -> Set<String> {
-            Set(value.lowercased().folding(options: [.diacriticInsensitive], locale: nil)
-                .components(separatedBy: CharacterSet.alphanumerics.inverted)
-                .filter { $0.count >= 3 && !filler.contains($0) })
-        }
-        return !words(a).isDisjoint(with: words(b))
+    /// Whether two names share a word that says something: not a word every city's place names
+    /// are full of. Acronyms count ("BAM", "MoMA"), and so do names in scripts written without
+    /// spaces, where the whole name is one word and two characters can already be one.
+    static func shareAWord(_ a: String, _ b: String) -> Bool {
+        let common = words(a)
+        return !common.isEmpty && !common.isDisjoint(with: words(b))
+    }
+
+    /// Words too common in place names, anywhere, to say two are the same place: "Union Square
+    /// Cafe" is not the Union Square Barnes & Noble across the street.
+    static let genericWords: Set<String> = [
+        "the", "and", "of", "at", "on", "in", "by", "for", "inc", "llc", "ltd", "co", "corp",
+        "union", "square", "street", "st", "avenue", "ave", "road", "rd", "boulevard", "blvd",
+        "lane", "way", "drive", "park", "plaza", "place", "court", "center", "centre", "mall",
+        "station", "terminal", "market", "store", "shop", "shops", "cafe", "restaurant", "bar",
+        "grill", "kitchen", "deli", "pizza", "coffee", "bakery", "bank", "atm", "hotel", "inn",
+        "school", "church", "hospital", "clinic", "pharmacy", "office", "building", "tower",
+        "house", "hall", "north", "south", "east", "west", "main", "city", "downtown", "midtown",
+        "uptown", "old", "new", "great", "little", "big", "first", "1st",
+    ]
+
+    private static func words(_ value: String) -> Set<String> {
+        Set(value.lowercased().folding(options: [.diacriticInsensitive], locale: nil)
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { word in
+                guard !genericWords.contains(word) else { return false }
+                // Latin words of two letters are mostly "of" and "st"; elsewhere two characters
+                // can be a whole name.
+                return word.count >= 3 || (word.count == 2 && word.unicodeScalars.contains { !$0.isASCII })
+            })
     }
 
     private static func normalized(_ value: String) -> String {

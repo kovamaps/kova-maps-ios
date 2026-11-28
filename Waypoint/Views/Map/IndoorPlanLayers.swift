@@ -100,6 +100,16 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             Task { @MainActor in select(id) }
             return true
         }
+        // Inside the plan a tap is about the floor: the unit under it opens its place, and one
+        // with no place (a corridor, the floor itself) takes the tap so nothing under the plan
+        // (the venue's outline, a building) opens instead. Only the floor shown, not the one
+        // fading out.
+        TapInteraction(.layer("\(prefix)-fill-\(phase.front ? "a" : "b")")) { feature, _ in
+            if let id = feature.properties["place"]??.string {
+                Task { @MainActor in select(id) }
+            }
+            return true
+        }
         // A tenant's dot, where its name didn't fit: above the venue's outline, so it wins.
         TapInteraction(.layer("\(prefix)-dots")) { feature, _ in
             guard let id = feature.properties["id"]??.string else { return false }
@@ -157,6 +167,16 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             .fillColor(Exp(.toColor) { dark ? IndoorPlanPalette.dark.footprint : IndoorPlanPalette.light.footprint })
             .fillOpacity(Self.zoomFade(1))
             .fillEmissiveStrength(1)
+            .slot(.top)
+        // The venue's own tap target (`MapboxMapSurface.selectVenue`): its outline, only before
+        // the plan comes in (`MapboxTapSelection.venueTapMaxZoom`). Inside the plan a tap that
+        // misses a store opens nothing; the venue's card is the outline's, from outside. All but invisible: transparent layers can
+        // drop out of hit-testing.
+        FillLayer(id: "\(prefix)-venue-target", source: "\(prefix)-venue")
+            .filter(Exp(.eq) { Exp(.get) { "role" }; "slab" })
+            .fillColor(UIColor.black)
+            .fillOpacity(0.004)
+            .maxZoom(MapboxTapSelection.venueTapMaxZoom)
             .slot(.top)
         // Tilted, the venue stands as a block from afar and settles to a slab's edge as you step
         // in. Under the plan: flat layers after it paint over its top, so the floor shows on it.
@@ -528,6 +548,9 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             guard unit.name.map({ IndoorViewModel.sameName($0, poi.name) }) ?? true else { continue }
             placeCategory[unit.id] = poi.category
         }
+        // The place each unit is, so a tap on a unit opens that place (`unitTap`).
+        var placeOfUnit: [Int64: String] = [:]
+        for (index, poi) in primary { placeOfUnit[units[index].feature.id] = poi.id }
         var shapes: [Feature] = []
         for feature in features {
             // A room or corridor mapped with no floor could be on any of them: left off, as a shop
@@ -553,6 +576,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                 "width": .number(style.width),
                 "order": .number(style.order),
             ]
+            if let place = placeOfUnit[feature.id] { shape.properties?["place"] = .string(place) }
             shapes.append(shape)
         }
         var images: [String: PlanImage] = [:]

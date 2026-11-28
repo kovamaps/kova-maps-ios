@@ -83,22 +83,42 @@ enum GoogleCallGate {
 
     /// Checks and spends one call of the budget. Throws `.disabled` when the call may not go.
     static func spend(_ kind: Kind) throws {
+        _ = try reserve(kind)
+    }
+
+    /// One call's slot of the day's budget, taken by `reserve` in the same lock as the check.
+    struct Reservation: Sendable, Equatable {
+        let bucket: Bucket
+        let day: String
+    }
+
+    /// `spend`, returning the slot so it can be given back with `release` when the request is
+    /// known never to have left the phone (nothing was billed).
+    static func reserve(_ kind: Kind) throws -> Reservation {
         if isPaused(kind.api) { throw GooglePlacesError.disabled }
         let config = RemoteFlags.config.googleSpendOrDefault
         let env = environment
         let bucket = kind.bucket
-        let (ok, used) = counters.withLock { state -> (Bool, Int) in
+        let (ok, used, reservedDay) = counters.withLock { state -> (Bool, Int, String) in
             let day = today()
             let used = state[bucket, default: Counter()].used(on: day)
-            guard allows(environment: env, config: config, bucket: bucket, usedToday: used) else { return (false, used) }
+            guard allows(environment: env, config: config, bucket: bucket, usedToday: used) else { return (false, used, day) }
             state[bucket, default: Counter()].record(on: day, bucket: bucket)
-            return (true, used + 1)
+            return (true, used + 1, day)
         }
         guard ok else {
             if used >= config.budget(for: bucket), used > 0, loggedBudgetHit.withLock({ $0.insert("\(bucket.rawValue)|\(today())").inserted }) {
                 Logger.googleGate.notice("Daily Google \(bucket.rawValue, privacy: .public) budget reached (\(used, privacy: .public)); using free fallbacks")
             }
             throw GooglePlacesError.disabled
+        }
+        return Reservation(bucket: bucket, day: reservedDay)
+    }
+
+    /// Gives a slot back: its request never went out. A slot from an earlier day is spent.
+    static func release(_ reservation: Reservation) {
+        counters.withLock { state in
+            state[reservation.bucket, default: Counter()].release(on: reservation.day, bucket: reservation.bucket)
         }
     }
 
@@ -142,6 +162,11 @@ enum GoogleCallGate {
             if d != day { day = d; count = 0 }
             count += 1
             UserDefaults.standard.set(day, forKey: GoogleCallGate.dayKey(bucket))
+            UserDefaults.standard.set(count, forKey: GoogleCallGate.countKey(bucket))
+        }
+        mutating func release(on d: String, bucket: Bucket) {
+            guard d == day, count > 0 else { return }
+            count -= 1
             UserDefaults.standard.set(count, forKey: GoogleCallGate.countKey(bucket))
         }
     }

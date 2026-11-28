@@ -5,6 +5,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Place card photos: only Google's final no (400, 404, a photo that can't be read) is remembered; a server error, a key problem or a timeout rests the photo for two minutes, even if its card reopens. A failing image download keeps the address Google gave and tries again a few times without asking Google. A request that never left the phone gives its budget back.
+- Mapbox map taps: inside a floor plan a tap opens the store under it or nothing; the venue's card opens from its outline outside the plan. A building's address card shows the full address, saved favourites of one reopen as one, and a building tap no longer replaces an open card or opens during a route.
+- Google place matching: common words (Square, Park, Bank, Hotel…) no longer make two places the same, and a nameless or unplaced Google result needs its name to agree.
 - Place card photos: a photo is bought from Google at most once per try. A dropped image download is fetched again without asking Google, a refused photo isn't asked for again this session, and nothing is spent while offline.
 - Mapbox map taps: a building's card is its address, from Apple, with no Google lookup; a building with no address opens nothing. Look Inside and store dots win over the venue's outline, which opens the venue's card only when no card is up and leaves the camera where it is. Places and landmark icons get a little slack around them, and building taps are off on a trip.
 - Google place matching: a place right next to the one tapped must also share its name or a word of it.

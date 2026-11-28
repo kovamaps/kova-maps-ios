@@ -884,6 +884,15 @@ struct MapScreen: View {
                 }
             }
         }
+        // A route preview or a trip beginning cancels a building's address still being looked
+        // up; the check before it opens covers one that lands as the route starts.
+        .onChange(of: navigationViewModel.isActive || directionsViewModel.isActive) { _, routing in
+            if routing { searchViewModel.routeDidStart() }
+        }
+        .task {
+            let navigation = navigationViewModel, directions = directionsViewModel
+            searchViewModel.allowsBuildingSelection = { !navigation.isActive && !directions.isActive }
+        }
         .onChange(of: searchViewModel.selectedResult) { _, newValue in
             // Not mid-trip: the driving camera is the one thing on screen a driver is relying on,
             // and a flight off to a place would take it away from them and then have to fight the

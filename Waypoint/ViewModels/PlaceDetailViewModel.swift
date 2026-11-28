@@ -51,7 +51,7 @@ final class PlaceDetailViewModel {
 
         // A tapped building's address: Apple's own answer is the card, at no cost.
         if result.isAddress {
-            place = DetailedPlace(mapItem: result.mapItem)
+            place = DetailedPlace(mapItem: result.mapItem, addressLine: result.mapItem.address?.fullAddress)
             return
         }
 

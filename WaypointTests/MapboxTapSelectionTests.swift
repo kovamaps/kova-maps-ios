@@ -96,6 +96,61 @@ final class MapboxTapSelectionTests: XCTestCase {
         XCTAssertTrue(MapboxTapSelection.contains([outer, court], at), "\(at) is in the courtyard")
     }
 
+    func testATapOutsideEveryPartLandsInTheNearestOne() {
+        let east = [(0, 10), (0, 11), (1, 11), (1, 10), (0, 10)].map { CLLocationCoordinate2D(latitude: $0.0, longitude: $0.1) }
+        // Just west of the east block, far from the L.
+        let tap = CLLocationCoordinate2D(latitude: 0.5, longitude: 9.9)
+        let at = MapboxTapSelection.buildingAnchor(of: .multiPolygon(MultiPolygon([[lShape], [east]])), tappedAt: tap)
+        XCTAssertTrue(MapboxTapSelection.contains([east], at), "\(at) is not in the nearest part")
+    }
+
+    /// A 10 m square building in Brooklyn: at real coordinates the old sums lost its area.
+    private let brooklyn10m: [CLLocationCoordinate2D] = {
+        let lat = 40.682_6, lon = -73.975_4
+        let dLat = 10 / 111_320.0, dLon = 10 / (111_320.0 * cos(lat * .pi / 180))
+        return [(0, 0), (0, 1), (1, 1), (1, 0), (0, 0)]
+            .map { CLLocationCoordinate2D(latitude: lat + $0.0 * dLat, longitude: lon + $0.1 * dLon) }
+    }()
+
+    func testA10MetreBuildingHasAnInteriorPointAtRealScale() throws {
+        let point = try XCTUnwrap(MapboxTapSelection.interiorPoint(of: [brooklyn10m]))
+        XCTAssertTrue(MapboxTapSelection.contains([brooklyn10m], point))
+        // Its middle, to well under a metre.
+        let middle = CLLocation(latitude: (brooklyn10m[0].latitude + brooklyn10m[2].latitude) / 2,
+                                longitude: (brooklyn10m[0].longitude + brooklyn10m[2].longitude) / 2)
+        XCTAssertLessThan(CLLocation(latitude: point.latitude, longitude: point.longitude).distance(from: middle), 0.5)
+    }
+
+    func testANearMissOnA10MetreBuildingLandsInsideIt() {
+        // 3 m east of its east wall.
+        let tap = CLLocationCoordinate2D(latitude: brooklyn10m[0].latitude + 5 / 111_320.0,
+                                         longitude: brooklyn10m[2].longitude + 3 / (111_320.0 * cos(40.68 * .pi / 180)))
+        let at = MapboxTapSelection.buildingAnchor(of: .polygon(Polygon([brooklyn10m])), tappedAt: tap)
+        XCTAssertTrue(MapboxTapSelection.contains([brooklyn10m], at))
+    }
+
+    func testTheAddressCardCarriesTheFullAddress() throws {
+        let at = CLLocationCoordinate2D(latitude: 40.68, longitude: -73.97)
+        let item = try XCTUnwrap(MapboxTapSelection.buildingItem(at: at, found: BuildingAddress(
+            name: "Barclays Center", address: "620 Atlantic Ave", coordinate: at,
+            fullAddress: "620 Atlantic Ave, Brooklyn, NY 11217")))
+        XCTAssertEqual(item.name, "Barclays Center")
+        XCTAssertEqual(item.address?.fullAddress, "620 Atlantic Ave, Brooklyn, NY 11217")
+        let place = DetailedPlace(mapItem: item, addressLine: item.address?.fullAddress)
+        XCTAssertEqual(place.formattedAddress, "620 Atlantic Ave, Brooklyn, NY 11217")
+    }
+
+    func testABuildingDoesNotOpenOverACardOrOnATrip() {
+        XCTAssertTrue(MapboxTapSelection.buildingOpens(hasOpenCard: false, allowsBuildingTaps: true))
+        XCTAssertFalse(MapboxTapSelection.buildingOpens(hasOpenCard: true, allowsBuildingTaps: true))
+        XCTAssertFalse(MapboxTapSelection.buildingOpens(hasOpenCard: false, allowsBuildingTaps: false))
+    }
+
+    func testTheVenueOpensOnlyFromOutsideItsPlan() {
+        // The outline's target stops taking taps before the plan's floor starts to show.
+        XCTAssertLessThanOrEqual(MapboxTapSelection.venueTapMaxZoom, IndoorPlanLayers.fadeIn.start)
+    }
+
     func testBuildingAnchorFallsBackToTheTap() {
         let tap = CLLocationCoordinate2D(latitude: 40.1, longitude: -73.1)
         let at = MapboxTapSelection.buildingAnchor(of: .point(Point(.init(latitude: 1, longitude: 1))), tappedAt: tap)
@@ -110,6 +165,8 @@ private final class HeldGeocoder: BuildingGeocoder, @unchecked Sendable {
     private var continuation: CheckedContinuation<BuildingAddress?, Never>?
     private var _cancelled = false
     private var _asked = 0
+    /// Fires once the lookup has started and its answer can be given.
+    let installed = TestSignal()
     var cancelled: Bool { lock.withLock { _cancelled } }
     var asked: Int { lock.withLock { _asked } }
 
@@ -117,6 +174,7 @@ private final class HeldGeocoder: BuildingGeocoder, @unchecked Sendable {
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 lock.withLock { _asked += 1; self.continuation = continuation }
+                installed.fire()
             }
         } onCancel: {
             lock.withLock { _cancelled = true }
@@ -129,94 +187,162 @@ private final class HeldGeocoder: BuildingGeocoder, @unchecked Sendable {
             return continuation
         }?.resume(returning: address)
     }
+}
 
-    func waitUntilAsked() async {
-        while asked == 0 { await Task.yield() }
-    }
+@MainActor
+private final class Flag {
+    var value = true
 }
 
 @MainActor
 final class BuildingSelectionTests: XCTestCase {
     private let at = CLLocationCoordinate2D(latitude: 40.6826, longitude: -73.9754)
 
-    /// Long enough for the lookup's task, its timeout race and the hop back to the main actor.
-    private func settle() async {
-        try? await Task.sleep(for: .milliseconds(200))
+    private func model(_ geocoder: HeldGeocoder) -> SearchViewModel {
+        let model = SearchViewModel()
+        model.buildingGeocoder = geocoder
+        return model
+    }
+
+    /// Taps a building and waits until its lookup is in the geocoder's hands.
+    private func tap(_ model: SearchViewModel, _ geocoder: HeldGeocoder) async -> Task<Void, Never>? {
+        model.selectBuilding(at: at)
+        let lookup = model.buildingLookup
+        await geocoder.installed.wait()
+        return lookup
     }
 
     func testAnAddressOpensTheBuildingsCard() async {
-        let model = SearchViewModel()
         let geocoder = HeldGeocoder()
-        model.buildingGeocoder = geocoder
-        model.selectBuilding(at: at)
-        await geocoder.waitUntilAsked()
+        let model = model(geocoder)
+        let lookup = await tap(model, geocoder)
         geocoder.answer(BuildingAddress(name: nil, address: "625 Atlantic Ave", coordinate: at))
-        await settle()
+        await lookup?.value
         XCTAssertEqual(model.selectedResult?.title, "625 Atlantic Ave")
+        XCTAssertEqual(model.selectedResult?.isAddress, true)
+        XCTAssertEqual(model.selectedResult?.keepsCamera, true)
     }
 
     func testAMissOpensNothing() async {
-        let model = SearchViewModel()
         let geocoder = HeldGeocoder()
-        model.buildingGeocoder = geocoder
-        model.selectBuilding(at: at)
-        await geocoder.waitUntilAsked()
+        let model = model(geocoder)
+        let lookup = await tap(model, geocoder)
         geocoder.answer(nil)
-        await settle()
+        await lookup?.value
         XCTAssertNil(model.selectedResult)
     }
 
-    func testAnAddressArrivingAfterANewerSelectionIsDropped() async {
-        let model = SearchViewModel()
+    func testAnUnknownLocationAnswerOpensNothing() async {
         let geocoder = HeldGeocoder()
-        model.buildingGeocoder = geocoder
-        model.selectBuilding(at: at)
-        await geocoder.waitUntilAsked()
+        let model = model(geocoder)
+        let lookup = await tap(model, geocoder)
+        geocoder.answer(BuildingAddress(name: "Unknown Location", address: nil, coordinate: at))
+        await lookup?.value
+        XCTAssertNil(model.selectedResult)
+        XCTAssertEqual(model.queryText, "")
+    }
+
+    func testAnAddressArrivingAfterANewerSelectionIsDropped() async {
+        let geocoder = HeldGeocoder()
+        let model = model(geocoder)
+        let lookup = await tap(model, geocoder)
         let other = MKMapItem(location: CLLocation(latitude: 40.7, longitude: -73.9), address: nil)
         other.name = "Brooklyn Museum"
         model.selectMapItem(other)
         geocoder.answer(BuildingAddress(name: "Atlantic Terminal", address: nil, coordinate: at))
-        await settle()
+        await lookup?.value
         XCTAssertEqual(model.selectedResult?.title, "Brooklyn Museum")
         XCTAssertTrue(geocoder.cancelled, "the lookup itself is cancelled")
     }
 
-    func testATapJustAfterACardClosedLooksNothingUp() async {
-        let model = SearchViewModel()
+    func testNavigationStartingDuringTheLookupDropsIt() async {
         let geocoder = HeldGeocoder()
-        model.buildingGeocoder = geocoder
-        model.clearSelection()
-        model.selectBuilding(at: at)
-        await settle()
-        XCTAssertEqual(geocoder.asked, 0)
+        let model = model(geocoder)
+        let routing = Flag()
+        model.allowsBuildingSelection = { routing.value }
+        let lookup = await tap(model, geocoder)
+        // The trip starts while the geocoder still holds the answer.
+        routing.value = false
+        model.routeDidStart()
+        geocoder.answer(BuildingAddress(name: "Atlantic Terminal", address: nil, coordinate: at))
+        await lookup?.value
+        XCTAssertNil(model.selectedResult)
+        XCTAssertTrue(geocoder.cancelled)
     }
 
-    func testALookupThatTakesTooLongIsGivenUp() async throws {
-        let model = SearchViewModel()
+    func testAnAnswerLandingAsARouteStartsIsDropped() async {
+        // The route began but nothing cancelled the lookup: the check before opening catches it.
         let geocoder = HeldGeocoder()
-        model.buildingGeocoder = geocoder
-        model.buildingLookupTimeout = .milliseconds(50)
-        model.selectBuilding(at: at)
-        await geocoder.waitUntilAsked()
-        try await Task.sleep(for: .milliseconds(300))
-        XCTAssertTrue(geocoder.cancelled)
-        geocoder.answer(BuildingAddress(name: "Late", address: nil, coordinate: at))
-        await settle()
+        let model = model(geocoder)
+        let routing = Flag()
+        model.allowsBuildingSelection = { routing.value }
+        let lookup = await tap(model, geocoder)
+        routing.value = false
+        geocoder.answer(BuildingAddress(name: "Atlantic Terminal", address: nil, coordinate: at))
+        await lookup?.value
         XCTAssertNil(model.selectedResult)
     }
 
-    func testABuildingsAddressCardSkipsGoogleAndRecents() async {
-        let model = SearchViewModel()
+    func testNoLookupDuringARoute() {
         let geocoder = HeldGeocoder()
-        model.buildingGeocoder = geocoder
-        let before = model.recentsStore.recents.count
+        let model = model(geocoder)
+        model.allowsBuildingSelection = { false }
         model.selectBuilding(at: at)
-        await geocoder.waitUntilAsked()
+        XCTAssertNil(model.buildingLookup)
+        XCTAssertEqual(geocoder.asked, 0)
+    }
+
+    func testATapJustAfterACardClosedLooksNothingUp() {
+        let geocoder = HeldGeocoder()
+        let model = model(geocoder)
+        model.clearSelection()
+        model.selectBuilding(at: at)
+        XCTAssertNil(model.buildingLookup)
+        XCTAssertEqual(geocoder.asked, 0)
+    }
+
+    /// `HeldGeocoder` ignores cancellation (it answers only when told): the lookup must still
+    /// end at its deadline rather than wait for it.
+    func testATimeoutAnswersAtTheDeadlineWithoutWaitingForTheGeocoder() async {
+        let geocoder = HeldGeocoder()
+        let model = model(geocoder)
+        model.buildingLookupTimeout = .milliseconds(20)
+        let lookup = await tap(model, geocoder)
+        // The geocoder never answers; the lookup still ends.
+        await lookup?.value
+        XCTAssertTrue(geocoder.cancelled)
+        XCTAssertNil(model.selectedResult)
+        geocoder.answer(BuildingAddress(name: "Late", address: nil, coordinate: at))
+        XCTAssertNil(model.selectedResult)
+    }
+
+    func testABuildingsAddressCardSkipsRecents() async {
+        let geocoder = HeldGeocoder()
+        let model = model(geocoder)
+        let before = model.recentsStore.recents.count
+        let lookup = await tap(model, geocoder)
         geocoder.answer(BuildingAddress(name: nil, address: "625 Atlantic Ave", coordinate: at))
-        await settle()
-        XCTAssertEqual(model.selectedResult?.isAddress, true)
-        XCTAssertEqual(model.selectedResult?.keepsCamera, true)
+        await lookup?.value
         XCTAssertEqual(model.recentsStore.recents.count, before)
+    }
+
+    func testASavedAddressReopensAsOne() {
+        let model = SearchViewModel()
+        let saved = FavoritePlace(id: UUID(), title: "625 Atlantic Ave", subtitle: "", latitude: 40.68, longitude: -73.97, isAddress: true)
+        model.selectFavorite(saved)
+        XCTAssertEqual(model.selectedResult?.isAddress, true)
+        let place = FavoritePlace(id: UUID(), title: "Brooklyn Museum", subtitle: "", latitude: 40.67, longitude: -73.96)
+        model.selectFavorite(place)
+        XCTAssertEqual(model.selectedResult?.isAddress, false)
+    }
+
+    func testAnOlderFavoriteWithoutTheFlagStillDecodes() throws {
+        let old = Data(#"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","title":"Home","subtitle":"","latitude":1,"longitude":2}"#.utf8)
+        let decoded = try JSONDecoder().decode(FavoritePlace.self, from: old)
+        XCTAssertNil(decoded.isAddress)
+        let roundTrip = try JSONDecoder().decode(FavoritePlace.self, from: JSONEncoder().encode(
+            FavoritePlace(id: UUID(), title: "625 Atlantic Ave", subtitle: "", latitude: 1, longitude: 2, isAddress: true)))
+        XCTAssertEqual(roundTrip.isAddress, true)
     }
 
     func testANamelessMapItemOpensNoCard() {
@@ -226,15 +352,13 @@ final class BuildingSelectionTests: XCTestCase {
         XCTAssertEqual(model.queryText, "")
     }
 
-    func testADismissOrTeardownDropsTheLookup() async {
-        let model = SearchViewModel()
+    func testADismissDropsTheLookup() async {
         let geocoder = HeldGeocoder()
-        model.buildingGeocoder = geocoder
-        model.selectBuilding(at: at)
-        await geocoder.waitUntilAsked()
+        let model = model(geocoder)
+        let lookup = await tap(model, geocoder)
         model.cancelBuildingLookup()
         geocoder.answer(BuildingAddress(name: "Atlantic Terminal", address: nil, coordinate: at))
-        await settle()
+        await lookup?.value
         XCTAssertNil(model.selectedResult)
         XCTAssertTrue(geocoder.cancelled)
     }

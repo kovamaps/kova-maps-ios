@@ -55,7 +55,8 @@ final class FavoritesStore {
                     title: result.title,
                     subtitle: result.subtitle,
                     latitude: result.coordinate.latitude,
-                    longitude: result.coordinate.longitude
+                    longitude: result.coordinate.longitude,
+                    isAddress: result.isAddress ? true : nil
                 )
             )
         }
