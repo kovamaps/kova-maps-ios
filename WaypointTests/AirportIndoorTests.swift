@@ -603,10 +603,12 @@ final class IndoorLandsideLoadingTests: XCTestCase {
         // or another test's, can't decide what it reads.
         cacheFolder = FileManager.default.temporaryDirectory.appendingPathComponent("IndoorTests-\(UUID().uuidString)")
         IndoorMapService.cacheDirectoryOverride = cacheFolder
+        IndoorMapService.usesManifest = false
     }
 
     override func tearDown() {
         IndoorMapService.cacheDirectoryOverride = nil
+        IndoorMapService.usesManifest = true
         try? FileManager.default.removeItem(at: cacheFolder)
         super.tearDown()
     }
@@ -806,10 +808,12 @@ final class IndoorOfflineNeighbourTests: XCTestCase {
         // or another test's, can't decide what it reads.
         cacheFolder = FileManager.default.temporaryDirectory.appendingPathComponent("IndoorTests-\(UUID().uuidString)")
         IndoorMapService.cacheDirectoryOverride = cacheFolder
+        IndoorMapService.usesManifest = false
     }
 
     override func tearDown() {
         IndoorMapService.cacheDirectoryOverride = nil
+        IndoorMapService.usesManifest = true
         try? FileManager.default.removeItem(at: cacheFolder)
         super.tearDown()
     }
@@ -1024,10 +1028,12 @@ final class AirportPlanOwnershipTests: XCTestCase {
         // or another test's, can't decide what it reads.
         cacheFolder = FileManager.default.temporaryDirectory.appendingPathComponent("IndoorTests-\(UUID().uuidString)")
         IndoorMapService.cacheDirectoryOverride = cacheFolder
+        IndoorMapService.usesManifest = false
     }
 
     override func tearDown() {
         IndoorMapService.cacheDirectoryOverride = nil
+        IndoorMapService.usesManifest = true
         try? FileManager.default.removeItem(at: cacheFolder)
         super.tearDown()
     }

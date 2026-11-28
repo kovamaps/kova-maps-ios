@@ -64,6 +64,32 @@ final class IndoorViewModel {
 
     init(service: IndoorMapService = IndoorMapService()) {
         self.service = service
+        // Each cell is drawn as it lands (a neighbour from R2 while the camera's own cell is still
+        // stalled on Overpass), not when the whole batch is done.
+        Task { [weak self] in
+            await service.onChange { [weak self] in
+                Task { @MainActor [weak self] in self?.cellsChanged() }
+            }
+        }
+    }
+
+    @ObservationIgnored private var redrawScheduled = false
+
+    /// Coalesced: a burst of arrivals is one redraw, of the cells around the camera at that point,
+    /// dropped if the camera moves to another cell (or zooms out) while it is worked out.
+    private func cellsChanged() {
+        guard !redrawScheduled else { return }
+        redrawScheduled = true
+        Task { [weak self, service] in
+            try? await Task.sleep(for: .milliseconds(60))
+            guard let self else { return }
+            self.redrawScheduled = false
+            guard let cell = self.lastCell else { return }
+            let generation = self.loadGeneration
+            let hood = await service.neighbourhood(in: [cell] + IndoorMapService.neighbours(of: cell))
+            guard generation == self.loadGeneration, cell == self.lastCell, let center = self.latestCenter else { return }
+            self.apply(hood, around: center, distance: self.cameraDistance)
+        }
     }
     private var loadTask: Task<Void, Never>?
     private var lastCell: IndoorMapService.Cell?
@@ -472,7 +498,8 @@ final class IndoorViewModel {
                 await service.loadStoredOnly(cell)
                 for neighbour in neighbours { await service.loadStoredOnly(neighbour) }
                 // Off the bundled core, a venue's other cells come from the CDN (Overpass is asked
-                // for the camera's cell only), a few at a time, alongside the camera's own cell.
+                // for the camera's cell only), a few at a time, alongside the camera's own cell; each
+                // is drawn as it lands (`cellsChanged`).
                 async let cdnNeighbours: Void = service.loadNeighboursFromCDN(neighbours)
                 // Draws whatever is on hand for the cell and its neighbours: over an airport road
                 // whose own cell has nothing (or failed), the bundled terminal next door still shows;

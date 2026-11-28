@@ -118,15 +118,43 @@ Where a cell comes from, in order:
 2. Disk cache, if younger than 14 days.
 3. Bundled in the app: `Resources/IndoorVenues/indoor_<row>_<column>.json`, the core only
    (New York metro and MCO, picked by `Scripts/indoor_bundle_core.py`). Cells the build found
-   empty are not files: their `row_column` names are in `Resources/IndoorEmptyCells.json` and
-   answer as an empty airport-query cell, so Overpass is never asked about them.
-4. R2: `https://tiles.kovamaps.com/indoor/v1/indoor_<row>_<column>.json` (10 s timeout), every
-   cell in `IndoorCells/`, published by `supabase/imports/publish_indoor.py` (uploads only changed
-   files, never deletes). Saved to the disk cache like any download.
-5. CDN: `https://kovamaps.com/indoor/indoor_<row>_<column>.json` (10 s timeout). Built nightly
-   by the `indoor-plans.yml` job in the `waypoint-site` repo for every venue in the table. Builds
-   up to 4 read only this one; keep it.
-6. Public Overpass servers, as a last resort (they time out under load).
+   empty are not files: they are listed in `Resources/IndoorEmptyCells.json`
+   (`{"built": "YYYY-MM-DD", "cells": ["row_column", "row_column/i", ...]}`). A plain entry
+   answers as an empty airport-query cell; `/i` means only the indoor query was asked (outside
+   the core), so at an airport Overpass is still asked for the surroundings.
+4. A stale disk copy (older than 14 days, or saved by an earlier build: a new build marks saved
+   cells stale instead of deleting them). It is drawn, offline too, while a fresh copy is fetched;
+   if that fails the stale copy stays and is tried again after 60 s.
+5. R2: `https://tiles.kovamaps.com/indoor/v1/indoor_<row>_<column>.json`, every cell in
+   `IndoorCells/`, published by `supabase/imports/publish_indoor.py` (uploads only changed files,
+   never deletes). A 404 is authoritative: no Pages, and the cell isn't asked about for 10 minutes.
+6. Pages: `https://kovamaps.com/indoor/indoor_<row>_<column>.json`, built nightly by the
+   `indoor-plans.yml` job in the `waypoint-site` repo with the old query (no landside, no mall
+   outlines, old floor fixes). Builds up to 4 read only this one; keep it. Asked 1.5 s after R2,
+   or at once if R2 fails. Its copy is drawn straight away but is provisional: if R2 answers
+   within the deadline, R2's copy replaces it in memory and on disk; if not, it is saved already
+   stale, so it is fetched again on the next visit and launch.
+7. Public Overpass servers, as a last resort (they time out under load).
+
+R2 and Pages share one 6 s deadline on a monotonic clock that cancels both requests (a
+trickling response can't outlast it). If both fail, Overpass is asked at once.
+
+**Manifest.** `publish_indoor.py` uploads `indoor/v1/index.json` last
+(`{"version": 1, "cells": {"row_column": hasElements}}`). The app reads it from disk, fetches it
+about once a day in the background, and never asks R2 about a cell missing from it; an empty
+cell is not fetched as a neighbour. Until a manifest is on hand, each cell is asked and 404s are
+remembered for 10 minutes.
+
+**Empty-cell recheck.** An indexed empty cell is drawn empty at once, then checked against R2
+(R2 only) 30 days after the later of its last check (`Caches/IndoorMapsChecked/row_column`, kept
+apart from the saved cells) and the index's `built` date, so a fresh install doesn't ask about
+every cell. Checked on every visit, not just the first. A hit with elements replaces the index
+answer (keeping its landside flag); a 404 or empty copy records the check; a failure or a
+cancelled request leaves it due (retried after 60 s).
+
+**One operation per cell.** Every fetch of a cell (camera, neighbour, recheck) runs as one shared
+operation registered before anything suspends; endpoint requests only return data, and the
+operation saves and draws its winner once, so memory and disk always match.
 
 `IndoorCells/` (repo root) is the source of truth for every built cell: `fetch_indoor_venues.py`,
 `indoor_enrich.py` and `indoor_prune.py` write there, then `indoor_bundle_core.py` refreshes the
@@ -134,7 +162,11 @@ bundled core. The test target bundles all of `IndoorCells/`, and `IndoorMapServi
 looks in test bundles too, so venue tests cover every cell. After rebuilding cells, publish:
 `set -a; . ~/.kova-import/r2.env; set +a; ~/.kova-import/venv/bin/python supabase/imports/publish_indoor.py`.
 
-The centre cell may hit the network; its eight neighbours load from memory, disk or bundle only.
+The centre cell may hit the network, Overpass included. Its eight neighbours load from memory,
+disk or bundle, then from the CDN only (never Overpass), at most 3 requests at a time across the
+whole service; neighbour work nothing waits for any more (the camera moved on) is cancelled.
+Each cell is drawn as it lands, in one coalesced redraw that is dropped if the camera has moved
+to another cell, so a ready neighbour shows while the centre is still loading.
 A failed load is not cached, and is retried up to 3 times with a growing pause.
 
 ### Cell JSON format

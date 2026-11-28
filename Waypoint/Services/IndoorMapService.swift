@@ -29,12 +29,28 @@ actor IndoorMapService {
     /// Failed attempts to add an airport's surroundings to a cell; after two, the indoor plan
     /// alone is accepted for this session rather than asking a busy Overpass on every pan.
     private var landsideFailures: [Cell: Int] = [:]
-    /// Loads running, and whether each asked for the airport's surroundings.
-    private var inFlight: [Cell: (task: Task<Void, Never>, includesLandside: Bool)] = [:]
+
+    /// What a cell's one running operation does. Every fetch of a cell goes through one, so two
+    /// answers never race into memory and disk: the operation commits its winner once.
+    private enum Work: Equatable {
+        /// A neighbour: the CDN only (or the empty-cell recheck), and cancelled once nothing waits.
+        case neighbour
+        /// The empty-cell index checked against R2.
+        case recheck
+        /// The camera's cell: CDN, then Overpass; `landside` when it asked for the surroundings.
+        case full(landside: Bool)
+    }
+    private struct Operation {
+        let id: UUID
+        let work: Work
+        let task: Task<Void, Never>
+        var waiters: Set<UUID> = []
+    }
+    private var operations: [Cell: Operation] = [:]
 
     /// A fetched cell, and whether it answers the landside query (Overpass asked with it) rather
     /// than coming from a CDN copy that may predate it.
-    private struct Fetched { let features: [IndoorFeature]; let hasLandside: Bool; let data: Data; let savedTo: URL? }
+    private struct Fetched { let features: [IndoorFeature]; let hasLandside: Bool; let data: Data }
     /// Bumped each time a cell's contents change, so a neighbourhood worked out from them is
     /// known to be stale.
     private var revisions: [Cell: Int] = [:]
@@ -44,17 +60,48 @@ actor IndoorMapService {
     /// age by now), or the answer itself when saving it failed. Nothing is held for complete cells.
     enum Source: Sendable { case file(URL), data(Data) }
     private var sources: [Cell: Source] = [:]
-    /// Cells answered from the empty-cell index whose R2 check is due (none in the last
-    /// `emptyCellRecheckInterval`): drawn empty at once, then asked about once this session.
-    private var pendingRecheck: Set<Cell> = []
-    /// CDN-only loads of neighbouring cells running now, so a load of the same cell waits for one.
-    private var publishedInFlight: [Cell: Task<Void, Never>] = [:]
+    /// Cells answered from the empty-cell index, and when their R2 check falls due. Looked at on
+    /// every visit, so a session that outlives the interval checks again.
+    private var indexRecheckAt: [Cell: Date] = [:]
+    /// Downloaded copies, and when they go stale. A stale copy stays drawn (the offline fallback)
+    /// while a fresh one is fetched.
+    private var expiresAt: [Cell: Date] = [:]
+    /// A recheck or refresh that failed (offline, a timeout): not tried again until then.
+    private var retryAfter: [Cell: Date] = [:]
+    /// R2 answered 404 (it carries every built cell): the CDN isn't asked about these again for a while.
+    private var misses: [Cell: Date] = [:]
+    /// Neighbour requests running, across every load, and those queued for a slot.
+    private var neighbourRequests = 0
+    private var slotQueue: [(id: UUID, resume: CheckedContinuation<Bool, Never>)] = []
+    /// Cells drawn from a Pages copy while R2 is still asked: not saved yet, and dropped if R2
+    /// turns out to have no such cell.
+    private var provisionalCells: Set<Cell> = []
+    /// Called whenever a cell's contents change, so the map can redraw as each one lands.
+    private var changed: (@Sendable () -> Void)?
+    /// R2's list of the cells it carries (`indoor/v1/index.json`): "row_column" → has anything in it.
+    private var manifest: [String: Bool]?
+    private var manifestSavedAt: Date?
+    private var manifestReadFromDisk = false
+    private var manifestFetch: Task<Void, Never>?
+    private var manifestRetryAfter: Date?
     private var lastNeighbourhood: (key: [Cell: Int], cells: [Cell], value: IndoorViewModel.Neighbourhood)?
     private let session: URLSession
+
+    /// How many neighbour requests run at once, for the whole service.
+    static let neighbourRequestLimit = 3
+    /// How long a failed recheck or refresh waits, and how long an R2 404 is believed.
+    static let retryDelay: TimeInterval = 60
+    static let missLifetime: TimeInterval = 10 * 60
+    /// A downloaded copy is fetched again once it is this old.
+    static let downloadLifetime: TimeInterval = 14 * 24 * 3600
+    /// The wall clock for rechecks, refreshes and misses; tests move it.
+    nonisolated(unsafe) static var now: () -> Date = Date.init
 
     init(session: URLSession = .shared) {
         self.session = session
     }
+
+    func onChange(_ handler: @escaping @Sendable () -> Void) { changed = handler }
 
     func cachedFeatures(in cells: [Cell]) -> [IndoorFeature] {
         cells.flatMap { cache[$0] ?? [] }
@@ -71,24 +118,98 @@ actor IndoorMapService {
         return value
     }
 
-    func hasLoaded(_ cell: Cell, includesLandside: Bool = false) -> Bool {
-        cache[cell] != nil && !pendingRecheck.contains(cell) && (!includesLandside || landsideCells.contains(cell) || landsideFailures[cell, default: 0] >= 2)
+    private enum Refresh { case recheck, download }
+
+    /// What this cell's copy still owes: an R2 check of an index answer, or a fresh download of a
+    /// stale copy. Nothing while a failed attempt waits out its retry delay.
+    private func refreshDue(_ cell: Cell) -> Refresh? {
+        let now = Self.now()
+        if let retry = retryAfter[cell], now < retry { return nil }
+        if let due = indexRecheckAt[cell], now >= due { return .recheck }
+        if let stale = expiresAt[cell], now >= stale { return .download }
+        return nil
     }
 
-    /// A stored answer: from the empty-cell index, it is drawn now and checked against R2 when due.
+    func hasLoaded(_ cell: Cell, includesLandside: Bool = false) -> Bool {
+        cache[cell] != nil && refreshDue(cell) == nil
+            && (!includesLandside || landsideCells.contains(cell) || landsideFailures[cell, default: 0] >= 2)
+    }
+
+    /// A stored answer: from the empty-cell index, it is drawn now and checked against R2 when
+    /// due; a saved download is drawn however old, and fetched again once stale.
     private func remember(_ stored: Stored, for cell: Cell) {
         remember(stored.features, for: cell, askedForLandside: stored.answersLandside, source: stored.source)
-        if stored.fromIndex, Self.emptyCellCheckIsDue(cell) { pendingRecheck.insert(cell) }
+        if stored.fromIndex { indexRecheckAt[cell] = Self.emptyCellRecheckDate(cell) }
+        expiresAt[cell] = stored.savedAt.map { $0.addingTimeInterval(Self.downloadLifetime) }
     }
 
     private func remember(_ features: [IndoorFeature], for cell: Cell, askedForLandside: Bool, source: Source?) {
         cache[cell] = features
         sources[cell] = askedForLandside ? nil : source
+        indexRecheckAt[cell] = nil
+        expiresAt[cell] = nil
+        retryAfter[cell] = nil
+        provisionalCells.remove(cell)
         revisionCounter += 1
         revisions[cell] = revisionCounter
+        changed?()
         // Only provenance counts: a stray parking deck in an indoor-only answer doesn't make the
-        // cell complete for an airport.
-        if askedForLandside { landsideCells.insert(cell) }
+        // cell complete for an airport, and an indoor-only copy replacing an index answer isn't.
+        if askedForLandside { landsideCells.insert(cell) } else { landsideCells.remove(cell) }
+    }
+
+    /// The one place a fetched answer lands: saved, then drawn, so the two always match.
+    private func commit(_ data: Data, features: [IndoorFeature], answersLandside: Bool, for cell: Cell) {
+        let saved = Self.save(data, for: cell, answersLandside: answersLandside)
+        remember(features, for: cell, askedForLandside: answersLandside, source: saved.map(Source.file) ?? .data(data))
+        expiresAt[cell] = Self.now().addingTimeInterval(Self.downloadLifetime)
+    }
+
+    /// A Pages copy, drawn while R2 is still asked. Only for a cell with nothing drawn: a stale
+    /// copy on hand stays until there's a final answer.
+    private func drawProvisional(_ stored: Stored, for cell: Cell) {
+        guard cache[cell] == nil else { return }
+        remember(stored.features, for: cell, askedForLandside: stored.answersLandside, source: .data(stored.data))
+        provisionalCells.insert(cell)
+    }
+
+    /// The final answer, when it is a Pages copy (R2 didn't answer in time): saved already stale,
+    /// so it is drawn offline but fetched again on the next visit after `retryDelay` and next launch.
+    private func commitProvisional(_ stored: Stored, for cell: Cell) {
+        if let url = Self.save(stored.data, for: cell, answersLandside: stored.answersLandside) {
+            try? FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 0)], ofItemAtPath: url.path)
+            remember(stored.features, for: cell, askedForLandside: stored.answersLandside, source: .file(url))
+        } else {
+            remember(stored.features, for: cell, askedForLandside: stored.answersLandside, source: .data(stored.data))
+        }
+        expiresAt[cell] = Self.now()
+        refreshFailed(cell)
+    }
+
+    /// R2 has no such cell: a Pages copy drawn meanwhile isn't accepted.
+    private func dropProvisional(_ cell: Cell) {
+        guard provisionalCells.remove(cell) != nil else { return }
+        cache[cell] = nil
+        sources[cell] = nil
+        landsideCells.remove(cell)
+        revisionCounter += 1
+        revisions[cell] = revisionCounter
+        changed?()
+    }
+
+    /// Lands a CDN answer: R2's is final, a Pages copy provisional.
+    private func land(_ stored: Stored, for cell: Cell) {
+        if stored.provisional { commitProvisional(stored, for: cell) }
+        else { commit(stored.data, features: stored.features, answersLandside: stored.answersLandside, for: cell) }
+    }
+
+    /// A refresh or recheck that got no answer: what's drawn stays, tried again later.
+    private func refreshFailed(_ cell: Cell) {
+        retryAfter[cell] = Self.now().addingTimeInterval(Self.retryDelay)
+    }
+
+    private func missIsKnown(_ cell: Cell) -> Bool {
+        misses[cell].map { Self.now() < $0 } ?? false
     }
 
     /// The eight cells around `cell` — a terminal often spills over a cell edge.
@@ -104,56 +225,124 @@ actor IndoorMapService {
         if cache[cell] == nil, let stored = Self.stored(cell) { remember(stored, for: cell) }
     }
 
+    // MARK: Operations
+
+    /// Starts a cell's operation, registered before anything suspends, and joins it.
+    private func start(_ work: Work, for cell: Cell, _ body: @escaping @Sendable (isolated IndoorMapService) async -> Void) -> UUID {
+        let id = UUID()
+        let task = Task { await body(self); self.finished(cell, id) }
+        operations[cell] = Operation(id: id, work: work, task: task)
+        return id
+    }
+
+    /// Stops every running operation (what's drawn stays).
+    func cancelAll() {
+        for operation in operations.values { operation.task.cancel() }
+    }
+
+    private func finished(_ cell: Cell, _ id: UUID) {
+        if operations[cell]?.id == id { operations[cell] = nil }
+    }
+
+    /// Waits for a cell's operation. A neighbour operation nobody waits for any more is cancelled.
+    private func join(_ cell: Cell, _ id: UUID) async {
+        guard let operation = operations[cell], operation.id == id else { return }
+        let waiter = UUID()
+        operations[cell]?.waiters.insert(waiter)
+        await withTaskCancellationHandler {
+            await operation.task.value
+        } onCancel: {
+            Task { await self.leave(cell, id, waiter) }
+        }
+        leave(cell, id, waiter)
+    }
+
+    private func leave(_ cell: Cell, _ id: UUID, _ waiter: UUID) {
+        guard var operation = operations[cell], operation.id == id,
+              operation.waiters.remove(waiter) != nil else { return }
+        operations[cell] = operation
+        if operation.waiters.isEmpty, operation.work == .neighbour { operation.task.cancel() }
+    }
+
+    /// A slot for one neighbour request; false when cancelled while waiting.
+    private func acquireNeighbourSlot() async -> Bool {
+        if Task.isCancelled { return false }
+        if neighbourRequests < Self.neighbourRequestLimit { neighbourRequests += 1; return true }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { slotQueue.append((id, $0)) }
+        } onCancel: {
+            Task { await self.dropSlotWaiter(id) }
+        }
+    }
+
+    private func releaseNeighbourSlot() {
+        if slotQueue.isEmpty { neighbourRequests -= 1 } else { slotQueue.removeFirst().resume.resume(returning: true) }
+    }
+
+    private func dropSlotWaiter(_ id: UUID) {
+        if let index = slotQueue.firstIndex(where: { $0.id == id }) { slotQueue.remove(at: index).resume.resume(returning: false) }
+    }
+
     /// Loads neighbouring cells the way the camera's own cell loads, but from the CDN only (never
-    /// Overpass: eight cells of it per pan would swamp it), a few at a time. A venue outside the
-    /// bundled core spills over cell edges; without this its other halves stay blank on a cold cache.
-    func loadNeighboursFromCDN(_ cells: [Cell], maxConcurrent: Int = 3) async {
+    /// Overpass: eight cells of it per pan would swamp it), at most `neighbourRequestLimit` requests
+    /// at a time across the service. A venue outside the bundled core spills over cell edges;
+    /// without this its other halves stay blank on a cold cache. `arrived` is called as each one lands.
+    func loadNeighboursFromCDN(_ cells: [Cell], arrived: @escaping @Sendable () -> Void = {}) async {
         guard RemoteFlags.allows(.indoorMaps) else { return }
-        let wanted = cells.filter { !hasLoaded($0) }
+        var joins: [(Cell, UUID)] = []
+        for cell in cells {
+            if cache[cell] == nil, let stored = Self.stored(cell) { remember(stored, for: cell); arrived() }
+            if hasLoaded(cell) { continue }
+            if let running = operations[cell] { joins.append((cell, running.id)); continue }
+            if refreshDue(cell) == nil, missIsKnown(cell) { continue }
+            joins.append((cell, start(.neighbour, for: cell) { service in
+                await service.fetchNeighbour(cell)
+                arrived()
+            }))
+        }
         await withTaskGroup(of: Void.self) { group in
-            var next = wanted.makeIterator()
-            for _ in 0..<maxConcurrent { if let cell = next.next() { group.addTask { await self.loadFromCDN(cell) } } }
-            while await group.next() != nil {
-                if Task.isCancelled { group.cancelAll(); return }
-                if let cell = next.next() { group.addTask { await self.loadFromCDN(cell) } }
-            }
+            for (cell, id) in joins { group.addTask { await self.join(cell, id) } }
         }
     }
 
-    private func loadFromCDN(_ cell: Cell) async {
-        if cache[cell] == nil, let stored = Self.stored(cell) { remember(stored, for: cell) }
-        if hasLoaded(cell) || Task.isCancelled { return }
-        if let running = publishedInFlight[cell] { await running.value; return }
-        if inFlight[cell] != nil { return }
-        let task = Task { await self.fetchFromCDNAndRemember(cell) }
-        publishedInFlight[cell] = task
-        await task.value
-    }
-
-    private func fetchFromCDNAndRemember(_ cell: Cell) async {
-        defer { publishedInFlight[cell] = nil }
-        if pendingRecheck.contains(cell) { await recheckEmptyCell(cell); return }
-        if case .hit(let stored) = await fetchPublished(cell), cache[cell] == nil {
-            remember(stored.features, for: cell, askedForLandside: stored.answersLandside, source: stored.source)
+    private func fetchNeighbour(_ cell: Cell) async {
+        if refreshDue(cell) == .recheck { await recheckEmptyCell(cell, limited: true); return }
+        switch manifestEntry(cell) {
+        case .absent, .empty: return   // nothing on R2 to draw
+        case .listed, .unknown: break
+        }
+        switch await fetchPublished(cell, limited: true, early: { self.drawProvisional($0, for: cell) }) {
+        case .hit(let stored): land(stored, for: cell)
+        case .missing:
+            misses[cell] = Self.now().addingTimeInterval(Self.missLifetime)
+            dropProvisional(cell)
+        case .failed:
+            dropProvisional(cell)
+            if cache[cell] != nil, !Task.isCancelled { refreshFailed(cell) }
         }
     }
 
-    /// An indexed empty cell is asked about on R2 once its last check is old: a venue mapped since
-    /// the build shows up without waiting for an app update. Offline it stays empty, asked again
-    /// next session; a 404 (or an empty copy) is the index confirmed, and not asked again for a while.
-    private func recheckEmptyCell(_ cell: Cell) async {
-        let result = await fetchPublished(cell)
-        pendingRecheck.remove(cell)
-        switch result {
+    /// An indexed empty cell is asked about on R2 (R2 only: an old empty Pages copy says nothing
+    /// new) once its last check is old: a venue mapped since the build shows up without waiting
+    /// for an app update. A 404 (or an empty copy) is the index confirmed, not asked again for a
+    /// while; with no answer it stays empty and the check stays due, after a short wait.
+    private func recheckEmptyCell(_ cell: Cell, limited: Bool = false) async {
+        let answer: Published = switch manifestEntry(cell) {
+        // R2's own list answers without asking about the cell.
+        case .absent: .missing
+        case .empty: .hit(Stored(features: [], answersLandside: true, data: Self.emptyCellData))
+        case .listed, .unknown: await fetchPublished(cell, r2Only: true, limited: limited)
+        }
+        switch answer {
         case .hit(let stored) where !stored.features.isEmpty:
             Self.clearEmptyCellCheck(cell)
-            remember(stored.features, for: cell, askedForLandside: stored.answersLandside, source: stored.source)
+            commit(stored.data, features: stored.features, answersLandside: stored.answersLandside, for: cell)
         case .hit, .missing:
             Self.markEmptyCellChecked(cell)
-            revisionCounter += 1
-            revisions[cell] = revisionCounter
+            indexRecheckAt[cell] = Self.now().addingTimeInterval(Self.emptyCellRecheckInterval)
         case .failed:
-            break
+            if !Task.isCancelled { refreshFailed(cell) }
         }
     }
 
@@ -163,51 +352,52 @@ actor IndoorMapService {
     func load(_ cell: Cell, includesLandside: Bool = false) async -> Bool {
         // Switched off from Kova Tower: nothing new is fetched. Plans already on screen stay.
         guard RemoteFlags.allows(.indoorMaps) else { return cache[cell] != nil }
-        if hasLoaded(cell, includesLandside: includesLandside) { return true }
-        if cache[cell] == nil, let stored = Self.stored(cell) {
-            remember(stored, for: cell)
+        if cache[cell] == nil, let stored = Self.stored(cell) { remember(stored, for: cell) }
+        // At most: someone else's operation, a recheck, a download, then the landside upgrade.
+        for _ in 0..<5 {
             if hasLoaded(cell, includesLandside: includesLandside) { return true }
-        }
-        // Another load of this cell is running: wait for it to finish, cache written and all. If it
-        // asked for as much as this one (the airport's surroundings, or just the indoor plan this
-        // one wants too), its outcome is this one's; if it asked for less, go on and ask for more.
-        if let running = publishedInFlight[cell] {
-            await running.value
+            // Another operation on this cell: its outcome is this one's when it asked for as much
+            // (the airport's surroundings, or just the indoor plan this one wants too).
+            if let running = operations[cell] {
+                await join(cell, running.id)
+                if hasLoaded(cell, includesLandside: includesLandside) { return true }
+                if case .full(let landside) = running.work, landside || !includesLandside { return false }
+                continue
+            }
+            let refresh = refreshDue(cell)
+            if refresh == .recheck {
+                await join(cell, start(.recheck, for: cell) { await $0.recheckEmptyCell(cell) })
+                continue
+            }
+            // Already have a current indoor plan and only need the airport's surroundings: straight
+            // to Overpass, since the CDN copy is the one that lacked them.
+            let upgrading = cache[cell] != nil && refresh == nil
+            let id = start(.full(landside: includesLandside || upgrading), for: cell) {
+                await $0.fetchAndRemember(cell, includesLandside: includesLandside, upgrading: upgrading)
+            }
+            await join(cell, id)
             if hasLoaded(cell, includesLandside: includesLandside) { return true }
+            // A stale copy refreshed into one still owing its surroundings goes round again.
+            if refresh == nil || cache[cell] == nil { return false }
         }
-        if pendingRecheck.contains(cell) {
-            await recheckEmptyCell(cell)
-            if hasLoaded(cell, includesLandside: includesLandside) { return true }
-        }
-        while let running = inFlight[cell] {
-            await running.task.value
-            if hasLoaded(cell, includesLandside: includesLandside) { return true }
-            if running.includesLandside || !includesLandside { return false }
-        }
-        // Already have the indoor plan and only need the airport's surroundings: straight to
-        // Overpass, since the CDN copy is the one that lacked them.
-        let upgrading = cache[cell] != nil
-        // The shared task fetches and commits to the cache, so whoever waits on it sees the result.
-        let task = Task { await self.fetchAndRemember(cell, includesLandside: includesLandside, upgrading: upgrading) }
-        inFlight[cell] = (task, includesLandside || upgrading)
-        await task.value
         return hasLoaded(cell, includesLandside: includesLandside)
     }
 
     /// One fetch of a cell and what it leaves in the cache: the shared work of `load`.
     private func fetchAndRemember(_ cell: Cell, includesLandside: Bool, upgrading: Bool) async {
-        // Done (cache written or not) once this returns: no longer in flight.
-        defer { inFlight[cell] = nil }
         let fetched: Fetched?
         if upgrading {
-            // Not saved here: the merged cell is, below, in one write.
-            fetched = await fetchFromOverpass(cell, includesLandside: true, persist: false)
-                .map { Fetched(features: $0.features, hasLandside: true, data: $0.data, savedTo: nil) }
+            fetched = await fetchFromOverpass(cell, includesLandside: true)
+                .map { Fetched(features: $0.features, hasLandside: true, data: $0.data) }
         } else {
             fetched = await fetch(cell, includesLandside: includesLandside)
         }
         guard let result = fetched else {
             if upgrading { landsideFailures[cell, default: 0] += 1 }
+            // A Pages copy landed (`commitProvisional`): it is the answer for now.
+            if !upgrading, retryAfter[cell] != nil, cache[cell] != nil { return }
+            // A stale copy stays drawn: offline it is still the best answer.
+            if cache[cell] != nil, !Task.isCancelled { refreshFailed(cell) }
             return
         }
         // An upgrade adds to what was there: Overpass's elements win, and anything only the copy on
@@ -221,16 +411,12 @@ actor IndoorMapService {
         }
         if upgrading, let base, let mergedData = Self.mergeElements(new: result.data, base: base),
            let merged = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: mergedData) {
-            Self.save(mergedData, for: cell, answersLandside: true)
-            remember(merged.features, for: cell, askedForLandside: true, source: nil)
+            commit(mergedData, features: merged.features, answersLandside: true, for: cell)
         } else {
-            // No base to merge with, or the merge failed: Overpass's own answer is complete.
-            if upgrading { Self.save(result.data, for: cell, answersLandside: true) }
-            // When its save failed, the answer itself is held: any cell can turn out to be at an
-            // airport as the camera moves (an indoor-only load first, a landside upgrade later),
-            // and the upgrade must merge into what's drawn. Saves seldom fail, so this seldom costs.
-            remember(result.features, for: cell, askedForLandside: result.hasLandside,
-                     source: result.savedTo.map(Source.file) ?? .data(result.data))
+            // No base to merge with, or the merge failed: the answer itself is complete. When its
+            // save fails the answer is held (`commit`): any cell can turn out to be at an airport
+            // as the camera moves, and the upgrade must merge into what's drawn.
+            commit(result.data, features: result.features, answersLandside: result.hasLandside, for: cell)
         }
     }
 
@@ -246,76 +432,171 @@ actor IndoorMapService {
     private func fetch(_ cell: Cell, includesLandside: Bool) async -> Fetched? {
         // The CDN copy is returned at once, even at an airport: if it predates the landside query,
         // the next load upgrades it from Overpass while this one is already on screen.
-        if case .hit(let published) = await fetchPublished(cell) {
-            return Fetched(features: published.features, hasLandside: published.answersLandside, data: published.data,
-                           savedTo: published.url)
+        if !missIsKnown(cell), manifestEntry(cell) != .absent {
+            switch await fetchPublished(cell, early: { self.drawProvisional($0, for: cell) }) {
+            case .hit(let published):
+                if published.provisional { commitProvisional(published, for: cell); return nil }
+                return Fetched(features: published.features, hasLandside: published.answersLandside, data: published.data)
+            case .missing:
+                misses[cell] = Self.now().addingTimeInterval(Self.missLifetime)
+            case .failed: break
+            }
         }
-        return await fetchFromOverpass(cell, includesLandside: includesLandside)
-            .map { Fetched(features: $0.features, hasLandside: includesLandside, data: $0.data, savedTo: $0.savedTo) }
+        if Task.isCancelled { dropProvisional(cell); return nil }
+        let answer = await fetchFromOverpass(cell, includesLandside: includesLandside)
+            .map { Fetched(features: $0.features, hasLandside: includesLandside, data: $0.data) }
+        if answer == nil { dropProvisional(cell) }
+        return answer
     }
 
     /// A CDN answer: a copy, "no such cell" (404: R2 carries every cell the build script made, so
     /// there is nothing to publish and Pages is skipped), or no answer at all.
     enum Published: Sendable { case hit(Stored), missing, failed }
 
-    /// One deadline for both CDNs, so a slow R2 and then Pages can't hold Overpass back for long.
+    /// One deadline for both CDNs, on a monotonic clock, so a slow or trickling R2 and then Pages
+    /// can't hold Overpass back for long.
     nonisolated(unsafe) static var publishedDeadline: TimeInterval = 6
     /// How long R2 has before the Pages copy is asked as well (or at once, when R2 fails sooner).
     nonisolated(unsafe) static var pagesHedgeDelay: TimeInterval = 1.5
 
-    func fetchPublished(_ cell: Cell) async -> Published {
-        let start = Date()
-        let deadline = Self.publishedDeadline
-        func remaining() -> TimeInterval { max(0.5, deadline - Date().timeIntervalSince(start)) }
-        // nil: the hedge timer.
-        return await withTaskGroup(of: (fromR2: Bool, result: Published)?.self) { group in
-            group.addTask { (true, await self.fetchPublished(cell, from: Self.r2PlansBaseURL, timeout: deadline)) }
-            group.addTask { try? await Task.sleep(for: .seconds(Self.pagesHedgeDelay)); return nil }
-            var pagesStarted = false
-            var r2Missing = false
+    /// R2, hedged with Pages, inside one deadline that cancels whatever is still running.
+    /// `r2Only`: no Pages (the empty-cell check). `limited`: each request takes a neighbour slot.
+    /// A Pages copy is never final while R2 may still answer: it is handed to `early` to draw, and
+    /// returned (marked provisional) only when R2 fails or the deadline passes.
+    func fetchPublished(_ cell: Cell, r2Only: Bool = false, limited: Bool = false,
+                        early: (Stored) -> Void = { _ in }) async -> Published {
+        let deadline = ContinuousClock.now + .seconds(Self.publishedDeadline)
+        let hedge = Self.pagesHedgeDelay
+        enum Event: Sendable { case r2(Published), pages(Published), hedge, deadline }
+        return await withTaskGroup(of: Event.self) { group in
+            group.addTask { .r2(await self.fetchEndpoint(cell, from: Self.r2PlansBaseURL, limited: limited)) }
+            group.addTask { try? await Task.sleep(until: deadline, clock: .continuous); return .deadline }
+            if !r2Only { group.addTask { try? await Task.sleep(for: .seconds(hedge)); return .hedge } }
+            var pagesStarted = false, r2Done = false, pagesDone = false
+            var pagesCopy: Stored?
+            func fallback() -> Published { pagesCopy.map { .hit($0) } ?? .failed }
             func startPages() {
-                guard !pagesStarted else { return }
+                guard !r2Only, !pagesStarted else { return }
                 pagesStarted = true
-                let timeout = remaining()
-                group.addTask { (false, await self.fetchPublished(cell, from: Self.publishedPlansBaseURL, timeout: timeout)) }
+                group.addTask { .pages(await self.fetchEndpoint(cell, from: Self.publishedPlansBaseURL, limited: limited)) }
             }
-            while let item = await group.next() {
-                guard let item else {
-                    if !r2Missing { startPages() }
-                    continue
-                }
-                if case .hit = item.result { group.cancelAll(); return item.result }
-                if item.fromR2 {
-                    if case .missing = item.result {
-                        r2Missing = true
-                        if !pagesStarted { group.cancelAll(); return .missing }
-                    } else if !Task.isCancelled {
-                        startPages()
+            defer { group.cancelAll() }
+            while let event = await group.next() {
+                if Task.isCancelled { return .failed }
+                switch event {
+                case .deadline: return fallback()
+                case .hedge: if !r2Done { startPages() }
+                case .r2(let result):
+                    r2Done = true
+                    switch result {
+                    case .hit, .missing: return result   // a 404 is authoritative: Pages is dropped
+                    case .failed: if r2Only || pagesDone { return fallback() }; startPages()
+                    }
+                case .pages(let result):
+                    pagesDone = true
+                    if case .hit(var copy) = result {
+                        copy.provisional = true
+                        pagesCopy = copy
+                        if r2Done { return fallback() }
+                        early(copy)
+                    } else if r2Done {
+                        return .failed
                     }
                 }
             }
-            return r2Missing ? .missing : .failed
+            return fallback()
         }
     }
 
-    private func fetchPublished(_ cell: Cell, from base: URL, timeout: TimeInterval) async -> Published {
+    // MARK: Manifest
+
+    /// R2's list of its cells, written by `publish_indoor.py`. Cells not in it are never asked about.
+    static let manifestURL = r2PlansBaseURL.appendingPathComponent("index.json")
+    static let manifestLifetime: TimeInterval = 24 * 3600
+    /// Tests that count requests turn the manifest off.
+    nonisolated(unsafe) static var usesManifest = true
+    private struct Manifest: Decodable { let cells: [String: Bool] }
+    private enum ManifestEntry { case unknown, absent, empty, listed }
+
+    static func manifestFileURL() -> URL? {
+        let base = cacheDirectoryOverride ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+        return base?.appendingPathComponent("IndoorMapsManifest.json")
+    }
+
+    /// What R2's list says of a cell; `unknown` until a list is on hand (then each cell is asked,
+    /// and a 404 remembered for a while instead).
+    private func manifestEntry(_ cell: Cell) -> ManifestEntry {
+        guard Self.usesManifest else { return .unknown }
+        refreshManifestIfDue()
+        guard let manifest else { return .unknown }
+        return switch manifest["\(cell.row)_\(cell.column)"] {
+        case nil: .absent
+        case false?: .empty
+        case true?: .listed
+        }
+    }
+
+    /// Reads the saved list once, and fetches a new one in the background about once a day.
+    private func refreshManifestIfDue() {
+        let now = Self.now()
+        if !manifestReadFromDisk {
+            manifestReadFromDisk = true
+            if let url = Self.manifestFileURL(), let data = try? Data(contentsOf: url),
+               let saved = try? JSONDecoder().decode(Manifest.self, from: data) {
+                manifest = saved.cells
+                manifestSavedAt = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+            }
+        }
+        let due = manifestSavedAt.map { now.timeIntervalSince($0) >= Self.manifestLifetime } ?? true
+        guard due, manifestFetch == nil, manifestRetryAfter.map({ now >= $0 }) ?? true else { return }
+        manifestFetch = Task { await self.fetchManifest() }
+    }
+
+    private func fetchManifest() async {
+        defer { manifestFetch = nil }
+        var request = URLRequest(url: Self.manifestURL)
+        request.timeoutInterval = 15
+        guard let (data, response) = try? await session.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let fetched = try? JSONDecoder().decode(Manifest.self, from: data) else {
+            manifestRetryAfter = Self.now().addingTimeInterval(10 * 60)
+            return
+        }
+        manifest = fetched.cells
+        manifestSavedAt = Self.now()
+        if let url = Self.manifestFileURL() {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    /// Waits for a manifest fetch running now (tests).
+    func manifestSettled() async {
+        refreshManifestIfDue()
+        await manifestFetch?.value
+    }
+
+    /// One CDN request: the answer only. Saving and drawing it is the cell's operation's job.
+    private func fetchEndpoint(_ cell: Cell, from base: URL, limited: Bool) async -> Published {
+        if limited {
+            guard await acquireNeighbourSlot() else { return .failed }
+        }
+        defer { if limited { releaseNeighbourSlot() } }
         let url = base.appendingPathComponent("indoor_\(cell.row)_\(cell.column).json")
         var request = URLRequest(url: url)
-        request.timeoutInterval = timeout
+        request.timeoutInterval = Self.publishedDeadline
         guard let (data, response) = try? await session.data(for: request),
-              let http = response as? HTTPURLResponse else { return .failed }
+              let http = response as? HTTPURLResponse, !Task.isCancelled else { return .failed }
         if http.statusCode == 404 { return .missing }
         guard http.statusCode == 200,
               let response = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: data),
               response.remark == nil else { return .failed }
         let features = response.features
         Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) published features")
-        let saved = Self.save(data, for: cell, answersLandside: response.landside == true)
-        return .hit(Stored(features: features, answersLandside: response.landside == true, data: data, url: saved))
+        return .hit(Stored(features: features, answersLandside: response.landside == true, data: data))
     }
 
-    private func fetchFromOverpass(_ cell: Cell, includesLandside: Bool, persist: Bool = true) async
-        -> (features: [IndoorFeature], data: Data, savedTo: URL?)? {
+    private func fetchFromOverpass(_ cell: Cell, includesLandside: Bool) async -> (features: [IndoorFeature], data: Data)? {
         // Wide enough that a terminal straddling a cell edge still comes back whole in one request.
         let margin = 0.002
         let south = Double(cell.row) * Self.cellSize - margin
@@ -333,8 +614,7 @@ actor IndoorMapService {
                response.remark == nil {
                 let features = response.features
                 Logger.navigation.info("Indoor map cell \(cell.row, privacy: .public),\(cell.column, privacy: .public): \(features.count, privacy: .public) features")
-                let saved = persist ? Self.save(data, for: cell, answersLandside: includesLandside) : nil
-                return (features, data, saved)
+                return (features, data)
             }
             if Task.isCancelled { return nil }
         }
@@ -377,6 +657,10 @@ actor IndoorMapService {
         var url: URL? = nil
         /// Answered by the empty-cell index rather than a file.
         var fromIndex = false
+        /// A Pages copy: the old query's, so drawn but not kept as final.
+        var provisional = false
+        /// When a downloaded copy was saved; nil for the bundle's and the index's, which don't go stale.
+        var savedAt: Date? = nil
         var source: Source { url.map(Source.file) ?? .data(data) }
     }
 
@@ -411,13 +695,33 @@ actor IndoorMapService {
     /// from this list rather than shipped as files, so Overpass isn't asked about them again.
     /// Entries ending "/i" were asked the indoor query only (outside an airport): empty, but an
     /// airport there would still ask Overpass for its surroundings.
-    nonisolated static let emptyCells: Set<String> = Set(emptyIndex.filter { !$0.hasSuffix("/i") })
-    nonisolated static let emptyIndoorOnlyCells: Set<String> = Set(emptyIndex.filter { $0.hasSuffix("/i") }.map { String($0.dropLast(2)) })
-    private nonisolated static let emptyIndex: [String] = {
+    nonisolated static var emptyCells: Set<String> { emptyIndexOverride?.complete ?? bundledEmptyIndex.complete }
+    nonisolated static var emptyIndoorOnlyCells: Set<String> { emptyIndexOverride?.indoorOnly ?? bundledEmptyIndex.indoorOnly }
+    /// Tests stand in an index of their own (entries as in the file).
+    nonisolated(unsafe) static var emptyIndexOverride: EmptyIndex?
+    /// When the index was built: the first R2 check of a cell is due `emptyCellRecheckInterval`
+    /// after it, so a fresh install doesn't ask about every indexed cell.
+    nonisolated static var emptyIndexBuilt: Date? { emptyIndexOverride.map(\.built) ?? bundledEmptyIndex.built }
+
+    struct EmptyIndex: Sendable {
+        var complete: Set<String>; var indoorOnly: Set<String>; var built: Date?
+        init(_ names: [String], built: Date?) {
+            complete = Set(names.filter { !$0.hasSuffix("/i") })
+            indoorOnly = Set(names.filter { $0.hasSuffix("/i") }.map { String($0.dropLast(2)) })
+            self.built = built
+        }
+    }
+    /// `{"built": "YYYY-MM-DD", "cells": [...]}`.
+    private struct EmptyIndexFile: Decodable { let built: String?; let cells: [String] }
+    private nonisolated static let bundledEmptyIndex: EmptyIndex = {
         guard let url = Bundle.main.url(forResource: "IndoorEmptyCells", withExtension: "json"),
               let data = try? Data(contentsOf: url),
-              let names = try? JSONDecoder().decode([String].self, from: data) else { return [] }
-        return names
+              let file = try? JSONDecoder().decode(EmptyIndexFile.self, from: data) else { return EmptyIndex([], built: nil) }
+        let format = DateFormatter()
+        format.dateFormat = "yyyy-MM-dd"
+        format.timeZone = TimeZone(identifier: "UTC")
+        format.locale = Locale(identifier: "en_US_POSIX")
+        return EmptyIndex(file.cells, built: file.built.flatMap(format.date(from:)))
     }()
 
     /// The answer an indexed empty cell stands for: an airport-query answer with nothing in it.
@@ -435,10 +739,16 @@ actor IndoorMapService {
     }
 
     static func emptyCellCheckIsDue(_ cell: Cell) -> Bool {
-        guard let url = emptyCellCheckURL(for: cell),
-              let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
-        else { return true }
-        return Date().timeIntervalSince(modified) >= emptyCellRecheckInterval
+        now() >= emptyCellRecheckDate(cell)
+    }
+
+    /// When an indexed empty cell's R2 check falls due: the interval after its last one, or now.
+    static func emptyCellRecheckDate(_ cell: Cell) -> Date {
+        let checked = emptyCellCheckURL(for: cell).flatMap {
+            (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date
+        }
+        guard let last = [checked, emptyIndexBuilt].compactMap({ $0 }).max() else { return .distantPast }
+        return last.addingTimeInterval(emptyCellRecheckInterval)
     }
 
     static func markEmptyCellChecked(_ cell: Cell) {
@@ -453,10 +763,12 @@ actor IndoorMapService {
 
     static func stored(_ cell: Cell) -> Stored? {
         let bundled = bundledURL(for: cell)
+        func savedDate(_ url: URL?) -> Date? {
+            guard let url, let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+            return attributes[.modificationDate] as? Date
+        }
         func fresh(_ url: URL?) -> URL? {
-            guard let url, let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-                  let modified = attributes[.modificationDate] as? Date,
-                  Date().timeIntervalSince(modified) < 14 * 24 * 3600 else { return nil }
+            guard let modified = savedDate(url), now().timeIntervalSince(modified) < downloadLifetime else { return nil }
             return url
         }
         func read(_ url: URL?) -> (OverpassIndoorResponse, Data, URL)? {
@@ -465,17 +777,25 @@ actor IndoorMapService {
                   response.remark == nil else { return nil }
             return (response, data, url)
         }
+        func stored(_ read: (OverpassIndoorResponse, Data, URL)) -> Stored {
+            let (response, data, url) = read
+            let saved = url == bundled ? nil : savedDate(url)
+            // A `_L` copy answers the landside query by its name (Overpass's JSON doesn't say).
+            let landside = response.landside == true || url == cacheURL(for: cell, answersLandside: true)
+            return Stored(features: response.features, answersLandside: landside, data: data, url: url, savedAt: saved)
+        }
         // A saved landside copy is complete on its own (an upgrade is saved merged, in one
         // write); then the bundle's when it has the airport's surroundings and the saved copy
         // doesn't (offline, an indoor-only download must not hide the bundled garages and
         // stations); then a saved indoor-only copy; then the bundle's.
-        if let (response, data, url) = read(fresh(cacheURL(for: cell, answersLandside: true))) {
-            return Stored(features: response.features, answersLandside: true, data: data, url: url)
-        }
+        if let copy = read(fresh(cacheURL(for: cell, answersLandside: true))) { return stored(copy) }
         let saved = read(fresh(cacheURL(for: cell, answersLandside: false)))
         let bundle = saved == nil || saved?.0.landside != true ? read(bundled) : nil
         let pick = bundle?.0.landside == true && saved?.0.landside != true ? bundle : (saved ?? bundle)
-        guard let (response, data, url) = pick else {
+        // Then a stale download (an earlier build's, or one not refreshed in time): drawn, offline
+        // too, while a fresh copy is fetched. It knows more than the index's "empty".
+        let stale = read(cacheURL(for: cell, answersLandside: true)) ?? read(cacheURL(for: cell, answersLandside: false))
+        guard let copy = pick ?? stale else {
             let key = "\(cell.row)_\(cell.column)"
             if emptyCells.contains(key) { return Stored(features: [], answersLandside: true, data: emptyCellData, fromIndex: true) }
             if emptyIndoorOnlyCells.contains(key) {
@@ -483,7 +803,7 @@ actor IndoorMapService {
             }
             return nil
         }
-        return Stored(features: response.features, answersLandside: response.landside == true, data: data, url: url)
+        return stored(copy)
     }
 
     /// What an upgrade merges into when the cell's source is unknown or unreadable: the saved
@@ -496,15 +816,23 @@ actor IndoorMapService {
 
     /// Cells saved by an earlier build were fetched with its query; an update that rebuilt an
     /// airport's cells mustn't wait out a two-week-old copy of the old ones. Once per build, the
-    /// saved cells go and the bundle (or a fresh fetch) takes over.
+    /// saved cells are marked stale rather than deleted: the bundle (or a fresh fetch) takes over,
+    /// and offline the old copy is still drawn.
     private static let clearedForThisBuild: Void = {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
         let key = "IndoorMapsCacheBuild"
         guard UserDefaults.standard.string(forKey: key) != build,
               let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
-        try? FileManager.default.removeItem(at: base.appendingPathComponent("IndoorMaps"))
+        markStale(in: base.appendingPathComponent("IndoorMaps"))
         UserDefaults.standard.set(build, forKey: key)
     }()
+
+    static func markStale(in folder: URL) {
+        let old: [FileAttributeKey: Any] = [.modificationDate: Date(timeIntervalSince1970: 0)]
+        for url in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+            try? FileManager.default.setAttributes(old, ofItemAtPath: url.path)
+        }
+    }
 
     /// Tests point the saved cells at a folder of their own, so neither a copy the app saved on the
     /// same simulator nor another test's can decide what they read. Set only from tests, which run

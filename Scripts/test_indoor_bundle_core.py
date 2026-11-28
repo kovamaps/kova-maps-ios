@@ -22,7 +22,20 @@ class BundleCoreTests(unittest.TestCase):
     def test_repo_bundle_matches_plan(self):
         files, empty = core.plan()
         self.assertEqual(sorted(p.name for p in core.OUT.glob("indoor_*.json")), sorted(p.name for p in files))
-        self.assertEqual(json.loads(core.EMPTY.read_text()), empty)
+        index = json.loads(core.EMPTY.read_text())
+        self.assertEqual(index["cells"], empty)
+        self.assertRegex(index["built"], r"^\d{4}-\d{2}-\d{2}$")
+
+    def test_manifest_lists_every_cell_with_a_non_empty_flag(self):
+        sys.path.insert(0, str(core.ROOT / "supabase/imports"))
+        import publish_indoor
+        with tempfile.TemporaryDirectory() as tmp:
+            src = pathlib.Path(tmp)
+            (src / "indoor_1_2.json").write_text(json.dumps({"elements": [{"type": "node", "id": 1}]}))
+            (src / "indoor_3_-4.json").write_text(json.dumps({"landside": True, "elements": []}))
+            (src / "notes.json").write_text("{}")
+            manifest = json.loads(publish_indoor.manifest(sorted(src.glob("indoor_*.json"))))
+            self.assertEqual(manifest["cells"], {"1_2": True, "3_-4": False})
 
 
 if __name__ == "__main__":
