@@ -298,7 +298,7 @@ class IndoorCellStore(
         runCatching {
             val marker = File(folder, BUILD_MARKER)
             if (marker.isFile && marker.readText() == build) return
-            folder.listFiles { file -> file.name.endsWith(".json") }?.forEach { it.setLastModified(0) }
+            folder.listFiles { file -> file.name.endsWith(".json") }?.forEach { if (!it.setLastModified(0)) it.delete() }
             folder.mkdirs()
             marker.writeText(build)
         }

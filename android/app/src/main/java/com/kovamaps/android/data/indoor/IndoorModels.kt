@@ -151,8 +151,12 @@ data class OverpassIndoorResponse(
     /** Overpass reports a query that ran out of time or memory here, with HTTP 200 and no elements. */
     val remark: String? = null,
 ) {
-    /** True when the server says the query did not finish, so its elements are not the whole cell. */
-    val isIncomplete: Boolean get() = remark?.contains("error", ignoreCase = true) == true
+    /**
+     * True when the server left a remark: Overpass writes one only when the query did not
+     * finish (a timeout says "Query timed out", without "error"), so its elements are not the
+     * whole cell. Same rule as iOS.
+     */
+    val isIncomplete: Boolean get() = remark != null
 
     @Serializable
     data class Point(val lat: Double, val lon: Double)

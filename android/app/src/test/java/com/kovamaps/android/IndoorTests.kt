@@ -2800,4 +2800,10 @@ class IndoorTests {
     }
 
     // endregion
+
+    @Test fun aTimedOutRemarkWithoutTheWordErrorIsNotACell() {
+        val reply = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+            .decodeFromString(com.kovamaps.android.data.indoor.OverpassIndoorResponse.serializer(), """{"elements":[],"remark":"Query timed out"}""")
+        org.junit.Assert.assertTrue(reply.isIncomplete)
+    }
 }
