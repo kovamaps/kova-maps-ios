@@ -28,7 +28,7 @@ INITDB, PG_CTL, PSQL = pg_bin("initdb"), pg_bin("pg_ctl"), pg_bin("psql")
 # What Supabase has and the local server lacks: the API roles and Tower's per-source switch read
 # by cameras_in_box. (The session needs no extension: it hashes with the built-in sha256.)
 SUPABASE_STUBS = """
-create role anon nologin; create role authenticated nologin;
+create role anon nologin; create role authenticated nologin; create role service_role nologin;
 create table public.disabled (kind text, region text);
 create function public.disabled_regions(p_kind text) returns text[] language sql stable as
   $$ select coalesce(array_agg(region), '{}') from public.disabled where kind = p_kind $$;
@@ -207,7 +207,7 @@ class ImportSession(unittest.TestCase):
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, '[]', null);")
 
     def test_api_roles_reach_nothing(self):
-        for role in ("anon", "authenticated"):
+        for role in ("anon", "authenticated", "service_role"):
             out = self.admin(f"set role {role}; select kova_import.live_ids('x', 'dc_ddot');", check=False)
             self.assertIn("permission denied", out.stderr)
             out = self.admin(f"set role {role}; select count(*) from public.enforcement_cameras;", check=False)

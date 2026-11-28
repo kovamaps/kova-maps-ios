@@ -53,7 +53,7 @@ begin;
 create role kova_camera_importer login password :'verifier' valid until :'valid_until'
   noinherit connection limit 2;
 create schema kova_import;
-revoke all on schema kova_import from public, anon, authenticated;
+revoke all on schema kova_import from public, anon, authenticated, service_role;
 grant usage on schema kova_import to kova_camera_importer;
 
 -- The session's token, as its sha256; one row.
@@ -67,7 +67,7 @@ create table kova_import.camera_stage (import_id uuid not null references kova_i
   id text not null, row jsonb not null, primary key (import_id, id));
 create table kova_import.camera_publish (import_id uuid primary key, source text not null, n int not null,
   fetched_at timestamptz not null, at timestamptz not null default now());
-revoke all on all tables in schema kova_import from public, anon, authenticated;
+revoke all on all tables in schema kova_import from public, anon, authenticated, service_role;
 
 create function kova_import.check_token(p_token text) returns void language plpgsql
 set search_path = pg_catalog, pg_temp as $$
@@ -217,7 +217,7 @@ begin
   return n;
 end $$;
 
-revoke all on all functions in schema kova_import from public, anon, authenticated;
+revoke all on all functions in schema kova_import from public, anon, authenticated, service_role;
 grant execute on function kova_import.live_ids(text, text), kova_import.preflight(text, jsonb),
   kova_import.stage(text, uuid, text, timestamptz, jsonb),
   kova_import.publish(text, uuid, text, int, jsonb, text) to kova_camera_importer;

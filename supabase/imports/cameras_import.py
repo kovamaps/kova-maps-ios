@@ -208,7 +208,8 @@ def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda 
     notices like "this camera has been deactivated", and fails when an acknowledged note is
     gone (its camera may be back). `held_back` maps held_key(attributes) to why the camera is
     left out; each must match exactly one row, or the import fails, so a renamed row cannot slip
-    back in and a removed one is noticed. Notes and keys are compared squashed (see squash)."""
+    back in and a removed one is noticed. Notes are compared squashed (see squash); keys exactly as held_key returns them, so
+    a source that wants loose key matching squashes in its held_key."""
     def run():
         notes_seen, held = set(), {k: 0 for k in (held_back or {})}
         feats = arcgis(url, where)
@@ -739,8 +740,8 @@ SOURCES = {
     # full-time speed, transit-lane cameras. Block-the-box cameras have no kind and are left out.
     "wa_seattle": layer("wa_seattle",
         "https://services.arcgis.com/ZOyb2t4B0UYuYNYH/arcgis/rest/services/Automatic_Traffic_Safety_Cameras_(ATSC)_view/FeatureServer/0",
-        lambda a: {"Red Light": "red_light", "Fixed School Zone": "speed", "Full-Time Speed": "speed",
-                   "Transit Lane": "bus_lane"}.get(a.get("Camera_Type")),
+        mapped("wa_seattle", "Camera_Type", {"Red Light": "red_light", "Fixed School Zone": "speed",
+                                             "Full-Time Speed": "speed", "Transit Lane": "bus_lane"}),
         seattle_named, texts=("SPD_Camera_Name",), keep=seattle_keep,
         held_back={f"SEAF{n}": "Full-Time Speed, no name or direction" for n in range(123, 130)},
         held_key=lambda a: (a.get("Site_ID") or "").strip()),
