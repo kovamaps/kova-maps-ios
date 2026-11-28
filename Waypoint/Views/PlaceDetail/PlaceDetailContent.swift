@@ -92,6 +92,7 @@ struct PlaceDetailContent: View {
             floatingHeaderControls
         }
         .task(id: result.id) {
+            photoTab = nil
             let request = MKLookAroundSceneRequest(coordinate: result.coordinate)
             lookAroundScene = try? await request.scene
             await viewModel.load(for: result)
@@ -406,7 +407,10 @@ struct PlaceDetailContent: View {
     /// place where nothing could be classified just shows the plain strip.
     private func photoShowcase(_ photos: [DetailedPlace.Photo]) -> some View {
         let tabs = PhotoCategory.allCases.filter { tab in photos.contains { category(of: $0) == tab } }
-        let shown = photoTab.map { tab in photos.filter { category(of: $0) == tab } } ?? photos
+        // A tab chosen on another place (or one whose photos are gone) falls back to All, so the
+        // strip is never empty with no chip to tap.
+        let tab = photoTab.flatMap { tabs.contains($0) ? $0 : nil }
+        let shown = tab.map { tab in photos.filter { category(of: $0) == tab } } ?? photos
         return VStack(alignment: .leading, spacing: 10) {
             Text("Photos")
                 .font(.title3.weight(.bold))
@@ -414,9 +418,9 @@ struct PlaceDetailContent: View {
             if tabs.count > 0 {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        photoTabChip("All", isSelected: photoTab == nil) { photoTab = nil }
-                        ForEach(tabs) { tab in
-                            photoTabChip(tab.rawValue, isSelected: photoTab == tab) { photoTab = tab }
+                        photoTabChip("All", isSelected: tab == nil) { photoTab = nil }
+                        ForEach(tabs) { chip in
+                            photoTabChip(chip.rawValue, isSelected: tab == chip) { photoTab = chip }
                         }
                     }
                     .padding(.horizontal)

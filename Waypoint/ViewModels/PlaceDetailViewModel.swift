@@ -12,6 +12,9 @@ final class PlaceDetailViewModel {
     /// are simply absent and only show under All.
     private(set) var photoCategories: [String: PhotoCategory] = [:]
 
+    /// The load whose results the card shows; older ones finish silently.
+    private var currentLoad: UUID?
+
     private let googleService = GooglePlacesService()
     private let appleService = ApplePlacesService()
 
@@ -20,16 +23,22 @@ final class PlaceDetailViewModel {
     /// fails — the card then renders name/category/address/phone only, which is genuinely all
     /// MapKit exposes, rather than showing an error over an otherwise usable place.
     func load(for result: SearchResult) async {
+        // The card's task is cancelled when another place opens, but a superseded load could
+        // still finish afterwards: it must not clear the next place's spinner or write its photos.
+        let generation = UUID()
+        currentLoad = generation
         isLoading = true
         errorMessage = nil
         place = nil
         photoCategories = [:]
-        defer { isLoading = false }
+        defer { if currentLoad == generation { isLoading = false } }
 
         if googleService.isConfigured {
             do {
-                place = try await googleService.details(name: result.title, coordinate: result.coordinate)
-                await categorizePhotos()
+                let details = try await googleService.details(name: result.title, coordinate: result.coordinate)
+                guard currentLoad == generation, !Task.isCancelled else { return }
+                place = details
+                await categorizePhotos(generation)
                 return
             } catch {
                 Logger.places.error("Google Places details failed, falling back to MapKit: \(error.localizedDescription)")
@@ -38,8 +47,11 @@ final class PlaceDetailViewModel {
         }
 
         do {
-            place = try await appleService.findPlace(name: result.title, coordinate: result.coordinate)
+            let found = try await appleService.findPlace(name: result.title, coordinate: result.coordinate)
+            guard currentLoad == generation else { return }
+            place = found
         } catch {
+            guard currentLoad == generation, !Task.isCancelled else { return }
             errorMessage = "Couldn't load place details."
         }
     }
@@ -52,17 +64,19 @@ final class PlaceDetailViewModel {
 
     /// Looks at each photo at the same size the shelf shows, so it comes from the cache the
     /// thumbnails fill rather than costing a second request.
-    private func categorizePhotos() async {
+    private func categorizePhotos(_ generation: UUID) async {
         guard let photos = place?.photos else { return }
         let urls = photos.prefix(10).compactMap { photo in photoURL(for: photo).map { (photo.name, $0) } }
         await withTaskGroup(of: (String, PhotoCategory?).self) { group in
             for (name, url) in urls {
                 group.addTask {
-                    guard let image = await PhotoCache.shared.load(url) else { return (name, nil) }
+                    // A place that has been left stops sorting: no more downloads or Vision runs.
+                    guard !Task.isCancelled, let image = await PhotoCache.shared.load(url), !Task.isCancelled else { return (name, nil) }
                     return (name, await PhotoCategorizer.category(of: image))
                 }
             }
             for await (name, category) in group {
+                guard currentLoad == generation, !Task.isCancelled else { group.cancelAll(); return }
                 if let category { photoCategories[name] = category }
             }
         }

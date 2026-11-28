@@ -18,4 +18,11 @@ final class PhotoCategorizerTests: XCTestCase {
     func testLowConfidenceLabelsAreIgnored() {
         XCTAssertNil(PhotoCategorizer.category(textLines: [], labels: [("food", 0.05)]))
     }
+
+    func testLabelsMatchWholeWordsOnly() {
+        XCTAssertNil(PhotoCategorizer.category(textLines: [], labels: [("mushroom", 0.8)]))
+        XCTAssertNil(PhotoCategorizer.category(textLines: [], labels: [("barbell", 0.8)]))
+        XCTAssertEqual(PhotoCategorizer.category(textLines: [], labels: [("dining_room", 0.8)]), .atmosphere)
+        XCTAssertEqual(PhotoCategorizer.category(textLines: [], labels: [("desserts", 0.8)]), .food)
+    }
 }

@@ -25,19 +25,31 @@ enum PhotoCategorizer {
         // special has text but not this much of it.
         if textLines.count >= 10 && prices >= 3 { return .menu }
 
-        let top = labels.filter { $0.confidence >= 0.2 }.prefix(8).map(\.identifier)
-        if top.contains(where: { id in foodWords.contains { id.contains($0) } }) { return .food }
-        if top.contains(where: { id in atmosphereWords.contains { id.contains($0) } }) { return .atmosphere }
+        let top = labels.filter { $0.confidence >= 0.2 }.prefix(8).map { words(in: $0.identifier) }
+        if top.contains(where: { !$0.isDisjoint(with: foodWords) }) { return .food }
+        if top.contains(where: { !$0.isDisjoint(with: atmosphereWords) }) { return .atmosphere }
         return nil
     }
 
+    /// The whole words of a Vision identifier ("dining_room" → dining, room), with plurals made
+    /// singular, so "room" matches "dining_room" but not "mushroom", and "bar" not "barbecue".
+    static func words(in identifier: String) -> Set<String> {
+        Set(identifier.lowercased().split(whereSeparator: { !$0.isLetter }).flatMap { word -> [String] in
+            let w = String(word)
+            return w.count > 3 && w.hasSuffix("s") ? [w, String(w.dropLast())] : [w]
+        })
+    }
+
     private static let priceRegex = try! NSRegularExpression(pattern: #"(\$\s?\d+)|(\d+[.,]\d{2}\b)"#)
-    private static let foodWords = ["food", "drink", "beverage", "cocktail", "dessert", "meal", "dish", "pizza", "burger", "sushi", "salad", "coffee", "wine", "beer", "bread", "cake", "sandwich", "pasta", "seafood"]
-    private static let atmosphereWords = ["restaurant", "bar", "cafe", "indoor", "room", "interior", "building", "patio", "outdoor", "street", "storefront", "table", "furniture"]
+    private static let foodWords: Set<String> = ["food", "drink", "beverage", "cocktail", "dessert", "meal", "dish", "pizza", "burger", "sushi", "salad", "coffee", "wine", "beer", "bread", "cake", "sandwich", "pasta", "seafood"]
+    private static let atmosphereWords: Set<String> = ["restaurant", "bar", "cafe", "indoor", "room", "interior", "building", "patio", "outdoor", "street", "storefront", "table", "furniture"]
 
     /// Runs Vision over one decoded photo. Returns nil when nothing confident came back.
     static func category(of image: UIImage) async -> PhotoCategory? {
         guard let cgImage = image.cgImage else { return nil }
+        // A photo taken sideways is stored sideways with an orientation flag; Vision needs the
+        // flag, or it reads rotated text (missing menus) and classifies a rotated scene.
+        let orientation = CGImagePropertyOrientation(image.imageOrientation)
         return await Task.detached(priority: .utility) {
             let text = VNRecognizeTextRequest()
             // Fast is enough to count lines and spot prices, and it runs ten photos in well
@@ -45,12 +57,28 @@ enum PhotoCategorizer {
             text.recognitionLevel = .fast
             text.usesLanguageCorrection = false
             let classify = VNClassifyImageRequest()
-            let handler = VNImageRequestHandler(cgImage: cgImage)
+            let handler = VNImageRequestHandler(cgImage: cgImage, orientation: orientation)
             try? handler.perform([text, classify])
 
             let lines = (text.results ?? []).compactMap { $0.topCandidates(1).first?.string }
             let labels = (classify.results ?? []).map { ($0.identifier, $0.confidence) }
             return category(textLines: lines, labels: labels)
         }.value
+    }
+}
+
+extension CGImagePropertyOrientation {
+    init(_ orientation: UIImage.Orientation) {
+        switch orientation {
+        case .up: self = .up
+        case .upMirrored: self = .upMirrored
+        case .down: self = .down
+        case .downMirrored: self = .downMirrored
+        case .left: self = .left
+        case .leftMirrored: self = .leftMirrored
+        case .right: self = .right
+        case .rightMirrored: self = .rightMirrored
+        @unknown default: self = .up
+        }
     }
 }
