@@ -182,12 +182,29 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         var enabled = true
         var dailyBudget = GoogleCallGate.defaultDailyBudget
         var dailyPhotoBudget = GoogleCallGate.defaultDailyPhotoBudget
+        var dailyLookupBudget = GoogleCallGate.defaultDailyLookupBudget
+        /// Read photos through the shared cached endpoint (`/places/photo-cached`) first.
+        var photoEndpoint = true
+        /// When that endpoint fails (or is switched off), fetch from Google directly. Off means a
+        /// failed endpoint shows placeholders instead of spending from this device.
+        var photoDirectFallback = true
+        /// How long a photo stays on the phone. Clamped to 1...30 days (`photoCacheDaysRange`).
+        var photoCacheDays = PhotoCache.defaultDays
+
+        static let photoCacheDaysRange = 1...30
 
         init(enabled: Bool = true, dailyBudget: Int = GoogleCallGate.defaultDailyBudget,
-             dailyPhotoBudget: Int = GoogleCallGate.defaultDailyPhotoBudget) {
+             dailyPhotoBudget: Int = GoogleCallGate.defaultDailyPhotoBudget,
+             dailyLookupBudget: Int = GoogleCallGate.defaultDailyLookupBudget,
+             photoEndpoint: Bool = true, photoDirectFallback: Bool = true,
+             photoCacheDays: Int = PhotoCache.defaultDays) {
             self.enabled = enabled
             self.dailyBudget = dailyBudget
             self.dailyPhotoBudget = dailyPhotoBudget
+            self.dailyLookupBudget = dailyLookupBudget
+            self.photoEndpoint = photoEndpoint
+            self.photoDirectFallback = photoDirectFallback
+            self.photoCacheDays = photoCacheDays
         }
 
         /// Every key optional, so a config cached by any earlier build still reads back.
@@ -196,10 +213,23 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? true
             dailyBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyBudget)) ?? GoogleCallGate.defaultDailyBudget
             dailyPhotoBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyPhotoBudget)) ?? GoogleCallGate.defaultDailyPhotoBudget
+            dailyLookupBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyLookupBudget)) ?? GoogleCallGate.defaultDailyLookupBudget
+            photoEndpoint = (try? c.decodeIfPresent(Bool.self, forKey: .photoEndpoint)) ?? true
+            photoDirectFallback = (try? c.decodeIfPresent(Bool.self, forKey: .photoDirectFallback)) ?? true
+            photoCacheDays = (try? c.decodeIfPresent(Int.self, forKey: .photoCacheDays)) ?? PhotoCache.defaultDays
         }
 
         func budget(for bucket: GoogleCallGate.Bucket) -> Int {
-            bucket == .photos ? dailyPhotoBudget : dailyBudget
+            switch bucket {
+            case .data: dailyBudget
+            case .photos: dailyPhotoBudget
+            case .lookups: dailyLookupBudget
+            }
+        }
+
+        /// The on-phone photo lifetime in seconds, never past Google's 30 days.
+        var photoCacheLifetime: TimeInterval {
+            TimeInterval(min(max(photoCacheDays, Self.photoCacheDaysRange.lowerBound), Self.photoCacheDaysRange.upperBound)) * 86_400
         }
     }
 
@@ -297,6 +327,10 @@ struct RemoteConfig: Codable, Equatable, Sendable {
                     // in Tower must not switch Google off for everyone.
                     if let budget = (v["daily_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyBudget = budget }
                     if let budget = (v["daily_photo_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyPhotoBudget = budget }
+                    if let budget = (v["daily_lookup_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyLookupBudget = budget }
+                    spend.photoEndpoint = v["photo_endpoint"] as? Bool ?? true
+                    spend.photoDirectFallback = v["photo_direct_fallback"] as? Bool ?? true
+                    if let days = (v["photo_cache_days"] as? NSNumber)?.intValue, days > 0 { spend.photoCacheDays = days }
                     config.googleSpend = spend
                 }
             case "announcement":

@@ -10,11 +10,25 @@ import UIKit
 /// redirects, and the URL carries an API key). Storing the decoded bytes ourselves makes a
 /// relaunch cost nothing.
 ///
-/// A photo for a given place never changes, so entries only age out to reclaim space.
+/// Entries age out after `lifetime` (Tower's `google.photo_cache_days`, 14 by default, never past
+/// 30) and expired files are deleted, not just skipped: see "Caching limits" in
+/// docs/google-cost.md for why the cap is 30 days.
 actor PhotoCache {
     static let shared = PhotoCache()
 
-    private let ttl: TimeInterval = 14 * 24 * 3600
+    /// Days a photo stays on the phone when Tower doesn't say.
+    static let defaultDays = 14
+
+    private let folderName: String
+    private let lifetime: @Sendable () -> TimeInterval
+    /// Expired files are swept once per launch, the first time the cache is read.
+    private var swept = false
+
+    init(folderName: String = "waypoint-photos",
+         lifetime: @escaping @Sendable () -> TimeInterval = { RemoteFlags.config.googleSpendOrDefault.photoCacheLifetime }) {
+        self.folderName = folderName
+        self.lifetime = lifetime
+    }
     private let memory: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         // Unbounded, an NSCache of decoded bitmaps will happily sit on tens of MB of thumbnails
@@ -51,7 +65,7 @@ actor PhotoCache {
     private var directory: URL? {
         guard let base = FileManager.default
             .urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
-        let dir = base.appendingPathComponent("waypoint-photos", isDirectory: true)
+        let dir = base.appendingPathComponent(folderName, isDirectory: true)
         if !FileManager.default.fileExists(atPath: dir.path) {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
@@ -74,19 +88,48 @@ actor PhotoCache {
         generation += 1
         memory.removeAllObjects()
         guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return true }
-        return CacheMaintenance.remove(base.appendingPathComponent("waypoint-photos", isDirectory: true))
+        return CacheMaintenance.remove(base.appendingPathComponent(folderName, isDirectory: true))
+    }
+
+    /// Deletes every file older than the lifetime. Google's terms allow only temporary caching,
+    /// so an expired photo must leave the disk, not merely stop being shown.
+    func sweepExpired(now: Date = Date()) {
+        swept = true
+        guard let directory,
+              let files = try? FileManager.default.contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let ttl = lifetime()
+        for file in files {
+            let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let modified, now.timeIntervalSince(modified) < ttl { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    /// Whether a photo is on disk and still fresh, without decoding it. Costs nothing.
+    func contains(_ url: URL) -> Bool {
+        let key = filename(for: url)
+        if memory.object(forKey: key as NSString) != nil { return true }
+        guard let file = directory?.appendingPathComponent(key),
+              let modified = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+        else { return false }
+        return Date().timeIntervalSince(modified) < lifetime()
     }
 
     func image(for url: URL) async -> UIImage? {
         let key = filename(for: url)
         // A memory hit is already decoded, so it can go straight back without another pass.
         if let hit = memory.object(forKey: key as NSString) { return hit }
+        if !swept { sweepExpired() }
         guard let directory else { return nil }
         let file = directory.appendingPathComponent(key)
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
-              let modified = attributes[.modificationDate] as? Date,
-              Date().timeIntervalSince(modified) < ttl,
-              let data = try? Data(contentsOf: file),
+              let modified = attributes[.modificationDate] as? Date else { return nil }
+        guard Date().timeIntervalSince(modified) < lifetime() else {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        guard let data = try? Data(contentsOf: file),
               let image = UIImage(data: data) else { return nil }
         let started = generation
         let ready = await Self.decoded(image)

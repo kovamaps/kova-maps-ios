@@ -120,7 +120,15 @@ struct GooglePlacesService {
             throw GooglePlacesError.noMatch
         }
         await DetailsCache.store(place, forKey: key)
+        // Lets this row's list photo find its place without another lookup (place ids may be
+        // kept indefinitely).
+        await PlaceIDStore.shared.remember(place.id, name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
         return place
+    }
+
+    /// The card's cached match for a MapKit result, if one was opened. No network.
+    static func cachedCardPlace(name: String, coordinate: CLLocationCoordinate2D) async -> DetailedPlace? {
+        await DetailsCache.place(forKey: DetailsCache.lookupKey(name: name, coordinate: coordinate))
     }
 
     /// Text Search matches on a name string, so "Starbucks" or "Duane Reade" can resolve to the

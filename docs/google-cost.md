@@ -12,7 +12,8 @@ free monthly caps (Essentials 10k, Pro 5k, Enterprise 1k per SKU).
 | Place Details | `GooglePlacesService.details(placeID:)` | Same card open, after the id match | Enterprise + Atmosphere (hours, phone, reviews, dining fields) | Disk 6h, 30-day offline retention; in-flight dedupe | unchanged mask (one call per card, fetched only on open); now gated |
 | Place Details (reviews top-up) | `GooglePlacesService.reviews(for:)` | Scrolling to reviews on a card built from a shelf result | `id,reviews,editorialSummary` | Merged into details cache | gated |
 | Nearby Search | `GooglePlacesService.searchNearby` | Discover (2), Guides (5), City guides (6), Search-along-route; Around me and category chips only when Apple finds nothing | **Enterprise** (rating, count, price, hours) → **Pro** (id, name, type, photos, address, location) | Disk 2h / 7d; in-flight dedupe | Pro mask; category chips and Around me are Apple-first (`MKLocalSearch`); a card opened from a shelf/along-route result fetches its Details |
-| Place Photo | `GooglePhotoLoader` | Every Google photo drawn | Photos SKU, per request | Disk 14 days (`PhotoCache`), in-flight dedupe, widths bucketed 400/800/1600 | Larger cached copy now serves smaller sizes; gallery is lazy (was all 10 at open); menu detector reads cached photos only (was 10 downloads per food place) |
+| Cover photo (lists, cards, shelves, guides, venue directories) | `PlacePhotoLoader` via `PlacePhoto` URLs | A row or card coming on screen (plus the next 3 rows) | Shared endpoint `/places/photo-cached?place=<id>&w=<400\|800>`; direct Photos SKU only as fallback | Phone disk (`PhotoCache`) → server cache → Google | New: Apple-answered rows (search results, chips, Around me, venue directories) get photos before a tap; their Google id comes from the free id-only Text Search, kept for good |
+| Place Photo (card gallery, lightbox, menu) | `GooglePhotoLoader` | Every Google photo drawn | Photos SKU, per request | Disk 14 days (`PhotoCache`), in-flight dedupe, widths bucketed 400/800/1600 | Larger cached copy now serves smaller sizes; gallery is lazy (was all 10 at open); menu detector reads cached photos only (was 10 downloads per food place) |
 | Routes – transit | `GoogleTransitService` | Transit mode in directions | Routes Pro/Advanced | Disk 3 min | gated; 429 handled |
 | Routes – bike | `GoogleBicycleService` | Only when Apple has no bike route | Routes Essentials | Disk 15 min | gated; 429 handled |
 | Autocomplete / geocoding / driving / walking | — | — | **MapKit / Mapbox** (free / already paid) | — | no Google calls |
@@ -28,15 +29,23 @@ Every billed request asks `GoogleCallGate.spend(_:)` first. It refuses — and c
 to MapKit exactly as they do when Google is down — when:
 
 - a test is running (unit-test host or UI-test app). No override.
-- the build is **Debug** (Xcode runs, simulators) unless the scheme sets `KOVA_ENABLE_GOOGLE=1`.
+- the build is **Debug** (Xcode runs), or the app runs on **any simulator** (Release and OTA
+  builds there too), unless the scheme sets `KOVA_ENABLE_GOOGLE=1`. The photo endpoint counts as
+  Google here: a miss on the server is a Google call.
 - `KOVA_DISABLE_GOOGLE=1`, `-KovaDisableGoogle YES`, or any `-WaypointDebug…` flag is set.
 - Tower's `app_config` row `google` says `{"enabled": false}` (remote kill switch).
 - this device has used today's budget: `google.daily_budget` data calls (default **300**) or
-  `google.daily_photo_budget` photos (default **800**) — separate, so photos can't starve cards.
+  `google.daily_photo_budget` photos that missed the phone's cache (default **300**; a server
+  cache hit is handed back, so it doesn't count either), or `google.daily_lookup_budget` free
+  id-only lookups (default **600**) — separate, so photos can't starve cards.
 - that API (Places or Routes, separately) answered **429 RESOURCE_EXHAUSTED** in the last hour
   (console quota): it pauses for an hour instead of retrying into the wall.
 
-Tower row (`app_config`, key `google`): `{"enabled": true, "daily_budget": 300, "daily_photo_budget": 800}`.
+Tower row (`app_config`, key `google`):
+`{"enabled": true, "daily_budget": 300, "daily_photo_budget": 300, "daily_lookup_budget": 600, "photo_endpoint": true, "photo_direct_fallback": true, "photo_cache_days": 14}`.
+`photo_endpoint: false` skips the shared endpoint; `photo_direct_fallback: false` shows
+placeholders when the endpoint fails instead of buying from the phone; `photo_cache_days` is
+clamped to 1–30.
 A missing row, or a missing/zero/non-number budget, keeps the defaults and Google on.
 
 Cache hits never reach the gate. Transit is the one feature with no free fallback; it shows
@@ -62,11 +71,52 @@ run** — and every Debug launch on a simulator did the same.
 | Routes 429 / blocked | — | — | Bike: Apple routes as before. Transit: "Transit directions are paused right now. Try again later." Drive/walk: unaffected (Apple/Mapbox). |
 | Tests, UI tests, Debug/simulator runs | Same as "data budget used" for every Google call — the app is fully usable on Apple data. Set `KOVA_ENABLE_GOOGLE=1` in the scheme to test real Google on a Debug build. | | |
 
+## Cover photos (`PlacePhoto`, `PlacePhotoLoader`)
+
+Every list, card and shelf asks for a place's cover through a `kova-photo:` URL:
+
+- `kova-photo://place/<placeID>?w=400&photo=<name>` for a Google place (shelves, guides, nearby).
+- `kova-photo://match?name=…&lat=…&lng=…&w=400` for a row Apple answered. Its Google id is found
+  once with a Text Search whose mask is `places.id` (Google's free IDs Only SKU), restricted to a
+  ~280 m box around the row, and stored in `PlaceIDStore` (place ids may be kept indefinitely).
+  A row whose card was already opened reuses the card's match. "Nothing there" is kept a week.
+
+Loading, first answer wins:
+
+1. Phone cache at this width or larger, or the card's direct copy of the same photo. Free.
+2. `GET <SUPABASE_URL>/functions/v1/google/places/photo-cached?place=<id>&w=<400|800>` with the
+   anon key (`apikey`, `Authorization: Bearer`). Contract: kova-web `docs/photo-cache.md`. What the
+   app relies on: 200 with image bytes (redirects are followed); **204, or 404 with
+   `X-Kova-Photo: none`, means the place has no photo** (remembered, no fallback); a bare 404,
+   5xx, 429 or a network error is a failure. `X-Kova-Cache: hit` (or `X-Cache`/`CF-Cache-Status:
+   HIT`) hands the photo back to the day's budget. Three failures in a row, or one 429, rest the
+   endpoint for 10 minutes.
+3. Only on failure and only with `photo_direct_fallback`: Google directly. With no photo name
+   known, one Place Details call with mask `photos` (free IDs Only SKU) finds it.
+
+Only rows on screen ask: shelves are `LazyHStack`s (a plain `HStack` built, and so bought, every
+card), lists are `List`/`LazyVStack`, and the category and Around me lists start the next three
+rows' photos as a row appears (`GooglePhotoLoader.prefetch`). A place card shows its row's cover
+from the phone at once while its own photos load, without buying one.
+
 ## Caching limits (Google Maps Platform terms)
 
+**Read before shipping the shared photo cache.** The current Service Specific Terms (checked
+2026-11-28, §15.3 Places API) allow caching only latitude/longitude for up to 30 days, and place
+ids indefinitely (General Terms §3). Unlike the older terms, they give **no** caching allowance
+for other Places content, photos included. The old "up to 30 days for performance" clause is
+gone. So:
+
+- The phone's photo cache is kept at 14 days, capped at 30 by code, and expired files are now
+  deleted. Tower's `photo_cache_days` can shorten it (down to 1) if a stricter reading is wanted.
+- A server cache of photo bytes shared across users is the riskier part. The kova-web change keeps
+  photo TTL at 0 in its own policy for this reason. Settle this with the terms (or Google)
+  before relying on server hits. The app works either way: with no server cache every endpoint
+  request is a Google photo call, as it was from the phone.
+
+
 - Place IDs may be stored indefinitely.
-- Other Places content (details, photos) may be cached only temporarily for performance, at
-  most 30 days. Ours: details 6h fresh / 30-day offline retention, nearby 2h or 7d, photos
+- Other Places content (details, photos): see above. The 30-day figure was the old terms. Ours: details 6h fresh / 30-day offline retention, nearby 2h or 7d, photos
   14 days, menu-photo verdicts 30 days (our own derived booleans keyed by photo name).
 - Photo author attributions are kept with each cached photo and shown in the lightbox.
 
@@ -89,3 +139,21 @@ Development and testing: **before ≈ $40–60 per day of active development** (
 Inside the free caps, after this change the app is free up to roughly 160 monthly active
 users for Nearby (5k Pro) and ~11 for photos (1k), versus ~30 and ~5 before; the daily budget
 caps any single device at about $10/day worst case (300 Pro Nearby calls), typically under $1.
+
+## Expected photo calls per 1,000 users (this change)
+
+Assumed active day: ~40 covers come on screen (shelves, guides, search results, a directory),
+about half already on the phone from earlier days (14-day cache). That's ~20 endpoint requests
+per active user-day. A typical monthly user is active ~8 days.
+
+| Per 1,000 monthly users, per month | Requests | Google cost (list) |
+|---|---|---|
+| Endpoint requests (phone-cache misses) | ~160,000 | — |
+| Google photo calls, no server cache | ~160,000 | ~$1,100 |
+| Google photo calls, server cache at 65% hits | ~56,000 | ~$385 |
+| Id lookups (Text Search IDs Only, Details `photos` only) | ~40,000, once per new Apple row | $0 (free SKUs) |
+| Worst case per device per day | 300 photos | $2.10 |
+
+Before this change the search rows had no photos at all (that was the bug), so this is more photo
+traffic than build 82, not less. The savings over the pre-82 app come from fewer photos per
+screen and the caches. Simulators, Debug and tests: 0.

@@ -50,7 +50,8 @@ struct DiscoverSections: View {
             Section {
                 SectionHeader(title: "Trending Restaurants", showsChevron: true)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
+                    // Lazy: a card loads its photo only as it comes on screen, not the whole shelf at once.
+                    LazyHStack(spacing: 12) {
                         ForEach(Array(discover.trendingRestaurants.enumerated()), id: \.element.id) { index, place in
                             TrendingCard(
                                 rank: index + 1,
@@ -81,7 +82,8 @@ struct DiscoverSections: View {
             Array(places[$0..<min($0 + perPage, places.count)])
         }
         return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
+            // Lazy: a card loads its photo only as it comes on screen, not the whole shelf at once.
+            LazyHStack(spacing: 12) {
                 ForEach(Array(pages.enumerated()), id: \.offset) { _, page in
                     VStack(spacing: 0) {
                         ForEach(Array(page.enumerated()), id: \.element.id) { index, place in

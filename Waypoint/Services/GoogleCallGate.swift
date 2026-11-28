@@ -6,13 +6,15 @@ import Synchronization
 ///
 /// It says no when:
 /// - the process is a test run (unit-test host or UI-test app), always, with no override;
-/// - the build is a Debug build (Xcode runs, simulators) unless the scheme sets
-///   `KOVA_ENABLE_GOOGLE=1` — dev runs were most of the bill;
+/// - the build is a Debug build (Xcode runs) or the app is running on any simulator (Release and
+///   OTA builds included), unless the scheme sets `KOVA_ENABLE_GOOGLE=1` — dev runs were most of
+///   the bill;
 /// - `KOVA_DISABLE_GOOGLE=1`, `-KovaDisableGoogle YES`, or any `-WaypointDebug…` launch flag is set;
 /// - Tower's `google.enabled` is false (the remote kill switch);
 /// - this device has already spent today's budget for that kind of call (`google.daily_budget`
-///   for data calls, `google.daily_photo_budget` for photos — separate, so a day of browsing
-///   photos can't take place cards or transit away);
+///   for data calls, `google.daily_photo_budget` for photos, `google.daily_lookup_budget` for the
+///   free id-only lookups that find a list row's photo — separate, so a day of browsing photos
+///   can't take place cards or transit away);
 /// - that API (Places or Routes) answered 429 (a Cloud Console quota) within the last hour.
 ///
 /// A "no" throws `GooglePlacesError.disabled`, which every caller already treats like Google
@@ -22,32 +24,51 @@ import Synchronization
 enum GoogleCallGate {
     enum Kind: String, CaseIterable, Sendable {
         case textSearch, details, reviews, nearby, photo, transitRoute, bicycleRoute
+        /// The id-only Text Search and the photos-only Details call that find a photo for a list
+        /// row Apple answered (`PlacePhotoLoader`). Both are Google's free "IDs Only" SKUs; they
+        /// are gated (debug, simulator, kill switch) and capped only so a bug can't loop on them.
+        case photoLookup
 
         /// Which daily allowance this call draws on.
-        var bucket: Bucket { self == .photo ? .photos : .data }
+        var bucket: Bucket {
+            switch self {
+            case .photo: .photos
+            case .photoLookup: .lookups
+            default: .data
+            }
+        }
         /// Which Cloud Console API (and so which quota) it hits.
         var api: API {
             switch self {
             case .transitRoute, .bicycleRoute: .routes
-            case .textSearch, .details, .reviews, .nearby, .photo: .places
+            case .textSearch, .details, .reviews, .nearby, .photo, .photoLookup: .places
             }
         }
     }
 
-    enum Bucket: String, Sendable { case data, photos }
+    enum Bucket: String, CaseIterable, Sendable { case data, photos, lookups }
     enum API: String, Sendable { case places, routes }
 
     /// Data calls (details, nearby, routes) per device per local day when Tower doesn't say.
     /// A heavy real user opens ~15 cards and a few dozen shelf searches a day.
     static let defaultDailyBudget = 300
-    /// Photo requests per device per local day. A cold home screen in a new area is ~50.
-    static let defaultDailyPhotoBudget = 800
+    /// Photo requests per device per local day that missed every cache (the phone's, and the
+    /// shared server cache behind `/places/photo-cached`). A cold home screen in a new area is
+    /// ~50 and a long browse through search results and guides another ~100, so 300 keeps
+    /// photos on screen for normal use; a photo already on the phone never counts.
+    static let defaultDailyPhotoBudget = 300
+    /// Free id-only lookups per device per local day (two per Apple-answered row whose photo
+    /// isn't known yet). Not billed; only a backstop against a runaway loop.
+    static let defaultDailyLookupBudget = 600
 
     struct Environment: Sendable {
         var isRunningTests: Bool
         var isDebugBuild: Bool
         var forceEnabled: Bool
         var forceDisabled: Bool
+        /// Any simulator, whatever the build. Release and OTA builds installed on a simulator
+        /// (agents' screenshot runs) slipped past the Debug check and spent real money.
+        var isSimulator: Bool = false
 
         static var current: Environment {
             let env = ProcessInfo.processInfo.environment
@@ -56,6 +77,11 @@ enum GoogleCallGate {
             let debug = true
             #else
             let debug = false
+            #endif
+            #if targetEnvironment(simulator)
+            let simulator = true
+            #else
+            let simulator = false
             #endif
             let testing = NSClassFromString("XCTestCase") != nil
                 || env["XCTestConfigurationFilePath"] != nil
@@ -66,17 +92,24 @@ enum GoogleCallGate {
                 || UserDefaults.standard.bool(forKey: "KovaDisableGoogle")
                 || args.contains { $0.hasPrefix("-WaypointDebug") }
             return Environment(isRunningTests: testing, isDebugBuild: debug,
-                               forceEnabled: env["KOVA_ENABLE_GOOGLE"] == "1", forceDisabled: disabled)
+                               forceEnabled: env["KOVA_ENABLE_GOOGLE"] == "1", forceDisabled: disabled,
+                               isSimulator: simulator)
         }
     }
 
     private static let environment = Environment.current
 
+    /// Whether this process may ever make a Google call (tests, Debug, simulator and launch
+    /// flags; not the budget or kill switch). Lets callers skip work that only leads to one.
+    static var environmentAllowsGoogle: Bool {
+        allows(environment: environment, config: RemoteConfig.GoogleSpend(), usedToday: 0)
+    }
+
     /// Pure decision, for tests.
     static func allows(environment: Environment, config: RemoteConfig.GoogleSpend,
                        bucket: Bucket = .data, usedToday: Int) -> Bool {
         if environment.isRunningTests || environment.forceDisabled { return false }
-        if environment.isDebugBuild && !environment.forceEnabled { return false }
+        if (environment.isDebugBuild || environment.isSimulator) && !environment.forceEnabled { return false }
         guard config.enabled else { return false }
         return usedToday < config.budget(for: bucket)
     }
@@ -99,6 +132,15 @@ enum GoogleCallGate {
                 Logger.googleGate.notice("Daily Google \(bucket.rawValue, privacy: .public) budget reached (\(used, privacy: .public)); using free fallbacks")
             }
             throw GooglePlacesError.disabled
+        }
+    }
+
+    /// Gives back one call of today's budget: the request was answered from a cache after all
+    /// (the shared server cache said HIT), or it never reached Google. Never below zero, and a
+    /// refund that lands after midnight is dropped rather than eating into the new day.
+    static func refund(_ kind: Kind) {
+        counters.withLock { state in
+            state[kind.bucket, default: Counter()].refund(on: today(), bucket: kind.bucket)
         }
     }
 
@@ -144,11 +186,16 @@ enum GoogleCallGate {
             UserDefaults.standard.set(day, forKey: GoogleCallGate.dayKey(bucket))
             UserDefaults.standard.set(count, forKey: GoogleCallGate.countKey(bucket))
         }
+        mutating func refund(on d: String, bucket: Bucket) {
+            guard d == day, count > 0 else { return }
+            count -= 1
+            UserDefaults.standard.set(count, forKey: GoogleCallGate.countKey(bucket))
+        }
     }
 
     private static func dayKey(_ b: Bucket) -> String { "googleCallGate.day.\(b.rawValue)" }
     private static func countKey(_ b: Bucket) -> String { "googleCallGate.count.\(b.rawValue)" }
-    private static let counters = Mutex<[Bucket: Counter]>(Dictionary(uniqueKeysWithValues: [Bucket.data, .photos].map {
+    private static let counters = Mutex<[Bucket: Counter]>(Dictionary(uniqueKeysWithValues: Bucket.allCases.map {
         ($0, Counter(day: UserDefaults.standard.string(forKey: dayKey($0)) ?? "",
                      count: UserDefaults.standard.integer(forKey: countKey($0))))
     }))

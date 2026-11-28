@@ -73,8 +73,9 @@ final class SearchViewModel {
     private let categorySearch: @MainActor ([String], CLLocationCoordinate2D) async throws -> [DetailedPlace]
 
     func photoURL(forCategoryResult place: DetailedPlace, maxWidthPx: Int = 200) -> URL? {
-        guard let photo = place.photos?.first else { return nil }
-        return placesService.photoURL(photoName: photo.name, maxWidthPx: maxWidthPx)
+        // Category results mostly come from Apple, with no Google photo: `PlacePhoto` matches
+        // them to their Google place, so the row shows its photo without being tapped.
+        PlacePhoto.url(for: place, maxWidthPx: maxWidthPx)
     }
 
     /// The next few photos after the thumbnail, for the strip under each result — Google Maps'

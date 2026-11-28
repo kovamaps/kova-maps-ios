@@ -14,6 +14,8 @@ enum GooglePhotoLoader {
     /// A copy at a larger width serves a smaller request too: a photo opened full screen
     /// doesn't have to be bought again for its thumbnail.
     static func cached(_ url: URL) async -> UIImage? {
+        // A place's cover photo (`PlacePhoto`): the shared cached endpoint's own cache keys.
+        if url.scheme == PlacePhoto.scheme { return await PlacePhotoLoader.shared.cached(url) }
         for candidate in [url] + largerVariants(of: url) {
             if let image = await PhotoCache.shared.image(for: candidate) { return image }
         }
@@ -22,6 +24,7 @@ enum GooglePhotoLoader {
 
     /// The photo, from the cache or the network, decoded and ready to draw.
     static func image(at url: URL) async -> UIImage? {
+        if url.scheme == PlacePhoto.scheme { return await PlacePhotoLoader.shared.load(url) }
         if let cached = await cached(url) { return cached }
         return try? await inFlight.run(url.absoluteString) {
             if let cached = await cached(url) { return cached }
@@ -44,6 +47,23 @@ enum GooglePhotoLoader {
             return ready
         }
     }
+
+    /// Starts loading the photos of the next few rows, so they are ready when scrolled to.
+    /// Only rows about to come on screen: never a whole list.
+    static func prefetch<Item>(_ items: [Item], after index: Int, url: (Item) -> URL?) {
+        for target in prefetchTargets(items, after: index, url: url) {
+            Task(priority: .utility) { _ = await image(at: target) }
+        }
+    }
+
+    /// The photos of the `prefetchAhead` rows after `index`: what `prefetch` loads.
+    static func prefetchTargets<Item>(_ items: [Item], after index: Int, url: (Item) -> URL?) -> [URL] {
+        guard index >= 0 else { return [] }
+        return items.dropFirst(index + 1).prefix(prefetchAhead).compactMap(url)
+    }
+
+    /// Rows past the one on screen whose photos are fetched ahead of time.
+    static let prefetchAhead = 3
 
     /// The same photo at the bucket widths above this one (see `GooglePlacesService.photoWidth`).
     static func largerVariants(of url: URL) -> [URL] {
