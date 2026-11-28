@@ -146,6 +146,33 @@ SOURCES = {
     "fl_osceola": layer("fl_osceola",
         "https://services6.arcgis.com/9zKHLCgIwu2HFA5O/arcgis/rest/services/School_Speed_Camera_Locations___Sheet1/FeatureServer/0",
         "speed", lambda a: a["SCHOOL"], texts=("SCHOOL",)),
+    # Seattle SDOT Automatic Traffic Safety Cameras (active view): red-light, school-zone and
+    # full-time speed, transit-lane cameras. Block-the-box cameras have no kind and are left out.
+    "wa_seattle": layer("wa_seattle",
+        "https://services.arcgis.com/ZOyb2t4B0UYuYNYH/arcgis/rest/services/Automatic_Traffic_Safety_Cameras_(ATSC)_view/FeatureServer/0",
+        lambda a: {"Red Light": "red_light", "Fixed School Zone": "speed", "Full-Time Speed": "speed",
+                   "Transit Lane": "bus_lane"}.get(a.get("Camera_Type")),
+        lambda a: a["SPD_Camera_Name"], texts=("SPD_Camera_Name",)),
+    # Bellevue WA Transportation speed safety cameras (only those issuing citations).
+    "wa_bellevue": layer("wa_bellevue",
+        "https://services1.arcgis.com/EYzEZbDhXZjURPbP/arcgis/rest/services/Speed_Safety_Cameras/FeatureServer/0",
+        "speed", lambda a: a["ClosestIntersection"], mph=lambda a: a.get("SpeedLimit"),
+        keep=lambda a: a.get("OperationalStatus") == "Issuing Citations"),
+    # City of New Orleans traffic safety cameras (red-light, school-zone and other speed).
+    "la_new_orleans": layer("la_new_orleans",
+        "https://services.arcgis.com/VhMjCzR3cIjEkh7L/arcgis/rest/services/Traffic_Safety_Cameras_for_Orleans_Parish/FeatureServer/0",
+        lambda a: "red_light" if a.get("FUNCTION_") == "Red Light Camera" else "speed",
+        lambda a: a["CAMLOC"], texts=("DIR",), mph=lambda a: a.get("CSL")),
+    # City of Boulder CO red-light cameras.
+    "co_boulder": layer("co_boulder",
+        "https://services.arcgis.com/ePKBjXrBZ2vEEgWd/arcgis/rest/services/Red_Light_Cameras_PUBLIC_VIEW/FeatureServer/0",
+        "red_light", lambda a: a["Location"], texts=("Location",)),
+    # Town of Hamden CT automated traffic enforcement safety devices (town GIS). The layer has no
+    # type: school-zone and mid-block sites are speed cameras, intersection ones red-light.
+    "ct_hamden": layer("ct_hamden",
+        "https://services7.arcgis.com/5UWZI2tAQt1CsRiC/arcgis/rest/services/Automated_Traffic_Enforcement_Safety_Devices_(ATESD)/FeatureServer/0",
+        lambda a: "red_light" if "@" in a["Location"] and "School" not in a["Location"] else "speed",
+        lambda a: a["Location"]),
 }
 
 def upload(source, rows):
