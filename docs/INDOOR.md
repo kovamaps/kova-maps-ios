@@ -115,16 +115,20 @@ The world is cut into cells of 0.006 degrees (about 660 m):
 Where a cell comes from, in order:
 
 1. Memory.
-2. Disk cache, if younger than 14 days.
+2. The cell's saved snapshot (`Caches/IndoorMaps/<row>_<column>.snapshot`), if current: one file
+   per cell, a metadata line (`{"v":1,"landside":…,"expires":…,"build":…}`) then the Overpass
+   JSON, written atomically, so a relaunch reads exactly what was last drawn. A snapshot from
+   another build is stale. Files from before snapshots (`<row>_<column>[_L].json`) are read only
+   as a stale fallback (the newer of the two).
 3. Bundled in the app: `Resources/IndoorVenues/indoor_<row>_<column>.json`, the core only
    (New York metro and MCO, picked by `Scripts/indoor_bundle_core.py`). Cells the build found
    empty are not files: they are listed in `Resources/IndoorEmptyCells.json`
    (`{"built": "YYYY-MM-DD", "cells": ["row_column", "row_column/i", ...]}`). A plain entry
    answers as an empty airport-query cell; `/i` means only the indoor query was asked (outside
    the core), so at an airport Overpass is still asked for the surroundings.
-4. A stale disk copy (older than 14 days, or saved by an earlier build: a new build marks saved
-   cells stale instead of deleting them). It is drawn, offline too, while a fresh copy is fetched;
-   if that fails the stale copy stays and is tried again after 60 s.
+4. A stale snapshot (past its 14 days, or saved by another build). It is drawn, offline too,
+   while a fresh copy is fetched; each failed refresh is one round of requests, after which the
+   copy stays and is tried again after 60 s (or after the 10-minute cooldown when R2 said 404).
 5. R2: `https://tiles.kovamaps.com/indoor/v1/indoor_<row>_<column>.json`, every cell in
    `IndoorCells/`, published by `supabase/imports/publish_indoor.py` (uploads only changed files,
    never deletes). A 404 is authoritative: no Pages, and the cell isn't asked about for 10 minutes.
@@ -132,18 +136,25 @@ Where a cell comes from, in order:
    `indoor-plans.yml` job in the `waypoint-site` repo with the old query (no landside, no mall
    outlines, old floor fixes). Builds up to 4 read only this one; keep it. Asked 1.5 s after R2,
    or at once if R2 fails. Its copy is drawn straight away but is provisional: if R2 answers
-   within the deadline, R2's copy replaces it in memory and on disk; if not, it is saved already
-   stale, so it is fetched again on the next visit and launch.
+   within the deadline, R2's copy replaces it in memory and on disk; if R2 says 404, the copy is
+   removed before Overpass is asked; if R2 doesn't answer, it is saved already stale (a landside
+   upgrade of it too), so R2 is asked again after 60 s and on the next launch. While provisional,
+   the cell doesn't count as loaded: other callers join its operation. A Pages copy never replaces
+   a real stale copy already on screen.
 7. Public Overpass servers, as a last resort (they time out under load).
 
 R2 and Pages share one 6 s deadline on a monotonic clock that cancels both requests (a
-trickling response can't outlast it). If both fail, Overpass is asked at once.
+trickling response can't outlast it). If both fail, Overpass is asked at once. A neighbour's
+deadline and hedge start only once it has one of the three neighbour slots.
 
 **Manifest.** `publish_indoor.py` uploads `indoor/v1/index.json` last
-(`{"version": 1, "cells": {"row_column": hasElements}}`). The app reads it from disk, fetches it
-about once a day in the background, and never asks R2 about a cell missing from it; an empty
-cell is not fetched as a neighbour. Until a manifest is on hand, each cell is asked and 404s are
-remembered for 10 minutes.
+(`{"version": 1, "cells": {"row_column": hasElements}}`), built from what is on R2 (including
+cells kept there that the checkout no longer has). The app reads it from disk, fetches it about
+once a day in the background, and never asks R2 about a cell missing from it; an empty cell is not
+fetched as a neighbour. Another version is ignored. Past its 24 hours (a refresh failed or is
+still running) it says nothing: every cell is asked, and it never confirms an empty-cell check.
+When a refresh answers a cell around the camera differently, that cell is loaded again. Without
+a manifest, each cell is asked and 404s are remembered for 10 minutes.
 
 **Empty-cell recheck.** An indexed empty cell is drawn empty at once, then checked against R2
 (R2 only) 30 days after the later of its last check (`Caches/IndoorMapsChecked/row_column`, kept
@@ -154,7 +165,10 @@ cancelled request leaves it due (retried after 60 s).
 
 **One operation per cell.** Every fetch of a cell (camera, neighbour, recheck) runs as one shared
 operation registered before anything suspends; endpoint requests only return data, and the
-operation saves and draws its winner once, so memory and disk always match.
+operation saves and draws its winner once, so memory and disk always match. Waiting is
+cancellable; an operation nobody waits for any more is cancelled and leaves the registry.
+Settling again in the same cell re-checks it (a copy gone stale, a recheck come due), joining any
+operation already running.
 
 `IndoorCells/` (repo root) is the source of truth for every built cell: `fetch_indoor_venues.py`,
 `indoor_enrich.py` and `indoor_prune.py` write there, then `indoor_bundle_core.py` refreshes the

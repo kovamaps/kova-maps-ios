@@ -25,18 +25,17 @@ class BundleCoreTests(unittest.TestCase):
         index = json.loads(core.EMPTY.read_text())
         self.assertEqual(index["cells"], empty)
         self.assertRegex(index["built"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertEqual(index["built"], core.built_date(), "the last IndoorCells/ commit, in UTC")
 
-    def test_manifest_lists_every_cell_with_a_non_empty_flag(self):
+    def test_manifest_lists_every_published_cell_with_a_non_empty_flag(self):
         sys.path.insert(0, str(core.ROOT / "supabase/imports"))
         import publish_indoor
-        with tempfile.TemporaryDirectory() as tmp:
-            src = pathlib.Path(tmp)
-            (src / "indoor_1_2.json").write_text(json.dumps({"elements": [{"type": "node", "id": 1}]}))
-            (src / "indoor_3_-4.json").write_text(json.dumps({"landside": True, "elements": []}))
-            (src / "notes.json").write_text("{}")
-            manifest = json.loads(publish_indoor.manifest(sorted(src.glob("indoor_*.json"))))
-            self.assertEqual(manifest["cells"], {"1_2": True, "3_-4": False})
-
+        self.assertTrue(publish_indoor.has_elements(b'{"elements":[{"type":"node","id":1}]}'))
+        self.assertFalse(publish_indoor.has_elements(b'{"landside":true,"elements":[]}'))
+        # A key kept on R2 but gone from the checkout is listed too; other keys aren't.
+        published = {"indoor_1_2.json": True, "indoor_3_-4.json": False, "indoor_9_9.json": True, "index.json": True}
+        manifest = json.loads(publish_indoor.manifest(published))
+        self.assertEqual(manifest, {"version": 1, "cells": {"1_2": True, "3_-4": False, "9_9": True}})
 
 if __name__ == "__main__":
     unittest.main()

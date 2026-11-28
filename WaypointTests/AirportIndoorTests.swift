@@ -608,7 +608,7 @@ final class IndoorLandsideLoadingTests: XCTestCase {
 
     override func tearDown() {
         IndoorMapService.cacheDirectoryOverride = nil
-        IndoorMapService.usesManifest = true
+        IndoorMapService.usesManifest = false
         try? FileManager.default.removeItem(at: cacheFolder)
         super.tearDown()
     }
@@ -813,7 +813,7 @@ final class IndoorOfflineNeighbourTests: XCTestCase {
 
     override func tearDown() {
         IndoorMapService.cacheDirectoryOverride = nil
-        IndoorMapService.usesManifest = true
+        IndoorMapService.usesManifest = false
         try? FileManager.default.removeItem(at: cacheFolder)
         super.tearDown()
     }
@@ -1033,7 +1033,7 @@ final class AirportPlanOwnershipTests: XCTestCase {
 
     override func tearDown() {
         IndoorMapService.cacheDirectoryOverride = nil
-        IndoorMapService.usesManifest = true
+        IndoorMapService.usesManifest = false
         try? FileManager.default.removeItem(at: cacheFolder)
         super.tearDown()
     }

@@ -13,7 +13,7 @@ names go in `IndoorEmptyCells.json` (`{"built": date, "cells": [...]}`), a sorte
 Overpass for them again. `built` is the date of the last commit to IndoorCells/: the app first
 asks R2 about an indexed cell 30 days after it.
 """
-import json, pathlib, re, shutil, subprocess
+import datetime, json, pathlib, re, shutil, subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "IndoorCells"
@@ -53,10 +53,11 @@ def plan(src=SRC):
     return core, sorted(empty)
 
 def built_date():
-    """The last commit to IndoorCells/, as YYYY-MM-DD (the same on every checkout)."""
-    out = subprocess.run(["git", "log", "-1", "--format=%cs", "--", str(SRC)], cwd=ROOT,
+    """The last commit to IndoorCells/, as a UTC YYYY-MM-DD (the same on every checkout and machine)."""
+    out = subprocess.run(["git", "log", "-1", "--format=%ct", "--", str(SRC)], cwd=ROOT,
                          capture_output=True, text=True).stdout.strip()
-    return out or None
+    if not out: return None
+    return datetime.datetime.fromtimestamp(int(out), datetime.timezone.utc).strftime("%Y-%m-%d")
 
 def index_json(empty, built):
     return json.dumps({"built": built, "cells": empty}, separators=(",", ":")) + "\n"
