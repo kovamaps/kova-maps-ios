@@ -43,6 +43,14 @@ final class DirectionsViewModel {
         /// Waypoint navigates every mode but a ride, which the provider's driver navigates.
         var startsNavigation: Bool { self != .ride }
 
+        /// The mode a saved trip resumes in. A trip is only ever saved once navigation starts, so
+        /// a stored `ride` can only be corrupt and resumes as a drive; so do records older than
+        /// the field, which were all drives.
+        static func restoring(_ rawValue: String?) -> Mode {
+            guard let mode = rawValue.flatMap(Mode.init(rawValue:)), mode.startsNavigation else { return .automobile }
+            return mode
+        }
+
         /// Driving and cycling both travel roads at speed, so they get the tilted, speed-linked
         /// follow camera. Walking and transit get the flat overhead view instead.
         var usesRoadCamera: Bool { self == .automobile || self == .cycling }
@@ -111,7 +119,8 @@ final class DirectionsViewModel {
         let coordinate = destination.location.coordinate
         return RideRequest(
             pickup: .currentLocation,
-            dropoff: RidePlace(coordinate: coordinate, name: destination.name, address: destination.address?.fullAddress)
+            dropoff: RidePlace(coordinate: coordinate, name: destination.name, address: destination.address?.fullAddress,
+                               countryCode: destination.addressRepresentations?.region?.identifier)
         )
     }
 
@@ -119,7 +128,9 @@ final class DirectionsViewModel {
     /// driver's choice of roads: none of the card's stops, times or avoidances reach the provider,
     /// so they don't shape the time and distance shown either.
     private var routesForRide: Bool { mode == .ride }
-    private var routedStops: [RouteStop] { routesForRide ? [] : stops }
+    /// The stops the drawn route goes through, and so the ones the map pins: none in Ride.
+    /// `stops` itself is kept, so switching back to Drive brings them straight back.
+    var routedStops: [RouteStop] { routesForRide ? [] : stops }
     private var routedDeparture: Date? { routesForRide ? nil : departureDate }
     private var routedArrival: Date? { routesForRide ? nil : arrivalDate }
 
@@ -141,7 +152,7 @@ final class DirectionsViewModel {
     /// Routes recently shown, so flipping Drive → Walk → Drive (or toggling an avoid option back)
     /// puts the line straight back up — traffic colours included — instead of blanking the map
     /// and asking MapKit again. Two minutes, because traffic moves on.
-    private struct RouteCacheKey: Hashable {
+    struct RouteCacheKey: Hashable {
         let mode: Mode
         let points: [Double]
         let flags: [Bool]
@@ -150,7 +161,8 @@ final class DirectionsViewModel {
     private var routeCache: [RouteCacheKey: (storedAt: Date, options: [RouteOption], selected: RouteOption.ID?)] = [:]
     private let routeCacheLifetime: TimeInterval = 120
 
-    private var routeCacheKey: RouteCacheKey? {
+    /// Internal for tests: a ride's key must not change with stops, times or avoidances.
+    var routeCacheKey: RouteCacheKey? {
         guard let destination, let origin else { return nil }
         // Three decimals of origin (~100m): a few seconds of walking is still the same trip.
         func round(_ value: Double, _ places: Double) -> Double { (value * places).rounded() / places }
@@ -178,9 +190,9 @@ final class DirectionsViewModel {
     private let bicycleService = BicycleRoutesService()
 
     func start(destination: MKMapItem, from origin: CLLocation?) {
-        // A new trip opens on Drive rather than wherever the last one ended: Ride is a
-        // hand-off to another app, not a way to travel the card should open on.
-        if mode == .ride, self.destination == nil { mode = .automobile }
+        // Ride is a hand-off to another app, not a way a trip opens: not a new one, and not one
+        // that replaces the destination mid-preview (from Siri, a widget or a search).
+        if mode == .ride { mode = .automobile }
         self.destination = destination
         self.origin = origin
         scheduleCalculation()
@@ -204,6 +216,9 @@ final class DirectionsViewModel {
         selectedRouteID = nil
         errorMessage = nil
         onRoutesChanged?([], nil)
+        // A closed card doesn't stay on Ride: whatever opens next (a Siri request, a resumed
+        // drive) must not be read as a ride.
+        if mode == .ride { mode = .automobile }
     }
 
     func addStop(_ item: MKMapItem) {

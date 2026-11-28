@@ -4,9 +4,15 @@ import SwiftUI
 struct DirectionsCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    /// Read so the Ride rows are redrawn on returning to the app, in case Uber or Lyft was
-    /// installed or removed meanwhile.
+    /// Watched so the Ride rows are checked again on returning to the app, in case Uber or Lyft
+    /// was installed or removed meanwhile.
     @Environment(\.scenePhase) private var scenePhase
+    /// Which ride apps are installed, asked of `canOpenURL` on appearing and on each return to
+    /// the foreground rather than on every redraw.
+    @State private var installedRideApps: Set<RideProvider> = []
+    /// The ride row that didn't open (app link and its universal link, or the App Store page),
+    /// for the Try Again alert.
+    @State private var failedRide: RideLink?
     @Bindable var viewModel: DirectionsViewModel
     /// Read (not written) so the card knows whether it's been pulled to full height: at rest it
     /// pages through routes one at a time, expanded it lists them all, like Apple Maps.
@@ -54,7 +60,9 @@ struct DirectionsCard: View {
             // top off — which is how the mode picker ended up jammed under the grabber with the
             // title, Options and close button pushed off screen entirely.
             if !isCollapsed {
-                if isExpanded || dynamicTypeSize.isAccessibilitySize {
+                // Ride scrolls at rest too: its rows come first so both fit the resting height on
+                // the smallest phones, and the editor and notes below them may not.
+                if scrollsAtRest {
                     ScrollView {
                         contentStack
                     }
@@ -65,7 +73,7 @@ struct DirectionsCard: View {
                 }
             }
         }
-        .fixedSize(horizontal: false, vertical: !isExpanded && !dynamicTypeSize.isAccessibilitySize)
+        .fixedSize(horizontal: false, vertical: !scrollsAtRest)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.mode)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.selectedRouteID)
         .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: viewModel.isCalculating)
@@ -75,11 +83,34 @@ struct DirectionsCard: View {
         .onChange(of: dynamicTypeSize, initial: true) { _, size in
             if size.isAccessibilitySize { detent = .large }
         }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active { refreshInstalledRideApps() }
+        }
+        .alert(
+            "Couldn't open \(failedRide?.provider.name ?? "the ride app")",
+            isPresented: Binding(get: { failedRide != nil }, set: { if !$0 { failedRide = nil } }),
+            presenting: failedRide
+        ) { link in
+            Button("Try Again") { openRide(link) }
+            Button("Cancel", role: .cancel) { }
+        } message: { link in
+            Text(link.opensApp
+                 ? "The \(link.provider.name) app didn't open. Try again, or open \(link.provider.name) yourself."
+                 : "The App Store didn't open. Check your connection and try again.")
+        }
+    }
+
+    private var scrollsAtRest: Bool {
+        isExpanded || dynamicTypeSize.isAccessibilitySize || viewModel.mode == .ride
     }
 
     private var contentStack: some View {
         VStack(spacing: 12) {
             modePicker
+            if viewModel.mode == .ride {
+                // First, under the modes, so both rows sit within the resting height.
+                rideList
+            }
             endpointsCard
             optimizeStopsRow
             if showsTiming, viewModel.mode != .ride {
@@ -109,23 +140,23 @@ struct DirectionsCard: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
-            if viewModel.mode == .ride {
-                rideList
-            } else if viewModel.isCalculating {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 20)
-            } else if let errorMessage = viewModel.errorMessage {
-                errorView(errorMessage)
-            } else if !viewModel.routeOptions.isEmpty {
-                if isExpanded {
-                    if viewModel.mode == .transit {
-                        transitList
+            if viewModel.mode != .ride {
+                if viewModel.isCalculating {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 20)
+                } else if let errorMessage = viewModel.errorMessage {
+                    errorView(errorMessage)
+                } else if !viewModel.routeOptions.isEmpty {
+                    if isExpanded {
+                        if viewModel.mode == .transit {
+                            transitList
+                        } else {
+                            routeList
+                        }
                     } else {
-                        routeList
+                        pagedRoutes
                     }
-                } else {
-                    pagedRoutes
                 }
             }
         }
@@ -139,11 +170,17 @@ struct DirectionsCard: View {
     /// Apple Maps keeps pinned whether the directions card is collapsed or expanded.
     private var header: some View {
         HStack(spacing: 12) {
-            ShareLink(item: shareSummary) {
-                headerCircleIcon("square.and.arrow.up")
+            // Nothing about a ride is Waypoint's to share or set, so Ride has neither Share nor
+            // Options, as in the Mapbox edition; a same-size gap keeps the title centred.
+            if viewModel.mode == .ride {
+                Color.clear.frame(width: 44, height: 44).accessibilityHidden(true)
+            } else {
+                ShareLink(item: shareSummary) {
+                    headerCircleIcon("square.and.arrow.up")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Share directions")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Share directions")
 
             Spacer(minLength: 0)
 
@@ -267,7 +304,9 @@ struct DirectionsCard: View {
                     isPlaceholder: false
                 )
                 
-                ForEach(Array(viewModel.stops.enumerated()), id: \.element.id) { index, stop in
+                // A ride link has one drop-off, so stops can't be seen or edited in Ride. They're
+                // kept, and come back with Drive.
+                ForEach(Array(viewModel.routedStops.enumerated()), id: \.element.id) { index, stop in
                     Divider().padding(.leading, 44)
                     endpointRow(
                         symbol: "mappin.circle.fill",
@@ -484,21 +523,33 @@ struct DirectionsCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 4)
         }
-        .padding(.bottom, 14)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("rideList")
     }
 
     private var rideLinks: [RideLink] {
-        _ = scenePhase
         guard let request = viewModel.rideRequest else { return [] }
-        return RideLinkBuilder.links(for: request) { UIApplication.shared.canOpenURL($0) }
+        return RideLinkBuilder.links(for: request, installed: installedRideApps)
+    }
+
+    private func refreshInstalledRideApps() {
+        installedRideApps = RideLinkBuilder.installedProviders { UIApplication.shared.canOpenURL($0) }
+    }
+
+    /// Opens the row's app (or its App Store page), and says so with a Try Again if it didn't.
+    private func openRide(_ link: RideLink) {
+        Task {
+            if await RideLinkBuilder.open(link, using: { await UIApplication.shared.open($0) }) == nil {
+                Haptics.warning()
+                failedRide = link
+            }
+        }
     }
 
     private func rideRow(_ link: RideLink) -> some View {
         Button {
             Haptics.tap()
-            Task { await RideLinkBuilder.open(link) { await UIApplication.shared.open($0) } }
+            openRide(link)
         } label: {
             HStack(spacing: 12) {
                 Text(String(link.provider.name.prefix(1)))
@@ -511,19 +562,20 @@ struct DirectionsCard: View {
                     Text(link.provider.name)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text(link.opensApp ? "Pickup at your location" : "Not installed · opens \(link.provider.webName)")
+                    Text(link.opensApp ? "Pickup at your location" : "Not installed · Get \(link.provider.name)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
                 Spacer(minLength: 8)
-                // App Store-style pill: "Open" for the app, "Website" without it.
-                Text(link.opensApp ? "Open" : "Website")
+                // App Store-style pill: "Open" for the app, "Get" without it.
+                Text(link.actionTitle)
                     .font(.subheadline.weight(.bold))
                     .foregroundStyle(.blue)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 6)
                     .background(Color(.tertiarySystemFill), in: Capsule())
+                    .fixedSize()
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
@@ -531,10 +583,10 @@ struct DirectionsCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(link.actionTitle)
+        .accessibilityLabel(link.accessibilityTitle)
         .accessibilityHint(link.opensApp
             ? "Opens \(link.provider.name) with pickup at your location and drop-off at \(viewModel.destinationTitle)"
-            : "\(link.provider.name) isn't installed. Opens its website with the trip filled in")
+            : "\(link.provider.name) isn't installed. Opens its App Store page")
         .accessibilityAddTraits(.isLink)
         .accessibilityIdentifier("ride-\(link.provider.rawValue)")
     }

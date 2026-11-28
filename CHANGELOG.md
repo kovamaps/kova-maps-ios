@@ -6,7 +6,7 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 
 ### Ride tab — November 28, 2026
 
-- Directions has a Ride tab, as in Apple Maps: Uber and Lyft each get a row that opens the app with pickup at your location and drop-off at the destination, or the provider's website when the app isn't installed. The tab shows the drive time and distance, never a price: Uber's price API needs Uber's approval and forbids comparisons, and Lyft's API is closed. Stops, leave times and avoid settings aren't sent to ride apps.
+- Directions has a Ride tab, as in Apple Maps: a row for Uber, and for Lyft on trips in the US and Canada. With the app installed, Open starts it with pickup at your location and drop-off at the destination; without it, Get opens its App Store page and sends nothing about the trip (neither provider has a web booking page a link can fill in). If the app doesn't open, the card says so and offers Try Again. The tab shows the drive time and distance, never a price: Uber's price API needs Uber's approval and forbids comparisons, and Lyft's API is closed. Stops, leave times and avoid settings aren't sent to ride apps; stops are hidden in Ride and come back with Drive, and Ride has no Share or Options. Ride is never the mode a trip opens or resumes on.
 
 ### Category results — October 30, 2026
 

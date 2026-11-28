@@ -10,6 +10,11 @@ import Foundation
 /// approval, and its terms forbid using them to compare against other services, which is exactly
 /// what a Ride tab does. Lyft's public API is closed to new developers. So the card shows only what
 /// Waypoint worked out itself (the drive time and distance), labelled as such, and never a price.
+///
+/// Why "Get" rather than a website when the app is missing: neither provider has a web booking
+/// page a link can fill in. Uber's `m.uber.com` links and Lyft's `ride.lyft.com/u` both end on a
+/// "download the app" page (Uber's by way of an attribution redirect that is handed the
+/// destination), so a row without the app goes straight to the App Store and sends no trip.
 enum RideProvider: String, CaseIterable, Identifiable, Sendable {
     case uber, lyft
 
@@ -26,12 +31,29 @@ enum RideProvider: String, CaseIterable, Identifiable, Sendable {
     /// `LSApplicationQueriesSchemes` in Info.plist, or `canOpenURL` always says no.
     var appScheme: String { rawValue }
 
-    /// Shown on the row when the app isn't installed and the link opens the provider's website.
-    var webName: String {
+    /// The app's App Store page, for a phone without it. Carries nothing about the trip.
+    var appStoreURL: URL {
         switch self {
-        case .uber: "m.uber.com"
-        case .lyft: "ride.lyft.com"
+        case .uber: URL(string: "https://apps.apple.com/app/id368677368")!
+        case .lyft: URL(string: "https://apps.apple.com/app/id529379082")!
         }
+    }
+
+    /// ISO 3166 country codes the provider takes rides in, or nil for "nearly everywhere". Lyft
+    /// runs in the United States and Canada only; Uber's list is too long and changes too often
+    /// to keep here, and its app says so itself where it doesn't operate.
+    var countries: Set<String>? {
+        switch self {
+        case .uber: nil
+        case .lyft: ["US", "CA"]
+        }
+    }
+
+    /// Whether to offer the provider for a drop-off in `countryCode`. An unknown country (a
+    /// pin in the sea, or a place MapKit couldn't place) gets every provider rather than none.
+    func serves(countryCode: String?) -> Bool {
+        guard let countries, let code = countryCode?.uppercased(), !code.isEmpty else { return true }
+        return countries.contains(code)
     }
 }
 
@@ -39,20 +61,26 @@ enum RideProvider: String, CaseIterable, Identifiable, Sendable {
 struct RidePlace: Equatable, Sendable {
     var latitude: Double
     var longitude: Double
-    /// What the provider shows as the stop's title, e.g. "Empire State Building".
+    /// What the provider shows as the stop's title, e.g. "Empire State Building", or the label a
+    /// saved place was given.
     var name: String?
     /// One line of address under the title.
     var address: String?
+    /// ISO 3166 code of the country the place is in, when known. Decides which providers are
+    /// offered; never sent.
+    var countryCode: String?
 
-    init(latitude: Double, longitude: Double, name: String? = nil, address: String? = nil) {
+    init(latitude: Double, longitude: Double, name: String? = nil, address: String? = nil, countryCode: String? = nil) {
         self.latitude = latitude
         self.longitude = longitude
         self.name = name
         self.address = address
+        self.countryCode = countryCode
     }
 
-    init(coordinate: CLLocationCoordinate2D, name: String? = nil, address: String? = nil) {
-        self.init(latitude: coordinate.latitude, longitude: coordinate.longitude, name: name, address: address)
+    init(coordinate: CLLocationCoordinate2D, name: String? = nil, address: String? = nil, countryCode: String? = nil) {
+        self.init(latitude: coordinate.latitude, longitude: coordinate.longitude, name: name, address: address,
+                  countryCode: countryCode)
     }
 
     var isValid: Bool {
@@ -75,19 +103,24 @@ struct RideRequest: Equatable, Sendable {
     var dropoff: RidePlace
 }
 
-/// How a provider row opens: straight into the app when it's installed, otherwise its website.
+/// How a provider row opens: straight into the installed app with the trip filled in, or the
+/// App Store page when it isn't installed.
 struct RideLink: Equatable, Sendable {
     let provider: RideProvider
     /// The link the row opens first.
     let url: URL
-    /// Tried if opening `url` fails (the app was removed after the row was drawn, say). nil when
-    /// `url` is already the website.
+    /// Tried if opening `url` fails: the provider's universal link, which iOS hands to the app
+    /// itself (the app was updated or its scheme refused, say). nil for an App Store row.
     let fallbackURL: URL?
-    /// True when `url` goes to the installed app rather than a website.
+    /// True when `url` goes to the installed app; false when it's the App Store page.
     let opensApp: Bool
 
-    var actionTitle: String {
-        opensApp ? "Open in \(provider.name)" : "Open \(provider.webName)"
+    /// The row's short button: "Open" or "Get", as on the App Store.
+    var actionTitle: String { opensApp ? "Open" : "Get" }
+
+    /// What VoiceOver reads for the row.
+    var accessibilityTitle: String {
+        opensApp ? "Open in \(provider.name)" : "Get \(provider.name) on the App Store"
     }
 }
 
@@ -107,10 +140,14 @@ enum RideLinkBuilder {
         text.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
     }
 
-    /// Six decimals (about 10 cm), always with a full stop: `String(format:)` ignores the phone's
-    /// locale, so a German phone doesn't send "40,748817".
+    /// Six decimals (about 10 cm), always with a full stop and no grouping, whatever the phone's
+    /// region: a German phone must not send "40,748817".
+    static let coordinateStyle = FloatingPointFormatStyle<Double>(locale: Locale(identifier: "en_US_POSIX"))
+        .precision(.fractionLength(6))
+        .grouping(.never)
+
     static func coordinate(_ value: Double) -> String {
-        String(format: "%.6f", value)
+        value.formatted(coordinateStyle)
     }
 
     /// Newlines from multi-line addresses become ", ", runs of spaces collapse, and the result is
@@ -122,8 +159,9 @@ enum RideLinkBuilder {
             .filter { !$0.isEmpty }
         var joined = lines.joined(separator: ", ")
             .components(separatedBy: .whitespaces).filter { !$0.isEmpty }.joined(separator: " ")
-        // Control characters have no business in a title.
-        joined.unicodeScalars.removeAll { CharacterSet.controlCharacters.contains($0) }
+        // Control characters (Cc) have no business in a title. Only those: format characters
+        // such as the zero-width joiner hold emoji and some scripts together.
+        joined.unicodeScalars.removeAll { $0.properties.generalCategory == .control }
         guard !joined.isEmpty else { return nil }
         if joined.count > maxTextLength {
             joined = String(joined.prefix(maxTextLength)).trimmingCharacters(in: .whitespaces)
@@ -135,8 +173,18 @@ enum RideLinkBuilder {
         items.map { "\(percentEncode($0.0))=\(percentEncode($0.1))" }.joined(separator: "&")
     }
 
-    /// The query both of a provider's links share. nil when the drop-off (or a set pickup) isn't a
-    /// real coordinate, so no row offers a ride to nowhere.
+    /// What Uber titles a place with no name or address of its own (a long-pressed spot on the
+    /// map, say). Uber's sheet shows the nickname as the stop's title, and a blank one reads as a
+    /// missing destination, so there's always something there.
+    static let unnamedPlaceTitle = "Dropped Pin"
+
+    /// The stop's title as sent: its name, else its address, else `unnamedPlaceTitle`.
+    static func title(for place: RidePlace) -> String {
+        cleaned(place.name) ?? cleaned(place.address) ?? unnamedPlaceTitle
+    }
+
+    /// The query a provider's links share. nil when the drop-off (or a set pickup) isn't a real
+    /// coordinate, so no row offers a ride to nowhere.
     static func queryItems(for provider: RideProvider, request: RideRequest) -> [(String, String)]? {
         guard request.dropoff.isValid else { return nil }
         if case .place(let pickup) = request.pickup, !pickup.isValid { return nil }
@@ -170,8 +218,10 @@ enum RideLinkBuilder {
             ("\(prefix)[latitude]", coordinate(place.latitude)),
             ("\(prefix)[longitude]", coordinate(place.longitude)),
         ]
-        if let nameKey, let name = cleaned(place.name) { items.append(("\(prefix)[\(nameKey)]", name)) }
-        if let addressKey, let address = cleaned(place.address), address != cleaned(place.name) {
+        let title = title(for: place)
+        if let nameKey { items.append(("\(prefix)[\(nameKey)]", title)) }
+        // The address only when it adds something to the title.
+        if let addressKey, let address = cleaned(place.address), address != title {
             items.append(("\(prefix)[\(addressKey)]", address))
         }
         return items
@@ -186,33 +236,52 @@ enum RideLinkBuilder {
         }
     }
 
-    /// The website version of the same link, for a phone without the app. Uber's universal link
-    /// opens the app if it turns out to be there, and otherwise Uber's mobile site; Lyft's is the
-    /// web address Lyft's own iOS SDK opens when it isn't using the app (`ride.lyft.com/u`).
-    static func webURL(for provider: RideProvider, request: RideRequest) -> URL? {
+    /// The same link as a universal link, which iOS opens in the installed app: Uber's
+    /// `m.uber.com/ul` and Lyft's `www.lyft.com/ride`, the exact paths the two apps claim in
+    /// their `apple-app-site-association` files (Uber's lists `/ul` with no trailing slash).
+    /// Only used to reopen an installed app, never as a website: without the app, both end on
+    /// a download or marketing page.
+    static func universalURL(for provider: RideProvider, request: RideRequest) -> URL? {
         guard let items = queryItems(for: provider, request: request) else { return nil }
         switch provider {
-        case .uber: return URL(string: "https://m.uber.com/ul/?" + query(items))
-        case .lyft: return URL(string: "https://ride.lyft.com/u?" + query(items))
+        case .uber: return URL(string: "https://m.uber.com/ul?" + query(items))
+        case .lyft: return URL(string: "https://www.lyft.com/ride?" + query(items))
         }
     }
 
-    /// One row per provider, in the order shown, each opening the app when `canOpenApp` says it's
-    /// installed and the website otherwise. Empty only when the trip has no usable drop-off.
+    /// One row per provider that serves the drop-off's country, in the order shown: the app
+    /// with the trip filled in when `canOpenApp` says it's installed, its App Store page
+    /// otherwise. Empty when the trip has no usable drop-off.
     static func links(for request: RideRequest, canOpenApp: (URL) -> Bool) -> [RideLink] {
         RideProvider.allCases.compactMap { provider in
-            guard let web = webURL(for: provider, request: request),
-                  let app = appURL(for: provider, request: request) else { return nil }
+            guard provider.serves(countryCode: request.dropoff.countryCode),
+                  let app = appURL(for: provider, request: request),
+                  let universal = universalURL(for: provider, request: request) else { return nil }
             if canOpenApp(app) {
-                return RideLink(provider: provider, url: app, fallbackURL: web, opensApp: true)
+                return RideLink(provider: provider, url: app, fallbackURL: universal, opensApp: true)
             }
-            return RideLink(provider: provider, url: web, fallbackURL: nil, opensApp: false)
+            return RideLink(provider: provider, url: provider.appStoreURL, fallbackURL: nil, opensApp: false)
         }
     }
 
-    /// Opens a row's link, and its website if the app link is refused. `open` is
-    /// `UIApplication.open` in the app and a recorder in tests. Returns the link that opened, or
-    /// nil when neither did.
+    /// The providers whose app is installed, as `canOpenURL` reports them for the bare schemes.
+    /// Asked once when the card appears and again whenever the app comes back to the
+    /// foreground, rather than on every redraw.
+    @MainActor
+    static func installedProviders(canOpen: (URL) -> Bool) -> Set<RideProvider> {
+        Set(RideProvider.allCases.filter { provider in
+            URL(string: "\(provider.appScheme)://").map(canOpen) ?? false
+        })
+    }
+
+    /// `links(for:canOpenApp:)` for a set already worked out by `installedProviders`.
+    static func links(for request: RideRequest, installed: Set<RideProvider>) -> [RideLink] {
+        links(for: request) { url in installed.contains { $0.appScheme == url.scheme } }
+    }
+
+    /// Opens a row's link, and its fallback if that is refused. `open` is `UIApplication.open`
+    /// in the app and a recorder in tests. Returns the link that opened, or nil when none did,
+    /// which the card reports with a Try Again.
     @MainActor
     @discardableResult
     static func open(_ link: RideLink, using open: @MainActor (URL) async -> Bool) async -> URL? {

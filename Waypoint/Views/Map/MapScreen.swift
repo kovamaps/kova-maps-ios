@@ -272,7 +272,8 @@ struct MapScreen: View {
                 }
                 // Numbered rather than three identical pins: the whole point of a stop list is the
                 // order, and a map with matching markers on it doesn't say which one comes first.
-                ForEach(Array(directionsViewModel.stops.enumerated()), id: \.element.id) { index, stop in
+                // Only the stops the shown route takes: a ride has none, though the card keeps them.
+                ForEach(Array(directionsViewModel.routedStops.enumerated()), id: \.element.id) { index, stop in
                     Annotation(stop.title, coordinate: stop.coordinate) {
                         RouteStopMarker(number: index + 1)
                     }
@@ -1278,7 +1279,7 @@ struct MapScreen: View {
 
     /// Picks a trip back up after the app went away mid-drive.
     private func resume(_ trip: ActiveTripStore.SavedTrip) {
-        let mode = trip.travelMode.flatMap(DirectionsViewModel.Mode.init(rawValue:)) ?? .automobile
+        let mode = DirectionsViewModel.Mode.restoring(trip.travelMode)
         directionsViewModel.mode = mode
         navigationViewModel.isWalking = mode == .walking
         viewModel.navigationUsesRoadCamera = mode.usesRoadCamera
