@@ -539,3 +539,6 @@ The tests cover:
 
 The data is OpenStreetMap, © OpenStreetMap contributors, under the ODbL. The app's attribution
 screen already credits OSM for lane guidance (`Views/Support/Attribution.swift`).
+
+## Known gap: segments that cross the boundary
+Geofabrik extracts hold only ways with a node inside the boundary. A long segment with both ends outside that cuts across a narrow part of the boundary (a bridge over a river border, say) can pass through a covered tile and still be missing from it, so that tile wrongly says "no lanes". Nothing reports this today; widen the edge buffer for water borders if it shows up.

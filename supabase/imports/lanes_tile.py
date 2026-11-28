@@ -319,7 +319,7 @@ def write_tiles(tiles, out, generation):
     os.makedirs(f"{out}/lanes/v1/{generation}/14", exist_ok=True)
     for (X, Y), ws in tiles.items():
         d = f"{out}/lanes/v1/{generation}/14/{X}"; os.makedirs(d, exist_ok=True)
-        body = json.dumps({"x": X, "y": Y, "w": sorted(ws, key=lambda w: w["id"])}, separators=(",", ":"))
+        body = json.dumps({"x": X, "y": Y, "w": sorted(ws, key=lambda w: w["id"])}, separators=(",", ":"), sort_keys=True)
         with open(f"{d}/{Y}.json", "w") as f: f.write(body)
         sizes[(X, Y)] = len(body)
     return sizes
@@ -345,15 +345,20 @@ def visible(path):
     return [f for f in os.listdir(path) if not f.startswith(".")]
 
 
+def extract_name(src):
+    """"new-york" for new-york-latest.osm.pbf, and for new-york.osm.pbf too."""
+    return os.path.basename(src).split("-latest")[0].removesuffix(".osm.pbf")
+
+
 def build(out, sources, now=None):
     if os.path.exists(out) and visible(out):
         sys.exit(f"{out} is not empty: build into a new directory, so nothing from an old build survives")
-    names = [os.path.basename(s).split("-latest")[0] for s in sources]
+    names = [extract_name(s) for s in sources]
     if len(set(names)) != len(names):
         sys.exit(f"two extracts share a name ({names}): each needs its own coverage file and boundary")
     polys = []
     for src in sources:
-        poly = os.path.join(os.path.dirname(src), os.path.basename(src).split("-latest")[0] + ".poly")
+        poly = os.path.join(os.path.dirname(src), extract_name(src) + ".poly")
         if not os.path.exists(poly):
             sys.exit(f"no boundary file {poly}: get it from Geofabrik beside the extract")
         polys.append(poly)
@@ -765,7 +770,7 @@ def repair_live(out, manifest, gen, digests, live, floor, prune, s3, bucket, clo
     differs = identity(live) != identity(manifest)
     if not missing and not differs:
         print(f"{gen} is already live with every tile; nothing to upload", flush=True)
-    if differs or prune:
+    if differs or prune or floor:
         retired, body = with_history(manifest if differs else live, live["retired"], s3, bucket, clock, floor=floor)
         if differs or retired != live["retired"] or floor:
             live = as_landed(published_as(body), put_manifest(s3, bucket, body))
