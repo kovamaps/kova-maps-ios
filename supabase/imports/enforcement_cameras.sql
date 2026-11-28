@@ -62,9 +62,14 @@ grant execute on function public.cameras_in_box(double precision,double precisio
 -- ab_edmonton               City of Edmonton                           OGL - Edmonton            same form
 -- The credits are in the app's Data Sources list (Waypoint/Views/Support/Attribution.swift).
 --
--- Held back within loaded sources: DC's portable speed units and its warning, configuration and
--- test sites; Seattle's seven nameless Full-Time Speed cameras (SEAF123-129), until SDOT says
--- where each one watches; Ontario speed cameras (banned by the province in November 2025).
+-- Held back within loaded sources: DC's portable units, its warning, configuration and test
+-- sites, and its 131 live speed cameras whose DEVICE_MOBILITY is blank (DDOT does not say whether
+-- blank means fixed; ask DDOT, then set DC_BLANK_MOBILITY_IS_FIXED); Seattle's seven nameless
+-- Full-Time Speed cameras (SEAF123-129), until SDOT says where each one watches; the two Ottawa
+-- cameras the city's notes say are deactivated (Greenbank/Berrigan southbound since 2023, Jeanne
+-- D'Arc/Vineyard since 2024); Ontario speed cameras (banned by the province in November 2025).
+-- Edmonton's devices are loaded as red_light only: Alberta ended speed-on-green tickets on
+-- 1 April 2025. Canadian limits are km/h, so no mph is stored for them.
 --
 -- Decided not to load (rows deleted):
 --   wa_bellevue            item forbids commercial reuse without written permission
@@ -82,6 +87,13 @@ grant execute on function public.cameras_in_box(double precision,double precisio
 -- Retire a source (after removing it from cameras_import.py SOURCES):
 --   delete from public.enforcement_cameras where source = '<source>';
 
+-- Rolling out a change to a source (each step as the importer, inside one session):
+--   1. cameras_import.py SOURCE --plan   prints live vs new: how many added, which ids removed.
+--   2. Check every removed id is meant to go (a held-back kind, a merged duplicate, a camera the
+--      publisher dropped). Then cameras_import.py SOURCE --upload, adding --allow-shrink=N with N
+--      the removed count from step 1 when the source loses more than 10% (the run refuses any
+--      other N, so a different pull than the one checked cannot publish).
+--
 -- Import sessions: camera_import_session.sql creates the temporary kova_import schema and
 -- kova_camera_importer login (with an expiry) that cameras_import.py --upload publishes through;
 -- camera_import_session_end.sql drops them. test_cameras_import_sql.py runs both, with this file,

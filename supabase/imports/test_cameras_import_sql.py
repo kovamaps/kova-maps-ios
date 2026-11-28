@@ -89,10 +89,14 @@ class ImportSession(unittest.TestCase):
         out = self.admin(text("camera_import_session_end.sql"))
         self.assertEqual(out.stdout.split(), ["0", "0"])
 
+    @staticmethod
+    def header(token, verifier, valid_until):
+        """The three variables, as the recipe in camera_import_session.sql sends them."""
+        return (f"\\set token_sha256 '{hashlib.sha256(token.encode()).hexdigest()}'\n"
+                f"\\set verifier '{verifier}'\n\\set valid_until '{valid_until}'\n")
+
     def start_session(self, token, password, valid_until):
-        head = (f"\\set token_sha256 {hashlib.sha256(token.encode()).hexdigest()}\n"
-                f"\\set password {password}\n\\set valid_until '{valid_until}'\n")
-        self.admin(head + text("camera_import_session.sql"))
+        self.admin(self.header(token, ci.scram_verifier(password), valid_until) + text("camera_import_session.sql"))
 
     def live(self, source="dc_ddot"):
         return self.admin(f"select coalesce(string_agg(id, ',' order by id), '') from public.enforcement_cameras "
@@ -116,8 +120,8 @@ class ImportSession(unittest.TestCase):
 
     def test_shrink_guard_on_the_server(self):
         ci.upload([row(i) for i in range(10)])
-        imp = "00000000-0000-0000-0000-000000000001"
-        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([row(1)])});")
+        imp = "00000000-0000-0000-0000-000000000001"       # downloaded after the upload above
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2099-01-01T00:00Z', {ci._literal([row(1)])});")
         with self.assertRaisesRegex(ci.ImportFailed, "would replace"):
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, false);")
         self.assertEqual(len(self.live().split(",")), 10)
@@ -129,14 +133,14 @@ class ImportSession(unittest.TestCase):
 
     def test_wrong_token_refused(self):
         with self.assertRaisesRegex(ci.ImportFailed, "refused"):
-            self.importer("select kova_import.live_count(:'token', 'dc_ddot');", token="x" * 32)
+            self.importer("select kova_import.live_ids(:'token', 'dc_ddot');", token="x" * 32)
 
     def test_an_import_id_keeps_its_source(self):
         imp = "00000000-0000-0000-0000-000000000002"
-        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([row(1)])});")
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([row(1)])});")
         other = [row(1, source="va_arlington")]
         with self.assertRaisesRegex(ci.ImportFailed, "is for dc_ddot"):
-            self.importer(f"select kova_import.stage(:'token', '{imp}', 'va_arlington', {ci._literal(other)});")
+            self.importer(f"select kova_import.stage(:'token', '{imp}', 'va_arlington', '2026-11-28T10:00Z', {ci._literal(other)});")
         with self.assertRaisesRegex(ci.ImportFailed, "is for dc_ddot"):
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'va_arlington', 1, true);")
         self.assertEqual(self.live("va_arlington"), "")
@@ -144,13 +148,13 @@ class ImportSession(unittest.TestCase):
     def test_rows_of_another_source_refused(self):
         imp = "00000000-0000-0000-0000-000000000003"
         with self.assertRaisesRegex(ci.ImportFailed, "another source"):
-            self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', "
+            self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2026-11-28T10:00Z', "
                           f"{ci._literal([row(1), row(2, source='va_arlington')])});")
 
     def test_overlapping_imports_publish_only_their_own(self):
         a, b = "00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b"
-        self.importer(f"select kova_import.stage(:'token', '{a}', 'dc_ddot', {ci._literal([row(1), row(2)])});")
-        self.importer(f"select kova_import.stage(:'token', '{b}', 'va_arlington', "
+        self.importer(f"select kova_import.stage(:'token', '{a}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([row(1), row(2)])});")
+        self.importer(f"select kova_import.stage(:'token', '{b}', 'va_arlington', '2026-11-28T10:00Z', "
                       f"{ci._literal([row(1, 38.88, -77.1, source='va_arlington')])});")
         self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{a}', 'dc_ddot', 2, false);"), "2")
         self.assertEqual(self.live(), "dc_ddot:1,dc_ddot:2")
@@ -161,29 +165,29 @@ class ImportSession(unittest.TestCase):
     def test_count_mismatch_and_repeats_refused(self):
         imp = "00000000-0000-0000-0000-000000000004"
         with self.assertRaisesRegex(ci.ImportFailed, "repeated"):
-            self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([row(1), row(1)])});")
-        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([row(1), row(2)])});")
+            self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([row(1), row(1)])});")
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([row(1), row(2)])});")
         changed = dict(row(2), name="other")
         with self.assertRaisesRegex(ci.ImportFailed, "different content"):
-            self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([changed])});")
+            self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([changed])});")
         with self.assertRaisesRegex(ci.ImportFailed, "staged 2, expected 3"):
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 3, false);")
         self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 2, false);"), "2")
         # publishing again is a no-op that returns the count; staging more is refused
         self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 2, false);"), "2")
         with self.assertRaisesRegex(ci.ImportFailed, "already published"):
-            self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([row(3)])});")
+            self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([row(3)])});")
 
     def test_out_of_range_point_refused(self):
         imp = "00000000-0000-0000-0000-000000000005"
         bad = dict(row(1), lat=91.0)
-        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([bad])});")
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([bad])});")
         with self.assertRaisesRegex(ci.ImportFailed, "out of range"):
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, true);")
 
     def test_api_roles_reach_nothing(self):
         for role in ("anon", "authenticated"):
-            out = self.admin(f"set role {role}; select kova_import.live_count('x', 'dc_ddot');", check=False)
+            out = self.admin(f"set role {role}; select kova_import.live_ids('x', 'dc_ddot');", check=False)
             self.assertIn("permission denied", out.stderr)
             out = self.admin(f"set role {role}; select count(*) from public.enforcement_cameras;", check=False)
             self.assertIn("permission denied", out.stderr)
@@ -202,8 +206,49 @@ class ImportSession(unittest.TestCase):
             self.importer("select 1;")
 
     def test_session_needs_its_variables(self):
-        out = self.admin(text("camera_import_session.sql"), check=False)
-        self.assertIn("set token_sha256", out.stdout + out.stderr)
+        self.admin(text("camera_import_session_end.sql"))
+        full = self.header(self.token, ci.scram_verifier(self.password), "infinity").splitlines()
+        for missing in range(3):
+            head = "\n".join(l for i, l in enumerate(full) if i != missing) + "\n"
+            out = self.admin(head + text("camera_import_session.sql"), check=False)
+            self.assertNotEqual(out.returncode, 0)
+            self.assertIn("set token_sha256, verifier and valid_until first", out.stdout + out.stderr)
+        # a clear password in place of the verifier is refused before anything is created
+        head = self.header(self.token, self.password, "infinity")
+        out = self.admin(head + text("camera_import_session.sql"), check=False)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertEqual(self.admin("select count(*) from pg_roles where rolname = 'kova_camera_importer'")
+                         .stdout.strip(), "0")
+        self.start_session(self.token, self.password, "infinity")    # for tearDown
+
+    def test_recipe_date_form(self):
+        # The recipe's example expiry, quoted as the recipe sends it.
+        self.admin(text("camera_import_session_end.sql"))
+        self.start_session(self.token, self.password, "2099-11-29T18:00Z")
+        self.assertEqual(self.importer("select 1;"), "1")
+
+    def test_an_older_download_cannot_replace_a_newer_publish(self):
+        old, new = "00000000-0000-0000-0000-0000000000c1", "00000000-0000-0000-0000-0000000000c2"
+        self.importer(f"select kova_import.stage(:'token', '{old}', 'dc_ddot', '2026-11-28T09:00Z', "
+                      f"{ci._literal([row(1)])});")
+        self.importer(f"select kova_import.stage(:'token', '{new}', 'dc_ddot', '2026-11-28T10:00Z', "
+                      f"{ci._literal([row(2)])});")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{new}', 'dc_ddot', 1, false);"), "1")
+        with self.assertRaisesRegex(ci.ImportFailed, "later download"):
+            self.importer(f"select kova_import.publish(:'token', '{old}', 'dc_ddot', 1, false);")
+        self.assertEqual(self.live(), "dc_ddot:2")
+        with self.assertRaisesRegex(ci.ImportFailed, "fetched"):     # the download time is fixed
+            self.importer(f"select kova_import.stage(:'token', '{old}', 'dc_ddot', '2026-11-28T11:00Z', "
+                          f"{ci._literal([row(3)])});")
+
+    def test_plan_and_exact_shrink(self):
+        ci.upload([row(i) for i in range(10)])
+        self.assertEqual(ci.upload([row(1)], allow_removed=9, plan=True), ("dc_ddot", 0))
+        self.assertEqual(len(self.live().split(",")), 10)
+        with self.assertRaisesRegex(ci.ImportFailed, "removes 9"):
+            ci.upload([row(1)], allow_removed=8)
+        self.assertEqual(ci.upload([row(1)], allow_removed=9), ("dc_ddot", 1))
+        self.assertEqual(self.live(), "dc_ddot:1")
 
 
 if __name__ == "__main__":

@@ -292,9 +292,23 @@ class Rows(unittest.TestCase):
         self.assertIsNone(kind({"F": "FS"}))
 
 
-def row(i, lat, lon, source="dc_ddot", bearing=None, kind="speed"):
+def row(i, lat, lon, source="dc_ddot", bearing=None, kind="speed", name=None):
     return {"id": f"{source}:{i}", "source": source, "kind": kind, "lat": lat, "lon": lon,
-            "travel_bearing": bearing, "mph": None, "name": None}
+            "travel_bearing": bearing, "mph": None, "name": name}
+
+
+def server(live=(), publish=None, log=None):
+    """A stand-in for psql: live_ids answers `live`, stage the staged count, publish `publish`
+    (default: the count asked for)."""
+    def run(sql, token):
+        if log is not None:
+            log.append(sql)
+        if "live_ids" in sql:
+            return json.dumps(sorted(live))
+        if "stage" in sql:
+            return str(sql.count('"id"'))
+        return str(publish if publish is not None else int(re.search(r", (\d+), (true|false)\);", sql).group(1)))
+    return run
 
 
 class Publishing(unittest.TestCase):
@@ -306,12 +320,8 @@ class Publishing(unittest.TestCase):
 
     def test_dc_rows_publish_as_dc_ddot_not_cli_key(self):
         calls = []
-
-        def run(sql, token):
-            calls.append(sql)
-            return "1" if "live_count" in sql else "1"
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
-            source, n = ci.upload([row(1, 38.9, -77.0)], run=run)
+            source, n = ci.upload([row(1, 38.9, -77.0)], run=server(log=calls))
         self.assertEqual((source, n), ("dc_ddot", 1))
         self.assertTrue(all("'dc_ddot'" in c and "'dc'" not in c for c in calls))
 
@@ -330,18 +340,31 @@ class Publishing(unittest.TestCase):
         self.assertFalse(ci.shrink_refused(46, 42))
         self.assertFalse(ci.shrink_refused(46, 40, allow=True))
         self.assertFalse(ci.shrink_refused(0, 5))
+        live = [f"dc_ddot:{i}" for i in range(20)]
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
-            with self.assertRaises(ci.ImportFailed):
-                ci.upload([row(1, 38.9, -77.0)], run=lambda sql, token: "20")
+            with self.assertRaisesRegex(ci.ImportFailed, "--allow-shrink=19"):
+                ci.upload([row(1, 38.9, -77.0)], run=server(live))
+            with self.assertRaisesRegex(ci.ImportFailed, "removes 19"):    # the count must be exact
+                ci.upload([row(1, 38.9, -77.0)], allow_removed=18, run=server(live))
+            calls = []
+            self.assertEqual(ci.upload([row(1, 38.9, -77.0)], allow_removed=19, run=server(live, log=calls)),
+                             ("dc_ddot", 1))
+            self.assertIn(", 1, true);", calls[-1])
+            calls = []                                                       # a plan sends nothing
+            self.assertEqual(ci.upload([row(1, 38.9, -77.0)], allow_removed=19, plan=True,
+                                       run=server(live, log=calls)), ("dc_ddot", 0))
+            self.assertEqual(len(calls), 1)
 
     def test_retried_batch_and_publish(self):
         seen = []
+
+        answer = server()
 
         def run(sql, token):
             seen.append(sql)
             if "publish" in sql and seen.count(sql) == 1:
                 raise ci.ConnectionLost("connection reset")
-            return "1"
+            return answer(sql, token)
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch("time.sleep"):
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], run=run), ("dc_ddot", 1))
         publishes = [c for c in seen if "publish" in c]
@@ -362,21 +385,14 @@ class Publishing(unittest.TestCase):
 
     def test_upload_batches_stage_then_publish_once(self):
         calls = []
-
-        def run(sql, token):
-            calls.append(sql)
-            if "live_count" in sql:
-                return "1000"
-            if "stage" in sql:
-                return str(sql.count('"id"'))
-            return "1200"
+        run = server([f"dc_ddot:{i}" for i in range(1000)], log=calls)
         rows = [row(i, 38.8 + i * 1e-4, -77.0) for i in range(1200)]   # 11 m apart
         for i, r in enumerate(rows):
             r["travel_bearing"] = i % 360 * 1.0                         # every one its own direction
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             self.assertEqual(ci.upload(rows, run=run), ("dc_ddot", 1200))
         kinds = [c.split("(")[0].split(".")[-1] for c in calls]
-        self.assertEqual(kinds, ["live_count", "stage", "stage", "stage", "publish"])
+        self.assertEqual(kinds, ["live_ids", "stage", "stage", "stage", "publish"])
         self.assertIn(", 1200, false);", calls[-1])
         ids = {re.search(r"'([0-9a-f-]{36})'", c).group(1) for c in calls[1:]}
         self.assertEqual(len(ids), 1)   # one import id for every batch and the publish
@@ -384,7 +400,7 @@ class Publishing(unittest.TestCase):
     def test_upload_refuses_a_short_publish(self):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             with self.assertRaises(ci.ImportFailed):
-                ci.upload([row(1, 38.9, -77.0)], run=lambda sql, token: "0" if "live" in sql else "2")
+                ci.upload([row(1, 38.9, -77.0)], run=server(publish=2))
 
     def test_conflicting_limits_become_unknown(self):
         a, b = row(1, 39.0, -77.1), row(2, 39.0, -77.1)
@@ -474,8 +490,10 @@ class Offline(unittest.TestCase):
 class NearDuplicates(unittest.TestCase):
     def test_new_orleans_pair_merges_keeping_the_first(self):
         # la_new_orleans:3 and :86, both "S Carrollton Ave @ Palmetto St", northbound, 27 m apart.
-        a = row(3, 29.965531, -90.109873, source="la_new_orleans", bearing=0, kind="red_light")
-        b = row(86, 29.965763, -90.109949, source="la_new_orleans", bearing=0, kind="red_light")
+        a = row(3, 29.965531, -90.109873, source="la_new_orleans", bearing=0, kind="red_light",
+                name="S Carrollton Ave @ Palmetto St")
+        b = row(86, 29.965763, -90.109949, source="la_new_orleans", bearing=0, kind="red_light",
+                name="S Carrollton Ave @ Palmetto St")
         self.assertLess(ci._meters((a["lat"], a["lon"]), (b["lat"], b["lon"])), 30)
         self.assertEqual([r["id"] for r in ci.collapse([a, b])], ["la_new_orleans:3"])
         self.assertEqual([r["id"] for r in ci.collapse([b, a])], ["la_new_orleans:86"])
@@ -489,13 +507,32 @@ class NearDuplicates(unittest.TestCase):
 
     def test_undirected_pairs_merge_further_out(self):
         # Baltimore's Light St & Pratt St, listed twice 44 m apart, neither with one direction.
-        a, b = row(8, 39.286594, -76.614023), row(24, 39.286902, -76.613695)
+        a = row(8, 39.286594, -76.614023, name="Light St SB & Pratt St EB")
+        b = row(24, 39.286902, -76.613695, name="E Pratt St EB @ Light St SB")
         self.assertEqual(len(ci.collapse([a, b])), 1)
-        self.assertEqual(len(ci.collapse([row(1, 39.0, -77.0), row(2, 39.0006, -77.0)])), 2)   # 67 m
+        self.assertEqual(len(ci.collapse([row(1, 39.0, -77.0, name="A St"), row(2, 39.0006, -77.0, name="A St")])), 2)
+
+    def test_different_streets_kept_however_close(self):
+        # Chicago's two northbound cameras 27 m apart on Cornell Dr and Stony Island Ave.
+        a = row("6715 S Cornell Dr|NB", 41.773, -87.586, source="il_chicago_redlight", bearing=0,
+                kind="red_light", name="6715 S Cornell Dr NB")
+        b = row("6717 S Stony Island Ave|NB", 41.77324, -87.586, source="il_chicago_redlight", bearing=0,
+                kind="red_light", name="6717 S Stony Island Ave NB")
+        self.assertEqual(len(ci.collapse([a, b])), 2)
+        self.assertEqual(len(ci.collapse([a, dict(b, lat=41.77301)])), 1)   # 1 m: one spot whatever the name
+
+    def test_street_words(self):
+        self.assertEqual(ci.street_words("E Pratt St EB @ Light St SB"), {"pratt", "street", "light"})
+        self.assertTrue(ci.same_streets("Eastbound N. Dale Mabry Highway at W. Columbus Drive",
+                                        "Westbound N. Dale Mabry Highway at W. Columbus Drive"))
+        self.assertFalse(ci.same_streets(None, "A St"))
+        self.assertTrue(ci.same_streets("Poydras St @ Loyola Ave", "Poyrdas St @ Loyola Ave"))
+        self.assertFalse(ci.same_streets("6715 S Cornell Dr NB", "6717 S Stony Island Ave NB"))
+        self.assertFalse(ci.same_streets("Main St & 1st Ave", "Main St & 2nd Ave"))
 
     def test_first_of_group_not_chain(self):
         # 0 m, 25 m, 50 m along one road: the third is 50 m from the first, so it stays.
-        rows = [row(i, 39.0 + i * 0.000225, -77.0, bearing=0) for i in range(3)]
+        rows = [row(i, 39.0 + i * 0.000225, -77.0, bearing=0, name="A St") for i in range(3)]
         self.assertEqual([r["id"] for r in ci.collapse(rows)], ["dc_ddot:0", "dc_ddot:2"])
 
 
@@ -532,7 +569,7 @@ class Secrets(unittest.TestCase):
             calls.append(sql)
             if "stage" in sql:
                 raise ci.ImportFailed("ERROR: rows of another source or without id")
-            return "0"
+            return "[]"
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             with self.assertRaises(ci.ImportFailed):
                 ci.upload([row(1, 38.9, -77.0)], run=run)
@@ -551,6 +588,68 @@ class Secrets(unittest.TestCase):
                 ci.upload([row(1, 38.9, -77.0)], run=lambda sql, token: "1")
 
 
+class Round3(unittest.TestCase):
+    def test_ottawa_notes_switch_cameras_off_and_new_notes_fail(self):
+        def f(oid, desc, facing=None, point=True):
+            return {"attributes": {"ObjectId": oid, "location_desc": desc, "CAMERA_FACING": facing},
+                    "geometry": {"x": -75.7, "y": 45.3} if point else None}
+        notes = [f(87, n, point=False) for n in sorted(ci.OTTAWA_NOTES)]
+        feats = ci.Features([f(1, "Kent Street and Gloucester Street", "Northbound"),
+                             f(18, "Greenbank Road and Berrigan Drive/Wessex Road", "Southbound"),
+                             f(19, "Greenbank Road and Berrigan Drive/Wessex Road", "Northbound"),
+                             f(80, "Jeanne D'Arc Boulevard and Vineyard Drive/ Fortune Drive", "Northbound")]
+                            + notes, "ObjectId")
+        with mock.patch.object(ci, "arcgis", return_value=feats):
+            self.assertEqual([r["id"] for r in ci.SOURCES["on_ottawa"]()], ["on_ottawa:1", "on_ottawa:19"])
+        feats.append(f(89, "*Please note that the camera at Bank Street has been deactivated.", point=False))
+        with mock.patch.object(ci, "arcgis", return_value=feats):
+            with self.assertRaisesRegex(ci.ImportFailed, "Bank Street"):
+                list(ci.SOURCES["on_ottawa"]())
+
+    def test_rows_take_the_layers_own_id_field(self):
+        feats = ci.Features([{"attributes": {"OBJECTID_1": 5, "OBJECTID": 9, "NAME": "A Rd @ B Rd"},
+                              "geometry": {"x": -79.7, "y": 43.7}}], "OBJECTID_1")
+        with mock.patch.object(ci, "arcgis", return_value=feats):
+            self.assertEqual([r["id"] for r in ci.SOURCES["on_peel"]()], ["on_peel:5"])
+
+    def test_refresh_placing_outside_bounds_is_not_committed(self):
+        fresh()
+        body = mock.MagicMock()
+        body.__enter__.return_value = body
+        body.read.return_value = json.dumps({"elements": [node(29.0, -82.5)]}).encode()
+        with mock.patch("urllib.request.urlopen", return_value=body), refreshing():
+            with self.assertRaisesRegex(ci.ImportFailed, "outside its bounds"):
+                list(ci.listed("t", "red_light", "27,-83,28,-82", ["A St & B St"])())
+        self.assertEqual(ci._read_json(ci.PLACEMENTS), {})
+
+    def test_cli_guards(self):
+        with self.assertRaises(SystemExit):
+            ci.main(["cameras_import.py"])
+        with mock.patch.object(ci, "REFRESH", True), self.assertRaisesRegex(SystemExit, "separate run"):
+            ci.main(["cameras_import.py", "fl_tampa", "--refresh-placements", "--upload"])
+        with mock.patch.dict(os.environ, {"KOVA_CAMERA_SOURCE_CACHE": "/tmp/x"}), NO_NETWORK:
+            with self.assertRaisesRegex(SystemExit, "dry runs only"):     # refused before downloading
+                ci.main(["cameras_import.py", "dc_ddot", "--upload"])
+        with NO_NETWORK, self.assertRaisesRegex(SystemExit, "allow-shrink=N"):
+            ci.main(["cameras_import.py", "dc_ddot", "--upload", "--allow-shrink"])
+
+    def test_dsn_parameters(self):
+        env = ci.dsn_env("postgresql://u:p@db.example:6543/postgres?sslmode=verify-full&sslrootcert=/ca.pem")
+        self.assertEqual((env["PGSSLMODE"], env["PGSSLROOTCERT"]), ("verify-full", "/ca.pem"))
+        self.assertEqual(ci.dsn_env("postgresql://u:p@db.example/postgres")["PGSSLMODE"], "require")
+        self.assertNotIn("PGSSLMODE", ci.dsn_env("postgresql://u:p@127.0.0.1:5432/postgres"))
+        with self.assertRaisesRegex(ci.ImportFailed, "gssencmode"):
+            ci.dsn_env("postgresql://u:p@db.example/postgres?gssencmode=disable")
+
+    def test_scram_verifier(self):
+        # RFC 7677's example: user "user", password "pencil", salt W22ZaJ0SNY7soEsUEjb6gQ==, 4096.
+        import base64
+        v = ci.scram_verifier("pencil" * 3, salt=base64.b64decode("W22ZaJ0SNY7soEsUEjb6gQ=="))
+        self.assertRegex(v, r"^SCRAM-SHA-256\$4096:W22ZaJ0SNY7soEsUEjb6gQ==\$[A-Za-z0-9+/=]{44}:[A-Za-z0-9+/=]{44}$")
+        with self.assertRaises(ci.ImportFailed):
+            ci.scram_verifier("short")
+
+
 class SourceRules(unittest.TestCase):
     def test_dc_leaves_out_portable_and_warning(self):
         def f(i, status="Live", mobility=None, kind="Speed"):
@@ -558,9 +657,12 @@ class SourceRules(unittest.TestCase):
                                    "DEVICE_MOBILITY": mobility, "CAMERA_LATITUDE": 38.9, "CAMERA_LONGITUDE": -77.0,
                                    "LOCATION_DESCRIPTION": "100 BLK X ST NW E/B", "SPEED_LIMIT": 25}}
         feats = [f(1), f(2, mobility="Fixed"), f(3, mobility="Portable"), f(4, mobility=" portable\xa0"),
-                 f(5, status="Warning"), f(6, status="Configuration"), f(7, kind="Clear Lane")]
+                 f(5, status="Warning"), f(6, status="Configuration"), f(7, kind="Clear Lane"),
+                 f(8, kind="Red Light"), f(9, kind="Red Light", mobility="Portable"), f(10, mobility="\xa0")]
         with mock.patch.object(ci, "arcgis", return_value=feats):
-            self.assertEqual([r["id"] for r in ci.dc()], ["dc:1", "dc:2"])
+            self.assertEqual([r["id"] for r in ci.dc()], ["dc:2", "dc:8"])   # blank speed mobility held back
+        with mock.patch.object(ci, "arcgis", return_value=feats), mock.patch.object(ci, "DC_BLANK_MOBILITY_IS_FIXED", True):
+            self.assertEqual([r["id"] for r in ci.dc()], ["dc:1", "dc:2", "dc:8", "dc:10"])
 
     def test_seattle_nameless_held_back_and_na_dates(self):
         self.assertIsNone(ci.seattle_named({"SPD_Camera_Name": None, "School_Name": "NA"}))
