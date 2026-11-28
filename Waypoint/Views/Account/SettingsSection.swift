@@ -45,37 +45,22 @@ struct SettingsSection: View {
         }
     }
 
-    /// One row per shortcut, showing which saved place holds it. The menu lists every favorite, so
-    /// Home can be set here without first finding the place again on the map.
+    /// One row per shortcut, showing the address that holds it. Tapping opens a picker that
+    /// searches for any address or uses the current location, so nothing has to be saved first.
     private func shortcutRow(_ role: FavoritePlace.Role) -> some View {
         let current = favorites.favorite(with: role)
-        return Menu {
-            ForEach(favorites.favorites) { favorite in
-                Button {
-                    favorites.setRole(role, for: favorite)
-                } label: {
-                    if favorite.id == current?.id {
-                        Label(favorite.displayTitle, systemImage: "checkmark")
-                    } else {
-                        Text(favorite.displayTitle)
-                    }
-                }
-            }
-            if current != nil {
-                Divider()
-                Button("Clear \(role.title)", role: .destructive) { favorites.setRole(role, for: nil) }
-            }
+        return NavigationLink {
+            HomeWorkPickerView(role: role, favorites: favorites)
         } label: {
             HStack {
                 Label(role.title, systemImage: role.symbol)
                     .foregroundStyle(.primary)
                 Spacer()
-                Text(current?.title ?? (favorites.favorites.isEmpty ? "Save a place first" : "Choose"))
+                Text(current?.displayTitle ?? "Add")
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
         }
-        .disabled(favorites.favorites.isEmpty)
         .accessibilityIdentifier("\(role.rawValue)ShortcutRow")
     }
 }

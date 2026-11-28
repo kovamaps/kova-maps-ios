@@ -5,6 +5,12 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+
+### Added
+- Settings → Home & Work: tap Home or Work to search for any address or use your current location, pick a saved favorite, or remove it, as Apple Maps does. The place no longer has to be saved as a favorite first; the chosen address is stored as a favorite with the role, so iCloud sync, Siri and CarPlay's favorites list keep showing it.
+
+### Changed
+- Route traffic colours now grade like Apple and Google Maps: yellow for moderate, orange for heavy, red for a jam and dark red for standing traffic (clear road stays route blue). The estimator gains moderate (1.4x) and standing (3.0x) steps and heavy moves to 1.7x, so it reports more than jams. Applies in directions preview and during navigation on the phone and CarPlay, still behind the traffic setting and the Tower `traffic_coloring` flag. CarPlay now also honours the traffic setting.
 - Speed cameras: official city and state camera lists join OpenStreetMap's, so far 1,220 from Washington DC, Arlington VA, Baltimore, Lakeland and Osceola County FL, and Chicago (exact spot, and direction where the agency gives one). Stop-sign cameras are stored but not shown yet.
 - Place card: all of a place's photos load when the card opens again, instead of only as you swipe to them, so menu photos show up straight away.
 - CarPlay: lane guidance is also sent to the car as lane data, so cars that support it can show lanes on the instrument cluster and head-up display. The CarPlay screen still shows the lane row.

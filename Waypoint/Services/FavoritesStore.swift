@@ -93,6 +93,19 @@ final class FavoritesStore {
         save()
     }
 
+    /// Sets Home (or Work) to an address picked straight from Settings, as Apple Maps does. An
+    /// existing favorite at the same place is reused; otherwise the place is saved as a new
+    /// favorite, so it syncs through iCloud and shows in CarPlay like any other.
+    @discardableResult
+    func setRole(_ role: FavoritePlace.Role, title: String, subtitle: String, latitude: Double, longitude: Double) -> FavoritePlace {
+        let existing = favorites.first { $0.title == title && $0.subtitle == subtitle }
+            ?? favorites.first { abs($0.latitude - latitude) < 0.000_1 && abs($0.longitude - longitude) < 0.000_1 }
+        let place = existing ?? FavoritePlace(id: UUID(), title: title, subtitle: subtitle, latitude: latitude, longitude: longitude)
+        if existing == nil { favorites.append(place) }
+        setRole(role, for: place)
+        return favorites.first { $0.id == place.id } ?? place
+    }
+
     /// Applies a rename and/or custom emoji/color from the edit sheet. `title` empty or
     /// unchanged from the original clears the override rather than storing a redundant copy.
     func update(_ favorite: FavoritePlace, title: String, emoji: String?, colorHex: String?, role: FavoritePlace.Role? = nil) {

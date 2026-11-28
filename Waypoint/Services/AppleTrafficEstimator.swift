@@ -20,9 +20,12 @@ final class AppleTrafficEstimator {
     static let shared = AppleTrafficEstimator()
 
     /// Tuning from live probes in Los Angeles: city chunks run 1.1–1.4x their night time from
-    /// signals and ordinary load alone, so that much stays blue.
-    nonisolated static let slowRatio = 1.5
+    /// signals and ordinary load alone, so that much stays blue. Above it the scale steps
+    /// through moderate (yellow), heavy (orange), jam (red) and standing (dark red).
+    nonisolated static let moderateRatio = 1.4
+    nonisolated static let slowRatio = 1.7
     nonisolated static let jamRatio = 2.2
+    nonisolated static let severeRatio = 3.0
 
     private let maxChunks = 8
     private let minChunkMeters = 1_200.0
@@ -124,8 +127,10 @@ final class AppleTrafficEstimator {
         let ratio = nowSeconds / freeFlowSeconds
         // Below 0.8 means the two answers didn't drive the same road; say nothing rather than guess.
         guard ratio >= 0.8 else { return nil }
+        if ratio >= severeRatio { return .severe }
         if ratio >= jamRatio { return .jam }
         if ratio >= slowRatio { return .slow }
+        if ratio >= moderateRatio { return .moderate }
         return .normal
     }
 

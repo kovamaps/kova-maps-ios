@@ -53,6 +53,31 @@ struct FavoritesStoreTests {
         #expect(reloaded.favorites.first { $0.title == "Office" }?.role == nil)
     }
 
+    /// Settings sets Home to a searched address without saving it first; changing it moves the
+    /// role, an address already saved is reused, and it reaches iCloud and the next launch.
+    @Test func homeCanBeSetFromAnAddressWithoutSavingItFirst() {
+        let backing = InMemoryKeyValueStore()
+        let store = FavoritesStore(store: backing)
+        var pushes = 0
+        store.onChange = { pushes += 1 }
+        store.setRole(.home, title: "1 Infinite Loop", subtitle: "Cupertino, CA", latitude: 37.33, longitude: -122.03)
+        #expect(store.favorite(with: .home)?.title == "1 Infinite Loop")
+        #expect(store.favorites.count == 1)
+        #expect(pushes >= 1)
+
+        store.toggle(makeResult(title: "Office", latitude: 37.4, longitude: -122.1))
+        let office = store.favorites[1]
+        store.setRole(.home, title: office.title, subtitle: office.subtitle, latitude: office.latitude, longitude: office.longitude)
+        #expect(store.favorites.count == 2)
+        #expect(store.favorite(with: .home)?.id == office.id)
+        #expect(store.favorites.filter { $0.role == .home }.count == 1)
+
+        store.setRole(.home, for: nil)
+        #expect(store.favorite(with: .home) == nil)
+        store.setRole(.work, title: "HQ", subtitle: "", latitude: 1, longitude: 2)
+        #expect(FavoritesStore(store: backing).favorite(with: .work)?.title == "HQ")
+    }
+
     @Test func editSheetSaveCanAssignRole() {
         let store = FavoritesStore(store: InMemoryKeyValueStore())
         store.toggle(makeResult(title: "Apartment"))

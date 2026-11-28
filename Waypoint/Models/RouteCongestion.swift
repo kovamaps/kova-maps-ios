@@ -3,19 +3,28 @@ import Foundation
 import SwiftUI
 
 /// How well traffic is moving on one stretch of road.
-enum CongestionLevel: String, Codable {
-    case normal, slow, jam
+///
+/// Raw values `normal`, `slow` and `jam` predate the finer scale and are kept so routes saved
+/// by older builds still decode; `slow` now means heavy (orange).
+enum CongestionLevel: String, Codable, CaseIterable {
+    case normal, moderate, slow, jam, severe
 
     /// Apple only paints the trouble; clear road draws nothing so the route's own blue shows.
+    /// Yellow is moderate, orange heavy, red a jam and dark red standing traffic, as Apple and
+    /// Google Maps grade it. Each is saturated enough to read on the day and the night map, and
+    /// distinct from the route blue and from each other.
     var overlayColor: Color? {
         switch self {
         case .normal: nil
-        // Blue is moving, yellow is slow, red is heavy — the same three the traffic layer on
-        // the roads uses, so a route and the streets around it mean the same thing.
-        case .slow: Color(red: 1.0, green: 0.80, blue: 0.0)
+        case .moderate: Color(red: 1.0, green: 0.80, blue: 0.0)
+        case .slow: Color(red: 1.0, green: 0.52, blue: 0.0)
         case .jam: Color(red: 0.92, green: 0.17, blue: 0.16)
+        case .severe: Color(red: 0.62, green: 0.04, blue: 0.10)
         }
     }
+
+    /// Heavy enough that the route row should say there's traffic.
+    var isHeavy: Bool { self == .jam || self == .severe }
 }
 
 /// A stretch of a route's own geometry drawn at one congestion level.
