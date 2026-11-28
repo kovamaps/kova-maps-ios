@@ -11,8 +11,19 @@ final class SearchViewModel {
 
     private(set) var selectedResult: SearchResult? {
         // Chosen on the phone with the car connected: the car offers the trip there too.
-        didSet { if let selectedResult { CarHandoff.shared.post(name: selectedResult.title, coordinate: selectedResult.coordinate) } }
+        didSet {
+            // Any selection or dismiss outdates a building's address still being looked up.
+            cancelBuildingLookup()
+            if let selectedResult { CarHandoff.shared.post(name: selectedResult.title, coordinate: selectedResult.coordinate) }
+        }
     }
+
+    /// Finds a tapped building's address (`selectBuilding(at:)`).
+    var buildingGeocoder: any BuildingGeocoder = AppleBuildingGeocoder()
+    private var buildingLookup: Task<Void, Never>?
+    /// Bumped by every newer selection, dismiss or map teardown, so an address that lands after
+    /// one is dropped instead of opening a card over it.
+    private var buildingToken = 0
     private(set) var isSearching = false
     private(set) var errorMessage: String?
     
@@ -356,16 +367,70 @@ final class SearchViewModel {
     ///
     /// The map hands back the `MKMapItem` the marker was built from, which already carries the
     /// name and coordinate the Google details lookup keys off, so this costs nothing extra.
-    func selectMapItem(_ item: MKMapItem) {
+    func selectMapItem(_ item: MKMapItem, keepsCamera: Bool = false) {
         guard !justClosedACard else { return }
-        let result = SearchResult(mapItem: item)
+        // Nothing to call it: no card, rather than "Unknown Place" in the card, Recents and
+        // the search field.
+        // (MapKit calls an item it has no name for "Unknown Location".)
+        guard let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty, name != "Unknown Location" else { return }
+        show(SearchResult(mapItem: item, keepsCamera: keepsCamera))
+    }
+
+    private func show(_ result: SearchResult) {
         selectedResult = result
         lastSearchCenter = result.coordinate
         showSearchHereButton = false
-        // A tap on a bare stretch of map comes back as "Unknown Location"; that's not a place
-        // anyone searched for, so it stays out of Recents.
-        if result.title != "Unknown Location" { recentsStore.add(result) }
+        // An address reopened from Recents would go through Google's lookup: kept out.
+        if !result.isAddress { recentsStore.add(result) }
         queryText = result.title
+    }
+
+    /// A building on the map was tapped: its card is its address, once the address is found.
+    /// Nothing opens when none is (a light haptic says the tap was heard): a nameless card would
+    /// be "Unknown Place", and its Google lookup a billed request for nothing.
+    func selectBuilding(at coordinate: CLLocationCoordinate2D) {
+        // At tap time: the touch that closed a card can land on the building under its X.
+        guard !justClosedACard else { return }
+        cancelBuildingLookup()
+        let token = buildingToken
+        let geocoder = buildingGeocoder
+        let timeout = buildingLookupTimeout
+        buildingLookup = Task { [weak self] in
+            let found = await Self.lookUp(coordinate, with: geocoder, timeout: timeout)
+            guard let self, !Task.isCancelled, self.buildingToken == token, !self.justClosedACard else { return }
+            self.buildingLookup = nil
+            guard let item = MapboxTapSelection.buildingItem(at: coordinate, found: found) else {
+                Haptics.warning()
+                return
+            }
+            self.show(SearchResult(mapItem: item, isAddress: true, keepsCamera: true))
+        }
+    }
+
+    /// How long a building's address may take before the tap is given up on.
+    var buildingLookupTimeout: Duration = .seconds(3)
+
+    /// The geocoder's answer, or nil once `timeout` passes; the lookup is cancelled either way.
+    nonisolated static func lookUp(_ coordinate: CLLocationCoordinate2D, with geocoder: any BuildingGeocoder,
+                                   timeout: Duration) async -> BuildingAddress? {
+        await withTaskGroup(of: BuildingAddress??.self) { group in
+            group.addTask { .some(await geocoder.address(at: coordinate)) }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return .none
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first ?? nil
+        }
+    }
+
+    /// Drops a building lookup on its way: a newer selection, a dismiss, the map going away.
+    func cancelBuildingLookup() {
+        buildingToken += 1
+        buildingLookup?.cancel()
+        buildingLookup = nil
     }
 
     /// Opens the place card for a POI the user tapped directly on the map, exactly as if they

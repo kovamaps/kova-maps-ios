@@ -100,6 +100,12 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             Task { @MainActor in select(id) }
             return true
         }
+        // A tenant's dot, where its name didn't fit: above the venue's outline, so it wins.
+        TapInteraction(.layer("\(prefix)-dots")) { feature, _ in
+            guard let id = feature.properties["id"]??.string else { return false }
+            Task { @MainActor in select(id) }
+            return true
+        }
         ForEvery(Tier.allCases, id: \.self) { tier in
             TapInteraction(.layer("\(prefix)-places-\(tier.rawValue)")) { feature, _ in
                 guard let id = feature.properties["id"]??.string else { return false }
@@ -508,7 +514,8 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// `everyFloor` puts every place on every floor: a mall with no plan, the places around an
     /// airport.
     nonisolated static func content(features: [IndoorFeature], pois: [IndoorPOI], isAirport: Bool,
-                                    isDark: Bool, key: String, prefix: String, everyFloor allFloors: Bool = false) -> Content {
+                                    isDark: Bool, key: String, prefix: String, everyFloor allFloors: Bool = false,
+                                    venueName: String? = nil) -> Content {
         let palette = isDark ? IndoorPlanPalette.dark : IndoorPlanPalette.light
         let units = allFloors ? [] : features.compactMap(Unit.init)
         let (unitOf, primary) = placesInUnits(units, pois: pois)
@@ -601,7 +608,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         }
         let outlines = features.filter { $0.kind == .footprint && $0.coordinates.count >= 4 }
         let latitude = outlines.first?.coordinates.first?.latitude ?? pois.first?.coordinate.latitude ?? 0
-        return Content(key: key, prefix: prefix, shapes: shapes, places: places, venue: venueFeatures(outlines),
+        return Content(key: key, prefix: prefix, shapes: shapes, places: places, venue: venueFeatures(outlines, name: venueName),
                        images: images.values.sorted { $0.id < $1.id }, isDark: isDark,
                        unitRadius: pixels(metres: unitDiscMetres, atZoom15Latitude: latitude))
     }
@@ -613,7 +620,9 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
     /// The dim around the venue (a box with the venue cut out of it) and the venue's slab.
     /// The largest outline only: holes that overlap or nest (a wing inside its building) would
     /// leave a dimmed patch inside the venue.
-    static func venueFeatures(_ outlines: [IndoorFeature]) -> [Feature] {
+    /// `name` is the venue's (`KnownVenue.name`, else the plan's): the largest outline can be
+    /// another building in the plan, and the Oculus would open as Chambers Street.
+    static func venueFeatures(_ outlines: [IndoorFeature], name: String? = nil) -> [Feature] {
         let largest = outlines.max { IndoorViewModel.area(of: $0.coordinates) < IndoorViewModel.area(of: $1.coordinates) }
         let rings = (largest.map { [$0] } ?? []).map { outline -> [CLLocationCoordinate2D] in
             var ring = outline.coordinates
@@ -639,7 +648,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             var slab = Feature(geometry: .polygon(Polygon([signedArea(ring) < 0 ? Array(ring.reversed()) : ring])))
             slab.properties = ["role": .string("slab")]
             // Named so a tap on the venue opens its card (`MapboxTapSelection.venueItem`).
-            if let name = largest?.name { slab.properties?["name"] = .string(name) }
+            if let name { slab.properties?["name"] = .string(name) }
             return slab
         }
         return [mask] + slabs

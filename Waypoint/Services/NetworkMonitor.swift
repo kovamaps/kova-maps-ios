@@ -11,7 +11,12 @@ import Observation
 final class NetworkMonitor {
     static let shared = NetworkMonitor()
 
-    private(set) var isConnected = true
+    private(set) var isConnected = true {
+        didSet { if isConnected, !oldValue { reconnects += 1 } }
+    }
+    /// How many times the phone has come back online. A load notes it when it starts, so a
+    /// reconnect during the attempt (before its failure is known) still counts as one after it.
+    private(set) var reconnects = 0
 
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "com.danielguzman.waypoint.network-monitor")

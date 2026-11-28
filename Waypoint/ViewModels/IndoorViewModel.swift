@@ -357,9 +357,12 @@ final class IndoorViewModel {
     func planContent(isDark: Bool) -> IndoorPlanLayers.Content {
         // An airport tints and names rooms differently, and can be recognised after the plan is set.
         let revision = planRevision &* 4 &+ (isDark ? 1 : 0) &+ (isAtAirport ? 2 : 0)
-        if let planCache, planCache.revision == revision { return planCache.content }
+        // The venue's name rides on its outline (a tap opens its card), so it is part of the key.
+        let name = knownVenue?.name ?? venueName
+        let key = "\(venueID ?? 0)-\(revision)-\(name ?? "")"
+        if let planCache, planCache.revision == revision, planCache.content.key == key { return planCache.content }
         let content = IndoorPlanLayers.content(features: features, pois: pois, isAirport: isAtAirport, isDark: isDark,
-                                               key: "\(venueID ?? 0)-\(revision)", prefix: Self.planPrefix)
+                                               key: key, prefix: Self.planPrefix, venueName: name)
         planCache = (revision, content)
         return content
     }

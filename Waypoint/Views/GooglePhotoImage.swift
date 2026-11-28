@@ -24,10 +24,9 @@ struct GooglePhotoImage<Content: View>: View {
     /// put a 200ms veil over something that was already ready to draw, which reads as the app
     /// being slower than it is.
     @State private var fadesIn = false
-    /// Bumped when the phone comes back online after a load failed for want of a connection,
-    /// so the photo is asked for again instead of staying grey for the life of the card.
+    /// Bumped to ask again (`GooglePhotoRetry`), instead of staying grey for the life of the card.
     @State private var attempt = 0
-    @State private var failedOffline = false
+    @State private var retry = GooglePhotoRetry()
 
     private struct LoadKey: Equatable {
         let url: URL?
@@ -38,12 +37,28 @@ struct GooglePhotoImage<Content: View>: View {
         content(phase)
             .animation(fadesIn ? .easeOut(duration: 0.22) : nil, value: isLoaded)
             .task(id: LoadKey(url: url, attempt: attempt)) { await load() }
-            .onChange(of: url) { failedOffline = false }
-            .onChange(of: NetworkMonitor.shared.isConnected) { _, connected in
-                guard GooglePhotoRetry.retries(connected: connected, failedOffline: failedOffline) else { return }
-                failedOffline = false
-                attempt += 1
+            .onChange(of: url) {
+                // Another photo in this view: nothing of the last one's state carries over.
+                retry = GooglePhotoRetry()
+                phase = .empty
             }
+            .onChange(of: NetworkMonitor.shared.reconnects) { _, reconnects in
+                apply(retry.reconnected(reconnects: reconnects, connected: NetworkMonitor.shared.isConnected))
+            }
+    }
+
+    private func apply(_ effect: GooglePhotoRetry.Effect) {
+        switch effect {
+        case .none: break
+        case .retryNow: attempt += 1
+        case .retryAfterDelay:
+            let scheduled = attempt
+            Task { @MainActor in
+                try? await Task.sleep(for: GooglePhotoRetry.delay)
+                // Only if nothing else asked again meanwhile (a reconnect, another photo).
+                if attempt == scheduled, retry.isWaiting { attempt += 1 }
+            }
+        }
     }
 
     private func load() async {
@@ -61,30 +76,67 @@ struct GooglePhotoImage<Content: View>: View {
         // anything else (a new photo in a reused view) starts from the loading tile.
         if case .failure = phase {} else { phase = .empty }
         fadesIn = true
+        let startedAt = NetworkMonitor.shared.reconnects
         let outcome = await GooglePhotoLoader.load(url)
+        let effect = retry.finished(outcome, cancelled: Task.isCancelled, startedAt: startedAt,
+                                    reconnects: NetworkMonitor.shared.reconnects,
+                                    connected: NetworkMonitor.shared.isConnected)
         // Scrolled away or the card closed: not a failure. The next appearance asks again
-        // (and the download, shared by `GooglePhotoLoader`, carries on for it).
+        // (and the load, shared by `GooglePhotoFetcher`, carries on for it).
         guard !Task.isCancelled else { return }
-        if case .image(let ready) = outcome {
-            phase = .success(Image(uiImage: ready))
-        } else {
-            failedOffline = GooglePhotoRetry.waitsForConnection(after: outcome)
-            phase = .failure
+        switch outcome {
+        case .image(let ready): phase = .success(Image(uiImage: ready))
+        default: phase = .failure
         }
+        apply(effect)
     }
 }
 
-/// When a failed photo is asked for again.
-enum GooglePhotoRetry {
-    /// Only a load that never got an answer is retried: nothing was billed for it. Google
-    /// refusing, or the day's photo budget being spent, would cost another request for nothing.
-    nonisolated static func waitsForConnection(after outcome: GooglePhotoLoader.Outcome) -> Bool {
-        if case .networkFailure = outcome { return true }
-        return false
+/// When a failed photo is asked for again: the pure half of `GooglePhotoImage`.
+///
+/// Only a load that cost nothing is retried on its own (`GooglePhotoLoader.Outcome.retryable`);
+/// one that may have been billed, Google's refusal or the spend gate's would cost a request for
+/// nothing, or be refused again without one.
+struct GooglePhotoRetry: Equatable {
+    enum Effect: Equatable { case none, retryNow, retryAfterDelay }
+
+    /// Retries while the phone looked online all along (a Wi-Fi to cellular hand-over, a
+    /// dropped download): a reconnect would never come to set them off.
+    static let delayedRetryCap = 2
+    static let delay: Duration = .seconds(3)
+
+    /// `NetworkMonitor.reconnects` when the failed load started; nil while nothing waits.
+    private(set) var waitingSince: Int?
+    private(set) var delayedRetries = 0
+
+    var isWaiting: Bool { waitingSince != nil }
+
+    /// A load ended. A reconnect since it started counts, even one before its failure was known.
+    mutating func finished(_ outcome: GooglePhotoLoader.Outcome, cancelled: Bool, startedAt: Int,
+                           reconnects: Int, connected: Bool) -> Effect {
+        guard !cancelled else { return .none }
+        guard case .retryable = outcome else {
+            waitingSince = nil
+            return .none
+        }
+        if connected, reconnects > startedAt {
+            waitingSince = nil
+            return .retryNow
+        }
+        waitingSince = startedAt
+        if connected, delayedRetries < Self.delayedRetryCap {
+            delayedRetries += 1
+            return .retryAfterDelay
+        }
+        return .none
     }
 
-    /// The phone came back online (or reported a change) over a photo that failed offline.
-    nonisolated static func retries(connected: Bool, failedOffline: Bool) -> Bool { connected && failedOffline }
+    /// The phone came back online.
+    mutating func reconnected(reconnects: Int, connected: Bool) -> Effect {
+        guard let since = waitingSince, connected, reconnects > since else { return .none }
+        waitingSince = nil
+        return .retryNow
+    }
 }
 
 extension GooglePhotoImage {

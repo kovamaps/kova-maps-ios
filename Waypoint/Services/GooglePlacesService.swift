@@ -145,7 +145,9 @@ struct GooglePlacesService {
         if metres > 250 {
             return isDistinctive(name) && namesAgree(place.displayName?.text ?? "", name)
         }
-        if metres <= 75 { return true }
+        // Right there, a shared word is enough ("Dunkin'" for "Dunkin Donuts"), but not nothing:
+        // the pharmacy next door is no match for a bank, however close.
+        if metres <= 75 { return namesAgree(place.displayName?.text ?? "", name) || shareAWord(place.displayName?.text ?? "", name) }
         return namesAgree(place.displayName?.text ?? "", name)
     }
 
@@ -158,6 +160,16 @@ struct GooglePlacesService {
         let left = normalized(a), right = normalized(b)
         guard !left.isEmpty, !right.isEmpty else { return true }
         return left.contains(right) || right.contains(left)
+    }
+
+    private static func shareAWord(_ a: String, _ b: String) -> Bool {
+        let filler: Set<String> = ["the", "and", "of", "at", "inc", "llc", "co", "nyc", "new", "york"]
+        func words(_ value: String) -> Set<String> {
+            Set(value.lowercased().folding(options: [.diacriticInsensitive], locale: nil)
+                .components(separatedBy: CharacterSet.alphanumerics.inverted)
+                .filter { $0.count >= 3 && !filler.contains($0) })
+        }
+        return !words(a).isDisjoint(with: words(b))
     }
 
     private static func normalized(_ value: String) -> String {

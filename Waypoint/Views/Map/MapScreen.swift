@@ -898,6 +898,8 @@ struct MapScreen: View {
             // `.follow`, and the very next GPS fix drags the camera off the place we just flew
             // to and back onto the blue dot.
             trackingMode = .off
+            // A building or venue tapped on the map is already in view: the camera stays.
+            guard !newValue.keepsCamera else { return }
             // 1200m is roughly the 0.01° span the old `centerCamera` call framed this at, so the
             // place lands at the zoom it always did — what changed is how the map gets there.
             flyCamera(to: newValue.coordinate, distance: 1200)
@@ -1300,6 +1302,8 @@ struct MapScreen: View {
                 }
             },
             onGesture: {
+                // Moving the map outdates a building's address still being looked up.
+                searchViewModel.cancelBuildingLookup()
                 commandedPitchUntil = .distantPast
                 trackingMode = .off
                 isCameraUserControlled = true
@@ -1309,6 +1313,11 @@ struct MapScreen: View {
                 cameraFlightEndsAt = .distantPast
             },
             onSelectPlace: { searchViewModel.selectMapItem($0) },
+            onSelectBuilding: { searchViewModel.selectBuilding(at: $0) },
+            onSelectVenue: { searchViewModel.selectMapItem($0, keepsCamera: true) },
+            hasOpenCard: searchViewModel.selectedResult != nil,
+            allowsBuildingTaps: !navigationViewModel.isActive && !directionsViewModel.isActive,
+            onTeardown: { searchViewModel.cancelBuildingLookup() },
             onBaseMapPlaces: baseMapPlacesReader,
             onStreetCamera: { center, distance in
                 streetPlaces.cameraChanged(center: center, distance: distance, enabled: allowsStreetPlaces)
@@ -1414,15 +1423,6 @@ struct MapScreen: View {
         // plan on a Day map (or the reverse) read as grey on grey.
         let dark = mapLook.drawsDark(in: colorScheme)
         MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: dark, is3D: is3D)
-        if !navigationViewModel.isActive, !directionsViewModel.isActive {
-            // A venue from afar: its name and a blue "Look Inside"; a tap steps inside.
-            IndoorLookInsideLayer(spots: lookInsideSpots, isDark: dark) { coordinate in
-                Haptics.tap()
-                isCameraUserControlled = true
-                trackingMode = .off
-                flyCamera(to: coordinate, distance: 650)
-            }
-        }
         // Our floor plan, a mall's places and an airport's ground places stay mounted (empty when
         // not drawn): adding and removing layers re-lays every label, and the venue now comes and
         // goes mid-pinch. Every floor is in the plan's source; the floor shown is a filter, so a
@@ -1454,6 +1454,18 @@ struct MapScreen: View {
         IndoorPlanLayers(content: drawsAirportGround ? indoor.groundContent(isDark: dark)
                                                      : .empty(prefix: IndoorViewModel.groundPrefix, isDark: dark),
                          phase: IndoorPlanLayers.Phase(current: 0)) { id in selectIndoorPlace(id) }
+        if !navigationViewModel.isActive, !directionsViewModel.isActive {
+            // Added after the plan layers so it draws, and is hit, above a venue's outline:
+            // a tap on the badge steps inside rather than opening the venue's card.
+            // A venue from afar: its name and a blue "Look Inside"; a tap steps inside.
+            IndoorLookInsideLayer(spots: lookInsideSpots, isDark: dark) { coordinate in
+                searchViewModel.cancelBuildingLookup()
+                Haptics.tap()
+                isCameraUserControlled = true
+                trackingMode = .off
+                flyCamera(to: coordinate, distance: 650)
+            }
+        }
         if allowsStreetPlaces {
             // Anywhere else, at storefront zoom: the shops Mapbox's own labels leave out, from
             // Apple's place search, drawn among them in the same style. Kept on the map while

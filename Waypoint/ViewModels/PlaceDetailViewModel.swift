@@ -49,6 +49,12 @@ final class PlaceDetailViewModel {
         reviewsTask = nil
         defer { isLoading = false }
 
+        // A tapped building's address: Apple's own answer is the card, at no cost.
+        if result.isAddress {
+            place = DetailedPlace(mapItem: result.mapItem)
+            return
+        }
+
         if googleService.isConfigured {
             do {
                 place = try await Self.retryingOnce {

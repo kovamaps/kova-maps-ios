@@ -63,6 +63,17 @@ final class PlaceMatchingTests: XCTestCase {
         XCTAssertFalse(GooglePlacesService.resolved(found, matches: "City College of New York", near: tapped))
     }
 
+    /// Right there is not enough on its own: the pharmacy next door is not the bank.
+    func testAnUnrelatedNameRightThereIsRejected() throws {
+        let found = try place(named: "Duane Reade", at: north(of: tapped, metres: 40))
+        XCTAssertFalse(GooglePlacesService.resolved(found, matches: "Chase Bank", near: tapped))
+    }
+
+    func testASharedWordRightThereMatches() throws {
+        let found = try place(named: "Barclays Center Box Office", at: north(of: tapped, metres: 40))
+        XCTAssertTrue(GooglePlacesService.resolved(found, matches: "Barclays Arena", near: tapped))
+    }
+
     func testPlaceWithNoCoordinateIsAccepted() throws {
         // Nothing to check against; rejecting here would lose a usable card for no reason.
         let found = try place(named: "Somewhere", at: nil)

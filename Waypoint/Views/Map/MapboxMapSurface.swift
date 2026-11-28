@@ -117,7 +117,6 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @State private var glideDriver = MapboxGlideDriver()
     @State private var cameraReports = MapboxCameraReports()
     @State private var baseMapQuery = MapboxBaseMapQuery()
-    @State private var buildingLookup: Task<Void, Never>?
     /// Bumped when Low Power Mode or the thermal state changes, to redraw with the new budget.
     @State private var powerStateTick = 0
     let position: MapCameraPosition
@@ -175,6 +174,17 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var onBearingChange: (Double) -> Void = { _ in }
     let onGesture: () -> Void
     let onSelectPlace: (MKMapItem) -> Void
+    /// A building was tapped, at a point inside it. Its address is looked up by whoever owns
+    /// selection (`SearchViewModel.selectBuilding`), so a newer tap or a dismiss outdates it.
+    var onSelectBuilding: (CLLocationCoordinate2D) -> Void = { _ in }
+    /// The venue's outline was tapped: its card, with the camera left where it is.
+    var onSelectVenue: (MKMapItem) -> Void = { _ in }
+    /// A place card is up (`selectVenue`).
+    var hasOpenCard = false
+    /// Building taps open cards; off on a trip and a route preview.
+    var allowsBuildingTaps = true
+    /// The map went away (the car took it, the screen closed): lookups it started are moot.
+    var onTeardown: () -> Void = {}
     /// The base map's place labels on screen and the stretch of map they were read over, each
     /// time the map settles close enough for the street search, so it only adds the shops
     /// Mapbox lacks instead of naming them twice. Nil where the street search is off.
@@ -245,23 +255,18 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         return true
     }
 
+    /// About 10pt of slack around a place's icon.
+    static var placeTapRadius: CGFloat { 10 }
+
+    /// The venue's own card, only while no other card is open: inside a floor plan a tap that
+    /// just misses a store would otherwise swap that store's card for the venue's. Such a tap is
+    /// taken (nothing under the floor opens either) and the card stays.
     private func selectVenue(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
+        guard !hasOpenCard else { return true }
         guard let item = MapboxTapSelection.venueItem(properties: feature.properties, geometry: feature.geometry)
         else { return false }
-        onSelectPlace(item)
+        onSelectVenue(item)
         return true
-    }
-
-    /// Looks the building's address up, then opens its card. A second tap drops the first lookup.
-    private func selectBuilding(at coordinate: CLLocationCoordinate2D) {
-        buildingLookup?.cancel()
-        let select = onSelectPlace
-        buildingLookup = Task { @MainActor in
-            let location = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-            let found = try? await MKReverseGeocodingRequest(location: location)?.mapItems.first
-            guard !Task.isCancelled else { return }
-            select(MapboxTapSelection.buildingItem(at: coordinate, found: found))
-        }
     }
 
     private static func setTileCache(on map: MapboxMap?, megabytes: UInt64) {
@@ -330,7 +335,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
         // (builds 31 to 33, seen on the CarPlay Simulator).
         MapboxMaps.Map(viewport: mapViewport(height: geometry.size.height)) {
             content()
-            TapInteraction(.standardPoi) { poi, _ in
+            // A finger is wider than an icon: about 10pt of slack, as Apple's map gives.
+            TapInteraction(.standardPoi, radius: Self.placeTapRadius) { poi, _ in
                 let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude,
                                                           longitude: poi.coordinate.longitude), address: nil)
                 item.name = poi.name
@@ -343,22 +349,24 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             TapInteraction(.layer("waypoint-indoor-connectors"), action: selectIndoorPlace)
             TapInteraction(.layer("waypoint-indoor-gates"), action: selectIndoorPlace)
             // Standard's landmark icons (a library, a tower), named as its POIs are.
-            TapInteraction(.standardLandmarkIcons) { landmark, _ in
+            TapInteraction(.standardLandmarkIcons, radius: Self.placeTapRadius) { landmark, _ in
                 guard let item = MapboxTapSelection.landmarkItem(name: landmark.name, shortName: landmark.shortName,
                                                                   geometry: landmark.geometry) else { return false }
                 onSelectPlace(item)
                 return true
             }
-            // Our venue's outline: the mall or station itself. Places and gates drawn over it
-            // are hit first, as they lie on top.
-            ForEvery([IndoorViewModel.planPrefix, IndoorViewModel.venuePrefix], id: \.self) { prefix in
-                TapInteraction(.layer("\(prefix)-slab"), action: selectVenue)
-                TapInteraction(.layer("\(prefix)-block"), action: selectVenue)
-            }
+            // Our venue's outline: the mall or station itself. Places, dots, gates and the
+            // "Look Inside" badge lie above it and are hit first. (The mall-places set,
+            // `IndoorViewModel.venuePrefix`, draws no outline.)
+            TapInteraction(.layer("\(IndoorViewModel.planPrefix)-slab"), action: selectVenue)
+            TapInteraction(.layer("\(IndoorViewModel.planPrefix)-block"), action: selectVenue)
             // A building: Standard gives it no name, so its card is its address, as Apple's is.
-            TapInteraction(.standardBuildings) { building, _ in
-                guard let at = MapboxBaseMapQuery.anchor(of: building.geometry), CLLocationCoordinate2DIsValid(at) else { return false }
-                selectBuilding(at: at)
+            // Not on a trip or a route preview, where a stray touch shouldn't open anything.
+            TapInteraction(.standardBuildings) { building, context in
+                guard allowsBuildingTaps else { return false }
+                let at = MapboxTapSelection.buildingAnchor(of: building.geometry, tappedAt: context.coordinate)
+                guard CLLocationCoordinate2DIsValid(at) else { return false }
+                onSelectBuilding(at)
                 return true
             }
         }
@@ -568,7 +576,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 if glide, let camera = position.camera { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
             }
         }
-        .onDisappear { glideDriver.stop() }
+        .onDisappear {
+            glideDriver.stop()
+            onTeardown()
+        }
         .onChange(of: position) { _, value in
             if glide, let camera = value.camera {
                 glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck)

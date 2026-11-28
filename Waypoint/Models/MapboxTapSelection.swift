@@ -19,11 +19,76 @@ enum MapboxTapSelection {
         return item(named: name, at: at)
     }
 
-    /// A building has no name in Standard, so its card is the address found at its middle; the
-    /// geocoder's own item is used when it has a name, else a bare item there.
-    static func buildingItem(at coordinate: CLLocationCoordinate2D, found: MKMapItem?) -> MKMapItem {
-        if let found, trimmed(found.name) != nil { return found }
-        return MKMapItem(location: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude), address: nil)
+    /// A building has no name in Standard, so its card is the address found there: the
+    /// geocoder's name for it, else its short address. Nil when neither came back.
+    static func buildingItem(at coordinate: CLLocationCoordinate2D, found: BuildingAddress?) -> MKMapItem? {
+        guard let found, let title = trimmed(found.name) ?? trimmed(found.address) else { return nil }
+        return item(named: title, at: CLLocationCoordinate2DIsValid(found.coordinate) ? found.coordinate : coordinate)
+    }
+
+    /// Where a building's card opens: the tap, when it is inside one of the building's outlines
+    /// (a building can be several); else a point certainly inside its first outline, never the
+    /// average of its corners, which falls outside an L or a U. The tap when there is no outline.
+    static func buildingAnchor(of geometry: Geometry, tappedAt tap: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+        let parts: [[[CLLocationCoordinate2D]]]
+        switch geometry {
+        case let .polygon(polygon): parts = [polygon.coordinates]
+        case let .multiPolygon(multi): parts = multi.coordinates
+        default: parts = []
+        }
+        let usable = parts.filter { ($0.first?.count ?? 0) >= 3 }
+        // The finger landed inside: that is the building's point, as near the tap as it gets.
+        if let part = usable.first(where: { contains($0, tap) }) { return CLLocationCoordinate2DIsValid(tap) ? tap : interiorPoint(of: part) ?? tap }
+        guard let part = usable.first else { return tap }
+        return interiorPoint(of: part) ?? tap
+    }
+
+    /// The area centroid when it lies inside (holes count), else the middle of the widest stretch
+    /// of the outline along the centroid's latitude.
+    static func interiorPoint(of rings: [[CLLocationCoordinate2D]]) -> CLLocationCoordinate2D? {
+        guard let outer = rings.first, outer.count >= 3 else { return nil }
+        var area = 0.0, cx = 0.0, cy = 0.0
+        for (a, b) in zip(outer, outer.dropFirst() + [outer[0]]) {
+            let cross = a.longitude * b.latitude - b.longitude * a.latitude
+            area += cross
+            cx += (a.longitude + b.longitude) * cross
+            cy += (a.latitude + b.latitude) * cross
+        }
+        let latitude: Double
+        if abs(area) > 1e-18 {
+            let centroid = CLLocationCoordinate2D(latitude: cy / (3 * area), longitude: cx / (3 * area))
+            if contains(rings, centroid) { return centroid }
+            latitude = centroid.latitude
+        } else {
+            latitude = outer.map(\.latitude).reduce(0, +) / Double(outer.count)
+        }
+        // Where every ring crosses that latitude, in order: inside runs between pairs.
+        var crossings: [Double] = []
+        for ring in rings {
+            for (a, b) in zip(ring, ring.dropFirst() + [ring[0]]) where (a.latitude > latitude) != (b.latitude > latitude) {
+                crossings.append(a.longitude + (latitude - a.latitude) / (b.latitude - a.latitude) * (b.longitude - a.longitude))
+            }
+        }
+        crossings.sort()
+        var best: (west: Double, east: Double)?
+        for i in stride(from: 0, to: crossings.count - 1, by: 2) where crossings[i + 1] - crossings[i] > (best.map { $0.east - $0.west } ?? 0) {
+            best = (crossings[i], crossings[i + 1])
+        }
+        guard let best else { return nil }
+        return CLLocationCoordinate2D(latitude: latitude, longitude: (best.west + best.east) / 2)
+    }
+
+    /// Inside the outer ring and outside its holes (even-odd over every ring).
+    static func contains(_ rings: [[CLLocationCoordinate2D]], _ point: CLLocationCoordinate2D) -> Bool {
+        var inside = false
+        for ring in rings where ring.count >= 3 {
+            for (a, b) in zip(ring, ring.dropFirst() + [ring[0]])
+            where (a.latitude > point.latitude) != (b.latitude > point.latitude)
+                && point.longitude < a.longitude + (point.latitude - a.latitude) / (b.latitude - a.latitude) * (b.longitude - a.longitude) {
+                inside.toggle()
+            }
+        }
+        return inside
     }
 
     private static func item(named name: String, at at: CLLocationCoordinate2D) -> MKMapItem? {
@@ -36,5 +101,46 @@ enum MapboxTapSelection {
     private static func trimmed(_ text: String?) -> String? {
         guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         return text
+    }
+}
+
+/// What a reverse lookup found at a tapped building.
+struct BuildingAddress: Sendable, Equatable {
+    var name: String?
+    var address: String?
+    var coordinate: CLLocationCoordinate2D
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.name == b.name && a.address == b.address
+            && a.coordinate.latitude == b.coordinate.latitude && a.coordinate.longitude == b.coordinate.longitude
+    }
+}
+
+/// Finds a tapped building's address. Cancelling the calling task cancels the lookup itself.
+protocol BuildingGeocoder: Sendable {
+    func address(at coordinate: CLLocationCoordinate2D) async -> BuildingAddress?
+}
+
+/// Apple's reverse geocoder: free, and the address Apple Maps' own building cards show.
+struct AppleBuildingGeocoder: BuildingGeocoder {
+    /// `MKReverseGeocodingRequest` isn't Sendable; it is only started and cancelled here.
+    private final class Box: @unchecked Sendable {
+        let request: MKReverseGeocodingRequest
+        init(_ request: MKReverseGeocodingRequest) { self.request = request }
+    }
+
+    func address(at coordinate: CLLocationCoordinate2D) async -> BuildingAddress? {
+        guard let request = MKReverseGeocodingRequest(location: CLLocation(latitude: coordinate.latitude,
+                                                                           longitude: coordinate.longitude))
+        else { return nil }
+        let box = Box(request)
+        return await withTaskCancellationHandler {
+            guard let item = try? await box.request.mapItems.first else { return nil }
+            return BuildingAddress(name: item.name,
+                                   address: item.address?.shortAddress ?? item.address?.fullAddress,
+                                   coordinate: item.location.coordinate)
+        } onCancel: {
+            box.request.cancel()
+        }
     }
 }
