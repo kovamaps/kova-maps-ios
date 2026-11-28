@@ -13,7 +13,12 @@ final class VoiceGuidanceService {
         didSet {
             if isMuted { synthesizer.stopSpeaking(at: .immediate) }
             // The speaker button during a trip is that trip's choice: not undone by the reread.
-            if NavigationViewModel.shared.isActive { trip = NavigationViewModel.shared.tripGeneration }
+            // Written to the trip's one mute state at once, not on the next render, so the other
+            // screen's voice reads it right away (see `speak`).
+            if NavigationViewModel.shared.isActive {
+                trip = NavigationViewModel.shared.tripGeneration
+                if CarScreen.shared.isVoiceMuted != isMuted { CarScreen.shared.isVoiceMuted = isMuted }
+            }
         }
     }
 
@@ -60,7 +65,15 @@ final class VoiceGuidanceService {
     func speak(_ text: String, isAlert: Bool = false) {
         // Switched off from Kova Tower: nothing is spoken; the banner and the map carry on.
         guard RemoteFlags.allows(.voiceGuidance) else { return }
-        if NavigationViewModel.shared.isActive, trip != NavigationViewModel.shared.tripGeneration { resetToPreference() }
+        if NavigationViewModel.shared.isActive {
+            if trip != NavigationViewModel.shared.tripGeneration {
+                resetToPreference()
+            } else if isMuted != CarScreen.shared.isVoiceMuted {
+                // The trip's mute as the other screen last set it, read here rather than waiting
+                // for this screen to render: a backgrounded phone still owns the prompts.
+                isMuted = CarScreen.shared.isVoiceMuted
+            }
+        }
         let speaks = !isMuted && (!alertsOnly || isAlert)
         // A Settings voice sample never talks over a real prompt, muted or not.
         VoicePreview.cutOff(handingOver: speaks)

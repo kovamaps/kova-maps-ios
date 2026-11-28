@@ -150,7 +150,7 @@ final class CarPlayController: NSObject {
             }
             navigation.onAlert = { [voice] text in
                 voice.speak(text, isAlert: true)
-                NavigationNotificationService.shared.postNextTurn(text)
+                NavigationNotificationService.shared.postNextTurn(text, isAlert: true)
             }
             ownsVoice = true
             navigation.voiceOwner = ownerToken
