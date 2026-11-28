@@ -42,8 +42,8 @@ data class IndoorCell(val row: Int, val column: Int) {
 
 /** Where cells come from when they are neither in memory, on disk nor bundled. */
 interface IndoorCellNetwork {
-    /** The cell's published file from the CDN, or null when it isn't there or the request failed. */
-    suspend fun published(cell: IndoorCell): String?
+    /** A published cell file's text (see [IndoorCellStore.publishedUrls]), or null when it isn't there or the request failed. */
+    suspend fun published(url: String): String?
 
     /** One Overpass server's answer to [query], or null on any failure. */
     suspend fun overpass(query: String, endpoint: String): String?
@@ -52,15 +52,22 @@ interface IndoorCellNetwork {
 /**
  * Loads OpenStreetMap indoor geometry a cell at a time. Port of `IndoorMapService.swift`.
  *
- * Order: memory, disk cache younger than 14 days, the copy bundled in the app, the CDN, and
- * the public Overpass servers as a last resort. A failed load is not cached.
+ * Order: memory, disk cache younger than 14 days, the copy bundled in the app, Kova's cells on
+ * R2 ([R2_BASE_URL]), the older copy on the site ([PUBLISHED_BASE_URL]), and the public Overpass
+ * servers as a last resort. A failed load is not cached.
  *
  * A disk copy older than 14 days is still a floor plan. When nothing fresher is stored it is
  * loaded as a stale copy: drawn at once, so the plan is there with no signal or with the
  * network failing, and still asked for from the network ([fetch], [isFresh]) until a new copy
  * replaces it.
  *
- * Two things differ from iOS on purpose:
+ * A new build of the app does not wait out the 14 days: the first time it reads the disk
+ * cache, every copy an earlier build saved is marked expired ([build]), so it is refreshed
+ * when the map is next over it and is still drawn meanwhile.
+ *
+ * Three things differ from iOS on purpose:
+ * - iOS deletes the saved cells on a new build; here they are only marked expired, so a plan
+ *   seen before still opens with no signal after an update.
  * - The remote switch stops the network only. Memory, disk and bundled cells need no network
  *   and keep loading while it is off ("do not fetch new indoor plans").
  * - A cell that failed is not asked for again until its pause is over, however the map is
@@ -69,6 +76,7 @@ interface IndoorCellNetwork {
  * @param cacheDir folder for downloaded cells (`IndoorMaps/<row>_<column>.json` inside it).
  * @param bundled the bundled cell file's text for a file name like `indoor_6774_-12298`, or null.
  * @param allowed the remote switch, asked immediately before every network request.
+ * @param build the app's build number; null leaves the copies of other builds alone.
  */
 class IndoorCellStore(
     private val cacheDir: File?,
@@ -77,6 +85,7 @@ class IndoorCellStore(
     private val allowed: () -> Boolean = { true },
     private val now: () -> Long = System::currentTimeMillis,
     private val maxCellsInMemory: Int = MAX_CELLS_IN_MEMORY,
+    private val build: String? = null,
 ) {
     /** How a network load ended. */
     enum class Fetch {
@@ -222,17 +231,19 @@ class IndoorCellStore(
     }
 
     /**
-     * The CDN, then each Overpass server. The switch is asked again before every request, so a
-     * load already under way when it flips sends nothing further.
+     * R2, then the site's copy, then each Overpass server. A published file that is missing,
+     * fails or is not a whole cell moves on to the next source. The switch is asked again before
+     * every request, so a load already under way when it flips sends nothing further.
      */
     private suspend fun download(cell: IndoorCell, network: IndoorCellNetwork): List<IndoorFeature>? {
-        if (!allowed()) return null
-        network.published(cell)?.let { text ->
-            parse(text)?.let { features ->
-                Log.i(TAG, "Indoor cell ${cell.row},${cell.column}: ${features.size} published features")
-                save(text, cell)
-                return features
-            }
+        for (url in publishedUrls(cell)) {
+            currentCoroutineContext().ensureActive()
+            if (!allowed()) return null
+            val text = network.published(url) ?: continue
+            val features = parse(text) ?: continue
+            Log.i(TAG, "Indoor cell ${cell.row},${cell.column}: ${features.size} published features")
+            save(text, cell)
+            return features
         }
         // The main Overpass server times out under load (504s); another instance answers instead.
         val query = overpassQuery(cell)
@@ -266,7 +277,32 @@ class IndoorCellStore(
         if (expired) disk()?.let { it to true } else null
     }
 
-    private fun cacheFile(cell: IndoorCell): File? = cacheDir?.let { File(it, "IndoorMaps/${cell.row}_${cell.column}.json") }
+    /** Only ever called on an IO thread: the first call may mark an earlier build's copies expired. */
+    private fun cacheFile(cell: IndoorCell): File? = cacheDir?.let {
+        otherBuildsExpired
+        File(it, "$CACHE_FOLDER/${cell.row}_${cell.column}.json")
+    }
+
+    /**
+     * Cells saved by another build came from what was published then (before R2, only the
+     * venues the site built). Once per build they are all dated to the epoch, which makes them
+     * expired copies: the bundle or a fresh download takes over, and until one does the old
+     * plan is still there to draw. The build is remembered in a file beside them, so clearing
+     * the cache starts over cleanly.
+     */
+    private val otherBuildsExpired: Unit by lazy { expireOtherBuilds() }
+
+    private fun expireOtherBuilds() {
+        val build = build ?: return
+        val folder = cacheDir?.let { File(it, CACHE_FOLDER) } ?: return
+        runCatching {
+            val marker = File(folder, BUILD_MARKER)
+            if (marker.isFile && marker.readText() == build) return
+            folder.listFiles { file -> file.name.endsWith(".json") }?.forEach { if (!it.setLastModified(0)) it.delete() }
+            folder.mkdirs()
+            marker.writeText(build)
+        }
+    }
 
     private suspend fun save(text: String, cell: IndoorCell) = withContext(Dispatchers.IO) {
         runCatching {
@@ -302,10 +338,22 @@ class IndoorCellStore(
             else -> (300_000L shl (failures - QUICK_RETRIES).coerceAtMost(3)).coerceAtMost(1_800_000L)
         }
 
-        /** Plans built nightly for the venues in the directory and served from the site's CDN. */
+        private const val CACHE_FOLDER = "IndoorMaps"
+        /** Holds the build number the saved cells were last checked against. */
+        private const val BUILD_MARKER = "build"
+
+        /**
+         * Every cell the iOS repo builds (`IndoorCells/`), on Cloudflare R2. `v1` is the file
+         * format; there is no manifest, a cell is `indoor_<row>_<column>.json` under it. A cell
+         * that was built and found empty is there too, as an answer with no elements.
+         */
+        const val R2_BASE_URL = "https://tiles.kovamaps.com/indoor/v1/"
+
+        /** The older copy on the site, built nightly for the venues in the directory. Asked after R2. */
         const val PUBLISHED_BASE_URL = "https://kovamaps.com/indoor/"
 
-        fun publishedUrl(cell: IndoorCell): String = "$PUBLISHED_BASE_URL${cell.fileName}.json"
+        /** Where a cell is published, in the order asked: R2, then the site. Same as iOS. */
+        fun publishedUrls(cell: IndoorCell): List<String> = listOf(R2_BASE_URL, PUBLISHED_BASE_URL).map { "$it${cell.fileName}.json" }
 
         /** The servers every Overpass caller in the app goes through, in the same order. */
         val OVERPASS_ENDPOINTS = com.kovamaps.android.data.net.Overpass.ENDPOINTS

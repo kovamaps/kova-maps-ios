@@ -66,7 +66,11 @@ class IndoorTests {
         val jfk = IndoorCell.of(LatLng(40.6442, -73.7826))
         assertEquals(IndoorCell(6774, -12298), jfk)
         assertEquals("indoor_6774_-12298", jfk.fileName)
-        assertEquals("https://kovamaps.com/indoor/indoor_6774_-12298.json", IndoorCellStore.publishedUrl(jfk))
+        // R2 first, then the site's older copy: the order iOS asks in.
+        assertEquals(
+            listOf("https://tiles.kovamaps.com/indoor/v1/indoor_6774_-12298.json", "https://kovamaps.com/indoor/indoor_6774_-12298.json"),
+            IndoorCellStore.publishedUrls(jfk),
+        )
         // Floors toward minus infinity, so the cells either side of the equator and Greenwich differ.
         assertEquals(IndoorCell(-1, -1), IndoorCell.of(LatLng(-0.0001, -0.0001)))
         assertEquals(IndoorCell(0, 0), IndoorCell.of(LatLng(0.0001, 0.0001)))
@@ -100,19 +104,32 @@ class IndoorTests {
         }
     }
 
-    private class FakeNetwork(@Volatile var published: String? = null, @Volatile var overpass: String? = null) : IndoorCellNetwork {
+    /** [published] is what R2 answers, [site] what the older copy on kovamaps.com does. */
+    private class FakeNetwork(
+        @Volatile var published: String? = null,
+        @Volatile var overpass: String? = null,
+        @Volatile var site: String? = null,
+    ) : IndoorCellNetwork {
+        /** The cells asked of R2, the first source: one entry per load that reached the network. */
         val publishedCalls = java.util.concurrent.CopyOnWriteArrayList<IndoorCell>()
+        /** Every published file asked for, R2's and the site's. */
+        val publishedUrls = java.util.concurrent.CopyOnWriteArrayList<String>()
         val overpassCalls = java.util.concurrent.CopyOnWriteArrayList<String>()
-        /** When set, the CDN request waits on it: a load in flight. */
+        /** When set, each published-file request waits on it: a load in flight. */
         @Volatile var gate: CompletableDeferred<Unit>? = null
-        /** Runs after the CDN has answered and before the caller sees the answer. */
+        /** Runs after a published-file request has answered and before the caller sees the answer. */
         @Volatile var afterPublished: (() -> Unit)? = null
-        val calls: Int get() = publishedCalls.size + overpassCalls.size
-        override suspend fun published(cell: IndoorCell): String? {
-            publishedCalls.add(cell)
+        val calls: Int get() = publishedUrls.size + overpassCalls.size
+        override suspend fun published(url: String): String? {
+            publishedUrls.add(url)
+            val r2 = url.startsWith(IndoorCellStore.R2_BASE_URL)
+            if (r2) {
+                val (row, column) = Regex("""indoor_(-?\d+)_(-?\d+)\.json$""").find(url)!!.destructured
+                publishedCalls.add(IndoorCell(row.toInt(), column.toInt()))
+            }
             gate?.await()
             afterPublished?.invoke()
-            return published
+            return if (r2) published else site
         }
         override suspend fun overpass(query: String, endpoint: String): String? { overpassCalls.add(endpoint); return overpass }
     }
@@ -136,7 +153,7 @@ class IndoorTests {
         // Memory: a second load asks nothing.
         assertTrue(store.load(cell))
 
-        // Nothing bundled: the CDN answers, and the answer is kept on disk.
+        // Nothing bundled: R2 answers, and the answer is kept on disk.
         store = IndoorCellStore(dir, { null }, network, now = { clock })
         assertTrue(store.load(cell))
         assertEquals(2, store.cachedFeatures(listOf(cell)).size)
@@ -157,11 +174,102 @@ class IndoorTests {
         assertTrue(store.load(cell))
         assertEquals(1, store.cachedFeatures(listOf(cell)).size)
 
-        // No CDN file: Overpass is the last resort, first server that answers.
+        // No published file: Overpass is the last resort, first server that answers.
         val last = FakeNetwork(published = null, overpass = oneRoom)
         store = IndoorCellStore(Files.createTempDirectory("indoor").toFile(), { null }, last, now = { clock })
         assertTrue(store.load(IndoorCell(5, 5)))
         assertEquals(listOf(IndoorCellStore.OVERPASS_ENDPOINTS[0]), last.overpassCalls)
+    }
+
+    @Test fun publishedCellsComeFromR2ThenTheSiteThenOverpass() = runBlocking {
+        val dir = Files.createTempDirectory("indoor").toFile()
+        val cell = IndoorCell(7907, -20384)
+        val r2 = "https://tiles.kovamaps.com/indoor/v1/indoor_7907_-20384.json"
+        val site = "https://kovamaps.com/indoor/indoor_7907_-20384.json"
+        // R2 has it: nobody else is asked, and it is saved.
+        var network = FakeNetwork(published = twoRooms, overpass = oneRoom, site = oneRoom)
+        assertTrue(IndoorCellStore(dir, { null }, network).load(cell))
+        assertEquals(listOf(r2), network.publishedUrls.toList())
+        assertTrue(network.overpassCalls.isEmpty())
+        assertTrue(File(dir, "IndoorMaps/7907_-20384.json").isFile)
+        // Not on R2 (a 404 is no answer): the site's copy.
+        network = FakeNetwork(published = null, overpass = twoRooms, site = oneRoom)
+        var store = IndoorCellStore(null, { null }, network)
+        assertTrue(store.load(cell))
+        assertEquals(listOf(r2, site), network.publishedUrls.toList())
+        assertEquals(1, store.cachedFeatures(listOf(cell)).size)
+        assertTrue(network.overpassCalls.isEmpty())
+        // R2 answers 200 with something that is not a whole cell: the site's copy all the same.
+        for (broken in listOf("<!doctype html>", "{}", """{"elements":[],"remark":"runtime error: Query timed out"}""")) {
+            network = FakeNetwork(published = broken, site = oneRoom)
+            assertTrue(broken, IndoorCellStore(null, { null }, network).load(cell))
+            assertEquals(listOf(r2, site), network.publishedUrls.toList())
+        }
+        // On neither: Overpass, first server that answers.
+        network = FakeNetwork(overpass = twoRooms)
+        store = IndoorCellStore(null, { null }, network)
+        assertTrue(store.load(cell))
+        assertEquals(listOf(r2, site), network.publishedUrls.toList())
+        assertEquals(listOf(IndoorCellStore.OVERPASS_ENDPOINTS[0]), network.overpassCalls.toList())
+        assertEquals(2, store.cachedFeatures(listOf(cell)).size)
+        // A cell R2 has as built-and-empty is an answer: kept, and Overpass is not asked about it.
+        network = FakeNetwork(published = """{"version":0.6,"generator":"Scripts/fetch_indoor_venues.py","landside":true,"elements":[]}""", overpass = oneRoom)
+        store = IndoorCellStore(dir, { null }, network)
+        val empty = IndoorCell(3547, -26309)
+        assertTrue(store.load(empty))
+        assertTrue(store.cachedFeatures(listOf(empty)).isEmpty())
+        assertEquals(1, network.calls)
+        assertTrue(IndoorCellStore(dir, { null }, null).loadStored(empty))
+    }
+
+    @Test fun aSwitchFlippedBetweenR2AndTheSiteSendsNothingFurther() = runBlocking {
+        var allowed = true
+        val network = FakeNetwork(site = oneRoom, overpass = oneRoom)
+        network.afterPublished = { allowed = false }
+        val store = IndoorCellStore(null, { null }, network, allowed = { allowed })
+        assertEquals(IndoorCellStore.Fetch.OFF, store.fetch(IndoorCell(4, 4)))
+        assertEquals(1, network.calls)
+    }
+
+    @Test fun aNewBuildMarksSavedCellsExpiredOnceAndKeepsThemToDraw() = runBlocking {
+        val dir = Files.createTempDirectory("indoor").toFile()
+        val cell = IndoorCell(1, 2)
+        val other = IndoorCell(3, 4)
+        val clock = 1_000_000_000_000L
+        // Build 7 downloads two cells; opened again by build 7 they are fresh.
+        val first = IndoorCellStore(dir, { null }, FakeNetwork(published = oneRoom), now = { clock }, build = "7")
+        assertTrue(first.load(cell)); assertTrue(first.load(other))
+        var store = IndoorCellStore(dir, { null }, FakeNetwork(), now = { clock }, build = "7")
+        assertFalse(store.hasExpiredCopy(cell))
+        assertTrue(store.loadStored(cell) && store.isFresh(cell))
+
+        // Build 8, offline: both are expired copies, and still drawn.
+        val offline = FakeNetwork()
+        store = IndoorCellStore(dir, { null }, offline, now = { clock }, build = "8")
+        assertTrue(store.hasExpiredCopy(cell)); assertTrue(store.hasExpiredCopy(other))
+        assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(cell))
+        assertEquals(1, store.cachedFeatures(listOf(cell)).size)
+        assertFalse(store.isFresh(cell))
+        // Build 8, online: the cell under the map is replaced from R2; the other waits its turn.
+        val online = FakeNetwork(published = twoRooms)
+        store = IndoorCellStore(dir, { null }, online, now = { clock }, build = "8")
+        assertTrue(store.load(cell))
+        assertEquals(listOf(cell), online.publishedCalls.toList())
+        assertEquals(2, store.cachedFeatures(listOf(cell)).size)
+        // Only once per build: the refreshed copy is fresh on the next launch, the other still expired.
+        store = IndoorCellStore(dir, { null }, FakeNetwork(), now = { clock }, build = "8")
+        assertFalse(store.hasExpiredCopy(cell))
+        assertTrue(store.hasExpiredCopy(other))
+        assertTrue(store.loadStored(cell) && store.isFresh(cell))
+        // The bundle takes over from an expired copy, as it does after 14 days.
+        store = IndoorCellStore(dir, { twoRooms }, FakeNetwork(), now = { clock }, build = "8")
+        assertTrue(store.load(other))
+        assertEquals(2, store.cachedFeatures(listOf(other)).size)
+        // With no build given, nothing is touched.
+        val plain = Files.createTempDirectory("indoor").toFile()
+        assertTrue(IndoorCellStore(plain, { null }, FakeNetwork(published = oneRoom), now = { clock }, build = "1").load(cell))
+        assertFalse(IndoorCellStore(plain, { null }, null, now = { clock }).hasExpiredCopy(cell))
+        assertFalse(IndoorCellStore(plain, { null }, null, now = { clock }, build = "1").hasExpiredCopy(cell))
     }
 
     @Test fun anExpiredDiskCopyIsDrawnWhenTheNetworkFailsAndReplacedOnceItAnswers() = runBlocking {
@@ -177,13 +285,13 @@ class IndoorTests {
         val store = IndoorCellStore(dir, { null }, network, now = { clock })
         assertTrue(store.hasExpiredCopy(cell))
         assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(cell))
-        assertEquals(1 + IndoorCellStore.OVERPASS_ENDPOINTS.size, network.calls)
+        assertEquals(2 + IndoorCellStore.OVERPASS_ENDPOINTS.size, network.calls)
         assertTrue(store.hasLoaded(cell))
         assertFalse("an expired copy is still due a refresh", store.isFresh(cell))
         assertEquals(1, store.cachedFeatures(listOf(cell)).size)
         // The failure starts the usual pause; nothing is asked during it.
         assertEquals(IndoorCellStore.Fetch.COOLING, store.fetch(cell))
-        assertEquals(1 + IndoorCellStore.OVERPASS_ENDPOINTS.size, network.calls)
+        assertEquals(2 + IndoorCellStore.OVERPASS_ENDPOINTS.size, network.calls)
 
         // Online again once the pause is over: the new plan replaces the old one.
         network.published = twoRooms
@@ -298,7 +406,7 @@ class IndoorTests {
         allowed = true
         val flaky = object : IndoorCellNetwork {
             val asked = ArrayList<String>()
-            override suspend fun published(cell: IndoorCell): String? = null
+            override suspend fun published(url: String): String? = null
             override suspend fun overpass(query: String, endpoint: String): String? { asked.add(endpoint); allowed = false; return null }
         }
         val second = IndoorCellStore(null, { null }, flaky, allowed = { allowed })
@@ -338,7 +446,7 @@ class IndoorTests {
         val store = IndoorCellStore(null, { null }, network, now = { clock })
         val cell = IndoorCell(8, 8)
         assertEquals(IndoorCellStore.Fetch.FAILED, store.fetch(cell))
-        val attempt = 1 + IndoorCellStore.OVERPASS_ENDPOINTS.size       // the CDN and every Overpass server
+        val attempt = 2 + IndoorCellStore.OVERPASS_ENDPOINTS.size       // R2, the site's copy and every Overpass server
         assertEquals(attempt, network.calls)
         assertEquals(3_000L, store.retryDelay(cell))
         // Asked again at once (a pan away and back): nobody is contacted.
@@ -1380,14 +1488,14 @@ class IndoorTests {
             }
             assertEquals(0, h.network.calls)
             h.look(nowhereA, 18f)
-            h.await("one whole attempt after settling") { h.network.calls == 1 + IndoorCellStore.OVERPASS_ENDPOINTS.size }
+            h.await("one whole attempt after settling") { h.network.calls == 2 + IndoorCellStore.OVERPASS_ENDPOINTS.size }
             assertEquals("Browse shows for a listed venue with no plan", "A", h.read { browseTitle })
             // Away and straight back, inside the cell's pause: the sequence does not start again.
             h.look(LatLng(nowhereA.latitude + 0.02, nowhereA.longitude), 18f)
             h.look(nowhereA, 18f)
             // Longer than the settle time, so a sequence that was going to start has started.
             Thread.sleep(1_200)
-            assertEquals(1 + IndoorCellStore.OVERPASS_ENDPOINTS.size, h.network.calls)
+            assertEquals(2 + IndoorCellStore.OVERPASS_ENDPOINTS.size, h.network.calls)
         } finally { h.close() }
     }
 
@@ -1407,7 +1515,7 @@ class IndoorTests {
             gate.complete(Unit)
             Thread.sleep(400)
             assertEquals("the reply for the cell that was left changes nothing", shown, h.read { snapshot })
-            assertEquals("one request in all, and it went no further than the CDN", 1, h.network.calls)
+            assertEquals("one request in all, and it went no further than R2", 1, h.network.calls)
             // Each transition leaves a whole venue, never parts of two.
             h.look(nowhereA, 18f)
             h.await("A") { browseTitle == "A" }
@@ -2692,4 +2800,10 @@ class IndoorTests {
     }
 
     // endregion
+
+    @Test fun aTimedOutRemarkWithoutTheWordErrorIsNotACell() {
+        val reply = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+            .decodeFromString(com.kovamaps.android.data.indoor.OverpassIndoorResponse.serializer(), """{"elements":[],"remark":"Query timed out"}""")
+        org.junit.Assert.assertTrue(reply.isIncomplete)
+    }
 }

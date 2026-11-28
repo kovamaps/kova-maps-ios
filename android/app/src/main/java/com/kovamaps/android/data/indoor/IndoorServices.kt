@@ -66,6 +66,7 @@ class IndoorServices(
         bundled = { name -> runCatching { appContext.assets.open("indoor/$name.json").use { it.readBytes().decodeToString() } }.getOrNull() },
         network = OkHttpIndoorNetwork(http.client),
         allowed = allowed,
+        build = com.kovamaps.android.BuildConfig.VERSION_CODE.toString(),
     )
 
     /** Once per visit, across screen rotations: kept here, not in the screen's state. */
@@ -75,13 +76,13 @@ class IndoorServices(
     val placeSearch: IndoorPlaceSearch? = if (places.isConfigured) GoogleIndoorPlaces(places)::search else null
 }
 
-/** The CDN and Overpass over the app's shared OkHttp client, with the timeouts iOS uses. */
+/** The published cells (R2, the site) and Overpass over the app's shared OkHttp client, with the timeouts iOS uses. */
 class OkHttpIndoorNetwork(client: OkHttpClient) : IndoorCellNetwork {
     private val published = client.newBuilder().callTimeout(10, TimeUnit.SECONDS).build()
     private val overpass = client.newBuilder().callTimeout(20, TimeUnit.SECONDS).build()
 
-    override suspend fun published(cell: IndoorCell): String? =
-        execute(published, Request.Builder().url(IndoorCellStore.publishedUrl(cell)).build(), onlyOk = true)
+    override suspend fun published(url: String): String? =
+        execute(published, Request.Builder().url(url).build(), onlyOk = true)
 
     override suspend fun overpass(query: String, endpoint: String): String? = execute(
         overpass,

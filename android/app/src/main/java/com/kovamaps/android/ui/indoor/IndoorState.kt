@@ -956,7 +956,7 @@ class IndoorState(
 
     /**
      * Whether [cell] is worth a network request. Most of the world has no venue, and asking
-     * the CDN and three Overpass servers about every street corner is a storm. A cell is asked
+     * our tiles (tiles.kovamaps.com, then the site's copy) and the Overpass servers about every street corner is a storm. A cell is asked
      * for only when one of these holds:
      *
      * 1. A listed venue, or an airport found this session, reaches it: the venue's centre is

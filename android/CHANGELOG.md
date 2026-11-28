@@ -8,6 +8,7 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Indoor maps: floor plans now come from Kova's own CDN (`tiles.kovamaps.com/indoor/v1/`, every built cell, about 1,250), the same place iOS reads, so venues not carried in the app open without waiting on OpenStreetMap's public servers. The older copy on kovamaps.com is asked next, then Overpass. Plans saved by an earlier build are refreshed the next time the map is over them, and are still drawn until then, including with no signal.
 - Cameras on a driving trip: speed, red-light and average-speed cameras from OpenStreetMap near the drive, with a warning under the turn banner ("Fixed Radar ahead · 500 ft"), spoken once per camera, and red once the car is inside the camera's zone. A new "Camera alerts" setting turns them off.
 - Toll points: cashless gantries and toll plazas from OpenStreetMap (`highway=toll_gantry`, `barrier=toll_booth` as a node or a way, and the device of an `enforcement=toll` relation). A gantry mapped lane by lane is one toll (points of the same kind within 150 m are merged), so "Toll Camera ahead" is said once. Inside the zone the bar shows the toll's name or "Billed by tag or plate"; a toll never shows a speed limit or asks you to hold your speed.
 - NYC DOT traffic cameras near a drive in New York: tap one for its live picture, refreshed every 4 seconds. They are never warned about.
