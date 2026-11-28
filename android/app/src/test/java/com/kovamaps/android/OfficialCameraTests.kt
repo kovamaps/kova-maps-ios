@@ -293,4 +293,118 @@ class OfficialCameraTests {
         assertEquals(5, service.cameras.value.size)
         assertNotEquals(http.official[0].body, http.official[1].body)
     }
+
+    // MARK: Review of build 83 parity
+
+    @Test fun anAgencyFailureIsNotWrittenDownAsTheWholeAreaAndOnlyTheAgenciesAreAskedAgain() {
+        var tableUp = false
+        val http = FakeHttp { url ->
+            when {
+                !url.endsWith(SpeedCameraService.OFFICIAL_PATH) -> osmCameras
+                tableUp -> dc
+                else -> throw HttpException(500, "boom")
+            }
+        }
+        val service = service(http)
+        service.refresh(washington)
+        // OpenStreetMap's cameras go up at once.
+        assertEquals(setOf(SpeedCamera.osmNodeId(11), SpeedCamera.osmNodeId(12), SpeedCamera.osmNodeId(13)), service.cameras.value.map { it.id }.toSet())
+        assertEquals(1, http.overpass.size)
+
+        // But not onto the disk as a fresh, whole area: a second instance has to ask for itself.
+        tableUp = true
+        val car = service(http)
+        car.refresh(washington)
+        assertEquals(2, http.overpass.size)
+        assertEquals(7, car.cameras.value.size)
+
+        // The first is not asked on every fix, and once its wait is over asks the table alone:
+        // OpenStreetMap already answered. (The car's answer is taken off the disk first, so
+        // this instance has to finish its own.)
+        folder.root.listFiles()?.forEach { it.deleteRecursively() }
+        clock += 10_000
+        service.refresh(washington)
+        assertEquals(2, http.official.size)
+        clock += SpeedCameraService.RETRY_AFTER_MS
+        service.refresh(washington)
+        assertEquals(3, http.official.size)
+        assertEquals(2, http.overpass.size)
+        assertEquals(car.cameras.value.map { it.id }.toSet(), service.cameras.value.map { it.id }.toSet())
+        assertFalse(service.cameras.value.any { it.id == SpeedCamera.osmNodeId(11) })
+        // Whole now, and written down: nothing more is asked, here or by a new instance.
+        clock += 10 * SpeedCameraService.RETRY_AFTER_MS
+        service.refresh(washington)
+        service(http).refresh(washington)
+        assertEquals(3, http.official.size)
+        assertEquals(2, http.overpass.size)
+    }
+
+    @Test fun anAgencyCameraJustOutsideOneAreaStillStandsForItsOpenStreetMapTwinThere() {
+        // The agency's camera sits 10 m east of a tile line; OpenStreetMap's copy 10 m west of it.
+        val line = -76.96
+        val east = RadarGeometry.destination(LatLng(38.9, line), 90.0, 10.0)
+        val west = RadarGeometry.destination(LatLng(38.9, line), 270.0, 10.0)
+        val row = """[{"id":"dc:9","kind":"speed","lat":${east.latitude},"lon":${east.longitude},"bearing":0,"mph":25,"name":null}]"""
+        val twin = """{"elements":[{"type":"node","id":21,"lat":${west.latitude},"lon":${west.longitude},"tags":{"highway":"speed_camera"}}]}"""
+        // Each source answers only what is inside the box it was asked about.
+        fun box(body: String) = (Json.parseToJsonElement(body) as JsonObject).let { it["p_west"]!!.jsonPrimitive.double..it["p_east"]!!.jsonPrimitive.double }
+        lateinit var http: FakeHttp
+        http = FakeHttp { url ->
+            if (url.endsWith(SpeedCameraService.OFFICIAL_PATH)) { if (east.longitude in box(http.official.last().body)) row else "[]" }
+            else {
+                val asked = java.net.URLDecoder.decode(http.overpass.last().body, "UTF-8").substringAfter("(").substringBefore(")").split(',').map { it.toDouble() }
+                if (west.longitude in asked[1]..asked[3]) twin else """{"elements":[]}"""
+            }
+        }
+        val service = service(http)
+        // An area whose block ends at the line: it holds OpenStreetMap's copy and no agency camera.
+        service.refresh(LatLng(38.9, line - 0.03))
+        assertEquals(listOf(SpeedCamera.osmNodeId(21)), service.cameras.value.map { it.id })
+        // The next block east holds both sides of the line, and its own answer drops the twin;
+        // the first area's copy of it must not come back beside the agency's camera.
+        service.refresh(LatLng(38.9, line - 0.01))
+        assertEquals(listOf("kova:dc:9"), service.cameras.value.map { it.id })
+
+        // The rule itself: same kind within 40 m, order kept, other kinds and distances untouched.
+        val official = SpeedCameraService.parseOfficial(row)!!.single()
+        fun osm(id: Long, meters: Double, type: CameraType = CameraType.FIXED_RADAR) =
+            SpeedCamera(SpeedCamera.osmNodeId(id), RadarGeometry.destination(official.coordinate, 0.0, meters), 0.0, 360.0, type.defaultRangeMeters, type)
+        val near = osm(1, 20.0); val far = osm(2, 60.0); val light = osm(3, 20.0, CameraType.RED_LIGHT)
+        assertEquals(listOf(far, official, light), SpeedCameraService.withoutOfficialTwins(listOf(near, far, official, light)))
+        assertEquals(listOf(near, far), SpeedCameraService.withoutOfficialTwins(listOf(near, far)))
+    }
+
+    @Test fun aPartialAreaThatFailsAgainWaitsAndKeepsTheAgencyCamerasItShows() {
+        var tableUp = true
+        val http = FakeHttp { url -> if (tableUp && url.endsWith(SpeedCameraService.OFFICIAL_PATH)) dc else throw HttpException(504, "busy") }
+        // Last month's copy of the area: OpenStreetMap's cameras from before the agencies' lists.
+        clock -= 2 * 3_600_000L
+        val old = service(FakeHttp { url -> if (url.endsWith(SpeedCameraService.OFFICIAL_PATH)) "[]" else osmCameras })
+        old.refresh(washington)
+        assertEquals(3, old.cameras.value.size)
+        clock += 2 * 3_600_000L
+
+        val service = service(http)
+        service.refresh(washington)
+        // The agencies' five over the stale copy (whose camera 11 is DC's own).
+        val partial = service.cameras.value.map { it.id }.toSet()
+        assertEquals(7, partial.size)
+        assertEquals(5, partial.count { it.startsWith("kova:") })
+
+        // Its wait over, it is asked for again and now nobody answers at all.
+        tableUp = false
+        clock += SpeedCameraService.RETRY_AFTER_MS
+        service.refresh(washington)
+        val asked = http.posts.size
+        assertEquals(2, http.official.size)
+        // The agency cameras on show are not swapped for the disk's older copy,
+        assertEquals(partial, service.cameras.value.map { it.id }.toSet())
+        // and the failure starts a wait: the next fixes ask nobody.
+        repeat(5) { clock += 1_000; service.refresh(washington) }
+        assertEquals(asked, http.posts.size)
+        // Still owed OpenStreetMap, so asked again once that wait is over.
+        clock += SpeedCameraService.RETRY_AFTER_MS
+        service.refresh(washington)
+        assertTrue(http.posts.size > asked)
+    }
 }

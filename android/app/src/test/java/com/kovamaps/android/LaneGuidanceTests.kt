@@ -800,4 +800,31 @@ class LaneGuidanceTests {
         assertNull(voided.committedId)
         assertEquals(id, cache.cached("junction")!!.id)
     }
+
+    @Test fun noLanesFromMapboxWithEveryOverpassServerDownIsNotKeptAsNoLanesHere() = runBlocking {
+        // Mapbox answers, with no lanes for this junction; no tile covers it; OpenStreetMap is down.
+        var osmUp = false
+        val osm = """{"elements":[{"type":"way","tags":{"turn:lanes":"left|through","oneway":"yes"},"geometry":[{"lat":28.4380,"lon":-81.3080},{"lat":28.4400,"lon":-81.3080}]}]}"""
+        val http = FakeHttp { url ->
+            when {
+                url.contains("mapbox") -> 200 to response("""{"location":[-81.3080,28.4400]}""")
+                osmUp -> 200 to osm
+                else -> 503 to ""
+            }
+        }
+        val first = service(http)
+        first.approach("trip-1", 900.0)
+        assertTrue(first.lanes.value.isEmpty())
+        assertEquals(1 + LaneGuidanceService.OVERPASS_SERVERS, http.urls.size)
+        // A failure, so it waits before asking again,
+        uptime += 10_000
+        first.approach("trip-1", 800.0)
+        assertEquals(1 + LaneGuidanceService.OVERPASS_SERVERS, http.urls.size)
+        // and nothing was written down: the next drive asks, and gets OpenStreetMap's lanes.
+        osmUp = true
+        uptime += 60_000
+        val second = service(http)
+        second.approach("trip-2", 900.0)
+        assertEquals(listOf(true, false), second.lanes("trip-2", 3)!!.map { it.isRecommended })
+    }
 }

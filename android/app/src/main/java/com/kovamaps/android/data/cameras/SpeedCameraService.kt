@@ -107,6 +107,11 @@ class SpeedCameraService(
      * stored, and asked for again once the wait after a failure is over.
      */
     private val partial = HashSet<String>()
+    /**
+     * OpenStreetMap's answer for an area whose agency list could not be read. Not stored, since
+     * it is not the whole area; kept here so that only the agencies are asked again.
+     */
+    private val mappedOnly = HashMap<String, List<SpeedCamera>>()
 
     private var trafficCameras: List<SpeedCamera> = emptyList()
     private var trafficJob: Job? = null
@@ -155,20 +160,35 @@ class SpeedCameraService(
 
     private suspend fun loadArea(key: String, tolls: Boolean) {
         val cached = cache.cached(key)
-        if (cached != null && cached.isFresh) { partial.remove(key); return remember(cached.value, key) }
+        if (cached != null && cached.isFresh) { partial.remove(key); mappedOnly.remove(key); return remember(cached.value, key) }
         // Both sources at once: the agencies' lists must not wait out a slow Overpass server.
+        // OpenStreetMap's answer from a try the agencies failed is not asked for twice.
+        val known = mappedOnly[key]
         val (mapped, agency) = coroutineScope {
             val agency = async { fetchOfficial(key) }
-            fetch(key, tolls) to agency.await()
+            (known ?: fetch(key, tolls)) to agency.await()
         }
+        // What this area shows now, if it is held: only ever an area still owed a source.
+        val current = areas.firstOrNull { it.key == key }?.cameras
         when {
-            mapped != null -> {
-                // Stored only with OpenStreetMap's answer: an agency list alone is not the whole area.
-                val fetched = addingOfficial(agency.orEmpty(), mapped)
+            mapped != null && agency != null -> {
+                // Stored only with both answers: one source alone is not the whole area.
+                val fetched = addingOfficial(agency, mapped)
                 cache.store(fetched, key)
                 failedAt.remove(key)
                 partial.remove(key)
+                mappedOnly.remove(key)
                 remember(fetched, key)
+            }
+            // OpenStreetMap answered and the agencies' table did not. Written down as fresh,
+            // this would hide every agency camera here for a week: shown, not stored, with the
+            // agency cameras already known (on screen, or in last month's copy), and the table
+            // is asked again when the wait is over.
+            mapped != null -> {
+                failedAt[key] = now()
+                partial += key
+                mappedOnly[key] = mapped
+                remember(addingOfficial((current ?: cached?.value).orEmpty().filter { it.isOfficial }, mapped), key)
             }
             // No Overpass server answered, but the agencies' cameras are known: those go up now,
             // over last month's copy if there is one, and OpenStreetMap is asked again later.
@@ -177,10 +197,18 @@ class SpeedCameraService(
                 partial += key
                 remember(addingOfficial(agency, cached?.value.orEmpty()), key)
             }
-            // Last month's cameras are still where they were; a blank map because a busy
-            // server said 429 is the worse answer.
-            cached != null -> remember(cached.value, key)
-            else -> failedAt[key] = now()
+            // Nobody answered. Every failure starts the wait, or an area still owed a source
+            // would be asked for again on every fix.
+            else -> {
+                failedAt[key] = now()
+                when {
+                    // What the area already shows (the agencies' cameras) is newer than the disk's copy.
+                    current != null -> remember(current, key)
+                    // Last month's cameras are still where they were; a blank map because a busy
+                    // server said 429 is the worse answer.
+                    cached != null -> remember(cached.value, key)
+                }
+            }
         }
     }
 
@@ -188,7 +216,9 @@ class SpeedCameraService(
         areas.removeAll { it.key == key }
         areas.add(0, Area(key, cameras))
         while (areas.size > MAX_REMEMBERED_AREAS) areas.removeAt(areas.size - 1)
-        partial.retainAll(areas.mapTo(HashSet()) { it.key })
+        val kept = areas.mapTo(HashSet()) { it.key }
+        partial.retainAll(kept)
+        mappedOnly.keys.retainAll(kept)
         publish()
     }
 
@@ -202,12 +232,13 @@ class SpeedCameraService(
     // MARK: Official camera lists (our own table)
 
     /**
-     * The agencies' cameras in the same 3×3 block of tiles, or null when the app has no backend
-     * or the call failed: that source just has nothing to add, and OpenStreetMap's answer stands.
+     * The agencies' cameras in the same 3×3 block of tiles. Empty when the app has no backend:
+     * that source has nothing to add, and OpenStreetMap's answer is the whole area. Null when the
+     * call failed, which is not the same thing: the area is then still owed its agency cameras.
      */
     private suspend fun fetchOfficial(key: String): List<SpeedCamera>? {
-        val source = official ?: return null
-        val (row, column) = tile(key) ?: return null
+        val source = official ?: return emptyList()
+        val (row, column) = tile(key) ?: return emptyList()
         val body = "{\"p_south\":${(row - 1) * TILE_DEGREES},\"p_west\":${(column - 1) * TILE_DEGREES}," +
             "\"p_north\":${(row + 2) * TILE_DEGREES},\"p_east\":${(column + 2) * TILE_DEGREES}}"
         return try {
@@ -260,8 +291,12 @@ class SpeedCameraService(
         val seen = HashSet<String>()
         // Webcams only around the areas held, not all of New York's at once.
         val nearby = if (!tolls) emptyList() else trafficCameras.filter { camera -> areas.any { areaContains(it.key, camera.coordinate) } }
-        val held = (areas.flatMap { it.cameras } + nearby)
-            .filter { (tolls || !it.type.needsTollSwitch) && seen.add(it.id) }
+        // Each area dropped the OpenStreetMap twins of its own agency cameras, but an agency
+        // camera just outside one area's block is inside the next one's: matched again across
+        // them all, or that camera would be on the map (and warned about) twice.
+        val held = withoutOfficialTwins(
+            (areas.flatMap { it.cameras } + nearby).filter { (tolls || !it.type.needsTollSwitch) && seen.add(it.id) },
+        )
         // Each area merged its own lanes, but two overlapping areas can each hold a different
         // lane of one gantry: merged again across them all, lowest id first, so the toll keeps
         // one id (and so one warning) whichever area was fetched last.
@@ -428,6 +463,22 @@ class SpeedCameraService(
                     maxSpeedKph = limit, name = row.text("name")?.trim()?.takeIf { it.isNotEmpty() },
                 )
             }.distinctBy { it.id }
+        }
+
+        /** Whether this camera is a row of an agency's list rather than one OpenStreetMap maps. */
+        private val SpeedCamera.isOfficial get() = id.startsWith(SpeedCamera.officialId(""))
+
+        /**
+         * [cameras] without the OpenStreetMap ones that an agency camera in the same list stands
+         * for (the same kind within [OFFICIAL_MATCH_METERS]), in the order given.
+         */
+        fun withoutOfficialTwins(cameras: List<SpeedCamera>): List<SpeedCamera> {
+            val official = cameras.filter { it.isOfficial }
+            if (official.isEmpty()) return cameras
+            return cameras.filter { camera ->
+                camera.isOfficial ||
+                    official.none { it.type == camera.type && Geo.distance(it.coordinate, camera.coordinate) < OFFICIAL_MATCH_METERS }
+            }
         }
 
         /** The table's `kind` as a camera kind, or null for one this build does not know. */

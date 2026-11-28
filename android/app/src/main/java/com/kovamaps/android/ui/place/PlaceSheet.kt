@@ -113,17 +113,19 @@ fun PlaceSheet(
                 }, shape = RoundedCornerShape(14.dp)) { Icon(Icons.Default.Share, "Share") }
             }
             Spacer(Modifier.height(16.dp))
-        }
-        if (cardPhotos(place).isNotEmpty()) {
-            item {
-                // Not a lazy row: all ten are asked for as the card opens, so every photo is
-                // there without swiping to it. Each is a billed request; the per-device photo
+            // Part of the card's first item, not an item of its own: a lazy list only composes
+            // what fits, and with large type the header alone fills the collapsed sheet, so a
+            // separate photo item would not ask for anything until the card was dragged up.
+            val photos = cardPhotos(place)
+            if (photos.isNotEmpty()) {
+                // Not a lazy row either: all ten are asked for as the card opens, so every photo
+                // is there without swiping to it. Each is a billed request; the per-device photo
                 // budget (GooglePhotoGate, on the shared HTTP client) still caps them.
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    cardPhotos(place).forEach { photo ->
+                    photos.forEach { photo ->
                         key(photo.name) {
                             val url = photoUrl(photo, 660)
                             Box(Modifier.size(220.dp, 160.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {

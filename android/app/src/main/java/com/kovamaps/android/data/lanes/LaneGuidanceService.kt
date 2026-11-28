@@ -374,9 +374,11 @@ class LaneGuidanceService(
                         val osm = fetchOsm(coordinate, trace.inBearing)
                         if (osm is Lookup.Answered && osm.raw != null) {
                             lookup = osm
-                        } else if (lookup is Lookup.Failed) {
-                            // If Mapbox failed, OSM's "nothing" is not proof either (OSM rarely tags
-                            // lanes): a failure, so it is not stored. Mapbox's own "no lanes here" stands.
+                        } else if (osm is Lookup.Failed) {
+                            // No OpenStreetMap server answered: whatever Mapbox said, half the
+                            // question is still open, and "no lanes here" is not stored for a
+                            // month on it. With OSM's own "nothing" Mapbox's answer stands (and
+                            // if Mapbox failed, that is a failure still: OSM rarely tags lanes).
                             lookup = Lookup.Failed
                         }
                     }
