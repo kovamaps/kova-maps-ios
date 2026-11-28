@@ -535,9 +535,11 @@ class NearDuplicates(unittest.TestCase):
 
     def test_street_words(self):
         self.assertEqual(ci.place_words("E Pratt St EB @ Light St SB"),
-                         (None, {"e"}, {"pratt street": 1, "light street": 1}))
-        self.assertEqual(ci.place_words("6715 S Cornell Dr NB"), ("6715", {"s"}, {"cornell drive": 1}))
-        self.assertEqual(ci.place_words("K St NW & 14th St N/B"), (None, {"nw"}, {"k street": 1, "14th street": 1}))
+                         (None, {"e"}, {"e|pratt street": 1, "light street": 1}))
+        self.assertEqual(ci.place_words("6715 S Cornell Dr NB"), ("6715", {"s"}, {"s|cornell drive": 1}))
+        self.assertEqual(ci.place_words("K St NW & 14th St N/B"), (None, {"nw"}, {"k street|nw": 1, "14th street": 1}))
+        self.assertFalse(ci.same_streets("W Broad St & N 5th St", "N Broad St & W 5th St"))   # per street
+        self.assertTrue(ci.same_streets("K St NW & 14th St NW", "14th St NW @ K St NW"))
         self.assertTrue(ci.same_streets("Eastbound N. Dale Mabry Highway at W. Columbus Drive",
                                         "Westbound N. Dale Mabry Highway at W. Columbus Drive"))
         self.assertFalse(ci.same_streets(None, "A St"))

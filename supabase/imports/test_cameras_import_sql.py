@@ -57,7 +57,10 @@ class ImportSession(unittest.TestCase):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             cls.port = s.getsockname()[1]
-        subprocess.run([INITDB, "-D", data, "-U", "postgres", "--auth-local=trust", "--auth-host=scram-sha-256"],
+        # ICU en-US, as a hosted database may be: it sorts "x:abb" before "x:ab-c" and "x:a" before
+        # "x:B", unlike byte order, so the removal digest must not depend on the default collation.
+        subprocess.run([INITDB, "-D", data, "-U", "postgres", "--auth-local=trust", "--auth-host=scram-sha-256",
+                        "--locale-provider=icu", "--icu-locale=en-US", "--locale=en_US.UTF-8"],
                        check=True, capture_output=True)
         subprocess.run([PG_CTL, "-D", data, "-l", os.path.join(cls.dir, "log"), "-w", "-o",
                         f"-p {cls.port} -k {cls.dir} -c listen_addresses=127.0.0.1", "start"], capture_output=True)
@@ -272,6 +275,16 @@ class ImportSession(unittest.TestCase):
             ci.upload([row(2)], approved=digest)
         self.assertEqual(ci.upload([row(1)], approved=digest), ("dc_ddot", 1))
         self.assertEqual(self.live(), "dc_ddot:1")
+
+    def test_digest_does_not_follow_the_database_collation(self):
+        ids = ["dc_ddot:B", "dc_ddot:a", "dc_ddot:ab-c", "dc_ddot:abb", "dc_ddot:keep"]
+        self.assertNotEqual(self.admin("select string_agg(x, ',' order by x) from unnest(array"
+                                       f"{ids!r}) x").stdout.strip(), ",".join(sorted(ids)))  # it differs here
+        rows = [dict(row(i), id=ident, lat=38.9 + i * 1e-3) for i, ident in enumerate(ids)]
+        ci.upload(rows)
+        digest = ci.removal_digest(ids[:4])
+        self.assertEqual(ci.upload([rows[4]], approved=digest), ("dc_ddot", 1))
+        self.assertEqual(self.live(), "dc_ddot:keep")
 
     def test_publish_refuses_repeatable_read(self):
         imp = "00000000-0000-0000-0000-0000000000d1"

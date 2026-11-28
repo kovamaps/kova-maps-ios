@@ -176,10 +176,11 @@ begin
     raise exception 'a staged row of another source or with a point out of range';
   end if;
   select count(*) into live from public.enforcement_cameras where source = p_source;
-  select coalesce(array_agg(c.id order by c.id), '{}') into removing from public.enforcement_cameras c
+  -- collate "C": byte order, as the importer sorts; the database's own collation may not be
+  select coalesce(array_agg(c.id order by c.id collate "C"), '{}') into removing from public.enforcement_cameras c
   where c.source = p_source
     and not exists (select 1 from kova_import.camera_stage s where s.import_id = p_import and s.id = c.id);
-  if removing is distinct from (select coalesce(array_agg(x order by x), '{}')
+  if removing is distinct from (select coalesce(array_agg(x order by x collate "C"), '{}')
                                 from jsonb_array_elements_text(p_removed) x) then
     raise exception 'the live rows changed: this would remove % rows, not the % reported',
       cardinality(removing), jsonb_array_length(p_removed);

@@ -1028,35 +1028,50 @@ _COMPASS = {"n": "n", "s": "s", "e": "e", "w": "w", "north": "n", "south": "s", 
 
 def place_words(name):
     """(house number or None, compass qualifiers, street words) of a place name. Street words are
-    lower case, with each suffix joined to the word before it and spelled one way ("Main St" ->
-    "main street"), without directions of travel or connectors. A number that starts the name
-    (unless a suffix follows it: "170 Street") or comes before "Blk" is the house number; other
-    numbers are street names. Compass qualifiers are the street prefixes and quadrants ("E Main
-    St", "45th St NE"); directions of travel ("NB", "Eastbound") are not."""
+    lower case, each suffix joined to the word before it and spelled one way ("Main St" -> "main
+    street"), without directions of travel or connectors ("E St" stays "e street", a street, so "N Ave"
+    is not taken for North Ave); a compass qualifier is kept with the
+    street it qualifies, as "w|broad street" ("W Broad St") or "k street|nw" ("K St NW"). A number
+    that starts the name (unless a suffix follows it: "170 Street") or comes before "Blk" is the
+    house number; other numbers are street names. Directions of travel ("NB", "Eastbound", "N/B")
+    are not qualifiers. The qualifiers are also returned as one set."""
     text = re.sub(r"\b(ne|nw|se|sw|n|s|e|w)\s*/\s*b\b", " ", (name or "").lower())   # "N/B": travel
-    tokens = [SHORT.get(t, t) for t in re.findall(r"[a-z0-9']+", text)]
+    tokens = [SHORT.get(t, t) for t in re.findall(r"[a-z0-9']+|[&@/]", text)]   # connectors kept
     house = None
     if len(tokens) > 1 and tokens[0].isdigit() and tokens[1] not in SUFFIXES:
         house, tokens = tokens[0], tokens[1:]
-    compass, words, prev = set(), [], None
+    compass, words, prev, pending = set(), [], None, None
     for i, w in enumerate(tokens):
         nxt = tokens[i + 1] if i + 1 < len(tokens) else None
         if w.isdigit() and nxt in ("blk", "block"):
             house = house or w
             continue
         if w in _COMPASS and nxt not in SUFFIXES and (len(w) <= 2 or (nxt and nxt not in _NOT_STREET)):
-            compass.add(_COMPASS[w])     # "N", "NE" or "North" qualifying a street; "E St" and
-            continue                     # "North Ave" are streets
+            q = _COMPASS[w]
+            compass.add(q)
+            before = tokens[i - 1] if i else None
+            if words and before is not None and before not in _NOT_STREET and before not in _COMPASS:
+                words[-1] = f"{words[-1]}|{q}"  # "K St NW": qualifies the street before it
+            elif nxt and nxt not in _NOT_STREET:
+                pending = q                      # "W Broad St": qualifies the street after it
+            continue
         if w in _NOT_STREET or (len(w) == 1 and nxt not in SUFFIXES):
             prev = None
             continue
         if w in SUFFIXES and prev is not None:
-            words[-1] = f"{prev} {w}"
+            words[-1] = words[-1].replace(prev, f"{prev} {w}", 1) if "|" in words[-1] else f"{prev} {w}"
             prev = None
             continue
-        words.append(w)
-        prev = w
+        words.append(f"{pending}|{w}" if pending else w)
+        prev, pending = w, None
     return house, compass, collections.Counter(words)
+
+
+def _split(word):
+    """(qualifiers, street) of a place word: "w|broad street" -> ({"w"}, "broad street")."""
+    parts = word.split("|")
+    street = next(p for p in parts if p not in _COMPASS.values())
+    return {p for p in parts if p in _COMPASS.values()}, street
 
 
 def _edits(a, b):
@@ -1073,6 +1088,9 @@ def _alike(w, v):
     """Two street words that are the same, or the same long name misspelt: no digits, same first
     letter, lengths within one, at most two edits ("Poyrdas" for "Poydras"; not "Fremont" for
     "Fairmont", "110th" for "111th" or "Madison" for "Addison")."""
+    (qw, w), (qv, v) = _split(w), _split(v)
+    if qw and qv and qw != qv:               # "W Broad St" is not "N Broad St"
+        return False
     if w == v:
         return True
     a, b = w.split(" ")[0], v.split(" ")[0]
@@ -1083,7 +1101,8 @@ def _alike(w, v):
 
 def different_addresses(a, b):
     """Whether two names give conflicting house numbers or compass qualifiers ("100 Main St" and
-    "120 Main St"; "E Main St" and "W Main St"), so they are two places however close."""
+    "120 Main St"; "E Main St" and "W Main St"), so they are two places however close. (Per
+    street, the qualifiers are compared again in _alike.)"""
     (ha, ca, _), (hb, cb, _) = place_words(a), place_words(b)
     return bool(ha and hb and ha != hb) or bool(ca and cb and ca != cb)
 
@@ -1095,7 +1114,7 @@ def same_streets(a, b):
     if different_addresses(a, b):
         return False
     wa, wb = place_words(a)[2], place_words(b)[2]
-    if sum(wa.values()) != sum(wb.values()) or not any(w not in SUFFIXES for w in wa):
+    if sum(wa.values()) != sum(wb.values()) or not any(_split(w)[1] not in SUFFIXES for w in wa):
         return False
     left = collections.Counter(wb)
     for w in sorted(wa.elements(), key=lambda x: (x not in wb, x)):
@@ -1252,9 +1271,10 @@ def _literal(rows):
 
 def removal_digest(removed):
     """A short fingerprint of a set of removed ids, printed by --plan and given back to
-    --allow-removed, so an upload can remove only the exact set that was reviewed."""
+    --allow-removed, so an upload can remove only the exact set that was reviewed. Ids are sorted
+    by their UTF-8 bytes, as publish sorts them (collate "C")."""
     import hashlib
-    return hashlib.sha256("\n".join(sorted(removed)).encode()).hexdigest()[:12]
+    return hashlib.sha256("\n".join(sorted(removed, key=lambda i: i.encode())).encode()).hexdigest()[:12]
 
 
 def removal_refused(live, removed):
