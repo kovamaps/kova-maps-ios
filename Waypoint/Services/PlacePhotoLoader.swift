@@ -87,6 +87,10 @@ actor PlacePhotoLoader {
     /// The photo if it's already on the phone; never touches the network or the budget.
     func cached(_ url: URL) async -> UIImage? {
         guard let source = PlacePhoto.source(of: url) else { return nil }
+        #if DEBUG
+        // Screenshots on a simulator, where Google is off: `-KovaStubPhotos YES`.
+        if UserDefaults.standard.bool(forKey: "KovaStubPhotos") { return StubPhoto.image(for: source) }
+        #endif
         guard let (id, photoName) = await knownPlace(for: source) else { return nil }
         return await cachedImage(placeID: id, photoName: photoName, width: source.width)
     }
@@ -389,3 +393,34 @@ actor PlaceIDStore {
         return loaded
     }
 }
+
+#if DEBUG
+/// A drawn stand-in photo for Debug screenshots (`-KovaStubPhotos YES`): a colour from the place
+/// and its initials. Never in Release, never a request.
+enum StubPhoto {
+    static func image(for source: PlacePhoto.Source) -> UIImage {
+        let seed: String
+        let label: String
+        switch source {
+        case .place(let id, _, _): seed = id; label = String(id.suffix(2)).uppercased()
+        case .match(let name, _, _, _):
+            seed = name
+            label = name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased()
+        }
+        let hue = CGFloat(abs(seed.hashValue % 360)) / 360
+        let size = CGSize(width: 400, height: 300)
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let colors = [UIColor(hue: hue, saturation: 0.55, brightness: 0.85, alpha: 1).cgColor,
+                          UIColor(hue: hue, saturation: 0.75, brightness: 0.45, alpha: 1).cgColor]
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0, 1]) {
+                ctx.cgContext.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
+            }
+            let attributes: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 110, weight: .bold),
+                                                             .foregroundColor: UIColor.white.withAlphaComponent(0.9)]
+            let text = label as NSString
+            let box = text.size(withAttributes: attributes)
+            text.draw(at: CGPoint(x: (size.width - box.width) / 2, y: (size.height - box.height) / 2), withAttributes: attributes)
+        }
+    }
+}
+#endif
