@@ -18,6 +18,7 @@ Driving, walking and bike routes, search and the map itself run on Apple's frame
 - [x] Place detail sheet with photos, ratings, reviews, hours, phone number, website, and address (from Google Places)
 - [x] In-app directions — Drive/Walk/Transit/Bike, route drawn right on the map, distance/ETA, no bouncing out to Apple Maps
 - [x] Multi-stop routing — add extra stops and it routes through all of them, not just A to B
+- [x] Ride tab — Uber and Lyft open with pickup and drop-off filled in (prices come from each app; there is no public fare API to show them here)
 - [x] Turn-by-turn voice guidance and auto-reroute if you go off path
 - [x] Course-up navigation camera that turns with you, tilts, and zooms out as you speed up
 - [x] Speed limits and lane guidance on the navigation screen, sourced free from OpenStreetMap (Google's version needs a license I don't have)

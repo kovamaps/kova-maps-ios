@@ -757,6 +757,8 @@ struct MapScreen: View {
                 directionsHeight: $directionsCardHeight,
                 isAddingStop: $isAddingDirectionsStop,
                 onStartNavigation: { route in
+                    // The Ride tab has no Go button; a ride is navigated by the provider's driver.
+                    guard directionsViewModel.mode.startsNavigation else { return }
                     viewModel.navigationUsesRoadCamera = directionsViewModel.mode.usesRoadCamera
                     viewModel.navigationIsWalking = directionsViewModel.mode == .walking
                     let name = searchViewModel.selectedResult?.title ?? directionsViewModel.destinationTitle

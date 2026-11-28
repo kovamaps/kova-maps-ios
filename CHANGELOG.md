@@ -4,6 +4,10 @@ All notable changes to Waypoint. Follows [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Ride tab — November 28, 2026
+
+- Directions has a Ride tab, as in Apple Maps: Uber and Lyft each get a row that opens the app with pickup at your location and drop-off at the destination, or the provider's website when the app isn't installed. The tab shows the drive time and distance, never a price: Uber's price API needs Uber's approval and forbids comparisons, and Lyft's API is closed. Stops, leave times and avoid settings aren't sent to ride apps.
+
 ### Category results — October 30, 2026
 
 - Keep hotels, malls and cinemas out of the Restaurants chip and Around Me food results: nearby searches now ask Google for each place's primary type and drop places whose main business isn't the category (cuisine subtypes like French or steak house stay). If that would leave nothing, the unfiltered list is shown.

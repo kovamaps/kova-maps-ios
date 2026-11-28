@@ -4,6 +4,9 @@ import SwiftUI
 struct DirectionsCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    /// Read so the Ride rows are redrawn on returning to the app, in case Uber or Lyft was
+    /// installed or removed meanwhile.
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var viewModel: DirectionsViewModel
     /// Read (not written) so the card knows whether it's been pulled to full height: at rest it
     /// pages through routes one at a time, expanded it lists them all, like Apple Maps.
@@ -79,7 +82,7 @@ struct DirectionsCard: View {
             modePicker
             endpointsCard
             optimizeStopsRow
-            if showsTiming {
+            if showsTiming, viewModel.mode != .ride {
                 // Grouped and given a transition on purpose: three bare controls appearing
                 // instantly in the middle of the card shoved everything below them down a step,
                 // which reads as a glitch rather than a panel opening.
@@ -106,7 +109,9 @@ struct DirectionsCard: View {
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
 
-            if viewModel.isCalculating {
+            if viewModel.mode == .ride {
+                rideList
+            } else if viewModel.isCalculating {
                 ProgressView()
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 20)
@@ -145,7 +150,8 @@ struct DirectionsCard: View {
             VStack(spacing: 3) {
                 Text("Directions")
                     .font(.headline)
-                optionsMenu
+                // Timing and avoidances don't travel with a ride link, so a ride has no options.
+                if viewModel.mode != .ride { optionsMenu }
             }
             .fixedSize()
 
@@ -427,6 +433,110 @@ struct DirectionsCard: View {
         // Without this the row's hit region collapses to just its text — the accessibility frame
         // came back 19.8pt tall for a ~40pt row, and taps on "Add Stop" never reached the button.
         .contentShape(Rectangle())
+    }
+
+    // MARK: Ride
+
+    /// Apple Maps' Ride tab: one row per ride app, each opening it with the trip filled in, and
+    /// the drive time and distance Waypoint worked out. No price is shown — see `RideProvider`
+    /// for why there's no quote to show.
+    private var rideList: some View {
+        let links = rideLinks
+        return VStack(alignment: .leading, spacing: 8) {
+            Group {
+                if viewModel.isCalculating {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("Working out the drive…")
+                    }
+                } else if let route = viewModel.selectedRoute {
+                    Text("\(route.shortDuration) by car · \(route.formattedDistance)")
+                } else {
+                    // The ride rows don't depend on the route, so they stay offered without it.
+                    Text(viewModel.errorMessage ?? "Drive time unavailable")
+                }
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 4)
+
+            if links.isEmpty {
+                Text("Ride apps can't be offered for this place.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(Array(links.enumerated()), id: \.element.provider) { index, link in
+                        if index > 0 { Divider().padding(.leading, 64) }
+                        rideRow(link)
+                    }
+                }
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+
+            Text(viewModel.stops.isEmpty
+                 ? "Prices and pickup times are shown in each app."
+                 : "Prices and pickup times are shown in each app. Ride apps take one drop-off, so stops aren't included.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 4)
+        }
+        .padding(.bottom, 14)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("rideList")
+    }
+
+    private var rideLinks: [RideLink] {
+        _ = scenePhase
+        guard let request = viewModel.rideRequest else { return [] }
+        return RideLinkBuilder.links(for: request) { UIApplication.shared.canOpenURL($0) }
+    }
+
+    private func rideRow(_ link: RideLink) -> some View {
+        Button {
+            Haptics.tap()
+            Task { await RideLinkBuilder.open(link) { await UIApplication.shared.open($0) } }
+        } label: {
+            HStack(spacing: 12) {
+                Text(String(link.provider.name.prefix(1)))
+                    .scaledFont(size: 18, weight: .bold, design: .rounded, relativeTo: .body)
+                    .foregroundStyle(.primary)
+                    .frame(width: 40, height: 40)
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(link.provider.name)
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text(link.opensApp ? "Pickup at your location" : "Not installed · opens \(link.provider.webName)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 8)
+                // App Store-style pill: "Open" for the app, "Website" without it.
+                Text(link.opensApp ? "Open" : "Website")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.blue)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemFill), in: Capsule())
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(link.actionTitle)
+        .accessibilityHint(link.opensApp
+            ? "Opens \(link.provider.name) with pickup at your location and drop-off at \(viewModel.destinationTitle)"
+            : "\(link.provider.name) isn't installed. Opens its website with the trip filled in")
+        .accessibilityAddTraits(.isLink)
+        .accessibilityIdentifier("ride-\(link.provider.rawValue)")
     }
 
     // MARK: Drive / Walk / Transit — route options
