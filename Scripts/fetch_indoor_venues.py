@@ -117,6 +117,15 @@ AIRPORTS = {
     "CVG": (39.047, -84.662, 39.058, -84.649), "ONT": (34.057, -117.608, 34.064, -117.582), "BDL": (41.927, -72.694, 41.936, -72.678),
 }
 
+# Probed 2026-11-28 and left out, too little on floors in OSM (named shops or amenities with a
+# floor; no unit outlines for Overture to name, no public IMDF): ROC 1, TLH 0, 30th Street 0,
+# Newark Penn 0, Hoboken 6, Secaucus 3, Baltimore Penn 2, MiamiCentral 0, American Dream 12,
+# Garden State Plaza 4, Sawgrass Mills 1, Lenox Square 4, Mall at Millenia 1, Short Hills 0,
+# Burlington 8 (all on one floor), Natick 1, Yankee Stadium 0, Citi Field 0, Lincoln Financial
+# Field 0, Hard Rock Stadium 0, Kaseya Center 0, Mercedes-Benz Stadium 0, and hospitals (NYU
+# Langone 6, Mount Sinai 4, NYP Columbia 0, Bellevue 0, Mass General 4, Brigham 0, HUP 1, CHOP 1,
+# Jefferson 0, Jackson Memorial 0, UHealth Miami 0).
+
 # Malls where OpenStreetMap has stores tagged with their floor. A mall with a `shop=mall` outline
 # draws our plan (its floors and stores); without one, these still give the directory its floors.
 MALLS = {
