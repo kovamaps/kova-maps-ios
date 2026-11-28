@@ -51,11 +51,24 @@ final class SpeedCameraService {
     /// v2: tolls joined the query; caches from before them would hide every toll for a week.
     /// v3: merged tolls keep their lanes' points (route checks and cross-area merging use them).
     private static let cache = DiskCache<[StoredCamera]>(
-        // v4: official agency camera lists (our own table) join OpenStreetMap's.
-        name: "speed-cameras-v4",
+        // OpenStreetMap's cameras only; the agency lists have their own cache below, so one
+        // source failing never writes the other's absence down for a week.
+        name: "speed-cameras-v3",
         ttl: 7 * 24 * 3600,
         retention: 60 * 24 * 3600
     )
+
+    /// The agency lists (our own table), per area. They change on the scale of weeks; a day-old
+    /// copy is fresh and a month-old one beats none.
+    private static let officialCache = DiskCache<[StoredCamera]>(
+        name: "official-cameras-v1",
+        ttl: 24 * 3600,
+        retention: 30 * 24 * 3600
+    )
+    /// Areas shown with one source missing, and when: asked again after `partialRetry`, not
+    /// left incomplete until the driver leaves the area.
+    private var partialAreas: [String: Date] = [:]
+    nonisolated static let partialRetry: TimeInterval = 90
 
     /// ~2.2km of latitude per tile; each fetch covers the 3×3 block around the driver's tile,
     /// so there's always at least one tile of warning in every direction.
@@ -147,7 +160,12 @@ final class SpeedCameraService {
                 publish()
             }
         }
-        if areas.first?.key == key || inFlightKey == key { return }
+        if inFlightKey == key { return }
+        if let partial = partialAreas[key], now().timeIntervalSince(partial) >= Self.partialRetry {
+            partialAreas[key] = nil
+            areas.removeAll { $0.key == key }
+        }
+        if areas.first?.key == key { return }
         if let index = areas.firstIndex(where: { $0.key == key }) {
             areas.insert(areas.remove(at: index), at: 0)
             publish()
@@ -167,37 +185,53 @@ final class SpeedCameraService {
             if inFlightKey == key { inFlightKey = nil }
         }
 
-        if let cached = await Self.cache.cached(forKey: key), cached.isFresh {
-            remember(cached.value.map(\.camera), for: key)
-            status = .loaded
-            return
-        }
-
-        async let official = fetchOfficial(aroundTile: key)
-        let mapped = await fetchFromOpenStreetMap(aroundTile: key)
-        let agency = await official
+        // Each source on its own: fresh from disk, else asked, else last month's copy.
+        async let officialAnswer = loadOfficial(key: key)
+        let mappedAnswer = await loadMapped(key: key)
+        let agency = await officialAnswer
         guard !Task.isCancelled else { return }
-        // Stored only with OpenStreetMap's answer: an agency list alone is not the whole area.
-        let fetched = mapped.map { Self.addingOfficial(agency ?? [], to: $0) }
-        if fetched == nil, let agency, !agency.isEmpty {
-            let stale = await Self.cache.cached(forKey: key)?.value.map(\.camera) ?? []
-            remember(Self.addingOfficial(agency, to: stale), for: key)
-            status = .loaded
+        guard mappedAnswer.cameras != nil || agency.cameras != nil else {
+            status = .failed
             return
         }
-
-        if let fetched {
-            await Self.cache.store(fetched.map(StoredCamera.init), forKey: key)
-            remember(fetched, for: key)
-            status = .loaded
-        } else if let stale = await Self.cache.cached(forKey: key) {
-            // Overpass is a shared, rate-limited endpoint. Last month's cameras are still where
-            // they were; a blank map because a busy server said 429 is the worse answer.
-            remember(stale.value.map(\.camera), for: key)
-            status = .loaded
+        if mappedAnswer.isComplete && agency.isComplete {
+            partialAreas[key] = nil
         } else {
-            status = .failed
+            partialAreas[key] = now()
         }
+        remember(Self.addingOfficial(agency.cameras ?? [], to: mappedAnswer.cameras ?? []), for: key)
+        status = .loaded
+    }
+
+    /// One source's cameras for an area, and whether that is a real answer rather than a
+    /// stale copy or nothing.
+    private struct SourceAnswer {
+        var cameras: [SpeedCamera]?
+        var isComplete: Bool
+    }
+
+    private func loadMapped(key: String) async -> SourceAnswer {
+        if let cached = await Self.cache.cached(forKey: key), cached.isFresh {
+            return SourceAnswer(cameras: cached.value.map(\.camera), isComplete: true)
+        }
+        if let fetched = await fetchFromOpenStreetMap(aroundTile: key) {
+            await Self.cache.store(fetched.map(StoredCamera.init), forKey: key)
+            return SourceAnswer(cameras: fetched, isComplete: true)
+        }
+        // Overpass is a shared, rate-limited endpoint. Last month's cameras are still where
+        // they were; a blank map because a busy server said 429 is the worse answer.
+        return SourceAnswer(cameras: await Self.cache.cached(forKey: key)?.value.map(\.camera), isComplete: false)
+    }
+
+    private func loadOfficial(key: String) async -> SourceAnswer {
+        if let cached = await Self.officialCache.cached(forKey: key), cached.isFresh {
+            return SourceAnswer(cameras: cached.value.map(\.camera), isComplete: true)
+        }
+        if let fetched = await fetchOfficial(aroundTile: key) {
+            await Self.officialCache.store(fetched.map(StoredCamera.init), forKey: key)
+            return SourceAnswer(cameras: fetched, isComplete: true)
+        }
+        return SourceAnswer(cameras: await Self.officialCache.cached(forKey: key)?.value.map(\.camera), isComplete: false)
     }
 
     private func remember(_ cameras: [SpeedCamera], for key: String) {
@@ -321,12 +355,30 @@ final class SpeedCameraService {
 
     /// The agency's cameras added to OpenStreetMap's, without a second marker where OSM already
     /// maps the same kind of camera within 40 m: the agency's position and direction win there.
+    ///
+    /// Only the same approach counts as the same camera: two directional cameras facing more than
+    /// 60° apart are both kept (opposite sides of a junction). Where the agency gives no
+    /// direction but OSM does, OSM's camera is kept and the agency's dropped, so a directional
+    /// alert never becomes an all-round one.
     nonisolated static func addingOfficial(_ official: [SpeedCamera], to mapped: [SpeedCamera]) -> [SpeedCamera] {
         guard !official.isEmpty else { return mapped }
-        let kept = mapped.filter { camera in
-            !official.contains { $0.type == camera.type && RadarGeometry.distance(from: $0.coordinate, to: camera.coordinate) < 40 }
+        func same(_ a: SpeedCamera, _ b: SpeedCamera) -> Bool {
+            guard a.type == b.type, RadarGeometry.distance(from: a.coordinate, to: b.coordinate) < 40 else { return false }
+            if a.isOmnidirectional || b.isOmnidirectional { return true }
+            return abs(RadarGeometry.angularDifference(from: a.headingDegrees, to: b.headingDegrees)) <= 60
         }
-        return kept + official
+        var keptMapped: [SpeedCamera] = []
+        var droppedOfficial = Set<UUID>()
+        for camera in mapped {
+            let matches = official.filter { same($0, camera) }
+            if matches.isEmpty {
+                keptMapped.append(camera)
+            } else if !camera.isOmnidirectional, matches.allSatisfy(\.isOmnidirectional) {
+                keptMapped.append(camera)
+                matches.forEach { droppedOfficial.insert($0.id) }
+            }
+        }
+        return keptMapped + official.filter { !droppedOfficial.contains($0.id) }
     }
 
     /// A fixed UUID for a table row, so the same camera keeps its marker and alert state.
