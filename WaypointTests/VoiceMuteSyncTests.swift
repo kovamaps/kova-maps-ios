@@ -1,0 +1,120 @@
+import CoreLocation
+import XCTest
+@testable import Waypoint
+
+/// The trip's one mute state (`CarScreen.isVoiceMuted`) shared by the phone's voice and the
+/// car's: a tap on either screen is what the other one speaks by, a voice made mid-trip takes it
+/// over, and a new trip starts again from Settings' Voice Guidance.
+@MainActor
+final class VoiceMuteSyncTests: XCTestCase {
+    private var savedPreference: Any?
+    private var savedCarMute = false
+
+    override func setUp() async throws {
+        savedPreference = UserDefaults.standard.object(forKey: Preferences.voiceMutedKey)
+        savedCarMute = CarScreen.shared.isVoiceMuted
+        NavigationViewModel.shared.end()
+    }
+
+    override func tearDown() async throws {
+        NavigationViewModel.shared.end()
+        UserDefaults.standard.set(savedPreference, forKey: Preferences.voiceMutedKey)
+        CarScreen.shared.isVoiceMuted = savedCarMute
+    }
+
+    private func startTrip() {
+        let a = CLLocationCoordinate2D(latitude: 40.7, longitude: -74.0)
+        let b = CLLocationCoordinate2D(latitude: 40.71, longitude: -74.0)
+        let route = RouteOption(coordinates: [a, b], travelTime: 120, distanceMeters: 1100,
+                                summary: "Test", transitSteps: [])
+        NavigationViewModel.shared.start(route: route, destinationName: "Test", destinationCoordinate: b)
+    }
+
+    /// Turn prompts are not voiced with `alertsOnly` set, so nothing reaches the synthesizer
+    /// (whose first use took two minutes on the simulator); the mute handling runs as ever.
+    private func silentVoice() -> VoiceGuidanceService {
+        let voice = VoiceGuidanceService()
+        voice.alertsOnly = true
+        return voice
+    }
+
+    private func setVoiceGuidance(on: Bool) {
+        UserDefaults.standard.set(!on, forKey: Preferences.voiceMutedKey)
+    }
+
+    func testCarMuteIsHeardByTheBackgroundedPhoneVoiceAtTheNextPrompt() {
+        setVoiceGuidance(on: true)
+        startTrip()
+        let phone = silentVoice()
+        phone.speak("first prompt, read from the setting")
+        XCTAssertFalse(phone.isMuted)
+        // The car's speaker button, with the phone's screen not rendering to pass it on.
+        CarScreen.shared.isVoiceMuted = true
+        phone.speak("next turn")
+        XCTAssertTrue(phone.isMuted, "the next prompt follows the car's mute")
+        XCTAssertTrue(CarScreen.shared.isVoiceMuted, "and the car's icon stays muted")
+    }
+
+    func testPhoneSpeakerButtonWritesTheTripMuteAtOnce() {
+        setVoiceGuidance(on: true)
+        startTrip()
+        let phone = silentVoice()
+        phone.speak("first prompt")
+        phone.isMuted = true
+        XCTAssertTrue(CarScreen.shared.isVoiceMuted)
+        phone.isMuted = false
+        XCTAssertFalse(CarScreen.shared.isVoiceMuted)
+    }
+
+    func testVoiceMadeMidTripTakesTheTripMuteNotTheSetting() {
+        setVoiceGuidance(on: true)
+        startTrip()
+        let first = silentVoice()
+        first.speak("first prompt")
+        first.isMuted = true
+        // CarPlay reconnecting mid-trip makes a new voice: it keeps the trip's mute.
+        let reconnected = silentVoice()
+        XCTAssertTrue(reconnected.isMuted)
+        reconnected.speak("next turn")
+        XCTAssertTrue(reconnected.isMuted, "its first prompt does not reread the setting")
+        XCTAssertTrue(CarScreen.shared.isVoiceMuted)
+    }
+
+    func testNewTripStartsFromVoiceGuidanceAndTheFirstTapTurnsSoundOn() {
+        setVoiceGuidance(on: true)
+        startTrip()
+        let voice = silentVoice()
+        voice.speak("first prompt")
+        voice.isMuted = false
+        NavigationViewModel.shared.end()
+        // Voice Guidance turned off on the phone between trips; the car starts the next one,
+        // as `CarPlayController.startTrip` does: the trip mute and the voice from the setting.
+        setVoiceGuidance(on: false)
+        startTrip()
+        CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
+        voice.resetToPreference()
+        XCTAssertTrue(voice.isMuted)
+        XCTAssertTrue(CarScreen.shared.isVoiceMuted, "speaker-off icon")
+        voice.speak("first prompt, silent")
+        XCTAssertTrue(voice.isMuted)
+        // The car's button: toggle the trip mute and set its voice at once.
+        CarScreen.shared.isVoiceMuted.toggle()
+        voice.isMuted = CarScreen.shared.isVoiceMuted
+        XCTAssertFalse(voice.isMuted, "the first tap turns sound on")
+        voice.speak("next turn")
+        XCTAssertFalse(voice.isMuted)
+    }
+
+    func testAPhoneVoiceFromAnEarlierTripRereadsTheSettingOnTheNewTrip() {
+        setVoiceGuidance(on: true)
+        startTrip()
+        let phone = silentVoice()
+        phone.speak("first prompt")
+        phone.isMuted = true
+        NavigationViewModel.shared.end()
+        startTrip()
+        phone.speak("new trip's first prompt")
+        XCTAssertFalse(phone.isMuted, "the last trip's tap is not carried over")
+        XCTAssertFalse(CarScreen.shared.isVoiceMuted)
+    }
+}
