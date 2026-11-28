@@ -1,10 +1,26 @@
 """Tests for cameras_import.py, offline.  python3 -m unittest supabase/imports/test_cameras_import.py"""
-import json, os, re, sys, tempfile, unittest
+import io, json, os, re, sys, tempfile, unittest
 from unittest import mock
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cameras_import as ci  # noqa: E402
+
+_TMP = tempfile.TemporaryDirectory()
+
+
+def setUpModule():
+    os.environ["XDG_CACHE_HOME"] = _TMP.name
+    ci.PLACEMENTS = os.path.join(_TMP.name, "placements.json")
+
+
+def fresh():
+    ci.OVERPASS_CACHE.clear()
+    for f in ("placements.json", os.path.join("kova-camera-import", "overpass.json")):
+        try:
+            os.remove(os.path.join(_TMP.name, f))
+        except OSError:
+            pass
 
 
 class TravelBearing(unittest.TestCase):
@@ -22,6 +38,18 @@ class TravelBearing(unittest.TestCase):
 
     def test_street_initial_is_not_a_direction(self):
         self.assertEqual(ci.travel_bearing("Northbound N. Nebraska Avenue at E. Busch Boulevard"), 0)
+
+    def test_letter_streets_are_not_directions(self):
+        self.assertIsNone(ci.travel_bearing("E B St & 3rd Ave"))
+        self.assertIsNone(ci.travel_bearing("S B ANTHONY ST"))
+        self.assertEqual(ci.travel_bearing("E/B Main St"), 90)
+
+
+class Names(unittest.TestCase):
+    def test_casing(self):
+        self.assertEqual(ci.nice("EB NE 45TH ST @ ROOSEVELT WAY NE"), "EB NE 45th St @ Roosevelt Way NE")
+        self.assertEqual(ci.nice("1ST AND 22ND ST S/B"), "1st And 22nd St S/B")
+        self.assertIsNone(ci.nice("  "))
 
 
 def matches(agency, osm):
@@ -79,9 +107,9 @@ class Intersection(unittest.TestCase):
 
     def test_listed_drops_a_direction_that_does_not_fit(self):
         ns_road = {"type": "way", "geometry": [{"lat": 27.899, "lon": -82.5}, {"lat": 27.901, "lon": -82.5}]}
-        ci.OVERPASS_CACHE.clear()
+        fresh()
         with mock.patch("urllib.request.urlopen", return_value=self.overpass([node(27.9, -82.5), ns_road])):
-            rows = list(ci.listed("t", "red_light", "27,-83,28,-82", "Tampa, FL", [
+            rows = list(ci.listed("t", "red_light", "27,-83,28,-82", [
                 "Eastbound S. Dale Mabry Highway at W. Kennedy Boulevard",
                 "Northbound S. Dale Mabry Highway at W. Gandy Boulevard",
                 "Northbound S. Dale Mabry Highway at W. Gandy Boulevard"])())
@@ -89,10 +117,40 @@ class Intersection(unittest.TestCase):
         self.assertEqual(rows[1]["id"] + "-2", rows[2]["id"])  # slug counter
 
     def test_overpass_failure_fails_the_source(self):
-        ci.OVERPASS_CACHE.clear()
+        fresh()
         with mock.patch("urllib.request.urlopen", side_effect=OSError("504")), mock.patch("time.sleep"):
             with self.assertRaises(ci.OverpassError):
-                list(ci.listed("t", "red_light", "27,-83,28,-82", "Tampa, FL", ["A Street & B Street"])())
+                list(ci.listed("t", "red_light", "27,-83,28,-82", ["A Street & B Street"])())
+
+    def test_placements_committed_and_reused_without_overpass(self):
+        fresh()
+        with mock.patch("urllib.request.urlopen", return_value=self.overpass([node(27.9, -82.5)])):
+            first = list(ci.listed("t", "red_light", "27,-83,28,-82", ["A St & B St"])())
+        ci.OVERPASS_CACHE.clear()
+        os.remove(ci._cache_path("overpass.json"))
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no network")):
+            again = list(ci.listed("t", "red_light", "27,-83,28,-82", ["A St & B St"])())
+        self.assertEqual(first, again)
+
+    def test_expected_placed_count(self):
+        fresh()
+        with mock.patch("urllib.request.urlopen", return_value=self.overpass([])):
+            with self.assertRaises(ci.ImportFailed):          # an unexpected miss fails
+                list(ci.listed("t", "red_light", "27,-83,28,-82", ["A St & B St"])())
+        fresh()
+        with mock.patch("urllib.request.urlopen", return_value=self.overpass([])):
+            self.assertEqual(list(ci.listed("t", "red_light", "27,-83,28,-82", ["A St & B St"],
+                                            allowed_missing=["A St & B St"])()), [])
+        fresh()
+        with mock.patch("urllib.request.urlopen", return_value=self.overpass([node(27.9, -82.5)])):
+            with self.assertRaises(ci.ImportFailed):          # a listed miss that now places fails too
+                list(ci.listed("t", "red_light", "27,-83,28,-82", ["A St & B St"],
+                               allowed_missing=["A St & B St"])())
+
+    def test_only_crossings(self):
+        fresh()
+        with self.assertRaises(ci.ImportFailed):
+            list(ci.listed("t", "speed", "27,-83,28,-82", ["500 Hope St"])())
 
 
 KML = b"""<?xml version="1.0" encoding="UTF-8"?>
@@ -114,42 +172,17 @@ class Kml(unittest.TestCase):
         plain = KML.replace(b' xmlns="http://www.opengis.net/kml/2.2"', b"")
         self.assertEqual(len(list(ci.kml_points(plain))), 1)
 
+    def test_deldot_rows(self):
+        with mock.patch.object(ci, "kml_placemarks", return_value=list(ci.kml_points(KML))):
+            rows = list(ci.deldot())
+        self.assertEqual([(r["id"], r["travel_bearing"]) for r in rows],
+                         [("de_deldot:12:NB", 0), ("de_deldot:12:SB", 180)])
+        self.assertEqual(rows[0]["name"], "Route 13 & Route 72")
+
     def test_deldot_approaches(self):
         desc = list(ci.kml_points(KML))[0][1]
         self.assertEqual(ci.deldot_approaches(desc), ("Route 13 & Route 72", ["NB", "SB"]))
         self.assertEqual(ci.deldot_approaches("Main St"), ("Main St", []))
-
-
-BBOX = "41.77,-71.48,41.87,-71.37"
-
-
-def hit(number="500", road="Hope Street", city="Providence", lat=41.83, lon=-71.40):
-    return {"lat": str(lat), "lon": str(lon),
-            "address": {"house_number": number, "road": road, "city": city}}
-
-
-class Geocode(unittest.TestCase):
-    def test_accepts_exact(self):
-        self.assertTrue(ci.geocode_ok(hit(), "500", "Hope St", "Providence, RI", BBOX))
-
-    def test_rejects_wrong_house_street_city_or_place(self):
-        self.assertFalse(ci.geocode_ok(hit(number="502"), "500", "Hope St", "Providence, RI", BBOX))
-        self.assertFalse(ci.geocode_ok(hit(road="Hope Avenue"), "500", "Hope St", "Providence, RI", BBOX))
-        self.assertFalse(ci.geocode_ok(hit(city="Pawtucket"), "500", "Hope St", "Providence, RI", BBOX))
-        self.assertFalse(ci.geocode_ok(hit(lat=42.5), "500", "Hope St", "Providence, RI", BBOX))
-        self.assertFalse(ci.geocode_ok(hit(road="South Hope Street"), "500", "Hope St", "Providence, RI", BBOX))
-
-    def test_cached_on_disk(self):
-        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_CACHE_HOME": d}), \
-                mock.patch("time.sleep"):
-            body = mock.MagicMock()
-            body.__enter__.return_value = body
-            body.read.return_value = json.dumps([hit(number="502"), hit()]).encode()
-            with mock.patch("urllib.request.urlopen", return_value=body) as get:
-                self.assertEqual(ci.nominatim_address("500 Hope St", "Providence, RI", BBOX), (41.83, -71.4))
-                self.assertEqual(ci.nominatim_address("500 Hope St", "Providence, RI", BBOX), (41.83, -71.4))
-            self.assertEqual(get.call_count, 1)
-            self.assertIn("bounded=1", get.call_args[0][0].full_url)
 
 
 class Rows(unittest.TestCase):
@@ -174,6 +207,169 @@ class Rows(unittest.TestCase):
         kind = ci.mapped("la", "F", {"Red Light Camera": "red_light"})
         self.assertEqual(kind({"F": "Red Light Camera"}), "red_light")
         self.assertIsNone(kind({"F": "FS"}))
+
+
+def row(i, lat, lon, source="dc_ddot", bearing=None, kind="speed"):
+    return {"id": f"{source}:{i}", "source": source, "kind": kind, "lat": lat, "lon": lon,
+            "travel_bearing": bearing, "mph": None, "name": None}
+
+
+class Publishing(unittest.TestCase):
+    def test_cli_key_is_the_canonical_source(self):
+        self.assertIn("dc_ddot", ci.SOURCES)
+        self.assertNotIn("dc", ci.SOURCES)
+        self.assertEqual(set(ci.SOURCES), set(ci.SOURCE_INFO))
+        self.assertTrue(set(ci.SOURCES) <= set(ci.BOUNDS))
+
+    def test_dc_rows_publish_as_dc_ddot_not_cli_key(self):
+        calls = []
+
+        def run(sql, token):
+            calls.append(sql)
+            return "1" if "live_count" in sql else "1"
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
+            source, n = ci.upload([row(1, 38.9, -77.0)], run=run)
+        self.assertEqual((source, n), ("dc_ddot", 1))
+        self.assertTrue(all("'dc_ddot'" in c and "'dc'" not in c for c in calls))
+
+    def test_mixed_sources_refused(self):
+        with self.assertRaises(ci.ImportFailed):
+            ci.prepared([row(1, 38.9, -77.0), row(2, 38.9, -77.0, source="va_arlington")])
+
+    def test_osceola_sign_error_quarantined(self):
+        rows = [row(3, 28.243715, 81.462418, source="fl_osceola"),
+                row(4, 28.24, -81.46, source="fl_osceola"), row(5, float("nan"), -81.4, source="fl_osceola")]
+        source, kept = ci.prepared(rows)
+        self.assertEqual([r["id"] for r in kept], ["fl_osceola:4"])
+
+    def test_shrink_guard(self):
+        self.assertTrue(ci.shrink_refused(46, 40))
+        self.assertFalse(ci.shrink_refused(46, 42))
+        self.assertFalse(ci.shrink_refused(46, 40, allow=True))
+        self.assertFalse(ci.shrink_refused(0, 5))
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
+            with self.assertRaises(ci.ImportFailed):
+                ci.upload([row(1, 38.9, -77.0)], run=lambda sql, token: "20")
+
+    def test_retried_batch_and_publish(self):
+        seen = []
+
+        def run(sql, token):
+            seen.append(sql)
+            if "publish" in sql and seen.count(sql) == 1:
+                raise ci.ImportFailed("connection reset")
+            return "1"
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
+            self.assertEqual(ci.upload([row(1, 38.9, -77.0)], run=run), ("dc_ddot", 1))
+        publishes = [c for c in seen if "publish" in c]
+        self.assertEqual(len(publishes), 2)
+        self.assertEqual(publishes[0], publishes[1])   # same import id: the retry is idempotent
+
+    def test_identical_duplicates_collapse_distinct_approaches_kept(self):
+        rows = [row(1, 39.0, -77.1), row(2, 39.0, -77.1), row(3, 39.0, -77.1, bearing=0),
+                row(4, 39.0, -77.1, bearing=180)]
+        self.assertEqual([r["id"] for r in ci.collapse(rows)], ["dc_ddot:1", "dc_ddot:3", "dc_ddot:4"])
+
+    def test_review_date(self):
+        import datetime
+        self.assertFalse(ci.review_due("fl_tampa", datetime.date(2026, 12, 1)))
+        self.assertTrue(ci.review_due("fl_tampa", datetime.date(2027, 6, 1)))
+        self.assertTrue(ci.snapshot_stale("fl_tampa", datetime.date(2026, 12, 1)))
+        self.assertFalse(ci.snapshot_stale("dc_ddot", datetime.date(2030, 1, 1)))
+
+    def test_upload_batches_stage_then_publish_once(self):
+        calls = []
+
+        def run(sql, token):
+            calls.append(sql)
+            if "live_count" in sql:
+                return "1000"
+            if "stage" in sql:
+                return str(sql.count('"id"'))
+            return "1200"
+        rows = [row(i, 38.9 + i * 1e-5, -77.0) for i in range(1200)]
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
+            self.assertEqual(ci.upload(rows, run=run), ("dc_ddot", 1200))
+        kinds = [c.split("(")[0].split(".")[-1] for c in calls]
+        self.assertEqual(kinds, ["live_count", "stage", "stage", "stage", "publish"])
+        self.assertIn(", 1200, false);", calls[-1])
+        ids = {re.search(r"'([0-9a-f-]{36})'", c).group(1) for c in calls[1:]}
+        self.assertEqual(len(ids), 1)   # one import id for every batch and the publish
+
+    def test_upload_refuses_a_short_publish(self):
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
+            with self.assertRaises(ci.ImportFailed):
+                ci.upload([row(1, 38.9, -77.0)], run=lambda sql, token: "0" if "live" in sql else "2")
+
+    def test_conflicting_limits_become_unknown(self):
+        a, b = row(1, 39.0, -77.1), row(2, 39.0, -77.1)
+        a["mph"], b["mph"] = 25, 35
+        merged = ci.collapse([a, b])
+        self.assertEqual(len(merged), 1)
+        self.assertIsNone(merged[0]["mph"])
+        self.assertEqual(a["mph"], 25)   # the input rows are not changed
+
+
+class Layer(unittest.TestCase):
+    def test_rows_from_features(self):
+        feats = [{"attributes": {"OBJECTID": 7, "Loc": "NB 45TH ST NE", "Lim": "25.0"}, "geometry": {"x": -122.3, "y": 47.6}},
+                 {"attributes": {"OBJECTID": 8, "Loc": "x", "Lim": None}, "geometry": {}},
+                 {"attributes": {"OBJECTID": 9, "Loc": "SB Main", "Lim": "abc"}, "geometry": {"x": -122.31, "y": 47.61}}]
+        with mock.patch.object(ci, "arcgis", return_value=feats):
+            rows = list(ci.layer("wa_seattle", "u", "speed", lambda a: a["Loc"], texts=("Loc",),
+                                 mph=lambda a: a["Lim"])())
+        self.assertEqual([(r["id"], r["travel_bearing"], r["mph"], r["name"]) for r in rows],
+                         [("wa_seattle:7", 0, 25, "NB 45th St NE"), ("wa_seattle:9", 180, None, "SB Main")])
+
+    def test_seattle_deactivation_and_boulder_citation(self):
+        import datetime
+        a = {"Deactivation_Period_1_Begin": "3/12/2020", "Deactivation_Period_1_End": "1/27/2025"}
+        self.assertTrue(ci.seattle_deactivated(a, datetime.date(2024, 1, 1)))
+        self.assertFalse(ci.seattle_deactivated(a, datetime.date(2026, 1, 1)))
+        self.assertTrue(ci.seattle_deactivated({"Deactivation_Period_2_Begin": "1/1/2026"}, datetime.date(2026, 6, 1)))
+        self.assertFalse(ci.seattle_deactivated({}, datetime.date(2026, 6, 1)))
+        self.assertTrue(ci.citing(1_000_000_000_000, now=2_000_000_000))
+        self.assertFalse(ci.citing(3_000_000_000_000, now=2_000_000_000))
+        self.assertFalse(ci.citing(None))
+
+
+class OverpassPartial(unittest.TestCase):
+    def setUp(self):
+        fresh()
+
+    def response(self, body):
+        r = mock.MagicMock()
+        r.__enter__.return_value = io.BytesIO(json.dumps(body).encode())
+        return r
+
+    def test_remark_is_retried_not_a_miss(self):
+        partial = {"elements": [], "remark": "runtime error: Query timed out in \"query\" at line 2"}
+        full = {"elements": [{"type": "node", "lat": 1.0, "lon": 2.0}]}
+        with mock.patch.object(ci.urllib.request, "urlopen",
+                               side_effect=[self.response(partial), self.response(full)]), \
+                mock.patch("time.sleep"):
+            hit = ci.overpass_intersection("A St", "B St", "0,0,3,3")
+        self.assertEqual(hit["point"], (1.0, 2.0))
+
+    def test_only_partial_answers_fail_the_source(self):
+        partial = {"elements": [], "remark": "runtime error: out of memory"}
+        with mock.patch.object(ci.urllib.request, "urlopen",
+                               side_effect=lambda *a, **k: self.response(partial)), \
+                mock.patch("time.sleep"):
+            with self.assertRaises(ci.OverpassError):
+                ci.overpass_intersection("A St", "C St", "0,0,3,3", budget=60)
+
+
+class DiskCache(unittest.TestCase):
+    def test_merge_keeps_other_writers_and_misses_expire(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "c.json")
+            ci.cache_put(path, "a", {"at": 1, "hits": []})
+            with open(path, "w") as f:          # another run wrote in between
+                json.dump({"a": {"at": 1, "hits": []}, "b": [1]}, f)
+            ci.cache_put(path, "c", {"at": 2, "hits": []})
+            self.assertEqual(sorted(ci._read_cache(path)), ["a", "b", "c"])
+        self.assertEqual(ci.cache_entry([{"x": 1}]), {"at": 0, "hits": [{"x": 1}]})
 
 
 if __name__ == "__main__":

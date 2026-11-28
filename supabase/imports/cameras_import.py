@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
-"""Enforcement cameras from official open data, as SQL upserts for public.enforcement_cameras.
+"""Enforcement cameras from official agency data, published into public.enforcement_cameras.
 
-Usage: cameras_import.py SOURCE [--upload]   (SOURCE: a key of SOURCES; without --upload, rows as JSON)
+Usage: cameras_import.py SOURCE [--upload [--allow-shrink]] [--stale-ok] [--refresh-placements]
+  SOURCE is a key of SOURCES; without --upload, the rows are printed as JSON. --upload needs
+  KOVA_IMPORT_DSN and KOVA_IMPORT_TOKEN for a session's temporary importer role
+  (enforcement_cameras.sql). A run that would lose more than 10% of a source's rows is refused
+  without --allow-shrink. Text-list sources are placed from the committed camera_placements.json;
+  --refresh-placements asks Overpass again for every entry and rewrites it.
 Only agency-published camera positions are used; nothing is inferred from tickets or guessed.
 travel_bearing is the direction of the traffic the camera enforces (the app points the beam
 back at it).
 """
+import datetime
 import json
+import os
 import re
 import sys
 import urllib.parse
@@ -20,21 +27,11 @@ def get(url, params):
         return json.load(r)
 
 
-def q(v):
-    if v is None:
-        return "null"
-    if isinstance(v, (int, float)):
-        return repr(v)
-    return "'" + str(v).replace("'", "''") + "'"
-
-
 def dc():
     """DC DDOT Automated Safety Cameras (CC BY 4.0): speed, red-light and stop-sign cameras."""
-    url = "https://maps2.dcgis.dc.gov/dcgis/rest/services/DCGIS_DATA/Public_Safety_WebMercator/MapServer/47/query"
+    url = "https://maps2.dcgis.dc.gov/dcgis/rest/services/DCGIS_DATA/Public_Safety_WebMercator/MapServer/47"
     kinds = {"Speed": "speed", "Red Light": "red_light", "Stop Sign": "stop_sign"}
-    data = checked(get(url, {"where": "ACTIVE_STATUS='Active'", "outFields": "*", "returnGeometry": "false",
-                     "f": "json", "resultRecordCount": 5000}), url)
-    for f in data["features"]:
+    for f in arcgis(url, "ACTIVE_STATUS='Active'"):
         a = f["attributes"]
         kind = kinds.get(a.get("ENFORCEMENT_TYPE"))
         if not kind or a.get("CAMERA_STATUS") not in ("Live", "Warning"):
@@ -47,7 +44,17 @@ def dc():
         yield {"id": f"dc:{a['OBJECTID']}", "source": "dc_ddot", "kind": kind,
                "lat": a["CAMERA_LATITUDE"], "lon": a["CAMERA_LONGITUDE"],
                "travel_bearing": BOUND[m.group(1).upper()] if m else None,
-               "mph": int(mph) if kind == "speed" and mph else None, "name": desc.title() or None}
+               "mph": int(mph) if kind == "speed" and mph else None, "name": nice(desc)}
+
+
+def nice(text):
+    """A place name in title case that keeps ordinals ("45th"), compass quadrants ("NE") and
+    approach codes ("NB", "S/B") as they are written."""
+    t = (text or "").strip().title()
+    t = re.sub(r"\b(\d+)(St|Nd|Rd|Th)\b", lambda m: m.group(1) + m.group(2).lower(), t)
+    t = re.sub(r"\b(Ne|Nw|Se|Sw|Nb|Sb|Eb|Wb)\b", lambda m: m.group(1).upper(), t)
+    t = re.sub(r"\b([NSEW])/B\b", lambda m: m.group(1).upper() + "/B", t, flags=re.I)
+    return t or None
 
 
 WORD = {"NORTH": "N", "SOUTH": "S", "EAST": "E", "WEST": "W", "NORTHEAST": "NE", "NORTHWEST": "NW",
@@ -60,15 +67,21 @@ class ImportFailed(RuntimeError):
 
 def travel_bearing(*texts):
     """The one direction of travel a camera's text names (NB, N/B, Northbound, North Bound, or a
-    field that is only "N" or "South"), or None when it names none or several (a camera watching
-    both ways is drawn as a disc)."""
+    field that is only "N" or "South"; "E B St" is a street, not EB), or None when it names none or
+    several (a camera watching both ways is drawn as a disc).
+    """
+    return _bearing(texts)
+
+
+def _bearing(texts):
+    """See travel_bearing."""
     found = set()
     for text in texts:
         t = (text or "").upper().strip()
         bare = t.strip("() ")
         if bare in BOUND:
             found.add(bare)
-        for m in re.finditer(r"\b(NE|NW|SE|SW|N|S|E|W)\s*/?\s*B\b", t):
+        for m in re.finditer(r"\b(NE|NW|SE|SW|N|S|E|W)(?:\s*/\s*)?B\b", t):
             found.add(m.group(1))
         for m in re.finditer(r"\b(NORTH|SOUTH|EAST|WEST)(EAST|WEST)?\s*(BOUND)?\b", t):
             word = m.group(1) + (m.group(2) or "")
@@ -137,7 +150,7 @@ def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda 
                    "kind": k, "lat": round(g["y"], 6), "lon": round(g["x"], 6),
                    "travel_bearing": travel_bearing(*(a.get(t) for t in texts)),
                    "mph": limit if k == "speed" and limit else None,
-                   "name": (name(a) or "").strip().title() or None}
+                   "name": nice(name(a))}
     return run
 
 
@@ -158,7 +171,7 @@ def socrata(source, url, kind, name, ident):
                    "lat": float(a["latitude"]), "lon": float(a["longitude"]),
                    "travel_bearing": travel_bearing(a.get("first_approach"), a.get("second_approach"),
                                                     a.get("third_approach")),
-                   "mph": None, "name": (name(a) or "").strip().title() or None}
+                   "mph": None, "name": nice(name(a))}
     return run
 
 
@@ -265,13 +278,20 @@ def overpass_intersection(a, b, bbox, budget=240):
     key = (a.lower(), b.lower(), bbox)
     if key in OVERPASS_CACHE:
         return OVERPASS_CACHE[key]
+    disk = "|".join(key)
+    cached = _read_cache(_cache_path("overpass.json")).get(disk)
+    if isinstance(cached, dict) and "result" in cached and (
+            cached["result"]["point"] or time.time() - cached["at"] < NEGATIVE_TTL):
+        hit = dict(cached["result"], point=tuple(cached["result"]["point"]) if cached["result"]["point"] else None)
+        OVERPASS_CACHE[key] = hit
+        return hit
     query = f"""[out:json][timeout:60];
 way[highway][name~"{street_pattern(a)}",i]({bbox})->.wa; node(w.wa)->.na;
 way[highway][name~"{street_pattern(b)}",i]({bbox})->.wb; node(w.wb)->.nb;
 node.na.nb->.x; .x out; way.wa(bn.x); out geom;"""
     deadline = time.monotonic() + budget
     elements = None
-    for attempt in range(6):
+    for attempt in range(2 * len(OVERPASS)):
         remaining = deadline - time.monotonic()
         if remaining <= 5:
             break
@@ -280,7 +300,7 @@ node.na.nb->.x; .x out; way.wa(bn.x); out geom;"""
             req = urllib.request.Request(endpoint, urllib.parse.urlencode({"data": query}).encode(),
                                          {"User-Agent": "kova-camera-import/1.0"})
             with urllib.request.urlopen(req, timeout=min(90, remaining)) as r:
-                elements = json.load(r)["elements"]
+                elements = overpass_elements(json.load(r))
             break
         except Exception as e:  # HTTP 429/504, timeouts: logged apart from "no match"
             print(f"  overpass error ({endpoint.split('/')[2]}): {a} & {b}: {e}", file=sys.stderr)
@@ -290,24 +310,25 @@ node.na.nb->.x; .x out; way.wa(bn.x); out geom;"""
     point, reason = crossing([e for e in elements if e["type"] == "node"])
     OVERPASS_CACHE[key] = result = {"point": point, "reason": reason,
                                     "ways": [e for e in elements if e["type"] == "way"]}
+    cache_put(_cache_path("overpass.json"), disk, {"at": time.time(), "result": result})
     return result
 
 
-OVERPASS = ["https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
+def overpass_elements(body):
+    """The elements of a complete Overpass answer. A remark (runtime error, timeout, out of
+    memory) means the answer may be partial, so it raises and is retried, never read as "no
+    crossing"."""
+    if not isinstance(body, dict) or not isinstance(body.get("elements"), list):
+        raise OverpassError("Overpass answer without elements")
+    if body.get("remark"):
+        raise OverpassError(f"Overpass partial answer: {body['remark'][:200]}")
+    return body["elements"]
+
+
+# The servers the app itself uses, tried in turn.
+OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
 OVERPASS_CACHE = {}
-
-
-def norm_street(s):
-    """A street name compared loosely: lower case, no periods, suffixes and N/S/E/W abbreviated."""
-    words = re.sub(r"[.,]", "", (s or "").lower()).split()
-    out = []
-    for i, w in enumerate(words):
-        if w in ABBR:
-            w = ABBR[w].lower()
-        elif w in ("north", "south", "east", "west"):
-            w = w[0]
-        out.append(w)
-    return " ".join(out)
 
 
 def in_bbox(lat, lon, bbox):
@@ -315,61 +336,42 @@ def in_bbox(lat, lon, bbox):
     return s <= lat <= n and w <= lon <= e
 
 
-def geocode_ok(hit, number, street, city, bbox):
-    """Whether a Nominatim hit is the address asked for: same house number, same street (after
-    norm_street), same locality and inside the source's bbox."""
-    a = hit.get("address", {})
-    if number not in {x.strip() for x in re.split(r"[;,]", a.get("house_number", ""))}:
-        return False
-    if norm_street(a.get("road")) != norm_street(street):
-        return False
-    town = city.split(",")[0].strip().lower()
-    places = {(a.get(k) or "").lower() for k in ("city", "town", "village", "municipality", "hamlet")}
-    if town not in places:
-        return False
-    return in_bbox(float(hit["lat"]), float(hit["lon"]), bbox)
-
-
-def _cache_path():
-    import os
+def _cache_path(name):
     base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(base, "kova-camera-import", "nominatim.json")
+    return os.path.join(base, "kova-camera-import", name)
 
 
-def nominatim_address(address, city, bbox):
-    """A street address placed by OpenStreetMap's Nominatim geocoder, only on a hit that passes
-    geocode_ok. Searches are bounded to the bbox, one a second and cached on disk across runs,
-    per Nominatim's usage policy."""
-    import os
-    import time
-    m = re.fullmatch(r"(\d+)\s+(.+)", address.strip())
-    if not m:
-        return None
-    path = _cache_path()
+NEGATIVE_TTL = 30 * 86400  # an answer that placed nothing is asked again after 30 days
+
+
+def cache_entry(v):
+    """A cache value as {"at", "hits"}; an old bare list has no date, so its misses are stale."""
+    if isinstance(v, list):
+        return {"at": 0, "hits": v}
+    return v if isinstance(v, dict) and isinstance(v.get("hits"), list) else None
+
+
+def _read_cache(path):
     try:
         with open(path) as f:
-            cache = json.load(f)
+            return json.load(f)
     except (OSError, ValueError):
-        cache = {}
-    s, w, n, e = bbox.split(",")
-    key = f"{address}|{city}|{bbox}"
-    if key not in cache:
-        time.sleep(1.1)
-        req = urllib.request.Request("https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(
-            {"q": f"{address}, {city}", "format": "jsonv2", "addressdetails": 1, "limit": 5,
-             "countrycodes": "us", "viewbox": f"{w},{n},{e},{s}", "bounded": 1}),
-            headers={"User-Agent": "kova-camera-import/1.0"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            cache[key] = json.load(r)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        return {}
+
+
+def cache_put(path, key, value):
+    """Adds one entry under an exclusive lock, merged into what is on disk now (another run may
+    have written since this one read), and swapped in atomically."""
+    import fcntl
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        cache = _read_cache(path)
+        cache[key] = value
         tmp = f"{path}.{os.getpid()}.tmp"
         with open(tmp, "w") as f:
             json.dump(cache, f)
         os.replace(tmp, path)
-    for hit in cache[key]:
-        if geocode_ok(hit, m.group(1), m.group(2), city, bbox):
-            return round(float(hit["lat"]), 6), round(float(hit["lon"]), 6)
-    return None
 
 
 def unique_slug(entry, seen):
@@ -378,42 +380,84 @@ def unique_slug(entry, seen):
     return slug if seen[slug] == 1 else f"{slug}-{seen[slug]}"
 
 
-def listed(source, kind, bbox, city, entries, mph=None, blocks=False):
-    """Cameras an agency lists only as text. An entry "Street A & Street B" (or "A at B") is placed
-    where OSM's two named roads meet (Overpass); any other entry is a street address placed by
-    Nominatim. A direction in the entry (SB, Northbound) becomes travel_bearing, but only when it
-    runs along road A at the crossing in OSM; otherwise it is dropped. With blocks, entries are
-    "N block of Street" and are named as approximate. Entries that cannot be placed confidently
-    are reported and left out; a failed Overpass server fails the whole source."""
+BOUNDS = {}    # source -> s,w,n,e where its cameras can be (filled below)
+SKIPPED = {}   # source -> entries of a text list that could not be placed
+
+
+PLACEMENTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_placements.json")
+REFRESH = "--refresh-placements" in sys.argv
+
+
+def place(entry, bbox):
+    """(point, bearing, why) for one list entry "A & B" / "A at B", from Overpass. The point is
+    where OSM's two named roads meet (None with why when they do not, or meet more than once); a
+    direction named in the entry is kept only when it runs along road A there."""
+    bearing = travel_bearing(entry)
+    clean = re.sub(r"\b(NB|SB|EB|WB|[NSEW]/B|(North|South|East|West) ?bound)\b", "", entry, flags=re.I)
+    clean = re.sub(r"\s+at\s+", " & ", re.sub(r"\s+", " ", clean).strip())
+    if " & " not in clean:
+        raise ImportFailed(f"{entry!r} is not a crossing; only crossings are placed")
+    a, b = (x.strip() for x in clean.split(" & ", 1))
+    hit = overpass_intersection(a, b, bbox)
+    if not hit["point"]:
+        return None, None, f"{hit['reason']} crossing"
+    if bearing is not None:
+        axis = road_axis(hit["ways"], hit["point"])
+        if axis is None or not fits_axis(bearing, axis):
+            print(f"  direction of {entry} does not fit the road (axis {axis}), kept without direction",
+                  file=sys.stderr)
+            bearing = None
+    return hit["point"], bearing, None
+
+
+def listed(source, kind, bbox, entries, allowed_missing=(), mph=None):
+    """Cameras an agency lists only as crossings ("Street A & Street B", "Dir A at B"). Each is
+    placed once with place() and the result committed to camera_placements.json, so a re-import
+    does not depend on that day's OSM or Overpass; --refresh-placements places them all again.
+    The import fails when an entry outside allowed_missing cannot be placed, and when an entry in
+    allowed_missing is placed after all (so the list is kept true)."""
+    BOUNDS[source] = bbox
+    unknown = set(allowed_missing) - set(entries)
+    assert not unknown, f"{source}: allowed_missing not in the list: {unknown}"
+
     def run():
-        seen = {}
+        saved = _read_cache(PLACEMENTS).get(source, {}) if not REFRESH else {}
+        placed, seen, missing = {}, {}, []
         for entry in entries:
-            bearing = travel_bearing(entry)
-            clean = re.sub(r"\b(NB|SB|EB|WB|[NSEW]/B|(North|South|East|West) ?bound)\b", "", entry, flags=re.I)
-            clean = re.sub(r"\s+", " ", clean).strip()
-            clean = re.sub(r"\s+at\s+", " & ", clean)
-            if " & " in clean:
-                a, b = (x.strip() for x in clean.split(" & ", 1))
-                hit = overpass_intersection(a, b, bbox)
-                point = hit["point"]
-                if not point:
-                    print(f"  {source}: {hit['reason']} crossing for {entry}", file=sys.stderr)
-                    continue
-                if bearing is not None:
-                    axis = road_axis(hit["ways"], point)
-                    if axis is None or not fits_axis(bearing, axis):
-                        print(f"  {source}: direction of {entry} does not fit the road (axis {axis}), "
-                              "kept without direction", file=sys.stderr)
-                        bearing = None
+            if entry in saved:
+                spot = saved[entry]
             else:
-                point = nominatim_address(clean, city, bbox)
-                if not point:
-                    print(f"  {source}: no confident address match for {entry}", file=sys.stderr)
-                    continue
-            name = f"{entry} block (approximate)" if blocks else entry
-            yield {"id": f"{source}:{unique_slug(entry, seen)}", "source": source, "kind": kind,
-                   "lat": point[0], "lon": point[1], "travel_bearing": bearing, "mph": mph, "name": name}
+                point, bearing, why = place(entry, bbox)
+                spot = {"lat": point[0], "lon": point[1], "bearing": bearing} if point else None
+                if why:
+                    print(f"  {source}: {why} for {entry}", file=sys.stderr)
+            placed[entry] = spot
+            slug = unique_slug(entry, seen)
+            if spot is None:
+                missing.append(entry)
+                continue
+            yield {"id": f"{source}:{slug}", "source": source, "kind": kind, "lat": spot["lat"],
+                   "lon": spot["lon"], "travel_bearing": spot["bearing"], "mph": mph, "name": entry}
+        SKIPPED[source] = missing
+        if placed != saved:
+            save_placements(source, placed)   # kept even when the check below fails, for review
+        if set(missing) != set(allowed_missing):
+            raise ImportFailed(f"{source}: not placed {sorted(set(missing) - set(allowed_missing))}, "
+                               f"placed though listed missing {sorted(set(allowed_missing) - set(missing))}")
     return run
+
+
+def save_placements(source, placed):
+    import fcntl
+    with open(PLACEMENTS + ".lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        allp = _read_cache(PLACEMENTS)
+        allp[source] = placed
+        tmp = PLACEMENTS + f".{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            json.dump(allp, f, indent=1, sort_keys=True)
+            f.write("\n")
+        os.replace(tmp, PLACEMENTS)
 
 
 def kml_points(data):
@@ -470,7 +514,7 @@ def deldot():
 
 BALTIMORE = "https://services3.arcgis.com/ZTvQ9NuONePFYofE/ArcGIS/rest/services"
 SOURCES = {
-    "dc": dc,
+    "dc_ddot": dc,
     # Chicago DOT speed and red-light cameras (city data portal).
     "il_chicago_speed": socrata("il_chicago_speed", "https://data.cityofchicago.org/resource/4i42-qv3h.json",
         "speed", lambda a: a.get("address"), lambda a: a.get("location_id") or a.get("id")),
@@ -486,8 +530,7 @@ SOURCES = {
     # Baltimore City DOT ATVES: fixed and portable speed sites and red-light cameras.
     "md_baltimore_speed": layer("md_baltimore_speed", BALTIMORE + "/ATVES_Speed_Cameras_Fixed/FeatureServer/3",
         "speed", lambda a: a["Location"], texts=("Location",)),
-    "md_baltimore_portable": layer("md_baltimore_portable", BALTIMORE + "/ATVES_Speed_Cameras_Portable/FeatureServer/1",
-        "speed", lambda a: a["Location"], texts=("Location",)),
+    # Baltimore's portable speed units are not loaded: they move between sites, like CTDOT's.
     "md_baltimore_redlight": layer("md_baltimore_redlight", BALTIMORE + "/Baltimore_ATVES_Red_Light_Camera/FeatureServer/0",
         "red_light", lambda a: a["Location"], texts=("Location",)),
     # Lakeland FL red-light cameras (city GIS).
@@ -504,45 +547,39 @@ SOURCES = {
         "https://services.arcgis.com/ZOyb2t4B0UYuYNYH/arcgis/rest/services/Automatic_Traffic_Safety_Cameras_(ATSC)_view/FeatureServer/0",
         lambda a: {"Red Light": "red_light", "Fixed School Zone": "speed", "Full-Time Speed": "speed",
                    "Transit Lane": "bus_lane"}.get(a.get("Camera_Type")),
-        lambda a: a["SPD_Camera_Name"], texts=("SPD_Camera_Name",)),
-    # Bellevue WA Transportation speed safety cameras (only those issuing citations).
-    "wa_bellevue": layer("wa_bellevue",
-        "https://services1.arcgis.com/EYzEZbDhXZjURPbP/arcgis/rest/services/Speed_Safety_Cameras/FeatureServer/0",
-        "speed", lambda a: a["ClosestIntersection"], mph=lambda a: a.get("SpeedLimit"),
-        keep=lambda a: a.get("OperationalStatus") == "Issuing Citations"),
-    # City of New Orleans traffic safety cameras (red-light, school-zone and other speed).
+        lambda a: a["SPD_Camera_Name"] or (a["School_Name"] if a.get("School_Name") not in (None, "NA") else None),
+        texts=("SPD_Camera_Name",), keep=lambda a: not seattle_deactivated(a)),
+    # Bellevue WA is not loaded: its ArcGIS item forbids commercial reuse without the city's
+    # written permission.
+    # City of New Orleans red-light cameras. Its speed cameras are left out: under the 2025 state
+    # law the city switched off speed cameras outside school zones on 1 Aug 2025, and its
+    # school-zone cameras have been off since April 2025 (nola.gov, checked Nov 2026).
     "la_new_orleans": layer("la_new_orleans",
         "https://services.arcgis.com/VhMjCzR3cIjEkh7L/arcgis/rest/services/Traffic_Safety_Cameras_for_Orleans_Parish/FeatureServer/0",
-        mapped("la_new_orleans", "FUNCTION_", {"Red Light Camera": "red_light", "Speed Camera": "speed",
-                                               "School Zone Speed Camera": "speed"}),
+        mapped("la_new_orleans", "FUNCTION_", {"Red Light Camera": "red_light", "Speed Camera": None,
+                                               "School Zone Speed Camera": None}),
         lambda a: a["CAMLOC"], texts=("DIR",), mph=lambda a: a.get("CSL")),
-    # City of Boulder CO red-light cameras.
+    # City of Boulder CO red-light cameras, once their citation date has passed (before it they
+    # only warn or are not yet installed).
     "co_boulder": layer("co_boulder",
         "https://services.arcgis.com/ePKBjXrBZ2vEEgWd/arcgis/rest/services/Red_Light_Cameras_PUBLIC_VIEW/FeatureServer/0",
-        "red_light", lambda a: a["Location"], texts=("Location",)),
-    # Town of Hamden CT automated traffic enforcement safety devices (town GIS). The layer has no
-    # camera type, so only sites the town names as a school zone (certainly speed) are kept.
-    "ct_hamden": layer("ct_hamden",
-        "https://services7.arcgis.com/5UWZI2tAQt1CsRiC/arcgis/rest/services/Automated_Traffic_Enforcement_Safety_Devices_(ATESD)/FeatureServer/0",
-        "speed", lambda a: a["Location"], keep=lambda a: "school zone" in (a.get("Location") or "").lower()),
-    # Montgomery County MD Police Department speed cameras (active sites) and red-light cameras
-    # (not deactivated), from the department's own ArcGIS layers.
-    "md_montgomery_speed": layer("md_montgomery_speed",
-        "https://services2.arcgis.com/gEFt9c3jUfWMXCEP/arcgis/rest/services/SpeedCameras_2024/FeatureServer/1",
-        "speed", lambda a: f"{a.get('Block') or ''} {a['Street_Name']}", texts=("Street_Name",),
-        mph=lambda a: a.get("Speed_limit"), keep=lambda a: a.get("ActiveYN") == "Active"),
-    "md_montgomery_redlight": layer("md_montgomery_redlight",
-        "https://services2.arcgis.com/gEFt9c3jUfWMXCEP/arcgis/rest/services/RedLightCameras_2024/FeatureServer/0",
-        "red_light", lambda a: a["LocationsDescription"], texts=("LocationsDescription",),
-        keep=lambda a: not a.get("DeactivationDate")),
+        "red_light", lambda a: a["Location"], texts=("Location",), keep=lambda a: citing(a.get("CITATIONDATE"))),
+    # Hamden CT is not loaded: its layer has one school-zone site (Benham Ave) that no town or
+    # state notice shows as operating (the approved sites are Whitney Ave, Circular Ave and Woodin
+    # St, checked Nov 2026). Revisit when the town publishes its live sites.
+    # Montgomery County MD is not loaded. Its speed list is now corridors of blocks that "may
+    # include both directions" (ATEU Speed Camera Locations, rev. 17 Nov 2026), not camera
+    # positions, and its red-light layer is a 2024 snapshot in a staff member's own ArcGIS
+    # account with no licence.
     # CTDOT work-zone speed cameras are not loaded: CTDOT publishes only approximate points that
     # move with the work zone.
-    # Philadelphia Parking Authority red-light cameras: the 34 enforced intersections in the PPA's
-    # Red Light Report 2024 (philapark.org), placed where OSM's two named roads meet (Overpass).
+    # Philadelphia Parking Authority red-light cameras: the 38 locations on
+    # philapark.org/red-light-cameras (checked 28 Nov 2026; the 34 of the Red Light Report 2024
+    # plus Front St, 20th St, Kelly Drive and 58th & Baltimore), placed where OSM's two named roads meet (Overpass).
     # Street names as the PPA writes them (Gray Ferry corrected to Grays Ferry, Lindbergh Avenue to
     # Lindbergh Boulevard). One point per intersection; the report gives no approaches.
     "pa_philadelphia_redlight": listed("pa_philadelphia_redlight", "red_light",
-        "39.86,-75.29,40.14,-74.95", "Philadelphia, PA", [
+        "39.86,-75.29,40.14,-74.95", [
         "Grant Avenue & Roosevelt Boulevard",
         "Red Lion Road & Roosevelt Boulevard",
         "Cottman Avenue & Roosevelt Boulevard",
@@ -577,23 +614,22 @@ SOURCES = {
         "South 70th Street & Lindbergh Boulevard",
         "North 31st Street & Spring Garden Street",
         "North 52nd Street & Lancaster Avenue",
+        "North Front Street & West Hunting Park Avenue",
+        "North 20th Street & John F. Kennedy Boulevard",
+        "Kelly Drive & Eakins Oval",
+        "South 58th Street & Baltimore Avenue",
+    ], allowed_missing=[
+        # The camera is on the Boulevard's service road ("Roosevelt Boulevard Svc" to the PPA),
+        # which OSM names differently.
+        "North Mascher Street & Roosevelt Boulevard",
     ]),
-    # Providence RI school-zone speed cameras (portable units): the 19 current locations in the
-    # city's 26 Aug 2025 notice (providenceri.gov). Intersections placed where OSM's two named roads
-    # meet (Overpass), street addresses by Nominatim; "across from N" is placed at N.
-    "ri_providence": listed("ri_providence", "speed", "41.77,-71.48,41.87,-71.37", "Providence, RI", [
-        "Union Avenue & Waverly Street", "156 Reservoir Ave", "500 Hope St",
-        "Hartford Avenue & Longo Street", "Prairie Avenue & Ocean Street", "Eaton Street & Roslyn Avenue",
-        "812 Douglas Ave", "961 Eddy St", "Dexter Street & Daboll Street", "93 Cranston St",
-        "187 Douglas Ave", "179 Thurbers Ave", "Blackstone Boulevard SB & University Avenue",
-        "331 Hope St", "Bridgham Street & Fales Street", "Branch Avenue & Burleigh Street",
-        "417 Charles St", "301 Butler Ave", "114 Olney St",
-    ]),
+    # Providence RI is not loaded: its school-zone speed cameras are portable units that move
+    # between the listed sites.
     # Tampa Police "Stop On Red Tampa" red-light cameras: the 52 approaches listed on tampa.gov
     # (updated 21 May 2024), each placed where OSM's two named roads meet (Overpass), with the
     # approach the city names as travel_bearing where it runs along that road in OSM (Dale Mabry's
     # "Eastbound"/"Westbound" entries do not, so they keep no direction).
-    "fl_tampa": listed("fl_tampa", "red_light", "27.82,-82.65,28.17,-82.25", "Tampa, FL", [
+    "fl_tampa": listed("fl_tampa", "red_light", "27.82,-82.65,28.17,-82.25", [
         "Eastbound E. Fowler Avenue at N. Nebraska Avenue",
         "Westbound E. Busch Boulevard at N. Nebraska Avenue",
         "Southbound N. Nebraska Avenue at E. Busch Boulevard",
@@ -646,26 +682,33 @@ SOURCES = {
         "Southbound N. Westshore Boulevard at W. Kennedy Boulevard",
         "Eastbound W. Kennedy Boulevard at N. Westshore Boulevard",
         "Westbound W. Kennedy Boulevard at N. Westshore Boulevard",
+    ], allowed_missing=[
+        # OSM has no single crossing of these names (a grade-separated or renamed junction).
+        "Eastbound E. Adamo Drive at S. 50th Street", "Northbound S. 50th Street at E. Adamo Drive",
+        "Southbound S. 50th Street at E. Adamo Drive",
+        "Eastbound S. Dale Mabry Highway at W. Kennedy Boulevard",
+        "Northbound S. Dale Mabry Highway at W. Kennedy Boulevard",
+        "Southbound S. Dale Mabry Highway at W. Kennedy Boulevard",
+        "Westbound W. Gandy Boulevard at S. Westshore Boulevard",
+        "Eastbound W. Gandy Boulevard at S. Westshore Boulevard",
+        "Northbound S. Westshore Boulevard at W. Gandy Boulevard",
+        "Southbound N. Westshore Boulevard at W. Kennedy Boulevard",
+        "Eastbound W. Kennedy Boulevard at N. Westshore Boulevard",
+        "Westbound W. Kennedy Boulevard at N. Westshore Boulevard",
     ]),
     # DelDOT red-light cameras (see deldot()). The KMZ dates from 2017, but every one of its 46
-    # intersections is on the program's current location list (checked Nov 2026); the 15 sites
-    # added in 2026 are not in it and are not loaded.
+    # intersections is on the program's current location list (checked Nov 2026). Not in it, and
+    # not loaded yet: the 15 intersections and the new approaches at 3 others announced on
+    # 27 Mar 2026 (news.delaware.gov), which DelDOT lists only by name.
     "de_deldot": deldot,
     # Fairfax County VA is not loaded: its only machine-readable list is a Google My Maps layer,
     # whose terms give no clear permission to reuse the data.
-    # Richmond VA school-zone safety (speed) cameras: the 13 school-zone blocks on
-    # rva.gov/police/safety-camera-program (2026; two cameras per zone, one point here). Each
-    # "N block of Street" is placed by Nominatim at house number N, kept only on a house match.
-    "va_richmond": listed("va_richmond", "speed", "37.45,-77.6,37.62,-77.38", "Richmond, VA", blocks=True, entries=[
-        "7900 Forest Hill Avenue", "1600 Laburnum Avenue", "6300 Jahnke Road", "4400 Cary Street Road",
-        "4500 Grove Avenue", "3800 Chamberlayne Avenue", "1000 Mosby Street", "3400 Semmes Avenue",
-        "4000 Midlothian Turnpike", "6300 Hull Street Road", "3100 Midlothian Turnpike",
-        "3400 Hopkins Road", "1300 Malvern Avenue",
-    ]),
+    # Richmond VA is not loaded: it lists school-zone blocks ("N block of Street"), not camera
+    # positions, and a house-number geocode is often 25-110 m off the road.
     # Miami Beach Police red-light cameras: the 10 intersections and directions of travel on
     # miamibeachfl.gov/yourmbpd/services/camera-enforcement-violations (2025), placed where OSM's
     # two named roads meet (Overpass).
-    "fl_miami_beach": listed("fl_miami_beach", "red_light", "25.76,-80.16,25.88,-80.11", "Miami Beach, FL", [
+    "fl_miami_beach": listed("fl_miami_beach", "red_light", "25.76,-80.16,25.88,-80.11", [
         "17th Street & Washington Ave Eastbound",
         "Indian Creek Dr & Abbott Ave Southbound",
         "Alton Rd & Chase Ave Northbound",
@@ -679,6 +722,139 @@ SOURCES = {
     ]),
 }
 
+def seattle_deactivated(a, today=None):
+    """Whether a Seattle camera is inside one of its Deactivation_Period_N (M/D/YYYY) windows;
+    a window with no end is still open."""
+    today = today or datetime.date.today()
+    for n in (1, 2):
+        begin, end = a.get(f"Deactivation_Period_{n}_Begin"), a.get(f"Deactivation_Period_{n}_End")
+        if not begin:
+            continue
+        b = datetime.datetime.strptime(begin.strip(), "%m/%d/%Y").date()
+        e = datetime.datetime.strptime(end.strip(), "%m/%d/%Y").date() if end else None
+        if b <= today and (e is None or today <= e):
+            return True
+    return False
+
+
+def citing(epoch_ms, now=None):
+    """Whether an ArcGIS date (epoch ms) has passed."""
+    import time
+    return epoch_ms is not None and epoch_ms / 1000 <= (now or time.time())
+
+
+# Where each source's cameras can be (s,w,n,e); text-list sources add their own bbox. A row
+# outside, or with a coordinate that is not a finite number, is quarantined (reported, left out).
+BOUNDS.update({
+    "dc_ddot": "38.79,-77.12,39.0,-76.90",
+    "il_chicago_speed": "41.64,-87.95,42.03,-87.52", "il_chicago_redlight": "41.64,-87.95,42.03,-87.52",
+    "va_arlington": "38.82,-77.18,38.94,-77.03",
+    "md_baltimore_speed": "39.19,-76.72,39.38,-76.52", "md_baltimore_redlight": "39.19,-76.72,39.38,-76.52",
+    "fl_lakeland": "27.9,-82.1,28.2,-81.8", "fl_osceola": "27.6,-81.7,28.5,-80.85",
+    "wa_seattle": "47.48,-122.46,47.74,-122.22", "la_new_orleans": "29.86,-90.15,30.2,-89.6",
+    "co_boulder": "39.95,-105.32,40.1,-105.17",
+    "de_deldot": "38.44,-75.8,39.85,-75.04",
+})
+
+# Each source: where it comes from, the publisher's own date for what it publishes ("live" for a
+# service queried at import time) and the date it was last checked against the publisher. An
+# import is refused when the check is more than CHECK_DAYS old, and warns when a snapshot is more
+# than SNAPSHOT_DAYS old.
+SOURCE_INFO = {
+    "dc_ddot": ("maps2.dcgis.dc.gov DCGIS_DATA/Public_Safety_WebMercator/MapServer/47", "live", "2026-11-28"),
+    "il_chicago_speed": ("data.cityofchicago.org/resource/4i42-qv3h", "live", "2026-11-28"),
+    "il_chicago_redlight": ("data.cityofchicago.org/resource/thvf-6diy", "live", "2026-11-28"),
+    "va_arlington": ("arlgis.arlingtonva.us od_DES_Signal_PhotoSpeed_Cameras_pnt", "live", "2026-11-28"),
+    "md_baltimore_speed": ("Baltimore DOT ATVES_Speed_Cameras_Fixed", "live", "2026-11-28"),
+    "md_baltimore_redlight": ("Baltimore DOT Baltimore_ATVES_Red_Light_Camera", "live", "2026-11-28"),
+    "fl_lakeland": ("City of Lakeland Red_Light_Cameras_and_Direction_WFL1", "live", "2026-11-28"),
+    "fl_osceola": ("Osceola County School_Speed_Camera_Locations", "live", "2026-11-28"),
+    "wa_seattle": ("SDOT Automatic_Traffic_Safety_Cameras_(ATSC)_view", "live", "2026-11-28"),
+    "la_new_orleans": ("City of New Orleans Traffic_Safety_Cameras_for_Orleans_Parish", "live", "2026-11-28"),
+    "co_boulder": ("City of Boulder Red_Light_Cameras_PUBLIC_VIEW", "live", "2026-11-28"),
+    "de_deldot": ("deldot.gov/Programs/red_light/pdfs/ERLSP_Location.kmz", "2017-01-01", "2026-11-28"),
+    "pa_philadelphia_redlight": ("philapark.org/red-light-cameras", "2026-11-28", "2026-11-28"),
+    "fl_tampa": ("tampa.gov/police/info/stop-on-red-tampa", "2024-05-21", "2026-11-28"),
+    "fl_miami_beach": ("miamibeachfl.gov/yourmbpd/services/camera-enforcement-violations", "2025-01-01",
+                       "2026-11-27"),
+}
+CHECK_DAYS = 120
+SNAPSHOT_DAYS = 365
+
+
+def review_due(source, today=None):
+    """Whether the source's last check against its publisher is more than CHECK_DAYS old."""
+    today = today or datetime.date.today()
+    return (today - datetime.date.fromisoformat(SOURCE_INFO[source][2])).days > CHECK_DAYS
+
+
+def snapshot_stale(source, today=None):
+    """Whether the publisher's own date is more than SNAPSHOT_DAYS old (a live service never is)."""
+    today = today or datetime.date.today()
+    as_of = SOURCE_INFO[source][1]
+    return as_of != "live" and (today - datetime.date.fromisoformat(as_of)).days > SNAPSHOT_DAYS
+
+
+def canonical_source(rows):
+    """The one source the rows carry (dc's rows are dc_ddot whatever the CLI key); a batch that
+    mixes sources is refused."""
+    found = {r.get("source") for r in rows}
+    if len(found) != 1 or None in found:
+        raise ImportFailed(f"rows carry sources {sorted(map(str, found))}; nothing replaced")
+    return found.pop()
+
+
+def in_bounds(source, rows):
+    """The rows whose coordinates are finite and inside the source's BOUNDS; the rest reported."""
+    import math
+    if source not in BOUNDS:
+        raise ImportFailed(f"{source}: no bounds recorded; nothing replaced")
+    kept = []
+    for r in rows:
+        lat, lon = r.get("lat"), r.get("lon")
+        ok = all(isinstance(v, (int, float)) and math.isfinite(v) for v in (lat, lon)) \
+            and in_bbox(lat, lon, BOUNDS[source])
+        if ok:
+            kept.append(r)
+        else:
+            print(f"  {source}: {r.get('id')} at {lat},{lon} is outside its bounds, quarantined",
+                  file=sys.stderr)
+    return kept
+
+
+def collapse(rows):
+    """One row per (kind, point, direction): identical duplicates (most often two directionless
+    rows for the two approaches of one spot) become one alert. Rows at one point with different
+    confirmed directions are distinct approaches and are all kept."""
+    seen, out = {}, []
+    for r in rows:
+        key = (r["kind"], round(r["lat"], 6), round(r["lon"], 6), r["travel_bearing"])
+        if key in seen:
+            kept = seen[key]
+            if kept["mph"] != r["mph"]:
+                print(f"  {r['source']}: {kept['id']} and {r['id']} give {kept['mph']} and {r['mph']} mph; "
+                      "limit left unknown", file=sys.stderr)
+                kept["mph"] = None
+            print(f"  {r['source']}: {r['id']} duplicates {kept['id']}, merged", file=sys.stderr)
+            continue
+        seen[key] = r = dict(r)
+        out.append(r)
+    return out
+
+
+def shrink_refused(live, new, allow=False):
+    """Whether replacing `live` rows with `new` loses more than 10% of the source."""
+    return not allow and live > 0 and new < live * 0.9
+
+
+def prepared(rows):
+    """Rows ready to publish: one canonical source, inside bounds, duplicates merged, no repeats."""
+    source = canonical_source(rows)
+    rows = collapse(in_bounds(source, rows))
+    check_rows(source, rows)
+    return source, rows
+
+
 def check_rows(source, rows):
     """Refuses an empty pull or one with repeated ids, before anything is sent."""
     if not rows:
@@ -690,40 +866,71 @@ def check_rows(source, rows):
         raise ImportFailed(f"{source}: repeated ids {sorted(dupes)[:5]}; nothing replaced")
 
 
-def upload(source, rows):
-    """Through the temporary token-guarded tmp_import_cameras function (KOVA_IMPORT_TOKEN,
-    SUPABASE_URL, SUPABASE_ANON_KEY from the environment). An empty non-replacing call clears the
-    source's staged rows, each batch is staged, and the final batch (p_replace) swaps the whole
-    staged source in for the live one in one transaction, so a failed run leaves the table as it was."""
+def psql(sql, token):
+    """Runs SQL as the temporary importer role (KOVA_IMPORT_DSN) and returns the last output line."""
     import os
-    check_rows(source, rows)
-    url = os.environ["SUPABASE_URL"].rstrip("/") + "/rest/v1/rpc/tmp_import_cameras"
-    key = os.environ["SUPABASE_ANON_KEY"]
+    import subprocess
+    out = subprocess.run(["psql", os.environ["KOVA_IMPORT_DSN"], "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1",
+                          "-v", f"token={token}"], input=sql, capture_output=True, text=True, timeout=300)
+    if out.returncode:
+        raise ImportFailed(out.stderr.strip()[-500:])
+    return out.stdout.strip().splitlines()[-1]
 
-    def call(batch, replace):
-        body = json.dumps({"p_token": os.environ["KOVA_IMPORT_TOKEN"], "p_source": source,
-                           "p_rows": batch, "p_replace": replace}).encode()
-        req = urllib.request.Request(url, body, {"apikey": key, "Authorization": "Bearer " + key,
-                                                 "Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=120) as r:
-            return json.load(r)
 
-    batches = [rows[i:i + 1000] for i in range(0, len(rows), 1000)]
-    call([], False)
-    for i, batch in enumerate(batches):
-        total = call(batch, i == len(batches) - 1)
+def _literal(rows):
+    body = json.dumps(rows)
+    tag = "rows"
+    while f"${tag}$" in body:
+        tag += "x"
+    return f"${tag}${body}${tag}$::jsonb"
+
+
+def upload(rows, allow_shrink=False, run=psql, attempts=3):
+    """Publishes rows through kova_import (see enforcement_cameras.sql) as the temporary importer
+    role. Every batch is staged under one import id (a retried batch is a no-op), then publish
+    swaps the staged rows in for the live source in one locked transaction, after checking the
+    staged count, the bounds and the shrink guard. A failed run leaves the table as it was."""
+    import os
+    import uuid
+    source, rows = prepared(rows)
+    token = os.environ["KOVA_IMPORT_TOKEN"]
+    live = int(run(f"select kova_import.live_count(:'token', '{source}');", token))
+    if shrink_refused(live, len(rows), allow_shrink):
+        raise ImportFailed(f"{source}: {len(rows)} rows would replace {live}; pass --allow-shrink")
+    imp = uuid.uuid4()
+
+    def retried(sql):
+        for i in range(attempts):
+            try:
+                return run(sql, token)
+            except ImportFailed:
+                if i == attempts - 1:
+                    raise
+
+    for i in range(0, len(rows), 500):
+        retried(f"select kova_import.stage(:'token', '{imp}', '{source}', {_literal(rows[i:i + 500])});")
+    total = int(retried(f"select kova_import.publish(:'token', '{imp}', '{source}', {len(rows)}, "
+                        f"{'true' if allow_shrink else 'false'});"))
     if total != len(rows):
-        raise ImportFailed(f"{source}: replaced with {total} rows, expected {len(rows)}")
-    return total
+        raise ImportFailed(f"{source}: published {total} rows, expected {len(rows)}")
+    return source, total
+
+
+def main(argv):
+    key = argv[1]
+    if review_due(key) and "--stale-ok" not in argv:
+        raise SystemExit(f"{key}: last checked {SOURCE_INFO[key][2]} against {SOURCE_INFO[key][0]}; "
+                         "check it again and update SOURCE_INFO, then import")
+    if snapshot_stale(key):
+        print(f"  {key}: the publisher's list dates from {SOURCE_INFO[key][1]}", file=sys.stderr)
+    source, rows = prepared(list(SOURCES[key]()))
+    print(f"{source}: {len(rows)} cameras, {sum(r['travel_bearing'] is not None for r in rows)} with direction"
+          + (f", {len(SKIPPED[key])} listed entries not placed" if SKIPPED.get(key) else ""), file=sys.stderr)
+    if "--upload" in argv:
+        print("uploaded %s %d" % upload(rows, "--allow-shrink" in argv), file=sys.stderr)
+    else:
+        json.dump(rows, sys.stdout, indent=1)
 
 
 if __name__ == "__main__":
-    source = sys.argv[1]
-    rows = list(SOURCES[source]())
-    check_rows(source, rows)
-    print(f"{source}: {len(rows)} cameras, {sum(r['travel_bearing'] is not None for r in rows)} with direction",
-          file=sys.stderr)
-    if "--upload" in sys.argv:
-        print(f"uploaded {upload(source, rows)}", file=sys.stderr)
-    else:
-        json.dump(rows, sys.stdout, indent=1)
+    main(sys.argv)

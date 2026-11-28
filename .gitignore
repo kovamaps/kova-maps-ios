@@ -55,3 +55,4 @@ test_scale.swift
 Secrets.xcconfig
 __pycache__/
 docs/indoor-audit/apple-diff.json
+supabase/imports/*.lock
