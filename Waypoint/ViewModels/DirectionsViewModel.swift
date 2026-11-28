@@ -108,7 +108,7 @@ final class DirectionsViewModel {
     /// single drop-off.
     var rideRequest: RideRequest? {
         guard let destination else { return nil }
-        let coordinate = destination.placemark.coordinate
+        let coordinate = destination.location.coordinate
         return RideRequest(
             pickup: .currentLocation,
             dropoff: RidePlace(coordinate: coordinate, name: destination.name, address: destination.address?.fullAddress)

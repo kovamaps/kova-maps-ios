@@ -208,7 +208,8 @@ struct RideHailingTests {
     @Test func rideIsATabThatNeverNavigates() {
         #expect(DirectionsViewModel.Mode.allCases.contains(.ride))
         #expect(!DirectionsViewModel.Mode.ride.startsNavigation)
-        #expect(DirectionsViewModel.Mode.allCases.filter { $0 != .ride }.allSatisfy(\.startsNavigation))
+        let navigable = DirectionsViewModel.Mode.allCases.filter { $0.startsNavigation }
+        #expect(navigable == [.automobile, .walking, .transit, .cycling])
         #expect(DirectionsViewModel.Mode.ride.mkTransportType == .automobile)
     }
 
