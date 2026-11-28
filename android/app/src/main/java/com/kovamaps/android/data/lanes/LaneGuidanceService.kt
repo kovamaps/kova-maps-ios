@@ -50,6 +50,8 @@ class LaneGuidanceService(
     /** Milliseconds on a clock that never steps backwards, for the request gaps. */
     private val uptime: () -> Long = { System.nanoTime() / 1_000_000 },
     cache: DiskCache<CachedLanes>? = null,
+    /** Kova's published lane tiles, read before the shared Overpass servers are asked. Null: Overpass only. */
+    private val tiles: LaneTiles? = null,
 ) {
     /**
      * One painted lane on the approach. [serving] holds the markings in it that take the route
@@ -141,7 +143,8 @@ class LaneGuidanceService(
     private data class Key(val trip: String, val step: Int)
 
     private sealed interface Lookup {
-        data class Answered(val raw: String?) : Lookup
+        /** [store] is false for an answer from a lane tile: those belong to their tile's generation, not the junction cache. */
+        data class Answered(val raw: String?, val store: Boolean = true) : Lookup
         data object Failed : Lookup
     }
 
@@ -324,7 +327,17 @@ class LaneGuidanceService(
             _lanes.value = cached.value.raw?.let { parse(it, maneuver) } ?: emptyList()
             // Fresh is the whole answer. An expired entry still goes up straight away, but it is
             // refreshed underneath instead of being trusted forever.
-            if (cached.isFresh) return
+            if (cached.isFresh) {
+                // A stored "no lanes" predates our own tiles, or their newest generation: the
+                // tile still gets its say, as it would have on a fresh lookup. Not stored.
+                val tileSource = tiles
+                if (cached.value.raw == null && tileSource != null && osmCanPaint(maneuver)) scope.launch {
+                    val tiled = tileSource.ways(coordinate)?.let { approachLanes(it, coordinate, trace.inBearing) }
+                        ?.let { parse(it, maneuver) }.orEmpty()
+                    if (tiled.isNotEmpty() && activeLoad === load && loadedGeometry == geometry && loaded == key) _lanes.value = tiled
+                }
+                return
+            }
             showingStale = true
             // Due a refresh from now on, even if the gap below makes this fix skip it.
             staleRetry = key
@@ -361,13 +374,23 @@ class LaneGuidanceService(
                 // OSM paints only named turns; for a derived one it would only be stored as an
                 // empty answer that blocks Mapbox for a month.
                 if (!usable && osmCanPaint(maneuver)) {
-                    val osm = fetchOsm(coordinate, trace.inBearing)
-                    if (osm is Lookup.Answered && osm.raw != null) {
-                        lookup = osm
-                    } else if (lookup is Lookup.Failed) {
-                        // If Mapbox failed, OSM's "nothing" is not proof either (OSM rarely tags
-                        // lanes): a failure, so it is not stored. Mapbox's own "no lanes here" stands.
-                        lookup = Lookup.Failed
+                    // Our own tile first: one small file off the CDN. Only a row that lights
+                    // something for this turn counts; anything less leaves Overpass its turn.
+                    val tiled = tiles?.ways(coordinate)?.let { approachLanes(it, coordinate, trace.inBearing) }
+                        ?.takeIf { parse(it, maneuver).isNotEmpty() }
+                    if (tiled != null) {
+                        lookup = Lookup.Answered(tiled, store = false)
+                    } else {
+                        val osm = fetchOsm(coordinate, trace.inBearing)
+                        if (osm is Lookup.Answered && osm.raw != null) {
+                            lookup = osm
+                        } else if (osm is Lookup.Failed) {
+                            // No OpenStreetMap server answered: whatever Mapbox said, half the
+                            // question is still open, and "no lanes here" is not stored for a
+                            // month on it. With OSM's own "nothing" Mapbox's answer stands (and
+                            // if Mapbox failed, that is a failure still: OSM rarely tags lanes).
+                            lookup = Lookup.Failed
+                        }
                     }
                 }
                 if (lookup !is Lookup.Answered) {
@@ -389,7 +412,7 @@ class LaneGuidanceService(
                 // the line has been replaced by the time the write is back, it is undone
                 // (below, in `finally`: losing its place cancels this request, and a cancelled
                 // one never gets to see what the write returned).
-                cache.store(CachedLanes(lookup.raw, listOf(trace.armPoint.latitude, trace.armPoint.longitude)), cacheKey, claim = token.claim)
+                if (lookup.store) cache.store(CachedLanes(lookup.raw, listOf(trace.armPoint.latitude, trace.armPoint.longitude)), cacheKey, claim = token.claim)
                 if (!owns()) return@launch
                 _lanes.value = lookup.raw?.let { parse(it, maneuver) } ?: emptyList()
             } finally {
@@ -425,11 +448,16 @@ class LaneGuidanceService(
     private suspend fun fetchOsm(coordinate: LatLng, bearing: Double?): Lookup {
         // Every way within 30 m of the junction carrying any flavour of turn:lanes, with its
         // geometry, which is what says whether it's the road being driven or the one crossing it.
-        val query = "[out:json][timeout:10];way(around:30,${coordinate.latitude},${coordinate.longitude})[~\"^turn:lanes\"~\".\"];out geom 12;"
-        // The main server refuses or times out under load, so the other instances get a turn.
-        for (endpoint in Overpass.ENDPOINTS) {
+        val query = "[out:json][timeout:5];way(around:30,${coordinate.latitude},${coordinate.longitude})[~\"^turn:lanes\"~\".\"];out geom 12;"
+        // Three servers in turn, each told who is asking, so one full server or a block on
+        // anonymous clients does not leave every junction without lanes. Short in all: a
+        // junction a few hundred metres off is no use answered after it.
+        val started = uptime()
+        for (endpoint in Overpass.ENDPOINTS.take(OVERPASS_SERVERS)) {
+            val left = OVERPASS_BUDGET_MS - (uptime() - started)
+            if (left <= 1_000) break
             try {
-                val text = http.post(endpoint, Overpass.body(query), Overpass.FORM, Overpass.HEADERS, timeoutMs = 12_000)
+                val text = http.post(endpoint, Overpass.body(query), Overpass.FORM, Overpass.HEADERS, timeoutMs = minOf(OVERPASS_REQUEST_MS, left))
                 val root = json.parseToJsonElement(text) as? JsonObject ?: continue
                 // Overpass adds a remark only when the query did not run to its end, whatever it
                 // says (even nothing, even not text): a 200 with one is no answer, and is not
@@ -470,6 +498,12 @@ class LaneGuidanceService(
         /** Far enough out to have an answer before it's needed, close enough not to ask about a junction three minutes away. */
         const val FETCH_WITHIN_METRES = 1200.0
         const val MAPBOX_PREFIX = "mapbox:"
+        /** How many of the Overpass servers a lane lookup tries, in [Overpass.ENDPOINTS]' order. */
+        const val OVERPASS_SERVERS = 3
+        /** The longest a lane lookup may take across every Overpass server. */
+        const val OVERPASS_BUDGET_MS = 8_000L
+        /** And the longest any one of them is waited for. */
+        const val OVERPASS_REQUEST_MS = 4_000L
         /** Farthest apart the entry node and the junction node of one divided junction can be. */
         const val ENTRY_NODE_METRES = 15.0
 

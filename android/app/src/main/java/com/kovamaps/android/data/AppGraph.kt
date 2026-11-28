@@ -31,7 +31,9 @@ class AppGraph(context: Context) {
     // Services are built on first use so app start only pays for what the first screen needs.
     private val context = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val http by lazy { Http(context) }
+    /** The per-device daily limit on billed place photos, and Tower's switch for them. */
+    val photoGate by lazy { com.kovamaps.android.data.net.GooglePhotoGate(com.kovamaps.android.data.net.GooglePhotoGate.PrefsStore(context)) }
+    val http by lazy { Http(context, photoGate) }
     val config = AppConfig(
         mapsApiKey = BuildConfig.MAPS_API_KEY,
         geminiApiKey = BuildConfig.GEMINI_API_KEY,
@@ -63,6 +65,9 @@ class AppGraph(context: Context) {
     val gemini by lazy { GeminiClient(http, config.geminiApiKey) }
     val assistant by lazy { KovaAssistant(gemini, places, routes, store) }
 
+    /** Kova's published lane tiles, one copy in memory for the phone's trip and the car's. */
+    private val laneTiles by lazy { com.kovamaps.android.data.lanes.LaneTiles(http) }
+
     /**
      * Speed limits and lane guidance for one trip surface. The phone and the car each take their
      * own, on their own main-thread scope; what they learn is shared through the disk caches.
@@ -76,7 +81,7 @@ class AppGraph(context: Context) {
                 SupabaseBackend.projectUrl(config.supabaseUrl), config.supabaseAnonKey,
                 allowed = { RemoteFlags.allows(RemoteConfig.Feature.SPEED_LIMITS) },
             ),
-            com.kovamaps.android.data.lanes.LaneGuidanceService(scope, http, cache, BuildConfig.MAPBOX_ACCESS_TOKEN),
+            com.kovamaps.android.data.lanes.LaneGuidanceService(scope, http, cache, BuildConfig.MAPBOX_ACCESS_TOKEN, tiles = laneTiles),
         )
     }
 
@@ -87,6 +92,9 @@ class AppGraph(context: Context) {
         com.kovamaps.android.data.cameras.SpeedCameraService(
             driveScope, http, java.io.File(context.cacheDir, "cameras"),
             tollsAllowed = { RemoteFlags.allows(RemoteConfig.Feature.TOLL_TRAFFIC_CAMERAS) },
+            official = com.kovamaps.android.data.cameras.SpeedCameraService.OfficialCameras.of(
+                SupabaseBackend.projectUrl(config.supabaseUrl), config.supabaseAnonKey,
+            ),
         )
     }
     val cameraAlerts by lazy { com.kovamaps.android.data.cameras.CameraAlertCenter(cameras, enabled = { settings.current.cameraAlerts }, usesMiles = { !com.kovamaps.android.ui.common.Format.usesMetric() }) }

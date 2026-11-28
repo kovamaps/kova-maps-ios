@@ -68,7 +68,7 @@ class CameraMarkerIconTests {
             return (0 until 39).flatMap { y -> (0 until 39).map { x -> bitmap.getPixel(69 + x, 69 + y) } }
         }
         val plain = corner(CameraType.TOLL_BOOTH)
-        val badged = listOf(CameraType.FIXED_RADAR, CameraType.AVERAGE_SPEED, CameraType.TOLL_GANTRY, CameraType.RED_LIGHT).map { it to corner(it) }
+        val badged = listOf(CameraType.FIXED_RADAR, CameraType.AVERAGE_SPEED, CameraType.TOLL_GANTRY, CameraType.RED_LIGHT, CameraType.BUS_LANE, CameraType.STOP_SIGN).map { it to corner(it) }
         for ((type, pixels) in badged) assertNotEquals(type.name, plain, pixels)
         assertEquals("no two badges alike", badged.size, badged.map { it.second }.toSet().size)
         // A badge hangs off the tile's bottom edge. A traffic camera and a plaza carry none: the
@@ -79,6 +79,10 @@ class CameraMarkerIconTests {
         // The red-light badge is a small traffic light: all three lamps are there.
         val lights = corner(CameraType.RED_LIGHT)
         for (lamp in listOf(Color.rgb(242, 56, 51), Color.rgb(255, 204, 26), Color.rgb(51, 204, 89))) assertTrue(lights.any { near(it, lamp, 12) })
+        // The stop-sign camera's badge is the sign itself, in the map's stop-sign red; the bus-lane one is in its tile's colour.
+        assertTrue(corner(CameraType.STOP_SIGN).count { near(it, CameraMarkerIcons.STOP_RED, 12) } > 150)
+        assertTrue(corner(CameraType.BUS_LANE).count { near(it, CameraMarkerIcons.tint(CameraType.BUS_LANE), 12) } > 150)
+        assertEquals("every kind its own colour but the two tolls", CameraType.entries.size - 1, CameraType.entries.map { CameraMarkerIcons.tint(it) }.toSet().size)
     }
 
     @Test fun theEnforcedLimitHangsUnderTheTileAndTheTileStaysThePoint() {

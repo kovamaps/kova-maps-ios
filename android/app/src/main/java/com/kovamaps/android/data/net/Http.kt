@@ -37,7 +37,7 @@ interface HttpFetcher {
     suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 30_000): String
 }
 
-class Http(context: Context) : HttpFetcher {
+class Http(context: Context, photoGate: GooglePhotoGate? = null) : HttpFetcher {
     private val packageName = context.packageName
     private val certSha1: String = signingSha1(context)
 
@@ -53,6 +53,8 @@ class Http(context: Context) : HttpFetcher {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .addInterceptor(GoogleHeadersInterceptor(packageName, certSha1))
+        // Place photos are billed one by one: each asks the gate before it goes out.
+        .apply { photoGate?.let { addInterceptor(it.interceptor) } }
         .build()
 
     suspend fun postJson(url: String, body: String, headers: Map<String, String> = emptyMap()): String =

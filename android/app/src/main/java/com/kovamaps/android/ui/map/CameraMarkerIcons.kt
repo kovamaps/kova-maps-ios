@@ -19,7 +19,7 @@ import kotlin.math.sin
  * map's ([TransitMarkerIcons]).
  *
  * A camera is a small road sign, not a coloured dot: a rounded tile with a camera on it, a
- * corner badge for the kind (speed, red light, average speed, toll), and the limit it enforces
+ * corner badge for the kind (speed, red light, average speed, toll, bus lane, stop sign), and the limit it enforces
  * underneath when the data says. A stop sign is a red octagon with STOP on it: the plain red
  * shape read as a red dot at map size. Every shape carries a white edge, so it stands off the
  * dark map as well as the light one.
@@ -48,6 +48,8 @@ object CameraMarkerIcons {
         CameraType.FIXED_RADAR -> 0xFF1E9FCC.toInt()
         CameraType.TOLL_GANTRY, CameraType.TOLL_BOOTH -> 0xFF5856D6.toInt()
         CameraType.TRAFFIC_CAMERA -> 0xFF0A84FF.toInt()
+        CameraType.BUS_LANE -> 0xFF00897B.toInt()
+        CameraType.STOP_SIGN -> 0xFF546E7A.toInt()
     }
 
     private fun fill(color: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
@@ -97,6 +99,9 @@ object CameraMarkerIcons {
             CameraType.FIXED_RADAR -> badge(canvas, bx, by, d) { r -> gauge(canvas, bx, by, r, color, d) }
             CameraType.AVERAGE_SPEED -> badge(canvas, bx, by, d) { r -> timer(canvas, bx, by, r, color, d) }
             CameraType.TOLL_GANTRY -> badge(canvas, bx, by, d) { canvas.centred("$", bx, by, text(color, 10f * d)) }
+            CameraType.BUS_LANE -> badge(canvas, bx, by, d) { bus(canvas, bx, by, color, d) }
+            // The sign it watches, as the map draws stop signs: a red octagon.
+            CameraType.STOP_SIGN -> badge(canvas, bx, by, d) { r -> octagon(canvas, bx, by, r * 0.74f, fill(STOP_RED)) }
             CameraType.TOLL_BOOTH, CameraType.TRAFFIC_CAMERA -> Unit
         }
 
@@ -156,6 +161,28 @@ object CameraMarkerIcons {
         canvas.drawCircle(cx, middle, ring, line)
         canvas.drawLine(cx, middle - ring, cx, middle - ring - r * 0.22f, line)
         canvas.drawLine(cx, middle, cx + ring * 0.5f, middle - ring * 0.5f, line)
+    }
+
+    /** A bus seen head-on: the body, its windscreen and two wheels. */
+    private fun bus(canvas: Canvas, cx: Float, cy: Float, tint: Int, d: Float) {
+        val body = fill(tint)
+        canvas.drawCircle(cx - 2.2f * d, cy + 3f * d, 1.1f * d, body)
+        canvas.drawCircle(cx + 2.2f * d, cy + 3f * d, 1.1f * d, body)
+        canvas.drawRoundRect(RectF(cx - 3.7f * d, cy - 4f * d, cx + 3.7f * d, cy + 2.8f * d), 1.2f * d, 1.2f * d, body)
+        canvas.drawRoundRect(RectF(cx - 2.6f * d, cy - 2.9f * d, cx + 2.6f * d, cy - 0.2f * d), 0.5f * d, 0.5f * d, fill(WHITE))
+    }
+
+    /** A stop sign's shape, flat on top: the corners start half a side round from north. */
+    private fun octagon(canvas: Canvas, cx: Float, cy: Float, radius: Float, paint: Paint) {
+        canvas.drawPath(Path().apply {
+            for (i in 0 until 8) {
+                val a = PI / 8 + i * PI / 4
+                val x = cx + (radius * cos(a)).toFloat()
+                val y = cy + (radius * sin(a)).toFloat()
+                if (i == 0) moveTo(x, y) else lineTo(x, y)
+            }
+            close()
+        }, paint)
     }
 
     /** Three lamps in a dark housing with a white edge, centred on ([cx], [cy]). */
