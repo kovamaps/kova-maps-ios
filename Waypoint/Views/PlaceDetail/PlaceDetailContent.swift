@@ -94,7 +94,10 @@ struct PlaceDetailContent: View {
         .task(id: result.id) {
             photoTab = nil
             let request = MKLookAroundSceneRequest(coordinate: result.coordinate)
-            lookAroundScene = try? await request.scene
+            let scene = try? await request.scene
+            // A slow answer for a place already left must not land on the next card.
+            guard !Task.isCancelled else { return }
+            lookAroundScene = scene
             await viewModel.load(for: result)
         }
         .fullScreenCover(item: $lightbox) { selection in

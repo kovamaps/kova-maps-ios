@@ -41,7 +41,9 @@ enum PhotoCategorizer {
     static func words(in identifier: String) -> Set<String> {
         Set(identifier.lowercased().split(whereSeparator: { !$0.isLetter }).flatMap { word -> [String] in
             let w = String(word)
-            return w.count > 3 && w.hasSuffix("s") ? [w, String(w.dropLast())] : [w]
+            guard w.count > 3, w.hasSuffix("s") else { return [w] }
+            // "dishes" → dish, "desserts" → dessert
+            return w.hasSuffix("es") ? [w, String(w.dropLast()), String(w.dropLast(2))] : [w, String(w.dropLast())]
         })
     }
 
