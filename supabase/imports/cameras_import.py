@@ -16,6 +16,7 @@ Only agency-published camera positions are used; nothing is inferred from ticket
 travel_bearing is the direction of the traffic the camera enforces (the app points the beam
 back at it).
 """
+import collections
 import contextlib
 import datetime
 import json
@@ -72,6 +73,8 @@ def dc():
         desc = (a.get("LOCATION_DESCRIPTION") or "").strip()
         m = re.search(r"\b(NE|NW|SE|SW|N|S|E|W)\s*/\s*B\b", desc, re.I)
         mph = a.get("SPEED_LIMIT")
+        # Ids are DDOT's OBJECTIDs; if DDOT republishes the layer they all change at once, and the
+        # upload then reports every row removed and added and needs --allow-removed.
         yield {"id": f"dc:{a['OBJECTID']}", "source": "dc_ddot", "kind": kind,
                "lat": a["CAMERA_LATITUDE"], "lon": a["CAMERA_LONGITUDE"],
                "travel_bearing": BOUND[m.group(1).upper()] if m else None,
@@ -455,7 +458,7 @@ def place(entry, bbox):
     where OSM's two named roads meet (None with why when they do not, or meet more than once); a
     direction named in the entry is kept only when it runs along road A there."""
     bearing = travel_bearing(entry)
-    clean = re.sub(r"\b(NB|SB|EB|WB|[NSEW]/B|(North|South|East|West) ?bound)\b", "", entry, flags=re.I)
+    clean = re.sub(TRAVEL_WORDS, "", entry, flags=re.I)
     clean = re.sub(r"\s+at\s+", " & ", re.sub(r"\s+", " ", clean).strip())
     if " & " not in clean:
         raise ImportFailed(f"{entry!r} is not a crossing; only crossings are placed")
@@ -513,7 +516,8 @@ def listed(source, kind, bbox, entries, allowed_missing=(), mph=None, fixed=None
                 missing.append(entry)
                 continue
             rows.append({"id": f"{source}:{slug}", "source": source, "kind": kind, "lat": spot["lat"],
-                         "lon": spot["lon"], "travel_bearing": spot["bearing"], "mph": mph, "name": entry})
+                         "lon": spot["lon"], "travel_bearing": spot["bearing"], "mph": mph,
+                         "name": entry if spot["bearing"] is not None else without_travel(entry)})
         SKIPPED[source] = missing
         outside = [r["name"] for r in rows if not in_bbox(r["lat"], r["lon"], bbox)]
         if outside:
@@ -531,6 +535,15 @@ def listed(source, kind, bbox, entries, allowed_missing=(), mph=None, fixed=None
             save_placements(source, placed)
         yield from rows
     return run
+
+
+TRAVEL_WORDS = r"\b(NB|SB|EB|WB|[NSEW]/B|(North|South|East|West) ?bound)\b"
+
+
+def without_travel(entry):
+    """An entry's name without the direction of travel it names, for a row kept without one (a
+    direction that does not run along the road is not shown as the camera's)."""
+    return re.sub(r"\s+", " ", re.sub(TRAVEL_WORDS, "", entry, flags=re.I)).strip()
 
 
 def save_placements(source, placed):
@@ -1001,7 +1014,7 @@ def in_bounds(source, rows):
 
 NEAR_METERS = 30        # same kind and direction of travel, and the same streets named
 NEAR_UNDIRECTED = 50    # the same, neither with a direction (drawn as discs, one alert)
-SAME_SPOT = 2           # same kind and direction, whatever the names say
+SAME_SPOT = 2           # same kind and direction, unless the names give different addresses
 _NOT_STREET = {"and", "at", "of", "blk", "block", "the", "nb", "sb", "eb", "wb", "northbound",
                "southbound", "eastbound", "westbound", "bound", "&", "@", "/"}
 
@@ -1009,50 +1022,87 @@ _NOT_STREET = {"and", "at", "of", "blk", "block", "the", "nb", "sb", "eb", "wb",
 SUFFIXES = set(ABBR)   # street, avenue, ...: not enough on their own to say two names agree
 
 
+_COMPASS = {"n": "n", "s": "s", "e": "e", "w": "w", "north": "n", "south": "s", "east": "e", "west": "w",
+            "ne": "ne", "nw": "nw", "se": "se", "sw": "sw"}
+
+
 def place_words(name):
-    """(house number or None, street words) of a place name: lower case, suffixes spelled one
-    way ("St" = "Street"), without directions of travel, connectors or single letters ("E", the
-    "B" of "N/B"). A number that starts the name or comes before "Blk" is the house number;
-    other numbers are street names ("170 Street At 118 Avenue")."""
-    tokens = re.findall(r"[a-z0-9']+", (name or "").lower())
+    """(house number or None, compass qualifiers, street words) of a place name. Street words are
+    lower case, with each suffix joined to the word before it and spelled one way ("Main St" ->
+    "main street"), without directions of travel or connectors. A number that starts the name
+    (unless a suffix follows it: "170 Street") or comes before "Blk" is the house number; other
+    numbers are street names. Compass qualifiers are the street prefixes and quadrants ("E Main
+    St", "45th St NE"); directions of travel ("NB", "Eastbound") are not."""
+    text = re.sub(r"\b(ne|nw|se|sw|n|s|e|w)\s*/\s*b\b", " ", (name or "").lower())   # "N/B": travel
+    tokens = [SHORT.get(t, t) for t in re.findall(r"[a-z0-9']+", text)]
     house = None
-    if len(tokens) > 1 and tokens[0].isdigit():
+    if len(tokens) > 1 and tokens[0].isdigit() and tokens[1] not in SUFFIXES:
         house, tokens = tokens[0], tokens[1:]
-    words = set()
+    compass, words, prev = set(), [], None
     for i, w in enumerate(tokens):
-        w = SHORT.get(w, w)
-        if w in _NOT_STREET or (len(w) == 1 and not w.isdigit()):
-            continue
-        if w.isdigit() and i + 1 < len(tokens) and tokens[i + 1] in ("blk", "block"):
+        nxt = tokens[i + 1] if i + 1 < len(tokens) else None
+        if w.isdigit() and nxt in ("blk", "block"):
             house = house or w
             continue
-        words.add(w)
-    return house, words
+        if w in _COMPASS and nxt not in SUFFIXES and (len(w) <= 2 or (nxt and nxt not in _NOT_STREET)):
+            compass.add(_COMPASS[w])     # "N", "NE" or "North" qualifying a street; "E St" and
+            continue                     # "North Ave" are streets
+        if w in _NOT_STREET or (len(w) == 1 and nxt not in SUFFIXES):
+            prev = None
+            continue
+        if w in SUFFIXES and prev is not None:
+            words[-1] = f"{prev} {w}"
+            prev = None
+            continue
+        words.append(w)
+        prev = w
+    return house, compass, collections.Counter(words)
+
+
+def _edits(a, b):
+    """Levenshtein distance."""
+    row = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, cb in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (ca != cb))
+    return row[-1]
 
 
 def _alike(w, v):
-    """Two street words that are the same word, or the same long word misspelt (same first
-    letter, close spelling: "Poyrdas" for "Poydras", not "Madison" for "Addison")."""
-    import difflib
-    return w == v or (len(w) >= 5 and len(v) >= 5 and w[0] == v[0]
-                      and difflib.SequenceMatcher(None, w, v).ratio() >= 0.8)
+    """Two street words that are the same, or the same long name misspelt: no digits, same first
+    letter, lengths within one, at most two edits ("Poyrdas" for "Poydras"; not "Fremont" for
+    "Fairmont", "110th" for "111th" or "Madison" for "Addison")."""
+    if w == v:
+        return True
+    a, b = w.split(" ")[0], v.split(" ")[0]
+    if w.split(" ")[1:] != v.split(" ")[1:] or any(c.isdigit() for c in a + b):
+        return False
+    return len(a) >= 5 and a[0] == b[0] and abs(len(a) - len(b)) <= 1 and _edits(a, b) <= 2
+
+
+def different_addresses(a, b):
+    """Whether two names give conflicting house numbers or compass qualifiers ("100 Main St" and
+    "120 Main St"; "E Main St" and "W Main St"), so they are two places however close."""
+    (ha, ca, _), (hb, cb, _) = place_words(a), place_words(b)
+    return bool(ha and hb and ha != hb) or bool(ca and cb and ca != cb)
 
 
 def same_streets(a, b):
-    """Whether two names name the same place: the same street words, each matched one to one
-    (allowing a misspelling, see _alike), at least one of them more than a suffix, and no two
-    different house numbers ("100 Main St" and "120 Main St" are two places)."""
-    (ha, wa), (hb, wb) = place_words(a), place_words(b)
-    if ha and hb and ha != hb:
+    """Whether two names name the same place: no conflicting address (different_addresses), and
+    the same street words matched one to one (allowing a misspelling, see _alike), at least one
+    of them more than a bare suffix."""
+    if different_addresses(a, b):
         return False
-    if len(wa) != len(wb) or not (wa - SUFFIXES):
+    wa, wb = place_words(a)[2], place_words(b)[2]
+    if sum(wa.values()) != sum(wb.values()) or not any(w not in SUFFIXES for w in wa):
         return False
-    left = set(wb)
-    for w in sorted(wa, key=lambda x: (x not in wb, x)):
-        match = w if w in left else next((v for v in sorted(left) if _alike(w, v)), None)
+    left = collections.Counter(wb)
+    for w in sorted(wa.elements(), key=lambda x: (x not in wb, x)):
+        match = w if left[w] else next((v for v in sorted(left) if left[v] and _alike(w, v)), None)
         if match is None:
             return False
-        left.discard(match)
+        left[match] -= 1
     return True
 
 
@@ -1081,7 +1131,7 @@ def collapse(rows, near=NEAR_METERS, near_undirected=NEAR_UNDIRECTED):
                             or (kept is not None and i > kept[0]):
                         continue
                     d = _meters((k["lat"], k["lon"]), (lat, lon))
-                    if d <= SAME_SPOT:
+                    if d <= SAME_SPOT and not different_addresses(k["name"], r["name"]):
                         kept, why = (i, k), "at the same spot"
                     elif d <= radius and same_streets(k["name"], r["name"]):
                         kept, why = (i, k), "same streets"
@@ -1139,9 +1189,14 @@ def dsn_env(dsn):
             raise ImportFailed(f"KOVA_IMPORT_DSN: parameter {k!r} is not supported here")
         env[DSN_PARAMS[k]] = v
     if u.hostname not in ("localhost", "127.0.0.1", "::1"):
-        env.setdefault("PGSSLMODE", "require")      # never libpq's "prefer" to a remote server
-        if env["PGSSLMODE"] in ("disable", "allow", "prefer"):
-            raise ImportFailed(f"KOVA_IMPORT_DSN: sslmode={env['PGSSLMODE']} is not allowed for a remote host")
+        # A remote server must prove who it is: verify-full with the provider's CA (Supabase:
+        # Project Settings > Database > SSL certificate, saved and named by sslrootcert).
+        env.setdefault("PGSSLMODE", "verify-full")
+        if env["PGSSLMODE"] not in ("verify-full", "verify-ca"):
+            raise ImportFailed(f"KOVA_IMPORT_DSN: sslmode={env['PGSSLMODE']} does not check the server; "
+                               "use verify-full with sslrootcert=<the provider's CA file>")
+        if "PGSSLROOTCERT" not in env:
+            raise ImportFailed("KOVA_IMPORT_DSN: add sslrootcert=<the provider's CA file> for verify-full")
     return {k: v for k, v in env.items() if v}
 
 
@@ -1246,17 +1301,20 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
     big = removal_refused(len(live), len(removed))
     if approved is not None and approved != digest:
         raise ImportFailed(f"{source}: --allow-removed={approved}, but this run removes set {digest}")
+    if plan:
+        if big and approved is None:
+            print(f"  {source}: removes more than 10%: check the list, then upload with "
+                  f"--allow-removed={digest}", file=sys.stderr)
+        return source, 0
     if big and approved is None:
         raise ImportFailed(f"{source}: removes {len(removed)} of {len(live)} live rows; check the list "
                            f"(--plan) and pass --allow-removed={digest}")
-    if plan:
-        return source, 0
     imp = uuid.uuid4()
     at = fetched_at.isoformat()
     for i in range(0, len(rows), 500):
         retried(f"select kova_import.stage(:'token', '{imp}', '{source}', '{at}', {_literal(rows[i:i + 500])});")
     total = int(retried(f"select kova_import.publish(:'token', '{imp}', '{source}', {len(rows)}, "
-                        f"{_literal(removed)}, {'true' if approved is not None else 'false'});"))
+                        f"{_literal(removed)}, {repr(approved) if approved else 'null'});"))
     if total != len(rows):
         raise ImportFailed(f"{source}: published {total} rows, expected {len(rows)}")
     return source, total
@@ -1318,6 +1376,16 @@ def main(argv):
             raise SystemExit(f"unknown argument {a!r}\n" + __doc__)
     if "--upload" in argv and "--plan" in argv:
         raise SystemExit("--plan or --upload, not both")
+    if approved is not None and not sending:
+        raise SystemExit("--allow-removed goes with --upload or --plan")
+    if sending:
+        missing = [v for v in ("KOVA_IMPORT_DSN", "KOVA_IMPORT_TOKEN") if not os.environ.get(v)]
+        if missing:
+            raise SystemExit(f"set {' and '.join(missing)} first (camera_import_session.sql)")
+        try:
+            dsn_env(os.environ["KOVA_IMPORT_DSN"])
+        except ImportFailed as e:
+            raise SystemExit(str(e)) from None
     if review_due(key) and "--stale-ok" not in argv:
         raise SystemExit(f"{key}: last checked {SOURCE_INFO[key][2]} against {SOURCE_INFO[key][0]}; "
                          "check it again and update SOURCE_INFO, then import")
@@ -1335,4 +1403,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    main(sys.argv)
+    try:
+        main(sys.argv)
+    except ImportFailed as e:
+        raise SystemExit(f"refused: {e}") from None

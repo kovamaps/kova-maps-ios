@@ -133,17 +133,24 @@ end $$;
 -- one downloaded before an import of the source already published (a stalled run must not put
 -- back older rows); a count other than p_expected; a non-finite or out-of-range point; live rows
 -- it would remove that are not exactly p_removed (the set the importer reported, so nothing
--- published since is lost unseen); and, unless p_approved, removing more than 10% of the live
--- rows. Calling it again for a published import returns its count without changing anything.
+-- published since is lost unseen); and removing more than 10% of the live rows unless
+-- p_approved is the digest of that removed set (cameras_import.removal_digest: the first 12 hex
+-- of sha256 of the sorted ids joined by newlines), recomputed here. It runs only at READ
+-- COMMITTED, so each statement after the locks sees what an earlier publish committed (a
+-- REPEATABLE READ snapshot taken before the lock could miss it). Calling it again for a
+-- published import returns its count without changing anything.
 create function kova_import.publish(p_token text, p_import uuid, p_source text, p_expected int,
-  p_removed jsonb, p_approved boolean) returns int language plpgsql security definer
+  p_removed jsonb, p_approved text) returns int language plpgsql security definer
 set search_path = pg_catalog, pg_temp as $$
 declare n int; live int; removing text[]; owner kova_import.camera_import; done kova_import.camera_publish;
 begin
   perform kova_import.check_token(p_token);
-  if p_import is null or p_source is null or p_expected is null or p_approved is null
+  if p_import is null or p_source is null or p_expected is null
      or jsonb_typeof(p_removed) is distinct from 'array' then
     raise exception 'bad arguments';
+  end if;
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'publish runs only at READ COMMITTED, not %', current_setting('transaction_isolation');
   end if;
   perform pg_advisory_xact_lock(hashtext('kova_import:' || p_import::text));
   perform pg_advisory_xact_lock(hashtext('enforcement_cameras:' || p_source));
@@ -177,8 +184,9 @@ begin
     raise exception 'the live rows changed: this would remove % rows, not the % reported',
       cardinality(removing), jsonb_array_length(p_removed);
   end if;
-  if not p_approved and live > 0 and cardinality(removing) > live * 0.1 then
-    raise exception 'removes % of % live rows without approval', cardinality(removing), live;
+  if live > 0 and cardinality(removing) > live * 0.1 and p_approved is distinct from
+     left(encode(sha256(convert_to(array_to_string(removing, E'\n'), 'UTF8')), 'hex'), 12) then
+    raise exception 'removes % of % live rows without approval of that set', cardinality(removing), live;
   end if;
   delete from public.enforcement_cameras where source = p_source;
   insert into public.enforcement_cameras (id, source, kind, lat, lon, travel_bearing, mph, name)
@@ -194,5 +202,5 @@ end $$;
 revoke all on all functions in schema kova_import from public, anon, authenticated;
 grant execute on function kova_import.live_ids(text, text),
   kova_import.stage(text, uuid, text, timestamptz, jsonb),
-  kova_import.publish(text, uuid, text, int, jsonb, boolean) to kova_camera_importer;
+  kova_import.publish(text, uuid, text, int, jsonb, text) to kova_camera_importer;
 commit;

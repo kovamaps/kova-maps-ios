@@ -350,7 +350,7 @@ class Publishing(unittest.TestCase):
             calls = []
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, run=server(live, log=calls)),
                              ("dc_ddot", 1))
-            self.assertTrue(calls[-1].endswith("::jsonb, true);"))
+            self.assertTrue(calls[-1].endswith(f"::jsonb, '{digest}');"))
             self.assertIn(json.dumps(sorted(removed)), calls[-1])          # the server checks the set
             calls = []                                                       # a plan sends nothing
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, plan=True,
@@ -402,7 +402,7 @@ class Publishing(unittest.TestCase):
             self.assertEqual(ci.upload(rows, run=run), ("dc_ddot", 1200))
         kinds = [c.split("(")[0].split(".")[-1] for c in calls]
         self.assertEqual(kinds, ["live_ids", "stage", "stage", "stage", "publish"])
-        self.assertIn(", 1200, '[]'::jsonb, false);", calls[-1].replace("$rows$[]$rows$", "'[]'"))
+        self.assertTrue(calls[-1].endswith(", 1200, $rows$[]$rows$::jsonb, null);"))
         ids = {re.search(r"'([0-9a-f-]{36})'", c).group(1) for c in calls[1:]}
         self.assertEqual(len(ids), 1)   # one import id for every batch and the publish
 
@@ -528,11 +528,16 @@ class NearDuplicates(unittest.TestCase):
         b = row("6717 S Stony Island Ave|NB", 41.77324, -87.586, source="il_chicago_redlight", bearing=0,
                 kind="red_light", name="6717 S Stony Island Ave NB")
         self.assertEqual(len(ci.collapse([a, b])), 2)
-        self.assertEqual(len(ci.collapse([a, dict(b, lat=41.77301)])), 1)   # 1 m: one spot whatever the name
+        # two addresses stay two even at one spot; at one spot, names without addresses merge
+        self.assertEqual(len(ci.collapse([a, dict(b, lat=41.77301)])), 2)
+        c, d = row(1, 41.8, -87.6, name="Halsted & 79th"), row(2, 41.80001, -87.6, name="79th & Halsted St")
+        self.assertEqual(len(ci.collapse([c, d])), 1)
 
     def test_street_words(self):
-        self.assertEqual(ci.place_words("E Pratt St EB @ Light St SB"), (None, {"pratt", "street", "light"}))
-        self.assertEqual(ci.place_words("6715 S Cornell Dr NB"), ("6715", {"cornell", "drive"}))
+        self.assertEqual(ci.place_words("E Pratt St EB @ Light St SB"),
+                         (None, {"e"}, {"pratt street": 1, "light street": 1}))
+        self.assertEqual(ci.place_words("6715 S Cornell Dr NB"), ("6715", {"s"}, {"cornell drive": 1}))
+        self.assertEqual(ci.place_words("K St NW & 14th St N/B"), (None, {"nw"}, {"k street": 1, "14th street": 1}))
         self.assertTrue(ci.same_streets("Eastbound N. Dale Mabry Highway at W. Columbus Drive",
                                         "Westbound N. Dale Mabry Highway at W. Columbus Drive"))
         self.assertFalse(ci.same_streets(None, "A St"))
@@ -544,6 +549,13 @@ class NearDuplicates(unittest.TestCase):
         self.assertFalse(ci.same_streets("Main St", "Main St & Oak Ave"))             # both streets needed
         self.assertFalse(ci.same_streets("Madison St", "Addison St"))
         self.assertFalse(ci.same_streets("1200 Blk Main St", "1400 Blk Main St"))
+        self.assertFalse(ci.same_streets("Washington Blvd & Fremont", "Washington Blvd & Fairmont"))
+        self.assertFalse(ci.same_streets("Main St & Oak Ave", "Main Ave & Oak St"))     # suffixes kept with their street
+        self.assertFalse(ci.same_streets("E Main St", "W Main St"))
+        self.assertFalse(ci.same_streets("Pulaski Rd & 110th St", "Pulaski Rd & 111th St"))
+        self.assertFalse(ci.same_streets("E St NW", "F St NW"))
+        self.assertTrue(ci.same_streets("170 Street At 118 Avenue", "118 Avenue at 170 Street"))
+        self.assertTrue(ci.same_streets("100 BLK X ST NW E/B", "100 Blk X St NW"))
         self.assertFalse(ci.same_streets("6715 S Cornell Dr NB", "6717 S Stony Island Ave NB"))
         self.assertFalse(ci.same_streets("Main St & 1st Ave", "Main St & 2nd Ave"))
 
@@ -560,7 +572,8 @@ class Secrets(unittest.TestCase):
         def fake(args, **kw):
             seen.update(args=args, env=kw["env"], input=kw["input"])
             return mock.Mock(returncode=0, stdout="7\n", stderr="")
-        dsn = "postgresql://kova_camera_importer.ref:s3cr%40t@pooler.example:6543/postgres?sslmode=require"
+        dsn = ("postgresql://kova_camera_importer.ref:s3cr%40t@pooler.example:6543/postgres"
+               "?sslmode=verify-full&sslrootcert=/ca.pem")
         token = "tok_" + "a" * 40
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_DSN": dsn}), mock.patch("subprocess.run", side_effect=fake), \
                 mock.patch.object(ci, "psql_binary", return_value="psql"):
@@ -570,12 +583,12 @@ class Secrets(unittest.TestCase):
         self.assertNotIn(token, joined)
         self.assertEqual(seen["env"]["PGPASSWORD"], "s3cr@t")
         self.assertEqual(seen["env"]["PGUSER"], "kova_camera_importer.ref")
-        self.assertEqual(seen["env"]["PGSSLMODE"], "require")
+        self.assertEqual((seen["env"]["PGSSLMODE"], seen["env"]["PGSSLROOTCERT"]), ("verify-full", "/ca.pem"))
         self.assertTrue(seen["input"].startswith(f"\\set token '{token}'\n"))
 
     def test_bad_token_refused(self):
         for token in ("short", "x' ; drop table y; --" + "a" * 20):
-            with mock.patch.dict(os.environ, {"KOVA_IMPORT_DSN": "postgresql://u:p@h/db"}):
+            with mock.patch.dict(os.environ, {"KOVA_IMPORT_DSN": "postgresql://u:p@127.0.0.1/db"}):
                 with self.assertRaises(ci.ImportFailed):
                     ci.psql("select 1;", token)
 
@@ -593,7 +606,7 @@ class Secrets(unittest.TestCase):
         self.assertEqual(sum("stage" in c for c in calls), 1)
 
     def test_exit_status_two_is_connection_loss(self):
-        with mock.patch.dict(os.environ, {"KOVA_IMPORT_DSN": "postgresql://u:p@h/db"}), \
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_DSN": "postgresql://u:p@127.0.0.1/db"}), \
                 mock.patch.object(ci, "psql_binary", return_value="psql"), \
                 mock.patch("subprocess.run", return_value=mock.Mock(returncode=2, stdout="", stderr="could not connect")):
             with self.assertRaises(ci.ConnectionLost):
@@ -660,14 +673,45 @@ class Round3(unittest.TestCase):
             ci.main(["cameras_import.py", "dc_ddot", "--upload", "--allow-removed=19"])
         with NO_NETWORK, self.assertRaisesRegex(SystemExit, "unknown argument '--uplaod'"):
             ci.main(["cameras_import.py", "dc_ddot", "--uplaod"])
+        with NO_NETWORK, self.assertRaisesRegex(SystemExit, "goes with --upload or --plan"):
+            ci.main(["cameras_import.py", "dc_ddot", "--allow-removed=0123456789ab"])
+        env = {k: v for k, v in os.environ.items() if not k.startswith("KOVA_")}
+        with mock.patch.dict(os.environ, env, clear=True), NO_NETWORK:   # checked before downloading
+            with self.assertRaisesRegex(SystemExit, "KOVA_IMPORT_DSN and KOVA_IMPORT_TOKEN"):
+                ci.main(["cameras_import.py", "dc_ddot", "--plan"])
+            os.environ.update(KOVA_IMPORT_DSN="postgresql://u:p@db.example/postgres", KOVA_IMPORT_TOKEN="t" * 20)
+            with self.assertRaisesRegex(SystemExit, "sslrootcert"):
+                ci.main(["cameras_import.py", "dc_ddot", "--plan"])
+
+    def test_plan_reports_a_large_removal_without_failing(self):
+        live = [f"dc_ddot:{i}" for i in range(20)]
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch("sys.stderr", err):
+            self.assertEqual(ci.upload([row(1, 38.9, -77.0)], plan=True, run=server(live)), ("dc_ddot", 0))
+        digest = ci.removal_digest([i for i in live if i != "dc_ddot:1"])
+        self.assertIn(f"--allow-removed={digest}", err.getvalue())
+
+    def test_a_direction_dropped_leaves_the_name(self):
+        with mock.patch.object(ci, "PLACEMENTS", REAL_PLACEMENTS), NO_NETWORK:
+            rows = {r["id"]: r for r in ci.SOURCES["fl_tampa"]()}
+        self.assertEqual(rows["fl_tampa:eastbound-n-dale-mabry-highway-at-w-columbus-drive"]["name"],
+                         "N. Dale Mabry Highway at W. Columbus Drive")
+        self.assertEqual(rows["fl_tampa:eastbound-s-dale-mabry-highway-at-w-kennedy-boulevard"]["name"],
+                         "S. Dale Mabry Highway at W. Kennedy Boulevard")
+        self.assertEqual(rows["fl_tampa:northbound-s-dale-mabry-highway-at-w-kennedy-boulevard"]["name"],
+                         "Northbound S. Dale Mabry Highway at W. Kennedy Boulevard")
 
     def test_dsn_parameters(self):
         env = ci.dsn_env("postgresql://u:p@db.example:6543/postgres?sslmode=verify-full&sslrootcert=/ca.pem")
         self.assertEqual((env["PGSSLMODE"], env["PGSSLROOTCERT"]), ("verify-full", "/ca.pem"))
-        self.assertEqual(ci.dsn_env("postgresql://u:p@db.example/postgres")["PGSSLMODE"], "require")
+        with self.assertRaisesRegex(ci.ImportFailed, "sslrootcert"):        # verify-full needs the CA
+            ci.dsn_env("postgresql://u:p@db.example/postgres")
+        for weak in ("require", "prefer", "disable"):
+            with self.assertRaisesRegex(ci.ImportFailed, "does not check the server"):
+                ci.dsn_env(f"postgresql://u:p@db.example/postgres?sslmode={weak}&sslrootcert=/ca.pem")
         self.assertNotIn("PGSSLMODE", ci.dsn_env("postgresql://u:p@127.0.0.1:5432/postgres"))
         with self.assertRaisesRegex(ci.ImportFailed, "gssencmode"):
-            ci.dsn_env("postgresql://u:p@db.example/postgres?gssencmode=disable")
+            ci.dsn_env("postgresql://u:p@127.0.0.1/postgres?gssencmode=disable")
 
     def test_scram_verifier(self):
         # RFC 7677's example: user "user", password "pencil", salt W22ZaJ0SNY7soEsUEjb6gQ==, 4096.

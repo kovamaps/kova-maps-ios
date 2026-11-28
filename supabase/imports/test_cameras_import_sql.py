@@ -132,11 +132,16 @@ class ImportSession(unittest.TestCase):
         self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2099-01-01T00:00Z', {ci._literal([row(1)])});")
         gone = ci._literal([f"dc_ddot:{i}" for i in range(10) if i != 1])
         with self.assertRaisesRegex(ci.ImportFailed, "without approval"):
-            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, {gone}, false);")
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, {gone}, null);")
+        with self.assertRaisesRegex(ci.ImportFailed, "without approval"):     # another set's digest
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, {gone}, "
+                          f"'{ci.removal_digest(['dc_ddot:0'])}');")
+        digest = ci.removal_digest([f"dc_ddot:{i}" for i in range(10) if i != 1])
         with self.assertRaisesRegex(ci.ImportFailed, "live rows changed"):    # not the reported set
-            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, '[]', true);")
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, '[]', '{digest}');")
         self.assertEqual(len(self.live().split(",")), 10)
-        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, {gone}, true);"), "1")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, {gone}, "
+                                       f"'{digest}');"), "1")   # the database's digest matches the client's
         self.assertEqual(self.live(), "dc_ddot:1")
 
     def importer(self, sql, token=None):
@@ -153,7 +158,7 @@ class ImportSession(unittest.TestCase):
         with self.assertRaisesRegex(ci.ImportFailed, "is for dc_ddot"):
             self.importer(f"select kova_import.stage(:'token', '{imp}', 'va_arlington', '2026-11-28T10:00Z', {ci._literal(other)});")
         with self.assertRaisesRegex(ci.ImportFailed, "is for dc_ddot"):
-            self.importer(f"select kova_import.publish(:'token', '{imp}', 'va_arlington', 1, '[]', true);")
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'va_arlington', 1, '[]', null);")
         self.assertEqual(self.live("va_arlington"), "")
 
     def test_rows_of_another_source_refused(self):
@@ -167,10 +172,10 @@ class ImportSession(unittest.TestCase):
         self.importer(f"select kova_import.stage(:'token', '{a}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([row(1), row(2)])});")
         self.importer(f"select kova_import.stage(:'token', '{b}', 'va_arlington', '2026-11-28T10:00Z', "
                       f"{ci._literal([row(1, 38.88, -77.1, source='va_arlington')])});")
-        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{a}', 'dc_ddot', 2, '[]', false);"), "2")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{a}', 'dc_ddot', 2, '[]', null);"), "2")
         self.assertEqual(self.live(), "dc_ddot:1,dc_ddot:2")
         self.assertEqual(self.live("va_arlington"), "")
-        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{b}', 'va_arlington', 1, '[]', false);"), "1")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{b}', 'va_arlington', 1, '[]', null);"), "1")
         self.assertEqual(self.live("va_arlington"), "va_arlington:1")
 
     def test_count_mismatch_and_repeats_refused(self):
@@ -182,10 +187,10 @@ class ImportSession(unittest.TestCase):
         with self.assertRaisesRegex(ci.ImportFailed, "different content"):
             self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([changed])});")
         with self.assertRaisesRegex(ci.ImportFailed, "staged 2, expected 3"):
-            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 3, '[]', false);")
-        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 2, '[]', false);"), "2")
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 3, '[]', null);")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 2, '[]', null);"), "2")
         # publishing again is a no-op that returns the count; staging more is refused
-        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 2, '[]', false);"), "2")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 2, '[]', null);"), "2")
         with self.assertRaisesRegex(ci.ImportFailed, "already published"):
             self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([row(3)])});")
 
@@ -194,7 +199,7 @@ class ImportSession(unittest.TestCase):
         bad = dict(row(1), lat=91.0)
         self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([bad])});")
         with self.assertRaisesRegex(ci.ImportFailed, "out of range"):
-            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, '[]', true);")
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, '[]', null);")
 
     def test_api_roles_reach_nothing(self):
         for role in ("anon", "authenticated"):
@@ -250,9 +255,9 @@ class ImportSession(unittest.TestCase):
                       f"{ci._literal([row(1)])});")
         self.importer(f"select kova_import.stage(:'token', '{new}', 'dc_ddot', '2026-11-28T10:00Z', "
                       f"{ci._literal([row(2)])});")
-        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{new}', 'dc_ddot', 1, '[]', false);"), "1")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{new}', 'dc_ddot', 1, '[]', null);"), "1")
         with self.assertRaisesRegex(ci.ImportFailed, "later download"):
-            self.importer(f"select kova_import.publish(:'token', '{old}', 'dc_ddot', 1, '[]', false);")
+            self.importer(f"select kova_import.publish(:'token', '{old}', 'dc_ddot', 1, '[]', null);")
         self.assertEqual(self.live(), "dc_ddot:2")
         with self.assertRaisesRegex(ci.ImportFailed, "fetched"):     # the download time is fixed
             self.importer(f"select kova_import.stage(:'token', '{old}', 'dc_ddot', '2026-11-28T11:00Z', "
@@ -267,6 +272,14 @@ class ImportSession(unittest.TestCase):
             ci.upload([row(2)], approved=digest)
         self.assertEqual(ci.upload([row(1)], approved=digest), ("dc_ddot", 1))
         self.assertEqual(self.live(), "dc_ddot:1")
+
+    def test_publish_refuses_repeatable_read(self):
+        imp = "00000000-0000-0000-0000-0000000000d1"
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([row(1)])});")
+        with self.assertRaisesRegex(ci.ImportFailed, "READ COMMITTED"):
+            self.importer(f"begin isolation level repeatable read; "
+                          f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, '[]', null); commit;")
+        self.assertEqual(self.live(), "")
 
     def test_rows_published_in_between_are_not_lost_unseen(self):
         ci.upload([row(i) for i in range(3)])
