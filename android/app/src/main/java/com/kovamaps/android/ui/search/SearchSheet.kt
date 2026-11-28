@@ -65,7 +65,7 @@ import com.kovamaps.android.ui.map.MapViewModel
 @Composable
 fun SearchSheet(
     viewModel: MapViewModel,
-    photoUrl: (Place.Photo, Int) -> String?,
+    photoUrl: (Place, Place.Photo, Int) -> String?,
     onVoiceSearch: () -> Unit,
     onAccount: () -> Unit,
     onAskKova: () -> Unit,
@@ -161,7 +161,7 @@ private fun ResultList(
     results: List<Place>,
     error: String?,
     category: PlacesService.Category?,
-    photoUrl: (Place.Photo, Int) -> String?,
+    photoUrl: (Place, Place.Photo, Int) -> String?,
     here: com.kovamaps.android.data.model.LatLng?,
     onPick: (Place) -> Unit,
 ) {
@@ -175,9 +175,9 @@ private fun ResultList(
 }
 
 @Composable
-fun PlaceRow(place: Place, photoUrl: (Place.Photo, Int) -> String?, here: com.kovamaps.android.data.model.LatLng?, onClick: () -> Unit) {
+fun PlaceRow(place: Place, photoUrl: (Place, Place.Photo, Int) -> String?, here: com.kovamaps.android.data.model.LatLng?, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        val photo = place.photos?.firstOrNull()?.let { photoUrl(it, 200) }
+        val photo = place.photos?.firstOrNull()?.let { photoUrl(place, it, 200) }
         Box(Modifier.size(64.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
             if (photo != null) AsyncImage(photo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(64.dp))
             else Icon(Icons.Default.Place, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -202,7 +202,7 @@ private fun HomeContent(
     recents: List<com.kovamaps.android.data.model.RecentSearch>,
     discover: List<Pair<String, List<Place>>>,
     weather: com.kovamaps.android.data.weather.WeatherService.Current?,
-    photoUrl: (Place.Photo, Int) -> String?,
+    photoUrl: (Place, Place.Photo, Int) -> String?,
     onAskKova: () -> Unit,
     onEditFavorite: (FavoritePlace) -> Unit,
 ) {
@@ -267,13 +267,14 @@ private fun HomeContent(
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(places, key = { it.id }) { p ->
                         Column(Modifier.width(150.dp).clickable { viewModel.open(p) }) {
-                            val photo = p.photos?.firstOrNull()?.let { photoUrl(it, 480) }
+                            val photo = p.photos?.firstOrNull()?.let { photoUrl(p, it, 400) }
                             Box(Modifier.size(150.dp, 110.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                                 if (photo != null) AsyncImage(photo, null, contentScale = ContentScale.Crop, modifier = Modifier.size(150.dp, 110.dp))
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(p.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            RatingRow(p)
+                            // Shelves carry no stars (Pro fields); the kind of place stands in.
+                            p.category?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                         }
                     }
                 }

@@ -31,16 +31,31 @@ class AppGraph(context: Context) {
     // Services are built on first use so app start only pays for what the first screen needs.
     private val context = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    /** The per-device daily limit on billed place photos, and Tower's switch for them. */
-    val photoGate by lazy { com.kovamaps.android.data.net.GooglePhotoGate(com.kovamaps.android.data.net.GooglePhotoGate.PrefsStore(context)) }
-    val http by lazy { Http(context, photoGate) }
+    /**
+     * Every billed Google Places request asks this first: off in debug builds, on emulators and
+     * in tests; Tower's switch; per-device daily budgets; a pause after a 429.
+     */
+    val googleGate by lazy {
+        com.kovamaps.android.data.net.GoogleCallGate(
+            com.kovamaps.android.data.net.GoogleCallGate.PrefsStore(context),
+            com.kovamaps.android.data.net.GoogleCallGate.Environment.current(BuildConfig.DEBUG, BuildConfig.KOVA_ENABLE_GOOGLE),
+        )
+    }
     val config = AppConfig(
         mapsApiKey = BuildConfig.MAPS_API_KEY,
         geminiApiKey = BuildConfig.GEMINI_API_KEY,
         supabaseUrl = BuildConfig.SUPABASE_URL,
         supabaseAnonKey = BuildConfig.SUPABASE_ANON_KEY,
     )
-    val places by lazy { PlacesService(http, config.mapsApiKey, java.io.File(context.cacheDir, "places")) }
+    /** Where place photos come from: Kova's shared photo cache first, Google directly as the fallback. */
+    val placePhotos by lazy {
+        com.kovamaps.android.data.places.PlacePhotos(
+            SupabaseBackend.projectUrl(config.supabaseUrl), config.supabaseAnonKey, config.mapsApiKey,
+            cacheAllowed = { RemoteFlags.allows(RemoteConfig.Feature.PHOTO_CACHE) },
+        )
+    }
+    val http by lazy { Http(context, googleGate, placePhotos) }
+    val places by lazy { PlacesService(http, config.mapsApiKey, java.io.File(context.cacheDir, "places"), placePhotos) }
     val routes by lazy { RoutesService(http, config.mapsApiKey) }
     val weather by lazy { WeatherService(http) }
     val location by lazy { LocationRepository(context) }

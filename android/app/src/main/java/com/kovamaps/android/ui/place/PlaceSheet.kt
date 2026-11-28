@@ -4,8 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,7 +39,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,7 +69,7 @@ fun PlaceSheet(
     place: Place,
     loading: Boolean,
     isFavorite: Boolean,
-    photoUrl: (Place.Photo, Int) -> String?,
+    photoUrl: (Place, Place.Photo, Int) -> String?,
     onClose: () -> Unit,
     onDirections: (TravelMode?) -> Unit,
     onToggleFavorite: () -> Boolean,
@@ -118,19 +116,18 @@ fun PlaceSheet(
             // separate photo item would not ask for anything until the card was dragged up.
             val photos = cardPhotos(place)
             if (photos.isNotEmpty()) {
-                // Not a lazy row either: all ten are asked for as the card opens, so every photo
-                // is there without swiping to it. Each is a billed request; the per-device photo
-                // budget (GooglePhotoGate, on the shared HTTP client) still caps them.
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+                // A lazy row: only the photos on screen (the first two) are asked for as the card
+                // opens, and each further one as it is swiped to. The first comes from Kova's
+                // shared photo cache; the rest are billed Google requests under the per-device
+                // photo budget (GoogleCallGate, on the shared HTTP client).
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    photos.forEach { photo ->
-                        key(photo.name) {
-                            val url = photoUrl(photo, 660)
-                            Box(Modifier.size(220.dp, 160.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                                if (url != null) AsyncImage(url, null, contentScale = ContentScale.Crop, modifier = Modifier.size(220.dp, 160.dp))
-                            }
+                    items(photos, key = { it.name }) { photo ->
+                        val url = photoUrl(place, photo, 800)
+                        Box(Modifier.size(220.dp, 160.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                            if (url != null) AsyncImage(url, null, contentScale = ContentScale.Crop, modifier = Modifier.size(220.dp, 160.dp))
                         }
                     }
                 }

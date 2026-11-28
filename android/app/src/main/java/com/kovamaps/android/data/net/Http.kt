@@ -37,7 +37,11 @@ interface HttpFetcher {
     suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String> = emptyMap(), timeoutMs: Long = 30_000): String
 }
 
-class Http(context: Context, photoGate: GooglePhotoGate? = null) : HttpFetcher {
+class Http(
+    context: Context,
+    googleGate: GoogleCallGate? = null,
+    placePhotos: com.kovamaps.android.data.places.PlacePhotos? = null,
+) : HttpFetcher {
     private val packageName = context.packageName
     private val certSha1: String = signingSha1(context)
 
@@ -52,9 +56,13 @@ class Http(context: Context, photoGate: GooglePhotoGate? = null) : HttpFetcher {
     val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
+        // First: a photo from Kova's cache that fails is asked of Google instead, and that request
+        // goes through the headers and the gate below like any other.
+        .apply { placePhotos?.let { addInterceptor(it.interceptor) } }
         .addInterceptor(GoogleHeadersInterceptor(packageName, certSha1))
-        // Place photos are billed one by one: each asks the gate before it goes out.
-        .apply { photoGate?.let { addInterceptor(it.interceptor) } }
+        // Every Google Places request asks the gate before it goes out.
+        .apply { googleGate?.let { addInterceptor(it.interceptor) } }
+        .addNetworkInterceptor(PhotoCacheHeaders)
         .build()
 
     suspend fun postJson(url: String, body: String, headers: Map<String, String> = emptyMap()): String =
@@ -137,5 +145,27 @@ class Http(context: Context, photoGate: GooglePhotoGate? = null) : HttpFetcher {
             MessageDigest.getInstance("SHA-1").digest(first.toByteArray())
                 .joinToString("") { "%02X".format(it) }
         }.getOrDefault("")
+    }
+}
+
+/**
+ * Place photos are kept in the image disk cache for [MAX_AGE_SECONDS] (30 days, the longest
+ * Google's terms allow for Places content) and then fetched again. Google's own replies say
+ * not to cache at all; the image loader reads this header instead (`respectCacheHeaders`).
+ */
+internal object PhotoCacheHeaders : Interceptor {
+    const val MAX_AGE_SECONDS = 30L * 24 * 3600
+
+    override fun intercept(chain: Interceptor.Chain): Response =
+        rewrite(chain.call().request().url, chain.proceed(chain.request()))
+
+    /** [asked] is the address the image was asked for, before any redirect. */
+    fun rewrite(asked: okhttp3.HttpUrl, response: Response): Response {
+        val isPlacePhoto = GoogleCallGate.isPhoto(asked) || com.kovamaps.android.data.places.PlacePhotos.isCachedPhoto(asked)
+        if (!isPlacePhoto || !response.isSuccessful || response.body?.contentType()?.type != "image") return response
+        return response.newBuilder()
+            .header("Cache-Control", "public, max-age=$MAX_AGE_SECONDS")
+            .removeHeader("Pragma").removeHeader("Expires").removeHeader("Vary")
+            .build()
     }
 }

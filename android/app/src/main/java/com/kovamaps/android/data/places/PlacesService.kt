@@ -2,7 +2,9 @@ package com.kovamaps.android.data.places
 
 import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.data.model.Place
-import com.kovamaps.android.data.net.Http
+import com.kovamaps.android.data.net.HttpFetcher
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
@@ -16,13 +18,45 @@ class PlacesNotConfigured : Exception("Google Places is not configured (MAPS_API
 /**
  * Google Places API (New) over REST. Mirrors `GooglePlacesService.swift`: autocomplete while
  * typing, Text Search for a query, Nearby Search for the discovery shelves, Details for the
- * place card. Field masks are kept tight because Google bills by field tier.
+ * place card. Field masks are kept tight because Google bills by field tier: lists and shelves
+ * ask for the Pro fields only ([ListFields.PRO]); stars, prices and hours come from the place
+ * card's own Details call.
+ *
+ * Searches are cached in memory and on disk ([cacheDir]`/search`) for [NEARBY_TTL] /
+ * [TEXT_TTL], keyed by the query and a centre rounded to about a kilometre, so a cold start or
+ * a return to the same area costs nothing.
  */
-class PlacesService(private val http: Http, private val apiKey: String, private val cacheDir: java.io.File? = null) {
+class PlacesService(
+    private val http: HttpFetcher,
+    private val apiKey: String,
+    private val cacheDir: java.io.File? = null,
+    private val photos: PlacePhotos? = null,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
     val isConfigured: Boolean get() = apiKey.isNotBlank()
+
+    /** Which fields a list call asks for, and so which SKU it is billed at. */
+    enum class ListFields {
+        /** Name, type, address, location, photos: Nearby/Text Search Pro. Every shelf and list. */
+        PRO,
+        /** Adds rating, rating count, price and opening hours: Enterprise. Only the assistant, which reasons over them. */
+        ENTERPRISE,
+    }
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        explicitNulls = false
+        encodeDefaults = true
+        isLenient = true
+        coerceInputValues = true
+    }
 
     private val detailsCache = ConcurrentHashMap<String, Pair<Long, Place>>()
     private val searchCache = ConcurrentHashMap<String, Pair<Long, List<Place>>>()
+    private val searchDir: java.io.File? get() = cacheDir?.let { java.io.File(it, "search") }
+
+    private suspend fun postJson(url: String, body: String, headers: Map<String, String>): String =
+        http.post(url, body, "application/json; charset=utf-8", headers)
 
     private fun headers(fieldMask: String) = mapOf(
         "X-Goog-Api-Key" to apiKey,
@@ -54,12 +88,12 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
             }
             sessionToken?.let { put("sessionToken", it) }
         }
-        val text = http.postJson(
+        val text = postJson(
             "https://places.googleapis.com/v1/places:autocomplete",
             body.toString(),
             mapOf("X-Goog-Api-Key" to apiKey),
         )
-        val response = http.json.decodeFromString<AutocompleteResponse>(text)
+        val response = json.decodeFromString<AutocompleteResponse>(text)
         return response.suggestions.orEmpty().mapNotNull { s ->
             val p = s.placePrediction ?: return@mapNotNull null
             Suggestion(
@@ -72,10 +106,16 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
         }
     }
 
-    suspend fun searchText(query: String, near: LatLng?, radiusMeters: Double = 20_000.0, maxResults: Int = 12): List<Place> {
+    suspend fun searchText(
+        query: String,
+        near: LatLng?,
+        radiusMeters: Double = 20_000.0,
+        maxResults: Int = 12,
+        fields: ListFields = ListFields.PRO,
+    ): List<Place> {
         if (!isConfigured) throw PlacesNotConfigured()
-        val key = "text|${query.lowercase().trim()}|${near?.rounded(2)}|$maxResults"
-        cached(searchCache, key, TWO_HOURS)?.let { return it }
+        val key = "text|${query.lowercase().trim()}|${near?.rounded(2)}|${radiusMeters.toInt()}|$maxResults|$fields"
+        cachedSearch(key, TEXT_TTL)?.let { return it }
         val body = buildJsonObject {
             put("textQuery", query)
             put("maxResultCount", maxResults.coerceIn(1, 20))
@@ -88,13 +128,13 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
                 }
             }
         }
-        val text = http.postJson(
+        val text = postJson(
             "https://places.googleapis.com/v1/places:searchText",
             body.toString(),
-            headers(LIST_FIELDS),
+            headers(fields.mask),
         )
-        val places = http.json.decodeFromString<PlacesResponse>(text).places.orEmpty()
-        searchCache[key] = System.currentTimeMillis() to places
+        val places = json.decodeFromString<PlacesResponse>(text).places.orEmpty()
+        storeSearch(key, places)
         return places
     }
 
@@ -104,10 +144,11 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
         radiusMeters: Double = 2_000.0,
         maxResults: Int = 10,
         primaryTypesOnly: Boolean = false,
+        fields: ListFields = ListFields.PRO,
     ): List<Place> {
         if (!isConfigured) throw PlacesNotConfigured()
-        val key = "nearby|${includedTypes.joinToString(",")}|${near.rounded(2)}|${radiusMeters.toInt()}|$maxResults|$primaryTypesOnly"
-        cached(searchCache, key, TWO_HOURS)?.let { return it }
+        val key = "nearby|${includedTypes.joinToString(",")}|${near.rounded(2)}|${radiusMeters.toInt()}|$maxResults|$primaryTypesOnly|$fields"
+        cachedSearch(key, NEARBY_TTL)?.let { return it }
         val body = buildJsonObject {
             put(if (primaryTypesOnly) "includedPrimaryTypes" else "includedTypes", buildJsonArray { includedTypes.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
             put("maxResultCount", maxResults.coerceIn(1, 20))
@@ -119,13 +160,13 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
                 }
             }
         }
-        val text = http.postJson(
+        val text = postJson(
             "https://places.googleapis.com/v1/places:searchNearby",
             body.toString(),
-            headers(LIST_FIELDS),
+            headers(fields.mask),
         )
-        val places = http.json.decodeFromString<PlacesResponse>(text).places.orEmpty()
-        searchCache[key] = System.currentTimeMillis() to places
+        val places = json.decodeFromString<PlacesResponse>(text).places.orEmpty()
+        storeSearch(key, places)
         return places
     }
 
@@ -135,15 +176,15 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
         val disk = cacheDir?.let { java.io.File(it, "place-" + placeId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json") }
         // A fresh disk copy saves a billed call; a stale one is still better than nothing offline.
         disk?.takeIf { it.exists() && System.currentTimeMillis() - it.lastModified() < SIX_HOURS }?.let { f ->
-            runCatching { http.json.decodeFromString<Place>(f.readText()) }.getOrNull()?.let { detailsCache[placeId] = System.currentTimeMillis() to it; index(it); return it }
+            runCatching { json.decodeFromString<Place>(f.readText()) }.getOrNull()?.let { detailsCache[placeId] = System.currentTimeMillis() to it; index(it); return it }
         }
         val text = try {
             http.get("https://places.googleapis.com/v1/places/$placeId", headers(DETAIL_FIELDS))
         } catch (e: java.io.IOException) {
-            disk?.takeIf { it.exists() }?.let { f -> runCatching { return http.json.decodeFromString<Place>(f.readText()) } }
+            disk?.takeIf { it.exists() }?.let { f -> runCatching { return json.decodeFromString<Place>(f.readText()) } }
             throw e
         }
-        val place = http.json.decodeFromString<Place>(text)
+        val place = json.decodeFromString<Place>(text)
         detailsCache[placeId] = System.currentTimeMillis() to place
         disk?.let { runCatching { it.parentFile?.mkdirs(); it.writeText(text) } }
         index(place)
@@ -155,7 +196,7 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
         val dir = cacheDir ?: return null
         val id = runCatching { java.io.File(dir, matchKey(name, near)).readText() }.getOrNull() ?: return null
         val f = java.io.File(dir, "place-" + id.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json")
-        return runCatching { http.json.decodeFromString<Place>(f.readText()) }.getOrNull()
+        return runCatching { json.decodeFromString<Place>(f.readText()) }.getOrNull()
     }
 
     private fun index(place: Place) {
@@ -169,15 +210,75 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
         return "match-$n-${Math.round(c.latitude * 500)}-${Math.round(c.longitude * 500)}.txt"
     }
 
-    /** Photo address; the Android key headers are added by the shared OkHttp client at fetch time. */
+    /** Any one photo straight from Google, at 400 or 800 px. The Android key headers are added by the shared client. */
     fun photoUrl(photoName: String, maxWidthPx: Int = 800): String? {
         if (!isConfigured) return null
-        return "https://places.googleapis.com/v1/$photoName/media?maxWidthPx=$maxWidthPx&key=$apiKey"
+        return photos?.direct(photoName, maxWidthPx)
+            ?: "https://places.googleapis.com/v1/$photoName/media?maxWidthPx=${PlacePhotos.bucket(maxWidthPx)}&key=$apiKey"
+    }
+
+    /**
+     * A place's lead photo, the one a card, a row or a directory entry shows: from Kova's shared
+     * photo cache, falling back to Google. Null when the place has no photo to show.
+     */
+    fun leadPhotoUrl(place: Place, maxWidthPx: Int): String? {
+        val first = place.photos?.firstOrNull()?.name ?: return null
+        return photos?.lead(place.id, first, maxWidthPx) ?: photoUrl(first, maxWidthPx)
+    }
+
+    /** One of [place]'s photos: its first through [leadPhotoUrl], any other straight from Google. */
+    fun photoUrl(place: Place, photo: Place.Photo, maxWidthPx: Int): String? =
+        if (photo.name == place.photos?.firstOrNull()?.name) leadPhotoUrl(place, maxWidthPx) else photoUrl(photo.name, maxWidthPx)
+
+    /** A Google place's lead photo by id alone (venue directories). Only Kova's cache can answer it. */
+    fun leadPhotoUrl(placeId: String, maxWidthPx: Int): String? = photos?.lead(placeId, null, maxWidthPx)
+
+    // MARK: - Search cache
+
+    private fun cachedSearch(key: String, ttl: Long): List<Place>? {
+        cached(searchCache, key, ttl)?.let { return it }
+        val file = searchFile(key) ?: return null
+        if (!file.exists()) return null
+        val age = now() - file.lastModified()
+        if (age !in 0..ttl) { runCatching { file.delete() }; return null }
+        val places = runCatching { json.decodeFromString<List<Place>>(file.readText()) }.getOrNull() ?: return null
+        searchCache[key] = file.lastModified() to places
+        return places
+    }
+
+    private fun storeSearch(key: String, places: List<Place>) {
+        val at = now()
+        searchCache[key] = at to places
+        val file = searchFile(key) ?: return
+        runCatching {
+            file.parentFile?.mkdirs()
+            val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+            tmp.writeText(json.encodeToString(places))
+            tmp.setLastModified(at)
+            if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
+            file.setLastModified(at)
+            pruneSearchDir()
+        }
+    }
+
+    /** Keeps the newest [MAX_SEARCH_FILES]; anything past the longest TTL is gone anyway. */
+    private fun pruneSearchDir() {
+        val files = searchDir?.listFiles { f -> f.name.endsWith(".json") } ?: return
+        val stale = now() - NEARBY_TTL
+        files.filter { it.lastModified() < stale }.forEach { it.delete() }
+        val left = files.filter { it.exists() }
+        if (left.size > MAX_SEARCH_FILES) left.sortedBy { it.lastModified() }.take(left.size - MAX_SEARCH_FILES).forEach { it.delete() }
+    }
+
+    private fun searchFile(key: String): java.io.File? {
+        val dir = searchDir ?: return null
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray())
+        return java.io.File(dir, digest.joinToString("") { "%02x".format(it) }.take(40) + ".json")
     }
 
     private fun <T> cached(cache: ConcurrentHashMap<String, Pair<Long, T>>, key: String, ttl: Long): T? {
         val entry = cache[key] ?: return null
-        if (System.currentTimeMillis() - entry.first > ttl) {
+        if (now() - entry.first > ttl) {
             cache.remove(key)
             return null
         }
@@ -214,15 +315,31 @@ class PlacesService(private val http: Http, private val apiKey: String, private 
     private fun JsonObject.noop() = Unit
 
     companion object {
-        private const val TWO_HOURS = 2 * 3_600_000L
         private const val SIX_HOURS = 6 * 3_600_000L
+        /** Free-text results: what people type changes, and a result list goes stale faster. */
+        const val TEXT_TTL = 2 * 3_600_000L
+        /** Shelves, categories and venue lists: the same few searches for an area all day. */
+        const val NEARBY_TTL = 12 * 3_600_000L
+        private const val MAX_SEARCH_FILES = 200
 
-        private val LIST_FIELDS = listOf(
+        /** Nearby/Text Search Pro: no rating, count, price or hours (each of those makes a call Enterprise). */
+        val PRO_LIST_FIELDS = listOf(
             "places.id", "places.displayName", "places.primaryTypeDisplayName", "places.primaryType",
-            "places.types", "places.rating", "places.userRatingCount", "places.photos",
-            "places.formattedAddress", "places.shortFormattedAddress", "places.location",
-            "places.priceLevel", "places.currentOpeningHours.openNow", "places.currentOpeningHours.periods",
+            "places.types", "places.photos", "places.formattedAddress", "places.shortFormattedAddress",
+            "places.location",
         ).joinToString(",")
+
+        /** Enterprise: the Pro fields plus the ones the assistant reasons over. */
+        val ENTERPRISE_LIST_FIELDS = PRO_LIST_FIELDS + "," + listOf(
+            "places.rating", "places.userRatingCount", "places.priceLevel",
+            "places.currentOpeningHours.openNow", "places.currentOpeningHours.periods",
+        ).joinToString(",")
+
+        private val ListFields.mask: String
+            get() = when (this) {
+                ListFields.PRO -> PRO_LIST_FIELDS
+                ListFields.ENTERPRISE -> ENTERPRISE_LIST_FIELDS
+            }
 
         private val DETAIL_FIELDS = listOf(
             "id", "displayName", "primaryTypeDisplayName", "primaryType", "types", "formattedAddress",

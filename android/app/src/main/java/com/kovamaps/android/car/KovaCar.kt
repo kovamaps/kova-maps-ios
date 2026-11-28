@@ -248,7 +248,8 @@ class HomeScreen(carContext: CarContext, private val renderer: CarMapRenderer) :
 class SearchScreen(carContext: CarContext, private val renderer: CarMapRenderer) : Screen(carContext) {
     private var results: List<Place> = emptyList()
     private var loading = false
-    private var job: Job? = null
+    // Each search is a billed Google request: search once typing pauses, not on every key.
+    private val typing = TypingSearch(lifecycleScope) { text -> run(text) }
 
     override fun onGetTemplate(): Template {
         val list = ItemList.Builder().also { b ->
@@ -256,21 +257,71 @@ class SearchScreen(carContext: CarContext, private val renderer: CarMapRenderer)
             if (results.isEmpty()) b.setNoItemsMessage(if (loading) "Searching…" else "Search for a place or address")
         }.build()
         return SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
-            override fun onSearchSubmitted(searchText: String) { run(searchText) }
-            override fun onSearchTextChanged(searchText: String) { if (searchText.length >= 3) run(searchText) }
+            override fun onSearchSubmitted(searchText: String) { typing.submitted(searchText) }
+            override fun onSearchTextChanged(searchText: String) { typing.typed(searchText) }
         }).setHeaderAction(Action.BACK).setShowKeyboardByDefault(true).setItemList(list).setLoading(false).build()
     }
 
-    private fun run(text: String) {
-        job?.cancel()
+    private suspend fun run(text: String) {
         loading = true
-        job = lifecycleScope.launch {
-            val near = carContext.graph.location.lastKnown()?.toLatLng()
-            results = runCatching { carContext.graph.places.searchText(text, near, maxResults = 6) }.getOrDefault(emptyList())
-            loading = false
-            invalidate()
+        invalidate()
+        val near = carContext.graph.location.lastKnown()?.toLatLng()
+        results = runCatching { carContext.graph.places.searchText(text, near, maxResults = 6) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+            .getOrDefault(emptyList())
+        loading = false
+        invalidate()
+    }
+}
+
+/**
+ * The car's search box. Typing searches only once the driver has paused for [pauseMs] with at
+ * least [minChars] characters, and never twice in a row for the same text; Search on the
+ * keyboard searches at once. A newer search cancels one still waiting or running.
+ */
+class TypingSearch(
+    private val scope: kotlinx.coroutines.CoroutineScope,
+    private val pauseMs: Long = PAUSE_MS,
+    private val minChars: Int = 3,
+    private val search: suspend (String) -> Unit,
+) {
+    private var job: Job? = null
+    /** The text waiting or being searched for. */
+    private var pending: String? = null
+    /** The text whose search last finished: the results on screen. */
+    private var last: String? = null
+
+    fun typed(text: String) {
+        val t = text.trim()
+        if (t == pending && job?.isActive == true) return
+        job?.cancel()
+        pending = null
+        if (t.length < minChars || t == last) return
+        start(t, pauseMs)
+    }
+
+    fun submitted(text: String) {
+        val t = text.trim()
+        // Already on its way (at most a pause away): restarting could pay for it twice.
+        if (t == pending && job?.isActive == true) return
+        job?.cancel()
+        pending = null
+        if (t.isEmpty()) return
+        start(t, 0)
+    }
+
+    private fun start(t: String, wait: Long) {
+        pending = t
+        job = scope.launch {
+            if (wait > 0) kotlinx.coroutines.delay(wait)
+            search(t)
+            // Only a search that finished stands for what is on screen; a cancelled one does not.
+            last = t
+            if (pending == t) pending = null
         }
     }
+
+    companion object { const val PAUSE_MS = 700L }
 }
 
 class ResultsScreen(carContext: CarContext, private val renderer: CarMapRenderer, private val title: String, private val types: List<String>) : Screen(carContext) {

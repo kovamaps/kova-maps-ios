@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import coil.disk.DiskCache
 import com.kovamaps.android.data.AppGraph
 
 class KovaApp : Application(), ImageLoaderFactory {
@@ -20,14 +21,24 @@ class KovaApp : Application(), ImageLoaderFactory {
         createNotificationChannels()
     }
 
-    /** Coil shares the app's OkHttp client so Google photo requests carry the Android key headers. */
+    /**
+     * Coil shares the app's OkHttp client so Google photo requests carry the Android key headers
+     * and pass the Google gate. Images are kept on disk ([PHOTO_DISK_CACHE_BYTES]) so a photo is
+     * bought once per phone, not once per screen or launch. Place photos carry a 30-day
+     * `Cache-Control` set on this phone (`PhotoCacheHeaders`, the longest Google's terms allow),
+     * which Coil honours: after that they are fetched again.
+     */
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
             .okHttpClient { graph.http.client }
             .crossfade(true)
-            // Place photos never change for a given photo name; ignoring the redirect's no-cache headers
-            // stops every scroll back from re-downloading (and re-billing) the same image.
-            .respectCacheHeaders(false)
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("photo_cache"))
+                    .maxSizeBytes(PHOTO_DISK_CACHE_BYTES)
+                    .build()
+            }
+            .respectCacheHeaders(true)
             .build()
 
     private fun createNotificationChannels() {
@@ -43,5 +54,7 @@ class KovaApp : Application(), ImageLoaderFactory {
 
     companion object {
         const val NAV_CHANNEL_ID = "navigation"
+        /** About 2,000 photos at 800 px. */
+        const val PHOTO_DISK_CACHE_BYTES = 250L * 1024 * 1024
     }
 }

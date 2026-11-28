@@ -37,16 +37,22 @@ data class RemoteConfig(
     val googleSpend: GoogleSpend = GoogleSpend(),
 ) {
     /**
-     * `{"enabled": true, "daily_budget": 300, "daily_photo_budget": 800}`, the row the iPhone app
-     * reads too. Android acts on the photo half: `enabled: false` stops place photos being
-     * bought, and [dailyPhotoBudget] is how many one phone may buy in a local day. Search, place
-     * cards and routes are not capped here: Android has no second provider to fall back on, so a
-     * budget there would turn search off rather than make it cheaper.
+     * `{"enabled": true, "daily_budget": 300, "daily_photo_budget": 300}`, the row the iPhone app
+     * reads too. `enabled: false` stops every Google Places request (searches, place cards,
+     * photos); [dailyBudget] is how many billed searches and place cards one phone may make in a
+     * local day, and [dailyPhotoBudget] how many photos it may buy straight from Google. Photos
+     * from Kova's own photo cache are not counted. See `GoogleCallGate`.
      */
-    data class GoogleSpend(val enabled: Boolean = true, val dailyPhotoBudget: Int = DEFAULT_DAILY_PHOTO_BUDGET) {
+    data class GoogleSpend(
+        val enabled: Boolean = true,
+        val dailyPhotoBudget: Int = DEFAULT_DAILY_PHOTO_BUDGET,
+        val dailyBudget: Int = DEFAULT_DAILY_BUDGET,
+    ) {
         companion object {
-            /** A cold home screen in a new area is about 50 photos; a place card is up to ten. */
-            const val DEFAULT_DAILY_PHOTO_BUDGET = 800
+            /** A day of normal browsing with photos on every visible card, once Kova's cache is in front. */
+            const val DEFAULT_DAILY_PHOTO_BUDGET = 300
+            /** Same as iOS: a heavy real user makes a few dozen; this caps a runaway loop at a few dollars. */
+            const val DEFAULT_DAILY_BUDGET = 300
         }
     }
 
@@ -123,6 +129,11 @@ data class RemoteConfig(
         ANDROID_AUTO("android_auto", false),
         /** Toll points and NYC DOT's traffic cameras on a drive. They ask OpenStreetMap and NYC DOT, not our servers. */
         TOLL_TRAFFIC_CAMERAS("toll_traffic_cameras", false),
+        /**
+         * Place photos through Kova's shared photo cache (the `google` edge function's
+         * `/places/photo-cached`). Off: photos come straight from Google, under the photo budget.
+         */
+        PHOTO_CACHE("photo_cache", true),
     }
 
     /**
@@ -308,11 +319,15 @@ data class RemoteConfig(
          */
         private fun googleSpend(value: JsonObject): GoogleSpend? {
             val enabled = value["enabled"].let { if (it == null || it is JsonNull) true else it.bool() ?: return null }
-            val budget = value["daily_photo_budget"].let { raw ->
-                if (raw == null || raw is JsonNull) return@let GoogleSpend.DEFAULT_DAILY_PHOTO_BUDGET
-                (raw as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()?.takeIf { it > 0 } ?: return null
-            }
-            return GoogleSpend(enabled, budget)
+            val photos = budget(value["daily_photo_budget"], GoogleSpend.DEFAULT_DAILY_PHOTO_BUDGET) ?: return null
+            val data = budget(value["daily_budget"], GoogleSpend.DEFAULT_DAILY_BUDGET) ?: return null
+            return GoogleSpend(enabled, photos, data)
+        }
+
+        /** Missing is [default]; there but not a whole number above zero is null (does not parse). */
+        private fun budget(raw: kotlinx.serialization.json.JsonElement?, default: Int): Int? {
+            if (raw == null || raw is JsonNull) return default
+            return (raw as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()?.takeIf { it > 0 }
         }
 
         private fun minimumVersion(value: JsonObject): MinimumVersion? {
@@ -381,7 +396,11 @@ data class RemoteConfig(
             if (config.disabledFeatures.isNotEmpty()) row("features", switches(config.disabledFeatures))
             if (config.globalAnnouncement != Announcement()) row("announcement", announcement(config.globalAnnouncement))
             if (config.googleSpend != GoogleSpend()) {
-                row("google", buildJsonObject { put("enabled", config.googleSpend.enabled); put("daily_photo_budget", config.googleSpend.dailyPhotoBudget) })
+                row("google", buildJsonObject {
+                    put("enabled", config.googleSpend.enabled)
+                    put("daily_photo_budget", config.googleSpend.dailyPhotoBudget)
+                    put("daily_budget", config.googleSpend.dailyBudget)
+                })
             }
             config.platformOverride?.let { own ->
                 row("platform_overrides", buildJsonObject {

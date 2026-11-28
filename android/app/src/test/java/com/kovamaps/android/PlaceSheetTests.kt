@@ -22,10 +22,15 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class PlaceSheetTests {
-    @Test fun everyCardPhotoIsAskedForAsTheCardOpensEvenWhenTheHeaderFillsTheSheet() {
+    /**
+     * The photos on screen are asked for as the card opens, even when the header fills the
+     * collapsed sheet; the rest only when swiped to (each is a billed request).
+     */
+    @Test fun theVisibleCardPhotosAreAskedForAsTheCardOpensAndTheRestWait() {
         val names = List(14) { "places/p/photos/$it" }
         val place = Place(id = "p", displayName = Place.LocalizedText("A place with a long name"), photos = names.map { Place.Photo(it) })
         val asked = LinkedHashSet<String>()
+        val widths = HashSet<Int>()
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         activity.setContent {
             // Far shorter than the header: a lazy list composes the first item and nothing after it.
@@ -33,12 +38,14 @@ class PlaceSheetTests {
                 PlaceSheet(
                     place = place, loading = false, isFavorite = false,
                     // No address, so no picture is loaded here: being asked for one is the point.
-                    photoUrl = { photo, _ -> asked += photo.name; null },
+                    photoUrl = { p, photo, w -> assertEquals(place, p); asked += photo.name; widths += w; null },
                     onClose = {}, onDirections = {}, onToggleFavorite = { false },
                 )
             }
         }
         shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(names.take(10), asked.toList())
+        // 320 dp fits the 220 dp first photo and the start of the second.
+        assertEquals(names.take(2), asked.toList())
+        assertEquals(setOf(800), widths)
     }
 }

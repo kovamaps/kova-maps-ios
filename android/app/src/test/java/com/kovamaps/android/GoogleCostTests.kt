@@ -1,0 +1,281 @@
+package com.kovamaps.android
+
+import com.kovamaps.android.car.TypingSearch
+import com.kovamaps.android.data.model.LatLng
+import com.kovamaps.android.data.model.Place
+import com.kovamaps.android.data.net.GoogleCallGate
+import com.kovamaps.android.data.net.GoogleCallRefused
+import com.kovamaps.android.data.net.HttpFetcher
+import com.kovamaps.android.data.net.PhotoCacheHeaders
+import com.kovamaps.android.data.places.PlacePhotos
+import com.kovamaps.android.data.places.PlacesService
+import com.kovamaps.android.data.remote.RemoteConfig.GoogleSpend
+import com.kovamaps.android.ui.map.MapViewModel
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.nio.file.Files
+
+/**
+ * What keeps Google Places cheap on Android: Pro field masks for lists, searches cached on disk,
+ * photos at two sizes through Kova's photo cache, and the car's search waiting for a pause.
+ * Nothing here reaches the network: every reply is a stub.
+ */
+class GoogleCostTests {
+    /** Answers every request from [reply] and keeps what was asked. */
+    private class StubFetcher(var reply: (String) -> String = { """{"places":[]}""" }) : HttpFetcher {
+        val calls = ArrayList<Triple<String, Map<String, String>, String?>>()
+        override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long): String {
+            calls += Triple(url, headers, null); return reply(url)
+        }
+        override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String {
+            calls += Triple(url, headers, body); return reply(url)
+        }
+    }
+
+    private val here = LatLng(40.7484, -73.9857)
+    private val twoPlaces = """{"places":[
+        {"id":"A","displayName":{"text":"Alpha"},"photos":[{"name":"places/A/photos/p1"}],"location":{"latitude":40.75,"longitude":-73.98}},
+        {"id":"B","displayName":{"text":"Beta"},"location":{"latitude":40.74,"longitude":-73.99}}]}"""
+
+    // MARK: Field masks
+
+    @Test fun listsAndShelvesAskForProFieldsOnly() = runTest {
+        val http = StubFetcher()
+        val places = PlacesService(http, "key")
+        places.searchNearby(listOf("cafe"), here)
+        places.searchText("pizza", here)
+        val enterprise = listOf("rating", "userRatingCount", "priceLevel", "currentOpeningHours")
+        for ((url, headers, _) in http.calls) {
+            val mask = headers.getValue("X-Goog-FieldMask")
+            for (field in enterprise) assertFalse("$url asks for $field", field in mask)
+            assertTrue(mask.split(',').containsAll(listOf("places.id", "places.displayName", "places.photos", "places.location")))
+        }
+        assertEquals(PlacesService.PRO_LIST_FIELDS, http.calls[0].second["X-Goog-FieldMask"])
+        // Only an explicit ask (the assistant) gets the Enterprise mask, and it is cached apart.
+        places.searchText("pizza", here, fields = PlacesService.ListFields.ENTERPRISE)
+        assertEquals(3, http.calls.size)
+        assertEquals(PlacesService.ENTERPRISE_LIST_FIELDS, http.calls[2].second["X-Goog-FieldMask"])
+        assertTrue("places.rating" in PlacesService.ENTERPRISE_LIST_FIELDS)
+    }
+
+    @Test fun aShelfIsPlacesWithAPhotoInGooglesOrder() {
+        fun p(id: String, photo: Boolean) = Place(id = id, photos = if (photo) listOf(Place.Photo("places/$id/photos/x")) else null)
+        assertEquals(listOf("c", "a", "d"), MapViewModel.shelf(listOf(p("c", true), p("b", false), p("a", true), p("d", true), p("a", true)))!!.map { it.id })
+        assertNull(MapViewModel.shelf(listOf(p("a", true), p("b", true), p("c", false))))
+    }
+
+    // MARK: The search cache
+
+    @Test fun searchesAreKeptOnDiskAcrossRestartsUntilTheyExpire() = runTest {
+        val dir = Files.createTempDirectory("places").toFile()
+        val http = StubFetcher { twoPlaces }
+        var clock = 1_000_000_000_000L
+        fun service() = PlacesService(http, "key", dir, now = { clock })
+        assertEquals(listOf("A", "B"), service().searchNearby(listOf("cafe"), here).map { it.id })
+        assertEquals(1, http.calls.size)
+        // A cold start in the same area (a few hundred metres away) costs nothing.
+        val restarted = service()
+        assertEquals(listOf("A", "B"), restarted.searchNearby(listOf("cafe"), LatLng(40.7486, -73.9859)).map { it.id })
+        assertEquals("places/A/photos/p1", restarted.searchNearby(listOf("cafe"), here).first().photos!!.first().name)
+        assertEquals(1, http.calls.size)
+        // A text search lives shorter than a shelf.
+        service().searchText("pizza", here)
+        clock += PlacesService.TEXT_TTL + 1
+        service().searchText("pizza", here)
+        service().searchNearby(listOf("cafe"), here)
+        assertEquals(3, http.calls.size)
+        clock += PlacesService.NEARBY_TTL
+        service().searchNearby(listOf("cafe"), here)
+        assertEquals(4, http.calls.size)
+        dir.deleteRecursively()
+    }
+
+    @Test fun aFailedSearchIsNotCached() = runTest {
+        val dir = Files.createTempDirectory("places").toFile()
+        val http = StubFetcher { throw IOException("offline") }
+        val places = PlacesService(http, "key", dir)
+        assertTrue(runCatching { places.searchText("pizza", here) }.exceptionOrNull() is IOException)
+        http.reply = { twoPlaces }
+        assertEquals(2, places.searchText("pizza", here).size)
+        assertEquals(2, http.calls.size)
+        dir.deleteRecursively()
+    }
+
+    // MARK: Photos
+
+    private val photos = PlacePhotos("https://abc.supabase.co", "anon", "mapskey", cacheAllowed = { true })
+
+    @Test fun photosAreAskedForAtTwoSizes() {
+        assertEquals(listOf(400, 400, 400, 800, 800, 800), listOf(120, 200, 400, 401, 660, 1600).map(PlacePhotos::bucket))
+        val places = PlacesService(StubFetcher(), "mapskey")
+        assertEquals("https://places.googleapis.com/v1/places/A/photos/p1/media?maxWidthPx=800&key=mapskey", places.photoUrl("places/A/photos/p1", 660))
+        assertEquals("https://places.googleapis.com/v1/places/A/photos/p1/media?maxWidthPx=400&key=mapskey", places.photoUrl("places/A/photos/p1", 200))
+    }
+
+    @Test fun aLeadPhotoComesFromKovasCacheAndOthersFromGoogle() {
+        val places = PlacesService(StubFetcher(), "mapskey", photos = photos)
+        val place = Place(id = "A", photos = listOf(Place.Photo("places/A/photos/p1"), Place.Photo("places/A/photos/p2")))
+        val lead = places.photoUrl(place, place.photos!![0], 480)!!.toHttpUrl()
+        assertTrue(PlacePhotos.isCachedPhoto(lead))
+        assertEquals("A", lead.queryParameter("place"))
+        assertEquals("800", lead.queryParameter("w"))
+        assertEquals("places/A/photos/p1", lead.queryParameter(PlacePhotos.FALLBACK_PARAM))
+        assertEquals("https://places.googleapis.com/v1/places/A/photos/p2/media?maxWidthPx=800&key=mapskey", places.photoUrl(place, place.photos!![1], 660))
+        // A directory row has only the place id; a place with no photo has nothing to show.
+        assertEquals("https://abc.supabase.co/functions/v1/google/places/photo-cached?place=ChIJ9&w=400", places.leadPhotoUrl("ChIJ9", 200))
+        assertNull(places.leadPhotoUrl(Place(id = "A"), 400))
+        // Tower's switch off, or no Supabase project: straight from Google.
+        val off = PlacesService(StubFetcher(), "mapskey", photos = PlacePhotos("https://abc.supabase.co", "anon", "mapskey", cacheAllowed = { false }))
+        assertEquals("https://places.googleapis.com/v1/places/A/photos/p1/media?maxWidthPx=400&key=mapskey", off.leadPhotoUrl(place, 300))
+        assertNull(off.leadPhotoUrl("ChIJ9", 200))
+        val noProject = PlacesService(StubFetcher(), "mapskey", photos = PlacePhotos(null, "", "mapskey", cacheAllowed = { true }))
+        assertFalse(PlacePhotos.isCachedPhoto(noProject.leadPhotoUrl(place, 300)!!.toHttpUrl()))
+        assertEquals("ChIJx", PlacePhotos.placeIdOf("places/ChIJx/photos/AbC"))
+        assertNull(PlacePhotos.placeIdOf("photos/AbC"))
+    }
+
+    /** The app's interceptors in their real order, the network answered by [answer]. */
+    private fun client(placePhotos: PlacePhotos, gate: GoogleCallGate, sent: MutableList<Request>, answer: (Request) -> Response) = OkHttpClient.Builder()
+        .addInterceptor(placePhotos.interceptor)
+        .addInterceptor(gate.interceptor)
+        .addInterceptor(Interceptor { chain -> sent += chain.request(); answer(chain.request()) })
+        .build()
+
+    private fun reply(request: Request, code: Int, type: String = "image/jpeg", headers: Map<String, String> = emptyMap()) =
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("")
+            .apply { headers.forEach { (k, v) -> header(k, v) } }
+            .body("x".toResponseBody(type.toMediaType())).build()
+
+    private class MemoryStore : GoogleCallGate.Store {
+        override var day = ""
+        override var count = 0
+        override var dataCount = 0
+        override var pausedUntil = 0L
+    }
+
+    @Test fun kovasCacheIsAskedWithTheAnonKeyAndNotCountedAgainstThePhotoBudget() {
+        val store = MemoryStore()
+        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyPhotoBudget = 1) })
+        val sent = ArrayList<Request>()
+        val c = client(photos, gate, sent) { reply(it, 200) }
+        val url = photos.lead("A", "places/A/photos/p1", 400)!!
+        repeat(3) { c.newCall(Request.Builder().url(url).build()).execute().close() }
+        assertEquals(3, sent.size)
+        val first = sent[0]
+        assertEquals("anon", first.header("apikey"))
+        assertEquals("Bearer anon", first.header("Authorization"))
+        // The fallback's photo name never leaves the phone.
+        assertNull(first.url.queryParameter(PlacePhotos.FALLBACK_PARAM))
+        assertEquals("A", first.url.queryParameter("place"))
+        assertEquals(0, store.count)
+    }
+
+    @Test fun whenKovasCacheFailsTheSamePhotoComesFromGoogleUnderTheBudget() {
+        val store = MemoryStore()
+        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyPhotoBudget = 10) })
+        var clock = 0L
+        val placePhotos = PlacePhotos("https://abc.supabase.co", "anon", "mapskey", cacheAllowed = { true }, now = { clock })
+        val sent = ArrayList<Request>()
+        var cacheCode = 404
+        val c = client(placePhotos, gate, sent) { r -> if (PlacePhotos.isCachedPhoto(r.url)) reply(r, cacheCode, if (cacheCode == 200) "image/jpeg" else "application/json") else reply(r, 200) }
+        fun get(id: String) = c.newCall(Request.Builder().url(placePhotos.lead(id, "places/$id/photos/p", 800)!!).build()).execute().use { it.code }
+        assertEquals(200, get("A"))
+        assertEquals(listOf("abc.supabase.co", "places.googleapis.com"), sent.map { it.url.host })
+        assertEquals("/v1/places/A/photos/p/media", sent[1].url.encodedPath)
+        assertEquals("800", sent[1].url.queryParameter("maxWidthPx"))
+        assertEquals(1, store.count)
+        // After three failures in a row the cache is skipped for a while: straight to Google.
+        get("B"); get("C")
+        sent.clear()
+        get("D")
+        assertEquals(listOf("places.googleapis.com"), sent.map { it.url.host })
+        clock += PlacePhotos.SKIP_MS
+        cacheCode = 200
+        sent.clear()
+        get("E")
+        assertEquals(listOf("abc.supabase.co"), sent.map { it.url.host })
+        // The cache's own 429 is respected, not gone around.
+        cacheCode = 429
+        sent.clear()
+        assertEquals(429, get("F"))
+        assertEquals(1, sent.size)
+        // Without a photo name (a directory row) there is no fallback: the row keeps its icon.
+        cacheCode = 500
+        assertThrows(IOException::class.java) { c.newCall(Request.Builder().url(placePhotos.lead("G", null, 400)!!).build()).execute() }
+    }
+
+    @Test fun aDebugBuildAsksNeitherKovasCacheNorGoogle() {
+        val gate = GoogleCallGate(MemoryStore(), GoogleCallGate.Environment(isDebugBuild = true))
+        val sent = ArrayList<Request>()
+        val c = client(photos, gate, sent) { reply(it, 200) }
+        assertThrows(GoogleCallRefused::class.java) { c.newCall(Request.Builder().url(photos.lead("A", "places/A/photos/p1", 400)!!).build()).execute() }
+        assertThrows(GoogleCallRefused::class.java) { c.newCall(Request.Builder().url("https://places.googleapis.com/v1/places:searchNearby").build()).execute() }
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun placePhotosAreKeptForThirtyDaysAndNothingElseIsTouched() {
+        val noCache = mapOf("Cache-Control" to "private, max-age=0", "Pragma" to "no-cache", "Expires" to "0")
+        // Google's photo answers with a redirect; the image comes from wherever it pointed.
+        val image = Request.Builder().url("https://lh3.googleusercontent.com/places/AbC=s400").build()
+        for (asked in listOf(photos.lead("A", "places/A/photos/p1", 400)!!, photos.direct("places/A/photos/p1", 400)!!)) {
+            val h = PhotoCacheHeaders.rewrite(asked.toHttpUrl(), reply(image, 200, headers = noCache)).headers
+            assertEquals(asked, "public, max-age=${30L * 24 * 3600}", h["Cache-Control"])
+            assertNull(h["Pragma"]); assertNull(h["Expires"])
+        }
+        val other = Request.Builder().url("https://tiles.kovamaps.com/lanes/v1/manifest.json").build()
+        assertEquals("private, max-age=0", PhotoCacheHeaders.rewrite(other.url, reply(other, 200, headers = noCache)).headers["Cache-Control"])
+        // An error page or a non-image is never kept.
+        val photo = photos.direct("places/A/photos/p1", 400)!!.toHttpUrl()
+        assertEquals("private, max-age=0", PhotoCacheHeaders.rewrite(photo, reply(image, 200, "application/json", noCache)).headers["Cache-Control"])
+        assertEquals("private, max-age=0", PhotoCacheHeaders.rewrite(photo, reply(image, 403, headers = noCache)).headers["Cache-Control"])
+    }
+
+    // MARK: The car's search box
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun theCarSearchesWhenTypingPausesNotOnEveryKey() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val searched = ArrayList<String>()
+        val typing = TypingSearch(scope) { searched += it }
+        for (text in listOf("c", "co", "cof", "coff", "coffe", "coffee")) { typing.typed(text); scope.advanceTimeBy(150) }
+        scope.advanceUntilIdle()
+        assertEquals(listOf("coffee"), searched)
+        // The same text again (a trailing space, a re-sent callback) is not searched again.
+        typing.typed("coffee "); scope.advanceUntilIdle()
+        assertEquals(listOf("coffee"), searched)
+        // Too short: nothing.
+        typing.typed("ab"); scope.advanceUntilIdle()
+        assertEquals(listOf("coffee"), searched)
+        // Search on the keyboard goes at once and cancels a search still waiting.
+        typing.typed("pizza place")
+        scope.advanceTimeBy(100)
+        typing.submitted("pizza")
+        scope.runCurrent()
+        assertEquals(listOf("coffee", "pizza"), searched)
+        scope.advanceUntilIdle()
+        assertEquals(listOf("coffee", "pizza"), searched)
+        // Submitting what is already waiting doesn't start a second search.
+        typing.typed("tacos"); typing.submitted("tacos"); scope.advanceUntilIdle()
+        assertEquals(listOf("coffee", "pizza", "tacos"), searched)
+    }
+}

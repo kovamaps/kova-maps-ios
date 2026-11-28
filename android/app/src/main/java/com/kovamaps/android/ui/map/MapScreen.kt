@@ -257,7 +257,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
         }
     }
 
-    val photoUrl: (Place.Photo, Int) -> String? = remember(viewModel) { { p, w -> (viewModel.getApplication<com.kovamaps.android.KovaApp>()).graph.places.photoUrl(p.name, w) } }
+    val photoUrl: (Place, Place.Photo, Int) -> String? = remember(viewModel) { { place, p, w -> (viewModel.getApplication<com.kovamaps.android.KovaApp>()).graph.places.photoUrl(place, p, w) } }
 
     BottomSheetScaffold(
         scaffoldState = scaffoldState,
@@ -432,6 +432,7 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                 mapIsFree = !navigating,
                 visibleMapHeightDp = visibleMapHeightDp,
                 onFly = flyIndoor,
+                photoUrl = remember(viewModel) { { id: String -> viewModel.getApplication<com.kovamaps.android.KovaApp>().graph.places.leadPhotoUrl(id, 200) } },
                 // 44 dp clears Google's logo, which sits at the bottom left just above the sheet.
                 modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = peek + 44.dp),
             )
@@ -598,7 +599,7 @@ private fun PinDot(color: Color, label: String, large: Boolean = false) {
 }
 
 @Composable
-private fun AddStopSheet(viewModel: MapViewModel, photoUrl: (Place.Photo, Int) -> String?, onPick: (Place) -> Unit) {
+private fun AddStopSheet(viewModel: MapViewModel, photoUrl: (Place, Place.Photo, Int) -> String?, onPick: (Place) -> Unit) {
     var text by remember { mutableStateOf("") }
     var found by remember { mutableStateOf<List<Place>>(emptyList()) }
     val scope = rememberCoroutineScope()

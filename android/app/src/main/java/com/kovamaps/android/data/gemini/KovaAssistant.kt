@@ -125,7 +125,9 @@ class KovaAssistant(
                 "search_places" -> {
                     val query = args.str("query").orEmpty()
                     val near = userLocation()
-                    val results = places.searchText(query, near, radiusMeters = 4_000.0, maxResults = 6)
+                    // Enterprise fields on purpose: the assistant answers "somewhere open and well
+                    // rated" from them. It runs only when someone asks Kova, six results at a time.
+                    val results = places.searchText(query, near, radiusMeters = 4_000.0, maxResults = 6, fields = PlacesService.ListFields.ENTERPRISE)
                     results.forEach { knownPlaces[it.id] = it }
                     if (results.isNotEmpty()) _actions.tryEmit(Action.ShowPlaces(results))
                     buildJsonObject {

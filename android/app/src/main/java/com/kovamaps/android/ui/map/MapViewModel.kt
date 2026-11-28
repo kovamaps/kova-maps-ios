@@ -402,21 +402,30 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         discoverCenter = center
         viewModelScope.launch {
             val shelves = listOf(
-                "Top rated nearby" to listOf("restaurant"),
+                "Popular restaurants" to listOf("restaurant"),
                 "Coffee & cafés" to listOf("cafe", "coffee_shop"),
                 "Things to do" to listOf("tourist_attraction", "museum", "park"),
             )
             val built = shelves.mapNotNull { (title, types) ->
                 runCatching { places.searchNearby(types, center, radiusMeters = 2_500.0, maxResults = 10, primaryTypesOnly = true) }
-                    .getOrNull()?.filter { (it.rating ?: 0.0) >= 4.0 && !it.photos.isNullOrEmpty() }
-                    ?.sortedByDescending { (it.rating ?: 0.0) * Math.log10((it.userRatingCount ?: 1).toDouble() + 1) }
-                    ?.takeIf { it.size >= 3 }?.let { title to it }
+                    .getOrNull()?.let(::shelf)?.let { title to it }
             }
             _discover.value = built
         }
     }
 
     // MARK: - Places
+
+    companion object {
+        /**
+         * A discover shelf from one Nearby Search: places with a photo, in Google's own POPULARITY
+         * order. The search asks for Pro fields only (no stars or rating counts, which would make
+         * every shelf an Enterprise call), so popularity stands in for "top rated", as on iOS.
+         * Fewer than three is no shelf.
+         */
+        fun shelf(found: List<Place>): List<Place>? =
+            found.filter { !it.photos.isNullOrEmpty() }.distinctBy { it.id }.takeIf { it.size >= 3 }
+    }
 
     fun open(suggestion: PlacesService.Suggestion) {
         sessionToken = null

@@ -252,7 +252,7 @@ class RemoteConfigTests {
         assertFalse(c.allows(Feature.TRANSIT))
         assertTrue(c.allows(Feature.TRAFFIC_REPORTS))
         c = c.copy(globalMaintenance = RemoteConfig.Maintenance(enabled = true))
-        for (feature in listOf(Feature.INDOOR_MAPS, Feature.TRAFFIC_REPORTS, Feature.SYNC, Feature.TRANSIT)) {
+        for (feature in listOf(Feature.INDOOR_MAPS, Feature.TRAFFIC_REPORTS, Feature.SYNC, Feature.TRANSIT, Feature.PHOTO_CACHE)) {
             assertFalse(feature.name, c.allows(feature))
             // Until Tower has confirmed the maintenance this launch, only the feature's own switch counts.
             assertEquals(feature.name, feature != Feature.TRANSIT, c.allows(feature, maintenanceConfirmed = false))
@@ -261,7 +261,7 @@ class RemoteConfigTests {
         for (feature in listOf(Feature.SPEED_LIMITS, Feature.TRAFFIC_COLORING, Feature.VOICE_GUIDANCE, Feature.ANDROID_AUTO, Feature.TOLL_TRAFFIC_CAMERAS)) {
             assertTrue(feature.name, c.allows(feature))
         }
-        assertEquals("every switch is in one list or the other", 9, Feature.entries.size)
+        assertEquals("every switch is in one list or the other", 10, Feature.entries.size)
     }
 
     /** Each of Tower's switches: absent means on, true means on, only false means off. */
@@ -271,7 +271,7 @@ class RemoteConfigTests {
             Feature.SYNC to "sync", Feature.SPEED_LIMITS to "speed_limits",
             Feature.TRAFFIC_COLORING to "traffic_coloring", Feature.TRANSIT to "transit",
             Feature.VOICE_GUIDANCE to "voice_guidance", Feature.ANDROID_AUTO to "android_auto",
-            Feature.TOLL_TRAFFIC_CAMERAS to "toll_traffic_cameras",
+            Feature.TOLL_TRAFFIC_CAMERAS to "toll_traffic_cameras", Feature.PHOTO_CACHE to "photo_cache",
         )
         assertEquals(Feature.entries.toSet(), keys.keys)
         assertEquals(Feature.entries.size, keys.values.toSet().size)
@@ -485,7 +485,7 @@ class RemoteConfigTests {
         // Switches Tower has for features this app does not have: claiming them would tell Tower they reach Android.
         for (absent in listOf("features.feedback", "features.incident_feeds")) assertFalse(absent, absent in keys)
         assertEquals(
-            setOf("indoor_maps", "traffic_reports", "sync", "transit", "speed_limits", "traffic_coloring", "voice_guidance", "android_auto", "toll_traffic_cameras"),
+            setOf("indoor_maps", "traffic_reports", "sync", "transit", "speed_limits", "traffic_coloring", "voice_guidance", "android_auto", "toll_traffic_cameras", "photo_cache"),
             keys.filter { it.startsWith("features.") }.map { it.removePrefix("features.") }.toSet(),
         )
         assertEquals("dev", ClientCheckIn.channel(isDebugBuild = true))

@@ -246,7 +246,15 @@ fun IndoorBrowseButton(title: String, onClick: () -> Unit, modifier: Modifier = 
  * with its floor where one is known. Content for a bottom sheet.
  */
 @Composable
-fun IndoorDirectory(venueName: String, pois: List<IndoorPoi>, onSelect: (IndoorPoi) -> Unit, onDone: () -> Unit, modifier: Modifier = Modifier) {
+fun IndoorDirectory(
+    venueName: String,
+    pois: List<IndoorPoi>,
+    onSelect: (IndoorPoi) -> Unit,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** A Google place's lead photo by place id, from Kova's shared photo cache; null draws the category icon only. */
+    photoUrl: ((placeId: String) -> String?)? = null,
+) {
     var query by rememberSaveable { mutableStateOf("") }
     val countsFromZero = remember(pois) { StatedFloor.countsFromZero(pois.map { it.floors }) }
     val grouped = remember(pois, query) {
@@ -295,6 +303,12 @@ fun IndoorDirectory(venueName: String, pois: List<IndoorPoi>, onSelect: (IndoorP
                     ) {
                         Box(Modifier.size(30.dp).background(IndoorPoiStyle.color(poi.category), CircleShape), contentAlignment = Alignment.Center) {
                             Icon(IndoorPoiStyle.icon(poi), contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            // Only rows on screen compose, so only those ask for a photo. One that
+                            // can't load leaves the icon showing underneath.
+                            val photo = remember(poi.placeId) { poi.placeId?.let { id -> photoUrl?.invoke(id) } }
+                            if (photo != null) {
+                                coil.compose.AsyncImage(photo, contentDescription = null, contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.size(30.dp).clip(CircleShape))
+                            }
                         }
                         Spacer(Modifier.width(12.dp))
                         Text(poi.name, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -335,6 +349,7 @@ fun IndoorControls(
     visibleMapHeightDp: () -> Float,
     onFly: (IndoorFlight) -> Unit,
     modifier: Modifier = Modifier,
+    photoUrl: ((placeId: String) -> String?)? = null,
 ) {
     // The venue the directory was opened for. It shows that venue's list or nothing.
     var directoryFor by rememberSaveable { mutableStateOf<String?>(null) }
@@ -361,6 +376,7 @@ fun IndoorControls(
                 pois = state.pois,
                 onSelect = { poi -> directoryFor = null; onFly(state.select(poi)) },
                 onDone = { directoryFor = null },
+                photoUrl = photoUrl,
             )
         }
     }
