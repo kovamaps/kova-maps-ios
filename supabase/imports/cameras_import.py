@@ -50,7 +50,103 @@ def dc():
                "mph": int(mph) if kind == "speed" and mph else None, "name": desc.title() or None}
 
 
-SOURCES = {"dc": dc}
+WORD = {"NORTH": "N", "SOUTH": "S", "EAST": "E", "WEST": "W", "NORTHEAST": "NE", "NORTHWEST": "NW",
+        "SOUTHEAST": "SE", "SOUTHWEST": "SW"}
+
+
+def travel_bearing(*texts):
+    """The one direction of travel a camera's text names (NB, N/B, Northbound, "South"), or None
+    when it names none or several (a camera watching both ways is drawn as a disc)."""
+    found = set()
+    for text in texts:
+        t = (text or "").upper()
+        for m in re.finditer(r"\b(NE|NW|SE|SW|N|S|E|W)\s*/?\s*B\b", t):
+            found.add(m.group(1))
+        for m in re.finditer(r"\b(NORTH|SOUTH|EAST|WEST)(EAST|WEST)?(BOUND)?\b", t):
+            word = m.group(1) + (m.group(2) or "")
+            if m.group(3) or t.strip() == word:
+                found.add(WORD[word])
+    return BOUND[found.pop()] if len(found) == 1 else None
+
+
+def arcgis(url, where="1=1"):
+    """Every feature of an ArcGIS layer, in WGS84, paged."""
+    offset = 0
+    while True:
+        page = get(url + "/query", {"where": where, "outFields": "*", "outSR": 4326, "f": "json",
+                                    "resultOffset": offset, "resultRecordCount": 1000})
+        features = page.get("features", [])
+        yield from features
+        if not page.get("exceededTransferLimit") or not features:
+            return
+        offset += len(features)
+
+
+def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda a: True):
+    def run():
+        for f in arcgis(url, where):
+            a, g = f["attributes"], f.get("geometry") or {}
+            if not g.get("x") or not g.get("y") or not keep(a):
+                continue
+            k = kind(a) if callable(kind) else kind
+            if not k:
+                continue
+            limit = mph(a) if mph else None
+            yield {"id": f"{source}:{a.get('OBJECTID', a.get('FID', a.get('ObjectId')))}", "source": source,
+                   "kind": k, "lat": round(g["y"], 6), "lon": round(g["x"], 6),
+                   "travel_bearing": travel_bearing(*(a.get(t) for t in texts)),
+                   "mph": int(limit) if k == "speed" and limit and str(limit).isdigit() else None,
+                   "name": (name(a) or "").strip().title() or None}
+    return run
+
+
+def socrata(source, url, kind, name, ident):
+    """A Socrata dataset with latitude/longitude and first/second_approach columns."""
+    def run():
+        with urllib.request.urlopen(url + "?$limit=50000", timeout=60) as r:
+            rows = json.load(r)
+        for a in rows:
+            if not a.get("latitude") or not a.get("longitude"):
+                continue
+            yield {"id": f"{source}:{ident(a)}", "source": source, "kind": kind,
+                   "lat": float(a["latitude"]), "lon": float(a["longitude"]),
+                   "travel_bearing": travel_bearing(a.get("first_approach"), a.get("second_approach"),
+                                                    a.get("third_approach")),
+                   "mph": None, "name": (name(a) or "").strip().title() or None}
+    return run
+
+
+BALTIMORE = "https://services3.arcgis.com/ZTvQ9NuONePFYofE/ArcGIS/rest/services"
+SOURCES = {
+    "dc": dc,
+    # Chicago DOT speed and red-light cameras (city data portal).
+    "il_chicago_speed": socrata("il_chicago_speed", "https://data.cityofchicago.org/resource/4i42-qv3h.json",
+        "speed", lambda a: a.get("address"), lambda a: a.get("location_id") or a.get("id")),
+    "il_chicago_redlight": socrata("il_chicago_redlight", "https://data.cityofchicago.org/resource/thvf-6diy.json",
+        "red_light", lambda a: f"{a.get('intersection')} {a.get('first_approach') or ''}",
+        lambda a: f"{a.get('intersection')}|{a.get('first_approach')}"),
+    # Arlington County VA school-zone speed cameras (county DES open data).
+    "va_arlington": layer("va_arlington",
+        "https://arlgis.arlingtonva.us/arcgis/rest/services/Open_Data/od_DES_Signal_PhotoSpeed_Cameras_pnt/FeatureServer/0",
+        "speed", lambda a: f"{int(a['AddressNumber'] or 0) or ''} {a['Street']} {a['Direction'] or ''}",
+        texts=("Direction",), mph=lambda a: a.get("NonSchoolSpeedLimit"),
+        keep=lambda a: a.get("Active") == "Yes" and not a.get("Retired")),
+    # Baltimore City DOT ATVES: fixed and portable speed sites and red-light cameras.
+    "md_baltimore_speed": layer("md_baltimore_speed", BALTIMORE + "/ATVES_Speed_Cameras_Fixed/FeatureServer/3",
+        "speed", lambda a: a["Location"], texts=("Location",)),
+    "md_baltimore_portable": layer("md_baltimore_portable", BALTIMORE + "/ATVES_Speed_Cameras_Portable/FeatureServer/1",
+        "speed", lambda a: a["Location"], texts=("Location",)),
+    "md_baltimore_redlight": layer("md_baltimore_redlight", BALTIMORE + "/Baltimore_ATVES_Red_Light_Camera/FeatureServer/0",
+        "red_light", lambda a: a["Location"], texts=("Location",)),
+    # Lakeland FL red-light cameras (city GIS).
+    "fl_lakeland": layer("fl_lakeland",
+        "https://services1.arcgis.com/mcbQY5xNGGGM1vBX/arcgis/rest/services/Red_Light_Cameras_and_Direction_WFL1/FeatureServer/7",
+        "red_light", lambda a: f"{a['StrInt1']} @ {a['StrInt2']}", texts=("Direction",)),
+    # Osceola County FL school-zone speed cameras.
+    "fl_osceola": layer("fl_osceola",
+        "https://services6.arcgis.com/9zKHLCgIwu2HFA5O/arcgis/rest/services/School_Speed_Camera_Locations___Sheet1/FeatureServer/0",
+        "speed", lambda a: a["SCHOOL"], texts=("SCHOOL",)),
+}
 
 def upload(source, rows):
     """Through the temporary token-guarded tmp_import_cameras function (KOVA_IMPORT_TOKEN,
