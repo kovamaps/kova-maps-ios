@@ -337,7 +337,6 @@ final class CarPlayController: NSObject {
         }
     }
 
-    /// Re-lays the bar out when Home is set or cleared on the phone while the car is connected.
     /// The trip's mute state, from whichever screen changed it: the car's own voice follows it
     /// and the speaker button is redrawn, including for a trip the phone started or one already
     /// running when the car connected.
@@ -354,6 +353,7 @@ final class CarPlayController: NSObject {
         }
     }
 
+    /// Re-lays the bar out when Home is set or cleared on the phone while the car is connected.
     private func observeFavorites() {
         withObservationTracking {
             _ = favorites.favorites
