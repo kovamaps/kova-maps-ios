@@ -51,7 +51,8 @@ final class SpeedCameraService {
     /// v2: tolls joined the query; caches from before them would hide every toll for a week.
     /// v3: merged tolls keep their lanes' points (route checks and cross-area merging use them).
     private static let cache = DiskCache<[StoredCamera]>(
-        name: "speed-cameras-v3",
+        // v4: official agency camera lists (our own table) join OpenStreetMap's.
+        name: "speed-cameras-v4",
         ttl: 7 * 24 * 3600,
         retention: 60 * 24 * 3600
     )
@@ -172,8 +173,18 @@ final class SpeedCameraService {
             return
         }
 
-        let fetched = await fetchFromOpenStreetMap(aroundTile: key)
+        async let official = fetchOfficial(aroundTile: key)
+        let mapped = await fetchFromOpenStreetMap(aroundTile: key)
+        let agency = await official
         guard !Task.isCancelled else { return }
+        // Stored only with OpenStreetMap's answer: an agency list alone is not the whole area.
+        let fetched = mapped.map { Self.addingOfficial(agency ?? [], to: $0) }
+        if fetched == nil, let agency, !agency.isEmpty {
+            let stale = await Self.cache.cached(forKey: key)?.value.map(\.camera) ?? []
+            remember(Self.addingOfficial(agency, to: stale), for: key)
+            status = .loaded
+            return
+        }
 
         if let fetched {
             await Self.cache.store(fetched.map(StoredCamera.init), forKey: key)
@@ -243,6 +254,94 @@ final class SpeedCameraService {
             }
         }
         return nil
+    }
+
+    // MARK: Official camera lists (our own table)
+
+    /// Cameras from city and state open data (DC DDOT and others, see
+    /// `supabase/imports/cameras_import.py`), through the `cameras_in_box` function. Nil when
+    /// the app has no backend or the call failed: that source just has nothing to add.
+    private func fetchOfficial(aroundTile key: String) async -> [SpeedCamera]? {
+        let parts = key.split(separator: ",").compactMap { Int($0) }
+        guard parts.count == 2,
+              let rawURL = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
+              let anonKey = Bundle.main.object(forInfoDictionaryKey: "SUPABASE_ANON_KEY") as? String,
+              !anonKey.isEmpty, anonKey != "YOUR_SUPABASE_ANON_KEY",
+              let base = SupabaseBackend.projectURL(from: rawURL),
+              let url = URL(string: base.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            + "/rest/v1/rpc/cameras_in_box"),
+              let body = try? JSONSerialization.data(withJSONObject: [
+                "p_south": Double(parts[0] - 1) * Self.tileDegrees, "p_west": Double(parts[1] - 1) * Self.tileDegrees,
+                "p_north": Double(parts[0] + 2) * Self.tileDegrees, "p_east": Double(parts[1] + 2) * Self.tileDegrees,
+              ]) else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.timeoutInterval = 12
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(anonKey, forHTTPHeaderField: "apikey")
+        request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await session.data(for: request),
+              let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+        return Self.parseOfficial(data)
+    }
+
+    private struct OfficialRow: Decodable {
+        let id: String
+        let kind: String
+        let lat: Double
+        let lon: Double
+        /// The direction of the traffic it enforces; the beam points back at it.
+        let bearing: Double?
+        let mph: Int?
+        let name: String?
+    }
+
+    /// The table's rows as cameras. Stop-sign and other kinds the app has no marker for are left
+    /// out. Nil when the reply isn't the table's shape.
+    nonisolated static func parseOfficial(_ data: Data) -> [SpeedCamera]? {
+        guard let rows = try? JSONDecoder().decode([OfficialRow].self, from: data) else { return nil }
+        return rows.compactMap { row in
+            let type: SpeedCamera.CameraType
+            switch row.kind {
+            case "speed": type = .fixedRadar
+            case "red_light": type = .redLight
+            case "average_speed": type = .averageSpeed
+            default: return nil
+            }
+            let heading = row.bearing.map { RadarGeometry.normalizedBearing($0 + 180) }
+            return SpeedCamera(id: stableID(officialID: row.id),
+                               coordinate: CLLocationCoordinate2D(latitude: row.lat, longitude: row.lon),
+                               headingDegrees: heading ?? 0, beamAngle: heading == nil ? 360 : type.defaultBeamAngle,
+                               rangeMeters: type.defaultRangeMeters, type: type,
+                               maxSpeedKph: row.mph.map { Int((Double($0) * 1.609344).rounded()) },
+                               name: row.name)
+        }
+    }
+
+    /// The agency's cameras added to OpenStreetMap's, without a second marker where OSM already
+    /// maps the same kind of camera within 40 m: the agency's position and direction win there.
+    nonisolated static func addingOfficial(_ official: [SpeedCamera], to mapped: [SpeedCamera]) -> [SpeedCamera] {
+        guard !official.isEmpty else { return mapped }
+        let kept = mapped.filter { camera in
+            !official.contains { $0.type == camera.type && RadarGeometry.distance(from: $0.coordinate, to: camera.coordinate) < 40 }
+        }
+        return kept + official
+    }
+
+    /// A fixed UUID for a table row, so the same camera keeps its marker and alert state.
+    nonisolated static func stableID(officialID: String) -> UUID {
+        var bytes = [UInt8](repeating: 0, count: 16)
+        var a: UInt64 = 0xcbf29ce484222325, b: UInt64 = 0x84222325cbf29ce4
+        for byte in officialID.utf8 {
+            a = (a ^ UInt64(byte)) &* 0x100000001b3
+            b = (b ^ UInt64(byte)) &* 0x1000193
+        }
+        for i in 0..<8 { bytes[i] = UInt8(truncatingIfNeeded: a >> (8 * i)); bytes[8 + i] = UInt8(truncatingIfNeeded: b >> (8 * i)) }
+        bytes[6] = (bytes[6] & 0x0f) | 0x50
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
     }
 
     // MARK: Traffic cameras (NYC DOT)
