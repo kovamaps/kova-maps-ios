@@ -1243,7 +1243,9 @@ struct MapScreen: View {
             puck: puckState,
             liveRoute: liveRoute,
             flattenBuildings: indoor.drawsOwnFloorPlan || airportIndoor.isShowing,
-            hidesStylePlaces: drawsVenuePlaces || drawsStreetPlaces,
+            // Venues replace the style's places with their own directory. On the street the
+            // style keeps its places and the street search only fills in around them.
+            hidesStylePlaces: drawsVenuePlaces,
             glide: trackingMode != .off && !isCameraUserControlled && !reduceMotion,
             followsPuck: navigationViewModel.isActive && !isCameraUserControlled,
             courseUp: navigationViewModel.isActive && !isNavigationNorthUp,
@@ -1278,6 +1280,9 @@ struct MapScreen: View {
                 cameraFlightEndsAt = .distantPast
             },
             onSelectPlace: { searchViewModel.selectMapItem($0) },
+            // Only while the street search runs; on a drive nothing would read it.
+            baseMapReadRequest: streetPlaces.baseMapReadRequests,
+            onBaseMapPlaces: allowsStreetPlaces ? { streetPlaces.baseMapPlacesChanged($0, startedAt: $1) } : nil,
             onIndoorData: { floors, structures in
                 airportIndoor.update(floors: floors, structures: structures, center: mapCenter)
                 // Any airport Mapbox maps inside gets a directory and a Browse button, listed
@@ -1345,11 +1350,9 @@ struct MapScreen: View {
             }
         }
         if drawsStreetPlaces {
-            // Anywhere else, at storefront zoom: every place on the street, named.
-            let labels = IndoorViewModel.venueLabels(streetPlaces.places, cameraDistance: currentCamera?.distance ?? 300)
-            IndoorMapLayers(features: [], badges: labels.badges, dots: labels.dots, isDark: colorScheme == .dark) { poi in
-                let item = MKMapItem(location: CLLocation(latitude: poi.coordinate.latitude, longitude: poi.coordinate.longitude), address: nil)
-                item.name = poi.name
+            // Anywhere else, at storefront zoom: the shops Mapbox's own labels leave out, from
+            // Apple's place search, drawn among them in the same style.
+            StreetPlaceLayers(places: streetPlaces.fillIns, isDark: mapLook.isDark(systemIsDark: colorScheme == .dark)) { item in
                 searchViewModel.selectMapItem(item)
             }
         }
@@ -1799,7 +1802,7 @@ struct MapScreen: View {
             && mapMode != .transit && mapMode != .satellite
     }
 
-    private var drawsStreetPlaces: Bool { allowsStreetPlaces && !streetPlaces.places.isEmpty }
+    private var drawsStreetPlaces: Bool { allowsStreetPlaces && !streetPlaces.fillIns.isEmpty }
 
     private var visibleRegionalLines: [TransitLine] {
         guard drawsSystemwideTransit, (currentCamera?.distance ?? .greatestFiniteMagnitude) <= TransitNetwork.lineMaxCameraDistance

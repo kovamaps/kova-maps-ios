@@ -107,6 +107,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     @State private var puckFeed = MapboxPuckFeed()
     @State private var glideDriver = MapboxGlideDriver()
     @State private var cameraReports = MapboxCameraReports()
+    @State private var baseMapPlaceReads = MapboxBaseMapPlaceReads()
     /// Bumped when Low Power Mode or the thermal state changes, to redraw with the new budget.
     @State private var powerStateTick = 0
     let position: MapCameraPosition
@@ -157,6 +158,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var onBearingChange: (Double) -> Void = { _ in }
     let onGesture: () -> Void
     let onSelectPlace: (MKMapItem) -> Void
+    /// The base map's place labels on screen, read each time the map settles at street zoom, so
+    /// the street search only adds the shops Mapbox lacks instead of naming them twice.
+    /// Bumped by the screen when new street places want the base map read again.
+    var baseMapReadRequest = 0
+    /// Each read also says when it began, so a place that turned up after that isn't cleared by it.
+    var onBaseMapPlaces: (([(name: String, coordinate: CLLocationCoordinate2D)], Date) -> Void)? = nil
     /// Floors and buildings of the airport floor plans on screen, read each time the map settles.
     var onIndoorData: (([MapboxIndoorFloor], [MapboxIndoorStructure]) -> Void)? = nil
     @MapboxMaps.MapContentBuilder var content: () -> Content
@@ -179,6 +186,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
 
     /// How many place labels the driving map shows, on Standard's 1–5 scale (3 is its default).
     static var drivingPlaceDensity: Double { 2 }
+    /// Explore names every place Standard has, Apple- and Google-style: its default (3) left whole
+    /// blocks of shops and restaurants blank until the street search took over at zoom 17.
+    /// Standard still collides and thins them itself, so nothing overlaps.
+    static var explorePlaceDensity: Double { 5 }
 
     private func selectIndoorPlace(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
         guard let item = MapboxIndoorSelection.mapItem(for: feature.originalFeature) else { return false }
@@ -253,6 +264,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                       showPointOfInterestLabels: mode != .transit && !flattenBuildings && !hidesStylePlaces,
                                       showTransitLabels: mode != .transit,
                                       show3dObjects: mode != .transit && !flattenBuildings,
+                                      densityPointOfInterestLabels: mode == .explore ? Self.explorePlaceDensity : nil,
                                       // Windows and doors on the buildings and the drawn
                                       // landmark icons, where Mapbox has them: the difference
                                       // between blank blocks and a street you recognise.
@@ -284,6 +296,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                         syncWideRoads(on: map)
                     }
                     puckFeed.routeLine.styleReloaded()
+                    // Labels read from the old style say nothing about the new one.
+                    baseMapPlaceReads.reset()
                 }
                 .onMapLoaded { _ in
                     if let map = proxy.map {
@@ -317,11 +331,32 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                        let puck, let map = proxy.map {
                         map.setCamera(to: CameraOptions(center: puck.coordinate, zoom: 15, bearing: 0, pitch: 0))
                     }
+                    #if DEBUG
+                    // `-WaypointDebugCamera 40.6782,-73.9442,16.5` for screenshots at a set zoom.
+                    if let camera = DebugCamera.options {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { proxy.map?.setCamera(to: camera) }
+                    }
+                    #endif
                 }
                 .onMapIdle { _ in
+                    let size = geometry.size
+                    let alreadySettled = baseMapPlaceReads.settledByIdle(
+                        readPlaces: { if let map = proxy.map { readBaseMapPlaces(from: map, size: size) } })
                     guard let map = proxy.map else { return }
-                    if let onIndoorData { Self.readIndoor(from: map, zoom: map.cameraState.zoom, report: onIndoorData) }
-                    reportCamera(map, size: geometry.size)
+                    if alreadySettled {
+                        // The camera was reported when it stopped; with every tile in now, only
+                        // what is read off the map is worth reading again.
+                        if let onIndoorData { Self.readIndoor(from: map, zoom: map.cameraState.zoom, report: onIndoorData) }
+                        readBaseMapPlaces(from: map, size: size)
+                    } else {
+                        settled(map, size: size)
+                    }
+                }
+                .onChange(of: onBaseMapPlaces == nil) { _, off in
+                    if off { baseMapPlaceReads.reset() }
+                }
+                .onChange(of: baseMapReadRequest) {
+                    if let map = proxy.map { readBaseMapPlaces(from: map, size: geometry.size) }
                 }
                 // The map only goes idle when nothing on it is moving, and the dot gliding along
                 // a drive counts as moving. So for the whole of a drive the screen was never told
@@ -331,6 +366,12 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 // zoom" and a value caught halfway through an ease would stick.
                 .onCameraChanged { event in
                     let bearing = event.cameraState.bearing
+                    // The map can stay short of idle for as long as a street is open (a label
+                    // fading in, the dot's pulse), so a camera that has stopped counts as settled.
+                    let size = geometry.size
+                    baseMapPlaceReads.cameraChanged(
+                        settled: { if let map = proxy.map { settled(map, size: size) } },
+                        readPlaces: { if let map = proxy.map { readBaseMapPlaces(from: map, size: size) } })
                     // Handed over on the next turn of the run loop. The map reports a camera
                     // change from inside the very update that moved it, and writing view state
                     // there is the "modifying state during view update" fault SwiftUI logs.
@@ -424,6 +465,41 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             }
         }
     }
+
+    /// What waits for the camera to stop: the indoor floors, the base map's place labels, and
+    /// the zoom and centre handed to the screen (and from there to every search).
+    private func settled(_ map: MapboxMap, size: CGSize) {
+        if let onIndoorData { Self.readIndoor(from: map, zoom: map.cameraState.zoom, report: onIndoorData) }
+        readBaseMapPlaces(from: map, size: size)
+        reportCamera(map, size: size)
+    }
+
+    /// The base map's named place labels on screen, only where the street search runs (the
+    /// same camera distance it uses). A read overtaken by a newer one is dropped, and a failed
+    /// read reports nothing, so the names already seen stay seen.
+    private func readBaseMapPlaces(from map: MapboxMap, size: CGSize) {
+        guard let onBaseMapPlaces else { return }
+        let camera = map.cameraState
+        let reads = baseMapPlaceReads
+        let startedAt = Date()
+        let token = reads.begin(now: startedAt)
+        // Out of street range the screen clears the list itself as the search turns off.
+        guard MapboxBaseMapPlaceReads.covers(zoom: camera.zoom, latitude: camera.center.latitude, height: size.height) else {
+            return
+        }
+        map.queryRenderedFeatures(featureset: .standardPoi) { result in
+            guard case let .success(features) = result else { return }
+            let places = features.compactMap { poi -> (name: String, coordinate: CLLocationCoordinate2D)? in
+                guard let name = poi.name, !name.isEmpty else { return nil }
+                return (name, poi.coordinate)
+            }
+            DispatchQueue.main.async {
+                guard reads.isCurrent(token) else { return }
+                onBaseMapPlaces(places, startedAt)
+            }
+        }
+    }
+
 
     /// Indoor tiles only exist from zoom 14; below that there's nothing to read.
     private static func readIndoor(from map: MapboxMap, zoom: Double,
@@ -1234,6 +1310,143 @@ enum MapboxTrafficLayers {
         } catch {
             Logger.mapStyle.error("Traffic layers failed: \(error.localizedDescription)")
         }
+    }
+}
+
+/// When the camera counts as settled. The map only goes idle when nothing on it moves, and at
+/// street zoom a fading label or the dot's pulse can keep it from ever going idle, which left
+/// the street search on the last block and drawing shops Mapbox already named. So a camera
+/// that hasn't moved for `settleDelay` is settled too. The base map's labels are read again as
+/// late tiles draw (`lateTileDelays` after that), and every `maxGap` while the camera keeps
+/// moving (a follow camera never stops). One timer, pushed back, whatever the camera does.
+@MainActor
+final class MapboxBaseMapPlaceReads {
+    static let settleDelay: TimeInterval = 0.35
+    static let lateTileDelays: [TimeInterval] = [1.5, 5, 12]
+    static let maxGap: TimeInterval = 2
+
+    /// The street search's own cut-off (`StreetPlacesViewModel.maxCameraDistance`), worked out the
+    /// same way the screen works out the camera distance, so the two can't disagree.
+    nonisolated static func covers(zoom: Double, latitude: Double, height: Double) -> Bool {
+        MapboxCameraBridge.distance(zoom: zoom, latitude: latitude, height: height) <= StreetPlacesViewModel.maxCameraDistance
+    }
+
+    private let clock: MapboxSettleClock
+    private var lateTilesLeft: [TimeInterval] = []
+    private var lastRead = Date.distantPast
+    private var settledSinceMove = true
+    /// The timer settled the camera and the map hasn't gone idle since.
+    private var settledByTimer = false
+    private var settled: (@MainActor () -> Void)?
+    private var readPlaces: (@MainActor () -> Void)?
+    private var generation = 0
+
+    init(clock: MapboxSettleClock = MapboxRunLoopSettleClock()) {
+        self.clock = clock
+    }
+
+    /// A new read; any still in flight are stale from now on.
+    func begin(now: Date = Date()) -> Int {
+        generation += 1
+        lastRead = now
+        return generation
+    }
+
+    func isCurrent(_ token: Int) -> Bool { token == generation }
+
+    /// The style was replaced or the street search turned off: nothing pending or in flight
+    /// may report.
+    func reset() {
+        generation += 1
+        clock.cancel()
+        lateTilesLeft = []
+        settled = nil
+        readPlaces = nil
+    }
+
+    /// The map went idle. True when the timer had already settled this camera, so the caller
+    /// need only re-read the map, not report the camera again. The late-tile reads follow.
+    @discardableResult
+    func settledByIdle(readPlaces: @escaping @MainActor () -> Void) -> Bool {
+        let already = settledByTimer
+        settledByTimer = false
+        settledSinceMove = true
+        self.readPlaces = readPlaces
+        lateTilesLeft = Self.lateTileDelays
+        scheduleLateTiles()
+        return already
+    }
+
+    func cameraChanged(now: Date = Date(), settled: @escaping @MainActor () -> Void,
+                       readPlaces: @escaping @MainActor () -> Void) {
+        self.settled = settled
+        self.readPlaces = readPlaces
+        settledSinceMove = false
+        settledByTimer = false
+        lateTilesLeft = []
+        if now.timeIntervalSince(lastRead) >= Self.maxGap {
+            lastRead = now
+            readPlaces()
+        }
+        clock.set(after: Self.settleDelay) { [weak self] in self?.settle() }
+    }
+
+    private func settle() {
+        if !settledSinceMove {
+            settledSinceMove = true
+            settledByTimer = true
+            settled?()
+        }
+        lateTilesLeft = Self.lateTileDelays
+        scheduleLateTiles()
+    }
+
+    private func scheduleLateTiles() {
+        guard !lateTilesLeft.isEmpty else { clock.cancel(); return }
+        let delay = lateTilesLeft.removeFirst()
+        clock.set(after: delay) { [weak self] in
+            self?.readPlaces?()
+            self?.scheduleLateTiles()
+        }
+    }
+}
+
+/// One pending deadline, moved rather than replaced: a pinch reports the camera every frame.
+@MainActor
+protocol MapboxSettleClock: AnyObject {
+    func set(after delay: TimeInterval, _ fire: @escaping @MainActor () -> Void)
+    func cancel()
+}
+
+@MainActor
+final class MapboxRunLoopSettleClock: MapboxSettleClock {
+    private var timer: Timer?
+    private var action: (@MainActor () -> Void)?
+
+    func set(after delay: TimeInterval, _ fire: @escaping @MainActor () -> Void) {
+        action = fire
+        if let timer, timer.isValid {
+            timer.fireDate = Date(timeIntervalSinceNow: delay)
+            return
+        }
+        let timer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.timer = nil
+                let action = self.action
+                self.action = nil
+                action?()
+            }
+        }
+        // `.common`, so it still fires while a sheet's list is being scrolled.
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    func cancel() {
+        timer?.invalidate()
+        timer = nil
+        action = nil
     }
 }
 

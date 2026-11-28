@@ -42,7 +42,62 @@ final class StreetPlacesViewModel {
         }
     }
 
-    private(set) var places: [IndoorPOI] = []
+    private(set) var places: [IndoorPOI] = [] {
+        didSet {
+            let now = Date()
+            var arrived = false
+            for place in places where arrivals[place.id] == nil {
+                arrivals[place.id] = now
+                arrived = true
+            }
+            if arrived { baseMapReadRequests += 1 }
+            refreshFillIns()
+        }
+    }
+    /// Goes up whenever new places come in, asking the map for a fresh read of its own labels so
+    /// they can be drawn (the map doesn't otherwise know to look again once the camera is still).
+    private(set) var baseMapReadRequests = 0
+    /// What's drawn: `places` less those the base map is already naming (`StreetPlaceStyle.fillIns`).
+    private(set) var fillIns: [IndoorPOI] = []
+    /// Every base-map place label seen on this stretch of street, oldest first. Kept rather than
+    /// replaced on each read: the map only reports labels it is drawing, and one that loses a
+    /// collision (to a fill-in, or a late tile) must not come back as an Apple duplicate.
+    @ObservationIgnored private var baseMap: [StreetPlaceStyle.BasePlace] = []
+    @ObservationIgnored private var baseMapKeys: Set<String> = []
+    /// When each place first turned up, and when the latest base-map read began. A place is drawn
+    /// only once a read that began after it came in has returned: the fill-ins sit above the base
+    /// map's labels and would win any collision, so the base map has to be read first, even when
+    /// the street search answers at once from its disk cache.
+    @ObservationIgnored private var arrivals: [String: Date] = [:]
+    @ObservationIgnored private var lastBaseReadStart = Date.distantPast
+    @ObservationIgnored private var cameraDistance = StreetPlacesViewModel.maxCameraDistance
+    nonisolated static let baseMapMemory = 800
+
+    /// The base map's own place labels on screen, read each time the camera settles, and when
+    /// that read began. Its names come first; the street search only adds what it lacks.
+    func baseMapPlacesChanged(_ labels: [(name: String, coordinate: CLLocationCoordinate2D)], startedAt: Date = Date()) {
+        // A read that lands after the street search turned off belongs to no street.
+        guard shown != nil else { return }
+        lastBaseReadStart = max(lastBaseReadStart, startedAt)
+        for label in labels {
+            let key = "\(label.name)|\(Int((label.coordinate.latitude * 10_000).rounded()))|\(Int((label.coordinate.longitude * 10_000).rounded()))"
+            guard baseMapKeys.insert(key).inserted else { continue }
+            baseMap.append(StreetPlaceStyle.BasePlace(name: label.name, coordinate: label.coordinate, key: key))
+        }
+        if baseMap.count > Self.baseMapMemory {
+            let dropped = baseMap.prefix(baseMap.count - Self.baseMapMemory)
+            dropped.forEach { baseMapKeys.remove($0.key) }
+            baseMap.removeFirst(dropped.count)
+        }
+        refreshFillIns()
+    }
+
+    private func refreshFillIns() {
+        let seen = places.filter { (arrivals[$0.id] ?? .distantFuture) < lastBaseReadStart }
+        let next = seen.isEmpty ? [] : StreetPlaceStyle.fillIns(
+            seen, baseMap: baseMap, clearance: StreetPlaceStyle.clearance(cameraDistance: cameraDistance))
+        if next.map(\.id) != fillIns.map(\.id) { fillIns = next }
+    }
 
     @ObservationIgnored private var cells: [Cell: [IndoorPOI]] = [:]
     @ObservationIgnored private var order: [Cell] = []
@@ -90,8 +145,13 @@ final class StreetPlacesViewModel {
             retry?.cancel()
             retry = nil
             if !places.isEmpty { places = [] }
+            baseMap = []
+            baseMapKeys = []
+            arrivals = [:]
+            lastBaseReadStart = .distantPast
             return
         }
+        cameraDistance = distance
         let cell = Cell(center)
         if cell != shown {
             shown = cell

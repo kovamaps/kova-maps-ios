@@ -28,6 +28,16 @@ enum MapLook: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// Whether the map is lit dark, so labels drawn over it take light text: Standard's dusk and
+    /// night presets are, its day and dawn are not, and Auto follows the phone.
+    func isDark(systemIsDark: Bool) -> Bool {
+        switch self {
+        case .auto: systemIsDark
+        case .day, .dawn: false
+        case .dusk, .night: true
+        }
+    }
+
     var title: String {
         switch self {
         case .auto: "Auto"
