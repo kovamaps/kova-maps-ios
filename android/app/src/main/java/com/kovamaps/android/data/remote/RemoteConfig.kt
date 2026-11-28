@@ -33,7 +33,23 @@ data class RemoteConfig(
     val disabledFeatures: Set<String> = emptySet(),
     /** Null when Tower sends no entry for Android, or a malformed one. */
     val platformOverride: PlatformOverride? = null,
+    /** Tower's limits on billed Google requests (`app_config` key `google`). */
+    val googleSpend: GoogleSpend = GoogleSpend(),
 ) {
+    /**
+     * `{"enabled": true, "daily_budget": 300, "daily_photo_budget": 800}`, the row the iPhone app
+     * reads too. Android acts on the photo half: `enabled: false` stops place photos being
+     * bought, and [dailyPhotoBudget] is how many one phone may buy in a local day. Search, place
+     * cards and routes are not capped here: Android has no second provider to fall back on, so a
+     * budget there would turn search off rather than make it cheaper.
+     */
+    data class GoogleSpend(val enabled: Boolean = true, val dailyPhotoBudget: Int = DEFAULT_DAILY_PHOTO_BUDGET) {
+        companion object {
+            /** A cold home screen in a new area is about 50 photos; a place card is up to ten. */
+            const val DEFAULT_DAILY_PHOTO_BUDGET = 800
+        }
+    }
+
     data class Maintenance(val enabled: Boolean = false, val message: String = "")
 
     data class MinimumVersion(val android: String? = null, val message: String = "")
@@ -236,6 +252,7 @@ data class RemoteConfig(
                         config.copy(disabledFeatures = switches?.off ?: last.disabledFeatures)
                     }
                     "announcement" -> config.copy(globalAnnouncement = value?.let(::announcement) ?: last.globalAnnouncement.kept())
+                    "google" -> config.copy(googleSpend = value?.let(::googleSpend) ?: last.googleSpend.kept())
                     "platform_overrides" -> {
                         val own = value?.get(PLATFORM)
                         val entry = own as? JsonObject
@@ -282,6 +299,20 @@ data class RemoteConfig(
                 maintenanceRead = !maintenanceKept,
                 minimumRead = readWhole["min_version"] == true,
             )
+        }
+
+        /**
+         * A missing `enabled` is on, and a missing budget is the default. One that is there and
+         * is not a JSON boolean, or not a whole number above zero, does not parse: a typo in
+         * Tower must neither switch photos off for everyone nor lift the limit.
+         */
+        private fun googleSpend(value: JsonObject): GoogleSpend? {
+            val enabled = value["enabled"].let { if (it == null || it is JsonNull) true else it.bool() ?: return null }
+            val budget = value["daily_photo_budget"].let { raw ->
+                if (raw == null || raw is JsonNull) return@let GoogleSpend.DEFAULT_DAILY_PHOTO_BUDGET
+                (raw as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toIntOrNull()?.takeIf { it > 0 } ?: return null
+            }
+            return GoogleSpend(enabled, budget)
         }
 
         private fun minimumVersion(value: JsonObject): MinimumVersion? {
@@ -349,6 +380,9 @@ data class RemoteConfig(
             }
             if (config.disabledFeatures.isNotEmpty()) row("features", switches(config.disabledFeatures))
             if (config.globalAnnouncement != Announcement()) row("announcement", announcement(config.globalAnnouncement))
+            if (config.googleSpend != GoogleSpend()) {
+                row("google", buildJsonObject { put("enabled", config.googleSpend.enabled); put("daily_photo_budget", config.googleSpend.dailyPhotoBudget) })
+            }
             config.platformOverride?.let { own ->
                 row("platform_overrides", buildJsonObject {
                     put(PLATFORM, buildJsonObject {
@@ -620,7 +654,7 @@ object ClientCheckIn {
      * which builds a switch actually reaches before someone flips it.
      */
     val configKeys: List<String> =
-        listOf("maintenance", "min_version", "latest_version", "announcement", "platform_overrides") +
+        listOf("maintenance", "min_version", "latest_version", "announcement", "platform_overrides", "google") +
             RemoteConfig.Feature.entries.map { "features.${it.key}" }
 
     /** Only `production` and `beta` count as installs in Tower; a debuggable build is `dev`. */

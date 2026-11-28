@@ -903,7 +903,19 @@ class IndoorTests {
         assertEquals("Small", KnownVenue.at(LatLng(40.7005, -74.0), listOf(big, small))?.shortName)
         assertEquals("Big", KnownVenue.at(LatLng(40.705, -74.0), listOf(big, small))?.shortName)
         assertNull(KnownVenue.at(LatLng(41.0, -74.0), listOf(big, small)))
-        assertEquals(19, KnownVenue.bundled.size)
+        // The list iOS build 83 ships: every venue once, by name and by the button's short name.
+        assertEquals(151, KnownVenue.bundled.size)
+        assertEquals(151, KnownVenue.bundled.map { it.shortName }.toSet().size)
+        assertEquals(151, KnownVenue.bundled.map { it.name }.toSet().size)
+        assertTrue(KnownVenue.bundled.all { it.radius in 50.0..2_500.0 && it.center.latitude in 18.0..72.0 && it.center.longitude in -170.0..-60.0 })
+        for (code in listOf("ATL", "LAX", "ORD", "DEN", "SEA", "BOS", "SFO", "PHL", "CLT")) {
+            assertEquals(code, KnownVenue.Kind.AIRPORT, KnownVenue.bundled.single { it.shortName == code }.kind)
+        }
+        // iOS's notes on Mapbox's plans are not carried over: every bundled airport shows Google's plan where there is one.
+        assertTrue(KnownVenue.bundled.filter { it.isAirport }.all { it.hasBuiltInPlan == null && it.usesBuiltInPlan })
+        assertTrue(KnownVenue.bundled.count { it.isAirport } >= 50)
+        assertEquals("Mall of America", KnownVenue.at(LatLng(44.8549, -93.2422), KnownVenue.bundled)?.shortName)
+        assertEquals(1_500.0, KnownVenue.bundled.single { it.shortName == "LGA" }.radius, 0.0)
         assertEquals("JFK", KnownVenue.at(LatLng(40.6442, -73.7826), KnownVenue.bundled)?.shortName)
         // The Oculus sits beside Brookfield Place; each point belongs to the nearer, smaller venue.
         assertEquals("Westfield WTC", KnownVenue.at(LatLng(40.7116, -74.0110), KnownVenue.bundled)?.shortName)
@@ -932,7 +944,7 @@ class IndoorTests {
         assertTrue(remote[0].usesBuiltInPlan)
 
         val merged = VenueDirectory.merge(KnownVenue.bundled, remote)
-        assertEquals(19 + 3, merged.size)
+        assertEquals(KnownVenue.bundled.size + 3, merged.size)
         // The remote row replaces the bundled one with the same short name; the rest of the bundle stays.
         assertEquals("JFK Airport", merged.single { it.shortName == "JFK" }.name)
         assertEquals(2_200.0, merged.single { it.shortName == "JFK" }.radius, 0.0)
@@ -955,12 +967,12 @@ class IndoorTests {
         assertEquals(KnownVenue.bundled, first.venues.value)
         first.refreshIfNeeded()
         assertEquals(0, fetches)                                    // switched off: nothing is fetched
-        assertEquals(19, first.venues.value.size)
+        assertEquals(KnownVenue.bundled.size, first.venues.value.size)
         allowed = true
         first.refreshIfNeeded()
         first.refreshIfNeeded()
         assertEquals(1, fetches)                                    // once per launch
-        assertEquals(22, first.venues.value.size)
+        assertEquals(KnownVenue.bundled.size + 3, first.venues.value.size)
         assertTrue(file.isFile)
 
         // Next launch, offline: the stored copy still gives the Florida venues.
@@ -968,12 +980,12 @@ class IndoorTests {
         val second = directory()
         second.refreshIfNeeded()
         assertEquals(2, fetches)
-        assertEquals(22, second.venues.value.size)
+        assertEquals(KnownVenue.bundled.size + 3, second.venues.value.size)
         assertEquals("FLL", KnownVenue.at(LatLng(26.0721, -80.144), second.venues.value)?.shortName)
         // No Supabase at all: the bundled list alone.
         val bare = VenueDirectory(null, null)
         bare.refreshIfNeeded()
-        assertEquals(19, bare.venues.value.size)
+        assertEquals(KnownVenue.bundled.size, bare.venues.value.size)
     }
 
     // endregion

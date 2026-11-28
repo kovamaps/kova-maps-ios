@@ -4,6 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,6 +59,12 @@ import com.kovamaps.android.data.model.TravelMode
 import com.kovamaps.android.ui.common.MetaLine
 import com.kovamaps.android.ui.common.RatingRow
 import com.kovamaps.android.ui.theme.KovaYellow
+
+/** How many of a place's photos its card shows, all loaded as it opens. */
+const val CARD_PHOTO_COUNT = 10
+
+/** The photos a place card shows, each once: a repeated name would be asked for (and keyed) twice. */
+fun cardPhotos(place: Place): List<Place.Photo> = place.photos.orEmpty().distinctBy { it.name }.take(CARD_PHOTO_COUNT)
 
 @Composable
 fun PlaceSheet(
@@ -106,14 +114,21 @@ fun PlaceSheet(
             }
             Spacer(Modifier.height(16.dp))
         }
-        val photos = place.photos.orEmpty()
-        if (photos.isNotEmpty()) {
+        if (cardPhotos(place).isNotEmpty()) {
             item {
-                LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(photos.take(10), key = { it.name }) { photo ->
-                        val url = photoUrl(photo, 660)
-                        Box(Modifier.size(220.dp, 160.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                            if (url != null) AsyncImage(url, null, contentScale = ContentScale.Crop, modifier = Modifier.size(220.dp, 160.dp))
+                // Not a lazy row: all ten are asked for as the card opens, so every photo is
+                // there without swiping to it. Each is a billed request; the per-device photo
+                // budget (GooglePhotoGate, on the shared HTTP client) still caps them.
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    cardPhotos(place).forEach { photo ->
+                        key(photo.name) {
+                            val url = photoUrl(photo, 660)
+                            Box(Modifier.size(220.dp, 160.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                                if (url != null) AsyncImage(url, null, contentScale = ContentScale.Crop, modifier = Modifier.size(220.dp, 160.dp))
+                            }
                         }
                     }
                 }

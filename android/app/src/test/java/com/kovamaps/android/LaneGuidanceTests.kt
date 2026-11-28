@@ -6,6 +6,8 @@ import com.kovamaps.android.data.geo.Geo
 import com.kovamaps.android.data.lanes.LaneGuidanceService
 import com.kovamaps.android.data.lanes.LaneGuidanceService.Indication
 import com.kovamaps.android.data.lanes.LaneGuidanceService.OsmWay
+import com.kovamaps.android.data.lanes.LaneTiles
+import com.kovamaps.android.data.net.Overpass
 import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.data.net.HttpException
 import com.kovamaps.android.data.net.HttpFetcher
@@ -294,6 +296,9 @@ class LaneGuidanceTests {
 
     private class FakeHttp(var handler: (String) -> Pair<Int, String>) : HttpFetcher {
         val urls = ArrayList<String>()
+        /** The limit and headers each POST (an Overpass question) was sent with. */
+        val postTimeouts = ArrayList<Long>()
+        val postHeaders = ArrayList<Map<String, String>>()
         private fun answer(url: String): String {
             urls += url
             val (status, body) = handler(url)
@@ -301,7 +306,11 @@ class LaneGuidanceTests {
             return body
         }
         override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long) = answer(url)
-        override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long) = answer(url)
+        override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String {
+            postTimeouts += timeoutMs
+            postHeaders += headers
+            return answer(url)
+        }
     }
 
     private var uptime = 100_000L
@@ -310,6 +319,100 @@ class LaneGuidanceTests {
 
     private fun service(http: HttpFetcher, cache: DiskCache<LaneGuidanceService.CachedLanes>? = null) =
         LaneGuidanceService(CoroutineScope(Dispatchers.Unconfined), http, folder.root, "pk.test", uptime = { uptime }, cache = cache)
+
+    private fun service(http: HttpFetcher, tiles: LaneTiles) =
+        LaneGuidanceService(CoroutineScope(Dispatchers.Unconfined), http, folder.root, "pk.test", uptime = { uptime }, tiles = tiles)
+
+    // MARK: The OpenStreetMap lookup: three servers, eight seconds, our own tiles first
+
+    @Test fun aLaneLookupAsksThreeServersInTurnAndSaysWhoIsAsking() = runBlocking {
+        val http = FakeHttp { 503 to "" }
+        service(http).approach("trip-1", 900.0)
+        val overpass = http.urls.drop(1)
+        assertEquals(Overpass.ENDPOINTS.take(3), overpass)
+        assertEquals(3, LaneGuidanceService.OVERPASS_SERVERS)
+        assertTrue(http.postHeaders.all { it["User-Agent"] == Overpass.USER_AGENT })
+        // Never longer than four seconds for one server.
+        assertEquals(listOf(4_000L, 4_000L, 4_000L), http.postTimeouts)
+    }
+
+    @Test fun aLaneLookupGivesUpAfterEightSecondsInAll() = runBlocking {
+        // Each server takes five seconds to fail: the second gets what is left, the third is not asked.
+        val http = FakeHttp { url -> if (!url.contains("mapbox")) uptime += 5_000; 503 to "" }
+        service(http).approach("trip-1", 900.0)
+        assertEquals(Overpass.ENDPOINTS.take(2), http.urls.drop(1))
+        assertEquals(listOf(4_000L, 3_000L), http.postTimeouts)
+        assertEquals(8_000L, LaneGuidanceService.OVERPASS_BUDGET_MS)
+    }
+
+    @Test fun aSlowFirstServerStillLeavesTheSecondItsAnswer() = runBlocking {
+        val osm = """{"elements":[{"type":"way","tags":{"turn:lanes":"left|through","oneway":"yes"},"geometry":[{"lat":28.4380,"lon":-81.3080},{"lat":28.4400,"lon":-81.3080}]}]}"""
+        val http = FakeHttp { url ->
+            when {
+                url.contains("mapbox") -> 200 to response("""{"location":[-81.3080,28.4400]}""")
+                url == Overpass.ENDPOINTS[0] -> { uptime += 4_000; 504 to "" }
+                else -> 200 to osm
+            }
+        }
+        val s = service(http)
+        s.approach("trip-1", 900.0)
+        assertEquals(listOf(true, false), s.lanes("trip-1", 3)!!.map { it.isRecommended })
+        assertEquals(Overpass.ENDPOINTS.take(2), http.urls.drop(1))
+    }
+
+    private val tileManifest: String
+        get() {
+            val (x, y) = LaneTiles.tile(junction)!!
+            return """{"format":2,"generation":"g20261125T042530Z-7c6906","fresh_until":"2099-01-01T00:00:00Z",
+                "covered":{"$y":[[${x - 2},${x + 2}]]},"populated":{"$y":[[$x,$x]]},"retired":[]}"""
+        }
+
+    /** One way up to the junction from 220 m south, as the tile writes it: ten-millionths of a degree, each point a step from the last. */
+    private fun tileFile(lanes: String): String {
+        val (x, y) = LaneTiles.tile(junction)!!
+        return """{"x":$x,"y":$y,"w":[{"t":{"turn:lanes":"$lanes","oneway":"yes","highway":"primary"},"g":[-813080000,284380000,0,20000]}]}"""
+    }
+
+    @Test fun aLaneTileAnswersBeforeAnyOverpassServerIsAsked() = runBlocking {
+        val http = FakeHttp { url ->
+            when {
+                url.contains("mapbox") -> 200 to response("""{"location":[-81.3080,28.4400]}""")
+                url.endsWith("/lanes/v1/manifest.json") -> 200 to tileManifest
+                url.contains("/lanes/v1/g20261125T042530Z-7c6906/14/") -> 200 to tileFile("left|through")
+                else -> error("Overpass must not be asked: $url")
+            }
+        }
+        val tiles = LaneTiles(http, now = { 1_000_000L })
+        val s = service(http, tiles)
+        s.approach("trip-1", 900.0)
+        assertEquals(listOf(true, false), s.lanes("trip-1", 3)!!.map { it.isRecommended })
+        assertEquals(3, http.urls.size) // Mapbox, the manifest, the tile
+        assertTrue(http.postTimeouts.isEmpty())
+        // A tile's answer belongs to its generation: it is not written into the junction cache,
+        // so the next trip asks again (and reads the tile from memory).
+        val again = service(http, tiles)
+        again.approach("trip-2", 900.0)
+        assertEquals(listOf(true, false), again.lanes("trip-2", 3)!!.map { it.isRecommended })
+        assertEquals(4, http.urls.size)
+        assertTrue(http.urls.last().contains("mapbox"))
+    }
+
+    @Test fun aTileWithNothingForThisTurnLeavesOverpassItsTurn() = runBlocking {
+        val osm = """{"elements":[{"type":"way","tags":{"turn:lanes":"left|through","oneway":"yes"},"geometry":[{"lat":28.4380,"lon":-81.3080},{"lat":28.4400,"lon":-81.3080}]}]}"""
+        val http = FakeHttp { url ->
+            when {
+                url.contains("mapbox") -> 200 to response("""{"location":[-81.3080,28.4400]}""")
+                url.endsWith("/lanes/v1/manifest.json") -> 200 to tileManifest
+                // Paint that serves no left turn: not an answer for this one.
+                url.contains("/lanes/v1/") -> 200 to tileFile("through|right")
+                else -> 200 to osm
+            }
+        }
+        val s = service(http, LaneTiles(http, now = { 1_000_000L }))
+        s.approach("trip-1", 900.0)
+        assertEquals(listOf(true, false), s.lanes("trip-1", 3)!!.map { it.isRecommended })
+        assertEquals(Overpass.ENDPOINTS[0], http.urls.last())
+    }
 
     private suspend fun LaneGuidanceService.approach(trip: String, distance: Double, route: List<LatLng> = leftTurn, maneuver: String? = "TURN_LEFT") =
         refreshIfNeeded(trip, 3, maneuver, junction, 0.0, distance, route, 16)
@@ -340,8 +443,8 @@ class LaneGuidanceTests {
         val s = service(http)
         s.approach("trip-1", 900.0)
         assertTrue(s.lanes.value.isEmpty())
-        val asked = http.urls.size // Mapbox, then every OpenStreetMap server for a named turn
-        assertEquals(1 + com.kovamaps.android.data.net.Overpass.ENDPOINTS.size, asked)
+        val asked = http.urls.size // Mapbox, then three OpenStreetMap servers for a named turn
+        assertEquals(1 + LaneGuidanceService.OVERPASS_SERVERS, asked)
         uptime += 10_000
         s.approach("trip-1", 800.0) // inside the 30 s wait
         assertEquals(asked, http.urls.size)

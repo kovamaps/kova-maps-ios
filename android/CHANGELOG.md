@@ -15,6 +15,11 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Traffic lights and stop signs along the route on the driving map, the stop sign as a red octagon with STOP on it.
 - Kova Tower switch `toll_traffic_cameras` (on unless Tower says false): off, toll points and NYC traffic cameras are neither asked for nor shown.
 - Toll gantries mapped as a way across the lanes (`highway=toll_gantry` on a way) are found too, not only gantries mapped as a node.
+- Official camera lists: speed, red-light and average-speed cameras from city and state open data (Washington DC, Arlington VA, Baltimore, Lakeland and Osceola County FL, Chicago so far) join OpenStreetMap's on a drive, read from Kova's own table (`cameras_in_box`): the agency's exact spot, and the direction it enforces where the agency gives one. Where OpenStreetMap has the same kind of camera within 40 m, only the agency's is shown and warned about. With every Overpass server down the agencies' cameras still show, and OpenStreetMap is asked again 90 seconds later.
+- Two new camera kinds from those lists, each with its own tile and warning: bus-lane cameras ("Bus Lane Camera ahead", then "Keep out of the bus lane") and stop-sign cameras ("Stop Sign Camera ahead", then "Come to a full stop"). Neither shows a speed limit.
+- Lane tiles: lanes painted on the road in New York, New Jersey, Florida, Rhode Island and Massachusetts are read from Kova's own files (`tiles.kovamaps.com/lanes/v1`) before any shared OpenStreetMap server is asked, so a junction there gets its arrows from one small download.
+- A daily limit on place photos per phone (800 unless Tower's `google.daily_photo_budget` says otherwise), an off switch for them (`google.enabled`), and an hour's pause after Google reports its quota used up. Photos already on the phone are never counted or refused.
+- Indoor maps: the list of venues that ships with the app is iOS build 83's, 151 airports, malls and stations instead of 19 (Atlanta, Los Angeles, O'Hare, Denver, Seattle, Boston, San Francisco, Philadelphia, Mall of America, King of Prussia and more), with wider circles for LaGuardia, Newark and Orlando. Floor plans for the new ones are downloaded, not bundled.
 
 ### Changed
 - Camera warnings are spoken with their distance ("Toll Camera ahead, 500 feet"), and every toll, plaza or gantry, is called a "Toll Camera" in the warning: "Toll Camera ahead · 500 ft", then "Passing toll camera".
@@ -24,6 +29,9 @@ Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Traffic lights and stop signs in a dense city: a reply that fills the 6,000-element limit is asked for again in quarters instead of being kept for a month as the whole area.
 - Camera markers are small road signs (a rounded tile with a camera, a corner badge for the kind, the enforced limit underneath), drawn to read on the dark map.
 - OpenStreetMap lookups (cameras, speed limits, lanes, indoor plans) now try four Overpass servers in turn (overpass-api.de, overpass.kumi.systems, overpass.private.coffee, maps.mail.ru) and identify the app as `KovaMaps-Android/<version>`. A server that answers 200 with something other than its JSON counts as a miss and the next one is asked. Cameras are kept in a new cache (`speed-cameras-v2`).
+- Place cards load all of a place's photos (up to ten) as the card opens, instead of each one as it is swiped to.
+- Lane lookups from OpenStreetMap try three Overpass servers instead of four and give up after 8 seconds in all (4 at most for one server), as on iOS: a junction a few hundred metres off is no use answered after it.
+- Cameras are kept in a new cache (`speed-cameras-v3`), so the agencies' cameras show at once instead of after a stored area turns a week old.
 
 ## [1.0.0] (build 3) — November 22, 2026
 

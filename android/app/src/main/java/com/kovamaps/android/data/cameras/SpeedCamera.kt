@@ -14,7 +14,7 @@ import kotlin.math.sin
 /**
  * One enforcement device on the road, plus the patch of road it can actually see.
  *
- * The position and kind come from real data (OpenStreetMap, NYC DOT). The coverage ([beamAngle],
+ * The position and kind come from real data (OpenStreetMap, city and state camera lists, NYC DOT). The coverage ([beamAngle],
  * [rangeMeters]) is not something any public dataset records, so it is the kind's typical
  * coverage. Where the direction the camera faces isn't known either, [beamAngle] is a full 360°:
  * a disc round the pole instead of a cone pointing a way nobody said it points.
@@ -52,6 +52,8 @@ data class SpeedCamera(
         /** Node and way ids are separate number spaces in OSM; [index] separates the cones of a node tagged with more than one direction. */
         fun osmNodeId(node: Long, index: Int = 0) = "osm:n$node:$index"
         fun osmWayId(way: Long) = "osm:w$way"
+        /** A row of Kova's own camera table (an agency's list), by the table's id. */
+        fun officialId(row: String) = "kova:$row"
     }
 }
 
@@ -66,13 +68,29 @@ enum class CameraType(val title: String, val defaultBeamAngle: Double, val defau
     /** A staffed or machine toll plaza across the road. OSM `barrier=toll_booth`. */
     TOLL_BOOTH("Toll Plaza", 360.0, 80.0),
     /** A traffic-watch camera (a DOT webcam). It sees the road and fines nobody: drawn with its live picture, never alerted on. */
-    TRAFFIC_CAMERA("Traffic Camera", 360.0, 40.0);
+    TRAFFIC_CAMERA("Traffic Camera", 360.0, 40.0),
+    /** Fines a car driving in a bus lane. Only from an agency's own list (`bus_lane`); OpenStreetMap has no tag for it. */
+    BUS_LANE("Bus Lane Camera", 60.0, 60.0),
+    /** Fines a car that rolls through a stop sign. Only from an agency's own list (`stop_sign`). */
+    STOP_SIGN("Stop Sign Camera", 60.0, 40.0);
 
     /** A warning about a webcam would teach drivers to tune the warnings out. */
     val alertsDriver: Boolean get() = this != TRAFFIC_CAMERA
 
     /** A toll bills the plate whatever the speed: no limit to hold, no "over the limit" to say. */
     val isToll: Boolean get() = this == TOLL_GANTRY || this == TOLL_BOOTH
+
+    /** Whether a speed limit means anything to this camera. A bus-lane or stop-sign camera fines something else. */
+    val enforcesSpeed: Boolean get() = this == FIXED_RADAR || this == AVERAGE_SPEED || this == RED_LIGHT
+
+    /** What to do inside the zone, under the warning's title. Null for a toll, which has its own line. */
+    val zoneAdvice: String?
+        get() = when (this) {
+            BUS_LANE -> "Keep out of the bus lane"
+            STOP_SIGN -> "Come to a full stop"
+            TOLL_GANTRY, TOLL_BOOTH -> null
+            else -> "Hold your speed"
+        }
 }
 
 /** The spherical geometry behind the coverage zones, on top of [Geo]. */
@@ -146,7 +164,7 @@ data class SpeedCameraAlert(
     fun detail(usesMiles: Boolean): String = when {
         // A toll bills the plate or tag whatever the speed: "hold your speed" means nothing there.
         level == Level.IN_ZONE && camera.type.isToll -> camera.name ?: TOLL_BILLING
-        level == Level.IN_ZONE -> "Hold your speed"
+        level == Level.IN_ZONE -> camera.type.zoneAdvice ?: "Hold your speed"
         else -> distanceText(distanceMeters, usesMiles)
     }
 

@@ -11,6 +11,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +22,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
@@ -43,6 +46,10 @@ import kotlin.math.floor
  *    (`barrier=toll_booth`, a node or a way).
  * 3. **NYC DOT's traffic cameras** (webcams.nyctmc.org, public and keyless), each with a live
  *    still. Drawn on the map, never alerted on.
+ * 4. **City and state camera lists** (Washington DC, Arlington, Baltimore, Chicago and more), kept
+ *    in Kova's own table and read through its `cameras_in_box` function: the agency's exact
+ *    spot, and the direction it enforces where the agency gives one. They join OpenStreetMap's;
+ *    where both have the same kind of camera within [OFFICIAL_MATCH_METERS], the agency's stands.
  *
  * Where the sources have nothing, the map shows nothing. One instance for the phone's screen and
  * the car's, so each area is fetched once. Main thread only.
@@ -69,7 +76,17 @@ class SpeedCameraService(
         DiskCache(File(cacheDir, "nyc-traffic-cameras"), ListSerializer(SpeedCamera.serializer()), DAY_MS, 7 * DAY_MS),
     /** Which Overpass servers failed lately: the next area starts with one that did not. */
     private val mirrors: Overpass.MirrorHealth = Overpass.MirrorHealth(now),
+    /** Kova's own camera table. Null when the app has no backend: that source has nothing to add. */
+    private val official: OfficialCameras? = null,
 ) : CameraSource {
+    /** The Supabase project that holds the agencies' camera lists, and its public key. */
+    class OfficialCameras(val projectUrl: String, val anonKey: String) {
+        companion object {
+            fun of(projectUrl: String?, anonKey: String): OfficialCameras? =
+                if (projectUrl.isNullOrBlank() || anonKey.isBlank()) null else OfficialCameras(projectUrl.trimEnd('/'), anonKey)
+        }
+    }
+
     private class Area(val key: String, val cameras: List<SpeedCamera>)
 
     private val _cameras = MutableStateFlow<List<SpeedCamera>>(emptyList())
@@ -85,6 +102,11 @@ class SpeedCameraService(
     /** When an area's fetch last failed. The public servers are often full; asking again on every fix only adds to the queue. */
     private val failedAt = HashMap<String, Long>()
     private var publishedWithTolls = true
+    /**
+     * Areas held from the agencies' lists alone, because no Overpass server answered: shown, never
+     * stored, and asked for again once the wait after a failure is over.
+     */
+    private val partial = HashSet<String>()
 
     private var trafficCameras: List<SpeedCamera> = emptyList()
     private var trafficJob: Job? = null
@@ -98,14 +120,17 @@ class SpeedCameraService(
         if (tolls != publishedWithTolls) publish()
         if (tolls && isNearNewYorkCity(around)) loadTrafficCamerasIfNeeded()
         val key = areaKey(tileKey(around), tolls)
-        if (areas.firstOrNull()?.key == key || inFlightKey == key) { wanted = null; return }
+        if (inFlightKey == key) { wanted = null; return }
+        val waiting = failedAt[key]?.let { now() - it in 0L until RETRY_AFTER_MS } == true
         val held = areas.indexOfFirst { it.key == key }
-        if (held >= 0) {
+        // An area held whole is the answer. One held from the agencies' lists alone still owes
+        // OpenStreetMap's cameras and tolls, and is asked for again when its wait is over.
+        if (held >= 0 && (key !in partial || waiting)) {
             wanted = null
-            areas.add(0, areas.removeAt(held))
-            return publish()
+            if (held > 0) { areas.add(0, areas.removeAt(held)); publish() }
+            return
         }
-        failedAt[key]?.let { if (now() - it in 0L until RETRY_AFTER_MS) { wanted = null; return } }
+        if (waiting) { wanted = null; return }
         // A fetch already out is left to finish. Dropped for every new tile, on a motorway with
         // a slow server none would ever finish, and no failure would be noted either: its block
         // of tiles still covers the road just driven, and this tile is asked for when it is done.
@@ -130,13 +155,27 @@ class SpeedCameraService(
 
     private suspend fun loadArea(key: String, tolls: Boolean) {
         val cached = cache.cached(key)
-        if (cached != null && cached.isFresh) return remember(cached.value, key)
-        val fetched = fetch(key, tolls)
+        if (cached != null && cached.isFresh) { partial.remove(key); return remember(cached.value, key) }
+        // Both sources at once: the agencies' lists must not wait out a slow Overpass server.
+        val (mapped, agency) = coroutineScope {
+            val agency = async { fetchOfficial(key) }
+            fetch(key, tolls) to agency.await()
+        }
         when {
-            fetched != null -> {
+            mapped != null -> {
+                // Stored only with OpenStreetMap's answer: an agency list alone is not the whole area.
+                val fetched = addingOfficial(agency.orEmpty(), mapped)
                 cache.store(fetched, key)
                 failedAt.remove(key)
+                partial.remove(key)
                 remember(fetched, key)
+            }
+            // No Overpass server answered, but the agencies' cameras are known: those go up now,
+            // over last month's copy if there is one, and OpenStreetMap is asked again later.
+            !agency.isNullOrEmpty() -> {
+                failedAt[key] = now()
+                partial += key
+                remember(addingOfficial(agency, cached?.value.orEmpty()), key)
             }
             // Last month's cameras are still where they were; a blank map because a busy
             // server said 429 is the worse answer.
@@ -149,6 +188,7 @@ class SpeedCameraService(
         areas.removeAll { it.key == key }
         areas.add(0, Area(key, cameras))
         while (areas.size > MAX_REMEMBERED_AREAS) areas.removeAt(areas.size - 1)
+        partial.retainAll(areas.mapTo(HashSet()) { it.key })
         publish()
     }
 
@@ -157,6 +197,30 @@ class SpeedCameraService(
         val (row, column) = tile(key) ?: return null
         val query = query(south = (row - 1) * TILE_DEGREES, west = (column - 1) * TILE_DEGREES, north = (row + 2) * TILE_DEGREES, east = (column + 2) * TILE_DEGREES, tolls = tolls)
         return Overpass.ask(http, query, health = mirrors) { text -> withContext(parsing) { parseOverpass(text, includeTolls = tolls) } }
+    }
+
+    // MARK: Official camera lists (our own table)
+
+    /**
+     * The agencies' cameras in the same 3×3 block of tiles, or null when the app has no backend
+     * or the call failed: that source just has nothing to add, and OpenStreetMap's answer stands.
+     */
+    private suspend fun fetchOfficial(key: String): List<SpeedCamera>? {
+        val source = official ?: return null
+        val (row, column) = tile(key) ?: return null
+        val body = "{\"p_south\":${(row - 1) * TILE_DEGREES},\"p_west\":${(column - 1) * TILE_DEGREES}," +
+            "\"p_north\":${(row + 2) * TILE_DEGREES},\"p_east\":${(column + 2) * TILE_DEGREES}}"
+        return try {
+            val text = http.post(
+                source.projectUrl + OFFICIAL_PATH, body, "application/json",
+                mapOf("apikey" to source.anonKey, "Authorization" to "Bearer ${source.anonKey}"), timeoutMs = 12_000,
+            )
+            withContext(parsing) { parseOfficial(text) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 
     // MARK: Traffic cameras (NYC DOT)
@@ -208,7 +272,11 @@ class SpeedCameraService(
 
     companion object {
         private const val DAY_MS = 24L * 3600 * 1000
-        const val CACHE_NAME = "speed-cameras-v2"
+        /** v3: the agencies' camera lists joined OpenStreetMap's; a week-old answer from before them would hide every one. */
+        const val CACHE_NAME = "speed-cameras-v3"
+        const val OFFICIAL_PATH = "/rest/v1/rpc/cameras_in_box"
+        /** An OpenStreetMap camera this close to an agency's camera of the same kind is the same camera. */
+        const val OFFICIAL_MATCH_METERS = 40.0
         /** About 2.2 km of latitude per tile. */
         const val TILE_DEGREES = 0.02
         private const val MAX_REMEMBERED_AREAS = 4
@@ -334,6 +402,58 @@ class SpeedCameraService(
                 )
             }
             return mergingTollLanes(if (includeTolls) cameras else cameras.filterNot { it.type.isToll })
+        }
+
+        /**
+         * The rows of `cameras_in_box` as cameras, or null when the reply is not the table's
+         * shape. Each row is `{id, kind, lat, lon, bearing, mph, name}`. `bearing` is the way
+         * the enforced traffic is heading, so the camera faces back at it: its heading is the
+         * bearing plus 180. Without one the zone is a disc. A row that cannot be read, or of a
+         * kind this build has no marker for, is left out and the rest are kept.
+         */
+        fun parseOfficial(text: String): List<SpeedCamera>? {
+            val rows = runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonArray ?: return null
+            return rows.mapNotNull { element ->
+                val row = element as? JsonObject ?: return@mapNotNull null
+                val id = (row["id"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                val type = officialType(row.text("kind")) ?: return@mapNotNull null
+                val latitude = row.number("lat")?.takeIf { it in -90.0..90.0 } ?: return@mapNotNull null
+                val longitude = row.number("lon")?.takeIf { it in -180.0..180.0 } ?: return@mapNotNull null
+                val heading = row.number("bearing")?.takeIf { it.isFinite() }?.let { RadarGeometry.normalizedBearing(it + 180) }
+                // A limit only where the camera enforces one: `mph` on a bus-lane row is the road's.
+                val limit = row.number("mph")?.takeIf { type.enforcesSpeed && it > 0 && it < 200 }?.let { Math.round(it * 1.609344).toInt() }
+                SpeedCamera(
+                    SpeedCamera.officialId(id), LatLng(latitude, longitude), heading ?: 0.0,
+                    if (heading == null) 360.0 else type.defaultBeamAngle, type.defaultRangeMeters, type,
+                    maxSpeedKph = limit, name = row.text("name")?.trim()?.takeIf { it.isNotEmpty() },
+                )
+            }.distinctBy { it.id }
+        }
+
+        /** The table's `kind` as a camera kind, or null for one this build does not know. */
+        fun officialType(kind: String?): CameraType? = when (kind) {
+            "speed" -> CameraType.FIXED_RADAR
+            "red_light" -> CameraType.RED_LIGHT
+            "average_speed" -> CameraType.AVERAGE_SPEED
+            "stop_sign" -> CameraType.STOP_SIGN
+            "bus_lane" -> CameraType.BUS_LANE
+            else -> null
+        }
+
+        /**
+         * The agencies' cameras added to OpenStreetMap's, without a second marker (and a second
+         * warning) where OpenStreetMap maps the same kind of camera within
+         * [OFFICIAL_MATCH_METERS]: the agency's position and direction win there.
+         */
+        fun addingOfficial(official: List<SpeedCamera>, mapped: List<SpeedCamera>): List<SpeedCamera> {
+            if (official.isEmpty()) return mapped
+            val ids = official.mapTo(HashSet()) { it.id }
+            val kept = mapped.filter { camera ->
+                // A copy of the same row from an older answer gives way too.
+                camera.id !in ids &&
+                    official.none { it.type == camera.type && Geo.distance(it.coordinate, camera.coordinate) < OFFICIAL_MATCH_METERS }
+            }
+            return kept + official
         }
 
         /**
