@@ -1878,6 +1878,64 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
         XCTAssertEqual(navigation.currentSpeed ?? 0, 4, accuracy: 1)
     }
 
+    /// 10 m/s on speedless 10 m fixes, then stopped: the speed is not held at the old rate from
+    /// the window or fading from it. The car moving forward over every part of the latest two
+    /// seconds is what keeps a rate, not distance across the window alone.
+    func testStopOnSpeedlessFixesDropsTheSpeed() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        for t in 0...10 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(500 + Double(t) * 10, 0), altitude: 0, horizontalAccuracy: 10, verticalAccuracy: 5,
+                                               course: -1, speed: -1, timestamp: now))
+        }
+        XCTAssertEqual(navigation.currentSpeed ?? 0, 10, accuracy: 1.5, "moving: the window gives the rate")
+        var speeds: [Double] = []
+        for t in 11...14 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(600, 0), altitude: 0, horizontalAccuracy: 10, verticalAccuracy: 5,
+                                               course: -1, speed: -1, timestamp: now))
+            speeds.append(navigation.currentSpeed ?? 0)
+        }
+        XCTAssertLessThan(speeds[0], 10, "the first still fix does not keep the window's rate")
+        XCTAssertEqual(speeds[1], 0, accuracy: 0.01, "two seconds without moving forward is stopped")
+        XCTAssertEqual(speeds[3], 0, accuracy: 0.01)
+    }
+
+    /// Stopped with the fixes wandering a metre or two beside the road: the sideways wander
+    /// keeps no speed from the window. Then steady 4 m/s again comes back within a few seconds.
+    func testWanderAfterAStopOnSpeedlessFixesIsNotSpeed() {
+        let path = straight
+        let r = route(path, steps: [("Head east", 0, nil), ("Arrive", 3_000, nil)])
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        var now = base
+        navigation.clock = { now }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: r.coordinates.last!)
+        for t in 0...8 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(500 + Double(t) * 8, 0), altitude: 0, horizontalAccuracy: 10, verticalAccuracy: 5,
+                                               course: -1, speed: -1, timestamp: now))
+        }
+        for t in 9...14 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(564, t % 2 == 0 ? 1.5 : -1.5), altitude: 0, horizontalAccuracy: 10,
+                                               verticalAccuracy: 5, course: -1, speed: -1, timestamp: now))
+        }
+        XCTAssertLessThan(navigation.currentSpeed ?? 0, 1, "wander in place is not speed")
+        for t in 15...24 {
+            now = base.addingTimeInterval(Double(t))
+            navigation.update(with: CLLocation(coordinate: at(564 + Double(t - 14) * 4, 0), altitude: 0, horizontalAccuracy: 10,
+                                               verticalAccuracy: 5, course: -1, speed: -1, timestamp: now))
+        }
+        XCTAssertEqual(navigation.currentSpeed ?? 0, 4, accuracy: 1, "moving again: the rate comes back")
+    }
+
     /// A missed turn onto a street 40 m beside the route whose first fix sat 44 m off: the
     /// settled gap still reroutes without waiting for that fix to age out.
     func testMissedTurnWithAHighFirstFixStillReroutes() {

@@ -1278,20 +1278,54 @@ final class NavigationViewModel {
         // The most recent fix at least two seconds back first (least lag), then the oldest.
         let candidates = [window.last(where: { location.timestamp.timeIntervalSince($0.timestamp) >= 2 }),
                           window.first(where: { location.timestamp.timeIntervalSince($0.timestamp) >= 2 })].compactMap { $0 }
-        // The oldest only while the recent one keeps at least half its rate: a car that has just
-        // stopped is not given the speed of six seconds ago, a steady slow one keeps its speed.
         guard let recent = candidates.first else { return nil }
         let recentSeconds = location.timestamp.timeIntervalSince(recent.timestamp)
         let recentMoved = location.distance(from: recent)
+        // Stopped: less than half a metre a second over the last two seconds or more. Said
+        // outright, so a car that has just stopped does not fade from its old speed.
+        if recentMoved < stoppedSpeed * recentSeconds { return 0 }
+        // The rate: over the recent stretch when that is beyond both fixes' doubt; else over the
+        // whole window, only while the recent stretch keeps at least half that rate.
+        let rate: Double
+        let from: CLLocation
         if recentMoved > max(location.horizontalAccuracy, 0) + max(recent.horizontalAccuracy, 0) {
-            return min(recentMoved / recentSeconds, 70)
+            rate = recentMoved / recentSeconds
+            from = recent
+        } else {
+            guard candidates.count > 1, let oldest = candidates.last else { return nil }
+            let seconds = location.timestamp.timeIntervalSince(oldest.timestamp)
+            let moved = location.distance(from: oldest)
+            guard moved > max(location.horizontalAccuracy, 0) + max(oldest.horizontalAccuracy, 0) else { return nil }
+            rate = moved / seconds
+            guard recentMoved / recentSeconds >= rate / 2 else { return nil }
+            from = oldest
         }
-        guard candidates.count > 1, let oldest = candidates.last else { return nil }
-        let seconds = location.timestamp.timeIntervalSince(oldest.timestamp)
-        let moved = location.distance(from: oldest)
-        guard moved > max(location.horizontalAccuracy, 0) + max(oldest.horizontalAccuracy, 0) else { return nil }
-        let rate = moved / seconds
-        return recentMoved / recentSeconds >= rate / 2 ? min(rate, 70) : nil
+        // Distance alone is not enough: the car must still be moving forward at the end. Each
+        // part of the recent stretch, the half before the last second and the last second, has
+        // to carry on along the way the car went at a quarter of the rate or more; one that
+        // stalls means the car is stopping and the rate is old (the last speed fades instead).
+        let heading = RouteGeometry.bearing(from.coordinate, location.coordinate)
+        guard let latest = window.last(where: { location.timestamp.timeIntervalSince($0.timestamp) >= 1 }),
+              latest.timestamp > recent.timestamp else { return min(rate, 70) }
+        let parts = [(recent, latest), (latest, location)]
+        for (start, end) in parts {
+            let seconds = end.timestamp.timeIntervalSince(start.timestamp)
+            guard seconds > 0 else { continue }
+            if forwardProgress(from: start, to: end, heading: heading) < rate / 4 * seconds { return nil }
+        }
+        return min(rate, 70)
+    }
+
+    /// Below this, a car with no speed of its own is taken as stopped (m/s).
+    nonisolated static let stoppedSpeed = 0.5
+
+    /// How far one fix is beyond another along a heading: sideways wander and going back do
+    /// not count as progress.
+    nonisolated static func forwardProgress(from start: CLLocation, to end: CLLocation, heading: CLLocationDirection) -> Double {
+        let moved = end.distance(from: start)
+        guard moved > 0 else { return 0 }
+        let step = RouteGeometry.bearing(start.coordinate, end.coordinate)
+        return moved * cos(RouteGeometry.angle(step, heading) * .pi / 180)
     }
 
     /// The fix states its own speed and how accurate it is.
