@@ -61,8 +61,11 @@ class ImportSession(unittest.TestCase):
         subprocess.run([INITDB, "-D", data, "-U", "postgres", "--auth-local=trust", "--auth-host=scram-sha-256",
                         "--locale-provider=icu", "--icu-locale=en-US", "--locale=en_US.UTF-8"],
                        check=True, capture_output=True)
+        # A shell with no locale set makes the postmaster refuse to start ("became multithreaded").
+        env = {**os.environ, "LC_ALL": "en_US.UTF-8"}
         subprocess.run([PG_CTL, "-D", data, "-l", os.path.join(cls.dir, "log"), "-w", "-o",
-                        f"-p {cls.port} -k {cls.dir} -c listen_addresses=127.0.0.1", "start"], capture_output=True)
+                        f"-p {cls.port} -k {cls.dir} -c listen_addresses=127.0.0.1", "start"],
+                       capture_output=True, env=env)
         if not os.path.exists(os.path.join(data, "postmaster.pid")):
             raise AssertionError(open(os.path.join(cls.dir, "log")).read()[-2000:])
         cls.admin(SUPABASE_STUBS)
