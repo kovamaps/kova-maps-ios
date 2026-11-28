@@ -1869,7 +1869,9 @@ struct MapScreen: View {
         // purpose: `loadIfNeeded` no-ops within 500m of the last load and every call
         // underneath is disk-cached for 2h+, so this is a couple of requests per session,
         // and they're the same ones opening search would have spent anyway.
-        if !hasPrefetchedDiscover {
+        // Not under unit tests: the test host runs the whole app, and this would spend real
+        // Google searches (Discover, Guides) on every test run.
+        if !hasPrefetchedDiscover, ClientCheckIn.channel != "test" {
             hasPrefetchedDiscover = true
             searchViewModel.loadDiscover()
         }

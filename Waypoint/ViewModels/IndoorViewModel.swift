@@ -564,9 +564,14 @@ final class IndoorViewModel {
                 guard generation == self.loadGeneration, let currentCenter = self.latestCenter else { return }
                 self.apply(hood, around: currentCenter, distance: self.cameraDistance)
                 // Settled in the same cell: a copy that has gone stale, or a recheck that has come
-                // due, is fetched now. `load` joins one already running, so this never doubles up.
-                guard await !service.hasLoaded(cell, includesLandside: landside) else { return }
-                _ = await service.load(cell, includesLandside: landside)
+                // due, is fetched now, for the cell and its neighbours alike (a neighbour can go
+                // stale while the centre is current). `load` joins one already running, so this
+                // never doubles up; a cell that just failed answers at once until its back-off
+                // ends, so a drag (a camera every 0.3 s) asks nothing new meanwhile.
+                if await !service.hasLoaded(cell, includesLandside: landside) {
+                    _ = await service.load(cell, includesLandside: landside)
+                }
+                guard !Task.isCancelled else { return }
                 await service.loadNeighboursFromCDN(IndoorMapService.neighbours(of: cell))
             }
         }

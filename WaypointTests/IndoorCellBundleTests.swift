@@ -36,6 +36,7 @@ final class IndoorCellBundleTests: XCTestCase {
         IndoorMapService.usesManifest = false
         IndoorMapService.emptyIndexOverride = nil
         IndoorMapService.now = Date.init
+        IndoorMapService.abandonGrace = 1
         try? FileManager.default.removeItem(at: cacheFolder)
     }
 
@@ -92,20 +93,21 @@ final class IndoorCellBundleTests: XCTestCase {
         XCTAssertEqual(IndoorMapService.stored(cell)?.features.count, 1, "saved for next launch")
     }
 
-    /// A 404 confirms the index; it isn't asked again until the recheck interval has passed.
+    /// A 404 on both CDNs confirms the index (R2 lacks it, so the nightly Pages build is asked
+    /// too); it isn't asked again until the recheck interval has passed, and Overpass never is.
     func testConfirmedEmptyCellIsNotAskedAgain() async throws {
         let cell = try indexedEmptyCell()
         CDNStub.respond = { _ in .init(status: 404) }
         let service = makeService()
         let loaded = await service.load(cell, includesLandside: true)
         XCTAssertTrue(loaded)
-        XCTAssertEqual(CDNStub.hosts, ["tiles.kovamaps.com"], "a 404 skips Pages and Overpass")
+        XCTAssertEqual(CDNStub.hosts, ["tiles.kovamaps.com", "kovamaps.com"], "R2's 404, then Pages', and no Overpass")
         XCTAssertFalse(IndoorMapService.emptyCellCheckIsDue(cell))
         let relaunched = makeService()
         await relaunched.loadStoredOnly(cell)
         let ready = await relaunched.hasLoaded(cell, includesLandside: true)
         XCTAssertTrue(ready)
-        XCTAssertEqual(CDNStub.hosts.count, 1)
+        XCTAssertEqual(CDNStub.hosts.count, 2)
     }
 
     /// R2 hangs: Pages is asked after the hedge delay and drawn at once, but only provisionally —
@@ -190,21 +192,20 @@ final class IndoorCellBundleTests: XCTestCase {
         XCTAssertTrue(cancelled)
     }
 
-    /// R2's 404 after Pages was asked: Pages is cancelled and its copy never accepted.
-    func testR2NotFoundAfterTheHedgeCancelsPages() async {
+    /// R2's 404 after Pages was asked: R2 doesn't carry the cell, so Pages' answer, still on its
+    /// way, is final (the nightly job builds venues R2 lacks).
+    func testR2NotFoundAfterTheHedgeMakesThePagesCopyFinal() async {
         IndoorMapService.pagesHedgeDelay = 0.05
         CDNStub.respond = { request in
-            request.url?.host == "tiles.kovamaps.com" ? .init(status: 404, delay: 0.4)
-                : .init(body: Self.body(id: 3, landside: false), delay: 5)
+            request.url?.host == "tiles.kovamaps.com" ? .init(status: 404, delay: 0.2)
+                : .init(body: Self.body(id: 3, landside: true), delay: 0.6)
         }
         let service = makeService()
-        let start = ContinuousClock.now
         let result = await service.fetchPublished(.init(row: 10, column: 10))
-        guard case .missing = result else { return XCTFail("\(result)") }
-        XCTAssertLessThan(ContinuousClock.now - start, .seconds(3))
-        XCTAssertTrue(CDNStub.hosts.contains("kovamaps.com"), "Pages had been asked")
-        let cancelled = await Self.poll { CDNStub.cancelledHosts.contains("kovamaps.com") }
-        XCTAssertTrue(cancelled, "and was cancelled")
+        guard case .hit(let copy) = result else { return XCTFail("\(result)") }
+        XCTAssertEqual(copy.features.map(\.id), [3])
+        XCTAssertFalse(copy.provisional, "not a stand-in: R2 has nothing better")
+        XCTAssertTrue(CDNStub.cancelledHosts.isEmpty)
     }
 
     /// Both CDNs fail fast: the answer comes back at once, without waiting out the hedge timer.
@@ -243,17 +244,20 @@ final class IndoorCellBundleTests: XCTestCase {
         XCTAssertTrue(CDNStub.hosts.contains { $0.contains("overpass") })
     }
 
-    /// An R2 404 means there's no copy anywhere: Pages is skipped and Overpass asked at once.
-    func testR2NotFoundSkipsPages() async {
+    /// An R2 404 asks Pages; a 404 there too means no copy anywhere, and Overpass is asked.
+    func testR2AndPagesNotFoundFallsBackToOverpass() async {
         CDNStub.respond = { request in
-            request.url?.host == "tiles.kovamaps.com" ? .init(status: 404)
+            request.url?.host?.hasSuffix("kovamaps.com") == true ? .init(status: 404)
                 : .init(body: #"{"elements":[{"type":"node","id":5,"lat":0,"lon":0,"tags":{"shop":"gift","level":"1"}}]}"#)
         }
         let service = makeService()
-        let loaded = await service.load(IndoorMapService.Cell(row: 5, column: 5))
+        let cell = IndoorMapService.Cell(row: 5, column: 5)
+        let loaded = await service.load(cell)
         XCTAssertTrue(loaded)
-        XCTAssertFalse(CDNStub.hosts.contains("kovamaps.com"), "Pages skipped")
+        XCTAssertEqual(Array(CDNStub.hosts.prefix(2)), ["tiles.kovamaps.com", "kovamaps.com"])
         XCTAssertTrue(CDNStub.hosts.contains { $0.contains("overpass") })
+        let fresh = await service.hasLoaded(cell)
+        XCTAssertTrue(fresh)
     }
 
     /// Cold cache, production layout (only the core bundled): Seattle's venue spans its nine cells.
@@ -344,13 +348,13 @@ final class IndoorCellBundleTests: XCTestCase {
         let service = makeService()
         _ = await service.load(stale)
         _ = await service.load(fresh)
-        XCTAssertEqual(CDNStub.hosts, ["tiles.kovamaps.com"], "only the expired one is asked")
+        XCTAssertEqual(CDNStub.hosts, ["tiles.kovamaps.com", "kovamaps.com"], "only the expired one is asked (R2, then Pages)")
         let start = Date()
         IndoorMapService.now = { start.addingTimeInterval(31 * 86_400) }
         let due = await service.hasLoaded(fresh)
         XCTAssertFalse(due, "a month later in the same session, the revisit finds it due")
         _ = await service.load(fresh)
-        XCTAssertEqual(CDNStub.hosts.count, 2)
+        XCTAssertEqual(CDNStub.hosts.count, 4)
     }
 
     /// A fresh install doesn't ask about every indexed cell: the 30 days run from the index's build.
@@ -432,7 +436,8 @@ final class IndoorCellBundleTests: XCTestCase {
 
     // MARK: Neighbours
 
-    /// A neighbour R2 answers 404 for isn't asked again for a while; one that got a 5xx is.
+    /// A neighbour neither CDN has isn't asked again for a while; one that got 5xx is, once its
+    /// back-off has passed (not on the very next pan).
     func testNeighbourMissesAreRememberedAndFailuresRetried() async {
         let missing = IndoorMapService.Cell(row: 30, column: 30), broken = IndoorMapService.Cell(row: 31, column: 31)
         CDNStub.respond = { request in
@@ -441,15 +446,19 @@ final class IndoorCellBundleTests: XCTestCase {
         let service = makeService()
         await service.loadNeighboursFromCDN([missing, broken])
         let first = CDNStub.hosts.count
-        XCTAssertEqual(first, 3, "R2 for both, Pages for the failed one")
+        XCTAssertEqual(first, 4, "R2 and Pages for each")
         await service.loadNeighboursFromCDN([missing, broken])
-        XCTAssertEqual(CDNStub.hosts.count, first + 2, "only the failed one is asked again")
+        XCTAssertEqual(CDNStub.hosts.count, first, "the failed one backs off")
+        let start = Date()
+        IndoorMapService.now = { start.addingTimeInterval(IndoorMapService.backoff(1) + 1) }
+        await service.loadNeighboursFromCDN([missing, broken])
+        XCTAssertEqual(CDNStub.hosts.count, first + 1, "then only the failed one, from Pages alone while R2 is slow")
         let missingDrawn = await service.cachedFeatures(in: [missing, broken])
         XCTAssertTrue(missingDrawn.isEmpty)
     }
 
-    /// With R2's list on hand, a cell missing from it is never asked about, and an empty one isn't
-    /// fetched as a neighbour.
+    /// With R2's list on hand, R2 is never asked about a cell missing from it (Pages is: the nightly
+    /// job builds venues R2 lacks), and an empty one isn't fetched as a neighbour.
     func testManifestSkipsCellsR2DoesNotCarry() async {
         IndoorMapService.usesManifest = true
         CDNStub.respond = { request in
@@ -461,17 +470,21 @@ final class IndoorCellBundleTests: XCTestCase {
         CDNStub.reset()
         CDNStub.respond = { _ in .init(body: Self.body(id: 4, landside: true)) }
         await service.loadNeighboursFromCDN([.init(row: 40, column: 40), .init(row: 41, column: 41), .init(row: 42, column: 42)])
-        XCTAssertEqual(CDNStub.hosts, ["tiles.kovamaps.com"], "only the listed, non-empty cell")
+        XCTAssertEqual(CDNStub.hosts.sorted(), ["kovamaps.com", "tiles.kovamaps.com"],
+                       "R2 for the listed, non-empty cell; Pages only for the unlisted one")
+        let fromPages = await service.cachedFeatures(in: [.init(row: 42, column: 42)]).map(\.id)
+        XCTAssertEqual(fromPages, [4])
         let relaunched = makeService()
         await relaunched.manifestSettled()
-        XCTAssertEqual(CDNStub.hosts.count, 1, "the saved list is used for a day")
+        XCTAssertEqual(CDNStub.hosts.count, 2, "the saved list is used for a day")
     }
 
     // MARK: Round 3
 
-    /// R2's 404 comes while the Pages copy is on screen: the copy goes before Overpass answers, and
-    /// meanwhile nobody is told the cell is loaded. Ordered by gates, not timers.
-    func testPagesCopyOnScreenIsDroppedWhenR2Says404() async {
+    /// R2's 404 comes while the Pages copy is on screen: R2 doesn't carry the cell, so the copy is
+    /// final (saved fresh), and Overpass is never asked. Until then nobody is told the cell is
+    /// loaded. Ordered by gates, not timers.
+    func testPagesCopyOnScreenBecomesFinalWhenR2Says404() async {
         IndoorMapService.pagesHedgeDelay = 0
         IndoorMapService.publishedDeadline = 30
         CDNStub.respond = { request in
@@ -489,13 +502,14 @@ final class IndoorCellBundleTests: XCTestCase {
         let loaded = await service.hasLoaded(cell)
         XCTAssertFalse(loaded, "provisional: a caller joins the operation instead")
         CDNStub.open("r2")
-        let dropped = await Self.poll { await service.cachedFeatures(in: [cell]).isEmpty }
-        XCTAssertTrue(dropped, "gone while Overpass is still blocked")
-        CDNStub.open("overpass")
         let done = await load.value
         XCTAssertTrue(done)
         let final = await service.cachedFeatures(in: [cell]).map(\.id)
-        XCTAssertEqual(final, [9])
+        XCTAssertEqual(final, [3])
+        XCTAssertFalse(CDNStub.hosts.contains { $0.contains("overpass") })
+        let saved = IndoorMapService.stored(cell)
+        XCTAssertGreaterThan(saved?.expires ?? .distantPast, Date(), "saved fresh")
+        XCTAssertEqual(saved?.provisional, false)
     }
 
     /// A fast neighbour queued behind three stalled ones still gets its whole budget once it has a slot.
@@ -561,13 +575,13 @@ final class IndoorCellBundleTests: XCTestCase {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(#"{"version":1,"cells":{}}"#.utf8).write(to: url)
         CDNStub.respond = { request in
-            request.url?.lastPathComponent == "index.json" ? .init(body: #"{"version":1,"cells":{"73_73":true}}"#)
-                : .init(body: Self.body(id: 4, landside: true))
+            if request.url?.lastPathComponent == "index.json" { return .init(body: #"{"version":1,"cells":{"73_73":true}}"#) }
+            return request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.body(id: 4, landside: true)) : .init(status: 404)
         }
         let service = makeService()
         let cell = IndoorMapService.Cell(row: 73, column: 73)
         await service.loadNeighboursFromCDN([cell])
-        XCTAssertTrue(CDNStub.hosts.isEmpty, "the saved list says it isn't there")
+        XCTAssertFalse(CDNStub.hosts.contains("tiles.kovamaps.com"), "the saved list says R2 hasn't got it")
         let retried = Retried()
         await service.onRetry { cells in retried.add(cells) }
         IndoorMapService.now = { Date().addingTimeInterval(2 * 86_400) }
@@ -599,7 +613,7 @@ final class IndoorCellBundleTests: XCTestCase {
         _ = await service.load(cell)
         let drawn = await service.cachedFeatures(in: [cell]).map(\.id)
         XCTAssertEqual(drawn, [3])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: legacy.path), "the old _L file is still there")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacy.path), "the old _L file goes once a snapshot is saved")
         let relaunched = makeService()
         await relaunched.loadStoredOnly(cell)
         let again = await relaunched.cachedFeatures(in: [cell]).map(\.id)
@@ -619,7 +633,7 @@ final class IndoorCellBundleTests: XCTestCase {
         CDNStub.respond = { _ in .init(status: 404) }
         await service.loadNeighboursFromCDN([cell])
         await service.loadNeighboursFromCDN([cell])
-        XCTAssertEqual(CDNStub.hosts, ["tiles.kovamaps.com"], "asked once")
+        XCTAssertEqual(CDNStub.hosts, ["tiles.kovamaps.com", "kovamaps.com"], "each CDN asked once")
         let ids = await service.cachedFeatures(in: [cell]).map(\.id)
         XCTAssertEqual(ids, [6], "the stale plan stays")
     }
@@ -693,6 +707,356 @@ final class IndoorCellBundleTests: XCTestCase {
         await service.loadNeighboursFromCDN(old)
         let redrawn = await service.cachedFeatures(in: old).count
         XCTAssertEqual(redrawn, 3, "coming back loads them again")
+    }
+
+    // MARK: Round 4
+
+    private typealias Cell = IndoorMapService.Cell
+
+    private func writeManifest(_ json: String) throws {
+        let url = try XCTUnwrap(IndoorMapService.manifestFileURL())
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(json.utf8).write(to: url)
+    }
+
+    private func tilesCount() -> Int { CDNStub.hosts.filter { $0 == "tiles.kovamaps.com" }.count }
+
+    /// Panned away while the camera's cell waited on R2 with a Pages stand-in drawn: the abandoned
+    /// operation's late fallback doesn't land, so coming back asks R2 and draws its copy, rather
+    /// than finding the stand-in saved over it and "loaded".
+    func testAbandonedOperationNeverLandsOverItsReplacement() async {
+        IndoorMapService.pagesHedgeDelay = 0
+        IndoorMapService.publishedDeadline = 30
+        IndoorMapService.abandonGrace = 0.1
+        CDNStub.respond = { request in
+            request.url?.host == "tiles.kovamaps.com" ? .init(trickle: true) : .init(body: Self.body(id: 1, landside: true))
+        }
+        let service = makeService()
+        let cell = Cell(row: 140, column: 140)
+        let first = Task { await service.load(cell) }
+        let drawn = await Self.poll { await service.cachedFeatures(in: [cell]).map(\.id) == [1] }
+        XCTAssertTrue(drawn, "the Pages stand-in is on screen")
+        first.cancel()
+        _ = await first.value
+        let abandoned = await Self.poll { CDNStub.cancelledHosts.contains("tiles.kovamaps.com") }
+        XCTAssertTrue(abandoned, "nobody waits: R2's request is cancelled after the grace")
+        CDNStub.respond = { request in
+            request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.body(id: 2, landside: true)) : .init(status: 503)
+        }
+        let loaded = await service.load(cell)
+        XCTAssertTrue(loaded)
+        let ids = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(ids, [2], "R2's copy, not the abandoned stand-in")
+        let saved = IndoorMapService.stored(cell)
+        XCTAssertEqual(saved?.features.map(\.id), [2])
+        XCTAssertEqual(saved?.provisional, false)
+    }
+
+    /// `shutdown` also stops work nobody waits for any more (still in its grace), and nothing
+    /// starts afterwards.
+    func testShutdownStopsWorkInItsGraceAndStartsNothingAfter() async {
+        IndoorMapService.abandonGrace = 30
+        CDNStub.respond = { _ in .init(trickle: true) }
+        let service = makeService()
+        let neighbours = Task { await service.loadNeighboursFromCDN([Cell(row: 150, column: 150)]) }
+        _ = await Self.poll { !CDNStub.hosts.isEmpty }
+        neighbours.cancel()
+        await neighbours.value
+        await service.shutdown()
+        let cancelled = await Self.poll(timeout: 1) { CDNStub.cancelledHosts.contains("tiles.kovamaps.com") }
+        XCTAssertTrue(cancelled)
+        let count = CDNStub.hosts.count
+        _ = await service.load(Cell(row: 151, column: 151))
+        await service.loadNeighboursFromCDN([Cell(row: 152, column: 152)])
+        XCTAssertEqual(CDNStub.hosts.count, count, "nothing starts after shutdown")
+    }
+
+    /// R2 hangs: a neighbour's Pages hedge runs in its own slot, the first neighbours find R2 slow
+    /// and the rest ask Pages at once, so all eight are drawn in about one hedge delay, not six of
+    /// eight left empty behind slots held for the full deadline.
+    func testR2DownNeighboursComeFromPagesWithoutHoldingSlots() async {
+        CDNStub.respond = { request in
+            request.url?.host == "tiles.kovamaps.com" ? .init(trickle: true, counted: false)
+                : .init(body: Self.body(id: 7, landside: true), delay: 0.05)
+        }
+        let service = makeService()
+        let cells = IndoorMapService.neighbours(of: Cell(row: 160, column: 160))
+        let start = ContinuousClock.now
+        await service.loadNeighboursFromCDN(cells)
+        let drawn = await service.cachedFeatures(in: cells).count
+        XCTAssertEqual(drawn, 8, "every neighbour, from Pages")
+        XCTAssertLessThan(ContinuousClock.now - start, .seconds(4))
+        // R2 failing fast instead: the same, without waiting for the hedge.
+        CDNStub.reset()
+        CDNStub.respond = { request in
+            request.url?.host == "tiles.kovamaps.com" ? .init(status: 503) : .init(body: Self.body(id: 7, landside: true), delay: 0.05)
+        }
+        let other = makeService()
+        let more = IndoorMapService.neighbours(of: Cell(row: 165, column: 165))
+        let again = ContinuousClock.now
+        await other.loadNeighboursFromCDN(more)
+        let drawnAgain = await other.cachedFeatures(in: more).count
+        XCTAssertEqual(drawnAgain, 8)
+        XCTAssertLessThan(ContinuousClock.now - again, .seconds(2))
+        XCTAssertLessThanOrEqual(CDNStub.maxConcurrent, 3, "one slot per cell covers R2 and Pages")
+    }
+
+    /// A saved Pages stand-in keeps its origin across a relaunch: the airport upgrade of it is
+    /// saved stale and provisional (R2 still owed), not fresh for 14 days.
+    func testPagesStandInKeepsItsOriginAcrossARelaunch() async {
+        IndoorMapService.pagesHedgeDelay = 0
+        let cell = Cell(row: 175, column: 175)
+        CDNStub.respond = { request in
+            switch request.url?.host {
+            case "tiles.kovamaps.com": .init(status: 503)
+            case "kovamaps.com": .init(body: Self.body(id: 3, landside: false))
+            default: .init(body: #"{"elements":[{"type":"node","id":2,"lat":0,"lon":0,"tags":{"amenity":"parking"}}]}"#)
+            }
+        }
+        _ = await makeService().load(cell)
+        XCTAssertEqual(IndoorMapService.stored(cell)?.provisional, true, "saved as a stand-in")
+        let relaunched = makeService()
+        let loaded = await relaunched.load(cell, includesLandside: true)
+        XCTAssertTrue(loaded)
+        let ids = await relaunched.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(Set(ids), [2, 3], "the surroundings added to the stand-in")
+        let saved = IndoorMapService.stored(cell)
+        XCTAssertLessThan(saved?.expires ?? .distantFuture, Date(), "still stale")
+        XCTAssertEqual(saved?.provisional, true, "still owed R2's copy")
+        IndoorMapService.now = { Date().addingTimeInterval(IndoorMapService.retryDelay + 1) }
+        let third = makeService()
+        await third.loadStoredOnly(cell)
+        let done = await third.hasLoaded(cell)
+        XCTAssertFalse(done, "the next launch asks R2 again")
+    }
+
+    /// Settling again in the same cell refreshes a neighbour gone stale even though the centre is current.
+    @MainActor
+    func testStaleNeighbourIsRefreshedWhileTheCentreIsCurrent() async {
+        let centre = Cell(row: 170, column: 170), neighbour = Cell(row: 171, column: 170)
+        func reply(neighbourID: Int) -> (URLRequest) -> CDNStub.Reply {
+            { request in
+                guard request.url?.host == "tiles.kovamaps.com" else { return .init(status: 404) }
+                switch request.url?.lastPathComponent {
+                case "indoor_170_170.json": return .init(body: Self.body(id: 1, landside: true))
+                case "indoor_171_170.json": return .init(body: Self.body(id: neighbourID, landside: true))
+                default: return .init(status: 404)
+                }
+            }
+        }
+        CDNStub.respond = reply(neighbourID: 5)
+        let service = makeService()
+        let t0 = Date()
+        IndoorMapService.now = { t0 }
+        _ = await service.load(neighbour)
+        IndoorMapService.now = { t0.addingTimeInterval(10 * 86_400) }
+        _ = await service.load(centre)
+        let model = IndoorViewModel(service: service)
+        let center = CLLocationCoordinate2D(latitude: 170.5 * IndoorMapService.cellSize, longitude: 170.5 * IndoorMapService.cellSize)
+        model.cameraChanged(center: center, distance: 600)
+        // The other seven neighbours: R2's 404 and then Pages'.
+        let settled = await Self.poll { CDNStub.hosts.count >= 2 + 14 }
+        XCTAssertTrue(settled)
+        XCTAssertEqual(tilesCount(), 2 + 7, "the neighbour is current: not asked")
+        CDNStub.respond = reply(neighbourID: 99)
+        IndoorMapService.now = { t0.addingTimeInterval(15 * 86_400) }   // the neighbour is stale; the centre isn't
+        model.cameraChanged(center: center, distance: 600)
+        let refreshed = await Self.poll { await service.cachedFeatures(in: [neighbour]).map(\.id) == [99] }
+        XCTAssertTrue(refreshed)
+        model.cameraChanged(center: center, distance: 50_000)
+    }
+
+    /// Panning away while an airport's surroundings load isn't a failure: after two pans the cell
+    /// still owes them, rather than being given up on for the session.
+    func testCancelledAirportUpgradeIsNotAFailure() async {
+        IndoorMapService.abandonGrace = 0.05
+        let cell = Cell(row: 180, column: 180)
+        CDNStub.respond = { request in
+            request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.body(id: 1, landside: false)) : .init(trickle: true)
+        }
+        let service = makeService()
+        _ = await service.load(cell)
+        for pan in 1...2 {
+            let load = Task { await service.load(cell, includesLandside: true) }
+            let asked = await Self.poll { CDNStub.hosts.filter { $0.contains("overpass") }.count == pan }
+            XCTAssertTrue(asked)
+            load.cancel()
+            _ = await load.value
+            let stopped = await Self.poll { CDNStub.cancelledHosts.filter { $0.contains("overpass") }.count == pan }
+            XCTAssertTrue(stopped)
+        }
+        let complete = await service.hasLoaded(cell, includesLandside: true)
+        XCTAssertFalse(complete, "two pans away are not two failures")
+    }
+
+    /// A cell that failed with nothing drawn isn't asked again until its back-off ends, however
+    /// often the camera moves (a drag sends one every 0.3 s), and the back-off grows.
+    func testFailedCellIsNotAskedAgainDuringItsBackoff() async {
+        CDNStub.respond = { _ in .init(status: 503) }
+        let service = makeService()
+        let cell = Cell(row: 190, column: 190)
+        let first = await service.load(cell)
+        XCTAssertFalse(first)
+        let oneRound = CDNStub.hosts.count
+        for _ in 0..<10 {
+            _ = await service.load(cell)
+            await service.loadNeighboursFromCDN([cell])
+        }
+        XCTAssertEqual(CDNStub.hosts.count, oneRound, "nothing re-asked during the back-off")
+        let start = Date()
+        IndoorMapService.now = { start.addingTimeInterval(IndoorMapService.backoff(1) + 0.5) }
+        _ = await service.load(cell)
+        XCTAssertGreaterThan(CDNStub.hosts.count, oneRound)
+        let second = CDNStub.hosts.count
+        IndoorMapService.now = { start.addingTimeInterval(IndoorMapService.backoff(1) + 1 + IndoorMapService.backoff(1)) }
+        _ = await service.load(cell)
+        XCTAssertEqual(CDNStub.hosts.count, second, "the second back-off is longer")
+    }
+
+    /// A drag that keeps cancelling and restarting the camera's load rejoins the one download
+    /// within the grace instead of starting another each time.
+    func testDragRejoinsOneDownload() async {
+        CDNStub.respond = { _ in .init(body: Self.body(id: 1, landside: true), gate: "cdn") }
+        let service = makeService()
+        let cell = Cell(row: 200, column: 200)
+        for _ in 0..<5 {
+            let pan = Task { await service.load(cell) }
+            try? await Task.sleep(for: .milliseconds(50))
+            pan.cancel()
+            _ = await pan.value
+        }
+        CDNStub.open("cdn")
+        let loaded = await service.load(cell)
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(tilesCount(), 1, "one R2 request across the drag")
+    }
+
+    /// Panning onto a neighbour whose CDN download is under way joins it: no second download.
+    func testPanningOntoALoadingNeighbourJoinsItsDownload() async {
+        CDNStub.respond = { _ in .init(body: Self.body(id: 1, landside: true), gate: "cdn") }
+        let service = makeService()
+        let cell = Cell(row: 210, column: 210)
+        let pan = Task { await service.loadNeighboursFromCDN([cell]) }
+        _ = await Self.poll { !CDNStub.hosts.isEmpty }
+        pan.cancel()
+        await pan.value
+        let camera = Task { await service.load(cell) }
+        try? await Task.sleep(for: .milliseconds(100))
+        CDNStub.open("cdn")
+        let loaded = await camera.value
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(tilesCount(), 1)
+        XCTAssertFalse(CDNStub.hosts.contains { $0.contains("overpass") })
+    }
+
+    /// R2's current list says an indexed empty cell now has something: asked at once, not after
+    /// the rest of its 30 days.
+    func testManifestListingAnIndexedEmptyCellAsksAtOnce() async throws {
+        IndoorMapService.usesManifest = true
+        injectIndex(["220_220"])
+        let cell = Cell(row: 220, column: 220)
+        try setCheck(cell, daysAgo: 1)
+        try writeManifest(#"{"version":1,"cells":{"220_220":true}}"#)
+        CDNStub.respond = { request in
+            request.url?.host == "tiles.kovamaps.com" ? .init(body: Self.body(id: 4, landside: true)) : .init(status: 404)
+        }
+        let service = makeService()
+        await service.loadStoredOnly(cell)
+        let done = await service.hasLoaded(cell)
+        XCTAssertFalse(done, "due now")
+        let loaded = await service.load(cell)
+        XCTAssertTrue(loaded)
+        let ids = await service.cachedFeatures(in: [cell]).map(\.id)
+        XCTAssertEqual(ids, [4])
+    }
+
+    /// The edge still serves the old empty copy: asked once for this manifest, not on every visit.
+    func testEmptyAnswerAgainstAListingManifestIsAskedOncePerManifest() async throws {
+        IndoorMapService.usesManifest = true
+        injectIndex(["221_221"])
+        let cell = Cell(row: 221, column: 221)
+        try setCheck(cell, daysAgo: 1)
+        try writeManifest(#"{"version":1,"cells":{"221_221":true}}"#)
+        CDNStub.respond = { _ in .init(body: #"{"landside":true,"elements":[]}"#) }
+        let service = makeService()
+        _ = await service.load(cell)
+        XCTAssertEqual(tilesCount(), 1)
+        let done = await service.hasLoaded(cell)
+        XCTAssertTrue(done)
+        _ = await service.load(cell)
+        await service.loadNeighboursFromCDN([cell])
+        XCTAssertEqual(CDNStub.hosts.count, 1)
+    }
+
+    /// Files from before snapshots: a tie goes to the `_L` copy (it holds the plan and the
+    /// surroundings); a newer plain copy is read with the `_L` copy's surroundings added.
+    func testLegacyFilesPickTheRightCopy() throws {
+        let cell = Cell(row: 230, column: 230)
+        let full = try XCTUnwrap(IndoorMapService.cacheURL(for: cell, answersLandside: true))
+        let plain = try XCTUnwrap(IndoorMapService.cacheURL(for: cell, answersLandside: false))
+        try FileManager.default.createDirectory(at: full.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"elements":[{"type":"node","id":1,"lat":0,"lon":0,"tags":{"shop":"gift","level":"1","name":"Old"}},{"type":"node","id":2,"lat":0,"lon":0,"tags":{"amenity":"parking"}}]}"#.utf8).write(to: full)
+        try Data(#"{"elements":[{"type":"node","id":1,"lat":0,"lon":0,"tags":{"shop":"gift","level":"1","name":"New"}}]}"#.utf8).write(to: plain)
+        let when = Date().addingTimeInterval(-3600)
+        for url in [full, plain] { try FileManager.default.setAttributes([.modificationDate: when], ofItemAtPath: url.path) }
+        let tie = try XCTUnwrap(IndoorMapService.stored(cell))
+        XCTAssertTrue(tie.answersLandside)
+        XCTAssertEqual(Set(tie.features.map(\.id)), [1, 2])
+        XCTAssertEqual(tie.features.first { $0.id == 1 }?.name, "Old")
+        try FileManager.default.setAttributes([.modificationDate: when.addingTimeInterval(60)], ofItemAtPath: plain.path)
+        let newer = try XCTUnwrap(IndoorMapService.stored(cell))
+        XCTAssertTrue(newer.answersLandside, "the surroundings are kept")
+        XCTAssertEqual(Set(newer.features.map(\.id)), [1, 2])
+        XCTAssertEqual(newer.features.first { $0.id == 1 }?.name, "New", "the newer plan wins")
+        XCTAssertLessThan(newer.expires ?? .distantFuture, Date(), "stale: fetched again")
+    }
+
+    /// The airport upgrade of a built cell keeps what the build made of it (section 11's pruned
+    /// floors and stairs, section 12's Overture names and store points) and adds only the
+    /// surroundings; a raw base is merged as before.
+    func testSurroundingsUpgradeKeepsTheBuiltCellsElements() throws {
+        let base = Data(#"{"generator":"Scripts/fetch_indoor_venues.py","landside":false,"elements":[{"type":"way","id":10,"tags":{"indoor":"room","level":"1","name":"Zumiez","name:source":"overture"}},{"type":"node","id":-5,"lat":0,"lon":0,"tags":{"shop":"clothes","name":"Madewell","level":"2","level:source":"address"}}]}"#.utf8)
+        let overpass = Data(#"{"elements":[{"type":"way","id":10,"tags":{"indoor":"room","level":"0;1"}},{"type":"node","id":11,"lat":0,"lon":0,"tags":{"highway":"elevator","level":"3"}},{"type":"node","id":12,"lat":0,"lon":0,"tags":{"amenity":"parking"}}]}"#.utf8)
+        let merged = try XCTUnwrap(IndoorMapService.mergeSurroundings(overpass, into: base))
+        let top = try XCTUnwrap(JSONSerialization.jsonObject(with: merged) as? [String: Any])
+        let elements = try XCTUnwrap(top["elements"] as? [[String: Any]])
+        XCTAssertEqual(elements.map { "\($0["type"]!)/\($0["id"]!)" }, ["way/10", "node/-5", "node/12"],
+                       "the pruned lift isn't put back; the parking is added")
+        let room = try XCTUnwrap(elements.first?["tags"] as? [String: Any])
+        XCTAssertEqual(room["level"] as? String, "1", "the pruned floor stays off")
+        XCTAssertEqual(room["name"] as? String, "Zumiez", "the enriched name stays")
+        XCTAssertEqual(top["generator"] as? String, "Scripts/fetch_indoor_venues.py")
+        XCTAssertEqual(top["landside"] as? Bool, true)
+        let raw = Data(#"{"elements":[{"type":"way","id":10,"tags":{"indoor":"room","level":"1"}}]}"#.utf8)
+        let rawMerged = try XCTUnwrap(IndoorMapService.mergeSurroundings(overpass, into: raw))
+        let rawElements = try XCTUnwrap((JSONSerialization.jsonObject(with: rawMerged) as? [String: Any])?["elements"] as? [[String: Any]])
+        XCTAssertEqual(rawElements.count, 3, "an unbuilt base takes Overpass's answer whole")
+    }
+
+    /// A venue the nightly job builds and R2 doesn't carry (not in R2's list) comes from Pages, as
+    /// the final copy: saved fresh, R2 not asked, Overpass not asked; its neighbours too.
+    func testCellR2DoesNotCarryLoadsFromPagesAsFinal() async throws {
+        IndoorMapService.usesManifest = true
+        try writeManifest(#"{"version":1,"cells":{}}"#)
+        CDNStub.respond = { request in
+            request.url?.host == "kovamaps.com"
+                ? .init(body: #"{"landside":true,"generator":"waypoint-site scripts/build_indoor_plans.py","elements":[{"type":"node","id":8,"lat":0,"lon":0,"tags":{"shop":"gift","level":"1"}}]}"#)
+                : .init(status: 503)
+        }
+        let service = makeService()
+        let cell = Cell(row: 240, column: 240)
+        let loaded = await service.load(cell, includesLandside: true)
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(CDNStub.hosts, ["kovamaps.com"])
+        let saved = IndoorMapService.stored(cell)
+        XCTAssertEqual(saved?.features.map(\.id), [8])
+        XCTAssertEqual(saved?.provisional, false)
+        XCTAssertGreaterThan(saved?.expires ?? .distantPast, Date())
+        let neighbour = Cell(row: 240, column: 241)
+        await service.loadNeighboursFromCDN([neighbour])
+        let ids = await service.cachedFeatures(in: [neighbour]).map(\.id)
+        XCTAssertEqual(ids, [8])
+        XCTAssertEqual(CDNStub.hosts, ["kovamaps.com", "kovamaps.com"])
     }
 
     // MARK: Helpers

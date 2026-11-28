@@ -116,10 +116,13 @@ Where a cell comes from, in order:
 
 1. Memory.
 2. The cell's saved snapshot (`Caches/IndoorMaps/<row>_<column>.snapshot`), if current: one file
-   per cell, a metadata line (`{"v":1,"landside":…,"expires":…,"build":…}`) then the Overpass
-   JSON, written atomically, so a relaunch reads exactly what was last drawn. A snapshot from
-   another build is stale. Files from before snapshots (`<row>_<column>[_L].json`) are read only
-   as a stale fallback (the newer of the two).
+   per cell, a metadata line (`{"v":1,"landside":…,"expires":…,"build":…,"provisional":…}`) then
+   the Overpass JSON, written atomically, so a relaunch reads exactly what was last drawn. A
+   snapshot from another build is stale. `provisional` marks a Pages stand-in for an R2 cell, so
+   after a relaunch an upgrade of it still owes R2's copy. Files from before snapshots
+   (`<row>_<column>[_L].json`) are read only as a stale fallback: the `_L` copy when it is at
+   least as new as the plain one, else the plain copy with what only the `_L` copy had (its
+   garages and stations) added. Both are deleted once the cell's snapshot is written.
 3. Bundled in the app: `Resources/IndoorVenues/indoor_<row>_<column>.json`, the core only
    (New York metro and MCO, picked by `Scripts/indoor_bundle_core.py`). Cells the build found
    empty are not files: they are listed in `Resources/IndoorEmptyCells.json`
@@ -128,24 +131,47 @@ Where a cell comes from, in order:
    the core), so at an airport Overpass is still asked for the surroundings.
 4. A stale snapshot (past its 14 days, or saved by another build). It is drawn, offline too,
    while a fresh copy is fetched; each failed refresh is one round of requests, after which the
-   copy stays and is tried again after 60 s (or after the 10-minute cooldown when R2 said 404).
+   copy stays and is tried again after 60 s (or after the 10-minute cooldown when neither CDN
+   has it).
 5. R2: `https://tiles.kovamaps.com/indoor/v1/indoor_<row>_<column>.json`, every cell in
    `IndoorCells/`, published by `supabase/imports/publish_indoor.py` (uploads only changed files,
-   never deletes). A 404 is authoritative: no Pages, and the cell isn't asked about for 10 minutes.
+   never deletes). A 404 means R2 doesn't carry the cell (not asked again for 10 minutes); Pages
+   is asked next.
 6. Pages: `https://kovamaps.com/indoor/indoor_<row>_<column>.json`, built nightly by the
-   `indoor-plans.yml` job in the `waypoint-site` repo with the old query (no landside, no mall
-   outlines, old floor fixes). Builds up to 4 read only this one; keep it. Asked 1.5 s after R2,
-   or at once if R2 fails. Its copy is drawn straight away but is provisional: if R2 answers
-   within the deadline, R2's copy replaces it in memory and on disk; if R2 says 404, the copy is
-   removed before Overpass is asked; if R2 doesn't answer, it is saved already stale (a landside
-   upgrade of it too), so R2 is asked again after 60 s and on the next launch. While provisional,
-   the cell doesn't count as loaded: other callers join its operation. A Pages copy never replaces
-   a real stale copy already on screen.
+   `indoor-plans.yml` job in the `waypoint-site` repo for every venue in the `venues` table, with
+   the app's query (landside included) and the same `indoor_enrich.py` and `indoor_prune.py` as
+   `IndoorCells/` (`indoor-audit.md` sections 11 and 12). It carries venues R2 doesn't (844 cells
+   on 2026-11-28, 370 of them non-empty). Builds up to 4 read only this one; keep it.
+   - For a cell R2 doesn't carry (not in R2's list, or R2's 404) Pages' copy is final: saved
+     fresh, as R2's would be. A 404 there too means no CDN has the cell (not asked again for 6 h),
+     and Overpass is asked.
+   - For a cell R2 carries, Pages is a hedge, asked 1.5 s after R2, or at once if R2 fails or has
+     been slow in the last minute. Its copy is drawn straight away but is a stand-in: if R2 answers
+     within the deadline, R2's copy replaces it in memory and on disk; if R2 says 404, the copy is
+     final after all; if R2 doesn't answer, it is saved already stale and marked provisional (a
+     landside upgrade of it too), so R2 is asked again after 60 s and on the next launch. While a
+     stand-in, the cell doesn't count as loaded: other callers join its operation. A stand-in
+     never replaces a real stale copy already on screen.
 7. Public Overpass servers, as a last resort (they time out under load).
 
 R2 and Pages share one 6 s deadline on a monotonic clock that cancels both requests (a
-trickling response can't outlast it). If both fail, Overpass is asked at once. A neighbour's
-deadline and hedge start only once it has one of the three neighbour slots.
+trickling response can't outlast it). If both fail, Overpass is asked at once. A neighbour takes
+one of the three neighbour slots for its whole CDN work (R2, then its Pages hedge, one request at
+a time), and its deadline starts once it has it. A neighbour doesn't hold its slot for a slow R2:
+once Pages answers it takes the stand-in, and while R2 has been slow (failed, or beaten by the
+hedge, in the last minute) it asks Pages alone. So with R2 down, eight neighbours are drawn from
+Pages in about one hedge delay, not one wave of three per 6 s deadline.
+
+**Airport upgrade.** A cell drawn without the airport's surroundings gets them from Overpass
+(the landside query) once the camera is at an airport. A built cell (R2's, Pages', the bundle's:
+they carry a `generator`) keeps every element it has, pruned and enriched as built, and gains
+only the landside elements (parking, rental cars, taxis, bus and rail stations, pick-up) it
+lacks, so raw OSM never puts back floors and stairs `indoor_prune.py` removed or drops
+`indoor_enrich.py`'s names and store points. An unbuilt base (an Overpass answer) takes
+Overpass's elements over its own. The upgrade is only as current as its base: it keeps the
+base's expiry, any retry owed and its stand-in mark; only a bundled or index base starts a fresh
+14 days. Two failed upgrades leave the cell indoor-only for the session; a pan away (a cancelled
+upgrade) isn't a failure.
 
 **Manifest.** `publish_indoor.py` uploads `indoor/v1/index.json` last
 (`{"version": 1, "cells": {"row_column": hasElements}}`), built from what is on R2 (including
@@ -153,11 +179,21 @@ cells kept there that the checkout no longer has). The app reads it from disk, f
 once a day in the background, and never asks R2 about a cell missing from it; an empty cell is not
 fetched as a neighbour. Another version is ignored. Past its 24 hours (a refresh failed or is
 still running) it says nothing: every cell is asked, and it never confirms an empty-cell check.
-When a refresh answers a cell around the camera differently, that cell is loaded again. Without
-a manifest, each cell is asked and 404s are remembered for 10 minutes.
+When a refresh answers a cell around the camera differently, that cell is loaded again. A cell
+drawn empty (the index's answer, or an empty download) that the current manifest lists as having
+something is fetched at once, once per manifest (R2's edge may still serve the old empty copy for
+its day of `max-age`), instead of after the rest of its 30 or 14 days. Without a manifest, each
+cell is asked and 404s are remembered for 10 minutes.
+
+Two publishes at once can't leave the list out of step with R2: `publish_indoor.py` builds it
+from a listing of R2 taken after its uploads and writes it with a conditional PUT (If-Match on
+the `index.json` it read just before listing, If-None-Match when there was none); if another
+publish wrote it meanwhile, it lists again (up to 5 times, then stops with a message). Cells whose
+bytes it doesn't know (another run's) are read back to see if they're empty. Tests:
+`python3 -m unittest supabase/imports/test_publish_indoor.py`.
 
 **Empty-cell recheck.** An indexed empty cell is drawn empty at once, then checked against R2
-(R2 only) 30 days after the later of its last check (`Caches/IndoorMapsChecked/row_column`, kept
+(R2, then Pages only if R2 doesn't carry the cell) 30 days after the later of its last check (`Caches/IndoorMapsChecked/row_column`, kept
 apart from the saved cells) and the index's `built` date, so a fresh install doesn't ask about
 every cell. Checked on every visit, not just the first. A hit with elements replaces the index
 answer (keeping its landside flag); a 404 or empty copy records the check; a failure or a
@@ -165,8 +201,14 @@ cancelled request leaves it due (retried after 60 s).
 
 **One operation per cell.** Every fetch of a cell (camera, neighbour, recheck) runs as one shared
 operation registered before anything suspends; endpoint requests only return data, and the
-operation saves and draws its winner once, so memory and disk always match. Waiting is
-cancellable; an operation nobody waits for any more is cancelled and leaves the registry.
+operation saves and draws its winner once, so memory and disk always match. Only the cell's
+registered, uncancelled operation lands anything: one abandoned (the camera moved on) or shut
+down never saves over its replacement, and its stand-in, if drawn, is left for the next operation
+to replace. Waiting is cancellable; an operation nobody waits for any more is cancelled after a
+1 s grace and leaves the registry, so a drag back and forth over a cell edge, or a pan onto a
+neighbour still loading, rejoins the download instead of starting another. Cancelled work is never
+counted as a failure. `shutdown` cancels and waits for every operation, registered or winding
+down, and nothing starts after it.
 Settling again in the same cell re-checks it (a copy gone stale, a recheck come due), joining any
 operation already running.
 
@@ -181,7 +223,12 @@ disk or bundle, then from the CDN only (never Overpass), at most 3 requests at a
 whole service; neighbour work nothing waits for any more (the camera moved on) is cancelled.
 Each cell is drawn as it lands, in one coalesced redraw that is dropped if the camera has moved
 to another cell, so a ready neighbour shows while the centre is still loading.
-A failed load is not cached, and is retried up to 3 times with a growing pause.
+A failed load is not cached. With nothing drawn, the cell isn't asked again until a growing
+back-off ends (2 s, 5 s, 20 s, then 60 s; a neighbour's CDN failure holds back the CDN only, and the
+camera's own load then goes straight to Overpass), however often the camera moves: a drag sends a
+camera every 0.3 s, and `load` answers at once meanwhile. With a copy drawn, a failed refresh is
+retried after 60 s. Settling again in the same cell also refreshes neighbours gone stale while the
+centre is current.
 
 ### Cell JSON format
 
