@@ -1,3 +1,4 @@
+import CoreLocation
 import SwiftUI
 
 /// Bounds come from the caller so Settings never needs to own or move the map camera.
@@ -42,7 +43,9 @@ struct OfflineMapsSection: View {
                     .confirmationDialog("Download this map area?",
                                         isPresented: Binding(get: { pendingDownload != nil }, set: { if !$0 { pendingDownload = nil } }),
                                         titleVisibility: .visible, presenting: pendingDownload) { bounds in
-                        Button("Download") { Task { await service.download(name: "Current area", bounds: bounds) } }
+                        Button("Download") {
+                            Task { await service.download(name: await Self.areaName(for: bounds), bounds: bounds) }
+                        }
                         Button("Cancel", role: .cancel) {}
                     } message: { bounds in
                         Text(OfflineMapsService.estimate(for: bounds)
@@ -60,5 +63,22 @@ struct OfflineMapsSection: View {
         .navigationTitle("Offline Maps")
         .navigationBarTitleDisplayMode(.inline)
         .task { await service.refresh() }
+    }
+
+    /// A name a person can tell one download from another by: the town or district at the
+    /// middle of the area that's actually downloaded, as Apple Maps names its offline maps.
+    /// Offline or with no answer, the date and the area's middle in coordinates.
+    static func areaName(for bounds: OfflineMapBounds) async -> String {
+        let box = bounds.clamped
+        let middle = CLLocation(latitude: (box.south + box.north) / 2,
+                                longitude: OfflineMapBounds.longitude((box.west + box.east) / 2))
+        if let place = try? await CLGeocoder().reverseGeocodeLocation(middle).first,
+           let name = place.locality ?? place.subAdministrativeArea ?? place.administrativeArea ?? place.country {
+            if let area = place.subLocality, area != name { return "\(area), \(name)" }
+            return name
+        }
+        let latitude = middle.coordinate.latitude.formatted(.number.precision(.fractionLength(2)))
+        let longitude = middle.coordinate.longitude.formatted(.number.precision(.fractionLength(2)))
+        return "Area near \(latitude)°, \(longitude)°"
     }
 }

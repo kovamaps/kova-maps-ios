@@ -12,12 +12,21 @@ final class VoiceGuidanceService {
     var isMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey) {
         didSet {
             if isMuted { synthesizer.stopSpeaking(at: .immediate) }
+            // The speaker button during a trip is that trip's choice: not undone by the reread.
+            if NavigationViewModel.shared.isActive { trip = NavigationViewModel.shared.tripGeneration }
         }
     }
 
     func resetToPreference() {
         isMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
+        trip = NavigationViewModel.shared.tripGeneration
     }
+
+    /// The trip the mute state was last taken from the setting for. A new trip's first prompt
+    /// reads the setting again, whichever screen started it: CarPlay's start announced the first
+    /// step before the phone's trip observer had reset its voice, so a Voice Guidance change
+    /// made in Settings with the car connected was missed for the whole trip.
+    @ObservationIgnored private var trip: Int?
 
     private let synthesizer = AVSpeechSynthesizer()
     @ObservationIgnored private let speechDelegate = SpeechDelegate()
@@ -44,6 +53,7 @@ final class VoiceGuidanceService {
     func speak(_ text: String, isAlert: Bool = false) {
         // Switched off from Kova Tower: nothing is spoken; the banner and the map carry on.
         guard RemoteFlags.allows(.voiceGuidance) else { return }
+        if NavigationViewModel.shared.isActive, trip != NavigationViewModel.shared.tripGeneration { resetToPreference() }
         let speaks = !isMuted && (!alertsOnly || isAlert)
         // A Settings voice sample never talks over a real prompt, muted or not.
         VoicePreview.cutOff(handingOver: speaks)
