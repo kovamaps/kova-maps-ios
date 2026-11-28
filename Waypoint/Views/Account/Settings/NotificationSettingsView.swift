@@ -70,7 +70,7 @@ struct NotificationSettingsView: View {
         case .denied:
             "Notifications are off for Kova Maps in iOS Settings, so the switch below can't take effect until they're allowed there."
         case .notDetermined:
-            "Allow notifications above for Next Turn in Background to work. Kova Maps only notifies on a trip; nothing is sent from a server."
+            "Allow notifications above for Turns and Alerts in Background to work. Kova Maps only notifies on a trip; nothing is sent from a server."
         case nil where isUnavailable:
             "iOS hasn't said whether Kova Maps may notify. You can check in iOS Settings."
         default:
