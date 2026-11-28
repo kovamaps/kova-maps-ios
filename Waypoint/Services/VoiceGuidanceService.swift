@@ -44,6 +44,13 @@ final class VoiceGuidanceService {
             Task { @MainActor in self?.releaseSessionIfIdle() }
         }
         synthesizer.delegate = speechDelegate
+        // Made mid-trip (CarPlay reconnecting, the phone's map opened for the first time): it
+        // takes over the trip's mute as it stands (`CarScreen.isVoiceMuted`, kept in step by
+        // both screens), not the setting, and that trip counts as already read.
+        if NavigationViewModel.shared.isActive {
+            isMuted = CarScreen.shared.isVoiceMuted
+            trip = NavigationViewModel.shared.tripGeneration
+        }
     }
 
     func stop() {

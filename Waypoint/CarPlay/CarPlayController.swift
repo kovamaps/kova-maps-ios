@@ -239,8 +239,10 @@ final class CarPlayController: NSObject {
             let mute = CPBarButton(image: UIImage(systemName: CarScreen.shared.isVoiceMuted
                                                   ? "speaker.slash.fill" : "speaker.wave.2.fill")!) { [weak self] _ in
                 // The trip's one mute state, kept in step with the phone's voice (MapScreen), so
-                // the tap flips what is heard whichever screen owns the voice.
+                // the tap flips what is heard whichever screen owns the voice. The car's own voice
+                // is set at once, not after the observer runs, so no prompt slips between.
                 CarScreen.shared.isVoiceMuted.toggle()
+                self?.voice.isMuted = CarScreen.shared.isVoiceMuted
             }
             // Zoom as on Apple's car map: on top of the automatic zoom, kept for the trip.
             mapTemplate.mapButtons = [overview, zoomIn, zoomOut]
