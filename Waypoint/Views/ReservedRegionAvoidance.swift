@@ -260,13 +260,11 @@ private struct ReadableListWidth: ViewModifier {
     @State private var width: CGFloat = 0
 
     func body(content: Content) -> some View {
-        Group {
-            if let margin = readableListMargin(forWidth: width) {
-                content.contentMargins(.horizontal, margin, for: .scrollContent)
-            } else {
-                content
-            }
-        }
+        // One modifier whatever the width, so crossing 700pt (a rotation) keeps the list's
+        // identity, scroll position and state. Safe-area padding of 0 changes nothing, and
+        // the list keeps its own row margins inside the column.
+        content
+            .safeAreaPadding(.horizontal, readableListMargin(forWidth: width) ?? 0)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
