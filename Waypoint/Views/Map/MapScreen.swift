@@ -1293,6 +1293,7 @@ struct MapScreen: View {
                 ? screenHeight * sheetCoveredFraction + 8
                 : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8),
             ornamentLeadingInset: ornamentLeadingInset,
+            navigationOrnamentBottom: isWideLayout ? 8 : nil,
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
             onBearingChange: { bearing in

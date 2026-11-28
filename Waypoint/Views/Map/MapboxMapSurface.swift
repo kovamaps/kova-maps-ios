@@ -170,6 +170,9 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// How far right of the leading edge the credits start, past a card docked down that edge,
     /// so the wordmark and (i) are never underneath it.
     var ornamentLeadingInset: CGFloat = 0
+    /// During a trip, the credits' height above the bottom edge when the trip bar doesn't span
+    /// the window (iPhone Duo open). Nil rides them just above a full-width trip bar.
+    var navigationOrnamentBottom: CGFloat? = nil
     /// Satellite imagery failed to load (e.g. the account can't fetch raster tiles), so the
     /// "satellite" map is really a blank base with labels. Lets the screen say so.
     var onImageryUnavailable: () -> Void = {}
@@ -795,10 +798,14 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             // safe area is the status column down the right side, which only occupies the top,
             // and it left the wordmark ~110pt in from an empty corner.
             // Leave room for the 44-point attribution button and its full tap target.
+            // With the trip bar in the bottom-left corner (iPhone Duo open), the bottom-right
+            // corner is empty; riding at the trip bar's height put the wordmark under the
+            // report button in the middle of the right edge.
+            let logoY = navigationOrnamentBottom ?? bottomCoverage - 22
             options.logo.position = .bottomRight
-            options.logo.margins = CGPoint(x: MapOrnamentLayout.ornamentMargin(54, statusColumn: trailing), y: bottomCoverage - 22)
+            options.logo.margins = CGPoint(x: MapOrnamentLayout.ornamentMargin(54, statusColumn: trailing), y: logoY)
             options.attributionButton.position = .bottomRight
-            options.attributionButton.margins = CGPoint(x: MapOrnamentLayout.ornamentMargin(8, statusColumn: trailing), y: bottomCoverage - 24)
+            options.attributionButton.margins = CGPoint(x: MapOrnamentLayout.ornamentMargin(8, statusColumn: trailing), y: logoY - 2)
         } else {
             // Bottom left, just above the tab bar or card. The wordmark and (i) are required by
             // Mapbox's terms, so they stay visible.

@@ -5,6 +5,7 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- iPhone Duo, open: during a trip the Mapbox wordmark and (i) sit in the empty bottom-right corner instead of halfway up the right edge under the report button (built; not yet checked on the simulator).
 - iPhone Duo, open: the category chips stop short of the clock instead of running under it, and the search pill no longer touches the top edge in landscape.
 - iPhone Duo, open: the Mapbox wordmark and (i) move past the search page or a docked place card instead of hiding under it.
 - iPhone Duo, open: a route fitted on the map stays clear of the place card docked down the left side.
