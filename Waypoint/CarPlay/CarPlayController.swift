@@ -712,11 +712,10 @@ final class CarPlayController: NSObject {
         shownLanes = (step, signature)
         // The same lanes as data, for the instrument cluster and head-up display. The car
         // screen itself still shows the image row: CarPlay draws lane guidance only as metadata.
+        // Not linked to the turn card: that link is unowned and can't be cleared, so a card
+        // outliving its lanes would point at freed memory. The current guidance carries it.
         let guidance = image == nil ? nil : lanes.flatMap { CarLaneStrip.guidance(for: $0) }
-        if let guidance {
-            session.add([guidance])
-            base.linkedLaneGuidance = guidance
-        }
+        if let guidance { session.add([guidance]) }
         session.currentLaneGuidance = guidance
         let wanted: [CPManeuver]
         if let image {
@@ -1151,6 +1150,7 @@ final class CarPlayController: NSObject {
     /// The trip used to end the instant the car was within 30 m, and the screen went back to
     /// a bare map before the driver had seen where the place was.
     private func showArrival(in session: CPNavigationSession) {
+        session.currentLaneGuidance = nil
         let name = navigation.destinationName.isEmpty ? "your destination" : navigation.destinationName
         let card = CPManeuver()
         card.instructionVariants = ["Arrived at \(name)", "Arrived"]
@@ -1268,6 +1268,10 @@ final class CarPlayController: NSObject {
 // MARK: - CPMapTemplateDelegate
 
 extension CarPlayController: CPMapTemplateDelegate {
+    /// Opts in to sharing the trip's maneuvers and lane guidance with the car's instrument
+    /// cluster and head-up display, where the car supports it.
+    nonisolated func mapTemplateShouldProvideNavigationMetadata(_ mapTemplate: CPMapTemplate) -> Bool { true }
+
     /// Lane rows show as their arrows alone, full width, under the turn card.
     nonisolated func mapTemplate(_ mapTemplate: CPMapTemplate, displayStyleFor maneuver: CPManeuver) -> CPManeuverDisplayStyle {
         let id = ObjectIdentifier(maneuver)

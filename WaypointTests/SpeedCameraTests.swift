@@ -542,3 +542,36 @@ final class OfficialCameraTests: XCTestCase {
         XCTAssertNil(SpeedCameraService.parseOfficial(Data("{}".utf8)))
     }
 }
+
+final class OfficialCameraMergeTests: XCTestCase {
+    private func camera(_ lat: Double, heading: Double?, type: SpeedCamera.CameraType = .redLight) -> SpeedCamera {
+        SpeedCamera(id: UUID(), coordinate: .init(latitude: lat, longitude: -77.0), headingDegrees: heading ?? 0,
+                    beamAngle: heading == nil ? 360 : 60, rangeMeters: 60, type: type)
+    }
+
+    /// Opposite approaches of one junction are two cameras, not one.
+    func testOppositeApproachesAreBothKept() {
+        let osm = camera(38.9, heading: 0)
+        let agency = camera(38.90005, heading: 180)
+        XCTAssertEqual(SpeedCameraService.addingOfficial([agency], to: [osm]).count, 2)
+    }
+
+    /// The same approach is one camera, the agency's.
+    func testSameApproachKeepsTheAgencyCamera() {
+        let osm = camera(38.9, heading: 10)
+        let agency = camera(38.90005, heading: 0)
+        XCTAssertEqual(SpeedCameraService.addingOfficial([agency], to: [osm]).map(\.id), [agency.id])
+    }
+
+    /// An agency row with no direction never turns a directional OSM alert into an all-round one.
+    func testDirectionlessAgencyRowKeepsTheDirectionalOSMCamera() {
+        let osm = camera(38.9, heading: 90)
+        let agency = camera(38.90005, heading: nil)
+        XCTAssertEqual(SpeedCameraService.addingOfficial([agency], to: [osm]).map(\.id), [osm.id])
+    }
+
+    func testStableIDIsStable() {
+        XCTAssertEqual(SpeedCameraService.stableID(officialID: "dc:1"), SpeedCameraService.stableID(officialID: "dc:1"))
+        XCTAssertNotEqual(SpeedCameraService.stableID(officialID: "dc:1"), SpeedCameraService.stableID(officialID: "dc:2"))
+    }
+}
