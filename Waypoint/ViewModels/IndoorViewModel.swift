@@ -73,6 +73,21 @@ final class IndoorViewModel {
     private var loadGeneration = 0
     private var venueID: Int64?
     private var venueBoundary: [CLLocationCoordinate2D] = []
+
+    /// The outline of the floor plan on screen, for the venues' tap targets
+    /// (`VenueTapTargets.planShown`); nil with no plan of ours drawn.
+    var shownPlanOutline: [CLLocationCoordinate2D]? {
+        venueID != nil && drawsOwnFloorPlan && venueBoundary.count >= 4 ? venueBoundary : nil
+    }
+
+    /// A venue's outline from what is stored for its cell and the ones around it (bundled or
+    /// already on disk; never the network), for its tap target (`VenueTapTargets`).
+    func storedOutline(for venue: KnownVenue) async -> VenueTapTargets.Outline? {
+        let cell = IndoorMapService.Cell(venue.center)
+        let cells = [cell] + IndoorMapService.neighbours(of: cell)
+        let features = await service.storedFeatures(in: cells)
+        return await Task.detached(priority: .utility) { VenueTapTargets.outline(for: venue, in: features) }.value
+    }
     private var latestCenter: CLLocationCoordinate2D?
 
     /// True while there's a venue under the camera worth drawing.

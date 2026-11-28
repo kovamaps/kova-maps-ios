@@ -111,4 +111,29 @@ final class PlaceMatchingTests: XCTestCase {
         XCTAssertFalse(GooglePlacesService.resolved(found, matches: "Union Square Cafe", near: tapped))
         XCTAssertFalse(GooglePlacesService.shareAWord("Union Square Park", "Union Square Station"))
     }
+
+    /// "Bar" is a whole word in no part of "Barclays Center".
+    func testAShortNameInsideAWordIsNoMatch() throws {
+        XCTAssertFalse(GooglePlacesService.namesAgree("Bar", "Barclays Center"))
+        let found = try place(named: "Barclays Center", at: north(of: tapped, metres: 30))
+        XCTAssertFalse(GooglePlacesService.resolved(found, matches: "Bar", near: tapped))
+        XCTAssertFalse(GooglePlacesService.namesAgree("Cafe Mo", "Cafe Mozart"))
+    }
+
+    func testWholeWordsInOrderAgree() {
+        XCTAssertTrue(GooglePlacesService.namesAgree("Dunkin'", "Dunkin Donuts"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("Joe's Pizza", "Joes Pizza"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("McDonald's", "McDonalds"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("7-Eleven", "7 Eleven"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("Brooklyn Museum", "The Brooklyn Museum"))
+        XCTAssertFalse(GooglePlacesService.namesAgree("Pizza Joe's", "Joe's Pizza"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("一蘭", "一蘭 新宿店"))
+        XCTAssertTrue(GooglePlacesService.namesAgree("一蘭", "一蘭新宿店"))
+    }
+
+    /// With no location, one shared word is no evidence ("Joe's Pizza" is not "Joe's Shanghai").
+    func testALocationlessResultNeedsTheWholeName() throws {
+        XCTAssertFalse(GooglePlacesService.resolved(try place(named: "Joe's Shanghai", at: nil), matches: "Joe's Pizza", near: tapped))
+        XCTAssertTrue(GooglePlacesService.resolved(try place(named: "Joe's Pizza Broadway", at: nil), matches: "Joe's Pizza", near: tapped))
+    }
 }

@@ -206,6 +206,21 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertTrue(content.places.isEmpty)
     }
 
+    /// A unit mapped on two floors with a different store on each: a tap on the floor shown
+    /// opens that floor's store, and a floor with none opens nothing.
+    func testAUnitTapOpensOnlyTheStoreOnTheFloorShown() {
+        let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0, 1, 2])
+        let content = IndoorPlanLayers.content(
+            features: [room],
+            pois: [place("Zara", .shop, at: 40.0001, -72.9999, level: 0), place("Apple", .shop, at: 40.0001, -72.9999, level: 1)],
+            isAirport: false, isDark: false, key: "k", prefix: "p")
+        let properties = shape(content, 1)?.properties ?? [:]
+        XCTAssertEqual(IndoorPlanLayers.unitPlace(in: properties, level: 0), "Zara")
+        XCTAssertEqual(IndoorPlanLayers.unitPlace(in: properties, level: 1), "Apple")
+        XCTAssertNil(IndoorPlanLayers.unitPlace(in: properties, level: 2), "no store on this floor: nothing")
+        XCTAssertNil(IndoorPlanLayers.unitPlace(in: properties, level: nil))
+    }
+
     func testAStoreBeatsARestroomPinForItsUnitsTint() {
         let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
         let (_, primary) = IndoorPlanLayers.placesInUnits(

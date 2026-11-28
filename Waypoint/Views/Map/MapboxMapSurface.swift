@@ -258,9 +258,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// About 10pt of slack around a place's icon.
     static var placeTapRadius: CGFloat { 10 }
 
-    /// The venue's own card, from its outline outside the plan (the target layer is only drawn
-    /// below `MapboxTapSelection.venueTapMaxZoom`), whatever card is up. Inside the plan, a tap
-    /// is the floor's (`IndoorPlanLayers`' unit taps).
+    /// The venue's own card, from its target (`VenueTapTargets`), whatever card is up. Inside
+    /// a plan, a tap is the floor's (`IndoorPlanLayers`' unit taps).
     private func selectVenue(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
         guard let item = MapboxTapSelection.venueItem(properties: feature.properties, geometry: feature.geometry)
         else { return false }
@@ -354,11 +353,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 onSelectPlace(item)
                 return true
             }
-            // Our venue's outline, from afar: the mall or station itself. Places, dots, gates and
-            // the "Look Inside" badge lie above it and are hit first; once the floor is drawn it
-            // takes no taps (`IndoorPlanLayers`' venue target). (The mall-places set,
-            // `IndoorViewModel.venuePrefix`, draws no outline.)
-            TapInteraction(.layer("\(IndoorViewModel.planPrefix)-venue-target"), action: selectVenue)
+            // A venue itself, the mall or station, from zoom 14 (`VenueTapTargets`). The floor
+            // plan, places, dots, gates and the "Look Inside" badge lie above it and are hit
+            // first; a venue with a plan hands its taps to it as it comes in.
+            TapInteraction(.layer(VenueTapTargets.plannedLayerID), action: selectVenue)
+            TapInteraction(.layer(VenueTapTargets.unplannedLayerID), action: selectVenue)
             // A building: Standard gives it no name, so its card is its address, as Apple's is.
             // Not over another card, nor on a trip or a route preview (`buildingOpens`).
             TapInteraction(.standardBuildings) { building, context in

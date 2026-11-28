@@ -40,7 +40,8 @@ private final class FakePhotoBackend: @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private var _places = 0, _downloads = 0, _reserved = 0, _released = 0, _quotaReports = 0
+    private var _places = 0, _downloads = 0, _reserved = 0, _released = 0, _quotaReports = 0, _keyRejections = 0
+    private var _reconnects = 0
     private var cache: [URL: UIImage] = [:]
     private var placesAnswers: [Answer] = []
     private var downloadAnswers: [Answer] = []
@@ -56,6 +57,9 @@ private final class FakePhotoBackend: @unchecked Sendable {
     var reserved: Int { lock.withLock { _reserved } }
     var released: Int { lock.withLock { _released } }
     var quotaReports: Int { lock.withLock { _quotaReports } }
+    var keyRejections: Int { lock.withLock { _keyRejections } }
+    /// The phone came back online.
+    func reconnect() { lock.withLock { _reconnects += 1 } }
 
     /// Answers in order; the last one repeats.
     func answerPlaces(_ answers: Answer...) { lock.withLock { placesAnswers = answers } }
@@ -101,6 +105,8 @@ private final class FakePhotoBackend: @unchecked Sendable {
             release: { [self] _ in lock.withLock { _released += 1 } },
             isOffline: { [self] in lock.withLock { offline } },
             reportQuotaExceeded: { [self] in lock.withLock { _quotaReports += 1 } },
+            reportKeyRejected: { [self] in lock.withLock { _keyRejections += 1 } },
+            reconnects: { [self] in lock.withLock { _reconnects } },
             cachedImage: { [self] url in lock.withLock { cache[url] } },
             generation: { 0 },
             store: { [self] _, image, url, _ in
@@ -124,6 +130,15 @@ final class GooglePhotoRetryTests: XCTestCase {
     private func isUncertain(_ outcome: GooglePhotoLoader.Outcome) -> Bool {
         if case .uncertain = outcome { return true }
         return false
+    }
+
+    private func waitsForReconnect(_ outcome: GooglePhotoLoader.Outcome) -> Bool {
+        if case .retryOnReconnect = outcome { return true }
+        return false
+    }
+
+    private func photo(_ name: String) -> URL {
+        URL(string: "https://places.googleapis.com/v1/places/x/photos/\(name)/media?maxWidthPx=400")!
     }
 
     // MARK: Requests
@@ -230,24 +245,31 @@ final class GooglePhotoRetryTests: XCTestCase {
         }
     }
 
-    func testA403RestsButIsNotRememberedForTheSession() async {
+    func testARefusedKeyIsOnePauseAtTheGateForEveryPhoto() async {
         let backend = FakePhotoBackend()
         backend.answerPlaces(.ok(Data(), 403), .ok(FakePhotoBackend.uriJSON, 200))
         let fetcher = GooglePhotoFetcher(backend.dependencies)
-        do {
-            let outcome = await fetcher.load(url)
-            XCTAssertTrue(isUncertain(outcome))
-        }
-        do {
-            let outcome = await fetcher.load(url)
-            XCTAssertTrue(isUncertain(outcome))
-        }
+        guard case .gated = await fetcher.load(url) else { return XCTFail("expected gated") }
+        XCTAssertEqual(backend.keyRejections, 1, "reported once, to the gate")
+        // The gate now holds every photo, this one and the next, without the network.
+        backend.gateOpen = false
+        guard case .gated = await fetcher.load(photo("other")) else { return XCTFail("expected gated") }
+        guard case .gated = await fetcher.load(url) else { return XCTFail("expected gated") }
         XCTAssertEqual(backend.places, 1)
-        backend.advance(GooglePhotoFetcher.placesCooldown + 1)
+        // Not remembered against the photo: once the pause ends, it loads.
+        backend.gateOpen = true
         do {
             let outcome = await fetcher.load(url)
-            XCTAssertTrue(isImage(outcome), "the key's trouble is fixed without the app knowing")
+            XCTAssertTrue(isImage(outcome))
         }
+    }
+
+    func testA401IsAKeyRefusalToo() async {
+        let backend = FakePhotoBackend()
+        backend.answerPlaces(.ok(Data(), 401))
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        guard case .gated = await fetcher.load(url) else { return XCTFail("expected gated") }
+        XCTAssertEqual(backend.keyRejections, 1)
     }
 
     func testA400IsFinal() async {
@@ -336,7 +358,7 @@ final class GooglePhotoRetryTests: XCTestCase {
         XCTAssertEqual(backend.reserved, 1)
     }
 
-    func testDownloadTimeoutsAreBoundedAndKeepTheAddress() async {
+    func testUsedUpDownloadsWaitForAReconnectThenRetryForFree() async {
         let backend = FakePhotoBackend()
         backend.answerDownloads(.fail(URLError(.timedOut)), .fail(URLError(.timedOut)), .fail(URLError(.timedOut)),
                                 .ok(FakePhotoBackend.png, 200))
@@ -346,25 +368,44 @@ final class GooglePhotoRetryTests: XCTestCase {
         }
         do {
             let outcome = await fetcher.load(url)
-            XCTAssertTrue(isUncertain(outcome), "used up: rests")
+            XCTAssertTrue(waitsForReconnect(outcome), "used up: waits for the signal to come back")
         }
+        // The card reopened, still on the same failing network: nothing is sent.
         do {
             let outcome = await fetcher.load(url)
-            XCTAssertTrue(isUncertain(outcome))
+            XCTAssertTrue(waitsForReconnect(outcome))
         }
         XCTAssertEqual(backend.downloads, GooglePhotoFetcher.downloadAttempts)
-        backend.advance(GooglePhotoFetcher.placesCooldown + 1)
+        // The signal returns: the kept address is downloaded again, for free.
+        backend.reconnect()
         do {
             let outcome = await fetcher.load(url)
             XCTAssertTrue(isImage(outcome))
         }
         XCTAssertEqual(backend.places, 1, "never asked Places again")
+        XCTAssertEqual(backend.reserved, 1)
+    }
+
+    func testUsedUpDownloadsAlsoTryAgainAfterTheCooldown() async {
+        let backend = FakePhotoBackend()
+        backend.answerDownloads(.ok(Data(), 503), .ok(Data(), 503), .ok(Data(), 503), .ok(FakePhotoBackend.png, 200))
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        for _ in 0..<GooglePhotoFetcher.downloadAttempts { _ = await fetcher.load(url) }
+        backend.advance(GooglePhotoFetcher.placesCooldown + 1)
+        do {
+            let outcome = await fetcher.load(url)
+            XCTAssertTrue(isImage(outcome))
+        }
+        XCTAssertEqual(backend.places, 1)
     }
 
     func testAnExpiredAddressIsRefreshedFromPlaces() async {
         let backend = FakePhotoBackend()
-        backend.answerDownloads(.ok(Data(), 403), .ok(FakePhotoBackend.png, 200))
+        backend.answerDownloads(.ok(Data(), 503), .ok(Data(), 403), .ok(FakePhotoBackend.png, 200))
         let fetcher = GooglePhotoFetcher(backend.dependencies)
+        guard case .retryable = await fetcher.load(url) else { return XCTFail("expected retryable") }
+        // Long enough later that a refusal means the address expired.
+        backend.advance(GooglePhotoFetcher.minimumAddressAge + 1)
         do {
             let outcome = await fetcher.load(url)
             XCTAssertTrue(isUncertain(outcome))
@@ -374,6 +415,72 @@ final class GooglePhotoRetryTests: XCTestCase {
             XCTAssertTrue(isImage(outcome))
         }
         XCTAssertEqual(backend.places, 2)
+    }
+
+    func testAFreshAddressRefusedIsTheNetworkNotExpiry() async {
+        // A network that blocks Google's image server answers 403 at once: buying a new address
+        // each time the photo reappears would be refused just the same.
+        let backend = FakePhotoBackend()
+        backend.answerDownloads(.ok(Data(), 403))
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        for _ in 0..<6 { _ = await fetcher.load(url) }
+        XCTAssertEqual(backend.places, 1)
+        XCTAssertEqual(backend.downloads, GooglePhotoFetcher.downloadAttempts)
+    }
+
+    func testAPhotoBuysAtMostTwoAddressesASession() async {
+        let backend = FakePhotoBackend()
+        backend.answerDownloads(.ok(Data(), 503), .ok(Data(), 403), .ok(Data(), 503), .ok(Data(), 403))
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        for _ in 0..<2 {
+            _ = await fetcher.load(url)                                  // 503: kept
+            backend.advance(GooglePhotoFetcher.minimumAddressAge + 1)
+            _ = await fetcher.load(url)                                  // 403, old: expired
+        }
+        XCTAssertEqual(backend.places, GooglePhotoFetcher.maxPlacesAsks)
+        backend.advance(3600)
+        backend.reconnect()
+        do {
+            let outcome = await fetcher.load(url)
+            XCTAssertTrue(isUncertain(outcome))
+        }
+        XCTAssertEqual(backend.places, GooglePhotoFetcher.maxPlacesAsks, "reopening buys nothing more")
+    }
+
+    func testABlockedImageHostStopsNewPhotosBuyingAddresses() async {
+        let backend = FakePhotoBackend()
+        backend.answerDownloads(.fail(URLError(.cannotConnectToHost)))
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        for index in 0..<GooglePhotoFetcher.hostFailureLimit {
+            guard case .retryable = await fetcher.load(photo("p\(index)")) else { return XCTFail("expected retryable") }
+        }
+        XCTAssertEqual(backend.places, GooglePhotoFetcher.hostFailureLimit)
+        // Another photo appears: no address is bought that couldn't be downloaded.
+        do {
+            let outcome = await fetcher.load(photo("next"))
+            XCTAssertTrue(waitsForReconnect(outcome))
+        }
+        XCTAssertEqual(backend.places, GooglePhotoFetcher.hostFailureLimit)
+        // A reconnect lifts it.
+        backend.answerDownloads(.ok(FakePhotoBackend.png, 200))
+        backend.reconnect()
+        do {
+            let outcome = await fetcher.load(photo("next"))
+            XCTAssertTrue(isImage(outcome))
+        }
+        XCTAssertEqual(backend.places, GooglePhotoFetcher.hostFailureLimit + 1)
+    }
+
+    func testADownloadThatWorksClearsTheHostCount() async {
+        let backend = FakePhotoBackend()
+        backend.answerDownloads(.ok(Data(), 503), .ok(Data(), 503), .ok(FakePhotoBackend.png, 200), .ok(Data(), 503))
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        _ = await fetcher.load(photo("a"))
+        _ = await fetcher.load(photo("b"))
+        _ = await fetcher.load(photo("a"))      // works
+        _ = await fetcher.load(photo("c"))      // one failure since: no pause
+        guard case .retryable = await fetcher.load(photo("d")) else { return XCTFail("expected an ordinary failure") }
+        XCTAssertEqual(backend.places, 4)
     }
 
     func testBytesThatAreNotAnImageAreFinal() async {
@@ -459,6 +566,31 @@ final class GooglePhotoRetryTests: XCTestCase {
         XCTAssertTrue(retry.isWaiting, "past the cap it still waits for a reconnect")
     }
 
+    func testAHostThatWontAnswerWaitsForAReconnectOnly() {
+        var retry = GooglePhotoRetry()
+        retry.show(a)
+        XCTAssertEqual(retry.finished(.retryOnReconnect, for: retry.ticket, startedAt: 0, reconnects: 0, connected: true), .none,
+                       "no timer: it would fail the same way")
+        XCTAssertTrue(retry.isWaiting)
+        XCTAssertEqual(retry.reconnected(reconnects: 1, connected: true), .retryNow)
+        // A reconnect during the load counts too.
+        retry.show(b)
+        XCTAssertEqual(retry.finished(.retryOnReconnect, for: retry.ticket, startedAt: 2, reconnects: 3, connected: true), .retryNow)
+    }
+
+    func testATimerSetBeforeAReconnectDoesNotFireEarly() {
+        var retry = GooglePhotoRetry()
+        retry.show(a)
+        XCTAssertEqual(retry.finished(.retryable, for: retry.ticket, startedAt: 0, reconnects: 0, connected: true), .retryAfterDelay)
+        let first = retry.timer
+        // The phone reconnects before the timer goes off: retried now, and fails again.
+        XCTAssertEqual(retry.reconnected(reconnects: 1, connected: true), .retryNow)
+        XCTAssertEqual(retry.finished(.retryable, for: retry.ticket, startedAt: 1, reconnects: 1, connected: true), .retryAfterDelay)
+        let second = retry.timer
+        XCTAssertFalse(retry.timerFires(first), "the first timer would fire early on the new failure's clock")
+        XCTAssertTrue(retry.timerFires(second))
+    }
+
     func testOnlyARetryableFailureIsRetried() {
         for outcome: GooglePhotoLoader.Outcome in [.uncertain, .gated, .unavailable, .image(UIImage())] {
             var retry = GooglePhotoRetry()
@@ -475,5 +607,26 @@ final class GooglePhotoRetryTests: XCTestCase {
         _ = retry.finished(.retryable, for: retry.ticket, startedAt: 0, reconnects: 0, connected: true)
         retry.show(b)
         XCTAssertEqual(retry.finished(.retryable, for: retry.ticket, startedAt: 0, reconnects: 0, connected: true), .retryAfterDelay)
+    }
+}
+
+final class GoogleKeyPauseTests: XCTestCase {
+    func testARefusedKeyPausesTheWholeAPIForAWhile() {
+        defer { GoogleCallGate.clearPause(.routes) }
+        XCTAssertTrue(GoogleCallGate.isKeyError(status: 401))
+        XCTAssertTrue(GoogleCallGate.isKeyError(status: 403))
+        XCTAssertFalse(GoogleCallGate.isKeyError(status: 404))
+        let now = Date()
+        GoogleCallGate.reportKeyRejected(.routes, now: now)
+        XCTAssertTrue(GoogleCallGate.isPaused(.routes, now: now.addingTimeInterval(60)))
+        XCTAssertFalse(GoogleCallGate.isPaused(.routes, now: now.addingTimeInterval(GoogleCallGate.keyBackoff + 1)))
+    }
+
+    func testAKeyPauseNeverShortensAQuotaPause() {
+        defer { GoogleCallGate.clearPause(.routes) }
+        let now = Date()
+        GoogleCallGate.reportQuotaExceeded(.routes, now: now)
+        GoogleCallGate.reportKeyRejected(.routes, now: now)
+        XCTAssertTrue(GoogleCallGate.isPaused(.routes, now: now.addingTimeInterval(GoogleCallGate.keyBackoff + 60)))
     }
 }

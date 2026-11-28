@@ -27,7 +27,12 @@ enum GooglePhotoLoader {
         /// billed, so it isn't tried again on its own, and rests (`placesCooldown`) before a
         /// reopened card may ask again.
         case uncertain
-        /// The spend gate said no (the day's photo budget, a 429 pause, a debug or test run).
+        /// Nothing billed is owed, but the image host isn't answering: this photo's downloads are
+        /// used up, or several photos in a row failed to download (a network that blocks Google's
+        /// image server). Tried again, for free, once the phone reconnects; no timer asks sooner,
+        /// and no new photo buys an address it couldn't download meanwhile.
+        case retryOnReconnect
+        /// The spend gate said no (the day's photo budget, a 429 or refused-key pause, a debug or test run).
         /// Not remembered: the next load asks the gate again, which answers without the network.
         case gated
         /// Google's final word (400, 404, an answer or image that can't be read): remembered for
@@ -54,6 +59,10 @@ actor GooglePhotoFetcher {
         /// The phone has no network path: the request would fail, so no budget is spent on it.
         var isOffline: @Sendable () -> Bool
         var reportQuotaExceeded: @Sendable () -> Void
+        /// Places refused the key (401/403): one pause for every photo, held by the gate.
+        var reportKeyRejected: @Sendable () -> Void
+        /// How many times the phone has come back online (`NetworkMonitor.reconnectCount`).
+        var reconnects: @Sendable () -> Int
         var cachedImage: @Sendable (URL) async -> UIImage?
         var generation: @Sendable () async -> Int
         var store: @Sendable (Data, UIImage, URL, Int) async -> UIImage
@@ -66,6 +75,8 @@ actor GooglePhotoFetcher {
             release: { $0.map(GoogleCallGate.release) },
             isOffline: { NetworkMonitor.isOffline },
             reportQuotaExceeded: { GoogleCallGate.reportQuotaExceeded(.places) },
+            reportKeyRejected: { GoogleCallGate.reportKeyRejected(.places) },
+            reconnects: { NetworkMonitor.reconnectCount },
             cachedImage: { await PhotoCache.shared.image(for: $0) },
             generation: { await PhotoCache.shared.generation },
             store: { await PhotoCache.shared.store($0, image: $1, for: $2, startedAt: $3) },
@@ -84,16 +95,40 @@ actor GooglePhotoFetcher {
     static let downloadAttempts = 3
     /// How long the Places request may take.
     static let placesTimeout: TimeInterval = 15
+    /// Billed Places requests for one photo in a session: the first, and one fresh address if
+    /// the first expired. Past it the photo shows as unavailable until the app starts again.
+    static let maxPlacesAsks = 2
+    /// An image address younger than this that answers 403, 404 or 410 hasn't expired: the
+    /// network or the image host is refusing it, and a fresh one from Places would be refused too.
+    static let minimumAddressAge: TimeInterval = 600
+    /// Failed image downloads in a row, across photos, that pause asking Places for new photos'
+    /// addresses (`hostPause`) until the phone reconnects or `placesCooldown` passes.
+    static let hostFailureLimit = 3
+
+    /// A pause that ends at `until`, or sooner when the phone reconnects.
+    private struct Rest {
+        let until: Date
+        let reconnects: Int
+    }
 
     private let deps: Dependencies
     private var running: [URL: Task<GooglePhotoLoader.Outcome, Never>] = [:]
-    /// Image addresses Places already handed over, kept until the image is in or they expire.
-    private var photoURIs: [URL: URL] = [:]
+    /// Image addresses Places already handed over, and when, kept until the image is in or
+    /// they expire.
+    private var photoURIs: [URL: (uri: URL, at: Date)] = [:]
     private var downloadFailures: [URL: Int] = [:]
+    /// Billed (or possibly billed) Places requests per photo this session (`maxPlacesAsks`).
+    private var placesAsks: [URL: Int] = [:]
     /// Google's definitive refusals (400, 404, an answer or image that can't be read), by URL.
     private var refused: Set<URL> = []
-    /// Photos resting until then: an ambiguous or failing Places answer, or downloads used up.
+    /// Photos whose Places request rests until then: an ambiguous or failing answer.
     private var restingUntil: [URL: Date] = [:]
+    /// Photos whose free downloads are used up: tried again after a reconnect or the cooldown.
+    private var downloadRest: [URL: Rest] = [:]
+    /// Image downloads failed in a row, whatever the photo (`hostFailureLimit`).
+    private var hostFailures = 0
+    /// The image host looks blocked: no new address is bought until this ends.
+    private var hostPause: Rest?
 
     init(_ deps: Dependencies) { self.deps = deps }
 
@@ -118,23 +153,42 @@ actor GooglePhotoFetcher {
     private func fetch(_ url: URL) async -> GooglePhotoLoader.Outcome {
         if let image = await Self.cached(url, in: deps.cachedImage) { return .image(image) }
         if refused.contains(url) { return .unavailable }
-        if let until = restingUntil[url], deps.now() < until { return .uncertain }
-        restingUntil[url] = nil
         // Taken before the download, so a photo fetched across a Clear Cache is shown but not
         // stored: the clear would otherwise be undone by requests already on the way.
         let generation = await deps.generation()
         let imageURL: URL
         if let known = photoURIs[url] {
-            imageURL = known
+            // Only the free download is left: it waits out its rest, or a reconnect.
+            if isResting(&downloadRest[url]) { return .retryOnReconnect }
+            imageURL = known.uri
         } else {
+            if let until = restingUntil[url], deps.now() < until { return .uncertain }
+            restingUntil[url] = nil
+            // An address the image host would refuse is a request paid for nothing.
+            if isResting(&hostPause) { return .retryOnReconnect }
+            // Its first address and one fresh one: past that, reopening buys nothing more.
+            guard placesAsks[url, default: 0] < Self.maxPlacesAsks else { return .uncertain }
             switch await askPlaces(url) {
             case .success(let uri): imageURL = uri
             case .failure(let stop): return stop.outcome
             }
-            photoURIs[url] = imageURL
+            photoURIs[url] = (imageURL, deps.now())
             downloadFailures[url] = 0
         }
         return await download(imageURL, for: url, generation: generation)
+    }
+
+    /// Whether `rest` still holds: not past its time, and no reconnect since. One that has ended
+    /// is cleared.
+    private func isResting(_ rest: inout Rest?) -> Bool {
+        guard let current = rest else { return false }
+        if deps.now() < current.until, deps.reconnects() == current.reconnects { return true }
+        rest = nil
+        return false
+    }
+
+    private func restUntilReconnect() -> Rest {
+        Rest(until: deps.now().addingTimeInterval(Self.placesCooldown), reconnects: deps.reconnects())
     }
 
     private struct Stop: Error { let outcome: GooglePhotoLoader.Outcome }
@@ -162,10 +216,12 @@ actor GooglePhotoFetcher {
                 deps.release(slot)
                 return .failure(Stop(outcome: .retryable))
             }
-            // It may have been billed: kept spent, and not asked again for a while.
+            // It may have been billed: kept spent, counted, and not asked again for a while.
+            placesAsks[url, default: 0] += 1
             rest(url)
             return .failure(Stop(outcome: .uncertain))
         }
+        placesAsks[url, default: 0] += 1
         let status = (response as? HTTPURLResponse)?.statusCode ?? 200
         switch status {
         case 200..<300:
@@ -182,10 +238,13 @@ actor GooglePhotoFetcher {
             // The gate holds the pause, for every photo at once.
             deps.reportQuotaExceeded()
             return .failure(Stop(outcome: .gated))
+        case _ where GoogleCallGate.isKeyError(status: status):
+            // The key or its restrictions: about every photo rather than this one, and fixed
+            // without the app knowing. One pause at the gate, for every photo at once.
+            deps.reportKeyRejected()
+            return .failure(Stop(outcome: .gated))
         default:
-            // A server error, or 401/403 (the key or its restrictions, about every photo rather
-            // than this one, and fixed without the app knowing): not Google's last word on this
-            // photo, but not to hammer either.
+            // A server error: not Google's last word on this photo, but not to hammer either.
             rest(url)
             return .failure(Stop(outcome: .uncertain))
         }
@@ -205,7 +264,12 @@ actor GooglePhotoFetcher {
         case 200..<300:
             break
         case 403, 404, 410:
-            // The address expired: the next try asks Places for a fresh one.
+            // A fresh address refused this soon is the network or the host saying no, not
+            // expiry: buying another would be refused the same way.
+            if let known = photoURIs[url], deps.now().timeIntervalSince(known.at) < Self.minimumAddressAge {
+                return downloadFailed(url)
+            }
+            // The address expired: the next try asks Places for a fresh one (`maxPlacesAsks`).
             photoURIs[url] = nil
             downloadFailures[url] = nil
             return .uncertain
@@ -214,6 +278,9 @@ actor GooglePhotoFetcher {
         }
         photoURIs[url] = nil
         downloadFailures[url] = nil
+        downloadRest[url] = nil
+        hostFailures = 0
+        hostPause = nil
         guard let image = UIImage(data: data) else {
             refused.insert(url)
             return .unavailable
@@ -228,11 +295,16 @@ actor GooglePhotoFetcher {
     private func downloadFailed(_ url: URL) -> GooglePhotoLoader.Outcome {
         let failures = (downloadFailures[url] ?? 0) + 1
         downloadFailures[url] = failures
+        hostFailures += 1
+        // Several photos' downloads failing in a row: the host is unreachable from here, so new
+        // photos stop buying addresses until it may be back.
+        if hostFailures >= Self.hostFailureLimit, hostPause == nil { hostPause = restUntilReconnect() }
         guard failures >= Self.downloadAttempts else { return .retryable }
-        // Used up for now; the address is kept for after the rest.
+        // Used up for now. The address is kept, so the next try (after a reconnect, or the
+        // cooldown) is a free download, never another Places request.
         downloadFailures[url] = 0
-        rest(url)
-        return .uncertain
+        downloadRest[url] = restUntilReconnect()
+        return .retryOnReconnect
     }
 
     /// The media URL asking for JSON (`photoUri`) instead of a redirect to the image.

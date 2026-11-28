@@ -281,6 +281,8 @@ final class SearchViewModel {
     /// `fallback` is for callers with no map behind them (the Discover tab): the map's own centre
     /// wins when there is one, so the shelves match what Explore is showing.
     func loadDiscover(fallback: CLLocationCoordinate2D? = nil) {
+        // A unit-test run hosts the whole app: its map's first settle mustn't search for shelves.
+        guard ClientCheckIn.channel != "test" else { return }
         guard let center = lastRegionCenter ?? fallback else { return }
         Task { await discover.loadIfNeeded(around: center) }
         Task { await guides.loadIfNeeded(around: center) }
@@ -333,10 +335,25 @@ final class SearchViewModel {
         // a custom nickname like "Mom's House" would go straight into Google's text search and
         // fail to resolve. The nickname is a label for browsing the Favorites list, not a query.
         var result = syntheticResult(title: favorite.title, coordinate: favorite.coordinate)
-        // A saved building address opens as one again: Apple's answer, no Google lookup.
-        result.isAddress = favorite.isAddress == true
+        if favorite.isAddress == true {
+            // A saved building address opens as one again, street line and all: Apple's answer,
+            // no Google lookup.
+            result = SearchResult(mapItem: Self.addressItem(title: favorite.title, address: favorite.address,
+                                                            coordinate: favorite.coordinate),
+                                  isAddress: true)
+        }
         selectedResult = result
         queryText = favorite.title
+    }
+
+    /// A saved address's map item: its short address as the name, its full address under it.
+    nonisolated static func addressItem(title: String, address: String?, coordinate: CLLocationCoordinate2D) -> MKMapItem {
+        let full = address?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mkAddress = full.flatMap { $0.isEmpty ? nil : MKAddress(fullAddress: $0, shortAddress: title) }
+        let item = MKMapItem(location: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude),
+                             address: mkAddress)
+        item.name = title
+        return item
     }
 
     /// The parked-car pin is a place like any other once selected: a card, directions, walking.
@@ -371,6 +388,9 @@ final class SearchViewModel {
     /// name and coordinate the Google details lookup keys off, so this costs nothing extra.
     func selectMapItem(_ item: MKMapItem, keepsCamera: Bool = false) {
         guard !justClosedACard else { return }
+        // The pin of the card already up: it stays as it is. A new result would load the card
+        // again, and turn a building's address card into a billed Google lookup.
+        if let current = selectedResult, current.mapItem === item { return }
         show(SearchResult(mapItem: item, keepsCamera: keepsCamera))
     }
 
@@ -378,7 +398,12 @@ final class SearchViewModel {
     /// search field. (MapKit calls an item it has no name for "Unknown Location".)
     nonisolated static func isNameless(_ item: MKMapItem) -> Bool {
         guard let name = item.name?.trimmingCharacters(in: .whitespacesAndNewlines) else { return true }
-        return name.isEmpty || name == "Unknown Location" || name == "Unknown Place"
+        return name.isEmpty || isPlaceholderName(name)
+    }
+
+    /// What MapKit (and this app) call something with no name.
+    nonisolated static func isPlaceholderName(_ name: String) -> Bool {
+        name == "Unknown Location" || name == "Unknown Place"
     }
 
     /// Every map tap's card goes through here, a building's address included.
@@ -402,9 +427,9 @@ final class SearchViewModel {
         cancelBuildingLookup()
         let token = buildingToken
         let geocoder = buildingGeocoder
-        let timeout = buildingLookupTimeout
+        let deadline = buildingLookupDeadline
         buildingLookup = Task { [weak self] in
-            let found = await Self.lookUp(coordinate, with: geocoder, timeout: timeout)
+            let found = await Self.lookUp(coordinate, with: geocoder, deadline: deadline)
             // Still this tap's to answer: no newer selection, dismiss or gesture, no card just
             // closed, and not since a route preview or a trip began.
             guard let self, !Task.isCancelled, self.buildingToken == token,
@@ -425,13 +450,16 @@ final class SearchViewModel {
     private(set) var buildingLookup: Task<Void, Never>?
 
     /// How long a building's address may take before the tap is given up on.
-    var buildingLookupTimeout: Duration = .seconds(3)
+    nonisolated static let buildingLookupTimeout: Duration = .seconds(3)
+    /// Returns when the lookup's time is up (tests end it when they say, not on a clock).
+    /// Cancelled once the lookup is answered.
+    var buildingLookupDeadline: @Sendable () async -> Void = { try? await Task.sleep(for: SearchViewModel.buildingLookupTimeout) }
 
     /// The geocoder's answer, or nil at the deadline. The answer comes at the deadline itself, not
     /// once the lookup has wound down: the lookup is cancelled, and whatever it says later is
     /// dropped. Cancelling the caller ends it the same way.
     nonisolated static func lookUp(_ coordinate: CLLocationCoordinate2D, with geocoder: any BuildingGeocoder,
-                                   timeout: Duration) async -> BuildingAddress? {
+                                   deadline: @escaping @Sendable () async -> Void) async -> BuildingAddress? {
         let race = FirstAnswer<BuildingAddress?>()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -441,7 +469,9 @@ final class SearchViewModel {
                     race.answer(found)
                 }
                 let timer = Task {
-                    try? await Task.sleep(for: timeout)
+                    await deadline()
+                    // Cancelled: answered already, or the caller gave up (also answered).
+                    guard !Task.isCancelled else { return }
                     work.cancel()
                     race.answer(nil)
                 }

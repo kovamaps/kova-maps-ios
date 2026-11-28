@@ -141,8 +141,9 @@ struct GooglePlacesService {
         let foundName = place.displayName?.text ?? ""
         // A candidate with no name can't be told from the business next door.
         guard !normalized(foundName).isEmpty else { return false }
-        // Nowhere to check it against: only a name that agrees carries it.
-        guard let found = place.coordinate else { return namesAgree(foundName, name) || shareAWord(foundName, name) }
+        // Nowhere to check it against: only the whole name agreeing carries it, never one
+        // shared word ("Joe's Pizza" is not "Joe's Shanghai").
+        guard let found = place.coordinate else { return namesAgree(foundName, name) }
         let metres = CLLocation(latitude: found.latitude, longitude: found.longitude)
             .distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
         // A campus, park or stadium can put its map pin a long way from Google's centre point —
@@ -163,15 +164,41 @@ struct GooglePlacesService {
         normalized(name).count >= 14
     }
 
-    private static func namesAgree(_ a: String, _ b: String) -> Bool {
+    /// One name is the other, or all of the other in whole words, in order ("Dunkin" in
+    /// "Dunkin Donuts"), never part of a word: "Bar" is not in "Barclays Center".
+    static func namesAgree(_ a: String, _ b: String) -> Bool {
         let left = normalized(a), right = normalized(b)
-        // An empty name agrees with nothing, and a short Latin one ("Bar") is inside too much;
-        // two characters of Chinese or Japanese can already be a name.
+        guard !left.isEmpty, !right.isEmpty else { return false }
+        if left == right { return true }
+        // A short Latin name ("Bar", "Gap") is a word in too many others; two characters of
+        // Chinese or Japanese can already be a name.
         func longEnough(_ name: String) -> Bool {
             name.count >= 3 || (name.count == 2 && name.unicodeScalars.contains { !$0.isASCII })
         }
-        guard longEnough(left), longEnough(right) else { return left == right && !left.isEmpty }
-        return left.contains(right) || right.contains(left)
+        guard longEnough(left), longEnough(right) else { return false }
+        let leftWords = wordList(a), rightWords = wordList(b)
+        // Written without spaces (Chinese, Japanese, Thai): the whole name is one "word", and a
+        // name inside another is as close as words get.
+        if leftWords.count == 1, rightWords.count == 1,
+           left.unicodeScalars.contains(where: { !$0.isASCII }) || right.unicodeScalars.contains(where: { !$0.isASCII }) {
+            return left.contains(right) || right.contains(left)
+        }
+        return contains(leftWords, run: rightWords) || contains(rightWords, run: leftWords)
+    }
+
+    /// The name's words in order, apostrophes dropped ("Joe's" is "joes", as "Joes" is).
+    private static func wordList(_ value: String) -> [String] {
+        value.lowercased()
+            .folding(options: [.diacriticInsensitive], locale: nil)
+            .replacingOccurrences(of: "'", with: "")
+            .replacingOccurrences(of: "\u{2019}", with: "")
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+    }
+
+    private static func contains(_ words: [String], run: [String]) -> Bool {
+        guard !run.isEmpty, run.count <= words.count else { return false }
+        return (0...(words.count - run.count)).contains { Array(words[$0..<($0 + run.count)]) == run }
     }
 
     /// Whether two names share a word that says something: not a word every city's place names
@@ -207,10 +234,7 @@ struct GooglePlacesService {
     }
 
     private static func normalized(_ value: String) -> String {
-        value.lowercased()
-            .folding(options: [.diacriticInsensitive], locale: nil)
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .joined()
+        wordList(value).joined()
     }
 
     func details(placeID: String) async throws -> DetailedPlace {
@@ -333,6 +357,10 @@ struct GooglePlacesService {
                 // let the MapKit fallbacks answer, instead of retrying into the same wall.
                 GoogleCallGate.reportQuotaExceeded(.places)
                 throw GooglePlacesError.disabled
+            }
+            if GoogleCallGate.isKeyError(status: http.statusCode) {
+                // The key was refused: every Places call would get the same answer.
+                GoogleCallGate.reportKeyRejected(.places)
             }
             throw GooglePlacesError.requestFailed(http.statusCode)
         }

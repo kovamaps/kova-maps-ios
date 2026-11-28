@@ -35,4 +35,11 @@ struct SearchResult: Identifiable, Equatable {
     var coordinate: CLLocationCoordinate2D {
         mapItem.placemark.coordinate
     }
+
+    /// The full address the item carries (a tapped building's, a saved address's), if any.
+    var addressLine: String? {
+        guard let line = mapItem.address?.fullAddress.trimmingCharacters(in: .whitespacesAndNewlines),
+              !line.isEmpty else { return nil }
+        return line
+    }
 }

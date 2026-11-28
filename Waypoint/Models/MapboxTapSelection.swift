@@ -4,8 +4,8 @@ import MapKit
 /// What a tap on one of Mapbox Standard's own features, or on our venue's outline, opens: the
 /// place card for it, as Apple Maps opens one for a landmark, a building or a mall.
 enum MapboxTapSelection {
-    /// The venue's outline opens its card only from outside, before its plan starts coming in
-    /// (`IndoorPlanLayers.fadeIn`); inside, taps belong to the floor's units.
+    /// A venue with a floor plan opens its card from its target (`VenueTapTargets`) only until
+    /// its plan starts coming in (`IndoorPlanLayers.fadeIn`); from there, taps are the floor's.
     static let venueTapMaxZoom = IndoorPlanLayers.fadeIn.start
 
     /// Whether a tap on a building opens its address: not over another card (a near-miss on a
@@ -21,18 +21,23 @@ enum MapboxTapSelection {
         return item(named: title, at: at)
     }
 
-    /// Our venue's slab (`IndoorPlanLayers.venueFeatures`): the venue's name, at its middle.
-    /// An unnamed outline lets the tap through to whatever is under it.
+    /// A venue's tap target (`VenueTapTargets`): the venue's name, at its listed centre, else
+    /// the outline's middle. An unnamed outline lets the tap through to whatever is under it.
     static func venueItem(properties: JSONObject, geometry: Geometry) -> MKMapItem? {
-        guard let name = trimmed(properties["name"]??.string),
-              let at = MapboxBaseMapQuery.anchor(of: geometry) else { return nil }
+        guard let name = trimmed(properties["name"]??.string) else { return nil }
+        if let latitude = properties["latitude"]??.number, let longitude = properties["longitude"]??.number {
+            return item(named: name, at: CLLocationCoordinate2D(latitude: latitude, longitude: longitude))
+        }
+        guard let at = MapboxBaseMapQuery.anchor(of: geometry) else { return nil }
         return item(named: name, at: at)
     }
 
     /// A building has no name in Standard, so its card is the address found there: the
     /// geocoder's name for it, else its short address. Nil when neither came back.
     static func buildingItem(at coordinate: CLLocationCoordinate2D, found: BuildingAddress?) -> MKMapItem? {
-        guard let found, let title = trimmed(found.name) ?? trimmed(found.address) else { return nil }
+        // MapKit's stand-in for a name it doesn't have says nothing: the address is the title.
+        let name = trimmed(found?.name).flatMap { SearchViewModel.isPlaceholderName($0) ? nil : $0 }
+        guard let found, let title = name ?? trimmed(found.address) else { return nil }
         let at = CLLocationCoordinate2DIsValid(found.coordinate) ? found.coordinate : coordinate
         guard CLLocationCoordinate2DIsValid(at) else { return nil }
         // The full address rides along, so the card shows street and city under a name too.
@@ -55,14 +60,30 @@ enum MapboxTapSelection {
         let usable = parts.filter { ($0.first?.count ?? 0) >= 3 }
         // The finger landed inside: that is the building's point, as near the tap as it gets.
         if let part = usable.first(where: { contains($0, tap) }) { return CLLocationCoordinate2DIsValid(tap) ? tap : interiorPoint(of: part) ?? tap }
-        // Just outside (the hit radius): the nearest part's own inside point.
-        let inside = usable.compactMap(interiorPoint(of:))
-        return inside.min { squaredDegrees($0, tap) < squaredDegrees($1, tap) } ?? tap
+        // Just outside (the hit radius): the part whose wall is nearest the finger, at its own
+        // inside point. Measured to the wall, not the middle: beside a long wing, the middle of
+        // a small shed next door is nearer than the wing's.
+        let nearest = usable.min { edgeDistance($0, to: tap) < edgeDistance($1, to: tap) }
+        return nearest.flatMap(interiorPoint(of:)) ?? tap
     }
 
-    private static func squaredDegrees(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
-        let dLon = (a.longitude - b.longitude) * cos(b.latitude * .pi / 180)
-        return (a.latitude - b.latitude) * (a.latitude - b.latitude) + dLon * dLon
+    /// The squared distance (in degrees, longitude scaled for latitude) from `point` to the
+    /// nearest wall of `rings`.
+    static func edgeDistance(_ rings: [[CLLocationCoordinate2D]], to point: CLLocationCoordinate2D) -> Double {
+        let scale = cos(point.latitude * .pi / 180)
+        var best = Double.infinity
+        for ring in rings where ring.count >= 2 {
+            for (a, b) in zip(ring, ring.dropFirst() + [ring[0]]) {
+                let ax = (a.longitude - point.longitude) * scale, ay = a.latitude - point.latitude
+                let bx = (b.longitude - point.longitude) * scale, by = b.latitude - point.latitude
+                let dx = bx - ax, dy = by - ay
+                let length = dx * dx + dy * dy
+                let t = length > 0 ? max(0, min(1, -(ax * dx + ay * dy) / length)) : 0
+                let x = ax + t * dx, y = ay + t * dy
+                best = min(best, x * x + y * y)
+            }
+        }
+        return best
     }
 
     /// The area centroid when it lies inside (holes count), else the middle of the widest stretch

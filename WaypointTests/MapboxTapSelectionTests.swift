@@ -151,6 +151,43 @@ final class MapboxTapSelectionTests: XCTestCase {
         XCTAssertLessThanOrEqual(MapboxTapSelection.venueTapMaxZoom, IndoorPlanLayers.fadeIn.start)
     }
 
+    func testATapBesideALongWingPicksTheWingNotTheShedNextDoor() {
+        // A 100 m wing running east, and a 4 m shed south of its east end. Taps just outside
+        // the wing's wall, by that end.
+        let lat = 40.70, lon = -74.00
+        let m = 1 / 111_320.0, mLon = 1 / (111_320.0 * cos(lat * .pi / 180))
+        func box(_ south: Double, _ west: Double, _ north: Double, _ east: Double) -> [CLLocationCoordinate2D] {
+            [(south, west), (south, east), (north, east), (north, west), (south, west)]
+                .map { CLLocationCoordinate2D(latitude: lat + $0.0 * m, longitude: lon + $0.1 * mLon) }
+        }
+        let wing = box(0, 0, 20, 100)
+        let shed = box(-14, 94, -10, 98)
+        let tap = CLLocationCoordinate2D(latitude: lat + 23 * m, longitude: lon + 96 * mLon)
+        // 3 m south of the wing's wall: nearer the shed's middle (9 m) than the wing's (48 m)…
+        let tapSouth = CLLocationCoordinate2D(latitude: lat - 3 * m, longitude: lon + 96 * mLon)
+        let at = MapboxTapSelection.buildingAnchor(of: .multiPolygon(MultiPolygon([[wing], [shed]])), tappedAt: tapSouth)
+        // …but 3 m from the wing's wall and 7 m from the shed's: the wing.
+        XCTAssertTrue(MapboxTapSelection.contains([wing], at), "\(at) is not in the wing")
+        let north = MapboxTapSelection.buildingAnchor(of: .multiPolygon(MultiPolygon([[wing], [shed]])), tappedAt: tap)
+        XCTAssertTrue(MapboxTapSelection.contains([wing], north))
+    }
+
+    func testAnUnknownLocationNameStillOpensItsAddress() {
+        let at = CLLocationCoordinate2D(latitude: 40.68, longitude: -73.97)
+        let item = MapboxTapSelection.buildingItem(at: at, found: BuildingAddress(
+            name: "Unknown Location", address: "625 Atlantic Ave", coordinate: at))
+        XCTAssertEqual(item?.name, "625 Atlantic Ave")
+    }
+
+    func testAVenueTargetOpensAtTheVenuesListedCentre() throws {
+        let venue = KnownVenue(name: "Brookfield Place", shortName: "Brookfield Pl",
+                               center: CLLocationCoordinate2D(latitude: 40.7128, longitude: -74.0155), radius: 200, kind: .mall)
+        let target = VenueTapTargets.feature(venue: venue, outline: .init(ring: VenueTapTargets.disc(around: venue.center, radius: 200), hasPlan: false))
+        let item = try XCTUnwrap(MapboxTapSelection.venueItem(properties: target.properties ?? [:], geometry: target.geometry!))
+        XCTAssertEqual(item.name, "Brookfield Place")
+        XCTAssertEqual(item.location.coordinate.latitude, venue.center.latitude, accuracy: 1e-9)
+    }
+
     func testBuildingAnchorFallsBackToTheTap() {
         let tap = CLLocationCoordinate2D(latitude: 40.1, longitude: -73.1)
         let at = MapboxTapSelection.buildingAnchor(of: .point(Point(.init(latitude: 1, longitude: 1))), tappedAt: tap)
@@ -189,6 +226,12 @@ private final class HeldGeocoder: BuildingGeocoder, @unchecked Sendable {
     }
 }
 
+private final class MemoryKeyValueStore: KeyValueStore {
+    private var storage: [String: Data] = [:]
+    func data(forKey defaultName: String) -> Data? { storage[defaultName] }
+    func set(_ value: Any?, forKey defaultName: String) { storage[defaultName] = value as? Data }
+}
+
 @MainActor
 private final class Flag {
     var value = true
@@ -201,6 +244,9 @@ final class BuildingSelectionTests: XCTestCase {
     private func model(_ geocoder: HeldGeocoder) -> SearchViewModel {
         let model = SearchViewModel()
         model.buildingGeocoder = geocoder
+        // No clock in these tests: the lookup's time is up only when a test says so, so a slow
+        // machine can't end one early. (Cancelled, it returns at once.)
+        model.buildingLookupDeadline = { try? await Task.sleep(for: .seconds(86_400)) }
         return model
     }
 
@@ -306,9 +352,11 @@ final class BuildingSelectionTests: XCTestCase {
     func testATimeoutAnswersAtTheDeadlineWithoutWaitingForTheGeocoder() async {
         let geocoder = HeldGeocoder()
         let model = model(geocoder)
-        model.buildingLookupTimeout = .milliseconds(20)
+        let timeUp = TestSignal()
+        model.buildingLookupDeadline = { await timeUp.wait() }
         let lookup = await tap(model, geocoder)
-        // The geocoder never answers; the lookup still ends.
+        // The geocoder never answers; the deadline passes and the lookup still ends.
+        timeUp.fire()
         await lookup?.value
         XCTAssertTrue(geocoder.cancelled)
         XCTAssertNil(model.selectedResult)
@@ -350,6 +398,55 @@ final class BuildingSelectionTests: XCTestCase {
         model.selectMapItem(MKMapItem(location: CLLocation(latitude: 40.7, longitude: -73.9), address: nil))
         XCTAssertNil(model.selectedResult)
         XCTAssertEqual(model.queryText, "")
+    }
+
+    func testTappingTheOpenCardsOwnPinKeepsItsCard() async {
+        let geocoder = HeldGeocoder()
+        let model = model(geocoder)
+        let lookup = await tap(model, geocoder)
+        geocoder.answer(BuildingAddress(name: nil, address: "625 Atlantic Ave", coordinate: at,
+                                        fullAddress: "625 Atlantic Ave, Brooklyn, NY 11217"))
+        await lookup?.value
+        let shown = try? XCTUnwrap(model.selectedResult)
+        // The pin drawn for it is tapped: the same card, still an address (no Google lookup).
+        model.selectMapItem(shown!.mapItem)
+        XCTAssertEqual(model.selectedResult?.id, shown?.id)
+        XCTAssertEqual(model.selectedResult?.isAddress, true)
+    }
+
+    func testASavedAddressReopensWithItsStreetLine() {
+        let model = SearchViewModel()
+        let saved = FavoritePlace(id: UUID(), title: "625 Atlantic Ave", subtitle: "", latitude: 40.68, longitude: -73.97,
+                                  isAddress: true, address: "625 Atlantic Ave, Brooklyn, NY 11217")
+        model.selectFavorite(saved)
+        let result = model.selectedResult
+        XCTAssertEqual(result?.isAddress, true)
+        XCTAssertEqual(result?.title, "625 Atlantic Ave")
+        XCTAssertEqual(result?.addressLine, "625 Atlantic Ave, Brooklyn, NY 11217")
+        let place = result.map { DetailedPlace(mapItem: $0.mapItem, addressLine: $0.addressLine) }
+        XCTAssertEqual(place?.formattedAddress, "625 Atlantic Ave, Brooklyn, NY 11217")
+    }
+
+    func testTheSameShortAddressInTwoCitiesIsTwoFavorites() {
+        let store = FavoritesStore(store: MemoryKeyValueStore())
+        func address(_ full: String, _ lat: Double, _ lon: Double) -> SearchResult {
+            SearchResult(mapItem: SearchViewModel.addressItem(title: "100 Main St", address: full,
+                                                              coordinate: .init(latitude: lat, longitude: lon)),
+                         isAddress: true)
+        }
+        let springfield = address("100 Main St, Springfield, IL 62701", 39.80, -89.64)
+        let burlington = address("100 Main St, Burlington, VT 05401", 44.48, -73.21)
+        store.toggle(springfield)
+        XCTAssertTrue(store.isFavorite(springfield))
+        XCTAssertFalse(store.isFavorite(burlington))
+        store.toggle(burlington)
+        XCTAssertEqual(store.favorites.count, 2, "the second didn't remove the first")
+        XCTAssertEqual(Set(store.favorites.compactMap(\.address)),
+                       ["100 Main St, Springfield, IL 62701", "100 Main St, Burlington, VT 05401"])
+        // A named place called the same is not the address.
+        let place = MKMapItem(location: CLLocation(latitude: 39.80, longitude: -89.64), address: nil)
+        place.name = "100 Main St"
+        XCTAssertFalse(store.isFavorite(SearchResult(mapItem: place)))
     }
 
     func testADismissDropsTheLookup() async {

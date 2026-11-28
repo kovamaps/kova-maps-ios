@@ -30,10 +30,14 @@ final class NetworkMonitor {
     /// falls back anyway. Written only from `pathUpdateHandler`, which NWPathMonitor serialises
     /// onto one queue.
     nonisolated(unsafe) private(set) static var isOffline = false
+    /// `reconnects`, readable from any isolation domain (the photo fetcher's actor): bumped on
+    /// the monitor's queue the moment the path comes back, before the main actor hears of it.
+    nonisolated(unsafe) private(set) static var reconnectCount = 0
 
     private init() {
         monitor.pathUpdateHandler = { [weak self] path in
             let connected = path.status == .satisfied
+            if connected, NetworkMonitor.isOffline { NetworkMonitor.reconnectCount += 1 }
             NetworkMonitor.isOffline = !connected
             Task { @MainActor in
                 self?.isConnected = connected

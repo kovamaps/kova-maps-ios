@@ -87,6 +87,12 @@ actor IndoorMapService {
         } }
     }
 
+    /// What is stored for these cells (memory, bundle or disk), never the network.
+    func storedFeatures(in cells: [Cell]) -> [IndoorFeature] {
+        for cell in cells { loadStoredOnly(cell) }
+        return cachedFeatures(in: cells)
+    }
+
     /// Loads a cell only from what's bundled or already on disk — never the network, so
     /// neighbouring cells cost nothing.
     func loadStoredOnly(_ cell: Cell) {

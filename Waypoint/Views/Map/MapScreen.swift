@@ -173,6 +173,8 @@ struct MapScreen: View {
     /// camera — they stay wherever they dragged to until they tap re-center.
     @State private var isCameraUserControlled = false
     @State private var indoor = IndoorViewModel()
+    /// The venues' own tap targets, from zoom 14 (`VenueTapTargets`).
+    @State private var venueTargets = VenueTapTargets()
     @State private var transit = TransitDirectory()
     @State private var streetPlaces = StreetPlacesViewModel()
     @State private var airportIndoor = MapboxIndoorViewModel()
@@ -1383,6 +1385,10 @@ struct MapScreen: View {
         .task(id: LookInsideInputs(venues: VenueDirectory.shared.venues, structures: mapboxStructures)) {
             lookInsideSpots = IndoorLookInsideLayer.spots(venues: VenueDirectory.shared.venues, structures: mapboxStructures)
         }
+        // The plan on screen: its venue's target takes its outline and hands taps to it.
+        .onChange(of: indoor.shownPlanOutline.map(PlanOutlineKey.init)) { _, _ in
+            if let ring = indoor.shownPlanOutline { venueTargets.planShown(ring, venues: VenueDirectory.shared.venues) }
+        }
         .onChange(of: airportIndoor.visibleFloorIDs, initial: true) { _, floorIDs in
             indoor.mapboxFloorsChanged(to: floorIDs)
             if indoor.mapboxStructureCenters != nil { reportMapboxCoverage() }
@@ -1432,6 +1438,10 @@ struct MapScreen: View {
         // plan on a Day map (or the reverse) read as grey on grey.
         let dark = mapLook.drawsDark(in: colorScheme)
         MapboxIndoorLayers(floorIDs: airportIndoor.visibleFloorIDs, isDark: dark, is3D: is3D)
+        // The venues' own tap targets, under the plan and its places (hit after them). Empty on
+        // a trip or a route preview, as building taps are.
+        VenueTargetLayers(content: navigationViewModel.isActive || directionsViewModel.isActive
+                                       ? .empty : venueTargets.content)
         // Our floor plan, a mall's places and an airport's ground places stay mounted (empty when
         // not drawn): adding and removing layers re-lays every label, and the venue now comes and
         // goes mid-pinch. Every floor is in the plan's source; the floor shown is a filter, so a
@@ -1833,6 +1843,11 @@ struct MapScreen: View {
             directoryPick = nil
         }
         indoor.cameraChanged(center: context.region.center, distance: context.camera.distance)
+        let indoorModel = indoor
+        venueTargets.cameraChanged(region: context.region, venues: VenueDirectory.shared.venues,
+                                   enabled: !navigationViewModel.isActive && !directionsViewModel.isActive) {
+            await indoorModel.storedOutline(for: $0)
+        }
         transit.cameraChanged(center: context.region.center, distance: context.camera.distance,
                               enabled: drawsSystemwideTransit)
         streetPlaces.cameraChanged(center: context.region.center, distance: context.camera.distance,
@@ -3078,6 +3093,12 @@ struct MapScreen: View {
                 .padding(.bottom, 8)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         }
+    }
+
+    /// The plan outline on screen, compared by shape (`VenueTapTargets.planShown`).
+    private struct PlanOutlineKey: Equatable {
+        let values: [Double]
+        init(_ ring: [CLLocationCoordinate2D]) { values = ring.flatMap { [$0.latitude, $0.longitude] } }
     }
 
     /// What the "Look Inside" labels are built from (`lookInsideSpots`).

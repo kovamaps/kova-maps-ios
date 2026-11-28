@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 import Observation
 
@@ -42,11 +43,23 @@ final class FavoritesStore {
     }
 
     func isFavorite(_ result: SearchResult) -> Bool {
-        favorites.contains { $0.title == result.title && $0.subtitle == result.subtitle }
+        favorites.contains { Self.matches($0, result) }
+    }
+
+    /// Whether `favorite` is `result` saved. A place by its name and subtitle; a building's
+    /// address by its full address (else where it is), since "100 Main St" is in every town and
+    /// an address card's subtitle is empty.
+    static func matches(_ favorite: FavoritePlace, _ result: SearchResult) -> Bool {
+        guard favorite.title == result.title else { return false }
+        guard result.isAddress || favorite.isAddress == true else { return favorite.subtitle == result.subtitle }
+        guard result.isAddress, favorite.isAddress == true else { return false }
+        if let saved = favorite.address, let shown = result.addressLine { return saved == shown }
+        return CLLocation(latitude: favorite.latitude, longitude: favorite.longitude)
+            .distance(from: CLLocation(latitude: result.coordinate.latitude, longitude: result.coordinate.longitude)) <= 100
     }
 
     func toggle(_ result: SearchResult) {
-        if let index = favorites.firstIndex(where: { $0.title == result.title && $0.subtitle == result.subtitle }) {
+        if let index = favorites.firstIndex(where: { Self.matches($0, result) }) {
             favorites.remove(at: index)
         } else {
             favorites.append(
@@ -56,7 +69,8 @@ final class FavoritesStore {
                     subtitle: result.subtitle,
                     latitude: result.coordinate.latitude,
                     longitude: result.coordinate.longitude,
-                    isAddress: result.isAddress ? true : nil
+                    isAddress: result.isAddress ? true : nil,
+                    address: result.isAddress ? result.addressLine : nil
                 )
             )
         }

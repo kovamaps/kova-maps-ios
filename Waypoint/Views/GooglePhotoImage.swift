@@ -54,10 +54,12 @@ struct GooglePhotoImage<Content: View>: View {
         case .none: break
         case .retryNow: attempt += 1
         case .retryAfterDelay:
+            let timer = retry.timer
             Task { @MainActor in
                 try? await Task.sleep(for: GooglePhotoRetry.delay)
-                // Only for the same photo, still waiting (no reconnect asked again meanwhile).
-                if retry.isCurrent(ticket), retry.isWaiting { attempt += 1 }
+                // Only the timer last set for this photo: one set before a reconnect's retry
+                // failed again would otherwise go off early, on the new failure's clock.
+                if retry.isCurrent(ticket), retry.timerFires(timer) { attempt += 1 }
             }
         }
     }
@@ -99,7 +101,8 @@ struct GooglePhotoImage<Content: View>: View {
 
 /// When a failed photo is asked for again: the pure half of `GooglePhotoImage`.
 ///
-/// Only a load that cost nothing is retried on its own (`GooglePhotoLoader.Outcome.retryable`);
+/// Only a load that cost nothing is retried on its own (`GooglePhotoLoader.Outcome.retryable`,
+/// and `.retryOnReconnect` once the phone is back);
 /// one that may have been billed, Google's refusal or the spend gate's would cost a request for
 /// nothing, or be refused again without one. Everything is scoped to the photo shown: a load or
 /// timer started for an earlier URL carries an old `Ticket` and changes nothing.
@@ -120,12 +123,20 @@ struct GooglePhotoRetry: Equatable {
 
     private(set) var ticket = Ticket(url: nil, generation: 0)
     /// `NetworkMonitor.reconnects` when the failed load started; nil while nothing waits.
-    private(set) var waitingSince: Int?
+    private(set) var waitingSince: Int? {
+        // Any change of what is waited on outdates a timer already set.
+        didSet { timer += 1 }
+    }
     private(set) var delayedRetries = 0
+    /// The delayed retry that may go off: bumped by every later failure, reconnect or retry.
+    private(set) var timer = 0
 
     var isWaiting: Bool { waitingSince != nil }
 
     func isCurrent(_ other: Ticket) -> Bool { other == ticket }
+
+    /// Whether the timer set as `id` is still the one to go off.
+    func timerFires(_ id: Int) -> Bool { id == timer && isWaiting }
 
     /// A new photo: earlier tickets go stale and the retry state starts over. The photo already
     /// shown changes nothing. True when it was a new one.
@@ -144,7 +155,12 @@ struct GooglePhotoRetry: Equatable {
     mutating func finished(_ outcome: GooglePhotoLoader.Outcome, for loaded: Ticket, cancelled: Bool = false,
                            startedAt: Int, reconnects: Int, connected: Bool) -> Effect {
         guard !cancelled, isCurrent(loaded) else { return .none }
-        guard case .retryable = outcome else {
+        let onReconnectOnly: Bool
+        switch outcome {
+        case .retryable: onReconnectOnly = false
+        // The image host isn't answering: a timer would only fail again. A reconnect may fix it.
+        case .retryOnReconnect: onReconnectOnly = true
+        default:
             waitingSince = nil
             return .none
         }
@@ -153,7 +169,7 @@ struct GooglePhotoRetry: Equatable {
             return .retryNow
         }
         waitingSince = startedAt
-        if connected, delayedRetries < Self.delayedRetryCap {
+        if !onReconnectOnly, connected, delayedRetries < Self.delayedRetryCap {
             delayedRetries += 1
             return .retryAfterDelay
         }
