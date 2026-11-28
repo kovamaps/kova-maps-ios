@@ -24,29 +24,56 @@ struct GooglePhotoImage<Content: View>: View {
     /// put a 200ms veil over something that was already ready to draw, which reads as the app
     /// being slower than it is.
     @State private var fadesIn = false
+    /// Bumped when the phone comes back online after a load failed for want of a connection,
+    /// so the photo is asked for again instead of staying grey for the life of the card.
+    @State private var attempt = 0
+    @State private var failedOffline = false
+
+    private struct LoadKey: Equatable {
+        let url: URL?
+        let attempt: Int
+    }
 
     var body: some View {
         content(phase)
             .animation(fadesIn ? .easeOut(duration: 0.22) : nil, value: isLoaded)
-            .task(id: url) {
-                guard let url else {
-                    phase = .empty
-                    return
-                }
-                // Photos are billed per request, so check the disk cache before spending one.
-                if let cached = await GooglePhotoLoader.cached(url) {
-                    fadesIn = false
-                    phase = .success(Image(uiImage: cached))
-                    return
-                }
-                fadesIn = true
-                phase = .empty
-                guard let ready = await GooglePhotoLoader.image(at: url) else {
-                    phase = .failure
-                    return
-                }
-                phase = .success(Image(uiImage: ready))
+            .task(id: LoadKey(url: url, attempt: attempt)) { await load() }
+            .onChange(of: url) { failedOffline = false }
+            .onChange(of: NetworkMonitor.shared.isConnected) { _, connected in
+                guard connected, failedOffline else { return }
+                failedOffline = false
+                attempt += 1
             }
+    }
+
+    private func load() async {
+        guard let url else {
+            phase = .empty
+            return
+        }
+        // Photos are billed per request, so check the disk cache before spending one.
+        if let cached = await GooglePhotoLoader.cached(url) {
+            fadesIn = false
+            phase = .success(Image(uiImage: cached))
+            return
+        }
+        // A retry after a failure keeps the failed tile up until it has something better;
+        // anything else (a new photo in a reused view) starts from the loading tile.
+        if case .failure = phase {} else { phase = .empty }
+        fadesIn = true
+        let outcome = await GooglePhotoLoader.load(url)
+        // Scrolled away or the card closed: not a failure. The next appearance asks again
+        // (and the download, shared by `GooglePhotoLoader`, carries on for it).
+        guard !Task.isCancelled else { return }
+        switch outcome {
+        case .image(let ready):
+            phase = .success(Image(uiImage: ready))
+        case .networkFailure:
+            failedOffline = true
+            phase = .failure
+        case .unavailable:
+            phase = .failure
+        }
     }
 }
 

@@ -882,8 +882,17 @@ struct PlaceDetailContent: View {
                     switch phase {
                     case .success(let image):
                         image.resizable().aspectRatio(contentMode: contentMode)
-                    default:
+                    case .empty:
                         Rectangle().fill(.quaternary)
+                    case .failure:
+                        // Not the loading tile: a photo that won't come says so, as Apple's do.
+                        Rectangle().fill(.quaternary)
+                            .overlay {
+                                Image(systemName: "photo")
+                                    .font(.title2)
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .accessibilityLabel("Photo unavailable")
                     }
                 }
             } else {
