@@ -217,6 +217,8 @@ final class NavigationViewModel {
         let speed: Double
         /// Clear of the route by more than doubt plus margin: this fix, or the last few on average.
         var clear = false
+        /// The usual gap between fixes when this one arrived (from before any gap it ends).
+        var cadence: Double = 1
     }
 
     /// Fixes older than this describe where the car was, not where it is.
@@ -1528,7 +1530,8 @@ final class NavigationViewModel {
             isParallelOffset = false
         } else {
             evidence.append(Evidence(time: location.timestamp, offset: candidate.offset, accuracy: accuracy, radius: radius,
-                                     along: candidate.along, angle: angle, speed: speed, clear: clear || heldOnlyByHysteresis))
+                                     along: candidate.along, angle: angle, speed: speed, clear: clear || heldOnlyByHysteresis,
+                                     cadence: min(fixInterval, priorFixInterval)))
             evidence.removeAll { location.timestamp.timeIntervalSince($0.time) > 20 }
             trusted = judgesParallelOffset()
         }
@@ -1778,11 +1781,12 @@ final class NavigationViewModel {
     private func settledBesideAManeuver() -> Bool {
         guard !isParallelOffset else { return false }
         // A gap in fixes breaks the run: time without fixes is not time seen off the route.
-        let gap = max(3, 3 * min(fixInterval, priorFixInterval))
-        var later: Date?
+        // Each gap judged against the cadence recorded with the fix that ended it, so it breaks
+        // the run on every later fix too, not only the first.
+        var later: Evidence?
         let outside = evidence.reversed().prefix { fix in
-            defer { later = fix.time }
-            if let later, later.timeIntervalSince(fix.time) > gap { return false }
+            defer { later = fix }
+            if let later, later.time.timeIntervalSince(fix.time) > max(3, 3 * later.cadence) { return false }
             return fix.offset > 1.5 * fix.radius && fix.offset - fix.accuracy > fix.radius
         }
         // And not coming back toward the route (GPS drift settling back onto it).

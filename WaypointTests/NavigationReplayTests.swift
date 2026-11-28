@@ -1918,7 +1918,7 @@ let r = route(path, steps: [("Keep left", 0, "FORK_LEFT"), ("Continue", 800, nil
             navigation.update(with: CLLocation(coordinate: at(600 + Double(t) * 15, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
                                                course: 90, speed: 15, timestamp: now))
         }
-        for t in [11.0, 12, 13, 17.5] {
+        for t in [11.0, 12, 13, 17.5, 18.5] {
             now = base.addingTimeInterval(t)
             navigation.update(with: CLLocation(coordinate: at(600 + t * 15, -40), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
                                                course: 90, speed: 15, timestamp: now))
