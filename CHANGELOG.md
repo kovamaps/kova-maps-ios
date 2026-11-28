@@ -5,6 +5,9 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- CarPlay: lane guidance is also sent to the car as lane data, so cars that support it can show lanes on the instrument cluster and head-up display. The CarPlay screen still shows the lane row.
+- Lanes: the lookup tries three Overpass servers with an app name instead of one anonymous server, so a busy or blocking server no longer hides lanes.
+- Release builds no longer include the debug-only demo drive.
 
 ## [1.0.0] build 83 - 2026-11-25
 - CarPlay: fixed a crash when typing an address on the car keyboard; search waits for a pause in typing and the Search key previews the top result.

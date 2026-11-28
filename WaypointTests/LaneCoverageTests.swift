@@ -1,4 +1,5 @@
 import CoreLocation
+import CarPlay
 import MapKit
 import XCTest
 @testable import Waypoint
@@ -284,5 +285,23 @@ final class LaneCoverageTests: XCTestCase {
         XCTAssertNil(CarLaneStrip.image(for: lanes(13)))
         XCTAssertEqual(CarLaneStrip.symbols(for: lanes(10)[0], laneCount: 10), [.through])
         XCTAssertEqual(CarLaneStrip.symbols(for: lanes(4)[0], laneCount: 4), [.through, .right])
+    }
+
+    /// The cluster and head-up display get the same lanes as data, with the shared movement lit.
+    func testTheCarSendsLaneGuidanceForTheCluster() throws {
+        let lanes: [LaneGuidanceService.Lane] = [
+            .init(id: 0, indications: [.left], isRecommended: false),
+            .init(id: 1, indications: [.through], isRecommended: false),
+            .init(id: 2, indications: [.through, .right], isRecommended: true),
+            .init(id: 3, indications: [.right], isRecommended: true),
+        ]
+        let guidance = try XCTUnwrap(CarLaneStrip.guidance(for: lanes))
+        XCTAssertEqual(guidance.lanes.count, 4)
+        XCTAssertEqual(guidance.lanes[0].status, .notGood)
+        XCTAssertEqual(guidance.lanes[2].status, .preferred)
+        XCTAssertEqual(guidance.lanes[2].highlightedAngle?.value, 90)
+        XCTAssertEqual(guidance.lanes[2].angles.map(\.value), [0])
+        XCTAssertFalse(guidance.instructionVariants.isEmpty)
+        XCTAssertNil(CarLaneStrip.guidance(for: Array(lanes.prefix(1))))
     }
 }

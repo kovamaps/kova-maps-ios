@@ -1,3 +1,4 @@
+#if DEBUG
 import CoreLocation
 
 /// A scripted drive straight through a speed camera's zone, for showing drive mode off — and
@@ -56,3 +57,4 @@ enum DemoDrive {
         }
     }
 }
+#endif

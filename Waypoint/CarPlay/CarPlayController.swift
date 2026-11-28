@@ -710,6 +710,14 @@ final class CarPlayController: NSObject {
         // Drawn only when the lanes change, not on every fix.
         let image = lanes.flatMap { CarLaneStrip.image(for: $0) }
         shownLanes = (step, signature)
+        // The same lanes as data, for the instrument cluster and head-up display. The car
+        // screen itself still shows the image row: CarPlay draws lane guidance only as metadata.
+        let guidance = image == nil ? nil : lanes.flatMap { CarLaneStrip.guidance(for: $0) }
+        if let guidance {
+            session.add([guidance])
+            base.linkedLaneGuidance = guidance
+        }
+        session.currentLaneGuidance = guidance
         let wanted: [CPManeuver]
         if let image {
             let row = CPManeuver()
@@ -1224,6 +1232,7 @@ final class CarPlayController: NSObject {
         // own row and banner go here; they are reset when the trip ends.
         shownLanes = nil
         laneRow = nil
+        navigationSession?.currentLaneGuidance = nil
         if !navigation.isActive {
             laneGuidance.reset()
             CameraAlertCenter.shared.clear()
