@@ -8,10 +8,11 @@ Usage: cameras_import.py SOURCE [--plan | --upload [--allow-removed=DIGEST]] [--
   SOURCE is a key of SOURCES; without --upload, the rows are printed as JSON. --upload needs
   KOVA_IMPORT_DSN and KOVA_IMPORT_TOKEN for a session's temporary importer role
   (camera_import_session.sql); --plan reads the live ids and prints what an upload would add and
-  remove, with a digest of the removed set, sending nothing. A run that removes more than 10% of
-  a source's live rows is refused unless --allow-removed=DIGEST names exactly that set. Text-list sources are placed only from the committed
-  camera_placements.json; --refresh-placements asks Overpass afresh for every entry and rewrites
-  it. KOVA_CAMERA_SOURCE_CACHE=<dir> keeps each download for reuse in dry runs (not uploads).
+  remove, with a digest of the removed set, and runs the database's preflight, sending nothing.
+  A run that removes more than 10% of a source's live rows is refused unless
+  --allow-removed=DIGEST names exactly that set. Text-list sources are placed only from the
+  committed camera_placements.json; --refresh-placements asks Overpass afresh for every entry
+  and rewrites it. KOVA_CAMERA_SOURCE_CACHE=<dir> keeps each download for reuse in dry runs (not uploads).
 Only agency-published camera positions are used; nothing is inferred from tickets or guessed.
 travel_bearing is the direction of the traffic the camera enforces (the app points the beam
 back at it).
@@ -648,6 +649,15 @@ def seattle_named(a):
     return (a.get("SPD_Camera_Name") or "").strip() or (school if school.upper() not in ("NA", "N/A") else None)
 
 
+def seattle_keep(a):
+    """A Seattle camera outside its deactivation windows. The seven held back by Site_ID are
+    left out before this; any other camera without a name fails the import for review."""
+    if not seattle_named(a):
+        raise ImportFailed(f"wa_seattle: {a.get('Site_ID')} ({a.get('Camera_Type')}) has no name; "
+                           "confirm it on SDOT's map, then hold it back or name it")
+    return not seattle_deactivated(a)
+
+
 def citing(epoch_ms, now=None):
     """Whether an ArcGIS date (epoch ms) has passed."""
     import time
@@ -711,7 +721,7 @@ SOURCES = {
         "speed", lambda a: f"{int(a['AddressNumber'] or 0) or ''} {a['Street']} {a['Direction'] or ''}",
         texts=("Direction",), mph=lambda a: a.get("BeaconSpeedLimit") or a.get("NonSchoolSpeedLimit"),
         keep=lambda a: a.get("Active") == "Yes" and not a.get("Retired")),
-    # Baltimore City DOT ATVES: fixed and portable speed sites and red-light cameras.
+    # Baltimore City DOT ATVES: fixed speed sites and red-light cameras.
     "md_baltimore_speed": layer("md_baltimore_speed", BALTIMORE + "/ATVES_Speed_Cameras_Fixed/FeatureServer/3",
         "speed", lambda a: a["Location"], texts=("Location",)),
     # Baltimore's portable speed units are not loaded: they move between sites, like CTDOT's.
@@ -731,8 +741,9 @@ SOURCES = {
         "https://services.arcgis.com/ZOyb2t4B0UYuYNYH/arcgis/rest/services/Automatic_Traffic_Safety_Cameras_(ATSC)_view/FeatureServer/0",
         lambda a: {"Red Light": "red_light", "Fixed School Zone": "speed", "Full-Time Speed": "speed",
                    "Transit Lane": "bus_lane"}.get(a.get("Camera_Type")),
-        seattle_named, texts=("SPD_Camera_Name",),
-        keep=lambda a: bool(seattle_named(a)) and not seattle_deactivated(a)),
+        seattle_named, texts=("SPD_Camera_Name",), keep=seattle_keep,
+        held_back={f"SEAF{n}": "Full-Time Speed, no name or direction" for n in range(123, 130)},
+        held_key=lambda a: (a.get("Site_ID") or "").strip()),
     # Bellevue WA is not loaded: its ArcGIS item forbids commercial reuse without the city's
     # written permission.
     # City of New Orleans red-light cameras. Its speed cameras are left out: under the 2025 state
@@ -1055,7 +1066,8 @@ def place_words(name):
             elif nxt and nxt not in _NOT_STREET:
                 pending = q                      # "W Broad St": qualifies the street after it
             continue
-        if w in _NOT_STREET or (len(w) == 1 and nxt not in SUFFIXES):
+        if w in _NOT_STREET or (len(w) == 1 and nxt not in SUFFIXES and not (
+                i and tokens[i - 1] in _NUMBERED)):       # keep "Route 1", "Avenue A", "Exit 4"
             prev = None
             continue
         if w in SUFFIXES and prev is not None:
@@ -1067,10 +1079,13 @@ def place_words(name):
     return house, compass, collections.Counter(words)
 
 
+_NUMBERED = {"route", "rt", "rte", "highway", "hwy", "avenue", "exit", "us", "sr", "i", "county", "cr"}
+
+
 def _split(word):
     """(qualifiers, street) of a place word: "w|broad street" -> ({"w"}, "broad street")."""
     parts = word.split("|")
-    street = next(p for p in parts if p not in _COMPASS.values())
+    street = next((p for p in parts if p not in _COMPASS.values()), word)
     return {p for p in parts if p in _COMPASS.values()}, street
 
 
@@ -1086,8 +1101,10 @@ def _edits(a, b):
 
 def _alike(w, v):
     """Two street words that are the same, or the same long name misspelt: no digits, same first
-    letter, lengths within one, at most two edits ("Poyrdas" for "Poydras"; not "Fremont" for
-    "Fairmont", "110th" for "111th" or "Madison" for "Addison")."""
+    letter, and one letter changed, added or dropped, or two neighbours swapped ("Poyrdas" for
+    "Poydras"; not "Fremont" for "Fairmont", "110th" for "111th" or "Madison" for "Addison").
+    Accepted though: real pairs one letter apart such as Harford/Hartford or Clark/Clarke, as a
+    merge also needs the same kind, direction and cross street within 30 m."""
     (qw, w), (qv, v) = _split(w), _split(v)
     if qw and qv and qw != qv:               # "W Broad St" is not "N Broad St"
         return False
@@ -1096,7 +1113,8 @@ def _alike(w, v):
     a, b = w.split(" ")[0], v.split(" ")[0]
     if w.split(" ")[1:] != v.split(" ")[1:] or any(c.isdigit() for c in a + b):
         return False
-    return len(a) >= 5 and a[0] == b[0] and abs(len(a) - len(b)) <= 1 and _edits(a, b) <= 2
+    swapped = len(a) == len(b) and any(a[:i] + a[i + 1] + a[i] + a[i + 2:] == b for i in range(len(a) - 1))
+    return len(a) >= 5 and a[0] == b[0] and (_edits(a, b) <= 1 or swapped)
 
 
 def different_addresses(a, b):
@@ -1322,6 +1340,17 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
     if approved is not None and approved != digest:
         raise ImportFailed(f"{source}: --allow-removed={approved}, but this run removes set {digest}")
     if plan:
+        check = json.loads(retried(f"select kova_import.preflight(:'token', {_literal(removed)});"))
+        problems = [p for p, bad in (
+            (f"publish would run at {check.get('isolation')}, not read committed",
+             check.get("isolation") != "read committed"),
+            ("this login may not stage", not check.get("can_stage")),
+            ("this login may not publish", not check.get("can_publish")),
+            (f"the database's removal digest {check.get('digest')} is not {digest}", check.get("digest") != digest),
+        ) if bad]
+        if problems:
+            raise ImportFailed(f"{source}: preflight: " + "; ".join(problems))
+        print(f"  {source}: preflight ok (read committed, may stage and publish, digests agree)", file=sys.stderr)
         if big and approved is None:
             print(f"  {source}: removes more than 10%: check the list, then upload with "
                   f"--allow-removed={digest}", file=sys.stderr)

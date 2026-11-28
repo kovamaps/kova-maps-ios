@@ -4,7 +4,7 @@ directory. Skipped when initdb is not installed (brew install postgresql@17).
 
     python3 -m unittest supabase/imports/test_cameras_import_sql.py
 """
-import glob, hashlib, json, os, secrets, shutil, socket, subprocess, sys, tempfile, unittest
+import glob, hashlib, io, json, os, secrets, shutil, socket, subprocess, sys, tempfile, unittest
 from unittest import mock
 
 sys.dont_write_bytecode = True
@@ -25,11 +25,10 @@ def pg_bin(name):
 
 INITDB, PG_CTL, PSQL = pg_bin("initdb"), pg_bin("pg_ctl"), pg_bin("psql")
 
-# What Supabase has and the local server lacks: the API roles, pgcrypto in "extensions", and
-# Tower's per-source switch read by cameras_in_box.
+# What Supabase has and the local server lacks: the API roles and Tower's per-source switch read
+# by cameras_in_box. (The session needs no extension: it hashes with the built-in sha256.)
 SUPABASE_STUBS = """
 create role anon nologin; create role authenticated nologin;
-create schema extensions; create extension pgcrypto schema extensions;
 create table public.disabled (kind text, region text);
 create function public.disabled_regions(p_kind text) returns text[] language sql stable as
   $$ select coalesce(array_agg(region), '{}') from public.disabled where kind = p_kind $$;
@@ -285,6 +284,15 @@ class ImportSession(unittest.TestCase):
         digest = ci.removal_digest(ids[:4])
         self.assertEqual(ci.upload([rows[4]], approved=digest), ("dc_ddot", 1))
         self.assertEqual(self.live(), "dc_ddot:keep")
+
+    def test_plan_runs_the_preflight(self):
+        ci.upload([dict(row(i), id=ident) for i, ident in enumerate(["dc_ddot:B", "dc_ddot:ab-c", "dc_ddot:abb"])])
+        out = io.StringIO()
+        with mock.patch("sys.stderr", out):
+            self.assertEqual(ci.upload([dict(row(0), id="dc_ddot:keep")], plan=True), ("dc_ddot", 0))
+        self.assertIn("preflight ok", out.getvalue())
+        got = json.loads(self.importer("select kova_import.preflight(:'token', '[\"x:abb\", \"x:ab-c\", \"x:B\"]');"))
+        self.assertEqual(got["digest"], ci.removal_digest(["x:abb", "x:ab-c", "x:B"]))
 
     def test_publish_refuses_repeatable_read(self):
         imp = "00000000-0000-0000-0000-0000000000d1"

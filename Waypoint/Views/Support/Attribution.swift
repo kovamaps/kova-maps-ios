@@ -40,7 +40,7 @@ struct DataSourcesSection: View {
         Source(name: "NYC DOT", detail: "New York City traffic cameras and their live pictures", url: "https://webcams.nyctmc.org"),
         // Enforcement cameras (supabase/imports/cameras_import.py). DDOT's CC BY 4.0 and the
         // Canadian open government licences require this credit; Chicago's terms require the notice.
-        Source(name: "District of Columbia, DDOT", detail: "Washington DC speed, red-light and stop-sign cameras (CC BY 4.0)", url: "https://opendata.dc.gov"),
+        Source(name: "District of Columbia, DDOT", detail: "Washington DC speed, red-light and stop-sign cameras, from Open Data DC (CC BY 4.0)", url: "https://creativecommons.org/licenses/by/4.0/"),
         Source(name: "City of Chicago", detail: "Chicago speed and red-light cameras. Data modified for use from its original source, www.cityofchicago.org; the City makes no claims as to its content, accuracy, timeliness or completeness", url: "https://www.chicago.gov/city/en/narr/foia/data_disclaimer.html"),
         Source(name: "City of Seattle, SDOT", detail: "Seattle red-light, school-zone, speed and transit-lane cameras", url: "https://data.seattle.gov"),
         Source(name: "City of Toronto", detail: "Toronto red-light cameras. Contains information licensed under the Open Government Licence – Toronto", url: "https://open.toronto.ca/open-data-licence/"),

@@ -73,7 +73,7 @@ create function kova_import.check_token(p_token text) returns void language plpg
 set search_path = pg_catalog, pg_temp as $$
 begin
   if p_token is null or not exists (select 1 from kova_import.session
-       where token_sha256 = encode(extensions.digest(p_token, 'sha256'), 'hex')) then
+       where token_sha256 = encode(sha256(convert_to(p_token, 'UTF8')), 'hex')) then
     raise exception 'refused';
   end if;
 end $$;
@@ -85,6 +85,23 @@ begin
   perform kova_import.check_token(p_token);
   return (select coalesce(json_agg(id order by id), '[]') from public.enforcement_cameras
           where source = p_source);
+end $$;
+
+-- What --plan checks before an upload spends the session: the isolation level publish will see,
+-- that this login may stage and publish, and the digest publish would compute for p_removed
+-- (the importer compares it with its own). Reads nothing but the catalog.
+create function kova_import.preflight(p_token text, p_removed jsonb) returns json language plpgsql
+security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  perform kova_import.check_token(p_token);
+  return json_build_object(
+    'isolation', current_setting('transaction_isolation'),
+    'can_stage', has_function_privilege(session_user,
+                   'kova_import.stage(text, uuid, text, timestamptz, jsonb)', 'execute'),
+    'can_publish', has_function_privilege(session_user,
+                   'kova_import.publish(text, uuid, text, int, jsonb, text)', 'execute'),
+    'digest', left(encode(sha256(convert_to(coalesce((select string_agg(x, E'\n' order by x collate "C")
+                from jsonb_array_elements_text(p_removed) x), ''), 'UTF8')), 'hex'), 12));
 end $$;
 
 -- Stages one batch of an import. Re-sending a batch is a no-op. Refused: an import id first
@@ -201,7 +218,7 @@ begin
 end $$;
 
 revoke all on all functions in schema kova_import from public, anon, authenticated;
-grant execute on function kova_import.live_ids(text, text),
+grant execute on function kova_import.live_ids(text, text), kova_import.preflight(text, jsonb),
   kova_import.stage(text, uuid, text, timestamptz, jsonb),
   kova_import.publish(text, uuid, text, int, jsonb, text) to kova_camera_importer;
 commit;

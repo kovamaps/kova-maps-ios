@@ -305,6 +305,10 @@ def server(live=(), publish=None, log=None):
             log.append(sql)
         if "live_ids" in sql:
             return json.dumps(sorted(live))
+        if "preflight" in sql:
+            removed = json.loads(re.search(r"\$(rows\w*)\$(.*)\$\1\$", sql).group(2))
+            return json.dumps({"isolation": "read committed", "can_stage": True, "can_publish": True,
+                               "digest": ci.removal_digest(removed)})
         if "stage" in sql:
             return str(sql.count('"id"'))
         return str(publish if publish is not None else int(re.search(r"publish\(:'token', '[^']+', '[^']+', (\d+),", sql).group(1)))
@@ -355,7 +359,17 @@ class Publishing(unittest.TestCase):
             calls = []                                                       # a plan sends nothing
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, plan=True,
                                        run=server(live, log=calls)), ("dc_ddot", 0))
-            self.assertEqual(len(calls), 1)
+            self.assertEqual([c.split("(")[0].split(".")[-1] for c in calls], ["live_ids", "preflight"])
+
+    def test_plan_fails_on_a_bad_preflight(self):
+        def run(sql, token):
+            if "preflight" in sql:
+                return json.dumps({"isolation": "repeatable read", "can_stage": True, "can_publish": False,
+                                   "digest": "000000000000"})
+            return server()(sql, token)
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
+            with self.assertRaisesRegex(ci.ImportFailed, "repeatable read.*may not publish.*digest"):
+                ci.upload([row(1, 38.9, -77.0)], plan=True, run=run)
 
     def test_swapped_ids_need_approval_though_the_count_holds(self):
         live = ["dc_ddot:1", "dc_ddot:2", "dc_ddot:3"]
@@ -558,6 +572,11 @@ class NearDuplicates(unittest.TestCase):
         self.assertFalse(ci.same_streets("E St NW", "F St NW"))
         self.assertTrue(ci.same_streets("170 Street At 118 Avenue", "118 Avenue at 170 Street"))
         self.assertTrue(ci.same_streets("100 BLK X ST NW E/B", "100 Blk X St NW"))
+        self.assertFalse(ci.same_streets("Route 1 & Main St", "Route 9 & Main St"))
+        self.assertFalse(ci.same_streets("Avenue A & 5th St", "Avenue B & 5th St"))
+        self.assertFalse(ci.same_streets("I-95 NB at Exit 4", "I-95 NB at Exit 5"))
+        self.assertFalse(ci.same_streets("Walker Rd & Elm St", "Walton Rd & Elm St"))   # two edits
+        self.assertTrue(ci.same_streets("Gessner Rd & Elm St", "Gesner Rd & Elm St"))   # one dropped
         self.assertFalse(ci.same_streets("6715 S Cornell Dr NB", "6717 S Stony Island Ave NB"))
         self.assertFalse(ci.same_streets("Main St & 1st Ave", "Main St & 2nd Ave"))
 
@@ -737,6 +756,21 @@ class SourceRules(unittest.TestCase):
             self.assertEqual([r["id"] for r in ci.dc()], ["dc:2", "dc:8"])   # blank speed mobility held back
         with mock.patch.object(ci, "arcgis", return_value=feats), mock.patch.object(ci, "DC_BLANK_MOBILITY_IS_FIXED", True):
             self.assertEqual([r["id"] for r in ci.dc()], ["dc:1", "dc:2", "dc:8", "dc:10"])
+
+    def test_seattle_held_back_by_site_and_other_nameless_fail(self):
+        def f(oid, site, name=None, school="NA"):
+            return {"attributes": {"ObjectId": oid, "Site_ID": site, "SPD_Camera_Name": name, "School_Name": school,
+                                   "Camera_Type": "Full-Time Speed"}, "geometry": {"x": -122.3, "y": 47.6}}
+        held = [f(100 + n, f"SEAF{n}") for n in range(123, 130)]
+
+        def run(feats):
+            with mock.patch.object(ci, "arcgis", return_value=ci.Features(feats, "ObjectId")):
+                return [r["id"] for r in ci.SOURCES["wa_seattle"]()]
+        self.assertEqual(run([f(1, "SEAF001", "NB Aurora Ave N")] + held), ["wa_seattle:1"])
+        with self.assertRaisesRegex(ci.ImportFailed, "SEAF130"):
+            run(held + [f(2, "SEAF130")])
+        with self.assertRaisesRegex(ci.ImportFailed, "other than one row"):
+            run(held[1:])
 
     def test_seattle_nameless_held_back_and_na_dates(self):
         self.assertIsNone(ci.seattle_named({"SPD_Camera_Name": None, "School_Name": "NA"}))
