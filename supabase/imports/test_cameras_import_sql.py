@@ -1,0 +1,210 @@
+"""SQL tests for enforcement_cameras.sql and the import session (camera_import_session.sql and
+camera_import_session_end.sql), against a throwaway local Postgres started in a temporary
+directory. Skipped when initdb is not installed (brew install postgresql@17).
+
+    python3 -m unittest supabase/imports/test_cameras_import_sql.py
+"""
+import glob, hashlib, json, os, secrets, shutil, socket, subprocess, sys, tempfile, unittest
+from unittest import mock
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import cameras_import as ci  # noqa: E402
+
+
+def text(name):
+    with open(os.path.join(HERE, name)) as f:
+        return f.read()
+
+
+def pg_bin(name):
+    found = shutil.which(name) or sorted(glob.glob(f"/opt/homebrew/opt/postgresql@*/bin/{name}"))[-1:]
+    return (found if isinstance(found, str) else found[0]) if found else None
+
+
+INITDB, PG_CTL, PSQL = pg_bin("initdb"), pg_bin("pg_ctl"), pg_bin("psql")
+
+# What Supabase has and the local server lacks: the API roles, pgcrypto in "extensions", and
+# Tower's per-source switch read by cameras_in_box.
+SUPABASE_STUBS = """
+create role anon nologin; create role authenticated nologin;
+create schema extensions; create extension pgcrypto schema extensions;
+create table public.disabled (kind text, region text);
+create function public.disabled_regions(p_kind text) returns text[] language sql stable as
+  $$ select coalesce(array_agg(region), '{}') from public.disabled where kind = p_kind $$;
+"""
+
+
+def row(i, lat=38.9, lon=-77.0, source="dc_ddot", bearing=None):
+    return {"id": f"{source}:{i}", "source": source, "kind": "speed", "lat": lat + i * 1e-3, "lon": lon,
+            "travel_bearing": bearing, "mph": 25, "name": f"Camera {i}"}
+
+
+@unittest.skipUnless(INITDB and PG_CTL and PSQL, "Postgres is not installed")
+class ImportSession(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp(prefix="kcpg-", dir="/tmp")   # short: a socket path is at most 103 bytes
+        data = os.path.join(cls.dir, "data")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            cls.port = s.getsockname()[1]
+        subprocess.run([INITDB, "-D", data, "-U", "postgres", "--auth-local=trust", "--auth-host=scram-sha-256"],
+                       check=True, capture_output=True)
+        subprocess.run([PG_CTL, "-D", data, "-l", os.path.join(cls.dir, "log"), "-w", "-o",
+                        f"-p {cls.port} -k {cls.dir} -c listen_addresses=127.0.0.1", "start"], capture_output=True)
+        if not os.path.exists(os.path.join(data, "postmaster.pid")):
+            raise AssertionError(open(os.path.join(cls.dir, "log")).read()[-2000:])
+        cls.admin(SUPABASE_STUBS)
+        cls.admin(text("enforcement_cameras.sql"))
+
+    @classmethod
+    def tearDownClass(cls):
+        subprocess.run([PG_CTL, "-D", os.path.join(cls.dir, "data"), "-m", "immediate", "stop"], capture_output=True)
+        shutil.rmtree(cls.dir, ignore_errors=True)
+
+    @classmethod
+    def admin(cls, sql, check=True):
+        """Runs SQL as postgres over the socket; returns the CompletedProcess."""
+        out = subprocess.run([PSQL, "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1", "-h", cls.dir, "-p", str(cls.port),
+                              "-U", "postgres", "postgres"], input=sql, capture_output=True, text=True)
+        if check and out.returncode:
+            raise AssertionError(out.stderr)
+        return out
+
+    def setUp(self):
+        self.token = secrets.token_urlsafe(32)
+        self.password = secrets.token_urlsafe(24)
+        self.start_session(self.token, self.password, "infinity")
+        self.admin("delete from public.enforcement_cameras; delete from public.disabled;")
+        self.env = mock.patch.dict(os.environ, {
+            "KOVA_IMPORT_DSN": f"postgresql://kova_camera_importer:{self.password}@127.0.0.1:{self.port}/postgres",
+            "KOVA_IMPORT_TOKEN": self.token})
+        self.env.start()
+        os.environ.pop("KOVA_CAMERA_SOURCE_CACHE", None)
+
+    def tearDown(self):
+        self.env.stop()
+        out = self.admin(text("camera_import_session_end.sql"))
+        self.assertEqual(out.stdout.split(), ["0", "0"])
+
+    def start_session(self, token, password, valid_until):
+        head = (f"\\set token_sha256 {hashlib.sha256(token.encode()).hexdigest()}\n"
+                f"\\set password {password}\n\\set valid_until '{valid_until}'\n")
+        self.admin(head + text("camera_import_session.sql"))
+
+    def live(self, source="dc_ddot"):
+        return self.admin(f"select coalesce(string_agg(id, ',' order by id), '') from public.enforcement_cameras "
+                          f"where source = '{source}'").stdout.strip()
+
+    def test_upload_end_to_end_and_replace(self):
+        self.assertEqual(ci.upload([row(i) for i in range(3)]), ("dc_ddot", 3))
+        self.assertEqual(self.live(), "dc_ddot:0,dc_ddot:1,dc_ddot:2")
+        self.assertEqual(ci.upload([row(i) for i in range(1, 4)]), ("dc_ddot", 3))
+        self.assertEqual(self.live(), "dc_ddot:1,dc_ddot:2,dc_ddot:3")
+        got = json.loads(self.admin("select cameras_in_box(38, -78, 40, -76)::text").stdout)
+        self.assertEqual([(c["id"], c["mph"]) for c in got], [("dc_ddot:1", 25), ("dc_ddot:2", 25), ("dc_ddot:3", 25)])
+        self.admin("insert into public.disabled values ('camera_sources', 'dc_ddot')")   # Tower's switch
+        self.assertEqual(self.admin("select cameras_in_box(38, -78, 40, -76)::text").stdout.strip(), "[]")
+
+    def test_upload_in_several_batches(self):
+        rows = [dict(row(0), id=f"dc_ddot:{i}", lat=38.8 + i * 1e-4, travel_bearing=float(i % 360))
+                for i in range(1200)]   # 11 m apart, each its own direction, so none merge
+        self.assertEqual(ci.upload(rows), ("dc_ddot", 1200))
+        self.assertEqual(self.admin("select count(*) from public.enforcement_cameras").stdout.strip(), "1200")
+
+    def test_shrink_guard_on_the_server(self):
+        ci.upload([row(i) for i in range(10)])
+        imp = "00000000-0000-0000-0000-000000000001"
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([row(1)])});")
+        with self.assertRaisesRegex(ci.ImportFailed, "would replace"):
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, false);")
+        self.assertEqual(len(self.live().split(",")), 10)
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, true);"), "1")
+        self.assertEqual(self.live(), "dc_ddot:1")
+
+    def importer(self, sql, token=None):
+        return ci.psql(sql, token or self.token)
+
+    def test_wrong_token_refused(self):
+        with self.assertRaisesRegex(ci.ImportFailed, "refused"):
+            self.importer("select kova_import.live_count(:'token', 'dc_ddot');", token="x" * 32)
+
+    def test_an_import_id_keeps_its_source(self):
+        imp = "00000000-0000-0000-0000-000000000002"
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([row(1)])});")
+        other = [row(1, source="va_arlington")]
+        with self.assertRaisesRegex(ci.ImportFailed, "is for dc_ddot"):
+            self.importer(f"select kova_import.stage(:'token', '{imp}', 'va_arlington', {ci._literal(other)});")
+        with self.assertRaisesRegex(ci.ImportFailed, "is for dc_ddot"):
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'va_arlington', 1, true);")
+        self.assertEqual(self.live("va_arlington"), "")
+
+    def test_rows_of_another_source_refused(self):
+        imp = "00000000-0000-0000-0000-000000000003"
+        with self.assertRaisesRegex(ci.ImportFailed, "another source"):
+            self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', "
+                          f"{ci._literal([row(1), row(2, source='va_arlington')])});")
+
+    def test_overlapping_imports_publish_only_their_own(self):
+        a, b = "00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b"
+        self.importer(f"select kova_import.stage(:'token', '{a}', 'dc_ddot', {ci._literal([row(1), row(2)])});")
+        self.importer(f"select kova_import.stage(:'token', '{b}', 'va_arlington', "
+                      f"{ci._literal([row(1, 38.88, -77.1, source='va_arlington')])});")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{a}', 'dc_ddot', 2, false);"), "2")
+        self.assertEqual(self.live(), "dc_ddot:1,dc_ddot:2")
+        self.assertEqual(self.live("va_arlington"), "")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{b}', 'va_arlington', 1, false);"), "1")
+        self.assertEqual(self.live("va_arlington"), "va_arlington:1")
+
+    def test_count_mismatch_and_repeats_refused(self):
+        imp = "00000000-0000-0000-0000-000000000004"
+        with self.assertRaisesRegex(ci.ImportFailed, "repeated"):
+            self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([row(1), row(1)])});")
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([row(1), row(2)])});")
+        changed = dict(row(2), name="other")
+        with self.assertRaisesRegex(ci.ImportFailed, "different content"):
+            self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([changed])});")
+        with self.assertRaisesRegex(ci.ImportFailed, "staged 2, expected 3"):
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 3, false);")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 2, false);"), "2")
+        # publishing again is a no-op that returns the count; staging more is refused
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 2, false);"), "2")
+        with self.assertRaisesRegex(ci.ImportFailed, "already published"):
+            self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([row(3)])});")
+
+    def test_out_of_range_point_refused(self):
+        imp = "00000000-0000-0000-0000-000000000005"
+        bad = dict(row(1), lat=91.0)
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', {ci._literal([bad])});")
+        with self.assertRaisesRegex(ci.ImportFailed, "out of range"):
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, true);")
+
+    def test_api_roles_reach_nothing(self):
+        for role in ("anon", "authenticated"):
+            out = self.admin(f"set role {role}; select kova_import.live_count('x', 'dc_ddot');", check=False)
+            self.assertIn("permission denied", out.stderr)
+            out = self.admin(f"set role {role}; select count(*) from public.enforcement_cameras;", check=False)
+            self.assertIn("permission denied", out.stderr)
+        out = self.admin("set role anon; select cameras_in_box(0, 0, 1, 1)::text;")
+        self.assertEqual(out.stdout.strip(), "[]")
+
+    def test_importer_cannot_write_the_table_directly(self):
+        with self.assertRaisesRegex(ci.ImportFailed, "permission denied"):
+            self.importer("delete from public.enforcement_cameras; select 1;")
+        with self.assertRaisesRegex(ci.ImportFailed, "permission denied"):
+            self.importer("select count(*) from kova_import.session;")
+
+    def test_expired_login_refused(self):
+        self.admin("alter role kova_camera_importer valid until '2000-01-01'")
+        with self.assertRaises(ci.ConnectionLost):
+            self.importer("select 1;")
+
+    def test_session_needs_its_variables(self):
+        out = self.admin(text("camera_import_session.sql"), check=False)
+        self.assertIn("set token_sha256", out.stdout + out.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

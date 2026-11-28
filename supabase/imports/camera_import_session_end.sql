@@ -1,0 +1,7 @@
+-- Ends a camera import session (camera_import_session.sql): run as postgres afterwards, also
+-- after a failed import. Both counts at the end must be 0.
+\set ON_ERROR_STOP 1
+drop schema if exists kova_import cascade;
+drop role if exists kova_camera_importer;
+select count(*) from pg_roles where rolname = 'kova_camera_importer'
+union all select count(*) from pg_namespace where nspname = 'kova_import';

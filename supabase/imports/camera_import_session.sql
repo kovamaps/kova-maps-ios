@@ -1,0 +1,144 @@
+-- One camera import session: a temporary kova_import schema and login role through which
+-- cameras_import.py --upload publishes rows into public.enforcement_cameras (enforcement_cameras.sql).
+-- Nothing here is part of the schema; camera_import_session_end.sql drops it all afterwards.
+--
+-- Run as postgres with three psql variables, sent on stdin so no secret reaches a process list:
+--   token_sha256  hex sha256 of the session's KOVA_IMPORT_TOKEN
+--   password      a fresh random password for kova_camera_importer (KOVA_IMPORT_DSN)
+--   valid_until   when the login stops working, e.g. 2026-11-29 18:00Z (a few hours ahead)
+--   { printf '\\set token_sha256 %s\n\\set password %s\n\\set valid_until %s\n' "$SHA" "$PW" "$UNTIL"
+--     cat camera_import_session.sql; } | psql "$ADMIN_DSN" -X -v ON_ERROR_STOP=1
+-- (ADMIN_DSN itself comes from the environment, e.g. PGPASSWORD, not the command line.)
+--
+-- Nothing is reachable from PostgREST: the schema is not exposed, and every grant is revoked from
+-- public, anon and authenticated before the transaction ends. The tests in
+-- test_cameras_import_sql.py run this file against a throwaway local Postgres.
+
+\if :{?token_sha256}
+\else
+  \echo 'set token_sha256, password and valid_until first'
+  \quit
+\endif
+
+begin;
+create role kova_camera_importer login password :'password' valid until :'valid_until'
+  noinherit connection limit 2;
+create schema kova_import;
+revoke all on schema kova_import from public, anon, authenticated;
+grant usage on schema kova_import to kova_camera_importer;
+
+-- The session's token, as its sha256; one row.
+create table kova_import.session (token_sha256 text not null check (token_sha256 ~ '^[0-9a-f]{64}$'));
+insert into kova_import.session values (:'token_sha256');
+-- Each import id belongs to the one source it was first staged for.
+create table kova_import.camera_import (import_id uuid primary key, source text not null);
+create table kova_import.camera_stage (import_id uuid not null references kova_import.camera_import,
+  id text not null, row jsonb not null, primary key (import_id, id));
+create table kova_import.camera_publish (import_id uuid primary key, source text not null, n int not null,
+  at timestamptz not null default now());
+revoke all on all tables in schema kova_import from public, anon, authenticated;
+
+create function kova_import.check_token(p_token text) returns void language plpgsql
+set search_path = pg_catalog, pg_temp as $$
+begin
+  if p_token is null or not exists (select 1 from kova_import.session
+       where token_sha256 = encode(extensions.digest(p_token, 'sha256'), 'hex')) then
+    raise exception 'refused';
+  end if;
+end $$;
+
+create function kova_import.live_count(p_token text, p_source text) returns int language plpgsql
+security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  perform kova_import.check_token(p_token);
+  return (select count(*) from public.enforcement_cameras where source = p_source);
+end $$;
+
+-- Stages one batch of an import. Re-sending a batch is a no-op. Refused: an import id first
+-- staged for another source, a row of another source or without id, the same id with other
+-- content, and a batch for an import already published.
+create function kova_import.stage(p_token text, p_import uuid, p_source text, p_rows jsonb)
+returns int language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
+declare owner text;
+begin
+  perform kova_import.check_token(p_token);
+  if p_import is null or p_source is null or jsonb_typeof(p_rows) is distinct from 'array' then
+    raise exception 'bad arguments';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('kova_import:' || p_import::text));
+  if exists (select 1 from kova_import.camera_publish where import_id = p_import) then
+    raise exception 'import % already published', p_import;
+  end if;
+  insert into kova_import.camera_import values (p_import, p_source) on conflict (import_id) do nothing;
+  select source into owner from kova_import.camera_import where import_id = p_import;
+  if owner <> p_source then
+    raise exception 'import % is for %, not %', p_import, owner, p_source;
+  end if;
+  if exists (select 1 from jsonb_array_elements(p_rows) r where r->>'source' is distinct from p_source
+             or r->>'id' is null) then
+    raise exception 'rows of another source or without id';
+  end if;
+  if (select count(distinct r->>'id') <> count(*) from jsonb_array_elements(p_rows) r) then
+    raise exception 'an id repeated within the batch';
+  end if;
+  if exists (select 1 from jsonb_array_elements(p_rows) r join kova_import.camera_stage s
+             on s.import_id = p_import and s.id = r->>'id' where s.row is distinct from r) then
+    raise exception 'id staged twice with different content';
+  end if;
+  insert into kova_import.camera_stage (import_id, id, row)
+  select p_import, r->>'id', r from jsonb_array_elements(p_rows) r
+  on conflict (import_id, id) do nothing;
+  return (select count(*) from kova_import.camera_stage where import_id = p_import);
+end $$;
+
+-- Swaps an import in for its live source in one transaction, under a per-source lock (and the
+-- import's own, so no batch lands while it runs). Refuses an import staged for another source, a
+-- count other than p_expected, a non-finite or out-of-range point, and (unless p_allow_shrink)
+-- losing more than 10% of the live rows. Calling it again for a published import returns its
+-- count without changing anything.
+create function kova_import.publish(p_token text, p_import uuid, p_source text, p_expected int,
+  p_allow_shrink boolean) returns int language plpgsql security definer
+set search_path = pg_catalog, pg_temp as $$
+declare n int; live int; owner text; done kova_import.camera_publish;
+begin
+  perform kova_import.check_token(p_token);
+  if p_import is null or p_source is null or p_expected is null or p_allow_shrink is null then
+    raise exception 'bad arguments';
+  end if;
+  perform pg_advisory_xact_lock(hashtext('kova_import:' || p_import::text));
+  perform pg_advisory_xact_lock(hashtext('enforcement_cameras:' || p_source));
+  select * into done from kova_import.camera_publish where import_id = p_import;
+  if found then
+    if done.source <> p_source then raise exception 'import % was %', p_import, done.source; end if;
+    return done.n;
+  end if;
+  select source into owner from kova_import.camera_import where import_id = p_import;
+  if owner is distinct from p_source then
+    raise exception 'import % is for %, not %', p_import, owner, p_source;
+  end if;
+  select count(*) into n from kova_import.camera_stage where import_id = p_import;
+  if n = 0 or n <> p_expected then raise exception 'staged %, expected %', n, p_expected; end if;
+  if exists (select 1 from kova_import.camera_stage where import_id = p_import and (
+       row->>'source' is distinct from p_source
+       or jsonb_typeof(row->'lat') is distinct from 'number' or jsonb_typeof(row->'lon') is distinct from 'number'
+       or not ((row->>'lat')::float8 between -90 and 90 and (row->>'lon')::float8 between -180 and 180))) then
+    raise exception 'a staged row of another source or with a point out of range';
+  end if;
+  select count(*) into live from public.enforcement_cameras where source = p_source;
+  if not p_allow_shrink and live > 0 and n < live * 0.9 then
+    raise exception '% rows would replace %', n, live;
+  end if;
+  delete from public.enforcement_cameras where source = p_source;
+  insert into public.enforcement_cameras (id, source, kind, lat, lon, travel_bearing, mph, name)
+  select row->>'id', p_source, row->>'kind', (row->>'lat')::float8, (row->>'lon')::float8,
+         (row->>'travel_bearing')::float8, (row->>'mph')::int, row->>'name'
+  from kova_import.camera_stage where import_id = p_import;
+  delete from kova_import.camera_stage where import_id = p_import;
+  insert into kova_import.camera_publish (import_id, source, n) values (p_import, p_source, n);
+  return n;
+end $$;
+
+revoke all on all functions in schema kova_import from public, anon, authenticated;
+grant execute on function kova_import.live_count(text, text), kova_import.stage(text, uuid, text, jsonb),
+  kova_import.publish(text, uuid, text, int, boolean) to kova_camera_importer;
+commit;

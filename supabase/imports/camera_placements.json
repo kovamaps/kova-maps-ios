@@ -52,7 +52,6 @@
   }
  },
  "fl_tampa": {
-  "Eastbound E. Adamo Drive at S. 50th Street": null,
   "Eastbound E. Busch Boulevard at N. Florida Avenue": {
    "bearing": 90,
    "lat": 28.032955,
@@ -88,7 +87,6 @@
    "lat": 27.966788,
    "lon": -82.505509
   },
-  "Eastbound S. Dale Mabry Highway at W. Kennedy Boulevard": null,
   "Eastbound W. Gandy Boulevard at S. Dale Mabry Highway": {
    "bearing": 90,
    "lat": 27.893701,
@@ -99,13 +97,11 @@
    "lat": 27.893553,
    "lon": -82.518432
   },
-  "Eastbound W. Gandy Boulevard at S. Westshore Boulevard": null,
   "Eastbound W. Kennedy Boulevard at N. Ashley Drive": {
    "bearing": 90,
    "lat": 27.947067,
    "lon": -82.459735
   },
-  "Eastbound W. Kennedy Boulevard at N. Westshore Boulevard": null,
   "Eastbound W. Kennedy Boulevard at S. Howard Avenue": {
    "bearing": 90,
    "lat": 27.944749,
@@ -156,19 +152,16 @@
    "lat": 27.996069,
    "lon": -82.451141
   },
-  "Northbound S. 50th Street at E. Adamo Drive": null,
   "Northbound S. Dale Mabry Highway at W. Gandy Boulevard": {
    "bearing": 0,
    "lat": 27.893701,
    "lon": -82.506341
   },
-  "Northbound S. Dale Mabry Highway at W. Kennedy Boulevard": null,
   "Northbound S. Howard Avenue at W. Kennedy Boulevard": {
    "bearing": 0,
    "lat": 27.944749,
    "lon": -82.482998
   },
-  "Northbound S. Westshore Boulevard at W. Gandy Boulevard": null,
   "Southbound N. 30th Street at E. Fowler Avenue": {
    "bearing": 180,
    "lat": 28.054418,
@@ -199,14 +192,11 @@
    "lat": 28.032865,
    "lon": -82.451276
   },
-  "Southbound N. Westshore Boulevard at W. Kennedy Boulevard": null,
-  "Southbound S. 50th Street at E. Adamo Drive": null,
   "Southbound S. Dale Mabry Highway at W. Gandy Boulevard": {
    "bearing": 180,
    "lat": 27.893701,
    "lon": -82.506341
   },
-  "Southbound S. Dale Mabry Highway at W. Kennedy Boulevard": null,
   "Southbound S. Manhattan Avenue at W. Gandy Boulevard": {
    "bearing": 180,
    "lat": 27.893553,
@@ -257,8 +247,6 @@
    "lat": 27.893553,
    "lon": -82.518432
   },
-  "Westbound W. Gandy Boulevard at S. Westshore Boulevard": null,
-  "Westbound W. Kennedy Boulevard at N. Westshore Boulevard": null,
   "Westbound W. Waters Avenue at N. Armenia Avenue": {
    "bearing": 270,
    "lat": 28.025356,

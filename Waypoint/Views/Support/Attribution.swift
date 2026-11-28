@@ -38,6 +38,12 @@ struct DataSourcesSection: View {
         Source(name: "Overture Maps Places", detail: "Names of some shops and cafés inside airports and stations (CDLA-Permissive-2.0; Foursquare Open Source Places, Apache-2.0; AllThePlaces, CC0)", url: "https://docs.overturemaps.org/attribution/"),
         Source(name: "NYC Open Data", detail: "New York City speed limits", url: "https://opendata.cityofnewyork.us"),
         Source(name: "NYC DOT", detail: "New York City traffic cameras and their live pictures", url: "https://webcams.nyctmc.org"),
+        // Enforcement cameras (supabase/imports/cameras_import.py). DDOT's CC BY 4.0 and the
+        // Canadian open government licences require this credit; Chicago's terms require the notice.
+        Source(name: "District of Columbia, DDOT", detail: "Washington DC speed, red-light and stop-sign cameras (CC BY 4.0)", url: "https://opendata.dc.gov"),
+        Source(name: "City of Chicago", detail: "Chicago speed and red-light cameras. Data modified for use from its original source, www.cityofchicago.org; the City makes no claims as to its content, accuracy, timeliness or completeness", url: "https://www.chicago.gov/city/en/narr/foia/data_disclaimer.html"),
+        Source(name: "City of Seattle, SDOT", detail: "Seattle red-light, school-zone, speed and transit-lane cameras", url: "https://data.seattle.gov"),
+        Source(name: "Canadian cities and regions", detail: "Red-light and intersection safety cameras. Contains information licensed under the Open Government Licence – Toronto, the Open Government Licence – City of Ottawa, the York Region Open Data Licence, the Region of Peel Open Data Licence and the Open Government Licence – Edmonton", url: "https://open.toronto.ca/open-data-license/"),
         Source(name: "State DOT work zone feeds", detail: "Roadworks and closures (WZDx)", url: "https://www.transportation.gov/av/data/wzdx"),
         Source(name: "MTA", detail: "New York City subway and bus data and live arrivals", url: "https://new.mta.info/developers"),
         Source(name: "Apple Weather", detail: "Weather conditions", url: "https://weatherkit.apple.com/legal-attribution.html"),

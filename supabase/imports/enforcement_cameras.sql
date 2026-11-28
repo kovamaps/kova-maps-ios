@@ -2,8 +2,7 @@
 -- Applied to production 2026-11-27 (migration enforcement_cameras); Tower migration 0026 added
 -- the per-source switch inside cameras_in_box. Additive only: builds 3 and 4 never read it.
 -- Rows are loaded through a temporary kova_import schema and login role that exist only for an
--- import session and are dropped afterwards; they are not part of the schema. The recipe is at
--- the end of this file so each session recreates the same thing.
+-- import session and are dropped afterwards; they are not part of the schema (see the end).
 
 create table if not exists public.enforcement_cameras (
   id text primary key,            -- source:its own id
@@ -55,6 +54,17 @@ grant execute on function public.cameras_in_box(double precision,double precisio
 -- pa_philadelphia_redlight  PPA list + OSM placement                   list: no licence; points: ODbL
 -- fl_tampa                  City of Tampa list + OSM placement         list: no licence; points: ODbL
 -- fl_miami_beach            Miami Beach PD list + OSM placement        list: no licence; points: ODbL
+-- on_toronto                City of Toronto                            OGL - Toronto             "Contains information licensed under the
+--                                                                                                 Open Government Licence – Toronto"
+-- on_ottawa                 City of Ottawa                             OGL - City of Ottawa v2.0 same form, Ottawa
+-- on_york                   York Region                                York Region Open Data Licence   same form
+-- on_peel                   Region of Peel                             Peel Open Data Licence v1.0     same form
+-- ab_edmonton               City of Edmonton                           OGL - Edmonton            same form
+-- The credits are in the app's Data Sources list (Waypoint/Views/Support/Attribution.swift).
+--
+-- Held back within loaded sources: DC's portable speed units and its warning, configuration and
+-- test sites; Seattle's seven nameless Full-Time Speed cameras (SEAF123-129), until SDOT says
+-- where each one watches; Ontario speed cameras (banned by the province in November 2025).
 --
 -- Decided not to load (rows deleted):
 --   wa_bellevue            item forbids commercial reuse without written permission
@@ -72,111 +82,7 @@ grant execute on function public.cameras_in_box(double precision,double precisio
 -- Retire a source (after removing it from cameras_import.py SOURCES):
 --   delete from public.enforcement_cameras where source = '<source>';
 
--- Import session only; drop it all afterwards. Run as postgres in one transaction, with
--- <sha256-of-token> the hex sha256 of the session's KOVA_IMPORT_TOKEN and <password> a fresh random
--- password; the importer then connects as kova_camera_importer (KOVA_IMPORT_DSN through the pooler).
--- Nothing is reachable from PostgREST: the schema is not exposed, and every grant is revoked from
--- public, anon and authenticated before the transaction ends.
---
--- begin;
--- create role kova_camera_importer login password '<password>' noinherit connection limit 2;
--- create schema kova_import;
--- revoke all on schema kova_import from public, anon, authenticated;
--- grant usage on schema kova_import to kova_camera_importer;
--- create table kova_import.camera_stage (import_id uuid not null, source text not null, id text not null,
---   row jsonb not null, primary key (import_id, id));
--- create table kova_import.camera_publish (import_id uuid primary key, source text not null, n int not null,
---   at timestamptz not null default now());
--- revoke all on all tables in schema kova_import from public, anon, authenticated;
---
--- create function kova_import.check_token(p_token text) returns void language plpgsql
--- set search_path = pg_catalog, pg_temp as $$
--- begin
---   if p_token is null or encode(extensions.digest(p_token, 'sha256'), 'hex')
---        is distinct from '<sha256-of-token>' then
---     raise exception 'refused';
---   end if;
--- end $$;
---
--- create function kova_import.live_count(p_token text, p_source text) returns int language plpgsql
--- security definer set search_path = pg_catalog, pg_temp as $$
--- begin
---   perform kova_import.check_token(p_token);
---   return (select count(*) from public.enforcement_cameras where source = p_source);
--- end $$;
---
--- -- Stages one batch of an import. Re-sending a batch is a no-op; the same id with other content,
--- -- a row of another source, or a batch for an import already published is refused.
--- create function kova_import.stage(p_token text, p_import uuid, p_source text, p_rows jsonb)
--- returns int language plpgsql security definer set search_path = pg_catalog, pg_temp as $$
--- begin
---   perform kova_import.check_token(p_token);
---   if p_import is null or p_source is null or jsonb_typeof(p_rows) is distinct from 'array' then
---     raise exception 'bad arguments';
---   end if;
---   if exists (select 1 from kova_import.camera_publish where import_id = p_import) then
---     raise exception 'import % already published', p_import;
---   end if;
---   if exists (select 1 from jsonb_array_elements(p_rows) r where r->>'source' is distinct from p_source
---              or r->>'id' is null) then
---     raise exception 'rows of another source or without id';
---   end if;
---   if exists (select 1 from jsonb_array_elements(p_rows) r join kova_import.camera_stage s
---              on s.import_id = p_import and s.id = r->>'id' where s.row is distinct from r) then
---     raise exception 'id staged twice with different content';
---   end if;
---   insert into kova_import.camera_stage (import_id, source, id, row)
---   select p_import, p_source, r->>'id', r from jsonb_array_elements(p_rows) r
---   on conflict (import_id, id) do nothing;
---   return (select count(*) from kova_import.camera_stage where import_id = p_import);
--- end $$;
---
--- -- Swaps an import in for its live source in one transaction, under a per-source lock. Refuses
--- -- a count other than p_expected, a non-finite or out-of-range point, and (unless p_allow_shrink)
--- -- losing more than 10% of the live rows. Calling it again for a published import returns its
--- -- count without changing anything.
--- create function kova_import.publish(p_token text, p_import uuid, p_source text, p_expected int,
---   p_allow_shrink boolean) returns int language plpgsql security definer
--- set search_path = pg_catalog, pg_temp as $$
--- declare n int; live int; done kova_import.camera_publish;
--- begin
---   perform kova_import.check_token(p_token);
---   if p_import is null or p_source is null or p_expected is null or p_allow_shrink is null then
---     raise exception 'bad arguments';
---   end if;
---   perform pg_advisory_xact_lock(hashtext('enforcement_cameras:' || p_source));
---   select * into done from kova_import.camera_publish where import_id = p_import;
---   if found then
---     if done.source <> p_source then raise exception 'import % was %', p_import, done.source; end if;
---     return done.n;
---   end if;
---   select count(*) into n from kova_import.camera_stage where import_id = p_import and source = p_source;
---   if n = 0 or n <> p_expected then raise exception 'staged %, expected %', n, p_expected; end if;
---   if exists (select 1 from kova_import.camera_stage where import_id = p_import and not (
---        (row->>'lat')::float8 between -90 and 90 and (row->>'lon')::float8 between -180 and 180)) then
---     raise exception 'point out of range';
---   end if;
---   select count(*) into live from public.enforcement_cameras where source = p_source;
---   if not p_allow_shrink and live > 0 and n < live * 0.9 then
---     raise exception '% rows would replace %', n, live;
---   end if;
---   delete from public.enforcement_cameras where source = p_source;
---   insert into public.enforcement_cameras (id, source, kind, lat, lon, travel_bearing, mph, name)
---   select row->>'id', p_source, row->>'kind', (row->>'lat')::float8, (row->>'lon')::float8,
---          (row->>'travel_bearing')::float8, (row->>'mph')::int, row->>'name'
---   from kova_import.camera_stage where import_id = p_import;
---   delete from kova_import.camera_stage where import_id = p_import;
---   insert into kova_import.camera_publish (import_id, source, n) values (p_import, p_source, n);
---   return n;
--- end $$;
---
--- revoke all on all functions in schema kova_import from public, anon, authenticated;
--- grant execute on function kova_import.live_count(text, text), kova_import.stage(text, uuid, text, jsonb),
---   kova_import.publish(text, uuid, text, int, boolean) to kova_camera_importer;
--- commit;
---
--- Afterwards, as postgres:
---   drop schema kova_import cascade;
---   drop role kova_camera_importer;
---   select count(*) from pg_roles where rolname = 'kova_camera_importer'
---   union all select count(*) from pg_namespace where nspname = 'kova_import';   -- both 0
+-- Import sessions: camera_import_session.sql creates the temporary kova_import schema and
+-- kova_camera_importer login (with an expiry) that cameras_import.py --upload publishes through;
+-- camera_import_session_end.sql drops them. test_cameras_import_sql.py runs both, with this file,
+-- against a throwaway local Postgres.
