@@ -3,7 +3,7 @@
     python lanes_tile.py build out new-york-latest.osm.pbf florida-latest.osm.pbf
     set -a; . ~/.kova-import/r2.env; set +a
     python lanes_tile.py upload out [--prune [--dry-run]] [--rollback]
-    python lanes_tile.py unlock          # free the upload lock a killed run left behind
+    python lanes_tile.py unlock [--force]   # free the upload lock a killed run left behind
     python lanes_tile.py check-r2        # once per bucket, before its first upload
 
 Needs `pip install osmium` (and boto3 1.36 or later to upload). Each extract is a Geofabrik state extract with
@@ -225,8 +225,9 @@ def coverage(ways, junctions, roads):
     return out
 
 
-def read_poly(path):
-    """A Geofabrik .poly file as a list of rings of (lon, lat); holes are rings too (even-odd)."""
+def read_poly(path, name=None):
+    """A Geofabrik .poly file as a list of rings of (lon, lat); holes are rings too (even-odd).
+    Errors name `name` (the file the operator gave) rather than the staged copy read."""
     rings, ring = [], None
     with open(path) as f:
         lines = [l.strip() for l in f if l.strip()]
@@ -241,14 +242,14 @@ def read_poly(path):
             else:
                 lon, lat = map(float, line.split()[:2]); ring.append((lon, lat))
     except ValueError:
-        sys.exit(f"{path} has a line that is not a coordinate pair")
+        sys.exit(f"{name or path} has a line that is not a coordinate pair")
     # A file cut short would drop a hole (or the tail of a ring) and so call tiles covered that are
     # not: it has to end as Geofabrik's do, with END after the last ring.
-    if not ended or ring is not None: sys.exit(f"{path} is cut short (no final END)")
-    if not rings or any(len(r) < 3 for r in rings): sys.exit(f"{path} has no boundary, or a ring under three points")
+    if not ended or ring is not None: sys.exit(f"{name or path} is cut short (no final END)")
+    if not rings or any(len(r) < 3 for r in rings): sys.exit(f"{name or path} has no boundary, or a ring under three points")
     for r in rings:
         if any(abs(a[0] - b[0]) > 180 for a, b in zip(r, r[1:] + r[:1])):
-            sys.exit(f"{path} crosses the antimeridian, which covered_tiles does not handle")
+            sys.exit(f"{name or path} crosses the antimeridian, which covered_tiles does not handle")
     return rings
 
 
@@ -436,9 +437,10 @@ def stage_copy(src, stage):
 
 
 def _build(out, stage, sources, names, polys, now):
+    given = polys
     sources = [stage_copy(s, stage) for s in sources]
     polys = [stage_copy(p, stage) for p in polys]
-    rings = [read_poly(p) for p in polys]     # every boundary checked before minutes of scanning
+    rings = [read_poly(p, name=g) for p, g in zip(polys, given)]     # every boundary checked before minutes of scanning
     infos = [extract_info(src, poly) for src, poly in zip(sources, polys)]
     stamps = [i["timestamp"] for i in infos]
     if len(sources) > 1 and (None in stamps or len(set(stamps)) > 1):
@@ -563,7 +565,7 @@ def check_live(raw):
         retired = live.get("retired", [])
         if not isinstance(retired, list) or not all(
                 isinstance(r, dict) and isinstance(r.get("generation"), str) and isinstance(r.get("retired"), str)
-                and STAMP.fullmatch(r["retired"]) and r["generation"] != live["generation"] for r in retired):
+                and GENERATION.fullmatch(r["generation"]) and STAMP.fullmatch(r["retired"]) and r["generation"] != live["generation"] for r in retired):
             raise ValueError("bad retired list")
         return live
     except ValueError as e:
@@ -674,6 +676,7 @@ def put_manifest(s3, bucket, body, state):
     modified = stamp_of(h["LastModified"].astimezone(datetime.timezone.utc))
     s3.put_object(Bucket=bucket, Key=RECORD, ContentType="application/json", CacheControl="no-store",
                   Body=json.dumps({"etag": h["ETag"], "modified": modified}).encode())
+    honour_signal()                 # one that came during a put recovered from above
     return modified
 
 
@@ -781,6 +784,9 @@ def connect():
     if need: sys.exit(f"set {', '.join(need)} (see ~/.kova-import/r2.env) before uploading")
     import boto3
     from botocore.config import Config
+    if tuple(int(p) for p in re.findall(r"\d+", boto3.__version__)[:2]) < (1, 36):
+        sys.exit(f"boto3 {boto3.__version__} is too old: upload needs 1.36 or later (conditional puts, checksum "
+                 f"settings). pip install -U boto3")
     # Checksums only where S3 requires them: boto3 1.36 began sending new default integrity
     # headers, which R2 did not accept at first.
     client = lambda attempts: boto3.client(
@@ -926,8 +932,15 @@ def answered(e):
         and error_code(e) not in ("InternalError", "ServiceUnavailable", "SlowDown")
 
 
+def honour_signal():
+    """Stops the run for a signal that came during a request, once nothing is under way. Called
+    after each request and again where a failed one was recovered from (the manifest put's 412)."""
+    if INFLIGHT.depth == 0 and INFLIGHT.signal is not None: raise SystemExit(INFLIGHT.signal)
+
+
 def inflight(call, **kw):
     """Runs one such request, noting an outcome left unknown (see answered)."""
+    honour_signal()
     INFLIGHT.depth += 1
     try:
         r = call(**kw)
@@ -937,7 +950,7 @@ def inflight(call, **kw):
         raise
     finally:
         INFLIGHT.depth -= 1
-    if INFLIGHT.signal is not None: raise SystemExit(INFLIGHT.signal)   # it came while the request was under way
+    honour_signal()                 # one that came while the request was under way
     return r
 
 
@@ -1037,7 +1050,7 @@ def alive(pid):
     return True
 
 
-def unlock(s3=None, bucket=None, confirm=input, now=None):
+def unlock(s3=None, bucket=None, confirm=input, now=None, force=False):
     """Shows who holds the lock and how long ago it was taken, and frees it once confirmed,
     conditional on the ETag shown (a lock taken since is left alone)."""
     if s3 is None: s3, bucket = connect()
@@ -1049,8 +1062,16 @@ def unlock(s3=None, bucket=None, confirm=input, now=None):
     print(f"{LOCK} is held by {holder(info, modified, now)}", flush=True)
     import socket
     if info.get("host") == socket.gethostname() and isinstance(info.get("pid"), int) and alive(info["pid"]):
-        sys.exit(f"process {info['pid']} on this machine is still running: if it is that upload, let it finish or "
-                 f"stop it (it releases the lock itself), then run unlock again only if the lock is still there")
+        import subprocess
+        try: what = subprocess.run(["ps", "-o", "command=", "-p", str(info["pid"])], capture_output=True,
+                                   text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError): what = ""
+        if not force:
+            sys.exit(f"process {info['pid']} on this machine is still running ({what or 'command unknown'}): if it "
+                     f"is that upload, let it finish or stop it (it releases the lock itself). If it is another "
+                     f"program that reuses the pid (after a restart), run `lanes_tile.py unlock --force`")
+        print(f"note: process {info['pid']} is running ({what or 'command unknown'}); --force: taking it for "
+              f"another program", flush=True)
     try:
         said = confirm("Free it? Only once that upload has stopped (on its own machine), and a few minutes after, "
                        "so no request of its can still land. Type 'unlock' to free it: ")
@@ -1272,13 +1293,15 @@ def main(argv):
     u.add_argument("--rollback", action="store_true", help="allow replacing a newer live build with this older one")
     u.add_argument("--dry-run", action="store_true",
                    help="with --prune: list the generations the prune would delete, and write nothing")
-    sub.add_parser("unlock", help="show who holds the upload lock, and delete it once confirmed")
+    lk = sub.add_parser("unlock", help="show who holds the upload lock, and free it once confirmed")
+    lk.add_argument("--force", action="store_true",
+                    help="free it even though the holder's pid runs on this machine (a restart reused the pid)")
     sub.add_parser("check-r2", help="check that the R2 bucket honours the conditional puts uploads rely on (run once per bucket)")
     a = p.parse_args(argv[1:])
     if a.cmd == "upload" and a.dry_run and not a.prune: p.error("--dry-run needs --prune")
     if a.cmd == "build": build(a.out, a.extracts)
     elif a.cmd == "check-r2": check_r2()
-    elif a.cmd == "unlock": unlock()
+    elif a.cmd == "unlock": unlock(force=a.force)
     else: upload(a.out, a.prune, rollback=a.rollback, dry_run=a.dry_run)
 
 

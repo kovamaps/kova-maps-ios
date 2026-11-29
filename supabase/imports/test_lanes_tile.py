@@ -2099,8 +2099,8 @@ def test_a_boundary_refreshed_in_place_mid_build_cannot_mix_snapshots(tmp_path, 
     import hashlib
     src = fixture(tmp_path)
     real = lt.read_poly
-    def refreshed(path):
-        rings = real(path)
+    def refreshed(path, **kw):
+        rings = real(path, **kw)
         (tmp_path / "orlando.poly").write_text(POLY.replace("-81.50", "-81.60"))
         return rings
     monkeypatch.setattr(lt, "read_poly", refreshed)
@@ -2372,9 +2372,10 @@ def test_unlock_leaves_a_lock_taken_since_it_was_shown():
 
 def test_main_runs_unlock_and_rejects_dry_run_without_prune(monkeypatch):
     called = []
-    monkeypatch.setattr(lt, "unlock", lambda: called.append(True))
+    monkeypatch.setattr(lt, "unlock", lambda force: called.append(force))
     lt.main(["lanes_tile.py", "unlock"])
-    assert called
+    lt.main(["lanes_tile.py", "unlock", "--force"])
+    assert called == [False, True]
     with pytest.raises(SystemExit) as e:
         lt.main(["lanes_tile.py", "upload", "d", "--dry-run"])
     assert e.value.code == 2
@@ -2812,3 +2813,57 @@ def test_a_failed_build_removing_its_directory_still_holds_off_a_second_one(tmp_
     assert (tmp_path / ".out.build-lock").exists() and not out.exists()
     monkeypatch.undo()
     lt.build(str(out), [src], now=NOW)                          # and free again once it ended
+
+
+
+def test_unlock_force_frees_a_lock_whose_pid_a_restart_gave_to_another_program(capsys):
+    import socket
+    s3 = FakeS3({lt.LOCK: (held_lock(host=socket.gethostname(), pid=os.getpid()), NOW)})
+    with pytest.raises(SystemExit) as e:
+        lt.unlock(s3, "b", confirm=lambda q: "unlock", now=NOW)
+    assert "unlock --force" in str(e.value) and "python" in str(e.value).lower() and not free(s3)
+    lt.unlock(s3, "b", confirm=lambda q: "unlock", now=NOW, force=True)
+    assert free(s3) and "taking it for another program" in capsys.readouterr().out
+
+
+def test_a_signal_during_a_put_recovered_from_still_stops_the_run(tmp_path):
+    """SIGTERM during the manifest put, whose reply is lost and whose retry is refused: the run
+    recovers (the manifest is its own) and then stops, before any prune."""
+    import signal
+    class S3(LandsThenRefused):
+        armed = False
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+            if self.armed and Key == "lanes/v1/manifest.json": os.kill(os.getpid(), signal.SIGTERM)
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+    s3 = S3()
+    out = prune_ready(tmp_path, s3)
+    s3.objects["lanes/v1/manifest.json"] = (live_manifest("g20261001T000000Z", "2026-10-01T00:00:00Z"), days_ago(5))
+    s3.key, s3.armed = "lanes/v1/manifest.json", True
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
+    assert "stopped by signal" in str(e.value) and s3.deleted == [] and free(s3)
+
+
+def test_a_retired_entry_that_is_not_a_generation_id_is_refused():
+    raw = live_manifest("g20261101T000000Z", "2026-11-01T00:00:00Z",
+                        retired=[{"generation": "../manifest.json", "retired": "2026-11-02T00:00:00Z"}])
+    with pytest.raises(SystemExit) as e:
+        lt.check_live(raw)
+    assert "not a well-formed manifest" in str(e.value) or "bad retired" in str(e.value)
+
+
+def test_a_damaged_boundary_is_named_by_the_file_given_not_its_staged_copy(tmp_path):
+    src = fixture(tmp_path)
+    (tmp_path / "orlando.poly").write_text("orlando\n1\n  -81.5 28.4\n")
+    with pytest.raises(SystemExit) as e:
+        lt.build(str(tmp_path / "out"), [src], now=NOW)
+    assert str(tmp_path / "orlando.poly") in str(e.value) and ".staging-" not in str(e.value)
+
+
+def test_connect_refuses_a_boto3_older_than_1_36(monkeypatch):
+    boto3 = pytest.importorskip("boto3")
+    for k in ("R2_ACCOUNT", "R2_KEY_ID", "R2_SECRET", "R2_BUCKET"): monkeypatch.setenv(k, "x")
+    monkeypatch.setattr(boto3, "__version__", "1.35.99")
+    with pytest.raises(SystemExit) as e:
+        lt.connect()
+    assert "1.36" in str(e.value)

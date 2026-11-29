@@ -81,7 +81,8 @@ This holds as long as:
     is released, so a second one cannot cut the release short. If the release fails, the run
     says so (the lock stays held) without hiding its own error.
   - **No request may land after the lock is let go.** A signal that comes while the manifest
-    put or a batch of prune deletes is under way takes effect when that request returns. If one
+    put or a batch of prune deletes is under way takes effect when that request returns, or
+    when the run has recovered from it (the manifest put's own retry refused). If one
     of those ends with its outcome unknown (no answer, a timeout, a 5xx, an interrupt that got
     through: the bucket may have carried it out, or may yet), the run keeps the lock and says
     so. A 4xx answer (a refusal, access denied) is definite. The prune deletes are the only
@@ -92,7 +93,8 @@ This holds as long as:
     the holder's pid is still running on this machine, and frees the lock only after you type
     `unlock`, and only if it is still the lock it showed (`If-Match` on its ETag). Run it only
     once the holder has stopped, and a few minutes after, so none of its requests can still
-    land.
+    land. When the pid it names runs another program (a restart gave the pid away), it shows
+    that process's command; `unlock --force` then frees the lock after the same typed `unlock`.
   - **Never taken over for being old.** An old lock can belong to a run still going (a prune
     paused mid-batch, a laptop asleep). A run that took it over and rolled back would have its
     live build deleted by that prune when it resumed.
