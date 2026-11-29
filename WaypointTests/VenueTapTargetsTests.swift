@@ -204,4 +204,76 @@ final class VenueTapTargetsTests: XCTestCase {
         targets.planShown(nil, name: nil, venues: [])
         XCTAssertTrue(targets.content.features.isEmpty)
     }
+
+    private func square(around c: CLLocationCoordinate2D, half: Double) -> [CLLocationCoordinate2D] {
+        let dLat = half / 111_320, dLon = half / (111_320 * cos(c.latitude * .pi / 180))
+        return [(-dLat, -dLon), (-dLat, dLon), (dLat, dLon), (dLat, -dLon), (-dLat, -dLon)]
+            .map { CLLocationCoordinate2D(latitude: c.latitude + $0.0, longitude: c.longitude + $0.1) }
+    }
+
+    @MainActor
+    private func settle(_ targets: VenueTapTargets, until done: @MainActor () -> Bool) async {
+        for _ in 0..<1000 where !done() { await Task.yield() }
+    }
+
+    /// A building tap inside the venue's real outline opens the venue; one under a stand-in disc
+    /// (the streets round a venue with no outline) keeps its own address card.
+    @MainActor
+    func testOnlyARealOutlineTakesABuildingTap() async {
+        let visible = region(at: brookfield.center, zoom: 14.5, width: 402, height: 874)
+        let outlined = VenueTapTargets()
+        outlined.cameraChanged(region: visible, venues: [brookfield], enabled: true) { [self] _ in
+            square(around: brookfield.center, half: 150)
+        }
+        await settle(outlined) { outlined.venue(at: self.brookfield.center) != nil }
+        XCTAssertEqual(outlined.venue(at: brookfield.center)?.name, "Brookfield Place")
+        let outside = CLLocationCoordinate2D(latitude: brookfield.center.latitude + 200 / 111_320, longitude: brookfield.center.longitude)
+        XCTAssertNil(outlined.venue(at: outside))
+
+        let discOnly = VenueTapTargets()
+        let looked = expectation(description: "looked up")
+        discOnly.cameraChanged(region: visible, venues: [brookfield], enabled: true) { _ in
+            looked.fulfill()
+            return nil
+        }
+        await fulfillment(of: [looked], timeout: 5)
+        XCTAssertFalse(discOnly.content.features.isEmpty)
+        XCTAssertNil(discOnly.venue(at: brookfield.center), "a disc never takes a building's tap")
+    }
+
+    /// The targets lie under places, landmark icons and buildings, which win the tap; and a venue
+    /// opens only with no card up.
+    func testPlacesAndBuildingsWinOverAVenueTarget() {
+        XCTAssertEqual(VenueTapTargets.slot, .middle)
+        XCTAssertNotEqual(VenueTapTargets.slot, .top)
+        XCTAssertTrue(MapboxTapSelection.venueOpens(hasOpenCard: false))
+        XCTAssertFalse(MapboxTapSelection.venueOpens(hasOpenCard: true))
+    }
+
+    /// A venue with no stored outline is looked for again a while later: its cell may have come
+    /// down since.
+    @MainActor
+    func testAMissedOutlineIsLookedForAgainLater() async {
+        let targets = VenueTapTargets()
+        var clock = Date(timeIntervalSince1970: 1_000_000)
+        targets.now = { clock }
+        let visible = region(at: brookfield.center, zoom: 14.5, width: 402, height: 874)
+        var asks = 0
+        let ring = square(around: brookfield.center, half: 150)
+        let lookUp: @MainActor (KnownVenue) async -> [CLLocationCoordinate2D]? = { _ in
+            asks += 1
+            return asks == 1 ? nil : ring
+        }
+        targets.cameraChanged(region: visible, venues: [brookfield], enabled: true, lookUp: lookUp)
+        await settle(targets) { asks == 1 }
+        for _ in 0..<20 { await Task.yield() }
+        targets.cameraChanged(region: visible, venues: [brookfield], enabled: true, lookUp: lookUp)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(asks, 1, "not again at once")
+        clock = clock.addingTimeInterval(VenueTapTargets.missRetry + 1)
+        targets.cameraChanged(region: visible, venues: [brookfield], enabled: true, lookUp: lookUp)
+        await settle(targets) { targets.venue(at: self.brookfield.center) != nil }
+        XCTAssertEqual(asks, 2)
+        XCTAssertNotNil(targets.venue(at: brookfield.center))
+    }
 }

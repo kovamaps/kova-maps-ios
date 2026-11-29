@@ -280,9 +280,11 @@ actor GooglePhotoFetcher {
             return .failure(Stop(outcome: .uncertain))
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 200
-        // Every answer but a quota or key refusal (which Google doesn't bill) counts against
-        // the photo's asks for the session.
-        if !GoogleCallGate.isQuotaError(status: status), !GoogleCallGate.isKeyError(status: status) {
+        // Every answer but a quota or key refusal or a server error (which Google doesn't bill)
+        // counts against the photo's asks for the session. A server error rests the photo
+        // (`placesCooldown`) instead.
+        if !GoogleCallGate.isQuotaError(status: status), !GoogleCallGate.isKeyError(status: status),
+           !(500..<600).contains(status) {
             placesAsks[url, default: 0] += 1
         }
         switch status {

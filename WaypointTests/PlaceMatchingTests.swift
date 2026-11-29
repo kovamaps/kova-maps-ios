@@ -145,25 +145,33 @@ final class PlaceMatchingTests: XCTestCase {
     }
 
     /// A lookup that found nothing isn't paid for again when the card reopens.
-    func testAMissIsRememberedForADay() {
+    func testAMissIsRememberedForADay() async {
         let key = "test-miss-\(UUID().uuidString)"
         let now = Date()
-        XCTAssertFalse(GooglePlacesService.knownNoMatch(key, now: now))
+        let before = await GooglePlacesService.knownNoMatch(key, now: now)
+        XCTAssertFalse(before)
         GooglePlacesService.rememberNoMatch(key, now: now)
-        XCTAssertTrue(GooglePlacesService.knownNoMatch(key, now: now.addingTimeInterval(3600)))
-        XCTAssertFalse(GooglePlacesService.knownNoMatch(key, now: now.addingTimeInterval(GooglePlacesService.noMatchLifetime + 1)))
+        let within = await GooglePlacesService.knownNoMatch(key, now: now.addingTimeInterval(3600))
+        XCTAssertTrue(within)
+        let after = await GooglePlacesService.knownNoMatch(key, now: now.addingTimeInterval(GooglePlacesService.noMatchLifetime + 1))
+        XCTAssertFalse(after)
+    }
+
+    func testAnApostropheSplitsNoWord() {
+        XCTAssertTrue(GooglePlacesService.shareAWord("Joe's Diner", "Joes Pizza"), "joes is joes either way")
+        XCTAssertFalse(GooglePlacesService.shareAWord("Joe's Diner", "Joe Allen"))
     }
 
     /// Two asks for the same place while its lookup is out pay for one.
     func testConcurrentLookupsOfOnePlaceShareOneRequest() async throws {
-        let lookups = GooglePlacesService.InFlight<Int>()
+        let lookups = InFlight<Int>()
         let calls = CallCount()
         let gate = AsyncGate()
         async let first = lookups.run("k") { await calls.bump(); await gate.wait(); return 7 }
         while await calls.value == 0 { await Task.yield() }
         async let second = lookups.run("k") { await calls.bump(); return 8 }
         // The second caller has joined before the first finishes.
-        while lookups.callers("k") < 2 { await Task.yield() }
+        while await lookups.callers("k") < 2 { await Task.yield() }
         await gate.open()
         let (a, b) = try await (first, second)
         XCTAssertEqual(a, 7)

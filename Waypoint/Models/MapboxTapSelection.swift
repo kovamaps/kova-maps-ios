@@ -14,6 +14,10 @@ enum MapboxTapSelection {
         !hasOpenCard && allowsBuildingTaps
     }
 
+    /// Whether a tap on a venue's target opens the venue: only with no card up, so a near-miss
+    /// on a store beside a mall doesn't swap its card for the mall's.
+    static func venueOpens(hasOpenCard: Bool) -> Bool { !hasOpenCard }
+
     /// A landmark icon (a library, a tower): its name, where it stands.
     static func landmarkItem(name: String?, shortName: String?, geometry: Geometry) -> MKMapItem? {
         guard let title = [name, shortName].lazy.compactMap(trimmed).first,

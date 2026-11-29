@@ -1326,6 +1326,7 @@ struct MapScreen: View {
             onSelectPlace: { searchViewModel.selectMapItem($0) },
             onSelectBuilding: { searchViewModel.selectBuilding(at: $0) },
             onSelectVenue: { searchViewModel.selectMapItem($0, keepsCamera: true) },
+            venueAt: { venueTargets.venue(at: $0) },
             hasOpenCard: searchViewModel.selectedResult != nil,
             allowsBuildingTaps: !navigationViewModel.isActive && !directionsViewModel.isActive,
             onTeardown: { searchViewModel.cancelBuildingLookup() },

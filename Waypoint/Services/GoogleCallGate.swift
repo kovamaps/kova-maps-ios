@@ -157,9 +157,21 @@ enum GoogleCallGate {
     /// is fixed in the Cloud Console without the app knowing, so it should pick up soon after.
     static let keyBackoff: TimeInterval = 900
 
-    /// One pause for the whole API when the key is refused: every photo and card on screen would
-    /// otherwise each buy the same refusal.
+    /// Key refusals that pause the API, within `keyStrikeWindow`: one 401/403 alone may be a
+    /// single request's (a stale photo name, a header lost in a hand-over), not the key's.
+    static let keyStrikes = 2
+    static let keyStrikeWindow: TimeInterval = 300
+    private static let strikes = Mutex<[API: [Date]]>([:])
+
+    /// One pause for the whole API when the key is refused (`keyStrikes` times): every photo and
+    /// card on screen would otherwise each buy the same refusal.
     static func reportKeyRejected(_ api: API, now: Date = Date()) {
+        let enough = strikes.withLock { strikes -> Bool in
+            let recent = (strikes[api] ?? []).filter { now.timeIntervalSince($0) < keyStrikeWindow } + [now]
+            strikes[api] = recent.count >= keyStrikes ? [] : recent
+            return recent.count >= keyStrikes
+        }
+        guard enough else { return }
         let until = now.addingTimeInterval(keyBackoff).timeIntervalSince1970
         let longer = pausedUntil.withLock { paused -> Bool in
             // Never shortens a quota pause already running.
@@ -179,6 +191,7 @@ enum GoogleCallGate {
 
     /// Lifts a pause (tests, and nothing else: a pause ends on its own).
     static func clearPause(_ api: API) {
+        strikes.withLock { $0[api] = nil }
         pausedUntil.withLock { $0[api] = 0 }
         UserDefaults.standard.removeObject(forKey: pauseKey(api))
     }

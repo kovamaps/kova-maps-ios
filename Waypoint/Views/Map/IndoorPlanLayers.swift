@@ -111,6 +111,9 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
             }
             return true
         }
+        // The floor fading out takes a tap during the cross-fade too, so it doesn't fall through
+        // to the venue or a building under the plan; it opens nothing, being the old floor.
+        TapInteraction(.layer("\(prefix)-fill-\(phase.front ? "b" : "a")")) { _, _ in true }
         // A tenant's dot, where its name didn't fit: above the venue's outline, so it wins.
         TapInteraction(.layer("\(prefix)-dots")) { feature, _ in
             guard let id = feature.properties["id"]??.string else { return false }

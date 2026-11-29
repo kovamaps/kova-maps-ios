@@ -65,6 +65,12 @@ final class VenueTapTargets {
 
     /// Stored outlines found, by venue (`key(of:)`; nil: looked for, none stored).
     @ObservationIgnored private var found: [String: Ring?] = [:]
+    /// When a venue was found to have no stored outline: looked for again after `missRetry`,
+    /// since its indoor cell may have come down since.
+    @ObservationIgnored private var missedAt: [String: Date] = [:]
+    nonisolated static let missRetry: TimeInterval = 60
+    /// The clock (tests).
+    @ObservationIgnored var now: () -> Date = Date.init
     /// Outlines being looked for.
     @ObservationIgnored private var looking: Set<String> = []
     @ObservationIgnored private var shown: [KnownVenue] = []
@@ -112,13 +118,20 @@ final class VenueTapTargets {
         rebuild()
         for venue in shown {
             let key = Self.key(of: venue)
-            guard found[key] == nil, !looking.contains(key) else { continue }
+            guard !looking.contains(key) else { continue }
+            if let known = found[key] {
+                // Found, or missed a moment ago: nothing to do. (Stored outlines are local reads.)
+                if known != nil { continue }
+                if let at = missedAt[key], now().timeIntervalSince(at) < Self.missRetry { continue }
+            }
             looking.insert(key)
             Task { @MainActor [weak self] in
                 let ring = await lookUp(venue)
                 guard let self else { return }
                 self.looking.remove(key)
-                self.found[key] = .some(ring)
+                // A miss doesn't replace an outline the plan's own may have filled meanwhile.
+                if ring != nil || self.found[key] == nil { self.found[key] = .some(ring) }
+                if ring == nil { self.missedAt[key] = self.now() } else { self.missedAt[key] = nil }
                 self.rebuild()
             }
         }
@@ -163,19 +176,20 @@ final class VenueTapTargets {
             let planRing = plan?.venue == id ? plan?.ring : nil
             let outline = planRing ?? (found[id] ?? nil)
             let far = Self.farTarget(for: venue, outline: outline)
-            features.append(Self.feature(venue: venue, ring: far, reach: "far"))
+            let farIsOutline = outline.map { Self.widthInPoints($0, atZoom: Self.minZoom) >= Self.minimumWidth } ?? false
+            features.append(Self.feature(venue: venue, ring: far, reach: "far", isOutline: farIsOutline))
             key.append("\(id)|f\(far.count)|\(far.first?.latitude ?? 0)")
             // Up close, the plan on screen takes the taps.
             guard planRing == nil else { continue }
             let near = Self.nearTarget(for: venue, outline: outline)
-            features.append(Self.feature(venue: venue, ring: near, reach: "near"))
+            features.append(Self.feature(venue: venue, ring: near, reach: "near", isOutline: (outline?.count ?? 0) >= 3))
             key.append("n\(near.count)|\(near.first?.latitude ?? 0)")
         }
         // A plan no listed venue owns: its outline opens it from afar; up close its units do.
         if let plan, plan.venue == nil, let name = plan.name?.trimmingCharacters(in: .whitespaces), !name.isEmpty,
            let middle = MapboxTapSelection.interiorPoint(of: [plan.ring]) {
             let venue = KnownVenue(name: name, shortName: name, center: middle, radius: 0)
-            features.append(Self.feature(venue: venue, ring: plan.ring, reach: "far"))
+            features.append(Self.feature(venue: venue, ring: plan.ring, reach: "far", isOutline: true))
             key.append("plan|\(name)|\(plan.ring.count)|\(plan.ring.first?.latitude ?? 0)")
         }
         let joined = key.joined(separator: ";")
@@ -202,7 +216,7 @@ final class VenueTapTargets {
 
     /// A target's feature: the venue's name and listed centre (where its card opens), and which
     /// layer draws it (`reach`: "far" or "near").
-    nonisolated static func feature(venue: KnownVenue, ring: Ring, reach: String) -> Feature {
+    nonisolated static func feature(venue: KnownVenue, ring: Ring, reach: String, isOutline: Bool = false) -> Feature {
         var ring = ring
         if let first = ring.first, let last = ring.last, first.latitude != last.latitude || first.longitude != last.longitude {
             ring.append(first)
@@ -214,9 +228,27 @@ final class VenueTapTargets {
             "latitude": .number(venue.center.latitude),
             "longitude": .number(venue.center.longitude),
             "reach": .string(reach),
+            "outline": .boolean(isOutline),
         ]
         return feature
     }
+
+    /// The venue whose real outline (not a stand-in disc) holds `point`, for a building tap
+    /// there: the mall's own building opens the mall, while the buildings a disc spills over keep
+    /// their own taps (the targets lie under buildings and places, `slot`).
+    func venue(at point: CLLocationCoordinate2D) -> MKMapItem? {
+        for feature in content.features {
+            guard feature.properties?["outline"] == .boolean(true),
+                  case .polygon(let polygon) = feature.geometry,
+                  let ring = polygon.coordinates.first,
+                  IndoorViewModel.contains(ring, point) else { continue }
+            return MapboxTapSelection.venueItem(properties: feature.properties ?? [:], geometry: feature.geometry!)
+        }
+        return nil
+    }
+
+    /// Under 3D buildings, landmark icons and place labels, which win a tap over a target.
+    nonisolated static let slot: MapboxMaps.Slot? = .middle
 
     /// A 32-sided stand-in for a venue with no outline on hand, its radius kept `within`.
     nonisolated static func disc(around center: CLLocationCoordinate2D, radius: Double,
@@ -267,13 +299,13 @@ struct VenueTargetLayers: MapboxMaps.MapContent {
             .fillOpacity(0.004)
             .minZoom(VenueTapTargets.minZoom)
             .maxZoom(VenueTapTargets.handOverZoom)
-            .slot(.top)
+            .slot(VenueTapTargets.slot)
         FillLayer(id: VenueTapTargets.nearLayerID, source: VenueTapTargets.sourceID)
             .filter(Exp(.eq) { Exp(.get) { "reach" }; "near" })
             .fillColor(UIColor.black)
             .fillOpacity(0.004)
             .minZoom(VenueTapTargets.handOverZoom)
             .maxZoom(VenueTapTargets.nearMaxZoom)
-            .slot(.top)
+            .slot(VenueTapTargets.slot)
     }
 }

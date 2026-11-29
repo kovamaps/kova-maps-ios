@@ -94,7 +94,7 @@ struct GooglePlacesService {
             return cached
         }
         // Already paid to learn Google has nothing that matches here: reopening asks nothing.
-        if Self.knownNoMatch(key) { throw GooglePlacesError.noMatch }
+        if await Self.knownNoMatch(key) { throw GooglePlacesError.noMatch }
         // The same card asked for twice at once (a tap and a prefetch, a card reopened while its
         // lookup is out): one billed Text Search and Details between them.
         return try await Self.lookups.run(key) { [self] in
@@ -142,36 +142,24 @@ struct GooglePlacesService {
         return place
     }
 
-    /// One piece of work per key at a time: callers asking while it runs share its answer, and
-    /// none of them cancels it for the others.
-    final class InFlight<Value: Sendable>: Sendable {
-        private let running = Mutex<[String: (task: Task<Value, any Error>, callers: Int)]>([:])
-
-        /// Callers sharing the work running for `key` (tests).
-        func callers(_ key: String) -> Int { running.withLock { $0[key]?.callers ?? 0 } }
-
-        func run(_ key: String, _ work: @escaping @Sendable () async throws -> Value) async throws -> Value {
-            let task = running.withLock { running in
-                if let entry = running[key] {
-                    running[key]?.callers += 1
-                    return entry.task
-                }
-                let task = Task { try await work() }
-                running[key] = (task, 1)
-                return task
-            }
-            defer { running.withLock { if $0[key]?.task == task { $0[key] = nil } } }
-            return try await task.value
-        }
-    }
-
-    /// Lookups that found no matching place, this session: each cost a Text Search (and maybe a
-    /// Details call), and reopening the same card would pay for the same answer.
+    /// Lookups that found no matching place: each cost a Text Search (and maybe a Details call),
+    /// and reopening the same card would pay for the same answer. Kept in memory, and on disk so
+    /// a relaunch doesn't pay again either (`noMatchStore`).
     private static let noMatches = Mutex<[String: Date]>([:])
+    private static let noMatchStore = DiskCache<Date>(name: "details-misses", ttl: noMatchLifetime)
     /// How long a miss is believed.
     static let noMatchLifetime: TimeInterval = 86_400
 
-    static func knownNoMatch(_ key: String, now: Date = Date()) -> Bool {
+    /// Whether a lookup of `key` found nothing within `noMatchLifetime`, this session or an
+    /// earlier one.
+    static func knownNoMatch(_ key: String, now: Date = Date()) async -> Bool {
+        if remembersNoMatch(key, now: now) { return true }
+        guard let at = await noMatchStore.value(forKey: key), now.timeIntervalSince(at) < noMatchLifetime else { return false }
+        noMatches.withLock { $0[key] = at }
+        return true
+    }
+
+    static func remembersNoMatch(_ key: String, now: Date = Date()) -> Bool {
         noMatches.withLock { misses in
             guard let at = misses[key] else { return false }
             if now.timeIntervalSince(at) < noMatchLifetime { return true }
@@ -182,6 +170,7 @@ struct GooglePlacesService {
 
     static func rememberNoMatch(_ key: String, now: Date = Date()) {
         noMatches.withLock { $0[key] = now }
+        Task { await noMatchStore.store(now, forKey: key) }
     }
 
     /// Text Search matches on a name string, so "Starbucks" or "Duane Reade" can resolve to the
@@ -292,8 +281,8 @@ struct GooglePlacesService {
     ]
 
     private static func words(_ value: String) -> Set<String> {
-        Set(value.lowercased().folding(options: [.diacriticInsensitive], locale: nil)
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+        // As `wordList` splits them: "Joe's" is "joes" here too, not "joe" and "s".
+        Set(wordList(value)
             .filter { word in
                 guard !genericWords.contains(word) else { return false }
                 // Latin words of two letters are mostly "of" and "st"; elsewhere two characters
@@ -448,13 +437,19 @@ struct GooglePlacesService {
 /// Lets callers that want the same thing at the same moment share one request: the first starts
 /// it, the rest wait for its answer. Nothing is kept once it finishes; that is the caches' job.
 actor InFlight<Value: Sendable> {
-    private var running: [String: Task<Value, Error>] = [:]
+    private var running: [String: (task: Task<Value, Error>, callers: Int)] = [:]
+
+    /// Callers sharing the work running for `key` (tests).
+    func callers(_ key: String) -> Int { running[key]?.callers ?? 0 }
 
     func run(_ key: String, _ work: @escaping @Sendable () async throws -> Value) async throws -> Value {
-        if let task = running[key] { return try await task.value }
+        if let entry = running[key] {
+            running[key]?.callers += 1
+            return try await entry.task.value
+        }
         let task = Task { try await work() }
-        running[key] = task
-        defer { running[key] = nil }
+        running[key] = (task, 1)
+        defer { if running[key]?.task == task { running[key] = nil } }
         return try await task.value
     }
 }

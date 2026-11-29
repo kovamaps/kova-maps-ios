@@ -179,6 +179,8 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     var onSelectBuilding: (CLLocationCoordinate2D) -> Void = { _ in }
     /// The venue's outline was tapped: its card, with the camera left where it is.
     var onSelectVenue: (MKMapItem) -> Void = { _ in }
+    /// The venue whose outline holds a tapped building (`VenueTapTargets.venue(at:)`).
+    var venueAt: (CLLocationCoordinate2D) -> MKMapItem? = { _ in nil }
     /// A place card is up: a building tap doesn't swap it for an address.
     var hasOpenCard = false
     /// Building taps open cards; off on a trip and a route preview.
@@ -261,6 +263,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// The venue's own card, from its target (`VenueTapTargets`), whatever card is up. Inside
     /// a plan, a tap is the floor's (`IndoorPlanLayers`' unit taps).
     private func selectVenue(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
+        guard MapboxTapSelection.venueOpens(hasOpenCard: hasOpenCard) else { return false }
         guard let item = MapboxTapSelection.venueItem(properties: feature.properties, geometry: feature.geometry)
         else { return false }
         onSelectVenue(item)
@@ -353,9 +356,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                 onSelectPlace(item)
                 return true
             }
-            // A venue itself, the mall or station, from zoom 14 (`VenueTapTargets`). The floor
-            // plan, places, dots, gates and the "Look Inside" badge lie above it and are hit
-            // first; a venue hands its taps to its plan once the plan is on screen.
+            // A venue itself, the mall or station, from zoom 14 (`VenueTapTargets`), with no card
+            // up. Its targets lie under place labels, landmark icons and buildings
+            // (`VenueTapTargets.slot`), and the floor plan, dots, gates and the "Look Inside"
+            // badge above it all; a venue hands its taps to its plan once the plan is on screen.
             TapInteraction(.layer(VenueTapTargets.farLayerID), action: selectVenue)
             TapInteraction(.layer(VenueTapTargets.nearLayerID), action: selectVenue)
             // A building: Standard gives it no name, so its card is its address, as Apple's is.
@@ -363,6 +367,11 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             TapInteraction(.standardBuildings) { building, context in
                 guard MapboxTapSelection.buildingOpens(hasOpenCard: hasOpenCard, allowsBuildingTaps: allowsBuildingTaps)
                 else { return false }
+                // The venue's own building (inside its real outline) is the venue.
+                if let venue = venueAt(context.coordinate) {
+                    onSelectVenue(venue)
+                    return true
+                }
                 let at = MapboxTapSelection.buildingAnchor(of: building.geometry, tappedAt: context.coordinate)
                 guard CLLocationCoordinate2DIsValid(at) else { return false }
                 onSelectBuilding(at)

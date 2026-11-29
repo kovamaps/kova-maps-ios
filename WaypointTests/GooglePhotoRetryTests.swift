@@ -649,6 +649,20 @@ final class GooglePhotoRetryTests: XCTestCase {
         }
     }
 
+    /// A server error isn't billed: it rests the photo, but doesn't use up its asks.
+    func testServerErrorsDoNotUseUpAPhotosAsks() async {
+        let backend = FakePhotoBackend()
+        backend.answerPlaces(.ok(Data(), 503), .ok(Data(), 500), .ok(FakePhotoBackend.uriJSON, 200))
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        for _ in 0..<2 {
+            _ = await fetcher.load(url)
+            backend.advance(GooglePhotoFetcher.placesCooldown + 1)
+        }
+        let outcome = await fetcher.load(url)
+        XCTAssertTrue(isImage(outcome))
+        XCTAssertEqual(backend.places, 3)
+    }
+
     func testQuotaAndKeyRefusalsAreNotBilledAsks() async {
         let backend = FakePhotoBackend()
         backend.answerPlaces(.ok(Data(), 429), .ok(Data(), 401), .ok(Data(), 403), .ok(FakePhotoBackend.uriJSON, 200))
@@ -825,13 +839,25 @@ private final class Box<Value>: @unchecked Sendable {
 }
 
 final class GoogleKeyPauseTests: XCTestCase {
+    func testRefusalsFarApartDoNotPause() {
+        defer { GoogleCallGate.clearPause(.routes) }
+        GoogleCallGate.clearPause(.routes)
+        let now = Date()
+        GoogleCallGate.reportKeyRejected(.routes, now: now)
+        GoogleCallGate.reportKeyRejected(.routes, now: now.addingTimeInterval(GoogleCallGate.keyStrikeWindow + 1))
+        XCTAssertFalse(GoogleCallGate.isPaused(.routes, now: now.addingTimeInterval(GoogleCallGate.keyStrikeWindow + 2)))
+    }
+
     func testARefusedKeyPausesTheWholeAPIForAWhile() {
         defer { GoogleCallGate.clearPause(.routes) }
         XCTAssertTrue(GoogleCallGate.isKeyError(status: 401))
         XCTAssertTrue(GoogleCallGate.isKeyError(status: 403))
         XCTAssertFalse(GoogleCallGate.isKeyError(status: 404))
+        GoogleCallGate.clearPause(.routes)
         let now = Date()
         GoogleCallGate.reportKeyRejected(.routes, now: now)
+        XCTAssertFalse(GoogleCallGate.isPaused(.routes, now: now), "one refusal may be one request's")
+        GoogleCallGate.reportKeyRejected(.routes, now: now.addingTimeInterval(1))
         XCTAssertTrue(GoogleCallGate.isPaused(.routes, now: now.addingTimeInterval(60)))
         XCTAssertFalse(GoogleCallGate.isPaused(.routes, now: now.addingTimeInterval(GoogleCallGate.keyBackoff + 1)))
     }
@@ -840,6 +866,7 @@ final class GoogleKeyPauseTests: XCTestCase {
         defer { GoogleCallGate.clearPause(.routes) }
         let now = Date()
         GoogleCallGate.reportQuotaExceeded(.routes, now: now)
+        GoogleCallGate.reportKeyRejected(.routes, now: now)
         GoogleCallGate.reportKeyRejected(.routes, now: now)
         XCTAssertTrue(GoogleCallGate.isPaused(.routes, now: now.addingTimeInterval(GoogleCallGate.keyBackoff + 60)))
     }
