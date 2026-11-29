@@ -1,4 +1,5 @@
 """Tests for cameras_import.py, offline.  python3 -m unittest supabase/imports/test_cameras_import.py"""
+import datetime
 import io, json, os, re, sys, tempfile, unittest
 from unittest import mock
 
@@ -328,7 +329,7 @@ def server(live=(), publish=None, log=None):
         if log is not None:
             log.append(sql)
         if "now()" in sql:
-            return json.dumps(SERVER_NOW)
+            return str(datetime.datetime.fromisoformat(SERVER_NOW).timestamp())
         if "kova_import.changes" in sql:
             out = {"added": [], "changed": [], "renamed": []}
             for r in json.loads(re.search(r"\$(rows\w*)\$(.*?)\$\1\$", sql).group(2)):
@@ -460,7 +461,7 @@ class Publishing(unittest.TestCase):
             calls.clear()
             self.assertEqual(ci.upload(rows, approved=digest, run=run), ("dc_ddot", 1200))
         kinds = [c.split("(")[0].split(".")[-1] for c in calls]
-        self.assertEqual(kinds, ["live_rows", "changes", "changes", "changes", "select to_json", "stage", "stage",
+        self.assertEqual(kinds, ["live_rows", "changes", "changes", "changes", "select extract", "stage", "stage",
                                  "stage", "publish"])
         self.assertTrue(calls[-1].endswith(f", 1200, $rows$[]$rows$::jsonb, '{digest}', $rows$[]$rows$::jsonb, '{SNAPSHOT}');"))
         ids = {re.search(r"'([0-9a-f-]{36})'", c).group(1) for c in calls[5:]}
@@ -534,6 +535,33 @@ class Publishing(unittest.TestCase):
                 ci.upload(rows, run=server(server_live))
             self.assertEqual(ci.upload(rows, approved=fake_digest(["dc_ddot:2"]), run=server(server_live)),
                              ("dc_ddot", 19))
+
+    def test_only_a_connection_lost_after_sending_may_have_committed(self):
+        self.assertTrue(ci.before_sending('connection to server at "db" (1.2.3.4), port 5432 failed: Connection refused'))
+        self.assertTrue(ci.before_sending('FATAL:  password authentication failed for user "kova_camera_importer"'))
+        self.assertFalse(ci.before_sending("server closed the connection unexpectedly"))
+        self.assertFalse(ci.before_sending("psql timed out"))
+        answer, seen = server(), []
+
+        def run(sql, token):
+            seen.append(sql)
+            if "publish" in sql:
+                raise ci.ConnectionLost('connection to server at "db" failed: Connection refused')
+            return answer(sql, token)
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch("time.sleep"):
+            with self.assertRaises(ci.ImportFailed) as e:
+                ci.upload([row(1, 38.9, -77.0)], approved=first([row(1, 38.9, -77.0)]), run=run)
+        self.assertNotIn("may have committed", str(e.exception))
+
+    def test_newest_homebrew_psql(self):
+        kegs = ["/opt/homebrew/opt/postgresql@9/bin/psql", "/opt/homebrew/opt/postgresql@17/bin/psql",
+                "/opt/homebrew/opt/postgresql@16/bin/psql"]
+        with mock.patch("shutil.which", return_value=None), mock.patch("glob.glob", return_value=kegs):
+            self.assertEqual(ci.psql_binary(), "/opt/homebrew/opt/postgresql@17/bin/psql")
+
+    def test_dsn_options_refused(self):
+        with self.assertRaisesRegex(ci.ImportFailed, "options"):
+            ci.dsn_env("postgresql://u:p@127.0.0.1/db?options=-c%20statement_timeout%3D0")
 
     def test_upload_refuses_a_short_publish(self):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
@@ -804,7 +832,7 @@ class Secrets(unittest.TestCase):
                 return json.dumps({"added": [], "changed": [], "renamed": []})
             if "live_rows" in sql:
                 return json.dumps({"snapshot": SNAPSHOT, "cameras": []})
-            return json.dumps(SERVER_NOW) if "now()" in sql else "[]"
+            return str(datetime.datetime.fromisoformat(SERVER_NOW).timestamp()) if "now()" in sql else "[]"
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             with self.assertRaises(ci.ImportFailed):
                 ci.upload([row(1, 38.9, -77.0)], run=run)

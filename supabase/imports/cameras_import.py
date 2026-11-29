@@ -1229,6 +1229,13 @@ def check_rows(source, rows):
         raise ImportFailed(f"{source}: repeated ids {sorted(dupes)[:5]}; nothing replaced")
 
 
+def before_sending(error):
+    """Whether psql's connection error came before it sent anything (no server, refused, login
+    failed), so the statement cannot have run; a connection lost later, or a timeout, may have."""
+    return bool(re.search(r"could not connect|connection to server .* failed|authentication failed|"
+                          r"password|too many connections|not permitted to log in|expired", error))
+
+
 class ConnectionLost(ImportFailed):
     """psql lost or could not open its connection; the statement may be sent again (every
     kova_import call is idempotent). Any other failure is a refusal and is not retried."""
@@ -1264,14 +1271,16 @@ def dsn_env(dsn):
 DSN_PARAMS = {"sslmode": "PGSSLMODE", "sslrootcert": "PGSSLROOTCERT", "sslcert": "PGSSLCERT",
               "sslkey": "PGSSLKEY", "sslcrl": "PGSSLCRL", "connect_timeout": "PGCONNECT_TIMEOUT",
               "application_name": "PGAPPNAME", "target_session_attrs": "PGTARGETSESSIONATTRS",
-              "options": "PGOPTIONS", "channel_binding": "PGCHANNELBINDING"}
+              "channel_binding": "PGCHANNELBINDING"}   # not options: publish needs the role's timeouts
 
 
 def psql_binary():
     """psql on PATH, else Homebrew's keg-only postgresql@N."""
     import glob
     import shutil
-    found = shutil.which("psql") or sorted(glob.glob("/opt/homebrew/opt/postgresql@*/bin/psql"))[-1:]
+    kegs = glob.glob("/opt/homebrew/opt/postgresql@*/bin/psql")
+    newest = lambda p: int(m.group(1)) if (m := re.search(r"postgresql@(\d+)", p)) else 0
+    found = shutil.which("psql") or sorted(kegs, key=newest)[-1:]
     if not found:
         raise ImportFailed("psql not found")
     return found if isinstance(found, str) else found[0]
@@ -1312,10 +1321,10 @@ def _literal(rows):
 
 
 def approval_digest(lines):
-    """A short fingerprint of the cameras a run removes and changes, with their values: the
-    approval lines the database built (kova_import.live_rows and kova_import.changes), printed by
-    --plan and given back to --allow-removed, so an upload can remove and change only exactly
-    what was reviewed. Lines are sorted by their UTF-8 bytes, as kova_import.digest sorts them
+    """A short fingerprint of the cameras a run adds, removes, changes and renames, with their
+    values: the approval lines the database built (kova_import.live_rows and kova_import.changes),
+    printed by --plan and given back to --allow-removed, so an upload publishes only exactly what
+    was reviewed. Lines are sorted by their UTF-8 bytes, as kova_import.digest sorts them
     (collate "C")."""
     import hashlib
     return hashlib.sha256("\n".join(sorted(lines, key=lambda i: i.encode())).encode()).hexdigest()[:12]
@@ -1362,8 +1371,9 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
         for i in range(attempts):
             try:
                 return run(sql, token)
-            except ConnectionLost:
-                lost.append(sql)
+            except ConnectionLost as e:
+                if not before_sending(str(e)):
+                    lost.append(sql)
                 if i == attempts - 1:
                     raise
                 time.sleep(2 * (i + 1))
@@ -1416,7 +1426,8 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
                            f"renames {len(renamed)} of {len(live)} live rows; check the lists (--plan) and pass "
                            f"--allow-removed={digest}")
     imp = uuid.uuid4()
-    server_now = datetime.datetime.fromisoformat(json.loads(retried("select to_json(now());")))
+    server_now = datetime.datetime.fromtimestamp(float(retried("select extract(epoch from now());")),
+                                                 datetime.timezone.utc)
     # The age is taken after the answer, so a slow or retried call makes the download look older,
     # never newer than it is.
     age = max(datetime.datetime.now(datetime.timezone.utc) - fetched_at, datetime.timedelta(0))

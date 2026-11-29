@@ -161,7 +161,8 @@ language sql immutable set search_path = pg_catalog, pg_temp as $$
   select '~' || c.id || ' ' || kova_import.row_text(c) || ' -> ' || kova_import.row_text(r)
 $$;
 
--- The digest an approval names: its lines (removed and changed cameras with their values) sorted
+-- The digest an approval names: its lines (added, removed, changed and renamed cameras with their
+-- values) sorted
 -- by bytes (collate "C", as the importer sorts), joined by newlines; the first 12 hex of their
 -- sha256 (cameras_import.approval_digest).
 create function kova_import.digest(p_lines text[]) returns text
@@ -314,21 +315,24 @@ end $$;
 -- when none is live: a source's first import is approved whole) unless p_approved equals
 -- kova_import.digest of their approval lines (removed_line and row_changes), which carry each
 -- camera's values, name included, before and after, recomputed here. p_approved is whatever the caller sends: the check proves that this publish
--- removes and changes exactly the cameras, with exactly the values, that a --plan printed under
--- that digest, not that a person read them. The review is the operator's, between --plan and
--- --upload --allow-removed.
+-- adds, removes, changes and renames exactly the cameras, with exactly the values, that a --plan printed under
+-- that digest, not that a person read them: any caller can compute it (changes() returns the
+-- lines), so the review is the operator's, between --plan and --upload --allow-removed. A
+-- correction made in the table is overwritten by the next import of its source (whose publisher
+-- is the record); the snapshot only makes sure that import's plan was read after it.
 -- Locks: the import's and the source's advisory locks (other publishes), then the table in SHARE
 -- ROW EXCLUSIVE mode, so no other writer (a direct admin insert or update included) can change
 -- the source between the checks and the swap; reads go on. The token is checked again after the
 -- locks, so a session that ended while it waited cannot write. It runs only at READ COMMITTED, so
 -- each statement after the locks sees what was committed before them (a REPEATABLE READ snapshot
--- taken before the lock could miss it). A deferred trigger on camera_publish checks the deadline
--- again at commit, so a publish that waited on a row lock past it cannot commit. What it cannot
--- stop: a caller holding the login can run SET CONSTRAINTS ... IMMEDIATE inside its own
--- transaction to pass that check early and commit later. That transaction passed every check
--- before the deadline, as it could have committed then; the hard end is
--- camera_import_session_end.sql, which ends every importer connection, so nothing commits after
--- it (idle_in_transaction_session_timeout, a role default, also aborts an idle one after 60 s).
+-- taken before the lock could miss it). It refuses to run inside a transaction block begun by an
+-- earlier statement, or with the role's timeouts loosened, and a deferred trigger on
+-- camera_publish checks the deadline again at commit, so a publish that waited on a row lock past
+-- it cannot commit. What remains possible for a caller holding the login and the token: sending
+-- "begin; select kova_import.publish(...)" as one message, then SET CONSTRAINTS ... IMMEDIATE and
+-- the timeouts off, and committing later. That publish passed every check before the deadline and
+-- could have committed then; the hard end is camera_import_session_end.sql, which ends every
+-- importer connection (and with it any such transaction and its table lock).
 -- Calling it again for a published import returns its
 -- count without changing anything.
 create function kova_import.publish(p_token text, p_import uuid, p_source text, p_expected int,
@@ -344,6 +348,16 @@ begin
   end if;
   if current_setting('transaction_isolation') <> 'read committed' then
     raise exception 'publish runs only at READ COMMITTED, not %', current_setting('transaction_isolation');
+  end if;
+  -- A publish is its own transaction, under the role's timeouts: inside a transaction block the
+  -- caller could hold its locks and commit after the deadline (see below).
+  if transaction_timestamp() <> statement_timestamp() then
+    raise exception 'publish runs only as a statement of its own, not inside a transaction block';
+  end if;
+  if current_setting('statement_timeout') in ('0', '') or current_setting('statement_timeout')::interval > interval '240 s'
+     or current_setting('idle_in_transaction_session_timeout') in ('0', '')
+     or current_setting('idle_in_transaction_session_timeout')::interval > interval '60 s' then
+    raise exception 'publish runs only under the role''s timeouts (statement 240 s, idle in transaction 60 s)';
   end if;
   perform pg_advisory_xact_lock(hashtext('kova_import:' || p_import::text));
   perform pg_advisory_xact_lock(hashtext('enforcement_cameras:' || p_source));

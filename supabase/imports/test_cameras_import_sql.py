@@ -524,16 +524,39 @@ class ImportSession(unittest.TestCase):
                          "38.95")
 
     def test_a_publish_cannot_commit_after_the_session_ends(self):
+        import time
         self.seed([row(i) for i in range(3)])
         imp = "00000000-0000-0000-0000-0000000002b1"
         self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal([row(0)])});")
         digest, snap = self.approval(['dc_ddot:1', 'dc_ddot:2']), self.snap()
+        # An admin holds a row lock (compatible with publish's table lock), so publish passes every
+        # check, then waits on the row in its delete until after the deadline.
+        holder = subprocess.Popen([PSQL, "-X", "-At", "-h", self.dir, "-p", str(self.port), "-U", "postgres", "postgres"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+        holder.stdin.write("begin; select 1 from public.enforcement_cameras where id = 'dc_ddot:1' for update; "
+                           "select pg_sleep(3); commit;\n")
+        holder.stdin.close()
+        time.sleep(0.5)
         self.admin("update kova_import.session set valid_until = clock_timestamp() + interval '1.5 seconds'")
         with self.assertRaisesRegex(ci.ImportFailed, "before the publish could commit"):
-            self.importer(f"begin; select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, "
-                          f"{ci._literal(['dc_ddot:1', 'dc_ddot:2'])}, '{digest}', '[]', '{snap}'); "
-                          f"select pg_sleep(2); commit;")
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, "
+                          f"{ci._literal(['dc_ddot:1', 'dc_ddot:2'])}, '{digest}', '[]', '{snap}');")
+        holder.wait(10)
         self.assertEqual(self.live(), "dc_ddot:0,dc_ddot:1,dc_ddot:2")
+
+    def test_publish_refuses_a_transaction_block_and_loosened_timeouts(self):
+        self.seed([row(i) for i in range(3)])
+        imp = "00000000-0000-0000-0000-0000000002b2"
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', "
+                      f"{ci._literal([row(i) for i in range(3)])});")
+        call = f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 3, '[]', null, '[]', '{self.snap()}');"
+        with self.assertRaisesRegex(ci.ImportFailed, "not inside a transaction block"):
+            self.importer("begin;\n" + call + "\ncommit;")
+        for setting in ("statement_timeout = 0", "idle_in_transaction_session_timeout = 0",
+                        "statement_timeout = '1h'"):
+            with self.assertRaisesRegex(ci.ImportFailed, "role's timeouts"):
+                self.importer(f"set {setting};\n" + call)
+        self.assertEqual(self.importer(call), "3")
 
     def test_a_download_time_in_the_future_refused(self):
         with self.assertRaisesRegex(ci.ImportFailed, "in the future"):
