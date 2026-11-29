@@ -1,5 +1,142 @@
 """Tests for lanes_tile.py (needs osmium, pytest):
-python -B -m pytest -p no:cacheprovider supabase/imports/test_lanes_tile.py"""
+python -B -m pytest -p no:cacheprovider supabase/imports/test_lanes_tile.py
+
+Each of these mutations fails at
+least one test:
+- the reach buffer under 30 m;
+- the buffer measured in equator metres;
+- no edge exclusion, or no margin, in `covered`;
+- a broken `merge_runs`;
+- coverage from the last extract only;
+- no 8 m gate;
+- no inventory check;
+- ignoring failed deletes;
+- an approach end other than 25 m;
+- the `turn:lanes` fallback applied with `:forward` present;
+- an extract with skipped ways still covering tiles;
+- a keep window other than two days;
+- the rolled-back generation left in `retired`;
+- `retired` built from the old manifest alone instead of the bucket's generations;
+- treating a `404` error code as a failure;
+- no shape check on the live manifest;
+- pruning keys that are not generation tiles;
+- ignoring delete errors from an earlier batch, or listing only the first page;
+- swallowing a failed read of the live manifest;
+- pruning by upload time instead of retirement, or pruning the live build;
+- not completing the history before a prune when the build is already live;
+- deleting a generation missing from `retired`;
+- writing `retired` back into the build directory;
+- no shape check on `sources`, `built`, or the form of a `retired` time (compared as text);
+- `retired` not oldest first;
+- trusting the times in a manifest put back by hand, or never spotting one;
+- matching on ETag alone, which misses a byte-identical put by hand;
+- not clearing the record before the switch;
+- treating every manifest as put back, which would keep pushing retirement later on every
+  prune;
+- taking times when the run starts rather than when the manifest goes up (the test's clock
+  moves on with every tile);
+- a generation listed twice keeping its earlier time;
+- reading boundaries only after scanning, or accepting one cut short, empty, or with a short
+  ring;
+- allowing extracts of different moments;
+- dropping any of the four lane keys from the scan's prefilter;
+- skipping any of the tile-file checks (canonical `x` and `y` names, a tile's own `x` and `y`,
+  each way's id, tags and geometry);
+- skipping the build manifest's own checks (its `tiles` pattern and `tile_count`);
+- comparing border copies on geometry only, or uncovering around one copy only;
+- not repairing a live manifest that disagrees with its build (sources, or a tile dropped from
+  `populated`);
+- making `built` optional in the live manifest;
+- accepting a `retired` list that names its own generation, an unknown `format`, or a manifest
+  without `covered` and `populated`;
+- reading only the first page of the generation list;
+- no rollback guard;
+- not refusing a different build under an id already used (retired, pruned, or a partial
+  upload), or under an id whose tiles have no claim;
+- an unconditional claim write, or none, so a racing upload is not stopped;
+- keeping claims inside the generation folders, where prune would free the id;
+- checking the rollback guard only after claiming the id;
+- counting a retirement from its stamp rather than from when the manifest landed (the test's
+  record clear and manifest put take ten minutes each);
+- a fingerprint that leaves out the tiles' bytes;
+- not putting back the tiles of a live build that are missing from the bucket;
+- taking the retirement time before listing the bucket (the test's listing takes ten minutes);
+- allowing a multi-extract build where an extract has no timestamp;
+- reading the wrong header key for the timestamp (a test writes a real `.osm.pbf` header);
+- accepting a boolean `x` or `y` in a tile file;
+- carrying a manifest's uncorrected retirement times into the next one (a newer build, or a
+  history rewrite), or prune ignoring the correction;
+- counting a remote tile under a leading-zero key, or one with other bytes, as there;
+- counting a tile key, a tile file or directory, or a manifest row spelt with non-ASCII digits
+  (Arabic-Indic, say, even after an ASCII first digit) as a tile coordinate;
+- not naming the tiles put right over other bytes for a cache purge, or naming ones that were
+  simply missing;
+- dropping the correction of a manifest's times to when it landed right after this run's put,
+  in a new build or a repair of the live one, so a `--prune` in the same run judges by the
+  stamp (the test's manifest put lands two days and an hour after it was stamped);
+- forgetting the replaced build when it had no tiles, so no folder lists it;
+- pruning a key that only starts with a generation's name rather than lying inside its folder;
+- re-putting a live manifest that differs from the build's only in description (file names,
+  way counts);
+- no bucket lock, an unconditional one, taking any error on it for "held", never releasing it,
+  or releasing one that is not this run's, so a rollback racing a publish lets the publish's
+  prune delete the build the rollback made live;
+- pruning without first checking the live manifest still names this run's build;
+- reading an extract or boundary in place rather than from a staged copy, so one refreshed
+  mid-build mixes two snapshots, or leaving the copies behind;
+- naming an extract's coverage file and source after its file name with `.osm.pbf` left on;
+- an unconditional manifest switch, taking any error on it for a refusal, not comparing the
+  head's ETag with the put's, or not following the new ETag after the put;
+- prune not checking the manifest's ETag before every batch of deletes;
+- a `--dry-run` that deletes, or runs without `--prune`;
+- building into a path that is a file without a clear error;
+- `check-r2` passing a bucket that takes the second conditional put without a refusal (whether
+  or not it keeps the first bytes), or one that refuses it after writing it, or taking any other
+  error (access denied) as a refusal;
+- putting a tile without checking its bytes against the fingerprint;
+- a tile put failure not stopping the run within its window;
+- accepting a boolean way id;
+- skipping any of the shared manifest checks, on the build directory's or the live manifest: an
+  integer `format` of 2, the `tiles` pattern, runs, at least one source with a `sha256`, and
+  `tile_count` against `populated`;
+- allowing duplicate extract names;
+- unsorted ways in a tile;
+- no antimeridian handling.
+
+- an age-based takeover of the upload lock, or a lock released while a manifest put or prune
+  delete is still under way (a signal mid-request, or a request whose outcome is unknown);
+- a second build into one directory deleting the first's staging copies;
+- no fallback when the bucket takes no If-Match on delete, or a second signal cutting the
+  release short;
+- a failed build into a directory it did not make leaving its files, so the rerun is refused.
+The tests cover:
+- the 30 m promise (fuzzed, and pinned at 25° and 45° on both axes);
+- exact coordinates;
+- the coverage grid against brute force;
+- `app_test`, direction by direction;
+- a Python copy of `approachLanes` run on a built tile;
+- `covered` on an irregular concave boundary, checked independently against 40 m, and on holed
+  and diagonal boundaries;
+- the real New York boundary, for every place named above;
+- two-extract and empty builds, conflicting border copies, and damaged boundary files;
+- the upload against a stub: the inventory, order, cache headers, failures, rollback, pruning
+  through quick successive publishes and through prunes every twelve hours, a manifest lost or
+  put back by hand (a build directory's, a saved live one, or a byte-identical one), a failed
+  record write, damaged build directories, the recovery the error message gives, two builds
+  sharing an id (one after the other, after a prune, or racing), a resumed upload, a live build
+  missing tiles, a real prune followed by its manifest put back and two uploads (and a put-back
+  that fails midway, finished by a rerun), a tile under a leading-zero key or with other bytes,
+  a tile changed on disk mid-upload, a live manifest that disagrees with its build, a slow
+  manifest switch (then a newer build, or a history rewrite), a damaged claim, every
+  conditional-put refusal code, missing R2 settings, a manifest put landing two days after its
+  stamp with a prune in the same run, and `check-r2` against buckets that honour the condition,
+  ignore it, drop the second put silently, refuse it after writing it, or deny it; a rollback
+  racing a publish (refused by the lock), a manifest switched mid-run by a writer without the
+  lock, a held, stale or unreadable lock, a manifest put by another writer mid-run (with or
+  without a manifest at the start), straight after this run's put, or between two batches of
+  prune deletes, a prune dry run checked against the real prune, and an extract or boundary
+  rewritten mid-build.
+"""
 import datetime, json, math, os, random, shutil, sys
 
 import pytest
@@ -2162,7 +2299,7 @@ def test_release_is_conditional_on_the_lock_it_read_and_never_raises(capsys):
     s3 = S3({lt.LOCK: (held_lock("mine"), NOW)})
     lt.release_lock(s3, "b", "mine")
     assert json.loads(s3.objects[lt.LOCK][0])["token"] == "taker"
-    assert "left behind" in capsys.readouterr().err
+    assert "changed while this run was releasing it" in capsys.readouterr().err
 
 
 def test_a_failed_release_does_not_hide_the_runs_own_error(tmp_path, capsys):
@@ -2251,8 +2388,6 @@ class RefusesEveryConditionalDelete(FakeS3):
 @pytest.mark.parametrize("bucket, named", [
     (IgnoresIfMatch, "If-Match on put, with a wrong ETag"),
     (RefusesEveryIfMatch, "If-Match on put, with the right ETag"),
-    (IgnoresIfMatchOnDelete, "If-Match on delete, with a wrong ETag"),
-    (RefusesEveryConditionalDelete, "If-Match on delete, with the right ETag"),
 ])
 def test_check_r2_proves_if_match_on_put_and_delete(bucket, named):
     s3 = bucket()
@@ -2471,3 +2606,127 @@ def test_a_second_build_into_the_same_directory_is_refused_and_leaves_the_first_
 ])
 def test_only_a_4xx_answer_is_a_known_outcome(error, known):
     assert lt.answered(error) is known
+
+
+
+class RejectsIfMatchOnDelete(FakeS3):
+    """A bucket (or an SDK) that takes no If-Match on delete at all."""
+    def delete_object(self, Bucket, Key, IfMatch=None):
+        if IfMatch: raise type("NotImplemented_", (Exception,), {"response": {"Error": {"Code": "NotImplemented"}}})()
+        return super().delete_object(Bucket, Key)
+
+
+@pytest.mark.parametrize("bucket, note", [
+    (IgnoresIfMatchOnDelete, "a delete with If-Match on a wrong ETag was not refused"),
+    (RefusesEveryConditionalDelete, "a delete with If-Match on the right ETag was refused"),
+    (RejectsIfMatchOnDelete, "a delete with If-Match failed"),
+])
+def test_check_r2_only_notes_a_bucket_without_conditional_deletes(bucket, note, capsys):
+    s3 = bucket()
+    lt.check_r2(s3, "b")
+    out = capsys.readouterr().out
+    assert "manifest switch are atomic" in out and note in out and "read" in out and s3.objects == {}
+
+
+def test_check_r2_says_when_conditional_deletes_work(capsys):
+    lt.check_r2(FakeS3(), "b")
+    assert "the lock is released atomically" in capsys.readouterr().out
+
+
+def test_a_probe_that_cannot_be_deleted_is_reported_and_the_result_still_given(capsys):
+    s3 = FakeS3()
+    s3.delete_objects = lambda Bucket, Delete: {"Errors": [{"Key": Delete["Objects"][0]["Key"], "Code": "AccessDenied"}]}
+    lt.check_r2(s3, "b")
+    got = capsys.readouterr()
+    assert "could not delete the probe" in got.err and "AccessDenied" in got.err and "atomic" in got.out
+
+
+def test_without_conditional_deletes_the_lock_is_still_released_and_unlocked(tmp_path, capsys):
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    s3 = RejectsIfMatchOnDelete()
+    lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert lt.LOCK not in s3.objects and "deleting it after reading it again" in capsys.readouterr().err
+    s3.objects[lt.LOCK] = (held_lock(), NOW)
+    lt.unlock(s3, "b", confirm=lambda q: "unlock", now=NOW)
+    assert lt.LOCK not in s3.objects
+
+
+def test_the_fallback_delete_leaves_a_lock_that_changed():
+    class S3(RejectsIfMatchOnDelete):
+        def delete_object(self, Bucket, Key, IfMatch=None):
+            self.objects[lt.LOCK] = (held_lock("a new run"), NOW)       # taken between the read and the delete
+            return super().delete_object(Bucket, Key, IfMatch)
+    s3 = S3({lt.LOCK: (held_lock(), NOW)})
+    with pytest.raises(SystemExit) as e:
+        lt.unlock(s3, "b", confirm=lambda q: "unlock", now=NOW)
+    assert "changed since it was shown" in str(e.value)
+    assert json.loads(s3.objects[lt.LOCK][0])["token"] == "a new run"
+
+
+def test_a_second_signal_during_the_release_does_not_cut_it_short(tmp_path):
+    import signal
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    class S3(FakeS3):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+            if Key == "lanes/v1/manifest.json": os.kill(os.getpid(), signal.SIGTERM)
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+        def delete_object(self, Bucket, Key, IfMatch=None):
+            os.kill(os.getpid(), signal.SIGHUP)                    # the terminal closes mid-release
+            return super().delete_object(Bucket, Key, IfMatch)
+    before = signal.getsignal(signal.SIGHUP)
+    s3 = S3()
+    with pytest.raises(SystemExit):
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert lt.LOCK not in s3.objects and signal.getsignal(signal.SIGHUP) == before
+
+
+def test_an_interrupt_during_the_release_is_reported_then_raised(capsys):
+    s3 = FakeS3({lt.LOCK: (held_lock("mine"), NOW)})
+    def ctrl_c(**kw): raise KeyboardInterrupt()
+    s3.delete_object = ctrl_c
+    with pytest.raises(KeyboardInterrupt):
+        lt.release_lock(s3, "b", "mine")
+    assert "could not release" in capsys.readouterr().err
+
+
+def test_unlock_with_no_terminal_leaves_the_lock():
+    s3 = FakeS3({lt.LOCK: (held_lock(), NOW)})
+    def no_tty(q): raise EOFError()
+    with pytest.raises(SystemExit) as e:
+        lt.unlock(s3, "b", confirm=no_tty, now=NOW)
+    assert "left as it is" in str(e.value) and lt.LOCK in s3.objects
+
+
+def test_a_failed_build_into_a_directory_it_did_not_make_removes_what_it_wrote(tmp_path, monkeypatch):
+    src = fixture(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / ".keep").write_text("the user's")
+    def fails(*a): raise RuntimeError("disk full")
+    monkeypatch.setattr(lt, "build_tiles", fails)
+    with pytest.raises(RuntimeError):
+        lt.build(str(out), [src], now=NOW)
+    assert os.listdir(out) == [".keep"]                     # coverage file gone, dotfiles kept
+    monkeypatch.undo()
+    lt.build(str(out), [src], now=NOW)                      # the rerun is not refused
+
+
+def test_a_missing_extract_is_named():
+    with pytest.raises(SystemExit) as e:
+        lt.build("unused", ["nowhere/florida-latest.osm.pbf"], now=NOW)
+    assert "no extract nowhere/florida-latest.osm.pbf" in str(e.value)
+
+
+@pytest.mark.parametrize("file, name", [
+    ("new-york-latest.osm.pbf", "new-york"), ("new-york.osm.pbf", "new-york"),
+    ("x-latestish.osm.pbf", "x-latestish"), ("a-latest-b-latest.osm.pbf", "a-latest-b"),
+])
+def test_only_a_trailing_latest_is_dropped_from_an_extract_name(file, name):
+    assert lt.extract_name(f"dir/{file}") == name
+
+
+def test_runs_that_overlap_are_refused_and_a_huge_count_is_never_listed():
+    assert not lt.good_runs({"5": [[1, 4], [3, 6]]}) and not lt.good_runs({"5": [[1, 2], [3, 6]]})
+    assert not lt.good_runs({"5": [[5, 6], [1, 2]]}) and lt.good_runs({"5": [[1, 2], [4, 6]]})
+    every = {str(y): [[0, lt.N - 1]] for y in range(lt.N)}
+    assert lt.run_count(every) == lt.N * lt.N

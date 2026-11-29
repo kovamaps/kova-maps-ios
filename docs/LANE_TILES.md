@@ -84,7 +84,11 @@ This holds as long as:
   laptop asleep), and a run that took it over and rolled back would have its live build deleted
   by that prune when it resumed. A run releases the
   lock only while it still holds its own token, deleting it with `If-Match` on the ETag it just
-  read, so it never deletes one taken since. If the release itself fails it says so
+  read, so it never deletes one taken since. Where the bucket takes no `If-Match` on delete
+  (`check-r2` notes it), the release and `unlock` read the lock again and delete it only if
+  unchanged: a window of milliseconds, between one operator's runs, rather than a lock that
+  could never be released. Signals are ignored while the run releases the lock, so a second
+  `kill` or a closed terminal cannot cut the release short. If the release itself fails it says so
   (the lock is left behind) without hiding the run's own error. An SDK retry of a put that had
   in fact landed is refused by its own condition: for the lock, a held token equal to this run's
   is taken as held; for the manifest, a manifest whose ETag is this body's MD5 is taken as put. Against a writer that skips the lock (a manifest
@@ -324,8 +328,9 @@ python supabase/imports/lanes_tile.py upload out --prune
   copying, the build checks for room for the copies plus 2 GB for the tiles, and stops with the
   sizes if there is not (about 1 GB of copies for New York and Florida). A source whose size,
   mtime or inode changes while it is copied (a download still writing it) is refused. A build
-  that fails removes the build directory if it made it, so a rerun into it is not refused; a
-  cleanup that fails is reported, not hidden.
+  that fails removes the build directory if it made it, or else everything it wrote there (the
+  directory held nothing visible when the build locked it), so a rerun into it is not refused;
+  a cleanup that fails is reported, not hidden. A missing extract is named.
 - An extract is named by its file name less `-latest` and `.osm.pbf` (`new-york-latest.osm.pbf`
   and `new-york.osm.pbf` are both `new-york`). That name is the source's `name` in the
   manifest, its `coverage-<name>.json`, and its boundary `<name>.poly`.
@@ -390,10 +395,11 @@ writes), which the claim, the lock and the manifest switch rely on.
    with `If-None-Match: *` is refused with a precondition error and the first bytes are still
    there (the claim and the lock); a put with `If-Match` on a wrong ETag is refused and the
    bytes kept, and one on the right ETag lands (the manifest switch); and a delete with
-   `If-Match` on a wrong ETag is refused and one on the right ETag deletes (releasing the lock
-   and `unlock`). Then it deletes the
-   key, pass or fail. A bucket that fails any of these, including by refusing a put after
-   writing it, fails as a whole and names each failed check: uploads would not be kept apart,
+   `If-Match` on a wrong ETag is refused and one on the right ETag deletes. The put checks are
+   required. The delete checks only add a note when they fail, since the lock's release then
+   falls back to reading it and deleting it if unchanged. Then it deletes the
+   key, pass or fail, and says so if it could not. A bucket that fails any put check, including
+   by refusing a put after writing it, fails as a whole and names each failed check: uploads would not be kept apart,
    so upload from one machine at a time. Any other error (access denied, a
    network error) is shown as is and proves nothing either way. Run it again on the real bucket
    before its first upload.
@@ -486,137 +492,10 @@ Geofabrik's US extracts are under `north-america/us/<state>/`. The older
 
 ## Tests
 
-`python -B -m pytest -p no:cacheprovider supabase/imports/test_lanes_tile.py` runs 237 tests,
+`python -B -m pytest -p no:cacheprovider supabase/imports/test_lanes_tile.py` runs the tests,
 leaving no cache files in the repo. `supabase/imports/testdata/new-york.poly` is Geofabrik's
-New York boundary as of 2026-11-21, the one this build used. Each of these mutations fails at
-least one test:
-- the reach buffer under 30 m;
-- the buffer measured in equator metres;
-- no edge exclusion, or no margin, in `covered`;
-- a broken `merge_runs`;
-- coverage from the last extract only;
-- no 8 m gate;
-- no inventory check;
-- ignoring failed deletes;
-- an approach end other than 25 m;
-- the `turn:lanes` fallback applied with `:forward` present;
-- an extract with skipped ways still covering tiles;
-- a keep window other than two days;
-- the rolled-back generation left in `retired`;
-- `retired` built from the old manifest alone instead of the bucket's generations;
-- treating a `404` error code as a failure;
-- no shape check on the live manifest;
-- pruning keys that are not generation tiles;
-- ignoring delete errors from an earlier batch, or listing only the first page;
-- swallowing a failed read of the live manifest;
-- pruning by upload time instead of retirement, or pruning the live build;
-- not completing the history before a prune when the build is already live;
-- deleting a generation missing from `retired`;
-- writing `retired` back into the build directory;
-- no shape check on `sources`, `built`, or the form of a `retired` time (compared as text);
-- `retired` not oldest first;
-- trusting the times in a manifest put back by hand, or never spotting one;
-- matching on ETag alone, which misses a byte-identical put by hand;
-- not clearing the record before the switch;
-- treating every manifest as put back, which would keep pushing retirement later on every
-  prune;
-- taking times when the run starts rather than when the manifest goes up (the test's clock
-  moves on with every tile);
-- a generation listed twice keeping its earlier time;
-- reading boundaries only after scanning, or accepting one cut short, empty, or with a short
-  ring;
-- allowing extracts of different moments;
-- dropping any of the four lane keys from the scan's prefilter;
-- skipping any of the tile-file checks (canonical `x` and `y` names, a tile's own `x` and `y`,
-  each way's id, tags and geometry);
-- skipping the build manifest's own checks (its `tiles` pattern and `tile_count`);
-- comparing border copies on geometry only, or uncovering around one copy only;
-- not repairing a live manifest that disagrees with its build (sources, or a tile dropped from
-  `populated`);
-- making `built` optional in the live manifest;
-- accepting a `retired` list that names its own generation, an unknown `format`, or a manifest
-  without `covered` and `populated`;
-- reading only the first page of the generation list;
-- no rollback guard;
-- not refusing a different build under an id already used (retired, pruned, or a partial
-  upload), or under an id whose tiles have no claim;
-- an unconditional claim write, or none, so a racing upload is not stopped;
-- keeping claims inside the generation folders, where prune would free the id;
-- checking the rollback guard only after claiming the id;
-- counting a retirement from its stamp rather than from when the manifest landed (the test's
-  record clear and manifest put take ten minutes each);
-- a fingerprint that leaves out the tiles' bytes;
-- not putting back the tiles of a live build that are missing from the bucket;
-- taking the retirement time before listing the bucket (the test's listing takes ten minutes);
-- allowing a multi-extract build where an extract has no timestamp;
-- reading the wrong header key for the timestamp (a test writes a real `.osm.pbf` header);
-- accepting a boolean `x` or `y` in a tile file;
-- carrying a manifest's uncorrected retirement times into the next one (a newer build, or a
-  history rewrite), or prune ignoring the correction;
-- counting a remote tile under a leading-zero key, or one with other bytes, as there;
-- counting a tile key, a tile file or directory, or a manifest row spelt with non-ASCII digits
-  (Arabic-Indic, say, even after an ASCII first digit) as a tile coordinate;
-- not naming the tiles put right over other bytes for a cache purge, or naming ones that were
-  simply missing;
-- dropping the correction of a manifest's times to when it landed right after this run's put,
-  in a new build or a repair of the live one, so a `--prune` in the same run judges by the
-  stamp (the test's manifest put lands two days and an hour after it was stamped);
-- forgetting the replaced build when it had no tiles, so no folder lists it;
-- pruning a key that only starts with a generation's name rather than lying inside its folder;
-- re-putting a live manifest that differs from the build's only in description (file names,
-  way counts);
-- no bucket lock, an unconditional one, taking any error on it for "held", never releasing it,
-  or releasing one that is not this run's, so a rollback racing a publish lets the publish's
-  prune delete the build the rollback made live;
-- pruning without first checking the live manifest still names this run's build;
-- reading an extract or boundary in place rather than from a staged copy, so one refreshed
-  mid-build mixes two snapshots, or leaving the copies behind;
-- naming an extract's coverage file and source after its file name with `.osm.pbf` left on;
-- an unconditional manifest switch, taking any error on it for a refusal, not comparing the
-  head's ETag with the put's, or not following the new ETag after the put;
-- prune not checking the manifest's ETag before every batch of deletes;
-- a `--dry-run` that deletes, or runs without `--prune`;
-- building into a path that is a file without a clear error;
-- `check-r2` passing a bucket that takes the second conditional put without a refusal (whether
-  or not it keeps the first bytes), or one that refuses it after writing it, or taking any other
-  error (access denied) as a refusal;
-- putting a tile without checking its bytes against the fingerprint;
-- a tile put failure not stopping the run within its window;
-- accepting a boolean way id;
-- skipping any of the shared manifest checks, on the build directory's or the live manifest: an
-  integer `format` of 2, the `tiles` pattern, runs, at least one source with a `sha256`, and
-  `tile_count` against `populated`;
-- allowing duplicate extract names;
-- unsorted ways in a tile;
-- no antimeridian handling.
-
-The tests cover:
-- the 30 m promise (fuzzed, and pinned at 25° and 45° on both axes);
-- exact coordinates;
-- the coverage grid against brute force;
-- `app_test`, direction by direction;
-- a Python copy of `approachLanes` run on a built tile;
-- `covered` on an irregular concave boundary, checked independently against 40 m, and on holed
-  and diagonal boundaries;
-- the real New York boundary, for every place named above;
-- two-extract and empty builds, conflicting border copies, and damaged boundary files;
-- the upload against a stub: the inventory, order, cache headers, failures, rollback, pruning
-  through quick successive publishes and through prunes every twelve hours, a manifest lost or
-  put back by hand (a build directory's, a saved live one, or a byte-identical one), a failed
-  record write, damaged build directories, the recovery the error message gives, two builds
-  sharing an id (one after the other, after a prune, or racing), a resumed upload, a live build
-  missing tiles, a real prune followed by its manifest put back and two uploads (and a put-back
-  that fails midway, finished by a rerun), a tile under a leading-zero key or with other bytes,
-  a tile changed on disk mid-upload, a live manifest that disagrees with its build, a slow
-  manifest switch (then a newer build, or a history rewrite), a damaged claim, every
-  conditional-put refusal code, missing R2 settings, a manifest put landing two days after its
-  stamp with a prune in the same run, and `check-r2` against buckets that honour the condition,
-  ignore it, drop the second put silently, refuse it after writing it, or deny it; a rollback
-  racing a publish (refused by the lock), a manifest switched mid-run by a writer without the
-  lock, a held, stale or unreadable lock, a manifest put by another writer mid-run (with or
-  without a manifest at the start), straight after this run's put, or between two batches of
-  prune deletes, a prune dry run checked against the real prune, and an extract or boundary
-  rewritten mid-build.
+New York boundary as of 2026-11-21, the one this build used. What the tests cover, and the
+mutations each known to fail at least one of them, are listed at the top of the test file.
 
 ## Licence
 

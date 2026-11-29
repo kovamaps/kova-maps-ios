@@ -53,3 +53,7 @@ test_scale.swift
 .vscode/
 .idea/
 Secrets.xcconfig
+
+# Python
+__pycache__/
+*.pyc

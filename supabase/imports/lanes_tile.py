@@ -2,9 +2,11 @@
 
     python lanes_tile.py build out new-york-latest.osm.pbf florida-latest.osm.pbf
     set -a; . ~/.kova-import/r2.env; set +a
-    python lanes_tile.py upload out [--prune]
+    python lanes_tile.py upload out [--prune [--dry-run]] [--rollback]
+    python lanes_tile.py unlock          # free the upload lock a killed run left behind
+    python lanes_tile.py check-r2        # once per bucket, before its first upload
 
-Needs `pip install osmium` (and boto3 to upload). Each extract is a Geofabrik state extract with
+Needs `pip install osmium` (and boto3 1.36 or later to upload). Each extract is a Geofabrik state extract with
 its boundary file beside it (florida-latest.osm.pbf and florida.poly). docs/LANE_TILES.md is the
 contract for the app; in short:
 
@@ -347,7 +349,10 @@ def visible(path):
 
 def extract_name(src):
     """"new-york" for new-york-latest.osm.pbf, and for new-york.osm.pbf too."""
-    return os.path.basename(src).split("-latest")[0].removesuffix(".osm.pbf")
+    return os.path.basename(src).removesuffix(".osm.pbf").removesuffix(".osm").removesuffix("-latest")
+
+
+STAGE_MARGIN = 2 * 10**9   # room left for the tiles and coverage files, beyond the staged copies
 
 
 def build(out, sources, now=None):
@@ -360,6 +365,7 @@ def build(out, sources, now=None):
         sys.exit(f"two extracts share a name ({names}): each needs its own coverage file and boundary")
     polys = []
     for src in sources:
+        if not os.path.isfile(src): sys.exit(f"no extract {src}")
         poly = os.path.join(os.path.dirname(src), extract_name(src) + ".poly")
         if not os.path.exists(poly):
             sys.exit(f"no boundary file {poly}: get it from Geofabrik beside the extract")
@@ -395,15 +401,17 @@ def build(out, sources, now=None):
         try:
             if stage: shutil.rmtree(stage)
             if made and not ok: shutil.rmtree(out)   # this run made it: nothing in it is worth keeping
-            elif locked: os.remove(lock.name)        # only by the build holding it
+            elif locked:                             # only by the build holding it
+                if not ok:                           # it had nothing visible when locked: all of it is this run's
+                    for f in visible(out):
+                        path = os.path.join(out, f)
+                        shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
+                os.remove(lock.name)
         except OSError as e:
             print(f"warning: could not clean up {e.filename or out} ({e.strerror or e}); delete it by hand",
                   file=sys.stderr, flush=True)
         finally:
             if lock: lock.close()
-
-
-STAGE_MARGIN = 2 * 10**9   # room left for the tiles and coverage files, beyond the staged copies
 
 
 def fingerprint_file(path):
@@ -499,12 +507,20 @@ def error_code(e):
 
 
 def good_runs(runs):
-    """{"y": [[x0, x1], ...]} with canonical row numbers, whole-number tile columns, x0 <= x1."""
+    """{"y": [[x0, x1], ...]} with canonical row numbers, whole-number tile columns, x0 <= x1,
+    each row's runs in order and apart (as to_runs writes them)."""
     return isinstance(runs, dict) and all(
         isinstance(y, str) and re.fullmatch(NUMBER, y) and int(y) < N and isinstance(rs, list)
         and all(isinstance(r, list) and len(r) == 2 and all(type(v) is int for v in r) and 0 <= r[0] <= r[1] < N
                 for r in rs)
+        and all(a[1] + 1 < b[0] for a, b in zip(rs, rs[1:]))
         for y, rs in runs.items())
+
+
+def run_count(runs):
+    """The number of tiles in well-formed runs, without listing them (a hand-edited manifest could
+    name every tile of the zoom)."""
+    return sum(x1 - x0 + 1 for rs in runs.values() for x0, x1 in rs)
 
 
 def good_sources(sources):
@@ -529,7 +545,7 @@ def manifest_problem(m):
     for k in ("covered", "populated"):
         if not good_runs(m.get(k)): return f"bad {k}"
     if not (good_sources(m.get("sources")) and m["sources"]): return "bad sources list"
-    if not (type(m.get("tile_count")) is int and m["tile_count"] == len(from_runs(m["populated"]))):
+    if not (type(m.get("tile_count")) is int and m["tile_count"] == run_count(m["populated"])):
         return "tile_count is not the number of populated tiles"
     return None
 
@@ -964,17 +980,39 @@ def take_lock(s3, bucket, clock, token):
              f"run `lanes_tile.py unlock` and run again.")
 
 
+def delete_lock(s3, bucket, etag):
+    """Deletes the lock if it is still the one read (by ETag); False if it is not. Conditional
+    (If-Match) where the bucket takes it. Where it does not (an error other than a refusal: R2 or
+    an older SDK rejecting the header), the lock is read again and deleted only if unchanged,
+    which leaves a window of milliseconds, between runs of one operator, instead of a lock that
+    can never be released."""
+    try:
+        s3.delete_object(Bucket=bucket, Key=LOCK, IfMatch=etag)
+        return True
+    except Exception as e:
+        if error_code(e) in REFUSED: return False
+        print(f"note: the conditional delete of {LOCK} failed ({e}); deleting it after reading it again",
+              file=sys.stderr, flush=True)
+    _, again, _ = read_lock(s3, bucket)
+    if again != etag: return False
+    r = s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": LOCK}]})
+    if r.get("Errors"): raise RuntimeError(f"delete refused: {r['Errors'][0].get('Code')}")
+    return True
+
+
 def release_lock(s3, bucket, token):
-    """Deletes the lock only if it is still this run's, conditional on the ETag just read (another
-    run may have taken over a stale one in between). Never raises: called as a run ends, it must
-    not hide the run's own error, so a failure is reported and the lock left behind."""
+    """Deletes the lock only if it is still this run's, by the ETag just read. Never raises an
+    error: called as a run ends, it must not hide the run's own, so a failure is reported and the
+    lock left behind (an interrupt is reported too, then raised)."""
     try:
         info, etag, _ = read_lock(s3, bucket)
-        if info is not None and info.get("token") == token:
-            s3.delete_object(Bucket=bucket, Key=LOCK, IfMatch=etag)
-    except Exception as e:
-        print(f"warning: could not release {LOCK} ({e}); it is left behind. Once no upload is running, "
+        if info is not None and info.get("token") == token and not delete_lock(s3, bucket, etag):
+            print(f"note: {LOCK} changed while this run was releasing it (another writer); left as it is",
+                  file=sys.stderr, flush=True)
+    except BaseException as e:
+        print(f"warning: could not release {LOCK} ({e!r}); it is left behind. Once no upload is running, "
               f"run `lanes_tile.py unlock`.", file=sys.stderr, flush=True)
+        if not isinstance(e, Exception): raise
 
 
 def alive(pid):
@@ -998,13 +1036,14 @@ def unlock(s3=None, bucket=None, confirm=input, now=None):
     if info.get("host") == socket.gethostname() and isinstance(info.get("pid"), int) and alive(info["pid"]):
         sys.exit(f"process {info['pid']} on this machine is still running: if it is that upload, let it finish or "
                  f"stop it (it releases the lock itself), then run unlock again only if the lock is still there")
-    if confirm("Delete it? Only once that upload has stopped (on its own machine), and a few minutes after, so no "
-               "request of its can still land. Type 'unlock' to delete: ").strip() != "unlock":
-        sys.exit("left as it is")
     try:
-        s3.delete_object(Bucket=bucket, Key=LOCK, IfMatch=etag)
-    except Exception as e:
-        if error_code(e) not in REFUSED: raise
+        said = confirm("Delete it? Only once that upload has stopped (on its own machine), and a few minutes after, "
+                       "so no request of its can still land. Type 'unlock' to delete: ")
+    except EOFError:
+        said = ""                                          # no terminal to answer from
+    if said.strip() != "unlock":
+        sys.exit("left as it is")
+    if not delete_lock(s3, bucket, etag):
         sys.exit(f"{LOCK} changed since it was shown (another run took it); left as it is")
     print(f"deleted {LOCK}", flush=True)
 
@@ -1069,6 +1108,8 @@ def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=Non
         take_lock(s3, bucket, clock, token)
         locked_upload(out, prune, s3, bucket, rollback, clock, manifest, gen, digests, fp)
     finally:
+        # A second signal must not cut the release short.
+        for n in before: signal.signal(n, signal.SIG_IGN)
         if INFLIGHT.unknown:
             print(f"warning: {LOCK} is kept: the outcome of {INFLIGHT.unknown} is unknown, and the request may "
                   f"still land. Check what is live; once this run is gone and a few minutes have passed, run "
@@ -1165,8 +1206,10 @@ def check_r2(s3=None, bucket=None):
     """Proves the bucket honours the conditions upload relies on, on a throwaway key: a second
     put with If-None-Match: * is refused and the first bytes kept (the claim and the lock); a put
     with If-Match on a wrong ETag is refused and one on the right ETag lands (the manifest
-    switch); and a delete with If-Match on a wrong ETag is refused and one on the right ETag
-    deletes (releasing the lock). The key is deleted whatever happens."""
+    switch). Any of these failing fails the check. It also tries a delete with If-Match on a
+    wrong ETag (should be refused) and on the right one (should delete), and only notes it if
+    either does not behave: the lock's release then falls back to read-then-delete. The key is
+    deleted whatever happens; a failure to delete it is reported."""
     import uuid
     if s3 is None: s3, bucket = connect()
     key = f"lanes/v1/.probe-{uuid.uuid4().hex}"
@@ -1180,7 +1223,7 @@ def check_r2(s3=None, bucket=None):
         return False
     body = lambda: read_object(s3, bucket, key)[0]
     wrong = '"%s"' % ("0" * 32)
-    failures = []
+    failures, notes = [], []
     try:
         put(b"first", IfNoneMatch="*")
         if not (refused(lambda: put(b"second", IfNoneMatch="*")) and body() == b"first"):
@@ -1190,18 +1233,32 @@ def check_r2(s3=None, bucket=None):
         right = s3.head_object(Bucket=bucket, Key=key)["ETag"]
         if refused(lambda: put(b"third", IfMatch=right)) or body() != b"third":
             failures.append("If-Match on put, with the right ETag: refused or not written (the manifest switch)")
-        if not (refused(lambda: s3.delete_object(Bucket=bucket, Key=key, IfMatch=wrong)) and body() is not None):
-            failures.append("If-Match on delete, with a wrong ETag (releasing the lock)")
-        right = (read_object(s3, bucket, key)[1] or {}).get("ETag")    # none if the wrong-ETag delete took it
-        if right is None or refused(lambda: s3.delete_object(Bucket=bucket, Key=key, IfMatch=right)) or body() is not None:
-            failures.append("If-Match on delete, with the right ETag: refused or not deleted (releasing the lock)")
+        # Deletes: the lock's release falls back to read-then-delete (see delete_lock), so these only note.
+        try:
+            if not (refused(lambda: s3.delete_object(Bucket=bucket, Key=key, IfMatch=wrong)) and body() is not None):
+                notes.append("a delete with If-Match on a wrong ETag was not refused")
+            right = (read_object(s3, bucket, key)[1] or {}).get("ETag")    # none if the wrong-ETag delete took it
+            if right is not None and (refused(lambda: s3.delete_object(Bucket=bucket, Key=key, IfMatch=right))
+                                      or body() is not None):
+                notes.append("a delete with If-Match on the right ETag was refused or did not delete")
+        except Exception as e:                       # not a refusal: refused() raised it
+            notes.append(f"a delete with If-Match failed ({e})")
     finally:
-        s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": key}]})
+        try:
+            r = s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": key}]})
+            if r.get("Errors"): raise RuntimeError(r["Errors"][0].get("Code"))
+        except Exception as e:
+            print(f"warning: could not delete the probe {key} ({e}); delete it by hand", file=sys.stderr, flush=True)
     if failures:
         sys.exit("the bucket does NOT honour: " + "; ".join(failures) + ". Uploads would not be kept apart: "
                  "do not upload to this bucket from more than one machine, and never hand-edit it mid-run.")
-    print("the bucket honours If-None-Match and If-Match on put and If-Match on delete: claims, the lock and the "
-          "manifest switch are atomic", flush=True)
+    print("the bucket honours If-None-Match and If-Match on put: claims, the lock and the manifest switch are "
+          "atomic", flush=True)
+    if notes:
+        print("note: " + "; ".join(notes) + ". The lock is released by reading it and deleting it if unchanged "
+              "instead: safe for one operator's runs, a window of milliseconds otherwise.", flush=True)
+    else:
+        print("the bucket honours If-Match on delete: the lock is released atomically", flush=True)
 
 
 def main(argv):
@@ -1216,7 +1273,7 @@ def main(argv):
     u.add_argument("--dry-run", action="store_true",
                    help="with --prune: list the generations the prune would delete, and write nothing")
     sub.add_parser("unlock", help="show who holds the upload lock, and delete it once confirmed")
-    sub.add_parser("check-r2", help="check that the R2 bucket honours If-None-Match and If-Match on put and delete (run once per bucket)")
+    sub.add_parser("check-r2", help="check that the R2 bucket honours the conditional puts uploads rely on (run once per bucket)")
     a = p.parse_args(argv[1:])
     if a.cmd == "upload" and a.dry_run and not a.prune: p.error("--dry-run needs --prune")
     if a.cmd == "build": build(a.out, a.extracts)
