@@ -62,14 +62,14 @@ final class CameraAlertCenter {
 
     /// Speaks (and, backgrounded, posts) a warning, noting the notification it posted.
     private func announce(_ text: String) {
-        let before = notifications.alertSequence
-        navigation.onAlert?(text)
-        if notifications.alertSequence != before { notificationSequence = notifications.alertSequence }
+        if let posted = notifications.postingCameraAlert({ navigation.onAlert?(text) }) {
+            notificationSequence = posted
+        }
     }
 
     private func endNotification() {
         guard let notificationSequence else { return }
-        notifications.clearAlert(ifLatestIs: notificationSequence)
+        notifications.clearCameraAlert(ifLatestIs: notificationSequence)
         self.notificationSequence = nil
     }
 
@@ -116,6 +116,9 @@ final class CameraAlertCenter {
                 && points.contains { RadarGeometry.distance(from: said.point, to: $0) <= SpeedCameraService.tollMergeMeters }
         }
         if !announced.contains(id), !sameTollSaid {
+            // The last camera's notification goes with it, even when the next one's warning
+            // posts none (the phone in hand): it no longer describes what is ahead.
+            endNotification()
             announced.insert(id)
             if alert.camera.type.isToll { announcedTolls += points.map { ($0, alert.camera.type) } }
             announce(Self.spokenWarning(for: alert))

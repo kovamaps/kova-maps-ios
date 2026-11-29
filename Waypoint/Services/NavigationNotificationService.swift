@@ -14,14 +14,20 @@ final class NavigationNotificationService {
     /// One for the app, so the phone's screen and CarPlay post (and clear) through the same one.
     static let shared = NavigationNotificationService()
     private static let identifier = "com.danielguzman.waypoint.nextTurn"
-    /// Camera and toll warnings have their own: posted under the turn's, one replaced the next
-    /// instruction on the Lock Screen.
-    private static let alertIdentifier = "com.danielguzman.waypoint.cameraAlert"
-    /// One sequence per kind, so a warning never cancels a turn still waiting on the check.
-    @ObservationIgnored private var postSequence = 0
-    /// Bumped by each alert asked for while backgrounded; read by `CameraAlertCenter` to know
-    /// which alert notification was its own.
-    @ObservationIgnored private(set) var alertSequence = 0
+    /// Warnings have their own: posted under the turn's, one replaced the next instruction on
+    /// the Lock Screen. Cameras apart from road alerts (tolls, closures), since a camera's lasts
+    /// as long as its warning and a road alert's until the next turn.
+    private static let cameraIdentifier = "com.danielguzman.waypoint.cameraAlert"
+    private static let roadAlertIdentifier = "com.danielguzman.waypoint.roadAlert"
+
+    enum Kind { case turn, roadAlert, camera }
+
+    /// One sequence per kind, bumped by each post asked for while backgrounded and by each
+    /// removal, so a post still waiting on the permission check never lands after a newer one
+    /// of its kind or after its removal.
+    @ObservationIgnored private var sequences: [Kind: Int] = [.turn: 0, .roadAlert: 0, .camera: 0]
+    /// Set while `CameraAlertCenter` announces, so the alert it speaks is posted as a camera's.
+    @ObservationIgnored private var isPostingCamera = false
     /// How long a permission lookup is waited on, here and on Settings → Notifications. A fresh
     /// iPhone Duo simulator never answered it at all.
     nonisolated static let permissionTimeout: Duration = .seconds(3)
@@ -31,10 +37,14 @@ final class NavigationNotificationService {
     nonisolated static func authorizationStatus(within timeout: Duration = permissionTimeout) async -> UNAuthorizationStatus? {
         await withCheckedContinuation { continuation in
             let once = ResumeOnce(continuation)
-            UNUserNotificationCenter.current().getNotificationSettings { once.resume($0.authorizationStatus) }
-            Task {
+            let timer = Task {
                 try? await Task.sleep(for: timeout)
                 once.resume(nil)
+            }
+            // The timer goes as soon as iOS answers, rather than sleeping out its 3 s.
+            UNUserNotificationCenter.current().getNotificationSettings {
+                once.resume($0.authorizationStatus)
+                timer.cancel()
             }
         }
     }
@@ -44,31 +54,57 @@ final class NavigationNotificationService {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
     }
 
+    func sequence(of kind: Kind) -> Int { sequences[kind, default: 0] }
+
+    /// Runs `announce` (which speaks a camera warning through `NavigationViewModel.onAlert`) and
+    /// returns the camera notification it asked for, if any, for `clearCameraAlert(ifLatestIs:)`.
+    func postingCameraAlert(_ announce: () -> Void) -> Int? {
+        let before = sequence(of: .camera)
+        isPostingCamera = true
+        announce()
+        isPostingCamera = false
+        let after = sequence(of: .camera)
+        return after != before ? after : nil
+    }
+
     /// Only actually posts when backgrounded — the on-screen banner and spoken guidance already
     /// cover the foreground case, so duplicating it there would just be noise.
     func postNextTurn(_ text: String, isAlert: Bool = false) {
         guard Preferences.turnNotifications(), UIApplication.shared.applicationState != .active else { return }
+        let kind: Kind = !isAlert ? .turn : isPostingCamera ? .camera : .roadAlert
+        if kind == .turn {
+            // A toll or road alert is about what was ahead before this turn: it doesn't stay on
+            // the Lock Screen under the next instruction. Removed now, as the turn is asked for,
+            // so a turn whose permission check returns late can't take a newer alert with it.
+            remove(.roadAlert)
+        }
         // Permission read live, not cached at the start of the trip: it may have been granted
         // since in Settings, or the trip started from CarPlay or a resumed trip, which never ask.
-        if isAlert { alertSequence += 1 } else { postSequence += 1 }
-        let sequence = isAlert ? alertSequence : postSequence
+        sequences[kind, default: 0] += 1
+        let sequence = sequence(of: kind)
         Task {
             let status = await Self.authorizationStatus()
             // Two quick updates can come back from the check in either order; only the newest
             // posts, so an older instruction never replaces it.
-            // Nor after the trip ended (`clear()` bumps the sequence) or the app came forward.
-            guard sequence == (isAlert ? alertSequence : postSequence), Preferences.turnNotifications(),
+            // Nor after the trip ended or the warning was over (both bump the sequence), or the
+            // app came forward.
+            guard sequence == self.sequence(of: kind), Preferences.turnNotifications(),
                   UIApplication.shared.applicationState != .active else { return }
             switch status {
             // No answer within 3 s: posted anyway, and iOS drops it if notifications aren't
             // allowed, rather than the turn waiting on a lookup that may never return.
             case .authorized, .provisional, .ephemeral, nil:
-                Self.post(text, identifier: isAlert ? Self.alertIdentifier : Self.identifier)
-                // A camera or road alert is about what was ahead before this turn: it doesn't
-                // stay on the Lock Screen under the next instruction.
-                if !isAlert { Self.remove([Self.alertIdentifier]) }
+                Self.post(text, identifier: Self.identifier(for: kind))
             default: break
             }
+        }
+    }
+
+    private static func identifier(for kind: Kind) -> String {
+        switch kind {
+        case .turn: identifier
+        case .roadAlert: roadAlertIdentifier
+        case .camera: cameraIdentifier
         }
     }
 
@@ -83,21 +119,22 @@ final class NavigationNotificationService {
         UNUserNotificationCenter.current().add(request)
     }
 
-    /// The camera warning that posted alert `sequence` is over: its notification goes, unless a
-    /// newer alert (a closure ahead, the next camera) has replaced it since.
-    func clearAlert(ifLatestIs sequence: Int) {
-        guard sequence == alertSequence else { return }
-        alertSequence += 1
-        Self.remove([Self.alertIdentifier])
+    /// The camera warning that posted camera notification `sequence` is over: its notification
+    /// goes, unless the next camera's has replaced it since.
+    func clearCameraAlert(ifLatestIs sequence: Int) {
+        guard sequence == self.sequence(of: .camera) else { return }
+        remove(.camera)
     }
 
     func clear() {
-        postSequence += 1
-        alertSequence += 1
-        Self.remove([Self.identifier, Self.alertIdentifier])
+        remove(.turn)
+        remove(.roadAlert)
+        remove(.camera)
     }
 
-    private static func remove(_ ids: [String]) {
+    private func remove(_ kind: Kind) {
+        sequences[kind, default: 0] += 1
+        let ids = [Self.identifier(for: kind)]
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
     }

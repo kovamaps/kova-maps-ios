@@ -52,7 +52,9 @@ struct NotificationSettingsView: View {
                     // asks, so a car-only driver would otherwise never be.
                     .onChange(of: turnNotifications) { _, on in
                         if !on { NavigationNotificationService.shared.clear(); return }
-                        guard status == .notDetermined else { return }
+                        // Also when the lookup went unanswered: iOS only shows the prompt if it
+                        // was never asked, and answers at once otherwise.
+                        guard status == .notDetermined || status == nil else { return }
                         Task {
                             await NavigationNotificationService.shared.requestAuthorization()
                             await refresh()
@@ -91,18 +93,21 @@ struct NotificationSettingsView: View {
         lookup += 1
         let asked = lookup
         // Gives up waiting after 3 seconds, on the first lookup or a later one (back from iOS
-        // Settings), but keeps the answer if it comes later.
-        let timeout = Task {
-            try? await Task.sleep(for: NavigationNotificationService.permissionTimeout)
-            if !Task.isCancelled, lookup == asked {
-                status = nil
-                isUnavailable = true
-            }
+        // Settings). Each wait is bounded, so a lookup iOS never answers doesn't leave this
+        // page's task suspended for good.
+        if let answer = await NavigationNotificationService.authorizationStatus() {
+            guard lookup == asked else { return }
+            status = answer
+            isUnavailable = false
+            return
         }
-        let answer = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
-        timeout.cancel()
         guard lookup == asked else { return }
-        status = answer
+        status = nil
+        isUnavailable = true
+        // A late answer still replaces "Unavailable", within a further 30 seconds.
+        guard let late = await NavigationNotificationService.authorizationStatus(within: .seconds(30)),
+              lookup == asked else { return }
+        status = late
         isUnavailable = false
     }
 

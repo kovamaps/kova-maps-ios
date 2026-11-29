@@ -66,7 +66,8 @@ struct NavigationSettingsView: View {
                         .disabled(!VoicePreview.isAvailable)
                         .tint(.settingsAction)
                 }
-                .disabled(voiceMuted)
+                // Left open with Voice Guidance off: a trip's speaker button can still turn the
+                // voice on, and it speaks with the voice and volume chosen here.
             } header: {
                 Text("Voice")
             } footer: {
@@ -125,7 +126,7 @@ struct NavigationSettingsView: View {
             } header: {
                 Text("Parking")
             } footer: {
-                Text("Automatic units follow your phone's region: miles and mph in the US, kilometers and km/h elsewhere. When a drive ends, Kova Maps pins where you parked so you can walk back to it.")
+                Text("When a drive ends, Kova Maps pins where you parked so you can walk back to it.")
             }
         }
         .navigationTitle("Navigation & Voice")
