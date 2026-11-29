@@ -498,10 +498,51 @@ class GoogleCostTests {
         guard.setByApp("Coffee House")
         assertNull(guard.begin("Coffee House"))
         assertFalse(guard.isCurrent(typed))
-        // Typing again asks again, and its reply counts.
+        // Typing the same words back asks again, and its reply counts.
         guard.setByUser()
         val again = guard.begin("Coffee House")!!
         assertTrue(guard.isCurrent(again))
+        // The same typed words again while their suggestions show (typed away and back within the
+        // debounce): not asked twice, and the list is left alone.
+        guard.setByUser()
+        assertEquals(com.kovamaps.android.ui.map.AutocompleteGuard.SHOWING, guard.begin("Coffee House"))
+        // A failed question may be asked again; so may anything after the box was cleared.
+        guard.failed("Coffee House")
+        assertTrue(guard.begin("Coffee House")!! >= 0)
+        assertNull(guard.begin(""))
+        assertTrue(guard.begin("Coffee House")!! >= 0)
+    }
+
+    @Test fun aSpendIsCheckedAndCountedAgainstOneDay() {
+        // The check and the count read one snapshot of the day, saved together.
+        val zone = java.time.ZoneId.of("America/New_York")
+        var clock = java.time.ZonedDateTime.of(2026, 11, 27, 23, 59, 59, 0, zone).toInstant().toEpochMilli()
+        val store = MemoryStore().apply { day = "2026-11-27"; dataCount = 4 }
+        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyBudget = 5) }, { clock }, { zone })
+        assertEquals(GoogleCallGate.Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.DATA))
+        assertEquals("2026-11-27", store.day)
+        assertEquals(5, store.dataCount)
+        assertEquals(GoogleCallGate.Answer.BUDGET_SPENT, gate.spend(GoogleCallGate.Kind.DATA))
+        clock += 2_000
+        assertEquals(GoogleCallGate.Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.DATA))
+        assertEquals("2026-11-28", store.day)
+        assertEquals(1, store.dataCount)
+    }
+
+    @Test fun refusedAttemptsAlsoKeepTowersSwitchesFresh() {
+        var used = 0
+        var spend = GoogleSpend(enabled = false)
+        val gate = GoogleCallGate(MemoryStore(), GoogleCallGate.Environment(), { spend }, onUse = { used++ })
+        // Switched off: still asks Tower, so turning it back on reaches the running app.
+        assertEquals(GoogleCallGate.Answer.SWITCHED_OFF, gate.spend(GoogleCallGate.Kind.DATA))
+        assertEquals(1, used)
+        spend = GoogleSpend()
+        assertEquals(GoogleCallGate.Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.DATA))
+        assertEquals(2, used)
+        // A debug build never asks on Google's account.
+        val off = GoogleCallGate(MemoryStore(), GoogleCallGate.Environment(isDebugBuild = true), onUse = { used++ })
+        off.spend(GoogleCallGate.Kind.DATA)
+        assertEquals(2, used)
     }
 
     @Test fun theFallbackMarkerNeverReachesTheImageCdnAndACdn429IsNoPlacesQuota() {
@@ -535,7 +576,8 @@ class GoogleCostTests {
         val gate = GoogleCallGate(MemoryStore(), GoogleCallGate.Environment(), { GoogleSpend(dailyBudget = 1) }, onUse = { used++ })
         assertEquals(GoogleCallGate.Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.DATA))
         assertEquals(GoogleCallGate.Answer.BUDGET_SPENT, gate.spend(GoogleCallGate.Kind.DATA))
-        assertEquals(1, used)
+        // Over budget still asks Tower: a raised budget reaches the running app.
+        assertEquals(2, used)
     }
 
     // MARK: The car's search box
@@ -570,18 +612,29 @@ class GoogleCostTests {
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    @Test fun aFailedCarSearchCanBeTypedAgain() = runTest {
+    @Test fun aFailedCarSearchIsRetriedBySearchOrNewTextNeverByAReplay() = runTest {
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val searched = ArrayList<String>()
         var online = false
         val typing = TypingSearch(scope) { searched += it; online }
         typing.typed("coffee"); scope.advanceUntilIdle()
-        typing.typed("coffee "); scope.advanceUntilIdle()
-        assertEquals(listOf("coffee", "coffee"), searched)
+        // The host replaying the same text as it rebuilds the screen: no new search, however often.
+        repeat(3) { typing.typed("coffee "); scope.advanceUntilIdle() }
+        assertEquals(listOf("coffee"), searched)
+        // Search on the keyboard retries it.
         online = true
+        typing.submitted("coffee"); scope.advanceUntilIdle()
+        assertEquals(listOf("coffee", "coffee"), searched)
+        // Then it stands: the same text again is not searched again.
         typing.typed("coffee"); scope.advanceUntilIdle()
-        typing.typed("coffee"); scope.advanceUntilIdle()
-        assertEquals(listOf("coffee", "coffee", "coffee"), searched)
+        assertEquals(listOf("coffee", "coffee"), searched)
+        // A failure on other text is retried once the driver types something new and back.
+        online = false
+        typing.typed("tea"); scope.advanceUntilIdle()
+        typing.typed("teas"); scope.advanceUntilIdle()
+        online = true
+        typing.typed("tea"); scope.advanceUntilIdle()
+        assertEquals(listOf("coffee", "coffee", "tea", "teas", "tea"), searched)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

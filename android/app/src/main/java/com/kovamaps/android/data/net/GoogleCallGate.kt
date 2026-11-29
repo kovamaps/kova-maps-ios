@@ -51,6 +51,15 @@ class GoogleCallGate(
         var autocompleteCount: Int
         var cachedPhotoCount: Int
         var pausedUntil: Long
+
+        /** The day and its counts together. */
+        fun save(day: String, count: Int, dataCount: Int, autocompleteCount: Int, cachedPhotoCount: Int) {
+            this.day = day
+            this.count = count
+            this.dataCount = dataCount
+            this.autocompleteCount = autocompleteCount
+            this.cachedPhotoCount = cachedPhotoCount
+        }
     }
 
     enum class Kind {
@@ -117,50 +126,65 @@ class GoogleCallGate(
 
     private fun today(): String = Instant.ofEpochMilli(now()).atZone(zone()).toLocalDate().toString()
 
+    /** Today's counts, all read against one day, so a check made across midnight is consistent. */
+    private class Counts(val day: String, val photos: Int, val data: Int, val typed: Int, val cached: Int)
+
+    private fun counts(): Counts {
+        val day = today()
+        val same = store.day == day
+        return Counts(day, if (same) store.count else 0, if (same) store.dataCount else 0,
+            if (same) store.autocompleteCount else 0, if (same) store.cachedPhotoCount else 0)
+    }
+
     /** How many photos this phone has bought from Google today. */
-    val usedToday: Int @Synchronized get() = if (store.day == today()) store.count else 0
+    val usedToday: Int @Synchronized get() = counts().photos
 
     /** How many billed searches and place cards this phone has made today. */
-    val dataUsedToday: Int @Synchronized get() = if (store.day == today()) store.dataCount else 0
+    val dataUsedToday: Int @Synchronized get() = counts().data
 
     /** How many autocomplete requests this phone has made today. */
-    val autocompleteUsedToday: Int @Synchronized get() = if (store.day == today()) store.autocompleteCount else 0
+    val autocompleteUsedToday: Int @Synchronized get() = counts().typed
 
     /** How many photos this phone has had from Kova's photo cache today. */
-    val cachedPhotosUsedToday: Int @Synchronized get() = if (store.day == today()) store.cachedPhotoCount else 0
+    val cachedPhotosUsedToday: Int @Synchronized get() = counts().cached
 
     /** Whether one more request of [kind] may go now, without counting it. */
-    @Synchronized fun check(kind: Kind = Kind.PHOTO): Answer {
+    @Synchronized fun check(kind: Kind = Kind.PHOTO): Answer = check(kind, counts())
+
+    private fun check(kind: Kind, c: Counts): Answer {
         if (environment.blocks) return Answer.OFF_IN_THIS_BUILD
         val config = limits()
         return when {
             !config.enabled -> Answer.SWITCHED_OFF
             kind == Kind.CACHED_PHOTO && !config.photoCache -> Answer.SWITCHED_OFF
             kind != Kind.CACHED_PHOTO && now() < store.pausedUntil -> Answer.QUOTA_PAUSED
-            kind == Kind.PHOTO && usedToday >= config.dailyPhotoBudget -> Answer.BUDGET_SPENT
-            kind == Kind.DATA && dataUsedToday >= config.dailyBudget -> Answer.BUDGET_SPENT
-            kind == Kind.AUTOCOMPLETE && autocompleteUsedToday >= config.dailyBudget * AUTOCOMPLETE_FACTOR -> Answer.BUDGET_SPENT
-            kind == Kind.CACHED_PHOTO && cachedPhotosUsedToday >= config.dailyPhotoBudget * CACHED_PHOTO_FACTOR -> Answer.BUDGET_SPENT
+            kind == Kind.PHOTO && c.photos >= config.dailyPhotoBudget -> Answer.BUDGET_SPENT
+            kind == Kind.DATA && c.data >= config.dailyBudget -> Answer.BUDGET_SPENT
+            kind == Kind.AUTOCOMPLETE && c.typed >= config.dailyBudget * AUTOCOMPLETE_FACTOR -> Answer.BUDGET_SPENT
+            kind == Kind.CACHED_PHOTO && c.cached >= config.dailyPhotoBudget * CACHED_PHOTO_FACTOR -> Answer.BUDGET_SPENT
             else -> Answer.ALLOWED
         }
     }
 
-    /** Checks and, when allowed, counts one request of [kind] against today. */
-    fun spend(kind: Kind = Kind.PHOTO): Answer = count(kind).also { if (it == Answer.ALLOWED) runCatching(onUse) }
+    /**
+     * Checks and, when allowed, counts one request of [kind] against today. Any attempt this
+     * build could make (allowed, switched off, over budget) tells [onUse], so Tower's word is
+     * kept fresh in both directions: a switch turned off reaches a running session, and one
+     * turned back on (or a raised budget) does too.
+     */
+    fun spend(kind: Kind = Kind.PHOTO): Answer = count(kind).also { if (it != Answer.OFF_IN_THIS_BUILD) runCatching(onUse) }
 
     @Synchronized private fun count(kind: Kind): Answer {
-        val answer = check(kind)
+        val c = counts()
+        val answer = check(kind, c)
         if (answer != Answer.ALLOWED) return answer
-        val day = today()
-        val photos = usedToday
-        val data = dataUsedToday
-        val typed = autocompleteUsedToday
-        val cached = cachedPhotosUsedToday
-        store.day = day
-        store.count = photos + if (kind == Kind.PHOTO) 1 else 0
-        store.dataCount = data + if (kind == Kind.DATA) 1 else 0
-        store.autocompleteCount = typed + if (kind == Kind.AUTOCOMPLETE) 1 else 0
-        store.cachedPhotoCount = cached + if (kind == Kind.CACHED_PHOTO) 1 else 0
+        store.save(
+            day = c.day,
+            count = c.photos + if (kind == Kind.PHOTO) 1 else 0,
+            dataCount = c.data + if (kind == Kind.DATA) 1 else 0,
+            autocompleteCount = c.typed + if (kind == Kind.AUTOCOMPLETE) 1 else 0,
+            cachedPhotoCount = c.cached + if (kind == Kind.CACHED_PHOTO) 1 else 0,
+        )
         return answer
     }
 
@@ -252,6 +276,12 @@ class GoogleCallGate(
         override var pausedUntil: Long
             get() = prefs.getLong("paused_until", 0)
             set(value) = prefs.edit().putLong("paused_until", value).apply()
+
+        /** One write, so the day and its counts can never be stored apart. */
+        override fun save(day: String, count: Int, dataCount: Int, autocompleteCount: Int, cachedPhotoCount: Int) {
+            prefs.edit().putString("day", day).putInt("count", count).putInt("data_count", dataCount)
+                .putInt("autocomplete_count", autocompleteCount).putInt("cached_photo_count", cachedPhotoCount).apply()
+        }
     }
 
     companion object {
@@ -272,10 +302,6 @@ class GoogleCallGate(
         /** Photos from Kova's cache may run to this many times `daily_photo_budget`. */
         const val CACHED_PHOTO_FACTOR = 3
 
-        /**
-         * A Cloud Console quota used up: 429, or the 403 RESOURCE_EXHAUSTED Google documents for
-         * photos. Any other 403 is a key or restriction problem, not a reason to pause.
-         */
         /** Up to 4 KB of a network-level reply's body, unzipped if it was sent gzipped. */
         internal fun rawBodyText(response: okhttp3.Response): String {
             val peeked = response.peekBody(64 * 1024)
@@ -287,6 +313,10 @@ class GoogleCallGate(
             }
         }
 
+        /**
+         * A Cloud Console quota used up: 429, or the 403 RESOURCE_EXHAUSTED Google documents for
+         * photos. Any other 403 is a key or restriction problem, not a reason to pause.
+         */
         fun isQuotaError(code: Int, body: () -> String): Boolean =
             code == 429 || code == 403 && body().let { "RESOURCE_EXHAUSTED" in it || "quota" in it.lowercase() }
 

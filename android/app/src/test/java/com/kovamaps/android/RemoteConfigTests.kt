@@ -567,6 +567,31 @@ class RemoteConfigTests {
 
     private val maintenanceOn = """[{"key":"maintenance","value":{"enabled":true,"message":"Down"}},{"key":"features","value":{"voice_guidance":false}}]"""
 
+    /** While Google is used, Tower's word is kept under 15 minutes old, counted from the last reply read. */
+    @Test fun aStaleConfigIsRefreshedAndAnOutageKeepsBeingAsked() = runTest {
+        var down = true
+        val transport = FakeTransport().apply { config = { if (down) throw java.io.IOException("Tower is down") else "[]" } }
+        val service = RemoteConfigService(transport, FakeStorage(), backgroundScope, appVersion = "1.0.0", build = "7", osVersion = "Android 15", channel = "test", elapsedMillis = { clock })
+        val maxAge = com.kovamaps.android.data.TOWER_MAX_AGE_MS
+        service.refreshIfOlderThan(maxAge); runCurrent()
+        assertEquals(1, transport.configCalls)
+        // Tower is down: a failed try doesn't count as fresh, so it is asked again after the 30 s throttle.
+        clock += RemoteConfigService.THROTTLE_MILLIS + 1
+        service.refreshIfOlderThan(maxAge); runCurrent()
+        assertEquals(2, transport.configCalls)
+        down = false
+        clock += RemoteConfigService.THROTTLE_MILLIS + 1
+        service.refreshIfOlderThan(maxAge); runCurrent()
+        assertEquals(3, transport.configCalls)
+        // Fresh: not asked again until the copy is 15 minutes old.
+        clock += maxAge - 60_000
+        service.refreshIfOlderThan(maxAge); runCurrent()
+        assertEquals(3, transport.configCalls)
+        clock += 60_000
+        service.refreshIfOlderThan(maxAge); runCurrent()
+        assertEquals(4, transport.configCalls)
+    }
+
     @Test fun everythingIsAllowedBeforeAnyConfigIsLoaded() = runTest {
         for (feature in Feature.entries) assertTrue(RemoteFlags.allows(feature))
         val transport = FakeTransport().apply { isConfigured = false }

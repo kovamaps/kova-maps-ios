@@ -309,12 +309,18 @@ class TypingSearch(
     private var pending: String? = null
     /** The text whose search last finished: the results on screen. */
     private var last: String? = null
+    /** The text whose last search failed; typing it again doesn't retry, Search does. */
+    private var failed: String? = null
     /** True while [pending] is still in its pause, not yet asked for. */
     private var waiting = false
 
     fun typed(text: String) {
         val t = text.trim()
         if (t == pending && job?.isActive == true) return
+        // The text that just failed, sent again (a host replaying it as the screen is rebuilt):
+        // not retried by typing, or a failing search could repeat itself. Search retries it.
+        if (t == failed) return
+        failed = null
         val stopped = cancel()
         if (t.length < minChars || t == last) { if (stopped) onIdle(); return }
         start(t, pauseMs)
@@ -322,6 +328,7 @@ class TypingSearch(
 
     fun submitted(text: String) {
         val t = text.trim()
+        failed = null
         // Already asked for: restarting could pay for it twice. Still in its pause: go now.
         if (t == pending && job?.isActive == true && !waiting) return
         val stopped = cancel()
@@ -345,7 +352,9 @@ class TypingSearch(
             if (wait > 0) kotlinx.coroutines.delay(wait)
             waiting = false
             // Only a search that came back stands for what is on screen; a cancelled or failed one does not.
-            last = if (search(t)) t else null
+            val ok = search(t)
+            last = if (ok) t else null
+            failed = if (ok) null else t
             if (pending == t) pending = null
         }
     }

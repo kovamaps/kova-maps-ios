@@ -344,7 +344,8 @@ class PlacesService(
     private fun <T> cached(cache: ConcurrentHashMap<String, Pair<Long, T>>, key: String, ttl: Long): T? {
         val entry = cache[key] ?: return null
         if (now() - entry.first > ttl) {
-            cache.remove(key)
+            // Only this expired entry: a fresh one put there meanwhile stays.
+            cache.remove(key, entry)
             return null
         }
         return entry.second

@@ -200,9 +200,14 @@ class RemoteConfigService(
      * session that has been open for hours within that time, not at its next launch.
      */
     fun refreshIfOlderThan(maxAgeMillis: Long) {
-        val stale = synchronized(throttleLock) { lastFetch.let { it == null || elapsedMillis() - it >= maxAgeMillis } }
+        // Measured from the last reply that was read, not the last attempt: a Tower outage keeps
+        // asking (every 30 seconds at most, the refresh's own throttle) until it answers.
+        val stale = lastAnswered.let { it == null || elapsedMillis() - it >= maxAgeMillis }
         if (stale) scope.launch { refresh() }
     }
+
+    /** When Tower's config last came back and was read. */
+    @Volatile private var lastAnswered: Long? = null
 
     /** The maintenance screen's "Try again". */
     fun retry() {
@@ -246,6 +251,7 @@ class RemoteConfigService(
      * as unconfirmed as it was, so it can neither raise a gate nor start a maintenance pause.
      */
     private fun apply(reply: RemoteConfig.Companion.Reply) {
+        lastAnswered = elapsedMillis()
         val confirmed = _state.value.confirmedThisLaunch || reply.parsedKeys > 0
         // Maintenance needs Tower's own word on maintenance this launch: a reply whose
         // maintenance row was unreadable kept the cached value, and another row parsing does not

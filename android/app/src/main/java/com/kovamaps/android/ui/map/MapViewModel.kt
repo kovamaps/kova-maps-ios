@@ -37,7 +37,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
@@ -326,13 +325,16 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     @OptIn(FlowPreview::class)
     private fun observeQuery() {
         viewModelScope.launch {
-            _query.debounce(220).distinctUntilChanged().collectLatest { text ->
+            // No distinctUntilChanged: the same words typed back after the app set them must still
+            // reach the guard, which alone knows who put them there.
+            _query.debounce(220).collectLatest { text ->
                 val asked = autocompleteGuard.begin(text) ?: run { _suggestions.value = emptyList(); return@collectLatest }
+                if (asked == AutocompleteGuard.SHOWING) return@collectLatest
                 if (sessionToken == null) sessionToken = UUID.randomUUID().toString()
                 runCatching { places.autocomplete(text, searchCenter, sessionToken) }
                     // A search submitted or a suggestion picked while this was in flight wins.
                     .onSuccess { if (autocompleteGuard.isCurrent(asked)) _suggestions.value = it }
-                    .onFailure { _suggestions.value = emptyList() }
+                    .onFailure { autocompleteGuard.failed(text); _suggestions.value = emptyList() }
             }
         }
     }
@@ -987,15 +989,31 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 class AutocompleteGuard {
     @Volatile private var quiet: String? = null
     @Volatile private var generation = 0
+    /** The typed text last asked about, whose suggestions are showing; not asked again. */
+    @Volatile private var asked: String? = null
 
     /** The app set [text] itself. */
-    fun setByApp(text: String) { generation++; quiet = text }
+    @Synchronized fun setByApp(text: String) { generation++; quiet = text; asked = null }
 
     /** The person typed. */
-    fun setByUser() { quiet = null }
+    @Synchronized fun setByUser() { quiet = null }
 
-    /** A token to check the reply against, or null when [text] should not be asked about. */
-    fun begin(text: String): Int? = if (text.length < 2 || text == quiet) null else generation
+    /** A token to check the reply against; null when [text] should not be asked about (clear the list); [SHOWING] when it was just asked. */
+    @Synchronized fun begin(text: String): Int? {
+        if (text.length < 2) { asked = null; return null }
+        if (text == quiet) return null
+        if (text == asked) return SHOWING
+        asked = text
+        return generation
+    }
+
+    /** The question failed: the same text may be asked again. */
+    @Synchronized fun failed(text: String) { if (asked == text) asked = null }
 
     fun isCurrent(token: Int): Boolean = token == generation
+
+    companion object {
+        /** From [begin]: this text's suggestions are already showing; leave them. */
+        const val SHOWING = -1
+    }
 }
