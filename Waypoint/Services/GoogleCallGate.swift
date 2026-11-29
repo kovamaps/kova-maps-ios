@@ -28,12 +28,17 @@ enum GoogleCallGate {
         /// row Apple answered (`PlacePhotoLoader`). Both are Google's free "IDs Only" SKUs; they
         /// are gated (debug, simulator, kill switch) and capped only so a bug can't loop on them.
         case photoLookup
+        /// A list photo bought straight from Google because the shared endpoint failed. Spent
+        /// together with `.photo`, so it also counts against the photo budget, but capped much
+        /// lower on its own: an endpoint outage must not turn every phone into a full-price buyer.
+        case photoFallback
 
         /// Which daily allowance this call draws on.
         var bucket: Bucket {
             switch self {
             case .photo: .photos
             case .photoLookup: .lookups
+            case .photoFallback: .fallbackPhotos
             default: .data
             }
         }
@@ -41,12 +46,12 @@ enum GoogleCallGate {
         var api: API {
             switch self {
             case .transitRoute, .bicycleRoute: .routes
-            case .textSearch, .details, .reviews, .nearby, .photo, .photoLookup: .places
+            case .textSearch, .details, .reviews, .nearby, .photo, .photoLookup, .photoFallback: .places
             }
         }
     }
 
-    enum Bucket: String, CaseIterable, Sendable { case data, photos, lookups }
+    enum Bucket: String, CaseIterable, Sendable { case data, photos, lookups, fallbackPhotos }
     enum API: String, Sendable { case places, routes }
 
     /// Data calls (details, nearby, routes) per device per local day when Tower doesn't say.
@@ -57,9 +62,13 @@ enum GoogleCallGate {
     /// ~50 and a long browse through search results and guides another ~100, so 300 keeps
     /// photos on screen for normal use; a photo already on the phone never counts.
     static let defaultDailyPhotoBudget = 300
-    /// Free id-only lookups per device per local day (two per Apple-answered row whose photo
-    /// isn't known yet). Not billed; only a backstop against a runaway loop.
+    /// Free id-only lookups per device per local day (one per Apple-answered row the first
+    /// time it's seen; one more only on the direct fallback). Not billed; only a backstop
+    /// against a runaway loop.
     static let defaultDailyLookupBudget = 600
+    /// List photos per device per local day bought from Google directly when the shared endpoint
+    /// fails (`google.daily_fallback_photo_budget`).
+    static let defaultDailyFallbackPhotoBudget = 60
 
     struct Environment: Sendable {
         var isRunningTests: Bool
@@ -103,6 +112,13 @@ enum GoogleCallGate {
     /// flags; not the budget or kill switch). Lets callers skip work that only leads to one.
     static var environmentAllowsGoogle: Bool {
         allows(environment: environment, config: RemoteConfig.GoogleSpend(), usedToday: 0)
+    }
+
+    /// Google is allowed here and not switched off, whatever is left of today's budgets. A
+    /// request that can't cost a Google call (the photo endpoint asked for cached copies only)
+    /// may go when the budget is spent, never when this is false.
+    static var isSwitchedOn: Bool {
+        environmentAllowsGoogle && RemoteFlags.config.googleSpendOrDefault.enabled && !isPaused(.places)
     }
 
     /// Pure decision, for tests.
@@ -176,7 +192,8 @@ enum GoogleCallGate {
 
     // MARK: - Per-device daily counters
 
-    private struct Counter {
+    /// Internal for tests.
+    struct Counter {
         var day = ""
         var count = 0
         func used(on d: String) -> Int { d == day ? count : 0 }
@@ -193,8 +210,8 @@ enum GoogleCallGate {
         }
     }
 
-    private static func dayKey(_ b: Bucket) -> String { "googleCallGate.day.\(b.rawValue)" }
-    private static func countKey(_ b: Bucket) -> String { "googleCallGate.count.\(b.rawValue)" }
+    static func dayKey(_ b: Bucket) -> String { "googleCallGate.day.\(b.rawValue)" }
+    static func countKey(_ b: Bucket) -> String { "googleCallGate.count.\(b.rawValue)" }
     private static let counters = Mutex<[Bucket: Counter]>(Dictionary(uniqueKeysWithValues: Bucket.allCases.map {
         ($0, Counter(day: UserDefaults.standard.string(forKey: dayKey($0)) ?? "",
                      count: UserDefaults.standard.integer(forKey: countKey($0))))

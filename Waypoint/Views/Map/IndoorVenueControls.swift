@@ -315,7 +315,7 @@ struct IndoorDirectoryThumbnail: View {
 
     static func photoURL(for poi: IndoorPOI) -> URL? {
         guard photoCategories.contains(poi.category) else { return nil }
-        return PlacePhoto.url(matching: poi.name, at: poi.coordinate, maxWidthPx: 200)
+        return PlacePhoto.url(matching: poi.name, at: poi.coordinate, maxWidthPx: 200, spanMetres: PlacePhoto.venueMatchSpan)
     }
 
     var body: some View {

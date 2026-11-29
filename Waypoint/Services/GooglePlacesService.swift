@@ -122,7 +122,7 @@ struct GooglePlacesService {
         await DetailsCache.store(place, forKey: key)
         // Lets this row's list photo find its place without another lookup (place ids may be
         // kept indefinitely).
-        await PlaceIDStore.shared.remember(place.id, name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
+        await PlaceIDStore.shared.remember(place.id, photoName: place.photos?.first?.name, name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
         return place
     }
 

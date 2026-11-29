@@ -22,11 +22,12 @@ enum PlacePhoto {
 
     enum Source: Equatable, Sendable {
         case place(id: String, photoName: String?, width: Int)
-        case match(name: String, latitude: Double, longitude: Double, width: Int)
+        /// `spanMetres`: how far from the row's position its Google match may be.
+        case match(name: String, latitude: Double, longitude: Double, spanMetres: Int, width: Int)
 
         var width: Int {
             switch self {
-            case .place(_, _, let w), .match(_, _, _, let w): w
+            case .place(_, _, let w), .match(_, _, _, _, let w): w
             }
         }
     }
@@ -66,7 +67,14 @@ enum PlacePhoto {
         return c.url
     }
 
-    static func url(matching name: String, at coordinate: CLLocationCoordinate2D, maxWidthPx: Int) -> URL? {
+    /// How far around an Apple row's position its id lookup may match, by default (~a block). A
+    /// restriction, not a bias: a namesake down the street is worse than no photo.
+    static let defaultMatchSpan = 150
+    /// Inside a mall or terminal, where the same chain can sit a few hundred metres apart.
+    static let venueMatchSpan = 80
+
+    static func url(matching name: String, at coordinate: CLLocationCoordinate2D, maxWidthPx: Int,
+                    spanMetres: Int = defaultMatchSpan) -> URL? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, CLLocationCoordinate2DIsValid(coordinate),
               coordinate.latitude != 0 || coordinate.longitude != 0 else { return nil }
@@ -80,6 +88,9 @@ enum PlacePhoto {
             URLQueryItem(name: "lng", value: String(format: "%.4f", coordinate.longitude)),
             URLQueryItem(name: "w", value: String(width(for: maxWidthPx))),
         ]
+        if spanMetres != defaultMatchSpan {
+            c.queryItems?.append(URLQueryItem(name: "r", value: String(spanMetres)))
+        }
         return c.url
     }
 
@@ -96,7 +107,8 @@ enum PlacePhoto {
         case "match":
             guard let name = value("name"), !name.isEmpty,
                   let lat = value("lat").flatMap(Double.init), let lng = value("lng").flatMap(Double.init) else { return nil }
-            return .match(name: name, latitude: lat, longitude: lng, width: width)
+            let span = value("r").flatMap(Int.init).map { min(max($0, 20), 1_000) } ?? defaultMatchSpan
+            return .match(name: name, latitude: lat, longitude: lng, spanMetres: span, width: width)
         default:
             return nil
         }

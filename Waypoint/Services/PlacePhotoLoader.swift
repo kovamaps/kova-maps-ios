@@ -1,4 +1,5 @@
 import CoreLocation
+import CryptoKit
 import Foundation
 import OSLog
 import UIKit
@@ -26,6 +27,9 @@ actor PlacePhotoLoader {
         var send: @Sendable (URLRequest) async throws -> (Data, URLResponse)
         var spend: @Sendable (GoogleCallGate.Kind) throws -> Void
         var refund: @Sendable (GoogleCallGate.Kind) -> Void
+        /// Google allowed and switched on, budgets aside (`GoogleCallGate.isSwitchedOn`): when
+        /// the photo budget is spent, the endpoint may still be asked for copies it has cached.
+        var switchedOn: @Sendable () -> Bool
         var reportQuotaExceeded: @Sendable () -> Void
         var config: @Sendable () -> RemoteConfig.GoogleSpend
         /// The Supabase project URL and anon key, or nil when the build has none.
@@ -43,6 +47,7 @@ actor PlacePhotoLoader {
             send: { try await URLSession.shared.data(for: $0) },
             spend: { try GoogleCallGate.spend($0) },
             refund: { GoogleCallGate.refund($0) },
+            switchedOn: { GoogleCallGate.isSwitchedOn },
             reportQuotaExceeded: { GoogleCallGate.reportQuotaExceeded(.places) },
             config: { RemoteFlags.config.googleSpendOrDefault },
             endpoint: {
@@ -69,16 +74,19 @@ actor PlacePhotoLoader {
     static let endpointFailureLimit = 3
     static let endpointRest: TimeInterval = 600
     static let requestTimeout: TimeInterval = 15
-    /// How far around an Apple row's position the id lookup may match, in degrees of latitude
-    /// (~280 m). A restriction, not a bias: a nameless match a block away is worse than none.
-    static let matchSpan = 0.0025
+    /// How long a row or place whose last try failed is left alone, however often it reappears.
+    static let failureBackoff: TimeInterval = 300
 
     private let deps: Dependencies
     private var running: [URL: Task<UIImage?, Never>] = [:]
-    /// Places Google (or the endpoint) said have no photo, for this session.
-    private var noPhoto: Set<String> = []
+    private var purchasing: [URL: Task<Answer<UIImage?>, Never>] = [:]
+    /// Rows and places whose last try failed, resting until then (in memory).
+    private var failedUntil: [URL: Date] = [:]
     private var endpointFailures = 0
     private var endpointRestingUntil: Date?
+    /// The rest is the server's own cap (429), not an outage: nothing is bought from Google
+    /// until it ends either.
+    private var endpointThrottled = false
 
     init(_ deps: Dependencies) { self.deps = deps }
 
@@ -96,8 +104,9 @@ actor PlacePhotoLoader {
     }
 
     /// The photo, from the phone, the shared cache or (when allowed) Google. Concurrent callers
-    /// for the same URL share one load; a caller that goes away doesn't cancel it, so a row
-    /// scrolled past still lands in the cache for next time.
+    /// for the same URL share one load; a caller that goes away doesn't cancel it once started,
+    /// so a row scrolled past still lands in the cache for next time. (`GooglePhotoImage` waits
+    /// for a row to stay on screen briefly before calling this, so a fling buys nothing.)
     func load(_ url: URL) async -> UIImage? {
         if let task = running[url] { return await task.value }
         let task = Task { await self.fetch(url) }
@@ -107,35 +116,82 @@ actor PlacePhotoLoader {
         return image
     }
 
+    /// What a Google or endpoint step came back with: an answer, a "no" from the gate (asked
+    /// again next time, free), or a failure (rests `failureBackoff` before being asked again).
+    enum Answer<Value: Sendable>: Sendable { case value(Value), gated, failed }
+
     private func fetch(_ url: URL) async -> UIImage? {
         guard let source = PlacePhoto.source(of: url) else { return nil }
-        if let image = await cached(url) { return image }
-        guard let (id, knownName) = await resolve(source) else { return nil }
-        // Another row may have bought this place's photo while the id was being found.
-        if let image = await cachedImage(placeID: id, photoName: knownName, width: source.width) { return image }
-        if noPhoto.contains(id) { return nil }
-        let config = deps.config()
-        guard config.enabled else { return nil }
+        #if DEBUG
+        if UserDefaults.standard.bool(forKey: "KovaStubPhotos") { return StubPhoto.image(for: source) }
+        #endif
+        var known = await knownPlace(for: source)
+        if let (id, name) = known, let image = await cachedImage(placeID: id, photoName: name, width: source.width) {
+            return image
+        }
+        if let until = failedUntil[url], deps.now() < until { return nil }
+        if known == nil {
+            switch await lookUp(source) {
+            case .value(let found?): known = found
+            case .value(nil), .gated: return nil
+            case .failed: failedUntil[url] = deps.now().addingTimeInterval(Self.failureBackoff); return nil
+            }
+        }
+        guard let (id, knownName) = known else { return nil }
+        // One purchase per place and width, however it was reached: a matched search row and a
+        // shelf card for the same place share it.
+        let key = PlacePhoto.cacheURL(placeID: id, width: source.width)
+        if let until = failedUntil[key], deps.now() < until { return nil }
+        if let task = purchasing[key] {
+            if case .value(let image) = await task.value { return image }
+            return nil
+        }
+        let task = Task { await self.purchase(placeID: id, knownName: knownName, width: source.width) }
+        purchasing[key] = task
+        let answer = await task.value
+        purchasing[key] = nil
+        switch answer {
+        case .value(let image): return image
+        case .gated: return nil
+        case .failed:
+            failedUntil[key] = deps.now().addingTimeInterval(Self.failureBackoff)
+            return nil
+        }
+    }
 
-        if config.photoEndpoint, endpointIsUp() {
-            switch await viaEndpoint(placeID: id, width: source.width) {
-            case .image(let image): return image
-            case .noPhoto: noPhoto.insert(id); return nil
-            case .gated: return nil
+    private func purchase(placeID id: String, knownName: String?, width: Int) async -> Answer<UIImage?> {
+        // Another row may have bought this place's photo while the id was being found.
+        if let image = await cachedImage(placeID: id, photoName: knownName, width: width) { return .value(image) }
+        if await deps.ids.hasNoPhoto(id, now: deps.now()) { return .value(nil) }
+        let config = deps.config()
+        guard config.enabled else { return .gated }
+
+        let endpointUp = endpointIsUp()
+        if config.photoEndpoint, !endpointUp, endpointThrottled { return .gated }
+        if config.photoEndpoint, endpointUp {
+            switch await viaEndpoint(placeID: id, width: width) {
+            case .image(let image): return .value(image)
+            case .noPhoto:
+                await deps.ids.markNoPhoto(id, now: deps.now())
+                return .value(nil)
+            case .gated: return .gated
             case .failed: break
             }
         }
-        guard config.photoDirectFallback else { return nil }
+        guard config.photoDirectFallback else { return .failed }
         var photoName = knownName
         if photoName == nil {
             switch await photoNameViaDetails(placeID: id) {
-            case .some(let name?): photoName = name
-            case .some(nil): noPhoto.insert(id); return nil
-            case nil: return nil
+            case .value(let name?): photoName = name
+            case .value(nil):
+                await deps.ids.markNoPhoto(id, now: deps.now())
+                return .value(nil)
+            case .gated: return .gated
+            case .failed: return .failed
             }
         }
-        guard let photoName else { return nil }
-        return await direct(photoName: photoName, placeID: id, width: source.width)
+        guard let photoName else { return .failed }
+        return await direct(photoName: photoName, placeID: id, width: width)
     }
 
     // MARK: - Ids
@@ -145,42 +201,41 @@ actor PlacePhotoLoader {
         switch source {
         case .place(let id, let photoName, _):
             return (id, photoName)
-        case .match(let name, let lat, let lng, _):
+        case .match(let name, let lat, let lng, _, _):
             let coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lng)
             if let card = await deps.cardMatch(name, coordinate) { return (card.id, card.photoName) }
-            if case .found(let id) = await deps.ids.lookup(name: name, latitude: lat, longitude: lng, now: deps.now()) {
-                return (id, nil)
+            if case .found(let id, let photoName) = await deps.ids.lookup(name: name, latitude: lat, longitude: lng, now: deps.now()) {
+                return (id, photoName)
             }
             return nil
         }
     }
 
-    private func resolve(_ source: PlacePhoto.Source) async -> (String, String?)? {
-        if let known = await knownPlace(for: source) { return known }
-        guard case .match(let name, let lat, let lng, _) = source else { return nil }
-        if case .none = await deps.ids.lookup(name: name, latitude: lat, longitude: lng, now: deps.now()) { return nil }
-        switch await textSearchID(name: name, latitude: lat, longitude: lng) {
-        case .some(let id?):
-            await deps.ids.remember(id, name: name, latitude: lat, longitude: lng, now: deps.now())
-            return (id, nil)
-        case .some(nil):
-            await deps.ids.remember(nil, name: name, latitude: lat, longitude: lng, now: deps.now())
-            return nil
-        case nil:
-            return nil
+    /// Finds an Apple row's Google id with the free lookup. `.value(nil)`: nothing there.
+    private func lookUp(_ source: PlacePhoto.Source) async -> Answer<(String, String?)?> {
+        guard case .match(let name, let lat, let lng, let span, _) = source else { return .value(nil) }
+        if case .none = await deps.ids.lookup(name: name, latitude: lat, longitude: lng, now: deps.now()) { return .value(nil) }
+        switch await textSearchID(name: name, latitude: lat, longitude: lng, spanMetres: span) {
+        case .value(let id?):
+            await deps.ids.remember(id, name: name, latitude: lat, longitude: lng, verified: false, now: deps.now())
+            return .value((id, nil))
+        case .value(nil):
+            await deps.ids.remember(nil, name: name, latitude: lat, longitude: lng, verified: false, now: deps.now())
+            return .value(nil)
+        case .gated: return .gated
+        case .failed: return .failed
         }
     }
 
-    /// Google's free id-only Text Search, restricted to the row's surroundings. `.some(nil)`:
-    /// Google answered with nothing there (remembered); `nil`: no answer (gated, failed).
-    private func textSearchID(name: String, latitude: Double, longitude: Double) async -> String?? {
+    /// Google's free id-only Text Search, restricted to the row's surroundings.
+    /// `.value(nil)`: Google answered with nothing there.
+    private func textSearchID(name: String, latitude: Double, longitude: Double, spanMetres: Int) async -> Answer<String?> {
         let key = deps.googleKey()
-        guard !key.isEmpty, let url = URL(string: "https://places.googleapis.com/v1/places:searchText") else { return nil }
-        let latSpan = Self.matchSpan
-        let lngSpan = Self.matchSpan / max(cos(latitude * .pi / 180), 0.1)
-        var request = URLRequest(url: url)
+        guard !key.isEmpty, let url = URL(string: "https://places.googleapis.com/v1/places:searchText") else { return .gated }
+        let latSpan = Double(spanMetres) / 111_000
+        let lngSpan = latSpan / max(cos(latitude * .pi / 180), 0.1)
+        var request = Self.request(url)
         request.httpMethod = "POST"
-        request.timeoutInterval = Self.requestTimeout
         GoogleAPIRequest.authorize(&request, key: key)
         // `places.id` only: Google's free "IDs Only" Text Search. Any other field is billed.
         request.setValue("places.id", forHTTPHeaderField: "X-Goog-FieldMask")
@@ -193,36 +248,55 @@ actor PlacePhotoLoader {
                 "high": ["latitude": latitude + latSpan, "longitude": longitude + lngSpan],
             ]],
         ] as [String: Any])
-        guard (try? deps.spend(.photoLookup)) != nil else { return nil }
-        guard let (data, response) = try? await deps.send(request) else { return nil }
-        guard checkGoogle(response) else { return nil }
+        guard let data = await sendToGoogle(request, kind: .photoLookup) else { return .failed }
+        guard let data = data else { return .gated }
         struct Body: Decodable { struct Place: Decodable { let id: String }; let places: [Place]? }
-        guard let body = try? JSONDecoder().decode(Body.self, from: data) else { return nil }
-        return .some(body.places?.first.map(\.id).flatMap { PlacePhoto.isSafeID($0) ? $0 : nil })
+        guard let body = try? JSONDecoder().decode(Body.self, from: data) else { return .failed }
+        return .value(body.places?.first.map(\.id).flatMap { PlacePhoto.isSafeID($0) ? $0 : nil })
     }
 
     /// The first photo's name from a photos-only Place Details call: Google's free "IDs Only"
-    /// Details SKU. `.some(nil)`: the place has no photo; `nil`: no answer.
-    private func photoNameViaDetails(placeID: String) async -> String?? {
+    /// Details SKU. `.value(nil)`: the place has no photo.
+    private func photoNameViaDetails(placeID: String) async -> Answer<String?> {
         let key = deps.googleKey()
-        guard !key.isEmpty, let url = URL(string: "https://places.googleapis.com/v1/places/\(placeID)") else { return nil }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = Self.requestTimeout
+        guard !key.isEmpty, let url = URL(string: "https://places.googleapis.com/v1/places/\(placeID)") else { return .gated }
+        var request = Self.request(url)
         GoogleAPIRequest.authorize(&request, key: key)
         request.setValue("photos", forHTTPHeaderField: "X-Goog-FieldMask")
-        guard (try? deps.spend(.photoLookup)) != nil else { return nil }
-        guard let (data, response) = try? await deps.send(request) else { return nil }
-        guard checkGoogle(response) else { return nil }
+        guard let data = await sendToGoogle(request, kind: .photoLookup) else { return .failed }
+        guard let data = data else { return .gated }
         struct Body: Decodable { struct Photo: Decodable { let name: String }; let photos: [Photo]? }
-        guard let body = try? JSONDecoder().decode(Body.self, from: data) else { return nil }
-        return .some(body.photos?.first?.name)
+        guard let body = try? JSONDecoder().decode(Body.self, from: data) else { return .failed }
+        return .value(body.photos?.first?.name)
     }
 
-    /// True for a 2xx answer; a 429 pauses Places for everyone (`GoogleCallGate`).
-    private func checkGoogle(_ response: URLResponse) -> Bool {
+    /// Spends one `kind`, sends, and hands the spend back when Google didn't answer with a 2xx
+    /// (an unanswered or refused request isn't billed). `nil`: failed; `.some(nil)`: the gate
+    /// said no; `.some(data)`: the answer. A 429 pauses Places for everyone (`GoogleCallGate`).
+    private func sendToGoogle(_ request: URLRequest, kind: GoogleCallGate.Kind) async -> Data?? {
+        guard (try? deps.spend(kind)) != nil else { return .some(nil) }
+        guard let (data, response) = try? await deps.send(request) else {
+            deps.refund(kind)
+            return nil
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 200
-        if GoogleCallGate.isQuotaError(status: status) { deps.reportQuotaExceeded() }
-        return (200..<300).contains(status)
+        guard (200..<300).contains(status) else {
+            deps.refund(kind)
+            if GoogleCallGate.isQuotaError(status: status) {
+                deps.reportQuotaExceeded()
+                return .some(nil)
+            }
+            return nil
+        }
+        return .some(data)
+    }
+
+    /// Every request here: a short timeout, and never `URLCache`, so the only copy on the phone
+    /// is the one `PhotoCache` keeps and expires.
+    static func request(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: requestTimeout)
+        request.httpShouldHandleCookies = false
+        return request
     }
 
     // MARK: - Images
@@ -256,13 +330,15 @@ actor PlacePhotoLoader {
         guard let until = endpointRestingUntil else { return true }
         if deps.now() < until { return false }
         endpointRestingUntil = nil
+        endpointThrottled = false
         endpointFailures = 0
         return true
     }
 
-    private func endpointFailed(resting: Bool = false) {
+    private func endpointFailed(throttled: Bool = false) {
         endpointFailures += 1
-        if resting || endpointFailures >= Self.endpointFailureLimit {
+        if throttled { endpointThrottled = true }
+        if throttled || endpointFailures >= Self.endpointFailureLimit {
             endpointRestingUntil = deps.now().addingTimeInterval(Self.endpointRest)
             Logger.googleGate.notice("Photo endpoint unavailable; resting it for \(Int(Self.endpointRest), privacy: .public)s")
         }
@@ -273,29 +349,45 @@ actor PlacePhotoLoader {
         var components = URLComponents(string: Self.endpointPath(base: base))
         components?.queryItems = [URLQueryItem(name: "place", value: placeID), URLQueryItem(name: "w", value: String(width))]
         guard let url = components?.url else { return .failed }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = Self.requestTimeout
+        var request = Self.request(url)
         request.setValue(anonKey, forHTTPHeaderField: "apikey")
         request.setValue("Bearer \(anonKey)", forHTTPHeaderField: "Authorization")
-        do { try deps.spend(.photo) } catch { return .gated }
+        // Today's photo budget spent: the server's cached copies still cost nothing, so ask for
+        // those only (`X-Kova-Cache-Only: 1`). A miss then shows a placeholder, never a purchase.
+        var cacheOnly = false
+        do { try deps.spend(.photo) } catch {
+            guard deps.switchedOn() else { return .gated }
+            cacheOnly = true
+            request.setValue("1", forHTTPHeaderField: "X-Kova-Cache-Only")
+        }
         let generation = await deps.generation()
         guard let (data, response) = try? await deps.send(request) else {
-            deps.refund(.photo)
+            if !cacheOnly { deps.refund(.photo) }
             endpointFailed()
-            return .failed
+            return cacheOnly ? .gated : .failed
         }
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? 200
-        if Self.saysNoPhoto(status: status, response: http) {
+        let image = (200..<300).contains(status) && status != 204 ? UIImage(data: data) : nil
+        if cacheOnly {
+            guard let image else { return .gated }
+            return .image(await deps.store(data, image, PlacePhoto.cacheURL(placeID: placeID, width: width), generation))
+        }
+        if Self.saysNoPhoto(status: status, response: http) || Self.rejectsThisPlace(status: status) {
+            // About this place, not the endpoint: no fallback, and not an outage.
             deps.refund(.photo)
             endpointFailures = 0
             return .noPhoto
         }
-        guard (200..<300).contains(status), let image = UIImage(data: data) else {
+        guard let image else {
             deps.refund(.photo)
-            // 429: the server's own cap or rate limit. Leave it alone for a while rather than
-            // knocking every visible row.
-            endpointFailed(resting: status == 429)
+            if status == 429 {
+                // The server's own cap or rate limit: respected, not routed around. It rests a
+                // while, and nothing is bought from Google meanwhile.
+                endpointFailed(throttled: true)
+                return .gated
+            }
+            endpointFailed()
             return .failed
         }
         endpointFailures = 0
@@ -315,6 +407,10 @@ actor PlacePhotoLoader {
         return status == 404 && response?.value(forHTTPHeaderField: "X-Kova-Photo")?.lowercased() == "none"
     }
 
+    /// 400 or 422: the endpoint refused this place id (malformed, unknown). Asking Google
+    /// directly would be refused the same way, or buy a photo for the wrong thing.
+    static func rejectsThisPlace(status: Int) -> Bool { status == 400 || status == 422 }
+
     /// Whether the server answered from its own cache (no Google call): `X-Kova-Cache: hit`, or a
     /// CDN's `X-Cache`/`CF-Cache-Status` saying HIT.
     static func isServerCacheHit(_ response: HTTPURLResponse?) -> Bool {
@@ -325,35 +421,58 @@ actor PlacePhotoLoader {
         return false
     }
 
-    private func direct(photoName: String, placeID: String, width: Int) async -> UIImage? {
+    private func direct(photoName: String, placeID: String, width: Int) async -> Answer<UIImage?> {
         let key = deps.googleKey()
-        guard !key.isEmpty, let url = Self.directURL(photoName: photoName, width: width) else { return nil }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = Self.requestTimeout
+        guard !key.isEmpty, let url = Self.directURL(photoName: photoName, width: width) else { return .gated }
+        var request = Self.request(url)
         GoogleAPIRequest.authorize(&request, key: key)
-        guard (try? deps.spend(.photo)) != nil else { return nil }
+        // Both allowances: the small fallback cap, and the photo budget it is part of.
+        guard (try? deps.spend(.photoFallback)) != nil else { return .gated }
         let generation = await deps.generation()
-        guard let (data, response) = try? await deps.send(request) else { return nil }
-        guard checkGoogle(response), let image = UIImage(data: data) else { return nil }
-        return await deps.store(data, image, PlacePhoto.cacheURL(placeID: placeID, width: width), generation)
+        guard let answer = await sendToGoogle(request, kind: .photo) else {
+            deps.refund(.photoFallback)
+            return .failed
+        }
+        guard let data = answer else { deps.refund(.photoFallback); return .gated }
+        guard let image = UIImage(data: data) else { return .failed }
+        return .value(await deps.store(data, image, PlacePhoto.cacheURL(placeID: placeID, width: width), generation))
     }
 }
 
-/// Google place ids found for rows Apple answered, by name and position (~11 m). Place ids are
-/// the one Places field Google lets apps store indefinitely, so a row's id is looked up once per
-/// phone, ever. "Nothing there" answers are kept for a week, then asked again.
+/// Google place ids found for rows Apple answered, by name and position (~11 m), plus places
+/// known to have no photo. Place ids are the one Places field Google lets apps store
+/// indefinitely. An id the place card matched (and checked by name and distance) is kept for
+/// good; one from the photo lookup alone (`verified: false`) is asked again after 30 days, so a
+/// wrong guess doesn't stick. "Nothing there" and "no photo" answers last a week.
+///
+/// Keys are hashed (no names or positions on disk), the file is protected until first unlock,
+/// and writes are batched a couple of seconds apart.
 actor PlaceIDStore {
     static let shared = PlaceIDStore(fileName: "waypoint-place-ids.json")
 
-    enum Lookup: Equatable { case found(String), none, unknown }
+    enum Lookup: Equatable { case found(String, photoName: String?), none, unknown }
 
     static let negativeLifetime: TimeInterval = 7 * 86_400
+    static let unverifiedLifetime: TimeInterval = 30 * 86_400
     static let capacity = 5_000
+    static let writeDelay: Duration = .seconds(2)
 
-    private struct Entry: Codable { var id: String?; var at: Date }
+    private struct Entry: Codable {
+        var id: String?
+        var photo: String?
+        var at: Date
+        var verified: Bool? = nil
+    }
+
+    private struct Stored: Codable {
+        var rows: [String: Entry] = [:]
+        /// Place id → when Google (or the endpoint) said it has no photo.
+        var noPhoto: [String: Date] = [:]
+    }
 
     private let fileURL: URL?
-    private var entries: [String: Entry]?
+    private var stored: Stored?
+    private var writeScheduled = false
 
     /// `fileName` nil keeps it in memory only (tests).
     init(fileName: String?) {
@@ -365,31 +484,75 @@ actor PlaceIDStore {
     static func key(name: String, latitude: Double, longitude: Double) -> String {
         let lat = (latitude * 10_000).rounded() / 10_000
         let lng = (longitude * 10_000).rounded() / 10_000
-        return "\(name.lowercased())|\(lat)|\(lng)"
+        let digest = SHA256.hash(data: Data("\(name.lowercased())|\(lat)|\(lng)".utf8))
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
     func lookup(name: String, latitude: Double, longitude: Double, now: Date = Date()) -> Lookup {
-        guard let entry = load()[Self.key(name: name, latitude: latitude, longitude: longitude)] else { return .unknown }
-        if let id = entry.id { return .found(id) }
-        return now.timeIntervalSince(entry.at) < Self.negativeLifetime ? .none : .unknown
-    }
-
-    func remember(_ id: String?, name: String, latitude: Double, longitude: Double, now: Date = Date()) {
-        var all = load()
-        all[Self.key(name: name, latitude: latitude, longitude: longitude)] = Entry(id: id, at: now)
-        if all.count > Self.capacity {
-            for (key, _) in all.sorted(by: { $0.value.at < $1.value.at }).prefix(all.count - Self.capacity) { all[key] = nil }
+        guard let entry = load().rows[Self.key(name: name, latitude: latitude, longitude: longitude)] else { return .unknown }
+        let age = now.timeIntervalSince(entry.at)
+        if let id = entry.id {
+            if entry.verified == false, age >= Self.unverifiedLifetime { return .unknown }
+            return .found(id, photoName: entry.photo)
         }
-        entries = all
-        guard let fileURL, let data = try? JSONEncoder().encode(all) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+        return age < Self.negativeLifetime ? .none : .unknown
     }
 
-    private func load() -> [String: Entry] {
-        if let entries { return entries }
+    /// `photoName`: the place's first photo when known (the place card's match), so the copy the
+    /// card bought straight from Google serves the row too. `verified`: the card checked the
+    /// match; a lookup guess passes false.
+    func remember(_ id: String?, photoName: String? = nil, name: String, latitude: Double, longitude: Double,
+                  verified: Bool = true, now: Date = Date()) {
+        var all = load()
+        all.rows[Self.key(name: name, latitude: latitude, longitude: longitude)] =
+            Entry(id: id, photo: photoName, at: now, verified: id == nil ? nil : verified)
+        if all.rows.count > Self.capacity {
+            for (key, _) in all.rows.sorted(by: { $0.value.at < $1.value.at }).prefix(all.rows.count - Self.capacity) {
+                all.rows[key] = nil
+            }
+        }
+        stored = all
+        scheduleWrite()
+    }
+
+    func hasNoPhoto(_ placeID: String, now: Date = Date()) -> Bool {
+        guard let at = load().noPhoto[placeID] else { return false }
+        return now.timeIntervalSince(at) < Self.negativeLifetime
+    }
+
+    func markNoPhoto(_ placeID: String, now: Date = Date()) {
+        var all = load()
+        all.noPhoto[placeID] = now
+        if all.noPhoto.count > Self.capacity {
+            for (key, _) in all.noPhoto.sorted(by: { $0.value < $1.value }).prefix(all.noPhoto.count - Self.capacity) {
+                all.noPhoto[key] = nil
+            }
+        }
+        stored = all
+        scheduleWrite()
+    }
+
+    /// Writes now (tests, and the batched write itself).
+    func flush() {
+        writeScheduled = false
+        guard let fileURL, let stored, let data = try? JSONEncoder().encode(stored) else { return }
+        try? data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    private func scheduleWrite() {
+        guard fileURL != nil, !writeScheduled else { return }
+        writeScheduled = true
+        Task {
+            try? await Task.sleep(for: Self.writeDelay)
+            self.flush()
+        }
+    }
+
+    private func load() -> Stored {
+        if let stored { return stored }
         let loaded = fileURL.flatMap { try? Data(contentsOf: $0) }
-            .flatMap { try? JSONDecoder().decode([String: Entry].self, from: $0) } ?? [:]
-        entries = loaded
+            .flatMap { try? JSONDecoder().decode(Stored.self, from: $0) } ?? Stored()
+        stored = loaded
         return loaded
     }
 }
@@ -403,7 +566,7 @@ enum StubPhoto {
         let label: String
         switch source {
         case .place(let id, _, _): seed = id; label = String(id.suffix(2)).uppercased()
-        case .match(let name, _, _, _):
+        case .match(let name, _, _, _, _):
             seed = name
             label = name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased()
         }

@@ -64,6 +64,8 @@ enum GooglePhotoLoader {
 
     /// Rows past the one on screen whose photos are fetched ahead of time.
     static let prefetchAhead = 3
+    /// How long a row must stay on screen before its cover (and the next rows') is bought.
+    static let onScreenDelay: Duration = .milliseconds(250)
 
     /// The same photo at the bucket widths above this one (see `GooglePlacesService.photoWidth`).
     static func largerVariants(of url: URL) -> [URL] {

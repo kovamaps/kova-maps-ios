@@ -42,7 +42,9 @@ to MapKit exactly as they do when Google is down — when:
   (console quota): it pauses for an hour instead of retrying into the wall.
 
 Tower row (`app_config`, key `google`):
-`{"enabled": true, "daily_budget": 300, "daily_photo_budget": 300, "daily_lookup_budget": 600, "photo_endpoint": true, "photo_direct_fallback": true, "photo_cache_days": 14}`.
+`{"enabled": true, "daily_budget": 300, "daily_photo_budget": 300, "daily_lookup_budget": 600, "daily_fallback_photo_budget": 60, "photo_endpoint": true, "photo_direct_fallback": true, "photo_cache_days": 14}`.
+**Ops:** if the live row still says `"daily_photo_budget": 800`, it overrides the new default;
+update it with this release.
 `photo_endpoint: false` skips the shared endpoint; `photo_direct_fallback: false` shows
 placeholders when the endpoint fails instead of buying from the phone; `photo_cache_days` is
 clamped to 1–30.
@@ -78,21 +80,35 @@ Every list, card and shelf asks for a place's cover through a `kova-photo:` URL:
 - `kova-photo://place/<placeID>?w=400&photo=<name>` for a Google place (shelves, guides, nearby).
 - `kova-photo://match?name=…&lat=…&lng=…&w=400` for a row Apple answered. Its Google id is found
   once with a Text Search whose mask is `places.id` (Google's free IDs Only SKU), restricted to a
-  ~280 m box around the row, and stored in `PlaceIDStore` (place ids may be kept indefinitely).
-  A row whose card was already opened reuses the card's match. "Nothing there" is kept a week.
+  box ±150 m around the row (±80 m in venue directories), and stored in `PlaceIDStore` (place ids
+  may be kept indefinitely; keys are hashed). A row whose card was already opened reuses the
+  card's checked match and photo, kept for good; a lookup guess is checked again after 30 days.
+  "Nothing there" and "no photo" are kept a week.
 
 Loading, first answer wins:
 
 1. Phone cache at this width or larger, or the card's direct copy of the same photo. Free.
 2. `GET <SUPABASE_URL>/functions/v1/google/places/photo-cached?place=<id>&w=<400|800>` with the
-   anon key (`apikey`, `Authorization: Bearer`). Contract: kova-web `docs/photo-cache.md`. What the
-   app relies on: 200 with image bytes (redirects are followed); **204, or 404 with
-   `X-Kova-Photo: none`, means the place has no photo** (remembered, no fallback); a bare 404,
-   5xx, 429 or a network error is a failure. `X-Kova-Cache: hit` (or `X-Cache`/`CF-Cache-Status:
-   HIT`) hands the photo back to the day's budget. Three failures in a row, or one 429, rest the
-   endpoint for 10 minutes.
-3. Only on failure and only with `photo_direct_fallback`: Google directly. With no photo name
-   known, one Place Details call with mask `photos` (free IDs Only SKU) finds it.
+   anon key (`apikey`, `Authorization: Bearer`), never through `URLCache`. Contract: kova-web
+   `docs/photo-cache.md`. What the app relies on:
+   - 200 with image bytes (redirects are followed).
+   - **204, or 404 with `X-Kova-Photo: none`: the place has no photo** (kept a week, no fallback).
+     400/422: the endpoint refused the id (same, no fallback, not an outage).
+   - **429: the server's own cap.** The endpoint rests 10 minutes and nothing is bought from
+     Google meanwhile.
+   - A bare 404 (route not deployed), 5xx or network error is a failure; three in a row rest the
+     endpoint for 10 minutes.
+   - `X-Kova-Cache: hit` (or `X-Cache`/`CF-Cache-Status: HIT`) hands the photo back to the day's
+     budget.
+   - **Past the day's photo budget the app still asks, with `X-Kova-Cache-Only: 1`**: the server
+     should answer only from its cache (200) and otherwise return 404 without calling Google.
+3. Only on failure and only with `photo_direct_fallback`: Google directly, at most
+   `daily_fallback_photo_budget` (60) a day per phone, also counted in the photo budget. With no
+   photo name known, one Place Details call with mask `photos` (free IDs Only SKU) finds it.
+
+A row or place whose last try failed rests 5 minutes; a refused or unanswered request is handed
+back to the budget. A cover is bought only once its row has stayed on screen 250 ms, so a fling
+through a long list or directory buys nothing.
 
 Only rows on screen ask: shelves are `LazyHStack`s (a plain `HStack` built, and so bought, every
 card), lists are `List`/`LazyVStack`, and the category and Around me lists start the next three
@@ -107,8 +123,9 @@ ids indefinitely (General Terms §3). Unlike the older terms, they give **no** c
 for other Places content, photos included. The old "up to 30 days for performance" clause is
 gone. So:
 
-- The phone's photo cache is kept at 14 days, capped at 30 by code, and expired files are now
-  deleted. Tower's `photo_cache_days` can shorten it (down to 1) if a stricter reading is wanted.
+- **Owner decision pending:** the phone's photo cache stays at 14 days (as shipped since build
+  82), capped at 30 by code, and expired files are now deleted. That is an accepted risk under
+  the strict reading above. Tower's `photo_cache_days` can shorten it to 1 without a release.
 - A server cache of photo bytes shared across users is the riskier part. The kova-web change keeps
   photo TTL at 0 in its own policy for this reason. Settle this with the terms (or Google)
   before relying on server hits. The app works either way: with no server cache every endpoint

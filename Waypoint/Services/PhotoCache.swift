@@ -95,10 +95,13 @@ actor PhotoCache {
     /// so an expired photo must leave the disk, not merely stop being shown.
     func sweepExpired(now: Date = Date()) {
         swept = true
-        guard let directory,
-              let files = try? FileManager.default.contentsOfDirectory(
+        guard let directory else { return }
+        Self.sweep(directory, ttl: lifetime(), now: now)
+    }
+
+    private nonisolated static func sweep(_ directory: URL, ttl: TimeInterval, now: Date) {
+        guard let files = try? FileManager.default.contentsOfDirectory(
                 at: directory, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
-        let ttl = lifetime()
         for file in files {
             let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let modified, now.timeIntervalSince(modified) < ttl { continue }
@@ -120,7 +123,14 @@ actor PhotoCache {
         let key = filename(for: url)
         // A memory hit is already decoded, so it can go straight back without another pass.
         if let hit = memory.object(forKey: key as NSString) { return hit }
-        if !swept { sweepExpired() }
+        if !swept {
+            // Off the actor and the first photo's path: listing a full folder takes a moment.
+            swept = true
+            if let directory {
+                let ttl = lifetime()
+                Task.detached(priority: .utility) { Self.sweep(directory, ttl: ttl, now: Date()) }
+            }
+        }
         guard let directory else { return nil }
         let file = directory.appendingPathComponent(key)
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),

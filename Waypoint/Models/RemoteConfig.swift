@@ -183,10 +183,12 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         var dailyBudget = GoogleCallGate.defaultDailyBudget
         var dailyPhotoBudget = GoogleCallGate.defaultDailyPhotoBudget
         var dailyLookupBudget = GoogleCallGate.defaultDailyLookupBudget
+        var dailyFallbackPhotoBudget = GoogleCallGate.defaultDailyFallbackPhotoBudget
         /// Read photos through the shared cached endpoint (`/places/photo-cached`) first.
         var photoEndpoint = true
-        /// When that endpoint fails (or is switched off), fetch from Google directly. Off means a
-        /// failed endpoint shows placeholders instead of spending from this device.
+        /// When that endpoint fails (or is switched off), fetch from Google directly, at most
+        /// `dailyFallbackPhotoBudget` a day. Off means a failed endpoint shows placeholders
+        /// instead of spending from this device.
         var photoDirectFallback = true
         /// How long a photo stays on the phone. Clamped to 1...30 days (`photoCacheDaysRange`).
         var photoCacheDays = PhotoCache.defaultDays
@@ -196,12 +198,14 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         init(enabled: Bool = true, dailyBudget: Int = GoogleCallGate.defaultDailyBudget,
              dailyPhotoBudget: Int = GoogleCallGate.defaultDailyPhotoBudget,
              dailyLookupBudget: Int = GoogleCallGate.defaultDailyLookupBudget,
+             dailyFallbackPhotoBudget: Int = GoogleCallGate.defaultDailyFallbackPhotoBudget,
              photoEndpoint: Bool = true, photoDirectFallback: Bool = true,
              photoCacheDays: Int = PhotoCache.defaultDays) {
             self.enabled = enabled
             self.dailyBudget = dailyBudget
             self.dailyPhotoBudget = dailyPhotoBudget
             self.dailyLookupBudget = dailyLookupBudget
+            self.dailyFallbackPhotoBudget = dailyFallbackPhotoBudget
             self.photoEndpoint = photoEndpoint
             self.photoDirectFallback = photoDirectFallback
             self.photoCacheDays = photoCacheDays
@@ -214,6 +218,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             dailyBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyBudget)) ?? GoogleCallGate.defaultDailyBudget
             dailyPhotoBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyPhotoBudget)) ?? GoogleCallGate.defaultDailyPhotoBudget
             dailyLookupBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyLookupBudget)) ?? GoogleCallGate.defaultDailyLookupBudget
+            dailyFallbackPhotoBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyFallbackPhotoBudget)) ?? GoogleCallGate.defaultDailyFallbackPhotoBudget
             photoEndpoint = (try? c.decodeIfPresent(Bool.self, forKey: .photoEndpoint)) ?? true
             photoDirectFallback = (try? c.decodeIfPresent(Bool.self, forKey: .photoDirectFallback)) ?? true
             photoCacheDays = (try? c.decodeIfPresent(Int.self, forKey: .photoCacheDays)) ?? PhotoCache.defaultDays
@@ -224,6 +229,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             case .data: dailyBudget
             case .photos: dailyPhotoBudget
             case .lookups: dailyLookupBudget
+            case .fallbackPhotos: dailyFallbackPhotoBudget
             }
         }
 
@@ -272,6 +278,22 @@ struct RemoteConfig: Codable, Equatable, Sendable {
     var features = Features()
 
     static let normal = RemoteConfig()
+
+    /// A Tower switch typed as a JSON bool, a 0/1 number or the string "true"/"false". Anything
+    /// else is nil, so the default stays.
+    static func flag(_ value: Any?) -> Bool? {
+        switch value {
+        case let b as Bool: return b
+        case let n as NSNumber: return n.intValue != 0
+        case let s as String:
+            switch s.trimmingCharacters(in: .whitespaces).lowercased() {
+            case "true", "yes", "on", "1": return true
+            case "false", "no", "off", "0": return false
+            default: return nil
+            }
+        default: return nil
+        }
+    }
 
     /// Builds a config from the REST response: an array of `{key, value}` rows. Unknown keys are
     /// ignored and each known key is decoded on its own, so one bad value can't spoil the rest.
@@ -328,8 +350,9 @@ struct RemoteConfig: Codable, Equatable, Sendable {
                     if let budget = (v["daily_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyBudget = budget }
                     if let budget = (v["daily_photo_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyPhotoBudget = budget }
                     if let budget = (v["daily_lookup_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyLookupBudget = budget }
-                    spend.photoEndpoint = v["photo_endpoint"] as? Bool ?? true
-                    spend.photoDirectFallback = v["photo_direct_fallback"] as? Bool ?? true
+                    if let budget = (v["daily_fallback_photo_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyFallbackPhotoBudget = budget }
+                    spend.photoEndpoint = Self.flag(v["photo_endpoint"]) ?? true
+                    spend.photoDirectFallback = Self.flag(v["photo_direct_fallback"]) ?? true
                     if let days = (v["photo_cache_days"] as? NSNumber)?.intValue, days > 0 { spend.photoCacheDays = days }
                     config.googleSpend = spend
                 }

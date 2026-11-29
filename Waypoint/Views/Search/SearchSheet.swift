@@ -526,7 +526,9 @@ struct SearchSheet: View {
                             Haptics.select()
                             selectDiscover(place)
                         }
-                        .onAppear {
+                        .task {
+                            try? await Task.sleep(for: GooglePhotoLoader.onScreenDelay)
+                            guard !Task.isCancelled else { return }
                             GooglePhotoLoader.prefetch(aroundMe.results, after: index) { aroundMe.photoURL(for: $0) }
                         }
                     }
@@ -633,7 +635,10 @@ struct SearchSheet: View {
                     }
                     // The rows just below get their photos started as this one shows, so a
                     // scroll lands on photos rather than placeholders. Never the whole list.
-                    .onAppear {
+                    .task {
+                        // Only once this row has stayed on screen: a fling cancels it first.
+                        try? await Task.sleep(for: GooglePhotoLoader.onScreenDelay)
+                        guard !Task.isCancelled else { return }
                         GooglePhotoLoader.prefetch(results, after: index) { viewModel.photoURL(forCategoryResult: $0) }
                     }
                     .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
