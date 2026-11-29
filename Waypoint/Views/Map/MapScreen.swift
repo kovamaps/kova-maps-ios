@@ -2933,8 +2933,9 @@ struct MapScreen: View {
         after progressIndex: Int? = nil,
         from carPoint: CLLocationCoordinate2D? = nil
     ) -> some MapboxMaps.MapContent {
-        // Switched off from Kova Tower: the route is drawn in its plain colour.
-        ForEvery(RemoteFlags.allows(.trafficColoring) ? route.congestionSpans : []) { span in
+        // Traffic off in Settings → Map, or switched off from Kova Tower: the route is drawn
+        // in its plain color.
+        ForEvery(showsTrafficSetting && RemoteFlags.allows(.trafficColoring) ? route.congestionSpans : []) { span in
             let ahead = RoundedPathCache.rounded(span.coordinates(after: progressIndex, startingAt: carPoint))
             if let color = span.level.overlayColor, ahead.count > 1 {
                 MapboxRouteLine(coordinates: ahead)
@@ -3015,7 +3016,8 @@ struct MapScreen: View {
         // Any trip on the road, a bicycle's included: `isDrivingTrip` is for the car's screen.
         guard let route = navigationViewModel.route, route.transitSteps.isEmpty, !navigationViewModel.isWalking,
               route.coordinates.count > 1 else { return nil }
-        let spans = RemoteFlags.allows(.trafficColoring)
+        // Traffic off in Settings → Map drops the congestion colors here too.
+        let spans = showsTrafficSetting && RemoteFlags.allows(.trafficColoring)
             ? route.congestionSpans.map { MapboxLiveRoute.Span(start: $0.range.lowerBound, end: $0.range.upperBound - 1, level: $0.level) }
             : []
         return MapboxLiveRoute(routeID: route.id, coordinates: route.coordinates, spans: spans)
