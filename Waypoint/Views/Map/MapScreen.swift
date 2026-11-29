@@ -3231,6 +3231,7 @@ struct MapScreen: View {
         // Any trip on the road, a bicycle's included: `isDrivingTrip` is for the car's screen.
         guard let route = navigationViewModel.route, route.transitSteps.isEmpty, !navigationViewModel.isWalking,
               route.coordinates.count > 1 else { return nil }
+        // Traffic off in Settings → Map drops the congestion colors here too.
         let spans = showsTrafficSetting && RemoteFlags.allows(.trafficColoring)
             ? route.congestionSpans.map { MapboxLiveRoute.Span(start: $0.range.lowerBound, end: $0.range.upperBound - 1, level: $0.level) }
             : []
