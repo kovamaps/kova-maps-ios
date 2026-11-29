@@ -92,7 +92,7 @@ grant execute on function public.cameras_in_box(double precision,double precisio
 --   1. cameras_import.py SOURCE --plan   prints live vs new: each camera added, removed, changed
 --      materially (another kind or limit, a direction gained, lost or turned over 10 degrees, a
 --      move over 10 m), renamed, or nudged (moved or turned below those thresholds), with its
---      values (name included) before and after, and a 12-character digest of all of them.
+--      values (name included) before and after, and a 20-character digest of all of them.
 --   2. Check every line. Then cameras_import.py SOURCE --upload, adding --allow-removed=DIGEST
 --      when the added, removed, changed and renamed cameras (nudged ones are bound but not
 --      counted) together exceed 10% of the live rows,

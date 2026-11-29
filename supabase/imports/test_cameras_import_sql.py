@@ -51,7 +51,7 @@ create function public.disabled_regions(p_kind text) returns text[] language sql
 """
 
 
-NOTHING_SEEN = ci.approval_digest([])     # the snapshot (p_seen) of a source with no live rows
+NOTHING_SEEN = hashlib.sha256(b"").hexdigest()     # the snapshot (p_seen) of a source with no live rows
 
 
 def fetched(n=0):

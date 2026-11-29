@@ -564,6 +564,18 @@ class Publishing(unittest.TestCase):
         with self.assertRaisesRegex(ci.ImportFailed, "options"):
             ci.dsn_env("postgresql://u:p@127.0.0.1/db?options=-c%20statement_timeout%3D0")
 
+    def test_dc_limit_and_ids_without_a_value(self):
+        self.assertEqual([ci.dc_limit(v) for v in (25, "25", "25 MPH", "25.0", "", None, "n/a", 0)],
+                         [25, 25, 25, 25, None, None, None, None])
+        for bad in ("il_chicago_speed:None", "dc:", "x:nan"):
+            with self.assertRaisesRegex(ci.ImportFailed, "without id"):
+                ci.check_rows("dc_ddot", [dict(row(1, 38.9, -77.0), id=bad)])
+
+    def test_a_row_out_of_bounds_counts_as_unplaced(self):
+        with mock.patch.dict(ci.UNPLACED, {}, clear=True):
+            ci.in_bounds("dc_ddot", [row(1, 38.9, -77.0), row(2, 38.9, 77.0)])
+            self.assertEqual(ci.UNPLACED["dc_ddot"], {"dc_ddot:2"})
+
     def test_upload_refuses_a_short_publish(self):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             with self.assertRaises(ci.ImportFailed):
@@ -908,7 +920,7 @@ class Round3(unittest.TestCase):
         with NO_NETWORK, self.assertRaisesRegex(SystemExit, "unknown argument '--uplaod'"):
             ci.main(["cameras_import.py", "dc_ddot", "--uplaod"])
         with NO_NETWORK, self.assertRaisesRegex(SystemExit, "goes with --upload or --plan"):
-            ci.main(["cameras_import.py", "dc_ddot", "--allow-removed=0123456789ab"])
+            ci.main(["cameras_import.py", "dc_ddot", "--allow-removed=0123456789abcdef0123"])
         env = {k: v for k, v in os.environ.items() if not k.startswith("KOVA_")}
         with mock.patch.dict(os.environ, env, clear=True), NO_NETWORK:   # checked before downloading
             with self.assertRaisesRegex(SystemExit, "KOVA_IMPORT_DSN and KOVA_IMPORT_TOKEN"):

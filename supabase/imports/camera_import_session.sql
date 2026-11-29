@@ -164,12 +164,12 @@ $$;
 
 -- The digest an approval names: its lines (added, removed, changed and renamed cameras with their
 -- values) sorted
--- by bytes (collate "C", as the importer sorts), joined by newlines; the first 12 hex of their
+-- by bytes (collate "C", as the importer sorts), joined by newlines; the first 20 hex (80 bits) of their
 -- sha256 (cameras_import.approval_digest).
 create function kova_import.digest(p_lines text[]) returns text
 language sql immutable set search_path = pg_catalog, pg_temp as $$
   select left(encode(sha256(convert_to(coalesce(string_agg(x, E'\n' order by x collate "C"), ''), 'UTF8')),
-              'hex'), 12)
+              'hex'), 20)
   from unnest(p_lines) x
 $$;
 
@@ -178,9 +178,10 @@ $$;
 -- camera of the source) is overwritten unseen.
 create function kova_import.snapshot(p_source text) returns text language sql stable
 set search_path = pg_catalog, pg_temp as $$
-  select kova_import.digest(array(
-    select jsonb_build_array(c.id, c.kind, c.lat, c.lon, c.travel_bearing, c.mph, c.name)::text
-    from public.enforcement_cameras c where c.source = p_source))
+  select encode(sha256(convert_to(coalesce(string_agg(
+    jsonb_build_array(c.id, c.kind, c.lat, c.lon, c.travel_bearing, c.mph, c.name)::text, E'\n'
+    order by c.id collate "C"), ''), 'UTF8')), 'hex')                  -- all 64 hex: no one types it
+  from public.enforcement_cameras c where c.source = p_source
 $$;
 
 -- The source's live cameras, read once: {snapshot, cameras: [{id, line}]}, line being the
@@ -359,7 +360,9 @@ begin
     raise exception 'publish runs only at READ COMMITTED, not %', current_setting('transaction_isolation');
   end if;
   -- A publish is its own transaction, under the role's timeouts: inside a transaction block the
-  -- caller could hold its locks and commit after the deadline (see below).
+  -- caller could hold its locks and commit after the deadline (see below). The test relies on the
+  -- simple query protocol (psql's), where both timestamps are the message's arrival; a client
+  -- using the extended protocol would be refused here.
   if transaction_timestamp() <> statement_timestamp() then
     raise exception 'publish runs only as a statement of its own, not inside a transaction block';
   end if;
@@ -473,8 +476,9 @@ grant execute on function kova_import.live_rows(text, text), kova_import.changes
   kova_import.publish(text, uuid, text, int, jsonb, text, jsonb, text, jsonb) to kova_camera_importer;
 
 -- NOINHERIT does not cover PUBLIC: the login can also call what PUBLIC may call and write what
--- PUBLIC may write, as anon can through the API. Lists those outside the system schemas (a
--- security-definer function among them deserves a look) so the operator sees them.
+-- PUBLIC may write, as anon can through the API. Lists, outside the system schemas, the
+-- security-definer functions it can call (the others run with its own, empty, rights) and the
+-- tables it can write, so the operator sees them.
 do $$ declare f text; begin
   for f in select 'function ' || p.oid::regprocedure::text || case when p.prosecdef then ' (security definer)' else '' end
            from pg_proc p join pg_namespace n on n.oid = p.pronamespace

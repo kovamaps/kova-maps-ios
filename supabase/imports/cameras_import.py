@@ -87,7 +87,13 @@ def dc():
         yield {"id": f"dc:{a['OBJECTID']}", "source": "dc_ddot", "kind": kind,
                "lat": a["CAMERA_LATITUDE"], "lon": a["CAMERA_LONGITUDE"],
                "travel_bearing": travel_bearing(desc),     # "N/B and S/B" is both ways: unknown
-               "mph": int(mph) if kind == "speed" and mph else None, "name": nice(desc)}
+               "mph": dc_limit(mph) if kind == "speed" else None, "name": nice(desc)}
+
+
+def dc_limit(value):
+    """DC's SPEED_LIMIT as an int, or None when it is empty or not a number ("25 MPH" gives 25)."""
+    m = re.fullmatch(r"\s*(\d+)(?:\.0+)?\s*(?:mph)?\s*", str(value or ""), re.I)
+    return int(m.group(1)) or None if m else None
 
 
 # DEVICE_MOBILITY is "Fixed" for 50 live speed cameras, "Portable" for 22 and blank for 131, and
@@ -1045,6 +1051,8 @@ def in_bounds(source, rows):
         else:
             print(f"  {source}: {r.get('id')} at {lat},{lon} is outside its bounds, quarantined",
                   file=sys.stderr)
+            if r.get("id"):                   # listed, but no usable point today: not removed unseen
+                UNPLACED.setdefault(source, set()).add(r["id"])
     return kept
 
 
@@ -1230,8 +1238,8 @@ def check_rows(source, rows):
         raise ImportFailed(f"{source}: no rows; nothing replaced")
     seen, dupes = set(), set()
     for r in rows:
-        if not isinstance(r.get("id"), str) or not r["id"].strip():
-            raise ImportFailed(f"{source}: a row without id; nothing replaced")
+        if not isinstance(r.get("id"), str) or not r["id"].strip() or re.search(r":(None|nan)?$", r["id"]):
+            raise ImportFailed(f"{source}: a row without id ({r.get('id')!r}); nothing replaced")
         if re.search(r"[\x00-\x1f\x7f]", r["id"]):     # one camera, one line in --plan and the digest
             raise ImportFailed(f"{source}: id {r['id']!r} has a control character; nothing replaced")
         b = r.get("travel_bearing")
@@ -1344,7 +1352,7 @@ def approval_digest(lines):
     was reviewed. Lines are sorted by their UTF-8 bytes, as kova_import.digest sorts them
     (collate "C")."""
     import hashlib
-    return hashlib.sha256("\n".join(sorted(lines, key=lambda i: i.encode())).encode()).hexdigest()[:12]
+    return hashlib.sha256("\n".join(sorted(lines, key=lambda i: i.encode())).encode()).hexdigest()[:20]
 
 
 def removal_refused(live, affected):
@@ -1461,7 +1469,7 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
         if call not in lost:
             raise
         raise ImportFailed(f"{source}: publish lost its connection and then failed ({e}); it may have "
-                           f"committed. Before the session ends, check: select * from "
+                           f"committed. Before the session ends, check as postgres: select * from "
                            f"kova_import.camera_publish where import_id = '{imp}';") from None
     if total != len(rows):
         raise ImportFailed(f"{source}: published {total} rows, expected {len(rows)}")
@@ -1517,7 +1525,7 @@ def main(argv):
     approved = None
     for a in argv[2:]:
         if a.startswith("--allow-removed="):
-            if approved is not None or not re.fullmatch(r"--allow-removed=[0-9a-f]{12}", a):
+            if approved is not None or not re.fullmatch(r"--allow-removed=[0-9a-f]{20}", a):
                 raise SystemExit("--allow-removed=DIGEST, once: the approval digest --plan printed "
                                  "for the cameras the run adds, removes, changes and renames")
             approved = a.split("=", 1)[1]
