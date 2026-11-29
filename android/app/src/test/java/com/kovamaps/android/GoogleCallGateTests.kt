@@ -89,6 +89,7 @@ class GoogleCallGateTests {
     }
 
     @Test fun googlesQuotaPauseLeavesKovasPhotoCacheAlone() {
+        spend = GoogleSpend(photoCache = true)
         val gate = gate()
         gate.reportQuotaExceeded()
         assertEquals(Answer.QUOTA_PAUSED, gate.check(GoogleCallGate.Kind.DATA))
@@ -143,7 +144,7 @@ class GoogleCallGateTests {
     }
 
     @Test fun searchesAndPlaceCardsHaveTheirOwnDailyBudget() {
-        spend = GoogleSpend(dailyBudget = 2, dailyPhotoBudget = 1)
+        spend = GoogleSpend(dailyBudget = 2, dailyPhotoBudget = 1, photoCache = true)
         val gate = gate()
         assertEquals(Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.DATA))
         assertEquals(Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.DATA))
@@ -226,7 +227,14 @@ class GoogleCallGateTests {
         assertEquals(4, sent.size)
     }
 
+    @Test fun kovasPhotoCacheIsRefusedWhileTowerHasItOff() {
+        assertEquals(Answer.SWITCHED_OFF, gate().spend(GoogleCallGate.Kind.CACHED_PHOTO))
+        spend = GoogleSpend(photoCache = true)
+        assertEquals(Answer.ALLOWED, gate().spend(GoogleCallGate.Kind.CACHED_PHOTO))
+    }
+
     @Test fun a429OnAPhotoPausesTheRest() {
+        spend = GoogleSpend(photoCache = true)
         val sent = ArrayList<String>()
         var status = 429
         val client = client(gate(), sent) { status }

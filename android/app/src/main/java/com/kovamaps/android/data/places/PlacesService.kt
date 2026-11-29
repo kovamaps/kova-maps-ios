@@ -59,7 +59,8 @@ class PlacesService(
     private val searchCache = ConcurrentHashMap<String, Pair<Long, List<Place>>>()
     private val searchDir: java.io.File? get() = cacheDir?.let { java.io.File(it, "search") }
     /** One lock per search key: two screens asking for the same uncached search pay for it once. */
-    private val searchLocks = ConcurrentHashMap<String, Mutex>()
+    private val searchLocks = HashMap<String, SearchLock>()
+    private class SearchLock { val mutex = Mutex(); var users = 0 }
 
     private suspend fun postJson(url: String, body: String, headers: Map<String, String>): String =
         http.post(url, body, "application/json; charset=utf-8", headers)
@@ -266,12 +267,13 @@ class PlacesService(
 
     private suspend fun search(key: String, ttl: Long, fetch: suspend () -> List<Place>): List<Place> {
         cachedSearch(key, ttl)?.let { return it }
-        val lock = searchLocks.getOrPut(key) { Mutex() }
+        // Locks are counted out and in, and dropped by the last one out, so the map doesn't keep
+        // one for every place ever searched and no caller can be left holding a dropped lock.
+        val entry = synchronized(searchLocks) { searchLocks.getOrPut(key) { SearchLock() }.also { it.users++ } }
         return try {
-            lock.withLock { cachedSearch(key, ttl) ?: fetch().also { storeSearch(key, it) } }
+            entry.mutex.withLock { cachedSearch(key, ttl) ?: fetch().also { storeSearch(key, it) } }
         } finally {
-            // Nobody waiting: drop it, so the map doesn't keep a lock for every place ever searched.
-            if (!lock.isLocked) searchLocks.remove(key, lock)
+            synchronized(searchLocks) { if (--entry.users == 0) searchLocks.remove(key) }
         }
     }
 
@@ -300,7 +302,10 @@ class PlacesService(
         withContext(Dispatchers.IO) { writeSearch(file, places, at) }
     }
 
-    private fun writeSearch(file: java.io.File, places: List<Place>, at: Long) {
+    /** Writes and pruning take turns, so pruning never deletes a copy written while it looked. */
+    private val diskLock = Any()
+
+    private fun writeSearch(file: java.io.File, places: List<Place>, at: Long) = synchronized(diskLock) {
         runCatching {
             file.parentFile?.mkdirs()
             // Its own temporary file, so two writers never truncate each other's copy.

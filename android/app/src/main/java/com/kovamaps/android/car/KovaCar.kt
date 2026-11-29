@@ -263,7 +263,11 @@ class SearchScreen(carContext: CarContext, private val renderer: CarMapRenderer)
         }.build()
         return SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
             override fun onSearchSubmitted(searchText: String) { typing.submitted(searchText) }
-            override fun onSearchTextChanged(searchText: String) { typing.typed(searchText) }
+            override fun onSearchTextChanged(searchText: String) {
+                // A new query takes down an old failure message.
+                if (failed) { failed = false; invalidate() }
+                typing.typed(searchText)
+            }
         }).setHeaderAction(Action.BACK).setShowKeyboardByDefault(true).setItemList(list).setLoading(false).build()
     }
 

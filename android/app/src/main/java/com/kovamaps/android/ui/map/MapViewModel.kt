@@ -332,8 +332,10 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
                 // not typing: asking autocomplete about it would be a billed request for nothing.
                 if (text == quietQuery) { _suggestions.value = emptyList(); return@collectLatest }
                 if (sessionToken == null) sessionToken = UUID.randomUUID().toString()
+                val asked = suggestionsGeneration
                 runCatching { places.autocomplete(text, searchCenter, sessionToken) }
-                    .onSuccess { _suggestions.value = it }
+                    // A search submitted or a suggestion picked while this was in flight wins.
+                    .onSuccess { if (asked == suggestionsGeneration) _suggestions.value = it }
                     .onFailure { _suggestions.value = emptyList() }
             }
         }
@@ -342,7 +344,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     /** The last text the app itself put in the search box; see [observeQuery]. */
     @Volatile private var quietQuery: String? = null
 
+    /** Bumped when the box is answered another way, so a late autocomplete reply is dropped. */
+    @Volatile private var suggestionsGeneration = 0
+
     private fun setQueryQuietly(text: String) {
+        suggestionsGeneration++
+        _suggestions.value = emptyList()
         quietQuery = text
         _query.value = text
     }

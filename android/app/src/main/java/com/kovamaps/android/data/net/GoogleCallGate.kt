@@ -133,6 +133,7 @@ class GoogleCallGate(
         val config = limits()
         return when {
             !config.enabled -> Answer.SWITCHED_OFF
+            kind == Kind.CACHED_PHOTO && !config.photoCache -> Answer.SWITCHED_OFF
             kind != Kind.CACHED_PHOTO && now() < store.pausedUntil -> Answer.QUOTA_PAUSED
             kind == Kind.PHOTO && usedToday >= config.dailyPhotoBudget -> Answer.BUDGET_SPENT
             kind == Kind.DATA && dataUsedToday >= config.dailyBudget -> Answer.BUDGET_SPENT
@@ -182,22 +183,41 @@ class GoogleCallGate(
      * The same gate as a network interceptor, which OkHttp runs for every hop of a call:
      * redirects and connection retries included. A hop to Google Places (or Kova's photo cache)
      * that the app never asked for directly (a redirect from somewhere else) is checked and
-     * counted here like a request of its own; every other hop of a gated call is checked again
-     * against this build, Tower's switch and Google's quota pause, but not counted twice.
+     * counted here like a request of its own, and so is a hop to a different kind than the one
+     * asked for (Kova's cache redirecting to a Google photo, say), except a cache photo that fell
+     * back to Google, which the application gate already counted as a photo. Every other hop of
+     * a gated call (a retry, a redirect within the same kind) is checked again against this
+     * build, Tower's switch and Google's quota pause, but not counted twice.
      */
     val networkGuard = Interceptor { chain ->
-        val wire = chain.request().url
-        val kind = kindOf(wire) ?: return@Interceptor chain.proceed(chain.request())
+        val request = chain.request()
+        val wire = request.url
+        val kind = kindOf(wire) ?: return@Interceptor chain.proceed(request)
         val askedKind = kindOf(chain.call().request().url)
-        val answer = if (askedKind == null) spend(kind) else recheck(kind)
+        val fallback = askedKind == Kind.CACHED_PHOTO && kind == Kind.PHOTO && request.header(FALLBACK_HEADER) != null
+        // The application gate counted the first hop of each kind it saw; any later hop of that
+        // kind in the same call (a retry, a redirect) is a request of its own and is counted.
+        val first = (askedKind == kind || fallback) && firstHop(chain.call(), kind)
+        val answer = if (first) recheck(kind) else spend(kind)
         if (answer != Answer.ALLOWED) throw GoogleCallRefused(answer)
-        chain.proceed(chain.request())
+        chain.proceed(request.newBuilder().removeHeader(FALLBACK_HEADER).build()).also {
+            if (wire.host == PLACES_HOST && isQuotaError(it.code) { runCatching { it.peekBody(4_096).string() }.getOrDefault("") }) {
+                reportQuotaExceeded()
+            }
+        }
     }
 
-    /** [check] without the daily budgets: for a later hop of a request already counted. */
+    /** Calls whose first hop of a kind has gone out; weak, so finished calls drop away. */
+    private val hopsSeen = java.util.WeakHashMap<okhttp3.Call, MutableSet<Kind>>()
+
+    @Synchronized private fun firstHop(call: okhttp3.Call, kind: Kind): Boolean =
+        hopsSeen.getOrPut(call) { HashSet() }.add(kind)
+
+    /** [check] without the daily budgets: for the first hop of a request already counted. */
     @Synchronized private fun recheck(kind: Kind): Answer = when {
         environment.blocks -> Answer.OFF_IN_THIS_BUILD
         !limits().enabled -> Answer.SWITCHED_OFF
+        kind == Kind.CACHED_PHOTO && !limits().photoCache -> Answer.SWITCHED_OFF
         kind != Kind.CACHED_PHOTO && now() < store.pausedUntil -> Answer.QUOTA_PAUSED
         else -> Answer.ALLOWED
     }
@@ -233,6 +253,9 @@ class GoogleCallGate(
         const val QUOTA_PAUSE_MS = 3_600_000L
 
         const val PLACES_HOST = "places.googleapis.com"
+
+        /** Marks the Google request a cache photo fell back to (already counted); never sent. */
+        const val FALLBACK_HEADER = "X-Kova-Photo-Fallback"
 
         /** Autocomplete may run to this many times `daily_budget`: it is typed a key at a time. */
         const val AUTOCOMPLETE_FACTOR = 2

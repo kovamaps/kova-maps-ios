@@ -28,6 +28,8 @@ class PlacePhotos(
     /** Tower's `photo_cache` switch. */
     private val cacheAllowed: () -> Boolean,
     private val now: () -> Long = System::currentTimeMillis,
+    /** Google's Places address; a test points it at a local stand-in. */
+    private val googleBase: String = "https://places.googleapis.com",
 ) {
     private val cacheBase: HttpUrl? = supabaseProjectUrl?.takeIf { anonKey.isNotBlank() }
         ?.trimEnd('/')?.let { "$it$CACHE_PATH".toHttpUrlOrNull() }
@@ -48,7 +50,7 @@ class PlacePhotos(
     /** Any photo straight from Google. The Android key headers are added by the shared client. */
     fun direct(photoName: String, widthPx: Int): String? {
         if (mapsKey.isBlank()) return null
-        return "https://places.googleapis.com/v1/$photoName/media?maxWidthPx=${bucket(widthPx)}&key=$mapsKey"
+        return "$googleBase/v1/$photoName/media?maxWidthPx=${bucket(widthPx)}&key=$mapsKey"
     }
 
     // MARK: - The fallback, on the shared OkHttp client
@@ -77,7 +79,7 @@ class PlacePhotos(
             val w = request.url.queryParameter("w")?.toIntOrNull() ?: 800
             direct(name, w)
         }
-        fun google(): Response = fallback?.let { chain.proceed(Request.Builder().url(it).build()) }
+        fun google(): Response = fallback?.let { chain.proceed(Request.Builder().url(it).header(com.kovamaps.android.data.net.GoogleCallGate.FALLBACK_HEADER, "1").build()) }
             ?: throw IOException("Kova's photo cache is unavailable and the photo has no Google fallback")
         // Tower can switch the cache off after a screen built its address: honoured here too.
         if (!cacheAllowed() || now() < skipCacheUntil) return@Interceptor google()
@@ -89,7 +91,9 @@ class PlacePhotos(
         val response = try {
             chain.proceed(sent)
         } catch (e: GoogleCallRefused) {
-            throw e // switched off, or a debug build: Google directly would be refused too
+            // The cache alone switched off (Tower's photo_cache): ask Google, whose own gate decides.
+            if (e.answer == com.kovamaps.android.data.net.GoogleCallGate.Answer.SWITCHED_OFF) return@Interceptor google()
+            throw e // a debug build, a spent allowance: Google directly would be refused too
         } catch (e: IOException) {
             outage()
             return@Interceptor google()
@@ -100,7 +104,9 @@ class PlacePhotos(
             failures = 0
             return@Interceptor response
         }
-        if (code in ANSWERS) { failures = 0; return@Interceptor response }
+        // Only the endpoint's own reply is an answer; a 404 or 503 from the signed Storage link it
+        // redirected to is a broken link or a storage outage.
+        if (code in ANSWERS && isCachedPhoto(response.request.url)) { failures = 0; return@Interceptor response }
         response.close()
         // Anything else (a 5xx, a rejected key, a 200 that is not an image) means the cache is
         // not working, not that it answered: it counts towards skipping it.

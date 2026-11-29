@@ -123,9 +123,8 @@ fun PlaceSheet(
             val photos = cardPhotos(place)
             if (photos.isNotEmpty()) {
                 // A lazy row: only the photos on screen (the first two) are asked for as the card
-                // opens, and each further one as it is swiped to. The first comes from Kova's
-                // shared photo cache; the rest are billed Google requests under the per-device
-                // photo budget (GoogleCallGate, on the shared HTTP client).
+                // opens, and each further one as it is swiped to. Each is a billed Google request
+                // under the per-device photo budget (GoogleCallGate, on the shared HTTP client).
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),

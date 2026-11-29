@@ -25,17 +25,33 @@ import org.robolectric.annotation.Config
 class GoogleGateWiringTest {
     private val graph = AppGraph(ApplicationProvider.getApplicationContext<Context>())
 
+    /**
+     * Every request goes through a local server as its proxy, so a broken gate could reach only
+     * that server, never Google (an https address becomes a CONNECT the server would see).
+     */
     @Test fun theAppsOwnClientRefusesGoogleInATestRun() {
         assertEquals(GoogleCallGate.Answer.OFF_IN_THIS_BUILD, graph.googleGate.check(GoogleCallGate.Kind.DATA))
-        for (url in listOf(
-            "https://places.googleapis.com/v1/places:searchNearby",
-            "https://places.googleapis.com/v1/places:autocomplete",
-            "https://places.googleapis.com/v1/places/ChIJ1",
-            "https://places.googleapis.com/v1/places/ChIJ1/photos/AbC/media?maxWidthPx=400&key=k",
-            "https://abc.supabase.co/functions/v1/google/places/photo-cached?place=ChIJ1&w=400&kova_photo=places/ChIJ1/photos/AbC",
-        )) {
-            val e = assertThrows(url, GoogleCallRefused::class.java) { graph.http.client.newCall(Request.Builder().url(url).build()).execute() }
-            assertEquals(url, GoogleCallGate.Answer.OFF_IN_THIS_BUILD, e.answer)
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.start()
+        try {
+            val client = graph.http.client.newBuilder().proxy(server.toProxyAddress()).build()
+            for (url in listOf(
+                "https://places.googleapis.com/v1/places:searchNearby",
+                "https://places.googleapis.com/v1/places:autocomplete",
+                "https://places.googleapis.com/v1/places/ChIJ1",
+                "https://places.googleapis.com/v1/places/ChIJ1/photos/AbC/media?maxWidthPx=400&key=k",
+            )) {
+                val e = assertThrows(url, GoogleCallRefused::class.java) { client.newCall(Request.Builder().url(url).build()).execute() }
+                assertEquals(url, GoogleCallGate.Answer.OFF_IN_THIS_BUILD, e.answer)
+            }
+            // Kova's photo cache, off by default: it goes to Google's own photo instead, refused the
+            // same way, or (in a checkout with no Maps key) has nothing to ask at all.
+            assertThrows(java.io.IOException::class.java) {
+                client.newCall(Request.Builder().url("https://abc.supabase.co/functions/v1/google/places/photo-cached?place=ChIJ1&w=400&kova_photo=places/ChIJ1/photos/AbC").build()).execute()
+            }
+            assertEquals("nothing left the machine", 0, server.requestCount)
+        } finally {
+            server.shutdown()
         }
         // Nothing was counted against the phone's budgets.
         assertEquals(0, graph.googleGate.usedToday + graph.googleGate.dataUsedToday + graph.googleGate.autocompleteUsedToday)

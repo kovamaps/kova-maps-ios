@@ -11,8 +11,9 @@ on the shared OkHttp client. It refuses (and the screen behaves as if offline) w
 
 - a Robolectric test is running. No override. (Plain JVM unit tests run the debug build, which is off anyway.)
 - the build is a **debug** build or the app runs on an **emulator** (or in Firebase Test Lab,
-  which runs Play's pre-launch report on real phones), unless the build was made with
-  `KOVA_ENABLE_GOOGLE=true` in `android/local.properties` or the environment.
+  which runs Play's pre-launch report on real phones), unless a debug build was made with
+  `KOVA_ENABLE_GOOGLE=true` in `android/local.properties` or the environment. Release builds
+  never take that setting, so on an emulator or in Test Lab they stay off.
 - Tower's `app_config` row `google` says `{"enabled": false}`: the kill switch. An explicit
   `false` (here or for `photo_cache`) is obeyed even if the rest of the row is malformed.
 - this phone has used up today's allowance: `google.daily_budget` searches and place cards
@@ -23,17 +24,16 @@ on the shared OkHttp client. It refuses (and the screen behaves as if offline) w
 
 The gate runs twice on the shared OkHttp client: once per request the app makes, where it
 counts, and again on every hop OkHttp makes itself (redirects, connection retries), where a
-redirect to Google from elsewhere is checked and counted like a request of its own and every
-other hop is re-checked without being counted twice.
+redirect to Google from elsewhere, a redirect to a different kind of request, and any later hop
+of a kind already sent in the same call (a retry) are counted like requests of their own.
 
 Cached searches and cached images never reach the gate. A refused search says why ("off in
 debug and emulator builds", "paused for today"), not "offline".
 
 Picking an autocomplete suggestion sends its session token with the Details call, which ends
-the session, so the typing that led to it is not billed request by request. Text the app puts in the search box itself (a picked suggestion, a submitted search) never
-asks autocomplete. (When the picked
-place is already cached on the phone no Details call goes out, so that session's few requests
-bill one by one; still cheaper than a Details call.)
+the session, so the typing that led to it is not billed request by request. Text the app puts in the search box itself (a picked suggestion, a submitted search) never asks
+autocomplete. (When the picked place is already cached on the phone no Details call goes out,
+so that session's few requests bill one by one; still cheaper than a Details call.)
 
 ## What each call asks for
 
@@ -54,15 +54,14 @@ assistant's results keep it.
 
 ## Photos
 
-A place's lead photo (shelf card, search row, venue directory row, first photo on the card)
-can come from Kova's shared photo cache, `GET <supabase>/functions/v1/google/places/photo-cached?place=<id>&w=<400|800>`
+A place's lead photo on a shelf card, search row or venue directory row can come from Kova's shared photo cache, `GET <supabase>/functions/v1/google/places/photo-cached?place=<id>&w=<400|800>`
 with the anon key (`data/places/PlacePhotos.kt`), following the contract in kova-web
 `docs/photo-cache.md`:
 
 - an image (or a redirect to one): shown, and kept on the phone for as long as the endpoint's
   own `Cache-Control` says;
-- 404 (no photos), 429 (the server's daily cap) or 503 (its kill switch): the placeholder
-  shows; the app never goes around these to Google;
+- 404 (no photos), 429 (the server's daily cap) or 503 (its kill switch) from the endpoint
+  itself: the placeholder shows; the app never goes around these to Google;
 - anything else (unreachable, another 5xx, a rejected key, a reply that isn't an image): the
   same photo is asked of Google directly, under the photo budget, and kept on the phone like any
   Google photo; after three in a row the cache is skipped for 15 minutes.
@@ -76,8 +75,8 @@ cache is therefore **off until Tower's `google` row says `"photo_cache": true`**
 photo comes straight from Google, which is how this build behaves.
 
 Only photos on screen are asked for: the place card's photos are a lazy row (two at open,
-the rest as they are swiped to, instead of all ten at once). Each photo on the card shows its
-author, as Google asks.
+the rest as they are swiped to, instead of all ten at once). They come straight from Google,
+each with its author shown, as Google asks.
 
 Photos bought from Google are kept in this phone's own image cache for at most 30 days
 (`PhotoCacheHeaders.MAX_AGE_SECONDS`, which Coil honours), the same kind of device cache

@@ -219,7 +219,7 @@ class GoogleCostTests {
 
     @Test fun kovasCacheIsAskedWithTheAnonKeyAndNotCountedAgainstThePhotoBudget() {
         val store = MemoryStore()
-        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyPhotoBudget = 1) })
+        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyPhotoBudget = 1, photoCache = true) })
         val sent = ArrayList<Request>()
         val c = client(photos, gate, sent) { reply(it, 200) }
         val url = photos.lead("A", "places/A/photos/p1", 400)!!
@@ -236,7 +236,7 @@ class GoogleCostTests {
 
     @Test fun whenKovasCacheFailsTheSamePhotoComesFromGoogleUnderTheBudget() {
         val store = MemoryStore()
-        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyPhotoBudget = 50) })
+        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyPhotoBudget = 50, photoCache = true) })
         var clock = 0L
         val placePhotos = PlacePhotos("https://abc.supabase.co", "anon", "mapskey", cacheAllowed = { true }, now = { clock })
         val sent = ArrayList<Request>()
@@ -302,7 +302,7 @@ class GoogleCostTests {
         val placePhotos = PlacePhotos("https://abc.supabase.co", "anon", "mapskey", cacheAllowed = { true }, now = { clock })
         val sent = ArrayList<Request>()
         val codes = ArrayDeque(listOf(500, 404, 500, 429, 500, 503))
-        val c = client(placePhotos, GoogleCallGate(MemoryStore(), GoogleCallGate.Environment()), sent) { r ->
+        val c = client(placePhotos, GoogleCallGate(MemoryStore(), GoogleCallGate.Environment(), { GoogleSpend(photoCache = true) }), sent) { r ->
             if (PlacePhotos.isCachedPhoto(r.url)) reply(r, codes.removeFirst(), "application/json") else reply(r, 200)
         }
         repeat(6) { c.newCall(Request.Builder().url(placePhotos.lead("P$it", "places/P$it/photos/p", 400)!!).build()).execute().close() }
@@ -356,7 +356,7 @@ class GoogleCostTests {
         assertEquals("private, max-age=0", PhotoCacheHeaders.rewrite(photo, image.url, reply(image, 403, headers = noCache)).headers["Cache-Control"])
     }
 
-    @Test fun aRedirectToGoogleIsCountedAndARetriedHopIsNot() {
+    @Test fun aRedirectToGoogleIsCountedAndADirectCallOnlyOnce() {
         val store = MemoryStore()
         val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyPhotoBudget = 1) })
         val server = okhttp3.mockwebserver.MockWebServer()
@@ -387,6 +387,92 @@ class GoogleCostTests {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test fun aCacheThatRedirectsToAGooglePhotoIsCountedButAFallbackOnlyOnce() {
+        val store = MemoryStore()
+        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyPhotoBudget = 5, photoCache = true) })
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.start()
+        try {
+            // Plain http through the local proxy, so "Google" here is this server.
+            val placePhotos = PlacePhotos(server.url("/").toString().trimEnd('/'), "anon", "mapskey", cacheAllowed = { true }, googleBase = "http://places.googleapis.com")
+            val client = OkHttpClient.Builder().proxy(server.toProxyAddress())
+                .addInterceptor(placePhotos.interceptor).addInterceptor(gate.interceptor).addNetworkInterceptor(gate.networkGuard).build()
+            // The cache answers with a redirect to a Google photo: that photo is bought, so it is counted.
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(302)
+                .setHeader("Location", "http://places.googleapis.com/v1/places/A/photos/p/media?maxWidthPx=400"))
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setHeader("Content-Type", "image/jpeg").setBody("img"))
+            client.newCall(Request.Builder().url(placePhotos.lead("A", "places/A/photos/p", 400)!!).build()).execute().close()
+            assertEquals(1, store.count)
+            assertEquals(1, store.cachedPhotoCount)
+            // The cache fails and the app falls back to Google: counted once (by the app gate), not again on the wire.
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(500))
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setHeader("Content-Type", "image/jpeg").setBody("img"))
+            client.newCall(Request.Builder().url(placePhotos.lead("B", "places/B/photos/p", 400)!!).build()).execute().close()
+            assertEquals(2, store.count)
+            assertEquals(4, server.requestCount)
+            // The fallback's marker never leaves the phone.
+            repeat(3) { server.takeRequest() }
+            assertNull(server.takeRequest().getHeader(GoogleCallGate.FALLBACK_HEADER))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun aRetriedRequestIsCountedLikeAnyOther() {
+        val store = MemoryStore()
+        val gate = GoogleCallGate(store, GoogleCallGate.Environment())
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST))
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("{}"))
+        server.start()
+        try {
+            val client = OkHttpClient.Builder().proxy(server.toProxyAddress())
+                .addInterceptor(gate.interceptor).addNetworkInterceptor(gate.networkGuard).build()
+            runCatching { client.newCall(Request.Builder().url("http://places.googleapis.com/v1/places/ChIJ1").build()).execute().close() }
+            // Every request that reached "Google" was counted, the retry included.
+            assertTrue(server.requestCount >= 1)
+            assertEquals(server.requestCount, store.dataCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun whenTheCachesStorageLinkFailsThePhotoComesFromGoogle() {
+        val store = MemoryStore()
+        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(photoCache = true) })
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.start()
+        try {
+            val placePhotos = PlacePhotos(server.url("/").toString().trimEnd('/'), "anon", "mapskey", cacheAllowed = { true }, googleBase = "http://places.googleapis.com")
+            val client = OkHttpClient.Builder().proxy(server.toProxyAddress())
+                .addInterceptor(placePhotos.interceptor).addInterceptor(gate.interceptor).addNetworkInterceptor(gate.networkGuard).build()
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(302).setHeader("Location", server.url("/storage/v1/object/sign/A.jpg")))
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(404))
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setHeader("Content-Type", "image/jpeg").setBody("img"))
+            val code = client.newCall(Request.Builder().url(placePhotos.lead("A", "places/A/photos/p", 400)!!).build()).execute().use { it.code }
+            assertEquals(200, code)
+            assertEquals(3, server.requestCount)
+            assertEquals(1, store.count)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun theCacheSwitchedOffByTowerIsRefusedAtTheGateAndGoogleDecides() {
+        val store = MemoryStore()
+        var spend = GoogleSpend(photoCache = true)
+        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { spend })
+        val sent = ArrayList<Request>()
+        // The screen built the address while the cache was on; Tower turned it off since.
+        val placePhotos = PlacePhotos("https://abc.supabase.co", "anon", "mapskey", cacheAllowed = { true })
+        val url = placePhotos.lead("A", "places/A/photos/p", 400)!!
+        spend = GoogleSpend(photoCache = false)
+        val c = client(placePhotos, gate, sent) { reply(it, 200) }
+        c.newCall(Request.Builder().url(url).build()).execute().close()
+        assertEquals(listOf("places.googleapis.com"), sent.map { it.url.host })
+        assertEquals(1, store.count)
     }
 
     // MARK: The car's search box

@@ -289,7 +289,9 @@ fun MapScreen(viewModel: MapViewModel, requestLocation: () -> Unit) {
                         place = s.place,
                         loading = s.loading,
                         isFavorite = viewModel.isFavorite(s.place),
-                        photoUrl = photoUrl,
+                        // Straight from Google, each with its own credit: the card names each photo's
+                        // author, which only Details knows. Kova's photo cache is for thumbnails.
+                        photoUrl = remember(viewModel) { { _: Place, p: Place.Photo, w: Int -> (viewModel.getApplication<com.kovamaps.android.KovaApp>()).graph.places.photoUrl(p.name, w) } },
                         onClose = viewModel::closePlace,
                         onDirections = { mode -> if (mode == null) viewModel.directions(s.place) else viewModel.directions(s.place, mode) },
                         onToggleFavorite = { viewModel.toggleFavorite(s.place) },

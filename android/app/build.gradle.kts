@@ -45,9 +45,10 @@ android {
         buildConfigField("String", "SUPABASE_ANON_KEY", "\"${secret("SUPABASE_ANON_KEY")}\"")
         // Mapbox web services only (lanes and matched speed limits); the map itself is Google's.
         buildConfigField("String", "MAPBOX_ACCESS_TOKEN", "\"${secret("MAPBOX_ACCESS_TOKEN")}\"")
-        // Debug builds and emulators make no billed Google Places calls unless this is set
-        // (KOVA_ENABLE_GOOGLE=true in local.properties or the environment). See GoogleCallGate.
-        buildConfigField("boolean", "KOVA_ENABLE_GOOGLE", secret("KOVA_ENABLE_GOOGLE").lowercase().let { it == "true" || it == "1" }.toString())
+        // Debug builds and emulators make no billed Google Places calls unless a debug build is
+        // made with KOVA_ENABLE_GOOGLE=true (local.properties or the environment). Release builds
+        // never take it: on an emulator or in Firebase Test Lab they stay off. See GoogleCallGate.
+        buildConfigField("boolean", "KOVA_ENABLE_GOOGLE", "false")
     }
 
     // Release signing reads ~/.kova/keystore.properties (outside the repo) or KOVA_KEYSTORE_PROPERTIES.
@@ -68,6 +69,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("boolean", "KOVA_ENABLE_GOOGLE", secret("KOVA_ENABLE_GOOGLE").lowercase().let { it == "true" || it == "1" }.toString())
+        }
         release {
             signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = true
