@@ -71,9 +71,13 @@ struct PrivacySettingsView: View {
                     Text("Place details, photos and map tiles you've already looked at will load again from the network. Offline maps, favorites and recents stay.")
                 }
                 if let problem = clearing.problem {
-                    Label(problem, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
+                    // Orange on the icon only: orange text on a dark row is about 2.2:1.
+                    Label {
+                        Text(problem).foregroundStyle(.secondary)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .font(.footnote)
                 }
             } header: {
                 Text("Storage")
@@ -140,8 +144,11 @@ struct LocationAccess: Equatable {
     var status: CLAuthorizationStatus
     var precise: Bool
 
-    static func current() -> LocationAccess {
-        let manager = CLLocationManager()
+    /// One manager, made the first time it's read: `current()` runs for every rebuild of the
+    /// page's state, and a new CLLocationManager each time is not free.
+    @MainActor private static let manager = CLLocationManager()
+
+    @MainActor static func current() -> LocationAccess {
         return LocationAccess(status: manager.authorizationStatus,
                               precise: manager.accuracyAuthorization == .fullAccuracy)
     }

@@ -14,3 +14,17 @@ final class NotificationPermissionTests: XCTestCase {
         XCTAssertEqual(NavigationNotificationService.permissionTimeout, .seconds(3))
     }
 }
+
+/// A camera warning's background notification comes off the Lock Screen when the warning ends,
+/// but never takes a newer alert with it.
+@MainActor
+final class AlertNotificationClearingTests: XCTestCase {
+    func testClearingAnOlderAlertLeavesTheNewerOne() {
+        let service = NavigationNotificationService()
+        let current = service.alertSequence
+        service.clearAlert(ifLatestIs: current - 1)
+        XCTAssertEqual(service.alertSequence, current, "an older alert's end changes nothing")
+        service.clearAlert(ifLatestIs: current)
+        XCTAssertEqual(service.alertSequence, current + 1, "the latest alert's end clears it and voids a post still waiting")
+    }
+}

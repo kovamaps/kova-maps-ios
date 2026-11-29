@@ -19,7 +19,9 @@ final class NavigationNotificationService {
     private static let alertIdentifier = "com.danielguzman.waypoint.cameraAlert"
     /// One sequence per kind, so a warning never cancels a turn still waiting on the check.
     @ObservationIgnored private var postSequence = 0
-    @ObservationIgnored private var alertSequence = 0
+    /// Bumped by each alert asked for while backgrounded; read by `CameraAlertCenter` to know
+    /// which alert notification was its own.
+    @ObservationIgnored private(set) var alertSequence = 0
     /// How long a permission lookup is waited on, here and on Settings → Notifications. A fresh
     /// iPhone Duo simulator never answered it at all.
     nonisolated static let permissionTimeout: Duration = .seconds(3)
@@ -62,6 +64,9 @@ final class NavigationNotificationService {
             // allowed, rather than the turn waiting on a lookup that may never return.
             case .authorized, .provisional, .ephemeral, nil:
                 Self.post(text, identifier: isAlert ? Self.alertIdentifier : Self.identifier)
+                // A camera or road alert is about what was ahead before this turn: it doesn't
+                // stay on the Lock Screen under the next instruction.
+                if !isAlert { Self.remove([Self.alertIdentifier]) }
             default: break
             }
         }
@@ -78,10 +83,21 @@ final class NavigationNotificationService {
         UNUserNotificationCenter.current().add(request)
     }
 
+    /// The camera warning that posted alert `sequence` is over: its notification goes, unless a
+    /// newer alert (a closure ahead, the next camera) has replaced it since.
+    func clearAlert(ifLatestIs sequence: Int) {
+        guard sequence == alertSequence else { return }
+        alertSequence += 1
+        Self.remove([Self.alertIdentifier])
+    }
+
     func clear() {
         postSequence += 1
         alertSequence += 1
-        let ids = [Self.identifier, Self.alertIdentifier]
+        Self.remove([Self.identifier, Self.alertIdentifier])
+    }
+
+    private static func remove(_ ids: [String]) {
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
     }

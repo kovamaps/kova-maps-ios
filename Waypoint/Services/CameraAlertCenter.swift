@@ -29,13 +29,19 @@ final class CameraAlertCenter {
     @ObservationIgnored private var overLimitAnnounced: Set<UUID> = []
     @ObservationIgnored private var lastFix: Date?
     @ObservationIgnored private var trip = -1
+    /// The background notification this camera's warning posted, if any, so it can be taken
+    /// off the Lock Screen when the warning ends.
+    @ObservationIgnored private var notificationSequence: Int?
+    private let notifications: NavigationNotificationService
 
     private let cameras: SpeedCameraService
     private let navigation: NavigationViewModel
 
-    init(cameras: SpeedCameraService = .shared, navigation: NavigationViewModel = .shared) {
+    init(cameras: SpeedCameraService = .shared, navigation: NavigationViewModel = .shared,
+         notifications: NavigationNotificationService = .shared) {
         self.cameras = cameras
         self.navigation = navigation
+        self.notifications = notifications
         // Tower's switch turned off: a toll warning on show goes at once (the phone draws
         // `current` as it is), not on the next fix, which a tunnel or a parked car may not
         // bring. What was said this trip is kept.
@@ -52,6 +58,19 @@ final class CameraAlertCenter {
 
     private func dropTollsIfSwitchedOff() {
         if let current, current.camera.type.isToll, !RemoteFlags.allows(.tollTrafficCameras) { self.current = nil }
+    }
+
+    /// Speaks (and, backgrounded, posts) a warning, noting the notification it posted.
+    private func announce(_ text: String) {
+        let before = notifications.alertSequence
+        navigation.onAlert?(text)
+        if notifications.alertSequence != before { notificationSequence = notifications.alertSequence }
+    }
+
+    private func endNotification() {
+        guard let notificationSequence else { return }
+        notifications.clearAlert(ifLatestIs: notificationSequence)
+        self.notificationSequence = nil
     }
 
     /// Fetches the area's cameras and re-judges the warning for this fix. The same fix from
@@ -84,7 +103,10 @@ final class CameraAlertCenter {
                                                                                                    speed: max(judged.speed, 0)),
                                                        alerting: { Preferences.alerts(for: $0) })
         if alert != current { current = alert }
-        guard let alert else { return }
+        guard let alert else {
+            endNotification()
+            return
+        }
         let id = alert.camera.id
         let points = alert.camera.points
         // The same rule as the merge: the same kind of toll (a plaza and a gantry beside it
@@ -96,12 +118,12 @@ final class CameraAlertCenter {
         if !announced.contains(id), !sameTollSaid {
             announced.insert(id)
             if alert.camera.type.isToll { announcedTolls += points.map { ($0, alert.camera.type) } }
-            navigation.onAlert?(Self.spokenWarning(for: alert))
+            announce(Self.spokenWarning(for: alert))
             Haptics.tap()
             for handler in onNewAlert.values { handler(alert) }
         } else if alert.level == .inZone, alert.isOverLimit, !overLimitAnnounced.contains(id) {
             overLimitAnnounced.insert(id)
-            navigation.onAlert?("You're over the limit")
+            announce("You're over the limit")
         }
     }
 
@@ -134,6 +156,7 @@ final class CameraAlertCenter {
 
     /// End of a trip.
     func clear() {
+        endNotification()
         current = nil
         announced = []
         announcedTolls = []

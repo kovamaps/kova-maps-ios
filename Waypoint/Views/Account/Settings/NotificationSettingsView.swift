@@ -10,6 +10,8 @@ struct NotificationSettingsView: View {
     /// iOS hadn't answered after a few seconds. It normally answers at once; shown rather than
     /// "…" for good, and cleared if the answer does come.
     @State private var isUnavailable = false
+    /// Bumped by each lookup, so only the newest one sets the row.
+    @State private var lookup = 0
 
     var body: some View {
         Form {
@@ -45,9 +47,16 @@ struct NotificationSettingsView: View {
             Section {
                 Toggle("Turns and Alerts in Background", isOn: $turnNotifications)
                     .disabled(status == .denied)
+                    // Off mid-trip: what is already on the Lock Screen goes too. Switched on
+                    // before iOS was ever asked: ask now. A trip started from CarPlay never
+                    // asks, so a car-only driver would otherwise never be.
                     .onChange(of: turnNotifications) { _, on in
-                        // Off mid-trip: the turn already on the Lock Screen goes too.
-                        if !on { NavigationNotificationService.shared.clear() }
+                        if !on { NavigationNotificationService.shared.clear(); return }
+                        guard status == .notDetermined else { return }
+                        Task {
+                            await NavigationNotificationService.shared.requestAuthorization()
+                            await refresh()
+                        }
                     }
             } footer: {
                 Text("While you navigate with another app open or the phone locked, the next instruction appears as a notification, and so do camera, toll and road alerts. The Live Activity on the Lock Screen shows the trip either way.")
@@ -79,13 +88,20 @@ struct NotificationSettingsView: View {
     }
 
     private func refresh() async {
-        // Gives up waiting after 3 seconds, but keeps the answer if it comes later.
+        lookup += 1
+        let asked = lookup
+        // Gives up waiting after 3 seconds, on the first lookup or a later one (back from iOS
+        // Settings), but keeps the answer if it comes later.
         let timeout = Task {
             try? await Task.sleep(for: NavigationNotificationService.permissionTimeout)
-            if !Task.isCancelled, status == nil { isUnavailable = true }
+            if !Task.isCancelled, lookup == asked {
+                status = nil
+                isUnavailable = true
+            }
         }
         let answer = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
         timeout.cancel()
+        guard lookup == asked else { return }
         status = answer
         isUnavailable = false
     }

@@ -6,6 +6,9 @@ struct OfflineMapsSection: View {
     var currentBounds: OfflineMapBounds? = nil
     @State private var service = OfflineMapsService.shared
     @State private var pendingDownload: OfflineMapBounds?
+    /// Set on the Download tap, before the area is named: the service only counts as downloading
+    /// once that lookup returns, so a second tap in between would start a second download.
+    @State private var isStarting = false
 
     var body: some View {
         List {
@@ -38,14 +41,19 @@ struct OfflineMapsSection: View {
                         pendingDownload = currentBounds
                     }
                     .tint(.settingsAction)
-                    .disabled(service.isDownloading)
+                    .disabled(service.isDownloading || isStarting)
                     // Asked first: a zoomed-out map is a large download, maybe over cellular, and
                     // a download in progress can't be stopped.
                     .confirmationDialog("Download this map area?",
                                         isPresented: Binding(get: { pendingDownload != nil }, set: { if !$0 { pendingDownload = nil } }),
                                         titleVisibility: .visible, presenting: pendingDownload) { bounds in
                         Button("Download") {
-                            Task { await service.download(name: await Self.areaName(for: bounds), bounds: bounds) }
+                            guard !isStarting, !service.isDownloading else { return }
+                            isStarting = true
+                            Task {
+                                _ = await service.download(name: await Self.areaName(for: bounds), bounds: bounds)
+                                isStarting = false
+                            }
                         }
                         Button("Cancel", role: .cancel) {}
                     } message: { bounds in

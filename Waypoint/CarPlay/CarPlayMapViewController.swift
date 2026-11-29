@@ -90,6 +90,7 @@ final class CarPlayMapViewController: UIViewController {
     private var lastTripCamera: CameraOptions?
     private var isTornDown = false
     private var thermalObserver: NSObjectProtocol?
+    private var defaultsObserver: NSObjectProtocol?
     private var lastPuck: MapboxPuckState?
     private var lastSpeed: Double = -1
     private var heldFollowDistance: CLLocationDistance = 550
@@ -117,8 +118,12 @@ final class CarPlayMapViewController: UIViewController {
         mapView.mapboxMap.mapStyle = CarPlayMapStyle.style(for: .light)
         // Settings → Map's Trees and 3D Buildings switches, flipped on the phone with the car
         // screen up, take hold here at once rather than at the next day/night restyle.
-        NotificationCenter.default.addObserver(self, selector: #selector(defaultsChanged),
-                                               name: UserDefaults.didChangeNotification, object: nil)
+        // On the main queue: UserDefaults posts this on whichever thread wrote the value, and
+        // the map may only be restyled from the main thread.
+        defaultsObserver = NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil,
+                                                                  queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.defaultsChanged() }
+        }
         // The dot is ours (`puckFeed`), not Mapbox's.
         mapView.location.options.puckType = nil
         puckFeed.install(on: mapView.mapboxMap)
@@ -320,7 +325,7 @@ final class CarPlayMapViewController: UIViewController {
     /// The Map switches as last applied, so the many unrelated defaults writes do nothing.
     private var appliedMapSwitches = (trees: Preferences.showsTrees(), buildings: Preferences.shows3DBuildings())
 
-    @objc private func defaultsChanged() {
+    private func defaultsChanged() {
         let now = (trees: Preferences.showsTrees(), buildings: Preferences.shows3DBuildings())
         guard now != appliedMapSwitches else { return }
         appliedMapSwitches = now
@@ -484,6 +489,7 @@ final class CarPlayMapViewController: UIViewController {
         CarScreen.shared.routeCoordinates = []
         speedExpiry?.cancel()
         if let thermalObserver { NotificationCenter.default.removeObserver(thermalObserver) }
+        if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
         glide.stop()
         isGliding = false
         isBrowseGliding = false
