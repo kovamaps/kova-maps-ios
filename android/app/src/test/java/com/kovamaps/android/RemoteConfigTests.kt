@@ -567,29 +567,34 @@ class RemoteConfigTests {
 
     private val maintenanceOn = """[{"key":"maintenance","value":{"enabled":true,"message":"Down"}},{"key":"features","value":{"voice_guidance":false}}]"""
 
-    /** While Google is used, Tower's word is kept under 15 minutes old, counted from the last reply read. */
-    @Test fun aStaleConfigIsRefreshedAndAnOutageKeepsBeingAsked() = runTest {
-        var down = true
-        val transport = FakeTransport().apply { config = { if (down) throw java.io.IOException("Tower is down") else "[]" } }
+    /** While Google is used, Tower's word is kept under 15 minutes old, counted from the last reply that said something. */
+    @Test fun aStaleConfigIsRefreshedAndAnOutageIsAskedLessAndLessOften() = runTest {
+        var reply: () -> String = { throw java.io.IOException("Tower is down") }
+        val transport = FakeTransport().apply { config = { reply() } }
         val service = RemoteConfigService(transport, FakeStorage(), backgroundScope, appVersion = "1.0.0", build = "7", osVersion = "Android 15", channel = "test", elapsedMillis = { clock })
         val maxAge = com.kovamaps.android.data.TOWER_MAX_AGE_MS
-        service.refreshIfOlderThan(maxAge); runCurrent()
+        fun ask() { service.refreshIfOlderThan(maxAge); runCurrent() }
+        ask()
         assertEquals(1, transport.configCalls)
-        // Tower is down: a failed try doesn't count as fresh, so it is asked again after the 30 s throttle.
-        clock += RemoteConfigService.THROTTLE_MILLIS + 1
-        service.refreshIfOlderThan(maxAge); runCurrent()
+        // Down: asked again after 30 s, then after a minute, not every time Google is used.
+        clock += 31_000; ask(); ask()
         assertEquals(2, transport.configCalls)
-        down = false
-        clock += RemoteConfigService.THROTTLE_MILLIS + 1
-        service.refreshIfOlderThan(maxAge); runCurrent()
+        clock += 31_000; ask()
+        assertEquals(2, transport.configCalls)
+        clock += 30_000; ask()
         assertEquals(3, transport.configCalls)
-        // Fresh: not asked again until the copy is 15 minutes old.
-        clock += maxAge - 60_000
-        service.refreshIfOlderThan(maxAge); runCurrent()
-        assertEquals(3, transport.configCalls)
-        clock += 60_000
-        service.refreshIfOlderThan(maxAge); runCurrent()
+        // An empty reply (a server in trouble) is not Tower's word: still stale, still backing off.
+        reply = { "[]" }
+        clock += 2 * 60_000 + 1; ask()
         assertEquals(4, transport.configCalls)
+        // A real answer: fresh, and not asked again until it is 15 minutes old.
+        reply = { """[{"key":"google","value":{"enabled":true}}]""" }
+        clock += 4 * 60_000 + 1; ask()
+        assertEquals(5, transport.configCalls)
+        clock += maxAge - 60_000; ask()
+        assertEquals(5, transport.configCalls)
+        clock += 60_000; ask()
+        assertEquals(6, transport.configCalls)
     }
 
     @Test fun everythingIsAllowedBeforeAnyConfigIsLoaded() = runTest {

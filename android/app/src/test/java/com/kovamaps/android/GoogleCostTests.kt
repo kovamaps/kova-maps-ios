@@ -514,19 +514,23 @@ class GoogleCostTests {
     }
 
     @Test fun aSpendIsCheckedAndCountedAgainstOneDay() {
-        // The check and the count read one snapshot of the day, saved together.
+        // The clock moves on with every reading, so midnight falls in the middle of a check: the
+        // check and the count still read one snapshot of the day, saved together.
         val zone = java.time.ZoneId.of("America/New_York")
-        var clock = java.time.ZonedDateTime.of(2026, 11, 27, 23, 59, 59, 0, zone).toInstant().toEpochMilli()
-        val store = MemoryStore().apply { day = "2026-11-27"; dataCount = 4 }
-        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyBudget = 5) }, { clock }, { zone })
+        val midnight = java.time.ZonedDateTime.of(2026, 11, 28, 0, 0, 0, 0, zone).toInstant().toEpochMilli()
+        var clock = midnight - 1
+        val store = MemoryStore().apply { day = "2026-11-27"; dataCount = 4; count = 7 }
+        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyBudget = 5) }, { clock.also { clock += 1 } }, { zone })
         assertEquals(GoogleCallGate.Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.DATA))
+        // Counted on the day it was checked against, with that day's other counts kept beside it.
         assertEquals("2026-11-27", store.day)
         assertEquals(5, store.dataCount)
-        assertEquals(GoogleCallGate.Answer.BUDGET_SPENT, gate.spend(GoogleCallGate.Kind.DATA))
-        clock += 2_000
+        assertEquals(7, store.count)
+        // The next one is tomorrow's first.
         assertEquals(GoogleCallGate.Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.DATA))
         assertEquals("2026-11-28", store.day)
         assertEquals(1, store.dataCount)
+        assertEquals(0, store.count)
     }
 
     @Test fun refusedAttemptsAlsoKeepTowersSwitchesFresh() {
@@ -578,6 +582,46 @@ class GoogleCostTests {
         assertEquals(GoogleCallGate.Answer.BUDGET_SPENT, gate.spend(GoogleCallGate.Kind.DATA))
         // Over budget still asks Tower: a raised budget reaches the running app.
         assertEquals(2, used)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun autocompleteLetsARequestForTheSameTextFinishAndCancelsOneForOtherText() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val asked = ArrayList<String>()
+        var shown: List<String> = emptyList()
+        val guard = com.kovamaps.android.ui.map.AutocompleteGuard()
+        val box = kotlinx.coroutines.flow.MutableStateFlow("")
+        val runner = com.kovamaps.android.ui.map.AutocompleteRunner<String>(scope, guard,
+            fetch = { text -> asked += text; kotlinx.coroutines.delay(300); listOf("$text!") },
+            publish = { shown = it })
+        val watching = runner.start(box)
+        fun type(text: String) { guard.setByUser(); box.value = text }
+        type("Coffee"); scope.advanceTimeBy(230)
+        assertEquals(listOf("Coffee"), asked)
+        // Typed away and back within the pause while that request is on its way: it is left to finish.
+        type("Coffees"); scope.advanceTimeBy(100); type("Coffee"); scope.advanceTimeBy(230)
+        scope.advanceTimeBy(500)
+        assertEquals(listOf("Coffee"), asked)
+        assertEquals(listOf("Coffee!"), shown)
+        // Other text cancels it and asks for that instead.
+        type("Tea"); scope.advanceTimeBy(230)
+        type("Teas"); scope.advanceTimeBy(230)
+        scope.advanceTimeBy(500)
+        assertEquals(listOf("Coffee", "Tea", "Teas"), asked)
+        assertEquals(listOf("Teas!"), shown)
+        // A search submitted meanwhile: the request for what was typed is dropped, the app's own
+        // text is not asked about, and the list is cleared.
+        type("Cake"); scope.advanceTimeBy(230)
+        guard.setByApp("Cake shop"); box.value = "Cake shop"
+        scope.advanceTimeBy(1_000)
+        assertEquals(listOf("Coffee", "Tea", "Teas", "Cake"), asked)
+        assertTrue(shown.isEmpty())
+        // A reply that lands after the app answered the box is dropped too.
+        type("Pie"); scope.advanceTimeBy(230)
+        guard.setByApp("Pie")
+        scope.advanceTimeBy(500)
+        assertTrue(shown.isEmpty())
+        watching.cancel()
     }
 
     // MARK: The car's search box

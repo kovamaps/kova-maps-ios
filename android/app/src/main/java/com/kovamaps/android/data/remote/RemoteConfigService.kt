@@ -200,14 +200,25 @@ class RemoteConfigService(
      * session that has been open for hours within that time, not at its next launch.
      */
     fun refreshIfOlderThan(maxAgeMillis: Long) {
-        // Measured from the last reply that was read, not the last attempt: a Tower outage keeps
-        // asking (every 30 seconds at most, the refresh's own throttle) until it answers.
-        val stale = lastAnswered.let { it == null || elapsedMillis() - it >= maxAgeMillis }
-        if (stale) scope.launch { refresh() }
+        // Measured from the last reply Tower really answered, not the last attempt. While it
+        // doesn't answer, attempts back off: 30 s, 1, 2, 4… minutes, up to [maxAgeMillis], so
+        // every phone doesn't keep hammering a struggling server.
+        val now = elapsedMillis()
+        val go = synchronized(staleLock) {
+            val stale = lastAnswered.let { it == null || now - it >= maxAgeMillis }
+            if (!stale || now < staleRetryAt) return@synchronized false
+            staleRetryAt = now + minOf(THROTTLE_MILLIS shl minOf(staleTries, 10), maxAgeMillis)
+            staleTries++
+            true
+        }
+        if (go) scope.launch { refresh(force = true) }
     }
 
-    /** When Tower's config last came back and was read. */
+    private val staleLock = Any()
+    /** When Tower's config last came back with something read in it. */
     @Volatile private var lastAnswered: Long? = null
+    private var staleRetryAt = 0L
+    private var staleTries = 0
 
     /** The maintenance screen's "Try again". */
     fun retry() {
@@ -251,7 +262,13 @@ class RemoteConfigService(
      * as unconfirmed as it was, so it can neither raise a gate nor start a maintenance pause.
      */
     private fun apply(reply: RemoteConfig.Companion.Reply) {
-        lastAnswered = elapsedMillis()
+        // A reply in which nothing parsed (an empty list from a server in trouble) is not
+        // Tower's word, so it doesn't count as fresh: the stale path keeps asking.
+        if (reply.parsedKeys > 0) synchronized(staleLock) {
+            lastAnswered = elapsedMillis()
+            staleTries = 0
+            staleRetryAt = 0L
+        }
         val confirmed = _state.value.confirmedThisLaunch || reply.parsedKeys > 0
         // Maintenance needs Tower's own word on maintenance this launch: a reply whose
         // maintenance row was unreadable kept the cached value, and another row parsing does not

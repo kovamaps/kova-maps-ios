@@ -322,28 +322,27 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    @OptIn(FlowPreview::class)
+    private val autocompleteGuard = AutocompleteGuard()
+
     private fun observeQuery() {
-        viewModelScope.launch {
-            // No distinctUntilChanged: the same words typed back after the app set them must still
-            // reach the guard, which alone knows who put them there.
-            _query.debounce(220).collectLatest { text ->
-                val asked = autocompleteGuard.begin(text) ?: run { _suggestions.value = emptyList(); return@collectLatest }
-                if (asked == AutocompleteGuard.SHOWING) return@collectLatest
+        AutocompleteRunner(viewModelScope, autocompleteGuard,
+            fetch = { text ->
                 if (sessionToken == null) sessionToken = UUID.randomUUID().toString()
-                runCatching { places.autocomplete(text, searchCenter, sessionToken) }
-                    // A search submitted or a suggestion picked while this was in flight wins.
-                    .onSuccess { if (autocompleteGuard.isCurrent(asked)) _suggestions.value = it }
-                    .onFailure { autocompleteGuard.failed(text); _suggestions.value = emptyList() }
-            }
-        }
+                places.autocomplete(text, searchCenter, sessionToken)
+            },
+            publish = { _suggestions.value = it },
+        ).start(_query)
     }
 
-    private val autocompleteGuard = AutocompleteGuard()
+    /** The list is emptied by something other than a reply: the guard forgets what it showed. */
+    private fun clearSuggestions() {
+        autocompleteGuard.listCleared()
+        _suggestions.value = emptyList()
+    }
 
     private fun setQueryQuietly(text: String) {
         autocompleteGuard.setByApp(text)
-        _suggestions.value = emptyList()
+        clearSuggestions()
         _query.value = text
     }
 
@@ -351,7 +350,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         autocompleteGuard.setByUser()
         _query.value = text
         if (text.isBlank()) {
-            _suggestions.value = emptyList()
+            clearSuggestions()
             if (_activeCategory.value == null) { _results.value = emptyList(); _searchError.value = null }
         }
     }
@@ -360,7 +359,6 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val q = text.trim()
         if (q.isEmpty()) return
         setQueryQuietly(q)
-        _suggestions.value = emptyList()
         _activeCategory.value = null
         runSearch { places.searchText(q, searchCenter) }
     }
@@ -369,7 +367,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val here = searchCenter
         _activeCategory.value = category
         _query.value = ""
-        _suggestions.value = emptyList()
+        clearSuggestions()
         runSearch {
             if (here != null) places.searchNearby(category.types, here, radiusMeters = 3_000.0, maxResults = 15, primaryTypesOnly = true)
             else places.searchText(category.title, null)
@@ -398,7 +396,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSearch() {
         searchJob?.cancel()
         _query.value = ""
-        _suggestions.value = emptyList()
+        clearSuggestions()
         _results.value = emptyList()
         _activeCategory.value = null
         _searchError.value = null
@@ -977,43 +975,5 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         voice?.shutdown()
         NavigationService.stop(getApplication())
         super.onCleared()
-    }
-}
-
-/**
- * When the search box may ask autocomplete, and whether a reply still matters. Text the app put
- * in the box itself (a picked suggestion, a submitted search) is not typing: asking about it
- * would be a billed request for nothing. And once the box has been answered another way, a
- * reply still in flight is dropped.
- */
-class AutocompleteGuard {
-    @Volatile private var quiet: String? = null
-    @Volatile private var generation = 0
-    /** The typed text last asked about, whose suggestions are showing; not asked again. */
-    @Volatile private var asked: String? = null
-
-    /** The app set [text] itself. */
-    @Synchronized fun setByApp(text: String) { generation++; quiet = text; asked = null }
-
-    /** The person typed. */
-    @Synchronized fun setByUser() { quiet = null }
-
-    /** A token to check the reply against; null when [text] should not be asked about (clear the list); [SHOWING] when it was just asked. */
-    @Synchronized fun begin(text: String): Int? {
-        if (text.length < 2) { asked = null; return null }
-        if (text == quiet) return null
-        if (text == asked) return SHOWING
-        asked = text
-        return generation
-    }
-
-    /** The question failed: the same text may be asked again. */
-    @Synchronized fun failed(text: String) { if (asked == text) asked = null }
-
-    fun isCurrent(token: Int): Boolean = token == generation
-
-    companion object {
-        /** From [begin]: this text's suggestions are already showing; leave them. */
-        const val SHOWING = -1
     }
 }
