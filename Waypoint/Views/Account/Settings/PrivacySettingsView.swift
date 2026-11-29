@@ -48,10 +48,12 @@ struct PrivacySettingsView: View {
 
             Section {
                 LabeledContent("Place Data & Photos", value: cacheBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "…")
+                    // VoiceOver would read the "…" placeholder out as punctuation.
+                    .accessibilityValue(cacheBytes.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "Measuring")
                 Button(role: .destructive) { isConfirmingClearCache = true } label: {
                     HStack {
                         Text("Clear Cache")
-                        if isClearingCache { Spacer(); ProgressView() }
+                        if isClearingCache { Spacer(); ProgressView().accessibilityLabel("Clearing") }
                     }
                 }
                 // Not mid-trip: the live map would have to fetch every tile around the car again.
@@ -62,9 +64,13 @@ struct PrivacySettingsView: View {
                     Text("Place details, photos and map tiles you've already looked at will load again from the network. Offline maps, favorites and recents stay.")
                 }
                 if let clearError {
-                    Label(clearError, systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.orange)
+                    // Orange on the icon only: orange text on a dark row is about 2.2:1.
+                    Label {
+                        Text(clearError).foregroundStyle(.secondary)
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .font(.footnote)
                 }
             } header: {
                 Text("Storage")
@@ -113,8 +119,11 @@ struct LocationAccess: Equatable {
     var status: CLAuthorizationStatus
     var precise: Bool
 
-    static func current() -> LocationAccess {
-        let manager = CLLocationManager()
+    /// One manager, made the first time it's read: `current()` runs for every rebuild of the
+    /// page's state, and a new CLLocationManager each time is not free.
+    @MainActor private static let manager = CLLocationManager()
+
+    @MainActor static func current() -> LocationAccess {
         return LocationAccess(status: manager.authorizationStatus,
                               precise: manager.accuracyAuthorization == .fullAccuracy)
     }

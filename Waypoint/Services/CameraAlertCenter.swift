@@ -22,13 +22,32 @@ final class CameraAlertCenter {
     @ObservationIgnored private var announcedCameraID: UUID?
     @ObservationIgnored private var overLimitAnnounced: Set<UUID> = []
     @ObservationIgnored private var lastFix: Date?
+    /// The background notification this camera's warning posted, if any, so it can be taken
+    /// off the Lock Screen when the warning ends.
+    @ObservationIgnored private var notificationSequence: Int?
+    private let notifications: NavigationNotificationService
 
     private let cameras: SpeedCameraService
     private let navigation: NavigationViewModel
 
-    init(cameras: SpeedCameraService = .shared, navigation: NavigationViewModel = .shared) {
+    init(cameras: SpeedCameraService = .shared, navigation: NavigationViewModel = .shared,
+         notifications: NavigationNotificationService = .shared) {
         self.cameras = cameras
         self.navigation = navigation
+        self.notifications = notifications
+    }
+
+    /// Speaks (and, backgrounded, posts) a warning, noting the notification it posted.
+    private func announce(_ text: String) {
+        let before = notifications.alertSequence
+        navigation.onAlert?(text)
+        if notifications.alertSequence != before { notificationSequence = notifications.alertSequence }
+    }
+
+    private func endNotification() {
+        guard let notificationSequence else { return }
+        notifications.clearAlert(ifLatestIs: notificationSequence)
+        self.notificationSequence = nil
     }
 
     /// Fetches the area's cameras and re-judges the warning for this fix. The same fix from
@@ -45,20 +64,25 @@ final class CameraAlertCenter {
         let alert = SpeedCameraAlertEvaluator.evaluate(location: location, cameras: cameras.cameras,
                                                        alerting: { Preferences.alerts(for: $0) })
         if alert != current { current = alert }
-        guard let alert else { announcedCameraID = nil; return }
+        guard let alert else {
+            announcedCameraID = nil
+            endNotification()
+            return
+        }
         if announcedCameraID != alert.camera.id {
             announcedCameraID = alert.camera.id
-            navigation.onAlert?(Self.spokenWarning(for: alert))
+            announce(Self.spokenWarning(for: alert))
             Haptics.tap()
             for handler in onNewAlert.values { handler(alert) }
         } else if alert.level == .inZone, alert.isOverLimit, !overLimitAnnounced.contains(alert.camera.id) {
             overLimitAnnounced.insert(alert.camera.id)
-            navigation.onAlert?("You're over the limit")
+            announce("You're over the limit")
         }
     }
 
     /// End of a trip, or the setting switched off.
     func clear() {
+        endNotification()
         current = nil
         announcedCameraID = nil
         overLimitAnnounced = []

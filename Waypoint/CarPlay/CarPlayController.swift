@@ -299,12 +299,15 @@ final class CarPlayController: NSObject {
     /// The trip's mute state, from whichever screen changed it: the car's own voice follows it
     /// and the speaker button is redrawn, including for a trip the phone started or one already
     /// running when the car connected.
+    /// Stops once the car disconnects: a torn-down controller kept alive elsewhere would
+    /// otherwise go on setting a voice nothing uses and redrawing a bar no car shows.
     private func observeVoiceMute() {
+        guard !isTornDown else { return }
         withObservationTracking {
             _ = CarScreen.shared.isVoiceMuted
         } onChange: { [weak self] in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, !self.isTornDown else { return }
                 self.voice.isMuted = CarScreen.shared.isVoiceMuted
                 self.configureButtons()
                 self.observeVoiceMute()
