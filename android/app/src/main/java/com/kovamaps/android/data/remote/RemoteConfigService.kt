@@ -212,8 +212,8 @@ class RemoteConfigService(
             true
         }
         if (go) scope.launch {
-            // Nothing went out (another refresh was running, or no Tower is set up): the attempt
-            // isn't spent, so the backoff doesn't grow without a request.
+            // Nothing was asked (no Tower set up): the attempt isn't spent, so the backoff doesn't
+            // grow without a request. One already under way counts: it is asking Tower.
             if (!refresh(force = true)) synchronized(staleLock) { staleTries = maxOf(0, staleTries - 1); staleRetryAt = 0L }
         }
     }
@@ -231,12 +231,13 @@ class RemoteConfigService(
 
     /**
      * Refreshes unless it did so in the last 30 seconds; [force] skips that throttle. Config and
-     * messages are fetched side by side and fail on their own.
+     * messages are fetched side by side and fail on their own. True when Tower is being asked
+     * (by this call, or by one already under way); false when nothing was asked (throttled, or
+     * no Tower set up).
      */
-    /** True when a fetch went out; false when it was skipped (throttled, already running, no Tower). */
     suspend fun refresh(force: Boolean = false): Boolean {
         if (!transport.isConfigured) return false
-        if (!fetching.tryLock()) return false
+        if (!fetching.tryLock()) return true
         try {
             synchronized(throttleLock) {
                 val now = elapsedMillis()

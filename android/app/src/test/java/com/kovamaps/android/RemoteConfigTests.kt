@@ -597,6 +597,19 @@ class RemoteConfigTests {
         assertEquals(6, transport.configCalls)
     }
 
+    @Test fun aStaleAttemptThatAskedNobodyDoesNotGrowTheBackoff() = runTest {
+        val transport = FakeTransport().apply { isConfigured = false; config = { """[{"key":"google","value":{"enabled":true}}]""" } }
+        val service = RemoteConfigService(transport, FakeStorage(), backgroundScope, appVersion = "1.0.0", build = "7", osVersion = "Android 15", channel = "test", elapsedMillis = { clock })
+        val maxAge = com.kovamaps.android.data.TOWER_MAX_AGE_MS
+        // No Tower set up: nothing is asked, however often Google is used.
+        repeat(5) { service.refreshIfOlderThan(maxAge); runCurrent() }
+        assertEquals(0, transport.configCalls)
+        // Once there is one, the very next use asks at once: no backoff was built up for nothing.
+        transport.isConfigured = true
+        service.refreshIfOlderThan(maxAge); runCurrent()
+        assertEquals(1, transport.configCalls)
+    }
+
     @Test fun everythingIsAllowedBeforeAnyConfigIsLoaded() = runTest {
         for (feature in Feature.entries) assertTrue(RemoteFlags.allows(feature))
         val transport = FakeTransport().apply { isConfigured = false }

@@ -20,6 +20,8 @@ class AutocompleteGuard {
     private var generation = 0
     /** The typed text last asked about, whose suggestions are showing (or on their way). */
     private var asked: String? = null
+    /** The token [asked] was given. */
+    private var askedToken = 0
 
     /** The app set [text] itself. */
     @Synchronized fun setByApp(text: String) { generation++; quiet = text; asked = null }
@@ -39,11 +41,15 @@ class AutocompleteGuard {
         if (text == quiet) return null
         if (text == asked) return SHOWING
         asked = text
+        askedToken = generation
         return generation
     }
 
-    /** The question failed or was abandoned: the same text may be asked again. */
-    @Synchronized fun failed(text: String) { if (asked == text) asked = null }
+    /**
+     * The question asked under [token] failed or was abandoned: the same text may be asked again.
+     * Only that question: a newer one for the same text keeps its place.
+     */
+    @Synchronized fun failed(text: String, token: Int) { if (asked == text && askedToken == token) asked = null }
 
     @Synchronized fun isCurrent(token: Int): Boolean = token == generation
 
@@ -66,9 +72,9 @@ class AutocompleteRunner<S>(
     private val fetch: suspend (String) -> List<S>,
     private val publish: (List<S>) -> Unit,
 ) {
-    private var job: Job? = null
-    private var inFlight: String? = null
-    private var inFlightToken = 0
+    /** The request on its way: its text, the token its reply is checked against, its job. */
+    private class Pending(val text: String, @Volatile var token: Int) { lateinit var job: Job }
+    private var pending: Pending? = null
 
     @OptIn(FlowPreview::class)
     fun start(queries: Flow<String>): Job = scope.launch {
@@ -76,25 +82,31 @@ class AutocompleteRunner<S>(
     }
 
     private fun onText(text: String) {
-        // Still on its way, and its reply still wanted: leave it.
-        if (text == inFlight && job?.isActive == true && guard.isCurrent(inFlightToken)) return
-        job?.cancel()
-        // A request whose reply would be dropped no longer stands for this text.
-        if (inFlight != null && !guard.isCurrent(inFlightToken)) guard.failed(inFlight!!)
-        inFlight = null
+        val p = pending
+        if (p != null && p.text == text && p.job.isActive) {
+            // Still on its way for this very text: never cancelled and asked again (that pays
+            // twice). If its reply would now be dropped (the box was answered another way since),
+            // it is given a fresh token so the same, already paid-for reply shows.
+            if (guard.isCurrent(p.token)) return
+            val token = guard.begin(text) ?: run { p.job.cancel(); pending = null; publish(emptyList()); return }
+            if (token != AutocompleteGuard.SHOWING) p.token = token
+            return
+        }
+        p?.job?.cancel()
+        pending = null
         val token = guard.begin(text) ?: run { publish(emptyList()); return }
         if (token == AutocompleteGuard.SHOWING) return
-        inFlight = text
-        inFlightToken = token
-        job = scope.launch {
+        val next = Pending(text, token)
+        pending = next
+        next.job = scope.launch {
             try {
                 val found = fetch(text)
-                if (guard.isCurrent(token)) publish(found)
+                if (guard.isCurrent(next.token)) publish(found)
             } catch (e: CancellationException) {
-                guard.failed(text)
+                guard.failed(text, next.token)
                 throw e
             } catch (e: Exception) {
-                guard.failed(text)
+                guard.failed(text, next.token)
                 publish(emptyList())
             }
         }

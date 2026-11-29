@@ -507,7 +507,10 @@ class GoogleCostTests {
         guard.setByUser()
         assertEquals(com.kovamaps.android.ui.map.AutocompleteGuard.SHOWING, guard.begin("Coffee House"))
         // A failed question may be asked again; so may anything after the box was cleared.
-        guard.failed("Coffee House")
+        // Only the question that failed is forgotten: an older token leaves a newer one alone.
+        guard.failed("Coffee House", again - 1)
+        assertEquals(com.kovamaps.android.ui.map.AutocompleteGuard.SHOWING, guard.begin("Coffee House"))
+        guard.failed("Coffee House", again)
         assertTrue(guard.begin("Coffee House")!! >= 0)
         assertNull(guard.begin(""))
         assertTrue(guard.begin("Coffee House")!! >= 0)
@@ -623,20 +626,30 @@ class GoogleCostTests {
         guard.setByApp("Pie")
         scope.advanceTimeBy(1_100)
         assertTrue(shown.isEmpty())
-        // Pressing Enter while "Pie" was on its way, then retyping it: that request's reply would be
-        // dropped, so the retyped text is asked again rather than left with nothing.
+        // Pressing Enter while "Pies" is on its way, then retyping it: the request already paid for
+        // is kept and its reply shown, not cancelled and asked again.
         type("Pies"); scope.advanceTimeBy(230)
         guard.setByApp("Pies")
         type("Pie"); scope.advanceTimeBy(50); type("Pies"); scope.advanceTimeBy(230)
         scope.advanceTimeBy(1_100)
-        assertEquals("Pies", asked.last())
-        assertEquals(2, asked.count { it == "Pies" })
+        assertEquals(1, asked.count { it == "Pies" })
+        assertEquals(listOf("Pies!"), shown)
+        // And it stands: typed away and back afterwards, still asked only once.
+        type("Pie"); scope.advanceTimeBy(50); type("Pies"); scope.advanceTimeBy(1_500)
+        assertEquals(1, asked.count { it == "Pies" })
         assertEquals(listOf("Pies!"), shown)
         // Clearing the box drops a reply on its way.
         type("Jam"); scope.advanceTimeBy(230)
         guard.dropPending()
         scope.advanceTimeBy(1_100)
         assertEquals(listOf("Pies!"), shown)
+        // Cleared while on its way, then the same words typed back: that request is kept and shown.
+        type("Toast"); scope.advanceTimeBy(230)
+        guard.dropPending()
+        type("Toas"); scope.advanceTimeBy(50); type("Toast"); scope.advanceTimeBy(230)
+        scope.advanceTimeBy(1_100)
+        assertEquals(1, asked.count { it == "Toast" })
+        assertEquals(listOf("Toast!"), shown)
         watching.cancel()
     }
 
