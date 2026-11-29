@@ -2867,3 +2867,80 @@ def test_connect_refuses_a_boto3_older_than_1_36(monkeypatch):
     with pytest.raises(SystemExit) as e:
         lt.connect()
     assert "1.36" in str(e.value)
+
+
+# Round 3: a killed build, deferred-signal notice, check-r2 on ETags, a lock taken and freed in between
+
+def test_a_build_stopped_by_kill_cleans_up_like_a_failed_one(tmp_path, monkeypatch):
+    import signal
+    src = fixture(tmp_path)
+    out = tmp_path / "out"
+    real = lt.build_tiles
+    def killed(ways):
+        os.kill(os.getpid(), signal.SIGTERM)
+        return real(ways)
+    monkeypatch.setattr(lt, "build_tiles", killed)
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(SystemExit) as e:
+        lt.build(str(out), [src], now=NOW)
+    assert "stopped by signal" in str(e.value) and not out.exists() and signal.getsignal(signal.SIGTERM) == before
+
+
+@pytest.mark.parametrize("out", [".", "..", "/"])
+def test_build_refuses_a_path_with_no_name_of_its_own(out):
+    with pytest.raises(SystemExit) as e:
+        lt.build(out, [__file__], now=NOW)
+    assert "named new directory" in str(e.value)
+
+
+def test_a_deferred_signal_says_it_is_waiting(tmp_path, capsys):
+    import signal
+    class S3(FakeS3):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+            if Key == "lanes/v1/manifest.json": os.kill(os.getpid(), signal.SIGTERM)
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    with pytest.raises(SystemExit):
+        lt.upload(str(out), prune=False, s3=S3(), bucket="b", now=NOW)
+    assert "stopping once the request under way returns" in capsys.readouterr().err
+
+
+def test_connect_sets_timeouts(monkeypatch):
+    pytest.importorskip("boto3")
+    for k in ("R2_ACCOUNT", "R2_KEY_ID", "R2_SECRET", "R2_BUCKET"): monkeypatch.setenv(k, "x")
+    s3, _ = lt.connect()
+    for c in (s3, s3.lanes_single_attempt):
+        assert c.meta.config.connect_timeout == 10 and c.meta.config.read_timeout == 30
+
+
+class OtherGetEtag(FakeS3):
+    def get_object(self, Bucket, Key):
+        got = super().get_object(Bucket, Key)
+        return {**got, "ETag": "W/" + got["ETag"]}
+
+
+class OtherGetTime(FakeS3):
+    def get_object(self, Bucket, Key):
+        return {**super().get_object(Bucket, Key), "LastModified": NOW + datetime.timedelta(seconds=3)}
+
+
+@pytest.mark.parametrize("bucket, named", [(OtherGetEtag, "one ETag from put, head and get"),
+                                           (OtherGetTime, "one LastModified from head and get")])
+def test_check_r2_needs_one_etag_and_one_time_however_asked(bucket, named):
+    s3 = bucket()
+    with pytest.raises(SystemExit) as e:
+        lt.check_r2(s3, "b")
+    assert named in str(e.value) and s3.objects == {}
+
+
+def test_a_lock_taken_and_freed_between_the_read_and_the_put_is_taken_on_a_second_try():
+    class S3(FakeS3):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+            if Key == lt.LOCK and b'"mine"' in Body and not getattr(self, "raced", False):
+                self.raced = True
+                lt.take_lock(self, "b", lambda: NOW, "quick")          # another run, in and out
+                lt.release_lock(self, "b", "quick", lambda: NOW)
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+    s3 = S3()
+    lt.take_lock(s3, "b", lambda: NOW, "mine")
+    assert json.loads(s3.objects[lt.LOCK][0])["token"] == "mine"

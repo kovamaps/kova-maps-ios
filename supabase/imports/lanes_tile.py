@@ -14,8 +14,10 @@ The app asks Overpass, per junction, for the ways within 30 m that carry a turn:
 their geometry (LaneGuidanceService.fetch). A tile holds that for a whole tile, so one download
 answers every junction in it:
 
-    {"x":..,"y":..,"w":[{"id":123,"t":{"highway":"primary","turn:lanes:forward":"left|through"},
-                         "g":[lon0,lat0, dlon1,dlat1, ...]}, ...]}
+    {"w":[{"g":[lon0,lat0, dlon1,dlat1, ...],"id":123,
+           "t":{"highway":"primary","turn:lanes:forward":"left|through"}}, ...],"x":..,"y":..}
+
+(keys sorted, so a tile's bytes depend only on its content).
 
 `t` is the way's turn:lanes* tags plus `highway` and `oneway`, as OSM writes them. `g` is its
 whole line, every node, in OSM's own units of 1e-7 degrees: the first node absolute, each later
@@ -364,12 +366,29 @@ def build(out, sources, now=None):
     # that path locks the same file even when a failed one removes the directory.
     import fcntl
     target = os.path.abspath(out)
+    if os.path.basename(target) in ("", ".", "..") or os.path.normpath(out) in (".", ".."):
+        sys.exit(f"build into a named new directory, not {out!r}")
     os.makedirs(os.path.dirname(target), exist_ok=True)
     with open(os.path.join(os.path.dirname(target), f".{os.path.basename(target)}.build-lock"), "a") as lock:
         try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit(f"another build is writing into {out}: wait for it, or build into a new directory")
-        locked_build(out, sources, now)
+        with ended_by_signals("the build"):     # a kill or a closed terminal still cleans up
+            locked_build(out, sources, now)
+
+
+class ended_by_signals:
+    """While inside, SIGTERM and SIGHUP raise SystemExit (Ctrl-C already raises
+    KeyboardInterrupt), so the run ends through its finally blocks. Only in the main thread."""
+    def __init__(self, what): self.what, self.before = what, {}
+    def __enter__(self):
+        import signal, threading
+        if threading.current_thread() is threading.main_thread():
+            def stop(signum, frame): raise SystemExit(f"{self.what} was stopped by signal {signum}")
+            self.before = {n: signal.signal(n, stop) for n in (signal.SIGTERM, signal.SIGHUP)}
+    def __exit__(self, *exc):
+        import signal
+        for n, h in self.before.items(): signal.signal(n, h)
 
 
 def locked_build(out, sources, now):
@@ -793,6 +812,7 @@ def connect():
         "s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT']}.r2.cloudflarestorage.com",
         aws_access_key_id=os.environ["R2_KEY_ID"], aws_secret_access_key=os.environ["R2_SECRET"],
         region_name="auto", config=Config(max_pool_connections=32, retries={"total_max_attempts": attempts, "mode": "adaptive"},
+                                          connect_timeout=10, read_timeout=30,
                                           request_checksum_calculation="when_required",
                                           response_checksum_validation="when_required"))
     s3 = client(9)            # the first try and up to eight retries
@@ -1000,7 +1020,8 @@ def take_lock(s3, bucket, clock, token):
     mid-batch), so only `unlock`, run by someone who has made sure that run is gone, frees it."""
     import socket
     info, etag, modified = read_lock(s3, bucket)
-    if is_free(info):
+    for attempt in range(2):        # a second try if another run took and freed it in between
+        if not is_free(info): break
         try:
             put_lock(s3, bucket, {"token": token, "since": stamp_of(clock()), "host": socket.gethostname(),
                                   "pid": os.getpid()}, etag)
@@ -1009,7 +1030,7 @@ def take_lock(s3, bucket, clock, token):
             if error_code(e) not in REFUSED: raise
         info, etag, modified = read_lock(s3, bucket)
         if info is not None and info.get("token") == token and not is_free(info): return
-    who = holder(info, modified, clock()) if not is_free(info) else "freed and taken again just now"
+    who = holder(info, modified, clock()) if not is_free(info) else "taken and freed repeatedly just now"
     sys.exit(f"another upload holds {LOCK} ({who}). Wait for it. If it is not running (killed mid-way), "
              f"run `lanes_tile.py unlock` and run again.")
 
@@ -1134,7 +1155,11 @@ def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=Non
     def stop(signum, frame):
         msg = (f"stopped by signal {signum}; the live build is as the last step that completed left it. "
                f"Run upload again.")
-        if INFLIGHT.depth: INFLIGHT.signal = msg      # raised once the request under way returns
+        if INFLIGHT.depth:                            # raised once the request under way returns
+            if INFLIGHT.signal is None:
+                print(f"signal {signum}: stopping once the request under way returns (up to a few minutes "
+                      f"if the bucket is slow)", file=sys.stderr, flush=True)
+            INFLIGHT.signal = msg
         else: raise SystemExit(msg)
     # A kill, Ctrl-C or a closed terminal ends the run through its finally blocks, releasing the lock.
     caught = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
@@ -1244,8 +1269,9 @@ def check_r2(s3=None, bucket=None):
     """Proves the bucket honours the conditions upload relies on, on a throwaway key: a second
     put with If-None-Match: * is refused and the first bytes kept (the claim and the lock); a put
     with If-Match on a wrong ETag is refused and one on the right ETag lands (the manifest
-    switch, and the lock going from held to free and back). Any of these failing fails the
-    check. The key is deleted whatever happens; a failure to delete it is reported."""
+    switch, and the lock going from held to free and back); and that put, head_object and
+    get_object give one ETag, and head and get one LastModified (the record of upload's own
+    manifest put). Any of these failing fails the check. The key is deleted whatever happens; a failure to delete it is reported."""
     import uuid
     if s3 is None: s3, bucket = connect()
     key = f"lanes/v1/.probe-{uuid.uuid4().hex}"
@@ -1267,8 +1293,17 @@ def check_r2(s3=None, bucket=None):
         if not (refused(lambda: put(b"second", IfMatch=wrong)) and body() == b"first"):
             failures.append("If-Match on put, with a wrong ETag (the manifest switch and the lock)")
         right = s3.head_object(Bucket=bucket, Key=key)["ETag"]
-        if refused(lambda: put(b"third", IfMatch=right)) or body() != b"third":
+        landed = {}
+        if refused(lambda: landed.update(put(b"third", IfMatch=right))) or body() != b"third":
             failures.append("If-Match on put, with the right ETag: refused or not written (the manifest switch and the lock)")
+        else:
+            # What read_live and put_manifest rely on: one ETag and LastModified, however asked.
+            h, g = s3.head_object(Bucket=bucket, Key=key), read_object(s3, bucket, key)[1]
+            if not (landed.get("ETag") == h["ETag"] == g.get("ETag")):
+                failures.append(f"one ETag from put, head and get ({landed.get('ETag')}, {h['ETag']}, {g.get('ETag')}: "
+                                f"the record of upload's own manifest put)")
+            if stamp_of(h["LastModified"]) != stamp_of(g.get("LastModified")):
+                failures.append("one LastModified from head and get (the record of upload's own manifest put)")
     finally:
         try:
             r = s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": key}]})

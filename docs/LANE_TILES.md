@@ -20,6 +20,7 @@ record of that build: a rebuild gets a new generation id and slightly different 
 | `lanes/v1/<generation>/14/<x>/<y>.json` | One zoom-14 Web Mercator tile, the same grid as `trees/v1` and `buildings/v1` | 1 year, immutable |
 | `lanes/v1/builds/<generation>.json` | The fingerprint of the build that holds this id, kept for good (see "Generation ids" below). Not for readers | none |
 | `lanes/v1/.published` | Which manifest put `upload` made last (see below). Not for readers | none |
+| `lanes/v1/.lock` | The upload lock, held or free (see below). Not for readers | none |
 
 Everything is in the R2 bucket, served at `https://tiles.kovamaps.com/`.
 
@@ -77,7 +78,8 @@ This holds as long as:
   - **A second upload** that finds the lock held stops before reading or writing anything, and
     says who holds it and how long ago it was taken.
   - **Stopping.** `SIGTERM`, `SIGHUP` and `SIGINT` (a `kill`, a closed terminal, Ctrl-C) end
-    the run through its cleanup, which releases the lock. Signals are ignored while the lock
+    the run through its cleanup, which releases the lock. A signal that has to wait for a
+    request says so. Requests time out after 10 s to connect and 30 s to read. Signals are ignored while the lock
     is released, so a second one cannot cut the release short. If the release fails, the run
     says so (the lock stays held) without hiding its own error.
   - **No request may land after the lock is let go.** A signal that comes while the manifest
@@ -100,14 +102,13 @@ This holds as long as:
     live build deleted by that prune when it resumed.
 
   - **A writer that skips the lock** (a manifest put back by hand mid-run): the run follows
-    the manifest's ETag. It switches the manifest only
-  if it is still the one the run read (`If-Match` on that ETag, or `If-None-Match: *` when
-  there was none). It stops if a `head_object` straight after the put shows any ETag but the
-  put's own. It checks the ETag again before every batch of prune deletes and stops, deleting
-  nothing more, if it changed;
-- R2 returns the same ETag and `LastModified` from `head_object` and `get_object`. This is
-  checked only against the test stub so far. If it fails, every run reads the manifest as put
-  back, prints a note, and pruning is held off: safe, but visible;
+    the manifest's ETag. It switches the manifest only if it is still the one the run read
+    (`If-Match` on that ETag, or `If-None-Match: *` when there was none). It stops if a
+    `head_object` straight after the put shows any ETag but the put's own. It checks the ETag
+    again before every batch of prune deletes and stops, deleting nothing more, if it changed;
+- R2 returns the same ETag from `put_object`, `head_object` and `get_object`, and the same
+  `LastModified` from the last two. `check-r2` checks this. If it failed, every run would read
+  the manifest as put back, print a note, and hold pruning off: safe, but visible;
 - `LastModified` is compared to the second. A byte-identical copy put back by hand within the
   same second as `upload`'s own put would pass as `upload`'s. Nobody does that by accident.
 
@@ -184,10 +185,12 @@ some busy places. In this build, 71 tiles have a file but are not covered.
 The tile 4824/6157, Midtown Manhattan, holds this way among others:
 
 ```json
-{"x":4824,"y":6157,"w":[ …,
-  {"id":5671181,"t":{"highway":"secondary","oneway":"yes","turn:lanes":"||right"},
-   "g":[-739859694,407515125,-954,416,-2022,883,-1320,576]}, … ]}
+{"w":[ …,
+  {"g":[-739859694,407515125,-954,416,-2022,883,-1320,576],"id":5671181,
+   "t":{"highway":"secondary","oneway":"yes","turn:lanes":"||right"}}, … ],"x":4824,"y":6157}
 ```
+
+Keys are sorted, so a tile's bytes depend only on what it holds.
 
 | Field | Meaning |
 |---|---|
@@ -323,7 +326,7 @@ python supabase/imports/lanes_tile.py upload out --prune
 
 **`build`**
 - Writes only into a new directory, or one holding nothing but dotfiles (a path that is a file
-  is refused by name). One build at a time per directory: a build holds an exclusive `flock` on a
+  is refused by name, and so are `.` and `..`). One build at a time per directory: a build holds an exclusive `flock` on a
   file beside the directory, `.<dir>.build-lock`, from before it checks the directory until it
   ends, and a second build started on the same directory stops at once, touching nothing. The
   lock file is never removed, so it stays one file even when a failed build removes the
@@ -338,7 +341,7 @@ python supabase/imports/lanes_tile.py upload out --prune
   copying, the build checks for room for the copies plus 2 GB for the tiles, and stops with the
   sizes if there is not (about 1 GB of copies for New York and Florida). A source whose size,
   mtime or inode changes while it is copied (a download still writing it) is refused. A build
-  that fails removes the build directory if it made it, or else everything it wrote there (the
+  that fails, or is stopped (Ctrl-C, `kill`, a closed terminal), removes the build directory if it made it, or else everything it wrote there (the
   directory held nothing visible when the build locked it), so a rerun into it is not refused;
   a cleanup that fails is reported, not hidden. A missing extract is named.
 - An extract is named by its file name less `-latest` and `.osm.pbf` (`new-york-latest.osm.pbf`
@@ -405,18 +408,18 @@ writes), which the claim, the lock and the manifest switch rely on.
    with `If-None-Match: *` is refused with a precondition error and the first bytes are still
    there (the claim and the lock); a put with `If-Match` on a wrong ETag is refused and the
    bytes kept, and one on the right ETag lands (the manifest switch, and the lock going from
-   held to free and back). Then it deletes the key, pass or fail, and says so if it could not.
-   No conditional delete is needed anywhere. A bucket that fails any check, including
-   by refusing a put after writing it, fails as a whole and names each failed check: uploads would not be kept apart,
-   so upload from one machine at a time. Any other error (access denied, a
-   network error) is shown as is and proves nothing either way. Run it again on the real bucket
-   before its first upload.
+   held to free and back); and that put, head and get give one ETag, and head and get one
+   `LastModified`. Then it deletes the key, pass or fail, and says so if it could not. No
+   conditional delete is needed anywhere. A bucket that fails any check, including by refusing
+   a put after writing it, fails as a whole and names each failed check: uploads would not be
+   kept apart, so upload from one machine at a time. Any other error (access denied, a network
+   error) is shown as is and proves nothing either way. Run it again on the real bucket before
+   its first upload.
 2. Upload a build, upload it again (it should report every tile there), then upload with
    `--prune`.
 
-That checks what the tests can only check against a stub: that R2 refuses a second
-conditional claim, and returns the same ETag and `LastModified` from `head_object` and
-`get_object`.
+That checks what the tests can only check against a stub: R2's conditional puts, its ETags
+and `LastModified`, and a whole upload, repair and prune.
 
 **`upload`**
 Before anything else it takes the bucket lock (see above), and it releases it when the run
@@ -444,10 +447,8 @@ ends.
      **A tile that was there with other bytes has been served under a key that is cached for a
      year** (`immutable`), so putting it right in the bucket is not enough: `upload` names each
      such key, and they must be purged from Cloudflare's cache (Caching > Configuration > Custom
-     Purge, by URL). A device that
-     already fetched one keeps it until its own cache lets go (no app reads tiles yet). If the
-     live
-     manifest says anything other than the build's own manifest (put back or edited by hand: a
+     Purge, by URL). A device that already fetched one keeps it until its own cache lets go (no
+     app reads tiles yet). If the live manifest says anything other than the build's own manifest (put back or edited by hand: a
      tile dropped from `populated`, say), it puts the build's manifest up again, with the history
      completed. That is the recovery when a manifest is put back by hand after its tiles were
      pruned, or tiles were deleted: run `upload` on that build's directory. It can be run again
