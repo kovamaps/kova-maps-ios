@@ -117,4 +117,21 @@ final class VoiceMuteSyncTests: XCTestCase {
         XCTAssertFalse(phone.isMuted, "the last trip's tap is not carried over")
         XCTAssertFalse(CarScreen.shared.isVoiceMuted)
     }
+
+    /// A trip started on the car and muted there before the phone's trip observer ran: the
+    /// phone takes the trip's mute, and doesn't write the setting back over the tap.
+    func testACarTapBeforeThePhoneCatchesUpIsKept() {
+        setVoiceGuidance(on: true)
+        let phone = silentVoice()
+        startTrip()
+        XCTAssertFalse(CarScreen.shared.isVoiceMuted, "the trip starts from the setting")
+        CarScreen.shared.isVoiceMuted = true
+        phone.adoptTripMute()
+        XCTAssertTrue(phone.isMuted)
+        XCTAssertTrue(CarScreen.shared.isVoiceMuted, "the car's tap is not undone")
+        let late = silentVoice()
+        late.speak("first prompt from a voice that hadn't read this trip")
+        XCTAssertTrue(late.isMuted)
+        XCTAssertTrue(CarScreen.shared.isVoiceMuted)
+    }
 }

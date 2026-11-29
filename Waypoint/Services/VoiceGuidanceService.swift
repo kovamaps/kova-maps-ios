@@ -27,10 +27,18 @@ final class VoiceGuidanceService {
         trip = NavigationViewModel.shared.tripGeneration
     }
 
-    /// The trip the mute state was last taken from the setting for. A new trip's first prompt
-    /// reads the setting again, whichever screen started it: CarPlay's start announced the first
-    /// step before the phone's trip observer had reset its voice, so a Voice Guidance change
-    /// made in Settings with the car connected was missed for the whole trip.
+    /// Takes the running trip's mute as it stands (`CarScreen.isVoiceMuted`, set from the
+    /// setting when the trip started), not the setting: a speaker tap on the other screen
+    /// since then is kept.
+    func adoptTripMute() {
+        isMuted = CarScreen.shared.isVoiceMuted
+        trip = NavigationViewModel.shared.tripGeneration
+    }
+
+    /// The trip the mute state was last taken for. A new trip's first prompt reads the trip's
+    /// mute again, whichever screen started it (that trip's start set it from the setting):
+    /// CarPlay's start announced the first step before the phone's trip observer had caught up,
+    /// so a Voice Guidance change made in Settings with the car connected was missed.
     @ObservationIgnored private var trip: Int?
 
     private let synthesizer = AVSpeechSynthesizer()
@@ -67,7 +75,7 @@ final class VoiceGuidanceService {
         guard RemoteFlags.allows(.voiceGuidance) else { return }
         if NavigationViewModel.shared.isActive {
             if trip != NavigationViewModel.shared.tripGeneration {
-                resetToPreference()
+                adoptTripMute()
             } else if isMuted != CarScreen.shared.isVoiceMuted {
                 // The trip's mute as the other screen last set it, read here rather than waiting
                 // for this screen to render: a backgrounded phone still owns the prompts.

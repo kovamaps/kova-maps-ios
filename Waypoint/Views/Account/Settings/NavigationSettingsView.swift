@@ -65,7 +65,8 @@ struct NavigationSettingsView: View {
                         .tint(.settingsAction)
                         .disabled(!VoicePreview.isAvailable)
                 }
-                .disabled(voiceMuted)
+                // Left open with Voice Guidance off: a trip's speaker button can still turn the
+                // voice on, and it speaks with the voice and volume chosen here.
             } header: {
                 Text("Voice")
             } footer: {
@@ -100,7 +101,7 @@ struct NavigationSettingsView: View {
                 Text("Speed cameras and tolls are spoken and shown as you approach them. Traffic cameras are only drawn along the drive, with their live picture a tap away.")
             }
 
-            Section("Units") {
+            Section {
                 Picker("Distances", selection: $distanceUnit) {
                     ForEach(DistanceUnit.allCases) { Text($0.title).tag($0.rawValue) }
                 }
@@ -108,6 +109,10 @@ struct NavigationSettingsView: View {
                 Picker("Temperature", selection: $temperatureUnit) {
                     ForEach(TemperatureUnit.allCases) { Text($0.title).tag($0.rawValue) }
                 }
+            } header: {
+                Text("Units")
+            } footer: {
+                Text("Automatic follows your phone's region: miles and mph in the US, kilometers and km/h elsewhere.")
             }
 
             Section {
@@ -120,7 +125,7 @@ struct NavigationSettingsView: View {
             } header: {
                 Text("Parking")
             } footer: {
-                Text("Automatic units follow your phone's region: miles and mph in the US, kilometers and km/h elsewhere. When a drive ends, Kova Maps pins where you parked so you can walk back to it.")
+                Text("When a drive ends, Kova Maps pins where you parked so you can walk back to it.")
             }
         }
         .navigationTitle("Navigation & Voice")

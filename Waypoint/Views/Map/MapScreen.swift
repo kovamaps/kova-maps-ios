@@ -968,7 +968,9 @@ struct MapScreen: View {
                 // parts the phone needs to guide alongside it.
                 viewModel.navigationUsesRoadCamera = true
                 viewModel.navigationIsWalking = false
-                voiceGuidance.resetToPreference()
+                // The trip's mute as it stands, not the setting: the driver may already have
+                // tapped the car's speaker button before this ran.
+                voiceGuidance.adoptTripMute()
                 viewModel.beginBackgroundTracking(driving: true)
                 isCameraUserControlled = false
                 lastCameraAnimation = .distantPast

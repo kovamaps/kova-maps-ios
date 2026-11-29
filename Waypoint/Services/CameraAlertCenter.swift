@@ -39,14 +39,14 @@ final class CameraAlertCenter {
 
     /// Speaks (and, backgrounded, posts) a warning, noting the notification it posted.
     private func announce(_ text: String) {
-        let before = notifications.alertSequence
-        navigation.onAlert?(text)
-        if notifications.alertSequence != before { notificationSequence = notifications.alertSequence }
+        if let posted = notifications.postingCameraAlert({ navigation.onAlert?(text) }) {
+            notificationSequence = posted
+        }
     }
 
     private func endNotification() {
         guard let notificationSequence else { return }
-        notifications.clearAlert(ifLatestIs: notificationSequence)
+        notifications.clearCameraAlert(ifLatestIs: notificationSequence)
         self.notificationSequence = nil
     }
 
@@ -70,6 +70,9 @@ final class CameraAlertCenter {
             return
         }
         if announcedCameraID != alert.camera.id {
+            // The last camera's notification goes with it, even when the next one's warning
+            // posts none (the phone in hand): it no longer describes what is ahead.
+            endNotification()
             announcedCameraID = alert.camera.id
             announce(Self.spokenWarning(for: alert))
             Haptics.tap()

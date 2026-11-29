@@ -293,6 +293,10 @@ final class NavigationViewModel {
         self.origin = origin
         travelMode = mode
         tripGeneration += 1
+        // The trip's one mute state starts here, from Settings' Voice Guidance, once for both
+        // screens. Each voice then reads it (`VoiceGuidanceService.adoptTripMute`) rather than
+        // the setting, so a tap on one screen before the other has caught up isn't undone.
+        CarScreen.shared.isVoiceMuted = UserDefaults.standard.bool(forKey: Preferences.voiceMutedKey)
         pendingStops = []
         lastFix = nil
         self.route = route

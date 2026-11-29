@@ -16,15 +16,23 @@ final class NotificationPermissionTests: XCTestCase {
 }
 
 /// A camera warning's background notification comes off the Lock Screen when the warning ends,
-/// but never takes a newer alert with it.
+/// but never takes the next camera's with it.
 @MainActor
 final class AlertNotificationClearingTests: XCTestCase {
-    func testClearingAnOlderAlertLeavesTheNewerOne() {
+    func testClearingAnOlderCameraAlertLeavesTheNewerOne() {
         let service = NavigationNotificationService()
-        let current = service.alertSequence
-        service.clearAlert(ifLatestIs: current - 1)
-        XCTAssertEqual(service.alertSequence, current, "an older alert's end changes nothing")
-        service.clearAlert(ifLatestIs: current)
-        XCTAssertEqual(service.alertSequence, current + 1, "the latest alert's end clears it and voids a post still waiting")
+        let current = service.sequence(of: .camera)
+        service.clearCameraAlert(ifLatestIs: current - 1)
+        XCTAssertEqual(service.sequence(of: .camera), current, "an older camera's end changes nothing")
+        service.clearCameraAlert(ifLatestIs: current)
+        XCTAssertEqual(service.sequence(of: .camera), current + 1, "the latest camera's end clears it and voids a post still waiting")
+    }
+
+    func testClearingACameraLeavesRoadAlertsAndTurnsAlone() {
+        let service = NavigationNotificationService()
+        let road = service.sequence(of: .roadAlert), turn = service.sequence(of: .turn)
+        service.clearCameraAlert(ifLatestIs: service.sequence(of: .camera))
+        XCTAssertEqual(service.sequence(of: .roadAlert), road)
+        XCTAssertEqual(service.sequence(of: .turn), turn)
     }
 }
