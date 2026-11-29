@@ -204,7 +204,7 @@ begin
     'can_stage', has_function_privilege(session_user,
                    'kova_import.stage(text, uuid, text, timestamptz, jsonb)', 'execute'),
     'can_publish', has_function_privilege(session_user,
-                   'kova_import.publish(text, uuid, text, int, jsonb, text, jsonb)', 'execute'),
+                   'kova_import.publish(text, uuid, text, int, jsonb, text, jsonb, text)', 'execute'),
     'digest', kova_import.digest(array(select jsonb_array_elements_text(p_lines))));
 end $$;
 
@@ -223,6 +223,9 @@ begin
   end if;
   perform pg_advisory_xact_lock(hashtext('kova_import:' || p_import::text));
   perform kova_import.check_token(p_token);   -- again: the session may have ended while it waited
+  if p_fetched_at > now() + interval '1 minute' then
+    raise exception 'fetched % is in the future', p_fetched_at;
+  end if;
   if exists (select 1 from kova_import.camera_publish where import_id = p_import) then
     raise exception 'import % already published', p_import;
   end if;
@@ -259,7 +262,10 @@ end $$;
 -- required: the sets the importer reported, so nothing published since is lost or moved unseen);
 -- and removing plus changing more than 10% of the live rows unless p_approved equals
 -- kova_import.digest of their approval lines, which carry each camera's values before and after,
--- recomputed here. p_approved is whatever the caller sends: the check proves that this publish
+-- recomputed here. Whatever the share, p_seen must equal that same digest: the cameras it removes
+-- and changes, with their values before, are exactly those the importer read and printed, so an
+-- edit made to one of them since (a correction to a camera the run moves, say) is not overwritten
+-- unseen. p_approved is whatever the caller sends: the check proves that this publish
 -- removes and changes exactly the cameras, with exactly the values, that a --plan printed under
 -- that digest, not that a person read them. The review is the operator's, between --plan and
 -- --upload --allow-removed.
@@ -268,16 +274,19 @@ end $$;
 -- the source between the checks and the swap; reads go on. The token is checked again after the
 -- locks, so a session that ended while it waited cannot write. It runs only at READ COMMITTED, so
 -- each statement after the locks sees what was committed before them (a REPEATABLE READ snapshot
--- taken before the lock could miss it). Calling it again for a published import returns its
+-- taken before the lock could miss it). A deferred trigger on camera_publish checks the deadline
+-- again at commit, so a publish that waited on a row lock, or a transaction held open after it,
+-- cannot commit once the session has ended. Calling it again for a published import returns its
 -- count without changing anything.
 create function kova_import.publish(p_token text, p_import uuid, p_source text, p_expected int,
-  p_removed jsonb, p_approved text, p_changed jsonb) returns int language plpgsql security definer
+  p_removed jsonb, p_approved text, p_changed jsonb, p_seen text) returns int language plpgsql security definer
 set search_path = pg_catalog, pg_temp as $$
 declare n int; live int; removing text[]; changing text[]; lines text[]; owner kova_import.camera_import; done kova_import.camera_publish;
 begin
   perform kova_import.check_token(p_token);
   if p_import is null or p_source is null or p_expected is null
-     or jsonb_typeof(p_removed) is distinct from 'array' or jsonb_typeof(p_changed) is distinct from 'array' then
+     or jsonb_typeof(p_removed) is distinct from 'array' or jsonb_typeof(p_changed) is distinct from 'array'
+     or p_seen is null then
     raise exception 'bad arguments';
   end if;
   if current_setting('transaction_isolation') <> 'read committed' then
@@ -335,6 +344,9 @@ begin
                select kova_import.changed_line(c, s.row) from public.enforcement_cameras c
                join kova_import.camera_stage s on s.import_id = p_import and s.id = c.id
                where c.source = p_source and c.id = any(changing)) into lines;
+  if p_seen is distinct from kova_import.digest(lines) then
+    raise exception 'the live rows changed: a camera this removes or changes was edited since it was read';
+  end if;
   if live > 0 and cardinality(removing) + cardinality(changing) > live * 0.1
      and p_approved is distinct from kova_import.digest(lines) then
     raise exception 'removes % and changes % of % live rows without approval of those sets',
@@ -351,9 +363,41 @@ begin
   return n;
 end $$;
 
+-- The deadline, again at commit: deferred, so it runs as the publishing transaction commits (SET
+-- CONSTRAINTS ... IMMEDIATE only makes it run sooner).
+create function kova_import.check_deadline() returns trigger language plpgsql
+security definer set search_path = pg_catalog, pg_temp as $$
+begin
+  if clock_timestamp() >= (select valid_until from kova_import.session) then
+    raise exception 'refused: the session ended before the publish could commit';
+  end if;
+  return null;
+end $$;
+create constraint trigger deadline_at_commit after insert on kova_import.camera_publish
+  deferrable initially deferred for each row execute function kova_import.check_deadline();
+
 revoke all on all functions in schema kova_import from public, anon, authenticated, service_role;
 grant execute on function kova_import.live_rows(text, text), kova_import.changes(text, text, jsonb),
   kova_import.preflight(text, jsonb),
   kova_import.stage(text, uuid, text, timestamptz, jsonb),
-  kova_import.publish(text, uuid, text, int, jsonb, text, jsonb) to kova_camera_importer;
+  kova_import.publish(text, uuid, text, int, jsonb, text, jsonb, text) to kova_camera_importer;
+
+-- NOINHERIT does not cover PUBLIC: the login can also call what PUBLIC may call and write what
+-- PUBLIC may write, as anon can through the API. Lists those outside the system schemas (a
+-- security-definer function among them deserves a look) so the operator sees them.
+do $$ declare f text; begin
+  for f in select 'function ' || p.oid::regprocedure::text || case when p.prosecdef then ' (security definer)' else '' end
+           from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+           where n.nspname not in ('pg_catalog', 'information_schema', 'kova_import') and n.nspname !~ '^pg_'
+             and p.prosecdef and has_schema_privilege('kova_camera_importer', n.oid, 'usage')
+             and has_function_privilege('kova_camera_importer', p.oid, 'execute')
+           union all
+           select 'table ' || c.oid::regclass::text from pg_class c join pg_namespace n on n.oid = c.relnamespace
+           where n.nspname not in ('pg_catalog', 'information_schema', 'kova_import') and n.nspname !~ '^pg_'
+             and c.relkind in ('r', 'p', 'v') and has_schema_privilege('kova_camera_importer', n.oid, 'usage')
+             and has_table_privilege('kova_camera_importer', c.oid, 'insert, update, delete, truncate')
+           order by 1 loop
+    raise warning 'the importer login can reach %, through PUBLIC', f;
+  end loop;
+end $$;
 commit;

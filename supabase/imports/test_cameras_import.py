@@ -303,6 +303,9 @@ def fake_digest(removed=(), changed=()):
     return ci.approval_digest([f"-{i}" for i in removed] + [f"~{i}" for i in changed])
 
 
+SERVER_NOW = "2026-01-01T00:00:00+00:00"
+
+
 def server(live=(), publish=None, log=None):
     """A stand-in for psql: live_rows answers `live` (rows, or ids standing for a speed camera at
     38.9, -77.0 without direction) with fake_digest's lines; changes, the kept rows whose kind,
@@ -316,6 +319,8 @@ def server(live=(), publish=None, log=None):
     def run(sql, token):
         if log is not None:
             log.append(sql)
+        if "now()" in sql:
+            return json.dumps(SERVER_NOW)
         if "kova_import.changes" in sql:
             out, renamed = [], []
             for r in json.loads(re.search(r"\$(rows\w*)\$(.*?)\$\1\$", sql).group(2)):
@@ -352,7 +357,7 @@ class Publishing(unittest.TestCase):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             source, n = ci.upload([row(1, 38.9, -77.0)], run=server(log=calls))
         self.assertEqual((source, n), ("dc_ddot", 1))
-        self.assertTrue(all("'dc_ddot'" in c and "'dc'" not in c for c in calls))
+        self.assertTrue(all("'dc_ddot'" in c and "'dc'" not in c for c in calls if "now()" not in c))
 
     def test_mixed_sources_refused(self):
         with self.assertRaises(ci.ImportFailed):
@@ -379,7 +384,7 @@ class Publishing(unittest.TestCase):
             calls = []
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, run=server(live, log=calls)),
                              ("dc_ddot", 1))
-            self.assertTrue(calls[-1].endswith(f"::jsonb, '{digest}', $rows$[]$rows$::jsonb);"))
+            self.assertTrue(calls[-1].endswith(f"::jsonb, '{digest}', $rows$[]$rows$::jsonb, '{digest}');"))
             self.assertIn(json.dumps(sorted(removed)), calls[-1])          # the server checks the set
             calls = []                                                       # a plan sends nothing
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, plan=True,
@@ -440,10 +445,45 @@ class Publishing(unittest.TestCase):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             self.assertEqual(ci.upload(rows, run=run), ("dc_ddot", 1200))
         kinds = [c.split("(")[0].split(".")[-1] for c in calls]
-        self.assertEqual(kinds, ["live_rows", "changes", "changes", "stage", "stage", "stage", "publish"])
-        self.assertTrue(calls[-1].endswith(", 1200, $rows$[]$rows$::jsonb, null, $rows$[]$rows$::jsonb);"))
-        ids = {re.search(r"'([0-9a-f-]{36})'", c).group(1) for c in calls[3:]}
+        self.assertEqual(kinds, ["live_rows", "changes", "changes", "select to_json", "stage", "stage", "stage", "publish"])
+        self.assertTrue(calls[-1].endswith(f", 1200, $rows$[]$rows$::jsonb, null, $rows$[]$rows$::jsonb, '{ci.approval_digest([])}');"))
+        ids = {re.search(r"'([0-9a-f-]{36})'", c).group(1) for c in calls[4:]}
         self.assertEqual(len(ids), 1)   # one import id for every batch and the publish
+
+    def test_download_time_is_on_the_server_clock(self):
+        import datetime
+        log = []
+        fetched = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=90)
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
+            ci.upload([row(1, 38.9, -77.0)], fetched_at=fetched, run=server(log=log))
+        stage = next(c for c in log if "kova_import.stage" in c)
+        self.assertRegex(stage, r"'2025-12-31T23:58:(29\.9|30)")      # the server's now, less 90 s; not the host's
+
+    def test_publish_binds_the_values_it_read(self):
+        log = []
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
+            ci.upload([row(1, 38.9, -77.0), row(2, 38.9, -77.0)], run=server(["dc_ddot:1"], log=log))
+        self.assertTrue(log[-1].endswith(f", '{fake_digest()}');"))    # p_seen, sent even under 10%
+
+    def test_a_publish_lost_then_refused_may_have_committed(self):
+        answer, seen = server(), []
+
+        def run(sql, token):
+            seen.append(sql)
+            if "publish" in sql:
+                if seen.count(sql) == 1:
+                    raise ci.ConnectionLost("connection reset")
+                raise ci.ImportFailed("ERROR: refused: the session ended")
+            return answer(sql, token)
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch("time.sleep"):
+            with self.assertRaisesRegex(ci.ImportFailed, "may have committed.*camera_publish where import_id"):
+                ci.upload([row(1, 38.9, -77.0)], run=run)
+
+    def test_a_direction_publish_would_refuse_is_refused_first(self):
+        for b in (360, -1, "90", float("nan"), True):
+            with self.assertRaisesRegex(ci.ImportFailed, "direction"):
+                ci.prepared([row(1, 38.9, -77.0, bearing=b)])
+        self.assertEqual(len(ci.prepared([row(1, 38.9, -77.0, bearing=359.9)])[1]), 1)
 
     def test_upload_refuses_a_short_publish(self):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
@@ -710,7 +750,7 @@ class Secrets(unittest.TestCase):
             calls.append(sql)
             if "stage" in sql:
                 raise ci.ImportFailed("ERROR: rows of another source or without id")
-            return "[]"
+            return json.dumps(SERVER_NOW) if "now()" in sql else "[]"
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             with self.assertRaises(ci.ImportFailed):
                 ci.upload([row(1, 38.9, -77.0)], run=run)

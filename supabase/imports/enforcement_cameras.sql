@@ -88,13 +88,15 @@ grant execute on function public.cameras_in_box(double precision,double precisio
 --   delete from public.enforcement_cameras where source = '<source>';
 
 -- Rolling out a change to a source (each step as the importer, inside one session):
---   1. cameras_import.py SOURCE --plan   prints live vs new: how many added, which ids removed,
---      and a 12-character digest of the removed set.
---   2. Check every removed id is meant to go (a held-back kind, a merged duplicate, a camera the
---      publisher dropped). Then cameras_import.py SOURCE --upload, adding --allow-removed=DIGEST
---      when the run removes more than 10% of the live rows. The upload refuses unless its own pull
---      removes exactly the set with that digest, and publish checks under its lock that the rows
---      it deletes are exactly the set the importer reported.
+--   1. cameras_import.py SOURCE --plan   prints live vs new: how many added, each camera removed
+--      and each kept camera changed materially (another kind or limit, a direction gained, lost or
+--      turned over 10 degrees, a move over 10 m) with its values before and after, the renamed
+--      ones, and a 12-character digest of the removed and changed cameras with their values.
+--   2. Check every removed and changed camera. Then cameras_import.py SOURCE --upload, adding
+--      --allow-removed=DIGEST when the run removes and changes more than 10% of the live rows
+--      together. The upload refuses unless its own pull gives that same digest, and publish
+--      checks under its lock that the cameras it deletes and changes, with their values, are
+--      exactly those the importer read (at any share), so an edit made since is not overwritten.
 --
 -- Import sessions: camera_import_session.sql creates the temporary kova_import schema and
 -- kova_camera_importer login (with an expiry) that cameras_import.py --upload publishes through;

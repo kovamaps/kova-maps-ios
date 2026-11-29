@@ -1206,13 +1206,17 @@ def prepared(rows):
 
 
 def check_rows(source, rows):
-    """Refuses an empty pull or one with missing or repeated ids, before anything is sent."""
+    """Refuses an empty pull, one with missing or repeated ids, or a direction publish would
+    refuse (not a number in [0, 360)), before anything is sent."""
     if not rows:
         raise ImportFailed(f"{source}: no rows; nothing replaced")
     seen, dupes = set(), set()
     for r in rows:
         if not isinstance(r.get("id"), str) or not r["id"].strip():
             raise ImportFailed(f"{source}: a row without id; nothing replaced")
+        b = r.get("travel_bearing")
+        if b is not None and (isinstance(b, bool) or not isinstance(b, (int, float)) or not 0 <= b < 360):
+            raise ImportFailed(f"{source}: {r['id']} has direction {b!r}, not in [0, 360); nothing replaced")
         (dupes if r["id"] in seen else seen).add(r["id"])
     if dupes:
         raise ImportFailed(f"{source}: repeated ids {sorted(dupes)[:5]}; nothing replaced")
@@ -1328,8 +1332,11 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
     those reported here (so nothing published in between is lost unseen), the staged count, the
     rows' source, that each point is a real coordinate and each direction in [0, 360) (the
     source's BOUNDS are applied here, in prepared, not by the server), and that no import of the
-    source downloaded later (fetched_at) has been published. A failed run leaves the table as it
-    was. With plan, nothing is staged."""
+    source downloaded later has been published. The download time is put on the server's clock
+    (its now() less the time since the download), so a host clock that is off cannot reorder
+    imports. A run refused before or by publish leaves the table as it was; if the publish call
+    itself is lost (no answer), the error says so and how to check whether it committed. With
+    plan, nothing is staged."""
     import uuid
     if os.environ.get("KOVA_CAMERA_SOURCE_CACHE"):
         raise ImportFailed("KOVA_CAMERA_SOURCE_CACHE is set: cached downloads are for dry runs only")
@@ -1338,12 +1345,15 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
         source, rows = prepared(rows)    # again, as a guard; main has already reported it
     token = os.environ["KOVA_IMPORT_TOKEN"]
 
+    lost = []      # calls that lost their connection at least once (their outcome may be unknown)
+
     def retried(sql):
         import time
         for i in range(attempts):
             try:
                 return run(sql, token)
             except ConnectionLost:
+                lost.append(sql)
                 if i == attempts - 1:
                     raise
                 time.sleep(2 * (i + 1))
@@ -1391,11 +1401,20 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
         raise ImportFailed(f"{source}: removes {len(removed)} and changes {len(changed)} of {len(live)} live "
                            f"rows; check the lists (--plan) and pass --allow-removed={digest}")
     imp = uuid.uuid4()
-    at = fetched_at.isoformat()
+    age = max(datetime.datetime.now(datetime.timezone.utc) - fetched_at, datetime.timedelta(0))
+    at = (datetime.datetime.fromisoformat(json.loads(retried("select to_json(now());"))) - age).isoformat()
     for i in range(0, len(rows), 500):
         retried(f"select kova_import.stage(:'token', '{imp}', '{source}', '{at}', {_literal(rows[i:i + 500])});")
-    total = int(retried(f"select kova_import.publish(:'token', '{imp}', '{source}', {len(rows)}, "
-                        f"{_literal(removed)}, {repr(approved) if approved else 'null'}, {_literal(changed)});"))
+    call = (f"select kova_import.publish(:'token', '{imp}', '{source}', {len(rows)}, {_literal(removed)}, "
+            f"{repr(approved) if approved else 'null'}, {_literal(changed)}, '{digest}');")
+    try:
+        total = int(retried(call))
+    except ImportFailed as e:
+        if call not in lost:
+            raise
+        raise ImportFailed(f"{source}: publish lost its connection and then failed ({e}); it may have "
+                           f"committed. Before the session ends, check: select * from "
+                           f"kova_import.camera_publish where import_id = '{imp}';") from None
     if total != len(rows):
         raise ImportFailed(f"{source}: published {total} rows, expected {len(rows)}")
     return source, total
