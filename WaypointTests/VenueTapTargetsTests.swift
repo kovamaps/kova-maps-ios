@@ -150,14 +150,21 @@ final class VenueTapTargetsTests: XCTestCase {
         XCTAssertTrue(targets.content.features.isEmpty)
     }
 
-    /// A plan's outline holding two listed venues' centres (a station inside a mall) is only the
-    /// smaller one's.
-    func testAPlanIsTheOutlineOfOneVenue() {
+    /// A mall's footprint holding the station under it (both centres inside) is the mall's: by
+    /// the plan's name, else by size. A station's own small plan is the station's.
+    func testAPlanIsTheOutlineOfTheRightVenue() {
         let station = KnownVenue(name: "WTC PATH", shortName: "PATH", center: brookfield.center, radius: 80, kind: .station)
         let c = brookfield.center
-        let ring = [(-0.002, -0.002), (-0.002, 0.002), (0.002, 0.002), (0.002, -0.002), (-0.002, -0.002)]
-            .map { CLLocationCoordinate2D(latitude: c.latitude + $0.0, longitude: c.longitude + $0.1) }
-        XCTAssertEqual(VenueTapTargets.venue(ofPlan: ring, among: [brookfield, station])?.name, "WTC PATH")
+        func square(_ half: Double) -> [CLLocationCoordinate2D] {
+            let dLat = half / 111_320, dLon = half / (111_320 * cos(c.latitude * .pi / 180))
+            return [(-dLat, -dLon), (-dLat, dLon), (dLat, dLon), (dLat, -dLon), (-dLat, -dLon)]
+                .map { CLLocationCoordinate2D(latitude: c.latitude + $0.0, longitude: c.longitude + $0.1) }
+        }
+        let mallFootprint = square(180)
+        XCTAssertEqual(VenueTapTargets.venue(ofPlan: mallFootprint, named: "Brookfield Place", among: [brookfield, station])?.name, "Brookfield Place")
+        XCTAssertEqual(VenueTapTargets.venue(ofPlan: mallFootprint, named: nil, among: [station, brookfield])?.name, "Brookfield Place")
+        XCTAssertEqual(VenueTapTargets.venue(ofPlan: square(70), named: nil, among: [brookfield, station])?.name, "WTC PATH")
+        XCTAssertEqual(VenueTapTargets.venue(ofPlan: mallFootprint, named: "WTC PATH", among: [brookfield, station])?.name, "WTC PATH")
     }
 
     /// In a dense area the venues on screen come before ones off it, however near the middle.

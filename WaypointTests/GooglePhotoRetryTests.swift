@@ -88,8 +88,11 @@ private final class FakePhotoBackend: @unchecked Sendable {
                 let url = try XCTUnwrap(request.url)
                 let isPlaces = url.host == "places.googleapis.com"
                 if isPlaces {
+                    // The hold is taken before the test hears the request went out, so the test
+                    // may clear it at once without this request missing it.
+                    let hold = lock.withLock { placesHold }
                     placesEntered.fire()
-                    if let hold = lock.withLock({ placesHold }) { await hold.wait() }
+                    if let hold { await hold.wait() }
                 } else if let hook = lock.withLock({ onDownload }) {
                     hook()
                 }
@@ -513,7 +516,8 @@ final class GooglePhotoRetryTests: XCTestCase {
         XCTAssertEqual(backend.places, GooglePhotoFetcher.hostFailureLimit + 1)
     }
 
-    /// After a pause, a card's photos don't all buy addresses at once: one probes, the rest wait.
+    /// After a pause, a card's photos don't all buy addresses at once: one probes, the rest wait
+    /// for it, and load once it shows the host is back.
     func testAfterAPauseOnePhotoProbesWhileTheOthersWait() async {
         let backend = FakePhotoBackend()
         backend.answerDownloads(.fail(URLError(.cannotConnectToHost)))
@@ -528,19 +532,84 @@ final class GooglePhotoRetryTests: XCTestCase {
         let probeURL = photo("probe")
         let probe = Task { await fetcher.load(probeURL) }
         await backend.placesEntered.wait()
-        // While the probe's request is out, the card's other photos ask nothing.
         backend.placesHold = nil
-        for index in 0..<3 {
-            let outcome = await fetcher.load(photo("other\(index)"))
-            XCTAssertTrue(waitsForReconnect(outcome))
-        }
+        // While the probe's request is out, the card's other photos ask nothing: they wait.
+        let others = (0..<3).map { photo("other\($0)") }
+        let waiting = others.map { other in Task { await fetcher.load(other) } }
+        while await fetcher.probeWaitCount < others.count { await Task.yield() }
+        XCTAssertEqual(backend.places, GooglePhotoFetcher.hostFailureLimit, "only the probe's request is out")
         hold.fire()
         let probed = await probe.value
         XCTAssertTrue(isImage(probed))
-        XCTAssertEqual(backend.places, GooglePhotoFetcher.hostFailureLimit + 1)
-        // The host is back: the others load.
-        let other = await fetcher.load(photo("other0"))
-        XCTAssertTrue(isImage(other))
+        // The host is back: the others go ahead.
+        for task in waiting {
+            let outcome = await task.value
+            XCTAssertTrue(isImage(outcome))
+        }
+        XCTAssertEqual(backend.places, GooglePhotoFetcher.hostFailureLimit + 1 + others.count)
+    }
+
+    /// At launch nothing says the host answers: a card's photos opened together on a network that
+    /// blocks it buy `hostFailureLimit` addresses between them, not one each.
+    func testAColdBatchOnABlockedHostSpendsOnlyTheLimit() async {
+        let backend = FakePhotoBackend()
+        backend.answerDownloads(.fail(URLError(.cannotConnectToHost)))
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        let urls = (0..<10).map { photo("cold\($0)") }
+        let tasks = urls.map { url in Task { await fetcher.load(url) } }
+        for task in tasks { _ = await task.value }
+        XCTAssertEqual(backend.places, GooglePhotoFetcher.hostFailureLimit)
+    }
+
+    /// Once a download has worked on this network, photos ask at once, side by side.
+    func testOnceTheHostAnswersPhotosDoNotQueue() async {
+        let backend = FakePhotoBackend()
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        _ = await fetcher.load(photo("first"))
+        let hold = TestSignal()
+        backend.placesHold = hold
+        backend.placesEntered = TestSignal()
+        let a = photo("a"), b = photo("b")
+        let first = Task { await fetcher.load(a) }
+        await backend.placesEntered.wait()
+        backend.placesEntered = TestSignal()
+        let second = Task { await fetcher.load(b) }
+        await backend.placesEntered.wait()
+        hold.fire()
+        let (one, two) = (await first.value, await second.value)
+        XCTAssertTrue(isImage(one))
+        XCTAssertTrue(isImage(two))
+    }
+
+    /// A photo that has used up its asks never becomes the probe, so it can't hold the others up.
+    func testAPhotoOutOfAsksIsNeverTheProbe() async {
+        let backend = FakePhotoBackend()
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        // Two asks whose answers time out (maybe billed): the photo is out of asks.
+        backend.answerPlaces(.fail(URLError(.timedOut)))
+        _ = await fetcher.load(url)
+        backend.advance(GooglePhotoFetcher.placesCooldown + 1)
+        _ = await fetcher.load(url)
+        backend.advance(GooglePhotoFetcher.placesCooldown + 1)
+        do {
+            let outcome = await fetcher.load(url)
+            XCTAssertTrue(isUncertain(outcome))
+        }
+        backend.answerPlaces(.ok(FakePhotoBackend.uriJSON, 200))
+        let other = await fetcher.load(photo("other"))
+        XCTAssertTrue(isImage(other), "nothing is left waiting on the exhausted photo")
+    }
+
+    /// A rest says how long it has left, so the card's late retry comes after it, not before.
+    func testAHostPauseSaysWhenItEnds() async {
+        let backend = FakePhotoBackend()
+        backend.answerDownloads(.fail(URLError(.cannotConnectToHost)))
+        let fetcher = GooglePhotoFetcher(backend.dependencies)
+        for index in 0..<GooglePhotoFetcher.hostFailureLimit { _ = await fetcher.load(photo("p\(index)")) }
+        backend.advance(600)
+        let outcome = await fetcher.load(photo("next"))
+        guard case .retryOnReconnect(let after) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(after, GooglePhotoFetcher.hostPauseLength - 600, accuracy: 1)
     }
 
     func testDownloadsHaveAShortTimeout() async {
@@ -696,16 +765,23 @@ final class GooglePhotoRetryTests: XCTestCase {
     func testAHostThatWontAnswerWaitsForAReconnectOnly() {
         var retry = GooglePhotoRetry()
         retry.show(a)
-        // No quick timer (it would fail the same way): one try once the fetcher's rest is over,
-        // for a phone whose path never drops, then only a reconnect.
-        XCTAssertEqual(retry.finished(.retryOnReconnect, for: retry.ticket, startedAt: 0, reconnects: 0, connected: true), .retryLater)
+        // No quick timer (it would fail the same way): a try once the fetcher's rest is over (by
+        // its own count of what's left: a host pause's half hour, not a card's two minutes), for
+        // a phone whose path never drops; a few at most, then only a reconnect.
+        let pause = GooglePhotoFetcher.hostPauseLength
+        XCTAssertEqual(retry.finished(.retryOnReconnect(after: pause), for: retry.ticket, startedAt: 0, reconnects: 0, connected: true),
+                       .retryLater(seconds: pause + GooglePhotoRetry.lateMargin))
         XCTAssertTrue(retry.isWaiting)
-        XCTAssertEqual(retry.finished(.retryOnReconnect, for: retry.ticket, startedAt: 0, reconnects: 0, connected: true), .none)
+        for _ in 1..<GooglePhotoRetry.lateRetryCap {
+            XCTAssertEqual(retry.finished(.retryOnReconnect(after: 10), for: retry.ticket, startedAt: 0, reconnects: 0, connected: true),
+                           .retryLater(seconds: 10 + GooglePhotoRetry.lateMargin))
+        }
+        XCTAssertEqual(retry.finished(.retryOnReconnect(after: 10), for: retry.ticket, startedAt: 0, reconnects: 0, connected: true), .none)
         XCTAssertTrue(retry.isWaiting)
         XCTAssertEqual(retry.reconnected(reconnects: 1, connected: true), .retryNow)
         // A reconnect during the load counts too.
         retry.show(b)
-        XCTAssertEqual(retry.finished(.retryOnReconnect, for: retry.ticket, startedAt: 2, reconnects: 3, connected: true), .retryNow)
+        XCTAssertEqual(retry.finished(.retryOnReconnect(after: 120), for: retry.ticket, startedAt: 2, reconnects: 3, connected: true), .retryNow)
     }
 
     func testATimerSetBeforeAReconnectDoesNotFireEarly() {

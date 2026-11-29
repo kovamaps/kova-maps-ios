@@ -55,7 +55,7 @@ struct GooglePhotoImage<Content: View>: View {
         case .retryNow: attempt += 1
         case .retryAfterDelay, .retryLater:
             let timer = retry.timer
-            let wait = effect == .retryLater ? GooglePhotoRetry.laterDelay : GooglePhotoRetry.delay
+            let wait: Duration = if case .retryLater(let seconds) = effect { .seconds(seconds) } else { GooglePhotoRetry.delay }
             Task { @MainActor in
                 try? await Task.sleep(for: wait)
                 // Only the timer last set for this photo: one set before a reconnect's retry
@@ -110,9 +110,10 @@ struct GooglePhotoImage<Content: View>: View {
 struct GooglePhotoRetry: Equatable {
     enum Effect: Equatable {
         case none, retryNow, retryAfterDelay
-        /// Once, after the fetcher's rest (`GooglePhotoFetcher.placesCooldown`) has had time to
-        /// end: for a photo waiting on a reconnect that never comes (the path never dropped).
-        case retryLater
+        /// After the fetcher's rest has ended (`seconds`, its time left and a margin): for a
+        /// photo waiting on a reconnect that never comes (the path never dropped). At most
+        /// `lateRetryCap` times a photo.
+        case retryLater(seconds: TimeInterval)
     }
 
     /// Which photo, and which showing of it, a load or timer belongs to.
@@ -126,7 +127,11 @@ struct GooglePhotoRetry: Equatable {
     /// one off. Past it, the photo waits for a reconnect.
     static let delayedRetryCap = 2
     static let delay: Duration = .seconds(3)
-    static let laterDelay: Duration = .seconds(GooglePhotoFetcher.placesCooldown + 5)
+    /// Late retries for one photo (`Effect.retryLater`): each is free until the rest ends, and a
+    /// rest that ends costs at most one probe for every photo at once.
+    static let lateRetryCap = 3
+    /// Added to the fetcher's time left, so the retry lands after the rest, not on its edge.
+    static let lateMargin: TimeInterval = 5
 
     private(set) var ticket = Ticket(url: nil, generation: 0)
     /// `NetworkMonitor.reconnects` when the failed load started; nil while nothing waits.
@@ -135,8 +140,8 @@ struct GooglePhotoRetry: Equatable {
         didSet { timer += 1 }
     }
     private(set) var delayedRetries = 0
-    /// Whether the one `retryLater` has been used for this photo.
-    private(set) var retriedLater = false
+    /// `retryLater`s used for this photo (`lateRetryCap`).
+    private(set) var lateRetries = 0
     /// The delayed retry that may go off: bumped by every later failure, reconnect or retry.
     private(set) var timer = 0
 
@@ -164,11 +169,12 @@ struct GooglePhotoRetry: Equatable {
     mutating func finished(_ outcome: GooglePhotoLoader.Outcome, for loaded: Ticket, cancelled: Bool = false,
                            startedAt: Int, reconnects: Int, connected: Bool) -> Effect {
         guard !cancelled, isCurrent(loaded) else { return .none }
-        let onReconnectOnly: Bool
+        let restLeft: TimeInterval?
         switch outcome {
-        case .retryable: onReconnectOnly = false
-        // The image host isn't answering: a timer would only fail again. A reconnect may fix it.
-        case .retryOnReconnect: onReconnectOnly = true
+        case .retryable: restLeft = nil
+        // The image host isn't answering: a quick timer would only fail again. A reconnect may
+        // fix it, or the rest ending.
+        case .retryOnReconnect(let after): restLeft = after
         default:
             waitingSince = nil
             return .none
@@ -178,10 +184,10 @@ struct GooglePhotoRetry: Equatable {
             return .retryNow
         }
         waitingSince = startedAt
-        if onReconnectOnly {
-            guard connected, !retriedLater else { return .none }
-            retriedLater = true
-            return .retryLater
+        if let restLeft {
+            guard connected, lateRetries < Self.lateRetryCap else { return .none }
+            lateRetries += 1
+            return .retryLater(seconds: max(restLeft, 0) + Self.lateMargin)
         }
         if connected, delayedRetries < Self.delayedRetryCap {
             delayedRetries += 1

@@ -221,6 +221,19 @@ final class IndoorPlanLayersTests: XCTestCase {
         XCTAssertNil(IndoorPlanLayers.unitPlace(in: properties, level: nil))
     }
 
+    /// A store mapped on two floors stands in each floor's own unit: the upstairs unit opens it
+    /// upstairs even though a smaller unit holds it downstairs.
+    func testAStoreOnTwoFloorsOpensFromEachFloorsUnit() {
+        let small = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
+        let big = unit(2, south: 40, west: -73, size: 0.0004, levels: [1])
+        var store = place("Nordstrom", .shop, at: 40.0001, -72.9999, level: 0)
+        store.additionalLevels = [1]
+        let content = IndoorPlanLayers.content(features: [small, big], pois: [store], isAirport: false, isDark: false, key: "k", prefix: "p")
+        XCTAssertEqual(IndoorPlanLayers.unitPlace(in: shape(content, 1)?.properties ?? [:], level: 0), "Nordstrom")
+        XCTAssertEqual(IndoorPlanLayers.unitPlace(in: shape(content, 2)?.properties ?? [:], level: 1), "Nordstrom")
+        XCTAssertNil(IndoorPlanLayers.unitPlace(in: shape(content, 2)?.properties ?? [:], level: 0))
+    }
+
     func testAStoreBeatsARestroomPinForItsUnitsTint() {
         let room = unit(1, south: 40, west: -73, size: 0.0002, levels: [0])
         let (_, primary) = IndoorPlanLayers.placesInUnits(

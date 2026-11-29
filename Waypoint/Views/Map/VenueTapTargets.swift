@@ -129,18 +129,30 @@ final class VenueTapTargets {
     /// it; a plan of no listed venue gets a target of its own, from afar.
     func planShown(_ ring: Ring?, name: String?, venues: [KnownVenue]) {
         if let ring, ring.count >= 4 {
-            plan = (Self.venue(ofPlan: ring, among: venues).map(Self.key(of:)), ring, name)
+            plan = (Self.venue(ofPlan: ring, named: name, among: venues).map(Self.key(of:)), ring, name)
         } else {
             plan = nil
         }
         rebuild()
     }
 
-    /// The venue a plan's outline is of: the smallest listed venue (not an airport) whose centre
-    /// it holds, as `KnownVenue.at` picks one. Pure, for tests.
-    nonisolated static func venue(ofPlan ring: Ring, among venues: [KnownVenue]) -> KnownVenue? {
+    /// The venue a plan's outline is of, among the listed venues (not airports) whose centre it
+    /// holds: the one the plan is named for, else the one whose size is nearest the outline's.
+    /// Never simply the smallest: a mall's footprint holds the station under it, and is the
+    /// mall's. Pure, for tests.
+    nonisolated static func venue(ofPlan ring: Ring, named name: String?, among venues: [KnownVenue]) -> KnownVenue? {
         guard ring.count >= 4 else { return nil }
-        return venues.filter { !$0.isAirport && IndoorViewModel.contains(ring, $0.center) }.min { $0.radius < $1.radius }
+        let holding = venues.filter { !$0.isAirport && IndoorViewModel.contains(ring, $0.center) }
+        func plain(_ text: String) -> String {
+            text.lowercased().folding(options: .diacriticInsensitive, locale: nil).filter { $0.isLetter || $0.isNumber }
+        }
+        if let name, !plain(name).isEmpty,
+           let named = holding.first(where: { plain($0.name) == plain(name) || plain($0.shortName) == plain(name) }) {
+            return named
+        }
+        // The outline's size as a disc's radius, against each venue's listed radius.
+        let radius = (IndoorViewModel.area(of: ring) / .pi).squareRoot()
+        return holding.min { abs(log(max($0.radius, 1) / max(radius, 1))) < abs(log(max($1.radius, 1) / max(radius, 1))) }
     }
 
     private func rebuild() {

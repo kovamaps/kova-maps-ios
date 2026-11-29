@@ -485,6 +485,11 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
                   !Set(poi.floors).isDisjoint(with: feature.levels) else { return false }
             return IndoorViewModel.contains(feature.coordinates, point)
         }
+
+        /// Whether the place stands in this unit on `level` (one of both their floors).
+        func holds(_ poi: IndoorPOI, on level: Double) -> Bool {
+            poi.floors.contains(level) && feature.levels.contains(level) && holds(poi)
+        }
     }
 
     /// Which unit each place stands in (the smallest holding it on one of its floors), and each
@@ -512,16 +517,25 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
 
     /// A unit's own place on each of its floors: a unit mapped across two floors (an anchor
     /// store's, a double-height hall) can hold one store downstairs and another up, and a tap
-    /// on the floor shown opens only that floor's.
-    static func placesByFloor(_ units: [Unit], pois: [IndoorPOI], unitOf: [String: Int]) -> [Int: [Double: IndoorPOI]] {
-        var members: [Int: [IndoorPOI]] = [:]
-        for poi in pois { if let index = unitOf[poi.id] { members[index, default: []].append(poi) } }
+    /// on the floor shown opens only that floor's. A place on several floors is matched floor by
+    /// floor to the smallest unit holding it on that floor, so a store mapped on two floors
+    /// stands in each floor's own unit, not only the one picked for its tier (`placesInUnits`).
+    static func placesByFloor(_ units: [Unit], pois: [IndoorPOI]) -> [Int: [Double: IndoorPOI]] {
+        var members: [Int: [Double: [IndoorPOI]]] = [:]
+        for poi in pois where poi.category != .gate && !poi.floors.isEmpty && !poi.floorIsGuess {
+            for level in Set(poi.floors) {
+                var best: Int?
+                for (index, unit) in units.enumerated()
+                where unit.feature.levels.contains(level) && unit.holds(poi, on: level) {
+                    if best.map({ unit.area < units[$0].area }) ?? true { best = index }
+                }
+                if let best { members[best, default: [:]][level, default: []].append(poi) }
+            }
+        }
         var result: [Int: [Double: IndoorPOI]] = [:]
-        for (index, inside) in members {
-            let unit = units[index].feature
-            for level in unit.levels {
-                let here = inside.filter { $0.floors.contains(level) }
-                if let own = ownPlace(of: unit, among: here) { result[index, default: [:]][level] = own }
+        for (index, byLevel) in members {
+            for (level, here) in byLevel {
+                if let own = ownPlace(of: units[index].feature, among: here) { result[index, default: [:]][level] = own }
             }
         }
         return result
@@ -572,7 +586,7 @@ struct IndoorPlanLayers: MapboxMaps.MapContent {
         // The place each unit is on each of its floors, so a tap on a unit opens the place on
         // the floor shown (`unitPlace`).
         var placeOfUnit: [Int64: [Double: String]] = [:]
-        for (index, byFloor) in placesByFloor(units, pois: pois, unitOf: unitOf) {
+        for (index, byFloor) in placesByFloor(units, pois: pois) {
             placeOfUnit[units[index].feature.id] = byFloor.mapValues(\.id)
         }
         var shapes: [Feature] = []

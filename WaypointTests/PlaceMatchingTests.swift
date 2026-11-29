@@ -153,4 +153,44 @@ final class PlaceMatchingTests: XCTestCase {
         XCTAssertTrue(GooglePlacesService.knownNoMatch(key, now: now.addingTimeInterval(3600)))
         XCTAssertFalse(GooglePlacesService.knownNoMatch(key, now: now.addingTimeInterval(GooglePlacesService.noMatchLifetime + 1)))
     }
+
+    /// Two asks for the same place while its lookup is out pay for one.
+    func testConcurrentLookupsOfOnePlaceShareOneRequest() async throws {
+        let lookups = GooglePlacesService.InFlight<Int>()
+        let calls = CallCount()
+        let gate = AsyncGate()
+        async let first = lookups.run("k") { await calls.bump(); await gate.wait(); return 7 }
+        while await calls.value == 0 { await Task.yield() }
+        async let second = lookups.run("k") { await calls.bump(); return 8 }
+        // The second caller has joined before the first finishes.
+        while lookups.callers("k") < 2 { await Task.yield() }
+        await gate.open()
+        let (a, b) = try await (first, second)
+        XCTAssertEqual(a, 7)
+        XCTAssertEqual(b, 7)
+        let count = await calls.value
+        XCTAssertEqual(count, 1)
+        // Once it's done, a new ask runs again (the cache or the remembered miss answers first).
+        let again = try await lookups.run("k") { await calls.bump(); return 9 }
+        XCTAssertEqual(again, 9)
+    }
+}
+
+private actor CallCount {
+    private(set) var value = 0
+    func bump() { value += 1 }
+}
+
+private actor AsyncGate {
+    private var isOpen = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func open() {
+        isOpen = true
+        waiters.forEach { $0.resume() }
+        waiters = []
+    }
 }

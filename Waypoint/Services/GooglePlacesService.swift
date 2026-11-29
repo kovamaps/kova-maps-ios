@@ -95,7 +95,18 @@ struct GooglePlacesService {
         }
         // Already paid to learn Google has nothing that matches here: reopening asks nothing.
         if Self.knownNoMatch(key) { throw GooglePlacesError.noMatch }
+        // The same card asked for twice at once (a tap and a prefetch, a card reopened while its
+        // lookup is out): one billed Text Search and Details between them.
+        return try await Self.lookups.run(key) { [self] in
+            try await lookUp(name: name, coordinate: coordinate, key: key)
+        }
+    }
 
+    /// Lookups out now, by `DetailsCache.lookupKey`.
+    static let lookups = InFlight<DetailedPlace>()
+
+    /// The billed half of `details(name:coordinate:)`.
+    private func lookUp(name: String, coordinate: CLLocationCoordinate2D, key: String) async throws -> DetailedPlace {
         var request = URLRequest(url: URL(string: "https://places.googleapis.com/v1/places:searchText")!)
         request.httpMethod = "POST"
         request.setValue(apiKey, forHTTPHeaderField: "X-Goog-Api-Key")
@@ -129,6 +140,29 @@ struct GooglePlacesService {
         }
         await DetailsCache.store(place, forKey: key)
         return place
+    }
+
+    /// One piece of work per key at a time: callers asking while it runs share its answer, and
+    /// none of them cancels it for the others.
+    final class InFlight<Value: Sendable>: Sendable {
+        private let running = Mutex<[String: (task: Task<Value, any Error>, callers: Int)]>([:])
+
+        /// Callers sharing the work running for `key` (tests).
+        func callers(_ key: String) -> Int { running.withLock { $0[key]?.callers ?? 0 } }
+
+        func run(_ key: String, _ work: @escaping @Sendable () async throws -> Value) async throws -> Value {
+            let task = running.withLock { running in
+                if let entry = running[key] {
+                    running[key]?.callers += 1
+                    return entry.task
+                }
+                let task = Task { try await work() }
+                running[key] = (task, 1)
+                return task
+            }
+            defer { running.withLock { if $0[key]?.task == task { $0[key] = nil } } }
+            return try await task.value
+        }
     }
 
     /// Lookups that found no matching place, this session: each cost a Text Search (and maybe a
