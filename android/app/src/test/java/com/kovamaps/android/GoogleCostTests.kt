@@ -592,21 +592,23 @@ class GoogleCostTests {
         val guard = com.kovamaps.android.ui.map.AutocompleteGuard()
         val box = kotlinx.coroutines.flow.MutableStateFlow("")
         val runner = com.kovamaps.android.ui.map.AutocompleteRunner<String>(scope, guard,
-            fetch = { text -> asked += text; kotlinx.coroutines.delay(300); listOf("$text!") },
+            fetch = { text -> asked += text; kotlinx.coroutines.delay(1_000); listOf("$text!") },
             publish = { shown = it })
         val watching = runner.start(box)
         fun type(text: String) { guard.setByUser(); box.value = text }
         type("Coffee"); scope.advanceTimeBy(230)
         assertEquals(listOf("Coffee"), asked)
-        // Typed away and back within the pause while that request is on its way: it is left to finish.
+        // Typed away and back within the pause while that request is on its way (it takes a second):
+        // the debounced "Coffee" arrives with the request still running, which is left to finish.
         type("Coffees"); scope.advanceTimeBy(100); type("Coffee"); scope.advanceTimeBy(230)
-        scope.advanceTimeBy(500)
+        assertTrue(shown.isEmpty())
+        scope.advanceTimeBy(1_000)
         assertEquals(listOf("Coffee"), asked)
         assertEquals(listOf("Coffee!"), shown)
         // Other text cancels it and asks for that instead.
         type("Tea"); scope.advanceTimeBy(230)
         type("Teas"); scope.advanceTimeBy(230)
-        scope.advanceTimeBy(500)
+        scope.advanceTimeBy(1_100)
         assertEquals(listOf("Coffee", "Tea", "Teas"), asked)
         assertEquals(listOf("Teas!"), shown)
         // A search submitted meanwhile: the request for what was typed is dropped, the app's own
@@ -619,8 +621,22 @@ class GoogleCostTests {
         // A reply that lands after the app answered the box is dropped too.
         type("Pie"); scope.advanceTimeBy(230)
         guard.setByApp("Pie")
-        scope.advanceTimeBy(500)
+        scope.advanceTimeBy(1_100)
         assertTrue(shown.isEmpty())
+        // Pressing Enter while "Pie" was on its way, then retyping it: that request's reply would be
+        // dropped, so the retyped text is asked again rather than left with nothing.
+        type("Pies"); scope.advanceTimeBy(230)
+        guard.setByApp("Pies")
+        type("Pie"); scope.advanceTimeBy(50); type("Pies"); scope.advanceTimeBy(230)
+        scope.advanceTimeBy(1_100)
+        assertEquals("Pies", asked.last())
+        assertEquals(2, asked.count { it == "Pies" })
+        assertEquals(listOf("Pies!"), shown)
+        // Clearing the box drops a reply on its way.
+        type("Jam"); scope.advanceTimeBy(230)
+        guard.dropPending()
+        scope.advanceTimeBy(1_100)
+        assertEquals(listOf("Pies!"), shown)
         watching.cancel()
     }
 

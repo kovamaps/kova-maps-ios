@@ -24,6 +24,9 @@ class AutocompleteGuard {
     /** The app set [text] itself. */
     @Synchronized fun setByApp(text: String) { generation++; quiet = text; asked = null }
 
+    /** The box was answered another way (cleared, a category picked): a reply on its way is dropped. */
+    @Synchronized fun dropPending() { generation++; asked = null }
+
     /** The person typed. */
     @Synchronized fun setByUser() { quiet = null }
 
@@ -53,7 +56,8 @@ class AutocompleteGuard {
 /**
  * The search box's autocomplete: asks once typing pauses for [debounceMs], through [guard].
  * A request already on its way for the same text is left to finish (cancelling it would pay
- * for it twice); one for other text is cancelled.
+ * for it twice), as long as its reply would still be shown; one for other text is cancelled.
+ * Runs on one thread ([scope] is the view model's main-thread scope): its fields are not locked.
  */
 class AutocompleteRunner<S>(
     private val scope: CoroutineScope,
@@ -64,6 +68,7 @@ class AutocompleteRunner<S>(
 ) {
     private var job: Job? = null
     private var inFlight: String? = null
+    private var inFlightToken = 0
 
     @OptIn(FlowPreview::class)
     fun start(queries: Flow<String>): Job = scope.launch {
@@ -71,12 +76,16 @@ class AutocompleteRunner<S>(
     }
 
     private fun onText(text: String) {
-        if (text == inFlight && job?.isActive == true) return
+        // Still on its way, and its reply still wanted: leave it.
+        if (text == inFlight && job?.isActive == true && guard.isCurrent(inFlightToken)) return
         job?.cancel()
+        // A request whose reply would be dropped no longer stands for this text.
+        if (inFlight != null && !guard.isCurrent(inFlightToken)) guard.failed(inFlight!!)
         inFlight = null
         val token = guard.begin(text) ?: run { publish(emptyList()); return }
         if (token == AutocompleteGuard.SHOWING) return
         inFlight = text
+        inFlightToken = token
         job = scope.launch {
             try {
                 val found = fetch(text)

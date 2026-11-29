@@ -211,7 +211,11 @@ class RemoteConfigService(
             staleTries++
             true
         }
-        if (go) scope.launch { refresh(force = true) }
+        if (go) scope.launch {
+            // Nothing went out (another refresh was running, or no Tower is set up): the attempt
+            // isn't spent, so the backoff doesn't grow without a request.
+            if (!refresh(force = true)) synchronized(staleLock) { staleTries = maxOf(0, staleTries - 1); staleRetryAt = 0L }
+        }
     }
 
     private val staleLock = Any()
@@ -229,14 +233,15 @@ class RemoteConfigService(
      * Refreshes unless it did so in the last 30 seconds; [force] skips that throttle. Config and
      * messages are fetched side by side and fail on their own.
      */
-    suspend fun refresh(force: Boolean = false) {
-        if (!transport.isConfigured) return
-        if (!fetching.tryLock()) return
+    /** True when a fetch went out; false when it was skipped (throttled, already running, no Tower). */
+    suspend fun refresh(force: Boolean = false): Boolean {
+        if (!transport.isConfigured) return false
+        if (!fetching.tryLock()) return false
         try {
             synchronized(throttleLock) {
                 val now = elapsedMillis()
                 val last = lastFetch
-                if (!force && last != null && now - last < THROTTLE_MILLIS) return
+                if (!force && last != null && now - last < THROTTLE_MILLIS) return false
                 lastFetch = now
             }
             watchAccount()
@@ -250,6 +255,7 @@ class RemoteConfigService(
                 }
                 launch { fetchMessages() }
             }
+            return true
         } finally {
             _refreshing.value = false
             fetching.unlock()

@@ -340,6 +340,12 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         _suggestions.value = emptyList()
     }
 
+    /** The box was cleared or answered by a category: a reply still on its way must not show. */
+    private fun dropSuggestions() {
+        autocompleteGuard.dropPending()
+        _suggestions.value = emptyList()
+    }
+
     private fun setQueryQuietly(text: String) {
         autocompleteGuard.setByApp(text)
         clearSuggestions()
@@ -367,7 +373,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val here = searchCenter
         _activeCategory.value = category
         _query.value = ""
-        clearSuggestions()
+        dropSuggestions()
         runSearch {
             if (here != null) places.searchNearby(category.types, here, radiusMeters = 3_000.0, maxResults = 15, primaryTypesOnly = true)
             else places.searchText(category.title, null)
@@ -396,7 +402,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSearch() {
         searchJob?.cancel()
         _query.value = ""
-        clearSuggestions()
+        dropSuggestions()
         _results.value = emptyList()
         _activeCategory.value = null
         _searchError.value = null
