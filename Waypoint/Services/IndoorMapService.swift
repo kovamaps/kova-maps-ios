@@ -29,6 +29,9 @@ actor IndoorMapService {
     /// Failed attempts to add an airport's surroundings to a cell; after two, the indoor plan
     /// alone is accepted for this session rather than asking a busy Overpass on every pan.
     private var landsideFailures: [Cell: Int] = [:]
+    /// After a failed upgrade, when the next may start (`retryDelay`): a pan straight after a
+    /// failure doesn't ask Overpass again at once and use up the second attempt.
+    private var landsideRetryAfter: [Cell: Date] = [:]
 
     /// What a cell's one running operation does. Every fetch of a cell goes through one, so two
     /// answers never race into memory and disk: the operation commits its winner once.
@@ -61,7 +64,11 @@ actor IndoorMapService {
 
     /// A fetched cell, and whether it answers the landside query (Overpass asked with it) rather
     /// than coming from a CDN copy that may predate it.
-    private struct Fetched { let features: [IndoorFeature]; let hasLandside: Bool; let data: Data }
+    private struct Fetched {
+        let features: [IndoorFeature]; let hasLandside: Bool; let data: Data
+        /// Pages' copy of a cell R2 didn't carry (`Stored.fromPages`).
+        var fromPages = false
+    }
     /// What a full fetch came to: an answer to commit, a Pages copy already landed, or nothing.
     private enum Outcome { case answer(Fetched), provisionalLanded, nothing }
     /// Bumped each time a cell's contents change, so a neighbourhood worked out from them is
@@ -95,20 +102,33 @@ actor IndoorMapService {
     /// R2 failed, or lost to the Pages hedge: until then Pages is asked alongside R2 at once, and
     /// a neighbour takes the Pages copy without holding its slot for R2.
     private var r2SlowUntil: Date?
+    /// Bumped each time R2 is marked slow. An answer clears the mark only when its request started
+    /// after it: a 404 that was already under way when another cell's request failed says nothing
+    /// about R2 since, so overlapping answers leave the same mark whatever order they land in.
+    private var r2SlowGeneration = 0
     /// The manifest (by its save time) an empty copy was last fetched against: a manifest that
     /// lists the cell as having something asks again once per manifest, not every visit.
     private var emptyCheckedAgainst: [Cell: Date] = [:]
     /// Neighbour requests running, across every load, and those queued for a slot.
     private var neighbourRequests = 0
-    private var slotQueue: [(id: UUID, resume: CheckedContinuation<Bool, Never>)] = []
+    private var slotQueue: [(id: UUID, operation: UUID?, resume: CheckedContinuation<Bool, Never>)] = []
     /// Cells drawn from a Pages copy while R2 is still asked: not saved yet, and dropped if R2
     /// turns out to have no such cell.
     /// Each provisional copy and the operation that drew it.
     private var provisionalOwners: [Cell: UUID?] = [:]
     private var provisionalCells: Set<Cell> { Set(provisionalOwners.keys) }
+    /// The Pages copy each provisional cell draws, so it can still be saved (as a stand-in) once
+    /// its own operation is gone and the next one gets no CDN answer.
+    private var standIns: [Cell: Stored] = [:]
     /// Cells whose copy is a Pages one (provisional, or a landside upgrade of one): it keeps R2's
     /// retry deadline rather than being stamped fresh.
     private var pagesSourced: Set<Cell> = []
+    /// Cells whose (final) copy is Pages' because R2 didn't carry them, saved as such: once R2's
+    /// list names the cell, R2's copy is fetched rather than the Pages one kept for its 14 days.
+    private var pagesFinal: Set<Cell> = []
+    /// The manifest a Pages-final copy was last fetched against (as `emptyCheckedAgainst`): R2's
+    /// edge may 404 for a while after the list names a cell, so it is asked once per manifest.
+    private var pagesCheckedAgainst: [Cell: Date] = [:]
     /// Called with cells a refreshed manifest now answers differently, so the map asks again.
     private var retry: (@Sendable (Set<Cell>) -> Void)?
     /// Cells the manifest was asked about since it was last refreshed, and what it said.
@@ -175,6 +195,11 @@ actor IndoorMapService {
         if cache[cell]?.isEmpty == true, manifestNowLists(cell) {
             return indexRecheckAt[cell] != nil ? .recheck : .download
         }
+        // Pages' copy, taken because R2 lacked the cell, while R2's list now names it.
+        if pagesFinal.contains(cell), manifestEntry(cell) == .listed, let stamp = manifestSavedAt,
+           pagesCheckedAgainst[cell] != stamp {
+            return .download
+        }
         return nil
     }
 
@@ -208,6 +233,7 @@ actor IndoorMapService {
         expiresAt[cell] = stored.expires
         // A saved Pages stand-in keeps that origin across launches: an upgrade of it stays stale.
         if stored.provisional { pagesSourced.insert(cell) } else { pagesSourced.remove(cell) }
+        if stored.fromPages, !stored.provisional { pagesFinal.insert(cell) } else { pagesFinal.remove(cell) }
     }
 
     private func remember(_ features: [IndoorFeature], for cell: Cell, askedForLandside: Bool, source: Source?) {
@@ -219,6 +245,7 @@ actor IndoorMapService {
         cdnRetryAfter[cell] = nil
         failureCounts[cell] = nil
         provisionalOwners[cell] = nil
+        standIns[cell] = nil
         revisionCounter += 1
         revisions[cell] = revisionCounter
         changed?()
@@ -231,17 +258,27 @@ actor IndoorMapService {
     /// the cell's own operation (`owns`).
     /// `expires`: when it goes stale (14 days from now unless given). `retryAt`: a retry already
     /// owed that stays owed. `provisional`: a Pages stand-in for R2's copy, saved as such.
+    /// `fromPages`: Pages' final copy of a cell R2 lacked, saved as such (`pagesFinal`).
     @discardableResult
     private func commit(_ data: Data, features: [IndoorFeature], answersLandside: Bool, for cell: Cell,
-                        expires: Date? = nil, retryAt: Date? = nil, provisional: Bool = false) -> Bool {
+                        expires: Date? = nil, retryAt: Date? = nil, provisional: Bool = false,
+                        fromPages: Bool = false) -> Bool {
         guard owns(cell) else { return false }
         let expires = expires ?? Self.now().addingTimeInterval(Self.downloadLifetime)
-        let saved = Self.save(data, for: cell, answersLandside: answersLandside, expires: expires, provisional: provisional)
+        let fromPages = fromPages && !provisional
+        let saved = Self.save(data, for: cell, answersLandside: answersLandside, expires: expires, provisional: provisional,
+                              fromPages: fromPages)
         remember(features, for: cell, askedForLandside: answersLandside, source: saved ? .snapshot : .data(data))
         expiresAt[cell] = expires
         retryAfter[cell] = retryAt
         if provisional { pagesSourced.insert(cell) } else { pagesSourced.remove(cell) }
         if features.isEmpty, let stamp = manifestSavedAt { emptyCheckedAgainst[cell] = stamp }
+        if fromPages {
+            pagesFinal.insert(cell)
+            if let stamp = manifestSavedAt { pagesCheckedAgainst[cell] = stamp }
+        } else {
+            pagesFinal.remove(cell)
+        }
         return true
     }
 
@@ -251,6 +288,7 @@ actor IndoorMapService {
         guard owns(cell), cache[cell] == nil || provisionalCells.contains(cell) else { return }
         remember(stored.features, for: cell, askedForLandside: stored.answersLandside, source: .data(stored.data))
         provisionalOwners[cell] = .some(Self.currentOperation)
+        standIns[cell] = stored
     }
 
     /// The final answer, when it is a Pages copy (R2 didn't answer in time): saved already stale,
@@ -267,10 +305,12 @@ actor IndoorMapService {
     private func dropProvisional(_ cell: Cell) {
         guard owns(cell), let owner = provisionalOwners[cell], owner == nil || owner == Self.currentOperation else { return }
         provisionalOwners[cell] = nil
+        standIns[cell] = nil
         cache[cell] = nil
         sources[cell] = nil
         landsideCells.remove(cell)
         pagesSourced.remove(cell)
+        pagesFinal.remove(cell)
         revisionCounter += 1
         revisions[cell] = revisionCounter
         changed?()
@@ -291,7 +331,8 @@ actor IndoorMapService {
             if cache[cell] != nil, !provisionalCells.contains(cell) { return false }
             return commitProvisional(stored, for: cell)
         }
-        return commit(stored.data, features: stored.features, answersLandside: stored.answersLandside, for: cell)
+        return commit(stored.data, features: stored.features, answersLandside: stored.answersLandside, for: cell,
+                      fromPages: stored.fromPages)
     }
 
     /// An attempt that got no answer (not one that was cancelled): with a copy drawn, it stays
@@ -435,14 +476,27 @@ actor IndoorMapService {
         if neighbourRequests < Self.neighbourRequestLimit { neighbourRequests += 1; return true }
         let id = UUID()
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { slotQueue.append((id, $0)) }
+            await withCheckedContinuation { slotQueue.append((id, Self.currentOperation, $0)) }
         } onCancel: {
             Task { await self.dropSlotWaiter(id) }
         }
     }
 
     private func releaseNeighbourSlot() {
-        if slotQueue.isEmpty { neighbourRequests -= 1 } else { slotQueue.removeFirst().resume.resume(returning: true) }
+        // Over the limit (a promoted cell went ahead): the slot isn't handed on.
+        if slotQueue.isEmpty || neighbourRequests > Self.neighbourRequestLimit {
+            neighbourRequests -= 1
+        } else {
+            slotQueue.removeFirst().resume.resume(returning: true)
+        }
+    }
+
+    /// The camera moved onto a neighbour whose operation still waits for a slot: it goes ahead at
+    /// once (over the limit), rather than the camera's cell queueing behind the other neighbours.
+    private func promoteQueuedNeighbour(_ operation: UUID) {
+        guard let index = slotQueue.firstIndex(where: { $0.operation == operation }) else { return }
+        neighbourRequests += 1
+        slotQueue.remove(at: index).resume.resume(returning: true)
     }
 
     private func dropSlotWaiter(_ id: UUID) {
@@ -465,7 +519,9 @@ actor IndoorMapService {
                 // Nothing drawn and a recent failure: backing off. Nowhere to ask: a stale copy stays.
                 if cache[cell] == nil, cdnBackingOff(cell) { continue }
                 if unpublishedIsKnown(cell) { continue }
-                if cache[cell] != nil, due == nil { continue }   // a provisional copy waits out its retry
+                // A saved stand-in waits out its retry. One only drawn, its operation gone (abandoned,
+                // orphaned), has no retry owed: it is asked again here, or it would never be replaced.
+                if cache[cell] != nil, due == nil, !provisionalCells.contains(cell) { continue }
             }
             joins.append((cell, start(.neighbour, for: cell) { await $0.fetchNeighbour(cell) }))
         }
@@ -476,7 +532,12 @@ actor IndoorMapService {
 
     private func fetchNeighbour(_ cell: Cell) async {
         if refreshDue(cell) == .recheck { await recheckEmptyCell(cell, limited: true); return }
-        if manifestEntry(cell) == .empty { return }   // R2 carries it, empty: nothing to draw
+        if manifestEntry(cell) == .empty {
+            // R2 carries it, empty: nothing to draw. Recorded (as an empty download), so the next
+            // settle doesn't start the cell again; a list that later names it asks again.
+            commit(Self.emptyCellData, features: [], answersLandside: true, for: cell)
+            return
+        }
         let skipR2 = r2MissIsKnown(cell) || manifestEntry(cell) == .absent
         switch await fetchPublished(cell, limited: true, skipR2: skipR2, early: { self.drawProvisional($0, for: cell) }) {
         case .hit(let stored):
@@ -485,6 +546,8 @@ actor IndoorMapService {
             noteUnpublished(cell)
             dropProvisional(cell)
         case .failed:
+            // No answer: an orphaned stand-in on screen is saved as one (R2 still owed), not dropped.
+            if provisionalCells.contains(cell), let standIn = standIns[cell], commitProvisional(standIn, for: cell) { return }
             dropProvisional(cell)
             noteFailure(cell, cdnOnly: true)
         }
@@ -507,7 +570,8 @@ actor IndoorMapService {
         switch answer {
         case .hit(let stored) where !stored.features.isEmpty:
             Self.clearEmptyCellCheck(cell)
-            commit(stored.data, features: stored.features, answersLandside: stored.answersLandside, for: cell)
+            commit(stored.data, features: stored.features, answersLandside: stored.answersLandside, for: cell,
+                   fromPages: stored.fromPages)
         case .hit, .missing:
             Self.markEmptyCellChecked(cell)
             indexRecheckAt[cell] = Self.now().addingTimeInterval(Self.emptyCellRecheckInterval)
@@ -533,6 +597,7 @@ actor IndoorMapService {
             // Another operation on this cell: its outcome is this one's when it asked for as much
             // (the airport's surroundings, or just the indoor plan this one wants too).
             if let running = operations[cell] {
+                if running.work == .neighbour { promoteQueuedNeighbour(running.id) }
                 await join(cell, running.id)
                 if hasLoaded(cell, includesLandside: includesLandside) { return true }
                 if case .full(let landside) = running.work, landside || !includesLandside { return false }
@@ -549,6 +614,8 @@ actor IndoorMapService {
             // Already have a current indoor plan and only need the airport's surroundings: straight
             // to Overpass, since the CDN copy is the one that lacked them.
             let upgrading = cache[cell] != nil && !provisionalCells.contains(cell) && refresh == nil
+            // A failed upgrade waits out its delay like any other failure; the indoor plan stays.
+            if upgrading, let until = landsideRetryAfter[cell], Self.now() < until { return false }
             let id = start(.full(landside: includesLandside || upgrading), for: cell) {
                 await $0.fetchAndRemember(cell, includesLandside: includesLandside, upgrading: upgrading)
             }
@@ -575,40 +642,58 @@ actor IndoorMapService {
         case .answer(let fetched): result = fetched
         case .provisionalLanded: return   // a Pages copy is the answer for now
         case .nothing:
-            if upgrading { landsideFailures[cell, default: 0] += 1 }
+            if upgrading {
+                landsideFailures[cell, default: 0] += 1
+                landsideRetryAfter[cell] = Self.now().addingTimeInterval(Self.retryDelay)
+            }
             // Every real failure waits out its delay; a stale copy stays drawn meanwhile.
             noteFailure(cell)
             return
         }
         guard upgrading else {
-            commit(result.data, features: result.features, answersLandside: result.hasLandside, for: cell)
+            commit(result.data, features: result.features, answersLandside: result.hasLandside, for: cell,
+                   fromPages: result.fromPages)
             return
         }
         // An upgrade adds the airport's surroundings to the copy on hand (`mergeSurroundings`): a
         // built cell keeps its own (pruned, enriched) elements. The merged cell is what's drawn now
         // and what's saved, in one write, so the next launch sees exactly this. The base is exactly
         // what this cell was drawn from (`sources`).
-        let base: Data? = switch sources[cell] {
-        case .file(let url)?: (try? Data(contentsOf: url)) ?? Self.storedUpgradeBase(cell)
-        case .snapshot?: Self.readSnapshot(cell)?.data ?? Self.storedUpgradeBase(cell)
-        case .data(let data)?: data
-        case nil: Self.storedUpgradeBase(cell)
-        }
+        let base = drawnData(cell)
         // The upgrade is only as current as its base: a downloaded copy keeps its expiry (a stale
         // one stays stale), its pending retry and its Pages origin; only a bundled or index base
         // starts a fresh 14 days.
         let expires = expiresAt[cell], retryAt = retryAfter[cell], provisional = pagesSourced.contains(cell)
+        let fromPages = pagesFinal.contains(cell)
         if let base, let mergedData = Self.mergeSurroundings(result.data, into: base),
            let merged = try? JSONDecoder().decode(OverpassIndoorResponse.self, from: mergedData) {
             commit(mergedData, features: merged.features, answersLandside: true, for: cell,
-                   expires: expires, retryAt: retryAt, provisional: provisional)
+                   expires: expires, retryAt: retryAt, provisional: provisional, fromPages: fromPages)
         } else {
             // No base to merge with, or the merge failed: the answer itself is complete. When its
             // save fails the answer is held (`commit`): any cell can turn out to be at an airport
             // as the camera moves, and the upgrade must merge into what's drawn.
             commit(result.data, features: result.features, answersLandside: true, for: cell,
-                   expires: expires, retryAt: retryAt, provisional: provisional)
+                   expires: expires, retryAt: retryAt, provisional: provisional, fromPages: fromPages)
         }
+    }
+
+    /// The data the cell's drawn copy came from (`sources`).
+    private func drawnData(_ cell: Cell) -> Data? {
+        switch sources[cell] {
+        case .file(let url)?: (try? Data(contentsOf: url)) ?? Self.storedUpgradeBase(cell)
+        case .snapshot?: Self.readSnapshot(cell)?.data ?? Self.storedUpgradeBase(cell)
+        case .data(let data)?: data
+        case nil: Self.storedUpgradeBase(cell)
+        }
+    }
+
+    /// A built cell (the bundle's, R2's or Pages'): its `generator` is the build script, not
+    /// Overpass, whose raw answers name themselves there.
+    static func isBuilt(_ data: Data) -> Bool {
+        guard let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let generator = top["generator"] as? String else { return false }
+        return !generator.hasPrefix("Overpass")
     }
 
     /// Plans built ahead of time for the venues in the directory (a nightly job in the
@@ -623,24 +708,46 @@ actor IndoorMapService {
 
     private func fetch(_ cell: Cell, includesLandside: Bool) async -> Outcome {
         // The CDN copy is returned at once, even at an airport: if it predates the landside query,
-        // the next load upgrades it from Overpass while this one is already on screen. A cell a
-        // neighbour load just failed on, or that neither CDN has, goes straight to Overpass.
-        if !cdnBackingOff(cell), !unpublishedIsKnown(cell) {
+        // the next load upgrades it from Overpass while this one is already on screen. A cell
+        // neither CDN has goes straight to Overpass. A neighbour's CDN back-off doesn't hold this
+        // back: the camera's own cell asks the CDN once itself.
+        var cdnFailed = false
+        if !unpublishedIsKnown(cell) {
             let skipR2 = r2MissIsKnown(cell) || manifestEntry(cell) == .absent
             switch await fetchPublished(cell, skipR2: skipR2, early: { self.drawProvisional($0, for: cell) }) {
             case .hit(let published):
                 if published.provisional { return land(published, for: cell) ? .provisionalLanded : .nothing }
-                return .answer(Fetched(features: published.features, hasLandside: published.answersLandside, data: published.data))
+                return .answer(Fetched(features: published.features, hasLandside: published.answersLandside, data: published.data,
+                                       fromPages: published.fromPages))
             case .missing:
                 // Neither CDN has it: a Pages copy drawn meanwhile goes before Overpass is asked.
                 dropProvisional(cell)
-            case .failed: break
+            case .failed: cdnFailed = true
             }
         }
         if Task.isCancelled { return .nothing }
+        if cdnFailed {
+            // No CDN answer, but a Pages stand-in on screen (an abandoned load's): it is saved as
+            // one (stale, R2 owed) rather than dropped or replaced by raw OpenStreetMap.
+            if provisionalCells.contains(cell), let standIn = standIns[cell] {
+                return commitProvisional(standIn, for: cell) ? .provisionalLanded : .nothing
+            }
+            // A built copy on screen: this is a failed refresh, and the copy stays rather than being
+            // overwritten by Overpass's raw answer as a fresh final copy. An Overpass answer saved
+            // earlier (an older build's file, say) is refreshed from Overpass as before.
+            if cache[cell] != nil, drawnData(cell).map(Self.isBuilt) == true { return .nothing }
+        }
         guard let answer = await fetchFromOverpass(cell, includesLandside: includesLandside) else {
             if !Task.isCancelled { dropProvisional(cell) }
             return .nothing
+        }
+        // R2 carries the cell but didn't answer: Overpass's copy is drawn and saved as a stand-in
+        // (stale, retried after `retryDelay` and next launch), not as a final 14-day copy.
+        if cdnFailed, manifestEntry(cell) == .listed {
+            let landed = commit(answer.data, features: answer.features, answersLandside: includesLandside, for: cell,
+                                expires: Date(timeIntervalSince1970: 0), retryAt: Self.now().addingTimeInterval(Self.retryDelay),
+                                provisional: true)
+            return landed ? .provisionalLanded : .nothing
         }
         return .answer(Fetched(features: answer.features, hasLandside: includesLandside, data: answer.data))
     }
@@ -673,6 +780,8 @@ actor IndoorMapService {
         defer { if limited { releaseNeighbourSlot() } }
         let deadline = ContinuousClock.now + .seconds(Self.publishedDeadline)
         let r2Slow = r2SlowUntil.map { Self.now() < $0 } ?? false
+        let generation = r2SlowGeneration
+        func r2Answered() { if r2SlowGeneration == generation { r2SlowUntil = nil } }
         let pagesAllowed = !r2Only && !pagesMissIsKnown(cell)
         let hedge: TimeInterval? = skipR2 || pagesOnlyIfR2Lacks || !pagesAllowed ? nil : (r2Slow ? 0 : Self.pagesHedgeDelay)
         if skipR2 && !pagesAllowed { return .missing }
@@ -706,9 +815,9 @@ actor IndoorMapService {
                 case .r2(let result):
                     r2 = result
                     switch result {
-                    case .hit: r2SlowUntil = nil; return result
+                    case .hit: r2Answered(); return result
                     case .missing:
-                        r2SlowUntil = nil
+                        r2Answered()
                         misses[cell] = Self.now().addingTimeInterval(Self.missLifetime)
                         // R2 doesn't carry it: a Pages copy (on hand, or still coming) is final.
                         if var copy = pagesCopy { copy.provisional = false; return .hit(copy) }
@@ -725,6 +834,7 @@ actor IndoorMapService {
                     pagesDone = true
                     switch result {
                     case .hit(var copy):
+                        copy.fromPages = true
                         copy.provisional = !r2Lacks()
                         if !copy.provisional { return .hit(copy) }
                         pagesCopy = copy
@@ -751,6 +861,7 @@ actor IndoorMapService {
 
     private func markR2Slow() {
         r2SlowUntil = Self.now().addingTimeInterval(Self.r2SlowLifetime)
+        r2SlowGeneration += 1
     }
 
     // MARK: Manifest
@@ -811,7 +922,8 @@ actor IndoorMapService {
             }
         }
         let due = manifestSavedAt.map { now.timeIntervalSince($0) >= Self.manifestLifetime } ?? true
-        guard due, !stopped, manifestFetch == nil, manifestRetryAfter.map({ now >= $0 }) ?? true else { return }
+        guard due, !stopped, RemoteFlags.allows(.indoorMaps), manifestFetch == nil,
+              manifestRetryAfter.map({ now >= $0 }) ?? true else { return }
         manifestFetch = Task { await self.fetchManifest() }
     }
 
@@ -925,6 +1037,8 @@ actor IndoorMapService {
         /// A Pages stand-in for a cell R2 carries (R2 didn't answer in time): drawn, saved stale
         /// with this flag, and R2 asked again. Pages' copy of a cell R2 lacks is final, not this.
         var provisional = false
+        /// Pages' copy (final when not `provisional`: R2 didn't carry the cell when it was fetched).
+        var fromPages = false
         /// When a downloaded copy goes stale; nil for the bundle's and the index's, which don't.
         var expires: Date? = nil
         /// Read from the cell's snapshot (whose file isn't plain JSON).
@@ -1067,7 +1181,8 @@ actor IndoorMapService {
         let snapshot = readSnapshot(cell).flatMap { snap in
             decode(snap.data).map {
                 Stored(features: $0.features, answersLandside: snap.landside, data: snap.data,
-                       url: snapshotURL(for: cell), provisional: snap.provisional, expires: snap.expires, fromSnapshot: true)
+                       url: snapshotURL(for: cell), provisional: snap.provisional, fromPages: snap.fromPages,
+                       expires: snap.expires, fromSnapshot: true)
             }
         }
         let bundle = bundled.flatMap { url in
@@ -1152,10 +1267,12 @@ actor IndoorMapService {
         cacheBase?.appendingPathComponent("IndoorMaps/\(cell.row)_\(cell.column).snapshot")
     }
 
-    struct Snapshot { let data: Data; let landside: Bool; let expires: Date; var provisional = false }
-    /// `provisional`: a Pages stand-in for R2's copy (absent in snapshots saved before it existed).
+    struct Snapshot { let data: Data; let landside: Bool; let expires: Date; var provisional = false; var fromPages = false }
+    /// `provisional`: a Pages stand-in for R2's copy; `pages`: Pages' final copy of a cell R2
+    /// lacked (both absent in snapshots saved before they existed).
     private struct SnapshotMeta: Codable {
         let v: Int; let landside: Bool; let expires: Double; let build: String; var provisional: Bool? = nil
+        var pages: Bool? = nil
     }
     private static let currentBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
 
@@ -1166,16 +1283,17 @@ actor IndoorMapService {
               let meta = try? JSONDecoder().decode(SnapshotMeta.self, from: raw[..<newline]), meta.v == 1 else { return nil }
         let expires = meta.build == currentBuild ? Date(timeIntervalSince1970: meta.expires) : Date(timeIntervalSince1970: 0)
         return Snapshot(data: Data(raw[raw.index(after: newline)...]), landside: meta.landside, expires: expires,
-                        provisional: meta.provisional ?? false)
+                        provisional: meta.provisional ?? false, fromPages: meta.pages ?? false)
     }
 
     /// Whether it was saved.
     @discardableResult
-    private static func save(_ data: Data, for cell: Cell, answersLandside: Bool, expires: Date, provisional: Bool = false) -> Bool {
+    private static func save(_ data: Data, for cell: Cell, answersLandside: Bool, expires: Date, provisional: Bool = false,
+                             fromPages: Bool = false) -> Bool {
         guard let url = snapshotURL(for: cell),
               let meta = try? JSONEncoder().encode(SnapshotMeta(v: 1, landside: answersLandside,
                                                                  expires: expires.timeIntervalSince1970, build: currentBuild,
-                                                                 provisional: provisional))
+                                                                 provisional: provisional, pages: fromPages ? true : nil))
         else { return false }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard (try? (meta + Data([0x0A]) + data).write(to: url, options: .atomic)) != nil else { return false }

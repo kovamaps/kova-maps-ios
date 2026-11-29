@@ -591,6 +591,32 @@ final class BundledAirportCoverageTests: XCTestCase {
         }
         XCTAssertFalse(IndoorMapService.overpassQuery(box: "{b}", includesLandside: false).contains("car_rental"))
     }
+
+    /// The app corrects the same floors as the build script, so a cell fetched live from Overpass
+    /// (no CDN copy) doesn't put DEN C31 or ORD L28 on the wrong floor.
+    func testLevelFixesMatchTheBundleScriptAndApplyToLiveAnswers() throws {
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Scripts/fetch_indoor_venues.py")
+        let source = try String(contentsOf: script, encoding: .utf8)
+        let block = try XCTUnwrap(source.range(of: "LEVEL_FIXES = {").map { source[$0.upperBound...] })
+        let body = block[..<(block.range(of: "\n}")?.lowerBound ?? block.endIndex)]
+        let regex = try NSRegularExpression(pattern: #"\("(\w+)",\s*(\d+)\):\s*"([^"]+)""#)
+        let text = String(body)
+        var scriptFixes: [String: String] = [:]
+        for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            let part = { (i: Int) in String(text[Range(match.range(at: i), in: text)!]) }
+            scriptFixes["\(part(1))/\(part(2))"] = part(3)
+        }
+        XCTAssertFalse(scriptFixes.isEmpty)
+        XCTAssertEqual(scriptFixes, OverpassIndoorResponse.Element.levelFixes)
+
+        let live = #"{"elements":[{"type":"node","id":2412802669,"lat":39.85,"lon":-104.67,"tags":{"aeroway":"gate","ref":"C31","level":"2"}},{"type":"node","id":13522893199,"lat":41.98,"lon":-87.9,"tags":{"aeroway":"gate","ref":"L28","level":"0"}},{"type":"node","id":7,"lat":0,"lon":0,"tags":{"aeroway":"gate","ref":"C30","level":"2"}}]}"#
+        let response = try JSONDecoder().decode(OverpassIndoorResponse.self, from: Data(live.utf8))
+        let levels = Dictionary(uniqueKeysWithValues: response.elements.map { ($0.id, $0.tags?["level"]) })
+        XCTAssertEqual(levels[2412802669], "1")
+        XCTAssertEqual(levels[13522893199], "1")
+        XCTAssertEqual(levels[7], "2", "other elements are untouched")
+    }
 }
 
 /// How the service decides a cell is complete for an airport, and upgrades one that isn't.

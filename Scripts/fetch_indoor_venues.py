@@ -356,7 +356,8 @@ NAME_FIXES = {
 # Floors OSM states wrongly, found by the 2026-11-28 floor audit (a gate on a different floor from
 # every gate, shop and room within 40 m, and from 80%+ of its concourse's gates within 150 m).
 # Checked against the venue's own OSM mapping only. Applied at fetch time; `apply_level_fixes`
-# rewrites the cells already built.
+# rewrites the cells already built. The app applies the same table to what it decodes, live Overpass
+# answers included (`OverpassIndoorResponse.Element.levelFixes`): keep the two in step.
 LEVEL_FIXES = {
     ("node", 2412802669): "1",   # DEN gate C31: on 2; Concourse C's gates and shops around it are on 1
     ("node", 13522893199): "1",  # ORD gate L28: on 0; the L concourse's rooms and gates around it are on 1

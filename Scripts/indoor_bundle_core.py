@@ -54,8 +54,16 @@ def plan(src=SRC):
 
 def built_date():
     """The last commit to IndoorCells/, as a UTC YYYY-MM-DD (the same on every checkout and machine)."""
-    out = subprocess.run(["git", "log", "-1", "--format=%ct", "--", str(SRC)], cwd=ROOT,
-                         capture_output=True, text=True).stdout.strip()
+    # Without git (or outside a checkout) there is no build date to write: the app would treat the
+    # index as built at first launch and check every empty cell a month early or late. Stop instead.
+    try:
+        run = subprocess.run(["git", "log", "-1", "--format=%ct", "--", str(SRC)], cwd=ROOT,
+                             capture_output=True, text=True)
+    except FileNotFoundError:
+        raise SystemExit("git is needed for the empty-cell index's build date")
+    if run.returncode != 0:
+        raise SystemExit(f"git log failed: {run.stderr.strip()}")
+    out = run.stdout.strip()
     if not out: return None
     return datetime.datetime.fromtimestamp(int(out), datetime.timezone.utc).strftime("%Y-%m-%d")
 

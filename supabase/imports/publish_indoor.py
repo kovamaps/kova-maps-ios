@@ -16,7 +16,8 @@ the list is built from a listing of R2 taken after this run's uploads, and writt
 index.json is still the one read just before that listing (a conditional PUT, If-Match, or
 If-None-Match when there is none yet). If another run wrote it meanwhile, this one lists R2 again
 and rebuilds, so whichever run writes last describes every cell either uploaded. A cell whose bytes
-on R2 this run doesn't know (another run's upload) is read back from R2 to see whether it is empty.
+on R2 this run doesn't know (another run's upload) is read back from R2 to see whether it is empty,
+and remembered under the ETag of the bytes read, not the listing's.
 Needs boto3 with botocore 1.35 or later (conditional writes).
 
 R2_ACCOUNT, R2_BUCKET, R2_KEY_ID and R2_SECRET come from the environment."""
@@ -31,7 +32,11 @@ ATTEMPTS = 5
 CELL_KEY = re.compile(r"indoor_(-?\d+)_(-?\d+)\.json")
 
 def has_elements(body):
-    return bool(json.loads(body).get("elements"))
+    """Whether a cell has anything in it; None for a partial Overpass answer (a `remark`: it ran
+    out of time or memory), which the app refuses and which mustn't be published or listed."""
+    cell = json.loads(body)
+    if cell.get("remark"): return None
+    return bool(cell.get("elements"))
 
 def manifest(published):
     """index.json from what is on R2: {"row_column": has elements} for each published cell key."""
@@ -72,9 +77,16 @@ def write_index(s3, bucket, known):
         for key, etag in sorted(have.items()):
             name = key.removeprefix(PREFIX)
             if not CELL_KEY.fullmatch(name): continue
-            if etag not in known:
-                known[etag] = has_elements(s3.get_object(Bucket=bucket, Key=key)["Body"].read())
-            published[name] = known[etag]
+            if etag in known:
+                # A partial copy on R2 (another run's) is left out: the app asks Pages instead.
+                if known[etag] is not None: published[name] = known[etag]
+                continue
+            # Read back under the GET's own ETag: another run may have replaced the cell since the
+            # listing, and these bytes then aren't the listed ETag's.
+            got = s3.get_object(Bucket=bucket, Key=key)
+            non_empty = has_elements(got["Body"].read())
+            known[got["ETag"].strip('"')] = non_empty
+            if non_empty is not None: published[name] = non_empty
         condition = {"IfMatch": expected} if expected else {"IfNoneMatch": "*"}
         try:
             s3.put_object(Bucket=bucket, Key=INDEX, Body=manifest(published).encode(),
@@ -97,6 +109,10 @@ def main():
     have = list_cells(s3, bucket)
     upload_all = "--all" in sys.argv
     files = sorted(SRC.glob("indoor_*.json"))
+    partial = [path.name for path in files if has_elements(path.read_bytes()) is None]
+    if partial:
+        raise SystemExit(f"{len(partial)} cells are partial Overpass answers (a remark), nothing uploaded; "
+                         f"fetch them again: {', '.join(partial[:10])}")
 
     def put(path):
         body = path.read_bytes()

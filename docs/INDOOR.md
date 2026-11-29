@@ -143,16 +143,24 @@ Where a cell comes from, in order:
    `IndoorCells/` (`indoor-audit.md` sections 11 and 12). It carries venues R2 doesn't (844 cells
    on 2026-11-28, 370 of them non-empty). Builds up to 4 read only this one; keep it.
    - For a cell R2 doesn't carry (not in R2's list, or R2's 404) Pages' copy is final: saved
-     fresh, as R2's would be. A 404 there too means no CDN has the cell (not asked again for 6 h),
-     and Overpass is asked.
+     fresh, as R2's would be, and marked as Pages' (`pages` in the snapshot). Once R2's list names
+     the cell (published since), it is fetched again, once per list (R2's edge may 404 for a
+     while), and R2's copy replaces it, rather than the Pages copy being kept for its 14 days. A
+     404 there too means no CDN has the cell (not asked again for 6 h), and Overpass is asked.
    - For a cell R2 carries, Pages is a hedge, asked 1.5 s after R2, or at once if R2 fails or has
      been slow in the last minute. Its copy is drawn straight away but is a stand-in: if R2 answers
      within the deadline, R2's copy replaces it in memory and on disk; if R2 says 404, the copy is
      final after all; if R2 doesn't answer, it is saved already stale and marked provisional (a
      landside upgrade of it too), so R2 is asked again after 60 s and on the next launch. While a
      stand-in, the cell doesn't count as loaded: other callers join its operation. A stand-in
-     never replaces a real stale copy already on screen.
-7. Public Overpass servers, as a last resort (they time out under load).
+     never replaces a real stale copy already on screen. One whose operation was abandoned (drawn,
+     never saved) is asked again by the next load of the cell, a neighbour load included.
+7. Public Overpass servers, as a last resort (they time out under load). When neither CDN
+   answered (rather than both saying 404), Overpass's raw answer never replaces a built copy already
+   on screen (a failed refresh: the copy stays, retried after 60 s; an older raw Overpass copy is
+   refreshed from Overpass), a Pages stand-in left on screen is
+   saved as one instead of Overpass being asked, and for a cell R2's list names, Overpass's answer
+   is saved as a stand-in (stale, R2 owed) rather than as a final 14-day copy.
 
 R2 and Pages share one 6 s deadline on a monotonic clock that cancels both requests (a
 trickling response can't outlast it). If both fail, Overpass is asked at once. A neighbour takes
@@ -160,7 +168,12 @@ one of the three neighbour slots for its whole CDN work (R2, then its Pages hedg
 a time), and its deadline starts once it has it. A neighbour doesn't hold its slot for a slow R2:
 once Pages answers it takes the stand-in, and while R2 has been slow (failed, or beaten by the
 hedge, in the last minute) it asks Pages alone. So with R2 down, eight neighbours are drawn from
-Pages in about one hedge delay, not one wave of three per 6 s deadline.
+Pages in about one hedge delay, not one wave of three per 6 s deadline. An R2 answer (a copy or a
+404) clears the slow mark only when its request started after the mark was set, so answers that
+overlap a failure leave the same mark whatever order they land in. When the camera settles on a
+neighbour still queued for a slot, it goes ahead at once (over the limit). A neighbour's CDN
+back-off doesn't apply to the camera's own cell: its full load asks the CDN itself. A cell R2's
+list has as empty is recorded as an empty copy, not started again on every settle.
 
 **Airport upgrade.** A cell drawn without the airport's surroundings gets them from Overpass
 (the landside query) once the camera is at an airport. A built cell (R2's, Pages', the bundle's:
@@ -170,13 +183,15 @@ lacks, so raw OSM never puts back floors and stairs `indoor_prune.py` removed or
 `indoor_enrich.py`'s names and store points. An unbuilt base (an Overpass answer) takes
 Overpass's elements over its own. The upgrade is only as current as its base: it keeps the
 base's expiry, any retry owed and its stand-in mark; only a bundled or index base starts a fresh
-14 days. Two failed upgrades leave the cell indoor-only for the session; a pan away (a cancelled
-upgrade) isn't a failure.
+14 days. A failed upgrade isn't tried again for 60 s (the indoor plan stays drawn); two failed
+upgrades leave the cell indoor-only for the session; a pan away (a cancelled upgrade) isn't a
+failure.
 
 **Manifest.** `publish_indoor.py` uploads `indoor/v1/index.json` last
 (`{"version": 1, "cells": {"row_column": hasElements}}`), built from what is on R2 (including
 cells kept there that the checkout no longer has). The app reads it from disk, fetches it about
-once a day in the background, and never asks R2 about a cell missing from it; an empty cell is not
+once a day in the background (not while indoor maps are switched off remotely), and never asks R2
+about a cell missing from it; an empty cell is not
 fetched as a neighbour. Another version is ignored. Past its 24 hours (a refresh failed or is
 still running) it says nothing: every cell is asked, and it never confirms an empty-cell check.
 When a refresh answers a cell around the camera differently, that cell is loaded again. A cell
@@ -189,7 +204,10 @@ Two publishes at once can't leave the list out of step with R2: `publish_indoor.
 from a listing of R2 taken after its uploads and writes it with a conditional PUT (If-Match on
 the `index.json` it read just before listing, If-None-Match when there was none); if another
 publish wrote it meanwhile, it lists again (up to 5 times, then stops with a message). Cells whose
-bytes it doesn't know (another run's) are read back to see if they're empty. Tests:
+bytes it doesn't know (another run's) are read back to see if they're empty, and remembered under
+the ETag the read returned (the cell may have changed since the listing). A partial cell (an
+Overpass `remark`) stops the publish before any upload, and one already on R2 is left out of the
+list. Tests:
 `python3 -m unittest supabase/imports/test_publish_indoor.py`.
 
 **Empty-cell recheck.** An indexed empty cell is drawn empty at once, then checked against R2

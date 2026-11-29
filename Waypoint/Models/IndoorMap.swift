@@ -236,6 +236,30 @@ struct OverpassIndoorResponse: Decodable {
         let lat: Double?
         let lon: Double?
         let members: [Member]?
+
+        private enum CodingKeys: String, CodingKey { case type, id, tags, geometry, lat, lon, members }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            type = try c.decode(String.self, forKey: .type)
+            id = try c.decode(Int64.self, forKey: .id)
+            var tags = try c.decodeIfPresent([String: String].self, forKey: .tags)
+            // Live Overpass answers (and cells built before the fix) get the same corrections
+            // the build script applies to the cells it writes.
+            if let fixed = Self.levelFixes["\(type)/\(id)"], tags?["level"] != nil { tags?["level"] = fixed }
+            self.tags = tags
+            geometry = try c.decodeIfPresent([Point].self, forKey: .geometry)
+            lat = try c.decodeIfPresent(Double.self, forKey: .lat)
+            lon = try c.decodeIfPresent(Double.self, forKey: .lon)
+            members = try c.decodeIfPresent([Member].self, forKey: .members)
+        }
+
+        /// Floors OpenStreetMap states wrongly: "type/id" → the right `level`. Keep in step with
+        /// `LEVEL_FIXES` in Scripts/fetch_indoor_venues.py (`AirportIndoorTests` checks).
+        static let levelFixes: [String: String] = [
+            "node/2412802669": "1",   // DEN gate C31
+            "node/13522893199": "1",  // ORD gate L28
+        ]
     }
     let elements: [Element]
     /// True in cells built with the airport (landside) query, written by the bundle script.

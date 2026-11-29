@@ -14,7 +14,7 @@ class FakeR2:
     """Just enough of an S3 client: objects with md5 ETags, conditional PUTs, and a hook that runs
     before each listing (another publisher acting in the middle of this one)."""
     class exceptions: ClientError = Missing
-    def __init__(self): self.objects, self.before_list, self.gets = {}, [], 0
+    def __init__(self): self.objects, self.before_list, self.before_get, self.gets = {}, [], [], 0
     def etag(self, key): return hashlib.md5(self.objects[key]).hexdigest()
     def put(self, key, body): self.objects[key] = body
     def put_object(self, Bucket, Key, Body, IfMatch=None, IfNoneMatch=None, **_):
@@ -26,8 +26,9 @@ class FakeR2:
         return {"ETag": f'"{self.etag(Key)}"'}
     def get_object(self, Bucket, Key):
         self.gets += 1
+        if self.before_get: self.before_get.pop(0)()
         body = self.objects[Key]
-        return {"Body": type("B", (), {"read": lambda self: body})()}
+        return {"Body": type("B", (), {"read": lambda self: body})(), "ETag": f'"{self.etag(Key)}"'}
     def get_paginator(self, _):
         fake = self
         class Pages:
@@ -62,6 +63,28 @@ class WriteIndexTests(unittest.TestCase):
         r2.before_list = [other_run]
         p.write_index(r2, "b", {})
         self.assertEqual(self.index(r2), {"1_1": False, "2_2": True}, "this run listed again and saw both changes")
+
+    def test_bytes_read_back_are_remembered_under_their_own_etag(self):
+        r2 = FakeR2()
+        old, new = cell([{"id": 1}]), cell([])
+        r2.put(p.PREFIX + "indoor_1_1.json", old)
+        r2.put(p.PREFIX + "indoor_2_2.json", old)
+        # After the listing, another run replaces 1_1 with an empty cell: the GET reads its bytes.
+        r2.before_get = [lambda: r2.put(p.PREFIX + "indoor_1_1.json", new)]
+        known = {}
+        p.write_index(r2, "b", known)
+        self.assertEqual(known, {hashlib.md5(new).hexdigest(): False, hashlib.md5(old).hexdigest(): True})
+        self.assertEqual(self.index(r2), {"1_1": False, "2_2": True},
+                         "2_2 still has the listed bytes: read for itself, not answered from 1_1's newer copy")
+
+    def test_a_partial_cell_on_r2_is_left_out_of_the_list(self):
+        r2 = FakeR2()
+        r2.put(p.PREFIX + "indoor_1_1.json", cell([{"id": 1}]))
+        r2.put(p.PREFIX + "indoor_2_2.json", json.dumps({"remark": "runtime error: timeout", "elements": [{"id": 2}]}).encode())
+        self.assertEqual(p.write_index(r2, "b", {}), 1)
+        self.assertEqual(self.index(r2), {"1_1": True})
+        self.assertIsNone(p.has_elements(b'{"remark":"out of memory","elements":[]}'))
+        self.assertFalse(p.has_elements(b'{"elements":[]}'))
 
     def test_gives_up_when_the_index_keeps_changing(self):
         r2 = FakeR2()
