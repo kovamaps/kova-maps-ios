@@ -1718,11 +1718,11 @@ struct MapScreen: View {
         // purpose: `loadIfNeeded` no-ops within 500m of the last load and every call
         // underneath is disk-cached for 2h+, so this is a couple of requests per session,
         // and they're the same ones opening search would have spent anyway.
-        // Never while the app is only hosting unit tests: each run would buy Google Nearby
-        // searches nobody looks at.
+        // Never on a test run (unit tests hosting the app, or UI tests driving it): each run
+        // would buy Google Nearby searches nobody looks at.
         if !hasPrefetchedDiscover {
             hasPrefetchedDiscover = true
-            if ClientCheckIn.channel != "test" { searchViewModel.loadDiscover() }
+            if !ClientCheckIn.isAutomatedRun { searchViewModel.loadDiscover() }
         }
     }
 
