@@ -31,6 +31,7 @@ struct AccessibilitySettingsView: View {
 
             Section {
                 Button("Open iOS Settings") { SystemSettings.open() }
+                    .tint(.settingsAction)
             }
         }
         .navigationTitle("Accessibility")

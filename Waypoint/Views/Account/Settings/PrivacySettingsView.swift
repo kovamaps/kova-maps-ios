@@ -23,6 +23,7 @@ struct PrivacySettingsView: View {
                     .accessibilityIdentifier("locationAccessRow")
                 LabeledContent("Precise Location", value: location.precise ? "On" : "Off")
                 Button("Change in iOS Settings") { SystemSettings.open() }
+                    .tint(.settingsAction)
             } header: {
                 Text("Location")
             } footer: {
@@ -85,6 +86,7 @@ struct PrivacySettingsView: View {
                 Link(destination: ProfileSheet.privacyPolicyURL) {
                     Label("Privacy Policy", systemImage: "hand.raised")
                 }
+                .tint(.settingsAction)
             }
         }
         .navigationTitle("Privacy & Data")
@@ -136,7 +138,7 @@ struct LocationAccess: Equatable {
             "Kova Maps asks for your location the first time it needs it."
         default:
             precise
-                ? "Your location centres the map, finds places near you and guides your trips. \"Always\" lets a trip keep guiding while another app is open."
+                ? "Your location centers the map, finds places near you and guides your trips. \"Always\" lets a trip keep guiding while another app is open."
                 : "Precise Location is off, so the map only knows roughly where you are. Turn-by-turn directions need it on."
         }
     }

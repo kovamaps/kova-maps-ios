@@ -39,7 +39,7 @@ struct MapSettingsView: View {
             } header: {
                 Text("Layers")
             } footer: {
-                Text("Traffic colours the roads on the phone's Driving map and during a drive. 3D Buildings and Trees apply on the phone and in CarPlay; turning them off can save battery on older phones.")
+                Text("Traffic colors the roads on the phone's Driving map and during a drive. 3D Buildings and Trees apply on the phone and in CarPlay; turning them off can save battery on older phones.")
             }
 
             Section {

@@ -62,6 +62,7 @@ struct NavigationSettingsView: View {
                     }
                     Toggle("Pause Spoken Audio", isOn: $pausesSpokenAudio)
                     Button("Play Sample", systemImage: "play.circle") { preview.speak() }
+                        .tint(.settingsAction)
                         .disabled(!VoicePreview.isAvailable)
                 }
                 .disabled(voiceMuted)
@@ -119,7 +120,7 @@ struct NavigationSettingsView: View {
             } header: {
                 Text("Parking")
             } footer: {
-                Text("Automatic units follow your phone's region: miles and mph in the US, kilometres and km/h elsewhere. When a drive ends, Kova Maps pins where you parked so you can walk back to it.")
+                Text("Automatic units follow your phone's region: miles and mph in the US, kilometers and km/h elsewhere. When a drive ends, Kova Maps pins where you parked so you can walk back to it.")
             }
         }
         .navigationTitle("Navigation & Voice")
@@ -279,7 +280,7 @@ struct VoicePickerView: View {
                 }
                 Spacer()
                 if isSelected {
-                    Image(systemName: "checkmark").foregroundStyle(.tint).accessibilityHidden(true)
+                    Image(systemName: "checkmark").foregroundStyle(Color.settingsAction).accessibilityHidden(true)
                 }
             }
             .contentShape(Rectangle())

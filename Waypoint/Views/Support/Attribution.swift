@@ -54,6 +54,7 @@ struct DataSourcesSection: View {
                             Text(source.detail).font(.caption).foregroundStyle(Color.secondary)
                         }
                     }
+                    .tint(.settingsAction)
                 }
             }
         } header: {

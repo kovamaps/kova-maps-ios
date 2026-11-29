@@ -23,6 +23,7 @@ struct AboutSettingsView: View {
                     } label: {
                         Label("Rate Kova Maps", systemImage: "star")
                     }
+                    .tint(.settingsAction)
                 }
                 NavigationLink {
                     FeedbackForm(isSignedIn: isSignedIn)
@@ -32,6 +33,7 @@ struct AboutSettingsView: View {
                 Link(destination: Self.websiteURL) {
                     Label("kovamaps.com", systemImage: "safari")
                 }
+                .tint(.settingsAction)
             } header: {
                 Text("Support")
             } footer: {
@@ -42,7 +44,9 @@ struct AboutSettingsView: View {
 
             Section("Legal") {
                 Link(destination: ProfileSheet.privacyPolicyURL) { Label("Privacy Policy", systemImage: "hand.raised") }
+                    .tint(.settingsAction)
                 Link(destination: ProfileSheet.termsURL) { Label("Terms of Use", systemImage: "doc.text") }
+                    .tint(.settingsAction)
                 NavigationLink { AcknowledgementsView() } label: {
                     Label("Acknowledgements", systemImage: "books.vertical")
                 }
@@ -102,7 +106,7 @@ struct AcknowledgementsView: View {
                     }
                 }
             } footer: {
-                Text("Each link opens the project and its full licence text.")
+                Text("Each link opens the project and its full license text.")
             }
         }
         .navigationTitle("Acknowledgements")
