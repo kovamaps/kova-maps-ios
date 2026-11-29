@@ -91,10 +91,11 @@ grant execute on function public.cameras_in_box(double precision,double precisio
 -- Rolling out a change to a source (each step as the importer, inside one session):
 --   1. cameras_import.py SOURCE --plan   prints live vs new: each camera added, removed, changed
 --      materially (another kind or limit, a direction gained, lost or turned over 10 degrees, a
---      move over 10 m) or only renamed, with its values (name included) before and after, and a
---      12-character digest of all of them.
+--      move over 10 m), renamed, or nudged (moved or turned below those thresholds), with its
+--      values (name included) before and after, and a 12-character digest of all of them.
 --   2. Check every line. Then cameras_import.py SOURCE --upload, adding --allow-removed=DIGEST
---      when the added, removed, changed and renamed cameras together exceed 10% of the live rows,
+--      when the added, removed, changed and renamed cameras (nudged ones are bound but not
+--      counted) together exceed 10% of the live rows,
 --      on a source's first import, or when it removes a camera the publisher lists without a
 --      point. The upload refuses unless its own pull gives that same digest; publish refuses if
 --      any camera of the source was edited since the importer read it, and checks the approval

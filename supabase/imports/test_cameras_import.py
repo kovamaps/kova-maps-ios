@@ -211,13 +211,14 @@ KML = b"""<?xml version="1.0" encoding="UTF-8"?>
 class Kml(unittest.TestCase):
     def test_points_with_namespace(self):
         pts = list(ci.kml_points(KML))
-        self.assertEqual(len(pts), 1)
+        self.assertEqual(len(pts), 2)
         self.assertEqual(pts[0][0], "12_RT13")
         self.assertEqual(pts[0][2:], (39.6, -75.6))
+        self.assertEqual(pts[1][::2], ("line", None))       # listed without a point: the caller decides
 
     def test_no_namespace(self):
         plain = KML.replace(b' xmlns="http://www.opengis.net/kml/2.2"', b"")
-        self.assertEqual(len(list(ci.kml_points(plain))), 1)
+        self.assertEqual([p[2] is not None for p in ci.kml_points(plain)], [True, False])
 
     def test_deldot_rows(self):
         with mock.patch.object(ci, "kml_placemarks", return_value=list(ci.kml_points(KML))):
@@ -225,6 +226,7 @@ class Kml(unittest.TestCase):
         self.assertEqual([(r["id"], r["travel_bearing"]) for r in rows],
                          [("de_deldot:12:NB", 0), ("de_deldot:12:SB", 180)])
         self.assertEqual(rows[0]["name"], "Route 13 & Route 72")
+        self.assertEqual(ci.UNPLACED["de_deldot"], {"de_deldot:line:all"})
 
     def test_deldot_approaches(self):
         desc = list(ci.kml_points(KML))[0][1]
@@ -331,7 +333,7 @@ def server(live=(), publish=None, log=None):
         if "now()" in sql:
             return str(datetime.datetime.fromisoformat(SERVER_NOW).timestamp())
         if "kova_import.changes" in sql:
-            out = {"added": [], "changed": [], "renamed": []}
+            out = {"added": [], "changed": [], "renamed": [], "nudged": []}
             for r in json.loads(re.search(r"\$(rows\w*)\$(.*?)\$\1\$", sql).group(2)):
                 c = rows.get(r["id"])
                 if c is None:
@@ -396,7 +398,7 @@ class Publishing(unittest.TestCase):
             calls = []
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, run=server(live, log=calls)),
                              ("dc_ddot", 1))
-            self.assertTrue(calls[-1].endswith(f"::jsonb, '{digest}', $rows$[]$rows$::jsonb, '{SNAPSHOT}');"))
+            self.assertTrue(calls[-1].endswith(f"::jsonb, '{digest}', $rows$[]$rows$::jsonb, '{SNAPSHOT}', $rows$[]$rows$::jsonb);"))
             self.assertIn(json.dumps(sorted(removed)), calls[-1])          # the server checks the set
             calls = []                                                       # a plan sends nothing
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, plan=True,
@@ -463,24 +465,23 @@ class Publishing(unittest.TestCase):
         kinds = [c.split("(")[0].split(".")[-1] for c in calls]
         self.assertEqual(kinds, ["live_rows", "changes", "changes", "changes", "select extract", "stage", "stage",
                                  "stage", "publish"])
-        self.assertTrue(calls[-1].endswith(f", 1200, $rows$[]$rows$::jsonb, '{digest}', $rows$[]$rows$::jsonb, '{SNAPSHOT}');"))
+        self.assertTrue(calls[-1].endswith(f", 1200, $rows$[]$rows$::jsonb, '{digest}', $rows$[]$rows$::jsonb, '{SNAPSHOT}', $rows$[]$rows$::jsonb);"))
         ids = {re.search(r"'([0-9a-f-]{36})'", c).group(1) for c in calls[5:]}
         self.assertEqual(len(ids), 1)   # one import id for every batch and the publish
 
     def test_download_time_is_on_the_server_clock(self):
-        import datetime
         log = []
-        fetched = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=90)
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
-            ci.upload([row(1, 38.9, -77.0)], approved=first([row(1, 38.9, -77.0)]), fetched_at=fetched, run=server(log=log))
+            ci.upload([row(1, 38.9, -77.0)], approved=first([row(1, 38.9, -77.0)]), run=server(log=log))
         stage = next(c for c in log if "kova_import.stage" in c)
-        self.assertRegex(stage, r"'2025-12-31T23:58:(29\.9|30)")      # the server's now, less 90 s; not the host's
+        self.assertIn("'2026-01-01T00:00:00+00:00'", stage)          # the server's now, not the host's
+        self.assertEqual(ci.server_clock(lambda sql: "1767225600.5").isoformat(), "2026-01-01T00:00:00.500000+00:00")
 
     def test_publish_binds_the_values_it_read(self):
         log = []
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             ci.upload([row(1, 38.9, -77.0), row(2, 38.9, -77.0)], run=server(["dc_ddot:1"], log=log))
-        self.assertTrue(log[-1].endswith(f", '{SNAPSHOT}');"))    # p_seen: the snapshot read, sent at any share
+        self.assertTrue(log[-1].endswith(f", '{SNAPSHOT}', $rows$[]$rows$::jsonb);"))    # p_seen: the snapshot read, sent at any share
 
     def test_a_publish_lost_then_refused_may_have_committed(self):
         answer, seen = server(), []
@@ -829,7 +830,7 @@ class Secrets(unittest.TestCase):
             if "stage" in sql:
                 raise ci.ImportFailed("ERROR: rows of another source or without id")
             if "changes" in sql:
-                return json.dumps({"added": [], "changed": [], "renamed": []})
+                return json.dumps({"added": [], "changed": [], "renamed": [], "nudged": []})
             if "live_rows" in sql:
                 return json.dumps({"snapshot": SNAPSHOT, "cameras": []})
             return str(datetime.datetime.fromisoformat(SERVER_NOW).timestamp()) if "now()" in sql else "[]"
@@ -970,6 +971,30 @@ class SourceRules(unittest.TestCase):
             self.assertEqual([r["id"] for r in ci.dc()], ["dc:2", "dc:8"])   # blank speed mobility held back
         with mock.patch.object(ci, "arcgis", return_value=feats), mock.patch.object(ci, "DC_BLANK_MOBILITY_IS_FIXED", True):
             self.assertEqual([r["id"] for r in ci.dc()], ["dc:1", "dc:2", "dc:8", "dc:10"])
+
+    def test_listed_without_a_point_is_recorded(self):
+        feats = [{"attributes": {"OBJECTID": i, "ENFORCEMENT_TYPE": "Red Light", "CAMERA_STATUS": "Live",
+                                 "CAMERA_LATITUDE": lat, "CAMERA_LONGITUDE": -77.0, "LOCATION_DESCRIPTION": "X St"}}
+                 for i, lat in ((1, 38.9), (2, None))]
+        with mock.patch.object(ci, "arcgis", return_value=feats):
+            self.assertEqual([r["id"] for r in ci.dc()], ["dc:1"])
+        self.assertEqual(ci.UNPLACED["dc_ddot"], {"dc:2"})
+        rows = [{":id": "a", "latitude": "41.9", "longitude": "-87.6"}, {":id": "b", "latitude": None, "longitude": None}]
+        with mock.patch.object(ci, "get", side_effect=[[{"count": "2"}], rows]):
+            got = list(ci.socrata("il_chicago_speed", "u", "speed", lambda a: "x", lambda a: a[":id"])())
+        self.assertEqual([r["id"] for r in got], ["il_chicago_speed:a"])
+        self.assertEqual(ci.UNPLACED["il_chicago_speed"], {"il_chicago_speed:b"})
+
+    def test_publish_is_told_which_removals_are_listed_without_a_point(self):
+        live = [f"dc_ddot:{i}" for i in range(20)]
+        rows = [row(i, 38.9 + i * 0.001, -77.0) for i in range(20) if i != 2]
+        server_live = [{"id": r["id"], "kind": "speed", "lat": r["lat"], "lon": r["lon"], "travel_bearing": None}
+                       for r in rows] + ["dc_ddot:2"]
+        log = []
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), \
+                mock.patch.dict(ci.UNPLACED, {"dc_ddot": {"dc_ddot:2"}}, clear=True):
+            ci.upload(rows, approved=fake_digest(["dc_ddot:2"]), run=server(server_live, log=log))
+        self.assertTrue(log[-1].endswith(f"'{SNAPSHOT}', $rows$[\"dc_ddot:2\"]$rows$::jsonb);"))
 
     def test_seattle_held_back_by_site_and_other_nameless_fail(self):
         def f(oid, site, name=None, school="NA"):

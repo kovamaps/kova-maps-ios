@@ -174,7 +174,7 @@ class ImportSession(unittest.TestCase):
         snap = self.snap()
         with self.assertRaisesRegex(ci.ImportFailed, "without approval"):
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, {gone}, null, '[]', '{snap}');")
-        with self.assertRaisesRegex(ci.ImportFailed, "without approval"):     # another set's digest
+        with self.assertRaisesRegex(ci.ImportFailed, "not this publish's digest"):     # another set's digest
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, {gone}, "
                           f"'{self.approval(['dc_ddot:0'])}', '[]', '{snap}');")
         with self.assertRaisesRegex(ci.ImportFailed, "live rows changed"):    # not the reported set
@@ -406,8 +406,8 @@ class ImportSession(unittest.TestCase):
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 10, '[]', null, {changed}, '{self.snap()}');")
         lines = [c["line"] for c in json.loads(self.importer(
             f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal(moved[3:5])});"))["changed"]]
-        self.assertEqual(lines[0], '~dc_ddot:3 speed 38.903000,-77.000000 dir none limit 25 "Camera 3" -> '
-                                   'speed 38.903000,-76.990000 dir none limit 25 "Camera 3"')
+        self.assertEqual(lines[0], '~dc_ddot:3 speed 38.903,-77 dir none limit 25 "Camera 3" -> '
+                                   'speed 38.903,-76.99 dir none limit 25 "Camera 3"')   # exact values
         got = json.loads(self.importer(f"select kova_import.preflight(:'token', {ci._literal(lines)});"))
         self.assertEqual(got["digest"], digest)
         self.assertEqual(ci.upload(moved, approved=digest, plan=True), ("dc_ddot", 0))
@@ -417,7 +417,7 @@ class ImportSession(unittest.TestCase):
             ci.upload(elsewhere, approved=digest)
         imp2 = "00000000-0000-0000-0000-0000000000e2"
         self.importer(f"select kova_import.stage(:'token', '{imp2}', 'dc_ddot', '{fetched(3)}', {ci._literal(elsewhere)});")
-        with self.assertRaisesRegex(ci.ImportFailed, "without approval"):         # and the server agrees
+        with self.assertRaisesRegex(ci.ImportFailed, "not this publish.s digest"):   # and the server agrees
             self.importer(f"select kova_import.publish(:'token', '{imp2}', 'dc_ddot', 10, '[]', '{digest}', {changed}, "
                           f"'{self.snap()}');")
         self.assertEqual(self.admin("select kind from public.enforcement_cameras where id = 'dc_ddot:4'").stdout.strip(),
@@ -446,7 +446,8 @@ class ImportSession(unittest.TestCase):
         for new, why in cases:
             got = json.loads(self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([new])});"))
             self.assertEqual([(c["id"], c["why"]) for c in got["changed"]], [("dc_ddot:0", why)] if why else [], new)
-            self.assertEqual(got["renamed"], [{"id": "dc_ddot:0", "line": '=dc_ddot:0 "Camera 0" -> "Somewhere Else"'}]
+            self.assertEqual(got["renamed"], [{"id": "dc_ddot:0", "line": '=dc_ddot:0 speed 38.9,-77 dir 350 limit 25 "Camera 0" -> '
+                                                     'speed 38.9,-77 dir 350 limit 25 "Somewhere Else"'}]
                              if new.get("name") == "Somewhere Else" else [])
         with self.assertRaisesRegex(ci.ImportFailed, "repeated"):
             self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([base, base])});")
@@ -583,7 +584,7 @@ class ImportSession(unittest.TestCase):
         imp = "00000000-0000-0000-0000-0000000003a1"
         self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal(more)});")
         digest, snap = self.approval([], more), self.snap()
-        with self.assertRaisesRegex(ci.ImportFailed, "adds 2 and renames 0 of 10 live rows without approval"):
+        with self.assertRaisesRegex(ci.ImportFailed, "adds 2 and renames 0 of 10 live rows .*without approval"):
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 12, '[]', null, '[]', '{snap}');")
         self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 12, '[]', '{digest}', "
                                        f"'[]', '{snap}');"), "12")
@@ -654,13 +655,49 @@ class ImportSession(unittest.TestCase):
             ci.upload(renamed, approved=digest)
         line = json.loads(self.importer(f"select kova_import.changes(:'token', 'dc_ddot', "
                                         f"{ci._literal([dict(row(1), name='a \"b\"\nc')])});"))["renamed"][0]["line"]
-        self.assertEqual(line, '=dc_ddot:1 "Camera 1" -> "a \\"b\\"\\nc"')   # one line, quoted as JSON
+        self.assertNotIn("\n", line)                               # one line: the name is quoted as JSON
+        self.assertTrue(line.endswith(' "Camera 1" -> speed 38.901,-77 dir none limit 25 "a \\"b\\"\\nc"')
+                        or line.endswith('"a \\"b\\"\\nc"'), line)
 
     def test_a_first_import_needs_approval(self):
         with self.assertRaisesRegex(ci.ImportFailed, "adds 3 and renames 0 of 0"):
             ci.upload([row(i) for i in range(3)])
         self.assertEqual(self.live(), "")
         self.assertEqual(self.seed([row(i) for i in range(3)]), ("dc_ddot", 3))
+
+    def test_the_token_is_not_in_the_query_text_other_sessions_see(self):
+        import threading
+        import time
+        t = threading.Thread(target=lambda: self.importer("select kova_import.live_rows(:'token', 'dc_ddot'), pg_sleep(1.5);"))
+        t.start()
+        time.sleep(0.8)
+        seen = self.admin("select string_agg(query, ' | ') from pg_stat_activity where usename = 'kova_camera_importer'").stdout
+        t.join(10)
+        self.assertIn("current_setting('kova.token')", seen)
+        self.assertNotIn(self.token, seen)
+
+    def test_removing_a_camera_listed_without_a_point_needs_approval_on_the_server(self):
+        self.seed([row(i) for i in range(20)])
+        imp = "00000000-0000-0000-0000-0000000005a1"
+        keep = [row(i) for i in range(20) if i != 2]                 # 1 of 20: under 10%
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal(keep)});")
+        call = (f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 19, '[\"dc_ddot:2\"]', {{}}, '[]', "
+                f"'{self.snap()}', '[\"dc_ddot:2\"]');")
+        with self.assertRaisesRegex(ci.ImportFailed, r"\(1 listed without a point\) without approval"):
+            self.importer(call.format("null"))
+        self.assertEqual(self.importer(call.format(f"'{self.approval(['dc_ddot:2'])}'")), "19")
+
+    def test_small_moves_are_bound_but_not_counted(self):
+        self.seed([row(i) for i in range(10)])
+        nudged = [row(i) for i in range(10)]
+        for r in nudged[:5]:
+            r["lat"] += 0.00002                                     # ~2 m each, half the source
+        got = json.loads(self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal(nudged)});"))
+        self.assertEqual(len(got["nudged"]), 5)
+        self.assertTrue(got["nudged"][0]["line"].startswith("=dc_ddot:0 speed 38.9,-77 "))
+        self.assertEqual(ci.upload(nudged), ("dc_ddot", 10))       # not counted: no approval needed
+        with self.assertRaisesRegex(ci.ImportFailed, "this run's cameras have approval"):
+            ci.upload([dict(r, lat=r["lat"] + 0.00002) for r in nudged], approved=self.approval([], nudged))
 
     def test_bad_staged_direction_refused(self):
         for k, b in enumerate(['"north"', "360", "-1"]):

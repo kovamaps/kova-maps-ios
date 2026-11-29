@@ -9,7 +9,8 @@ Usage: cameras_import.py SOURCE [--plan | --upload [--allow-removed=DIGEST]] [--
   KOVA_IMPORT_DSN and KOVA_IMPORT_TOKEN for a session's temporary importer role
   (camera_import_session.sql); --plan reads the live rows and prints each camera an upload would
   add, remove, change materially (a kept id moved over 10 m, turned over 10 degrees, of another
-  kind or limit) or only rename, with its values, under a digest of all of them, and runs the
+  kind or limit), rename or nudge (move or turn below those thresholds), with its values, under a
+  digest of all of them, and runs the
   database's preflight, sending nothing. A run whose added, removed, changed and renamed cameras
   together exceed 10% of a source's live rows (any at all on a source's first import), or that
   removes a camera the publisher still lists without a point, is refused unless
@@ -68,12 +69,14 @@ def dc():
     (Clear Lane, School Bus, Truck Restriction), most of them bus-mounted or not a driver alert."""
     url = "https://maps2.dcgis.dc.gov/dcgis/rest/services/DCGIS_DATA/Public_Safety_WebMercator/MapServer/47"
     kinds = {"Speed": "speed", "Red Light": "red_light", "Stop Sign": "stop_sign"}
+    UNPLACED["dc_ddot"] = set()
     for f in arcgis(url, "ACTIVE_STATUS='Active'"):
         a = f["attributes"]
         kind = kinds.get(a.get("ENFORCEMENT_TYPE"))
         if not kind or a.get("CAMERA_STATUS") != "Live" or not dc_fixed(a, kind):
             continue
         if not a.get("CAMERA_LATITUDE") or not a.get("CAMERA_LONGITUDE"):
+            UNPLACED["dc_ddot"].add(f"dc:{a['OBJECTID']}")    # listed, no point today: not removed unseen
             continue
         desc = (a.get("LOCATION_DESCRIPTION") or "").strip()
         mph = a.get("SPEED_LIMIT")
@@ -278,8 +281,12 @@ def socrata(source, url, kind, name, ident, texts=("first_approach", "second_app
         distinct = {a.get(":id") for a in rows} - {None}
         if len(rows) != expected or len(distinct) != expected:
             raise ImportFailed(f"{url}: got {len(rows)} rows ({len(distinct)} distinct), dataset reports {expected}")
+        UNPLACED[source] = set()
         for a in rows:
-            if not a.get("latitude") or not a.get("longitude") or not keep(a):
+            if not keep(a):
+                continue
+            if not a.get("latitude") or not a.get("longitude"):
+                UNPLACED[source].add(f"{source}:{ident(a)}")   # listed, no point today: not removed unseen
                 continue
             yield {"id": f"{source}:{ident(a)}", "source": source, "kind": kind,
                    "lat": float(a["latitude"]), "lon": float(a["longitude"]),
@@ -585,6 +592,8 @@ def kml_points(data):
     for pm in root.iter(k("Placemark")):
         coords = pm.find(f"{k('Point')}/{k('coordinates')}")
         if coords is None or not (coords.text or "").strip():
+            yield ((pm.findtext(k("name")) or "").strip(), (pm.findtext(k("description")) or "").strip(),
+                   None, None)                    # listed without a point: the caller decides
             continue
         lon, lat = (float(x) for x in coords.text.strip().split(",")[:2])
         yield ((pm.findtext(k("name")) or "").strip(), (pm.findtext(k("description")) or "").strip(),
@@ -621,9 +630,13 @@ def deldot():
     (deldot.gov/Programs/red_light). One row per monitored direction at DelDOT's point for the
     intersection."""
     url = "https://deldot.gov/Programs/red_light/pdfs/ERLSP_Location.kmz"
+    UNPLACED["de_deldot"] = set()
     for name, desc, lat, lon in kml_placemarks(url):
         place, bounds = deldot_approaches(desc)
         for b in bounds or [None]:
+            if lat is None:
+                UNPLACED["de_deldot"].add(f"de_deldot:{name.split('_')[0]}:{b or 'all'}")
+                continue
             yield {"id": f"de_deldot:{name.split('_')[0]}:{b or 'all'}", "source": "de_deldot",
                    "kind": "red_light", "lat": lat, "lon": lon,
                    "travel_bearing": BOUND[b[0]] if b else None, "mph": None, "name": place}
@@ -1295,7 +1308,11 @@ def psql(sql, token):
         raise ImportFailed("KOVA_IMPORT_TOKEN must be 16-128 letters, digits, - or _")
     env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
     env.update(dsn_env(os.environ["KOVA_IMPORT_DSN"]))
-    script = f"\\set token '{token}'\n" + sql
+    # The token goes into a session setting by a statement of its own, and each call reads it from
+    # there (current_setting), so the long-running statements that pg_stat_activity shows to other
+    # sessions of the role, and that a refusal may log, never carry it.
+    script = (f"\\set token '{token}'\nselect set_config('kova.token', :'token', false) is null as unset \\gset kova_\n"
+              + sql.replace(":'token'", "current_setting('kova.token')"))
     try:
         out = subprocess.run([psql_binary(), "-X", "-q", "-At", "-v", "ON_ERROR_STOP=1"], input=script,
                              capture_output=True, text=True, timeout=300, env=env)
@@ -1306,7 +1323,7 @@ def psql(sql, token):
         raise ConnectionLost(err)
     if out.returncode:
         raise ImportFailed(err)
-    lines = out.stdout.strip().splitlines()
+    lines = out.stdout.strip().split("\n")    # not splitlines: a name may hold U+2028
     if not lines:
         raise ImportFailed("psql returned nothing")
     return lines[-1]
@@ -1336,14 +1353,20 @@ def removal_refused(live, affected):
     return affected > live * 0.1
 
 
+def server_clock(call):
+    """The database's now() through call(sql), as an aware datetime."""
+    return datetime.datetime.fromtimestamp(float(call("select extract(epoch from now());")), datetime.timezone.utc)
+
+
 def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=False):
     """Publishes rows through kova_import (camera_import_session.sql) as the temporary importer
     role. It first reads the source's live cameras and their snapshot (kova_import.live_rows) and
-    asks the database which rows it adds, changes materially or only renames (kova_import.changes,
+    asks the database which rows it adds, changes materially, renames or nudges (kova_import.changes,
     the one definition of a material change), and prints each with its values, name included,
     before and after, under approval_digest of those lines. A run whose added, removed, changed and
-    renamed cameras exceed 10% of the live rows (any, when none is live), or that removes a camera
-    the publisher lists without a point, is refused unless `approved` is that digest (from a --plan
+    renamed cameras exceed 10% of the live rows (any, when none is live; nudged ones are bound but
+    not counted), or that removes a camera the publisher lists without a point (UNPLACED, which
+    publish is told too), is refused unless `approved` is that digest (from a --plan
     run whose lists were checked). The rows are then staged in batches of 500, all under one import
     id (a retried batch is a no-op), and publish swaps them in for the live source in one
     transaction. Under its locks it checks that no camera of the source was edited since it was
@@ -1351,15 +1374,14 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
     approval, the staged count, the rows' source, that each point is a real coordinate and each
     direction in [0, 360) (the source's BOUNDS are applied here, in prepared, not by the server),
     and that no import of the source downloaded later has been published in the session. The
-    download time is put on the server's clock (its now() less the time since the download,
-    measured after the answer), so a host clock that is off cannot reorder imports. A run refused
+    download time (fetched_at) is the server's clock read before the download started (main reads
+    it; without one, now), so a host clock that is off cannot reorder imports. A run refused
     before or by publish leaves the table as it was; if the publish call itself is lost (no
     answer), the error says so and how to check whether it committed. With
     plan, nothing is staged."""
     import uuid
     if os.environ.get("KOVA_CAMERA_SOURCE_CACHE"):
         raise ImportFailed("KOVA_CAMERA_SOURCE_CACHE is set: cached downloads are for dry runs only")
-    fetched_at = fetched_at or datetime.datetime.now(datetime.timezone.utc)
     with open(os.devnull, "w") as quiet, contextlib.redirect_stderr(quiet):
         source, rows = prepared(rows)    # again, as a guard; main has already reported it
     token = os.environ["KOVA_IMPORT_TOKEN"]
@@ -1382,27 +1404,29 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
     snapshot, live = got["snapshot"], {r["id"]: r["line"] for r in got["cameras"]}
     new = {r["id"] for r in rows}
     removed = sorted(live.keys() - new, key=str.encode)
-    seen = {"added": [], "changed": [], "renamed": []}
+    seen = {"added": [], "changed": [], "renamed": [], "nudged": []}
     for i in range(0, len(rows), 500):
         got = json.loads(retried(f"select kova_import.changes(:'token', '{source}', {_literal(rows[i:i + 500])});"))
         for op in seen:
             seen[op] += got[op]
-    added, changed, renamed = (sorted(seen[op], key=lambda c: c["id"].encode()) for op in ("added", "changed", "renamed"))
-    lines = [live[i] for i in removed] + [c["line"] for c in added + changed + renamed]
+    added, changed, renamed, nudged = (sorted(seen[op], key=lambda c: c["id"].encode())
+                                       for op in ("added", "changed", "renamed", "nudged"))
+    lines = [live[i] for i in removed] + [c["line"] for c in added + changed + renamed + nudged]
     digest = approval_digest(lines)
     print(f"  {source}: {len(live)} live, {len(rows)} new: {len(added)} added, {len(removed)} removed, "
-          f"{len(changed)} changed, {len(renamed)} renamed (approval {digest})", file=sys.stderr)
+          f"{len(changed)} changed, {len(renamed)} renamed, {len(nudged)} nudged (approval {digest})", file=sys.stderr)
     unplaced = sorted(set(removed) & UNPLACED.get(source, set()), key=str.encode)
     for i in removed:
         print(f"    removed {live[i]}" + (" (listed by the publisher without a point)" if i in unplaced else ""),
               file=sys.stderr)
     for c in changed:
         print(f"    changed ({c['why']}) {c['line']}", file=sys.stderr)
-    for c in added + renamed:
-        print(f"    {'added' if c in added else 'renamed'} {c['line']}", file=sys.stderr)
+    for op, cs in (("added", added), ("renamed", renamed), ("nudged", nudged)):
+        for c in cs:
+            print(f"    {op} {c['line']}", file=sys.stderr)
     changed = [c["id"] for c in changed]
     # A camera the publisher still lists, only without a point today, is not silently removed.
-    big = removal_refused(len(live), len(lines)) or bool(unplaced)
+    big = removal_refused(len(live), len(lines) - len(nudged)) or bool(unplaced)   # nudged: bound, not counted
     if approved is not None and approved != digest:
         raise ImportFailed(f"{source}: --allow-removed={approved}, but this run's cameras have approval {digest}")
     if plan:
@@ -1426,16 +1450,11 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
                            f"renames {len(renamed)} of {len(live)} live rows; check the lists (--plan) and pass "
                            f"--allow-removed={digest}")
     imp = uuid.uuid4()
-    server_now = datetime.datetime.fromtimestamp(float(retried("select extract(epoch from now());")),
-                                                 datetime.timezone.utc)
-    # The age is taken after the answer, so a slow or retried call makes the download look older,
-    # never newer than it is.
-    age = max(datetime.datetime.now(datetime.timezone.utc) - fetched_at, datetime.timedelta(0))
-    at = (server_now - age).isoformat()
+    at = (fetched_at or server_clock(retried)).isoformat()
     for i in range(0, len(rows), 500):
         retried(f"select kova_import.stage(:'token', '{imp}', '{source}', '{at}', {_literal(rows[i:i + 500])});")
     call = (f"select kova_import.publish(:'token', '{imp}', '{source}', {len(rows)}, {_literal(removed)}, "
-            f"{repr(approved) if approved else 'null'}, {_literal(changed)}, '{snapshot}');")
+            f"{repr(approved) if approved else 'null'}, {_literal(changed)}, '{snapshot}', {_literal(unplaced)});")
     try:
         total = int(retried(call))
     except ImportFailed as e:
@@ -1521,7 +1540,9 @@ def main(argv):
                          "check it again and update SOURCE_INFO, then import")
     if snapshot_stale(key):
         print(f"  {key}: the publisher's list dates from {SOURCE_INFO[key][1]}", file=sys.stderr)
-    fetched_at = datetime.datetime.now(datetime.timezone.utc)
+    # The download time is the server's clock read before the download starts, so of two runs the
+    # one that started later is always the later download, whatever the host clocks say.
+    fetched_at = server_clock(lambda sql: psql(sql, os.environ["KOVA_IMPORT_TOKEN"])) if sending else None
     source, rows = prepared(list(SOURCES[key]()))
     print(f"{source}: {len(rows)} cameras, {sum(r['travel_bearing'] is not None for r in rows)} with direction"
           + (f", {len(SKIPPED[key])} listed entries not placed" if SKIPPED.get(key) else ""), file=sys.stderr)

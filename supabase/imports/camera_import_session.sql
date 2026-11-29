@@ -132,13 +132,14 @@ language sql immutable set search_path = pg_catalog, pg_temp as $$
   end
 $$;
 
--- A camera's values as an approval binds them: kind, point (6 decimals, ~0.1 m), direction
--- (1 decimal), limit and name (as JSON, so a quote or newline in it cannot split the line).
+-- A camera's values as an approval binds them, exactly as stored (Postgres prints a float8 in its
+-- shortest exact form): kind, point, direction, limit and name (as JSON, so a quote or newline in
+-- it cannot split the line).
 -- Approval lines are built only here, so the importer never formats them.
 create function kova_import.row_text(p_kind text, p_lat float8, p_lon float8, p_bearing float8, p_mph int,
   p_name text) returns text language sql immutable set search_path = pg_catalog, pg_temp as $$
-  select coalesce(p_kind, 'none') || ' ' || round(p_lat::numeric, 6) || ',' || round(p_lon::numeric, 6)
-      || ' dir ' || coalesce(round(p_bearing::numeric, 1)::text, 'none')
+  select coalesce(p_kind, 'none') || ' ' || p_lat::text || ',' || p_lon::text
+      || ' dir ' || coalesce(p_bearing::text, 'none')
       || ' limit ' || coalesce(p_mph::text, 'none') || ' ' || coalesce(to_json(p_name)::text, 'null')
 $$;
 create function kova_import.row_text(c public.enforcement_cameras) returns text
@@ -196,21 +197,24 @@ begin
 end $$;
 
 -- How rows of an import meet the live cameras of p_source, one line each for the approval:
--- added ("+id values"), changed materially ("~id values before -> values after", with why) and
--- renamed only ("=id \"old name\" -> \"new name\""). Rows the same as their live camera are left out.
+-- added ("+id values"), changed materially ("~id values before -> values after", with why),
+-- renamed and otherwise not materially changed, and nudged (values changed below the material
+-- thresholds, name kept), both "=id values before -> values after". Every line is bound by the
+-- approval digest; nudged ones do not count toward the 10%. Rows the same as their live camera
+-- are left out.
 create function kova_import.row_changes(p_source text, p_rows jsonb)
 returns table (op text, id text, why text, line text) language sql stable
 set search_path = pg_catalog, pg_temp as $$
-  select case when c.id is null then 'added' when w.why is not null then 'changed' else 'renamed' end,
+  select case when c.id is null then 'added' when w.why is not null then 'changed'
+              when c.name is distinct from r->>'name' then 'renamed' else 'nudged' end,
          r->>'id', w.why,
          case when c.id is null then '+' || (r->>'id') || ' ' || kova_import.row_text(r)
               when w.why is not null then kova_import.changed_line(c, r)
-              else '=' || c.id || ' ' || coalesce(to_json(c.name)::text, 'null') || ' -> '
-                   || coalesce(to_json(r->>'name')::text, 'null') end
+              else '=' || c.id || ' ' || kova_import.row_text(c) || ' -> ' || kova_import.row_text(r) end
   from jsonb_array_elements(p_rows) r
   left join public.enforcement_cameras c on c.source = p_source and c.id = r->>'id'
   left join lateral (select kova_import.change_reason(c, r) why where c.id is not null) w on true
-  where c.id is null or w.why is not null or c.name is distinct from r->>'name'
+  where c.id is null or w.why is not null or kova_import.row_text(c) <> kova_import.row_text(r)
 $$;
 
 -- p_rows (a batch of a planned import) as kova_import.row_changes sees them: {added, changed,
@@ -235,7 +239,9 @@ begin
     'changed', coalesce(json_agg(json_build_object('id', x.id, 'why', x.why, 'line', x.line) order by x.id collate "C")
                         filter (where x.op = 'changed'), '[]'),
     'renamed', coalesce(json_agg(json_build_object('id', x.id, 'line', x.line) order by x.id collate "C")
-                        filter (where x.op = 'renamed'), '[]'))
+                        filter (where x.op = 'renamed'), '[]'),
+    'nudged', coalesce(json_agg(json_build_object('id', x.id, 'line', x.line) order by x.id collate "C")
+                       filter (where x.op = 'nudged'), '[]'))
     from kova_import.row_changes(p_source, p_rows) x);
 end $$;
 
@@ -253,7 +259,7 @@ begin
     'can_stage', has_function_privilege(session_user,
                    'kova_import.stage(text, uuid, text, timestamptz, jsonb)', 'execute'),
     'can_publish', has_function_privilege(session_user,
-                   'kova_import.publish(text, uuid, text, int, jsonb, text, jsonb, text)', 'execute'),
+                   'kova_import.publish(text, uuid, text, int, jsonb, text, jsonb, text, jsonb)', 'execute'),
     'digest', kova_import.digest(array(select jsonb_array_elements_text(p_lines))));
 end $$;
 
@@ -312,9 +318,12 @@ end $$;
 -- any live camera of the source edited since the importer read it (p_seen must equal
 -- kova_import.snapshot, whatever the share, so not even a 1 m correction is reverted unseen); and
 -- removing, changing, adding and renaming more than 10% of the live rows together (any at all
--- when none is live: a source's first import is approved whole) unless p_approved equals
+-- when none is live: a source's first import is approved whole), or removing a camera the importer
+-- says the publisher still lists without a point (p_unplaced), unless p_approved equals
 -- kova_import.digest of their approval lines (removed_line and row_changes), which carry each
--- camera's values, name included, before and after, recomputed here. p_approved is whatever the caller sends: the check proves that this publish
+-- camera's values, name included, before and after, recomputed here (a p_approved that is not
+-- that digest is refused at any share). p_approved is whatever the caller sends: the check proves
+-- that this publish
 -- adds, removes, changes and renames exactly the cameras, with exactly the values, that a --plan printed under
 -- that digest, not that a person read them: any caller can compute it (changes() returns the
 -- lines), so the review is the operator's, between --plan and --upload --allow-removed. A
@@ -336,14 +345,14 @@ end $$;
 -- Calling it again for a published import returns its
 -- count without changing anything.
 create function kova_import.publish(p_token text, p_import uuid, p_source text, p_expected int,
-  p_removed jsonb, p_approved text, p_changed jsonb, p_seen text) returns int language plpgsql security definer
+  p_removed jsonb, p_approved text, p_changed jsonb, p_seen text, p_unplaced jsonb default '[]') returns int language plpgsql security definer
 set search_path = pg_catalog, pg_temp as $$
 declare n int; k int; live int; adding int; renaming int; removing text[]; changing text[]; lines text[]; owner kova_import.camera_import; done kova_import.camera_publish;
 begin
   perform kova_import.check_token(p_token);
   if p_import is null or p_source is null or p_expected is null
      or jsonb_typeof(p_removed) is distinct from 'array' or jsonb_typeof(p_changed) is distinct from 'array'
-     or p_seen is null then
+     or p_seen is null or jsonb_typeof(p_unplaced) is distinct from 'array' then
     raise exception 'bad arguments';
   end if;
   if current_setting('transaction_isolation') <> 'read committed' then
@@ -414,10 +423,15 @@ begin
   if p_seen is distinct from kova_import.snapshot(p_source) then
     raise exception 'the live rows changed: a camera of % was edited since the importer read it', p_source;
   end if;
-  if cardinality(removing) + cardinality(changing) + adding + renaming > live * 0.1
-     and p_approved is distinct from kova_import.digest(lines) then
-    raise exception 'removes %, changes %, adds % and renames % of % live rows without approval of those cameras',
-      cardinality(removing), cardinality(changing), adding, renaming, live;
+  if p_approved is not null and p_approved <> kova_import.digest(lines) then
+    raise exception 'the approval % is not this publish''s digest', p_approved;
+  end if;
+  if (cardinality(removing) + cardinality(changing) + adding + renaming > live * 0.1
+      or removing && array(select jsonb_array_elements_text(p_unplaced)))
+     and p_approved is null then
+    raise exception 'removes %, changes %, adds % and renames % of % live rows (% listed without a point) without approval of those cameras',
+      cardinality(removing), cardinality(changing), adding, renaming, live,
+      cardinality(array(select unnest(removing) intersect select jsonb_array_elements_text(p_unplaced)));
   end if;
   -- Kept rows are updated in place, so updated_at moves only for a camera whose values changed.
   delete from public.enforcement_cameras where source = p_source and id = any(removing);
@@ -456,7 +470,7 @@ revoke all on all functions in schema kova_import from public, anon, authenticat
 grant execute on function kova_import.live_rows(text, text), kova_import.changes(text, text, jsonb),
   kova_import.preflight(text, jsonb),
   kova_import.stage(text, uuid, text, timestamptz, jsonb),
-  kova_import.publish(text, uuid, text, int, jsonb, text, jsonb, text) to kova_camera_importer;
+  kova_import.publish(text, uuid, text, int, jsonb, text, jsonb, text, jsonb) to kova_camera_importer;
 
 -- NOINHERIT does not cover PUBLIC: the login can also call what PUBLIC may call and write what
 -- PUBLIC may write, as anon can through the API. Lists those outside the system schemas (a
