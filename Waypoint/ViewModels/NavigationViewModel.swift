@@ -65,6 +65,9 @@ final class NavigationViewModel {
     /// more and route-tied guidance (lanes, the table's speed limit) stops, even while the puck
     /// is still held on the line by the snap margin.
     private(set) var untrustedStreak = 0
+    /// The streak before the fix in hand was counted: a re-match of that fix (new geometry)
+    /// counts it from here again, not on top of its first count.
+    @ObservationIgnored private var untrustedStreakBeforeFix = 0
     /// The last fix good enough to route from, on the route or off it.
     @ObservationIgnored private var lastReliableFix: CLLocation?
     /// Metres along of the last position measured by a fix (not dead reckoned).
@@ -102,6 +105,12 @@ final class NavigationViewModel {
     @ObservationIgnored private var vagueMoving = 0
     /// Usable fixes of the last six seconds, for a speed over several of them.
     @ObservationIgnored private var speedWindow: [CLLocation] = []
+    /// When a fix last measured the speed (its own reading, or movement), as opposed to the
+    /// last speed fading or standing through a tunnel's speedless vague fixes.
+    @ObservationIgnored private var lastSpeedMeasuredAt: Date?
+    /// The last interval between usable fixes was left out of the cadence as a gap; a second
+    /// long one in a row is the stream slowing down, and counts.
+    @ObservationIgnored private var lastIntervalWasGap = false
     /// Dead reckoning paused by the jam brake: it runs on again only on a fix with its own
     /// reading of movement, not at the speed the car had going in. Entering it drops the speed
     /// (nil): both screens show none, neither the entry speed nor 0, until one is measured.
@@ -655,6 +664,7 @@ final class NavigationViewModel {
         estimateTimestamp = nil
         rejectedJumps = 0
         untrustedStreak = 0
+        untrustedStreakBeforeFix = 0
         heldOnRouteSince = nil
         heldBaseline = 0
         recentExcess = []
@@ -670,10 +680,12 @@ final class NavigationViewModel {
         measuredAlong = 0
         if !keepingFixStream {
             speedWindow = []
+            lastSpeedMeasuredAt = nil
             lastFixWasUsable = false
             lastUsableFixReceivedAt = nil
             fixInterval = 1
             priorFixInterval = 1
+            lastIntervalWasGap = false
         }
         lastRejectedFix = nil
         reacquiredAt = nil
@@ -1207,12 +1219,20 @@ final class NavigationViewModel {
         lastRejectedFix = nil
         // The usual gap between usable fixes, from this stream only (not re-matches), and only
         // between two usable fixes: a vague stretch is not a fix interval.
+        // A gap (over two and a half times the usual interval) is left out: averaged in, one
+        // 4.5 s gap at 1 Hz raised the cadence to 1.6 s for ten fixes, and a second gap soon
+        // after no longer broke a run of evidence. Two long intervals in a row are the stream
+        // itself slowing down, and count.
         if location.horizontalAccuracy <= Self.poorAccuracy {
             if lastFixWasUsable, let received = lastUsableFixReceivedAt {
                 let interval = now.timeIntervalSince(received)
                 if interval > 0, interval < Self.outageSeconds {
-                    priorFixInterval = fixInterval
-                    fixInterval = fixInterval * 0.8 + interval * 0.2
+                    let gap = interval > 2.5 * fixInterval
+                    if !gap || lastIntervalWasGap {
+                        priorFixInterval = fixInterval
+                        fixInterval = fixInterval * 0.8 + interval * 0.2
+                    }
+                    lastIntervalWasGap = gap
                 }
             }
             lastFixWasUsable = true
@@ -1231,18 +1251,22 @@ final class NavigationViewModel {
         // The fix's own reading, or movement from the fix before beyond both their doubt; else
         // movement over the last few seconds; else the last speed decaying.
         let after = jumped ? nil : previous
-        // A usable fix after an outage (no fix at all for longer than `outageSeconds`) with no
-        // speed of its own or from movement: the speed going in is too old to stand. This fix's
-        // match still looks for the car where that speed carried it (as dead reckoning did
-        // through the outage); afterwards it is let go, so no later fix or screen inherits it.
+        // A usable fix with no speed of its own or from movement, more than `outageSeconds`
+        // since any fix measured one (no fix at all, or a tunnel of speedless vague fixes that
+        // only let the entry speed stand): the speed going in is too old to stand, or to fade
+        // from. This fix's match still looks for the car where that speed carried it (as dead
+        // reckoning did through the outage); afterwards it is let go, so no later fix or screen
+        // inherits it.
         var speedExpired = false
         if let speed = Self.measuredSpeed(of: location, after: after, last: nil)
-            ?? Self.windowSpeed(of: location, window: speedWindow)
-            ?? Self.measuredSpeed(of: location, after: after, last: currentSpeed) {
+            ?? Self.windowSpeed(of: location, window: speedWindow) {
             currentSpeed = speed
-        } else if location.horizontalAccuracy <= Self.poorAccuracy, let previous,
-                  location.timestamp.timeIntervalSince(previous.timestamp) > Self.outageSeconds {
+            lastSpeedMeasuredAt = location.timestamp
+        } else if location.horizontalAccuracy <= Self.poorAccuracy, currentSpeed != nil,
+                  lastSpeedMeasuredAt.map({ location.timestamp.timeIntervalSince($0) > Self.outageSeconds }) ?? true {
             speedExpired = true
+        } else if let speed = Self.measuredSpeed(of: location, after: after, last: currentSpeed) {
+            currentSpeed = speed
         }
         if location.speed >= 1, location.speedAccuracy < 0 || location.speedAccuracy <= max(3, location.speed) {
             lastMovementAt = location.timestamp
@@ -1253,9 +1277,8 @@ final class NavigationViewModel {
             courseChange = previousFixCourse.map { RouteGeometry.angle($0, course) } ?? 0
             previousFixCourse = course
         }
-        let speedGoingIn = currentSpeed
         match(location, now: now)
-        if speedExpired, currentSpeed == speedGoingIn { currentSpeed = nil }
+        if speedExpired { currentSpeed = nil }
         return .taken
     }
 
@@ -1337,9 +1360,18 @@ final class NavigationViewModel {
     /// or more, so a car that has just stopped is not given its old rate. Less a tenth of the
     /// fixes' doubt, the wander one fix to the next: on jittery 1 Hz fixes one short step is
     /// not a stop, and the speed does not saw down on it.
+    /// At 5 Hz or faster, the window starts from the fix of the middle rate among those within
+    /// half a second of two seconds back: one glitched fix there is not taken as the start,
+    /// which read a 10 m/s car at 4.4 for a fix.
     nonisolated static func sustainedRate(of location: CLLocation, window: [CLLocation], recent: CLLocation) -> Double? {
         func age(_ fix: CLLocation) -> TimeInterval { location.timestamp.timeIntervalSince(fix.timestamp) }
         func doubt(_ fix: CLLocation) -> Double { max(location.horizontalAccuracy, 0) + max(fix.horizontalAccuracy, 0) }
+        var recent = recent
+        let peers = window.filter { $0.timestamp <= recent.timestamp && age($0) <= age(recent) + 0.5 }
+        if peers.count >= 3 {
+            func rate(_ fix: CLLocation) -> Double { location.distance(from: fix) / age(fix) }
+            recent = peers.sorted { rate($0) < rate($1) }[peers.count / 2]
+        }
         let recentSeconds = age(recent)
         let recentMoved = location.distance(from: recent)
         let rate: Double
@@ -1401,6 +1433,7 @@ final class NavigationViewModel {
     /// coasting clock keeps its arrival), and what it adds to the recent windows replaces what
     /// it added the first time rather than counting twice.
     private func match(_ location: CLLocation, now: Date, rematch: Bool = false) {
+        if !rematch { untrustedStreakBeforeFix = untrustedStreak }
         guard let route, !geometry.isEmpty else {
             updateTravelCourse(from: location)
             return
@@ -1415,8 +1448,10 @@ final class NavigationViewModel {
             divergedSinceEntry = false
             // A jam in the tunnel: vague fixes that sit more than their own doubt behind the
             // dead-reckoned position twice running stop it running on at the entry speed.
-            let repeated = previousVague.map { $0.coordinate.latitude == location.coordinate.latitude && $0.coordinate.longitude == location.coordinate.longitude } ?? false
-            previousVague = location
+            // A re-match of the fix in hand: what it said about the jam and the garage was
+            // counted when it came in; only the position (coasting, arrival) is redone.
+            let repeated = !rematch && previousVague.map { $0.coordinate.latitude == location.coordinate.latitude && $0.coordinate.longitude == location.coordinate.longitude } ?? false
+            if !rematch { previousVague = location }
             let behindBy: Double? = {
                 guard hasTrustedFix, coastedSinceFix > 0,
                       let behind = geometry.bestCandidate(for: location.coordinate,
@@ -1424,7 +1459,9 @@ final class NavigationViewModel {
                 else { return nil }
                 return trustedAlong - behind.along
             }()
-            if repeated {
+            if rematch {
+                // Counted already.
+            } else if repeated {
                 // The receiver repeating one position: the same coordinate comes from a car
                 // stopped in a jam and from a receiver stuck on the tunnel mouth at speed, so it
                 // counts only with its own reading of standing still (under 1 m/s), once the
@@ -1443,7 +1480,9 @@ final class NavigationViewModel {
             // The receiver reading movement of its own (Doppler) twice running, whatever the
             // coordinate says (a cached one repeated): traffic is moving again. The brake comes
             // off and dead reckoning resumes from the pause, at the speed read.
-            if Self.hasCredibleSpeed(location), location.speed >= 1 {
+            if rematch {
+                // Counted already.
+            } else if Self.hasCredibleSpeed(location), location.speed >= 1 {
                 vagueMoving += 1
                 if vagueMoving >= 2 {
                     vagueBehind = 0
@@ -1479,6 +1518,7 @@ final class NavigationViewModel {
                     if let last = garageSamples.last, location.timestamp.timeIntervalSince(last.timestamp) > 5 {
                         garageSamples = []; slowNearEndSince = nil; slowNearEndLast = nil
                     }
+                    garageSamples.removeAll { $0.timestamp == location.timestamp }
                     garageSamples.append(location)
                     let first = garageSamples[0]
                     let still = garageSamples.allSatisfy { $0.distance(from: first) <= 0.5 * min($0.horizontalAccuracy, first.horizontalAccuracy) }
@@ -1621,6 +1661,8 @@ final class NavigationViewModel {
             && (beyondEntrySince.map { location.timestamp.timeIntervalSince($0) >= 2 } ?? false)
             && forkNear(anchor: min(beyondEntryAlong, candidate.along))
         var trusted = (entering || holding) && !clear && !heldOnlyByHysteresis
+        // Counted once per fix: a re-match counts the fix in hand from the streak before it.
+        if rematch { untrustedStreak = untrustedStreakBeforeFix }
         if trusted {
             evidence = []
             isParallelOffset = false
@@ -1684,13 +1726,15 @@ final class NavigationViewModel {
 
         // Not trusted: the trip stays where it was.
         if unmatchedSince == nil { unmatchedSince = now }
-        offRouteStreak = evidence.reversed().prefix { Self.isSuspect($0) }.count
+        // Since the last gap in fixes only, like every run judged here: two doubtful fixes
+        // either side of an outage are not a streak.
+        offRouteStreak = unbrokenEvidence.reversed().prefix { Self.isSuspect($0) }.count
         if isSnapped, judgesWrongWay() {
             // Driving back along the route's own road: off the route, though on its line.
             isSnapped = false
         }
         if isSnapped {
-            let wide = evidence.reversed().prefix { $0.offset > $0.radius * 1.5 }
+            let wide = unbrokenEvidence.reversed().prefix { $0.offset > $0.radius * 1.5 }
             if wide.count >= 2, let newest = wide.first, let oldest = wide.last,
                newest.time.timeIntervalSince(oldest.time) >= 3 {
                 isSnapped = false
@@ -1846,8 +1890,9 @@ final class NavigationViewModel {
 
     /// Three fixes over three seconds moving against the route, at speed, going back along it:
     /// a U-turn on the route's own road, which no distance from the line will ever show.
+    /// Since the last gap in fixes: two fixes, an outage and one more are not three seconds.
     private func judgesWrongWay() -> Bool {
-        let against = evidence.reversed().prefix { $0.speed > 3 && ($0.angle ?? 0) > 120 }
+        let against = unbrokenEvidence.reversed().prefix { $0.speed > 3 && ($0.angle ?? 0) > 120 }
         guard against.count >= 3, let newest = against.first, let oldest = against.last,
               newest.time.timeIntervalSince(oldest.time) >= 3 else { return false }
         return newest.along <= oldest.along + 5
@@ -2316,5 +2361,7 @@ struct DrawableRouteSegment: Identifiable {
 extension NavigationViewModel {
     var recentWindowCounts: (excess: Int, offsets: Int) { (recentExcess.count, recentOffsets.count) }
     var usualFixInterval: TimeInterval { fixInterval }
+    /// Vague fixes in a row reading their own movement, and the garage's still samples.
+    var vagueCounts: (moving: Int, garage: Int) { (vagueMoving, garageSamples.count) }
 }
 #endif

@@ -33,6 +33,9 @@ final class TripRerouter {
 
     /// Replaced in tests.
     @ObservationIgnored var fetch: Fetch = TripRerouter.liveFetch
+    /// Waits out the fetch timeout and the five-second retries. Replaced in tests, so nothing
+    /// waits in real time.
+    @ObservationIgnored var sleep: @MainActor (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) }
     /// Roads to keep off (reported incidents and roadworks), from the phone's screen when it
     /// is running.
     @ObservationIgnored var blocked: () -> [CLLocationCoordinate2D] = { [] }
@@ -69,6 +72,8 @@ final class TripRerouter {
     @ObservationIgnored private weak var owner: NavigationViewModel?
     /// The request under way, if any (a queued one runs from inside it when it is done).
     @ObservationIgnored private var runTask: Task<Void, Never>?
+    /// The latest scheduled retry (stale answer, or no fix to judge one by), waiting to ask.
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
 
     init(navigation: NavigationViewModel) { owner = navigation }
 
@@ -151,7 +156,7 @@ final class TripRerouter {
         runTask = Task { [weak self] in
             guard let self else { return }
             let started = self.owner?.clock() ?? Date()
-            let route = await Self.withTimeout(Self.fetchTimeout) { await self.fetch(request) }
+            let route = await Self.withTimeout(Self.fetchTimeout, sleep: self.sleep) { await self.fetch(request) }
             self.isRunning = false
             SpeedLimitService.diag("reroute answer \(reason) \(route == nil ? "none" : "route") in \(String(format: "%.1f", (self.owner?.clock() ?? Date()).timeIntervalSince(started)))s")
             guard let navigation = self.owner else { return }
@@ -185,8 +190,9 @@ final class TripRerouter {
                     } else {
                         let token = UUID()
                         self.staleChainToken = token
-                        Task { @MainActor [weak self] in
-                            try? await Task.sleep(for: .seconds(5))
+                        let sleep = self.sleep
+                        self.retryTask = Task { @MainActor [weak self] in
+                            await sleep(5)
                             guard let self, self.staleChainToken == token, let navigation = self.owner,
                                   navigation.tripGeneration == generation else { return }
                             self.request(reason, keepIfUnchanged: keepIfUnchanged, retrying: true, offRoute: offRoute)
@@ -210,8 +216,9 @@ final class TripRerouter {
                         let delay: TimeInterval = attempt == 1 ? 0 : 5
                         let token = UUID()
                         self.staleChainToken = token
-                        Task { @MainActor [weak self] in
-                            if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                        let sleep = self.sleep
+                        self.retryTask = Task { @MainActor [weak self] in
+                            if delay > 0 { await sleep(delay) }
                             guard let self, self.staleChainToken == token, let navigation = self.owner,
                                   navigation.tripGeneration == generation else { return }
                             self.request(reason, keepIfUnchanged: keepIfUnchanged, retrying: true, offRoute: offRoute)
@@ -322,11 +329,15 @@ final class TripRerouter {
 
 #if DEBUG
 extension TripRerouter {
-    /// For tests only: until the request under way (and any it queued) has finished.
+    /// For tests only: until the request under way, any it queued and any retry it scheduled
+    /// (and what those started in turn) have finished. With `sleep` replaced, a retry chain
+    /// runs to its end at once.
     func finished() async {
-        while let task = runTask {
-            await task.value
-            if runTask == task { return }
+        while true {
+            let run = runTask, retry = retryTask
+            if let run { await run.value }
+            if let retry { await retry.value }
+            if runTask == run, retryTask == retry { return }
         }
     }
 }
