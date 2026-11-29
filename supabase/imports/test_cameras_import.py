@@ -297,11 +297,18 @@ def row(i, lat, lon, source="dc_ddot", bearing=None, kind="speed", name=None):
             "travel_bearing": bearing, "mph": None, "name": name}
 
 
+def fake_digest(removed=(), changed=()):
+    """The approval digest for server(): its lines are "-id" for a removed camera and "~id" for
+    a changed one (the database's lines carry the values; tested in the SQL suite)."""
+    return ci.approval_digest([f"-{i}" for i in removed] + [f"~{i}" for i in changed])
+
+
 def server(live=(), publish=None, log=None):
-    """A stand-in for psql: live_ids answers the ids of `live` (rows, or ids standing for a speed
-    camera at 38.9, -77.0 without direction); changes, the kept rows whose kind, point or
-    direction differ at all (the real thresholds are the database's, tested in the SQL suite);
-    stage the staged count; publish `publish` (default: the count asked for)."""
+    """A stand-in for psql: live_rows answers `live` (rows, or ids standing for a speed camera at
+    38.9, -77.0 without direction) with fake_digest's lines; changes, the kept rows whose kind,
+    point or direction differ at all, and those only renamed (the real thresholds are the
+    database's, tested in the SQL suite); stage the staged count; publish `publish` (default: the
+    count asked for)."""
     rows = {r["id"]: r for r in (r if isinstance(r, dict) else
                                  {"id": r, "kind": "speed", "lat": 38.9, "lon": -77.0, "travel_bearing": None}
                                  for r in live)}
@@ -310,22 +317,23 @@ def server(live=(), publish=None, log=None):
         if log is not None:
             log.append(sql)
         if "kova_import.changes" in sql:
-            out = []
+            out, renamed = [], []
             for r in json.loads(re.search(r"\$(rows\w*)\$(.*?)\$\1\$", sql).group(2)):
                 c = rows[r["id"]]
-                if c["kind"] != r["kind"]:
-                    out.append({"id": r["id"], "why": f"{c['kind']} -> {r['kind']}"})
-                elif (c["lat"], c["lon"]) != (r["lat"], r["lon"]):
-                    out.append({"id": r["id"], "why": "moved"})
-                elif c["travel_bearing"] != r["travel_bearing"]:
-                    out.append({"id": r["id"], "why": "direction"})
-            return json.dumps(out)
-        if "live_ids" in sql:
-            return json.dumps(sorted(rows))
+                why = (f"{c['kind']} -> {r['kind']}" if c["kind"] != r["kind"] else
+                       "moved" if (c["lat"], c["lon"]) != (r["lat"], r["lon"]) else
+                       "direction" if c["travel_bearing"] != r["travel_bearing"] else None)
+                if why:
+                    out.append({"id": r["id"], "why": why, "line": f"~{r['id']}"})
+                elif c.get("name") != r.get("name"):
+                    renamed.append({"id": r["id"], "before": c.get("name"), "after": r.get("name")})
+            return json.dumps({"changed": out, "renamed": renamed})
+        if "live_rows" in sql:
+            return json.dumps([{"id": i, "line": f"-{i}"} for i in sorted(rows)])
         if "preflight" in sql:
-            removed, changed = (json.loads(m.group(2)) for m in re.finditer(r"\$(rows\w*)\$(.*?)\$\1\$", sql))
+            lines = json.loads(re.search(r"\$(rows\w*)\$(.*?)\$\1\$", sql).group(2))
             return json.dumps({"isolation": "read committed", "can_stage": True, "can_publish": True,
-                               "digest": ci.removal_digest(removed, changed)})
+                               "digest": ci.approval_digest(lines)})
         if "stage" in sql:
             return str(sql.count('"id"'))
         return str(publish if publish is not None else int(re.search(r"publish\(:'token', '[^']+', '[^']+', (\d+),", sql).group(1)))
@@ -362,12 +370,12 @@ class Publishing(unittest.TestCase):
         self.assertFalse(ci.removal_refused(0, 5))
         live = [f"dc_ddot:{i}" for i in range(20)]
         removed = [f"dc_ddot:{i}" for i in range(20) if i != 1]
-        digest = ci.removal_digest(removed)
+        digest = fake_digest(removed)
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             with self.assertRaisesRegex(ci.ImportFailed, f"--allow-removed={digest}"):
                 ci.upload([row(1, 38.9, -77.0)], run=server(live))
             with self.assertRaisesRegex(ci.ImportFailed, "removes and changes set"):    # another set is refused
-                ci.upload([row(1, 38.9, -77.0)], approved=ci.removal_digest(removed[1:]), run=server(live))
+                ci.upload([row(1, 38.9, -77.0)], approved=fake_digest(removed[1:]), run=server(live))
             calls = []
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, run=server(live, log=calls)),
                              ("dc_ddot", 1))
@@ -376,7 +384,7 @@ class Publishing(unittest.TestCase):
             calls = []                                                       # a plan sends nothing
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, plan=True,
                                        run=server(live, log=calls)), ("dc_ddot", 0))
-            self.assertEqual([c.split("(")[0].split(".")[-1] for c in calls], ["live_ids", "changes", "preflight"])
+            self.assertEqual([c.split("(")[0].split(".")[-1] for c in calls], ["live_rows", "changes", "preflight"])
 
     def test_plan_fails_on_a_bad_preflight(self):
         def run(sql, token):
@@ -432,7 +440,7 @@ class Publishing(unittest.TestCase):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             self.assertEqual(ci.upload(rows, run=run), ("dc_ddot", 1200))
         kinds = [c.split("(")[0].split(".")[-1] for c in calls]
-        self.assertEqual(kinds, ["live_ids", "changes", "changes", "stage", "stage", "stage", "publish"])
+        self.assertEqual(kinds, ["live_rows", "changes", "changes", "stage", "stage", "stage", "publish"])
         self.assertTrue(calls[-1].endswith(", 1200, $rows$[]$rows$::jsonb, null, $rows$[]$rows$::jsonb);"))
         ids = {re.search(r"'([0-9a-f-]{36})'", c).group(1) for c in calls[3:]}
         self.assertEqual(len(ids), 1)   # one import id for every batch and the publish
@@ -451,17 +459,25 @@ class Publishing(unittest.TestCase):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch("sys.stderr", err):
             with self.assertRaisesRegex(ci.ImportFailed, "removes 0 and changes 2 of 10"):
                 ci.upload(moved, run=server(live, log=log))
-            self.assertIn("dc_ddot:3 (moved)", err.getvalue())
-            self.assertIn("dc_ddot:4 (speed -> red_light)", err.getvalue())
-            digest = ci.removal_digest([], ["dc_ddot:3", "dc_ddot:4"])
+            self.assertIn("changed (moved) ~dc_ddot:3", err.getvalue())
+            self.assertIn("changed (speed -> red_light) ~dc_ddot:4", err.getvalue())
+            digest = fake_digest([], ["dc_ddot:3", "dc_ddot:4"])
             self.assertEqual(ci.upload(moved, approved=digest, plan=True, run=server(live)), ("dc_ddot", 0))
             self.assertEqual(ci.upload(moved, approved=digest, run=server(live, log=log)), ("dc_ddot", 10))
             self.assertIn('["dc_ddot:3", "dc_ddot:4"]', log[-1])   # the server checks the changed set
             moved[5]["lat"] += 0.0001                              # 11 m: one more, another set
             with self.assertRaisesRegex(ci.ImportFailed, "removes and changes set"):
                 ci.upload(moved, approved=digest, run=server(live))
-        self.assertNotEqual(ci.removal_digest(["dc_ddot:3"]), ci.removal_digest([], ["dc_ddot:3"]))
-        self.assertEqual(ci.removal_digest(["a", "b"]), ci.removal_digest(["b", "a"], []))
+        self.assertNotEqual(fake_digest(["dc_ddot:3"]), fake_digest([], ["dc_ddot:3"]))
+        self.assertEqual(fake_digest(["a", "b"]), fake_digest(["b", "a"], []))
+
+    def test_plan_lists_renames(self):
+        live = [row(1, 38.9, -77.0, name="14th St NW")]
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch("sys.stderr", err):
+            ci.upload([row(1, 38.9, -77.0, name="14th St NW & K St")], plan=True, run=server(live))
+        self.assertIn("1 renamed", err.getvalue())
+        self.assertIn("renamed dc_ddot:1: '14th St NW' -> '14th St NW & K St'", err.getvalue())
 
     def test_repeated_ids_refused_before_the_merge(self):
         a, b = row(1, 38.9, -77.0, name="14th St NW"), row(1, 38.9001, -77.0, name="14th St NW")   # 11 m
@@ -499,6 +515,14 @@ class Layer(unittest.TestCase):
         with mock.patch.object(ci, "arcgis", return_value=feats), mock.patch("sys.stderr", err):
             self.assertEqual(list(ci.SOURCES["wa_seattle"]()), [])
         self.assertNotIn("unknown", err.getvalue())
+
+    def test_seattle_nameless_block_the_box_does_not_abort(self):
+        feats = [{"attributes": {"OBJECTID": 2, "Camera_Type": "Block-the-Box", "Site_ID": "BTB9"},
+                  "geometry": {"x": -122.34, "y": 47.61}}]                     # no name at all
+        feats += [{"attributes": {"OBJECTID": n, "Camera_Type": "Full-Time Speed", "Site_ID": f"SEAF{n}"},
+                   "geometry": {"x": -122.3, "y": 47.6}} for n in range(123, 130)]
+        with mock.patch.object(ci, "arcgis", return_value=feats), mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(list(ci.SOURCES["wa_seattle"]()), [])
 
     def test_dc_bearing_only_for_one_direction(self):
         def feat(oid, desc):
@@ -775,7 +799,7 @@ class Round3(unittest.TestCase):
         err = io.StringIO()
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch("sys.stderr", err):
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], plan=True, run=server(live)), ("dc_ddot", 0))
-        digest = ci.removal_digest([i for i in live if i != "dc_ddot:1"])
+        digest = fake_digest([i for i in live if i != "dc_ddot:1"])
         self.assertIn(f"--allow-removed={digest}", err.getvalue())
 
     def test_a_direction_dropped_leaves_the_name(self):

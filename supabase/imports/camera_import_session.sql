@@ -14,11 +14,15 @@
 --
 -- The token travels as a literal in each kova_import call, so a refused call (shrink, stale,
 -- count) may write it to the server log. It is worthless without the login, and both end with
--- the session; use KOVA_IMPORT_DSN with sslmode=verify-full (Supabase's CA) where available.
+-- the session; KOVA_IMPORT_DSN must use sslmode=verify-full with Supabase's CA for a remote host.
 --   { printf "\\set token_sha256 '%s'\n\\set verifier '%s'\n\\set valid_until '%s'\n" \
 --       "$SHA" "$VERIFIER" "$UNTIL"
 --     cat camera_import_session.sql; } | psql -X -v ON_ERROR_STOP=1
 -- (the admin connection comes from libpq's environment, e.g. PGHOST and PGPASSWORD.)
+--
+-- camera_import_session_end.sql ends the importer's open connections. As a superuser that just
+-- works; on Supabase, postgres is not one, and it needs membership in pg_signal_backend
+-- (Supabase grants it by default; check with: select pg_has_role('pg_signal_backend', 'member')).
 --
 -- Nothing is reachable from PostgREST: the schema is not exposed, and every grant is revoked from
 -- public, anon and authenticated before the transaction ends. The tests in
@@ -88,14 +92,17 @@ begin
   end if;
 end $$;
 
--- Why a live camera kept under its id changes materially, or null: another kind, a direction
--- gained, lost or turned more than 10 degrees, or a move of more than 10 m. This is the only
--- definition: --plan and upload ask the database (kova_import.changes) and publish applies the
--- same function under its lock, so the importer and the server cannot disagree at a threshold.
+-- Why a live camera kept under its id changes materially, or null: another kind, another speed
+-- limit, a direction gained, lost or turned more than 10 degrees, or a move of more than 10 m.
+-- This is the only definition: --plan and upload ask the database (kova_import.changes) and
+-- publish applies the same function under its lock, so the importer and the server cannot
+-- disagree at a threshold. A new name alone is not material (--plan lists it).
 create function kova_import.change_reason(c public.enforcement_cameras, r jsonb) returns text
 language sql immutable set search_path = pg_catalog, pg_temp as $$
   select case
     when c.kind is distinct from r->>'kind' then c.kind || ' -> ' || coalesce(r->>'kind', 'none')
+    when c.mph is distinct from (r->>'mph')::int
+      then 'limit ' || coalesce(c.mph::text, 'none') || ' -> ' || coalesce(r->>'mph', 'none') || ' mph'
     when (c.travel_bearing is null) <> (jsonb_typeof(r->'travel_bearing') is distinct from 'number')
       or (c.travel_bearing is not null and
           least(mod(abs(c.travel_bearing - (r->>'travel_bearing')::float8)::numeric, 360),
@@ -109,43 +116,85 @@ language sql immutable set search_path = pg_catalog, pg_temp as $$
   end
 $$;
 
--- The digest an approval names: the removed ids and, prefixed "~", the materially changed ones,
--- sorted by bytes (collate "C", as the importer sorts), joined by newlines; the first 12 hex of
--- their sha256 (cameras_import.removal_digest).
-create function kova_import.digest(p_removed text[], p_changed text[]) returns text
+-- A camera's values as an approval binds them: kind, point (6 decimals, ~0.1 m), direction
+-- (1 decimal) and limit. Approval lines are built only here, so the importer never formats them.
+create function kova_import.row_text(p_kind text, p_lat float8, p_lon float8, p_bearing float8, p_mph int)
+returns text language sql immutable set search_path = pg_catalog, pg_temp as $$
+  select coalesce(p_kind, 'none') || ' ' || round(p_lat::numeric, 6) || ',' || round(p_lon::numeric, 6)
+      || ' dir ' || coalesce(round(p_bearing::numeric, 1)::text, 'none')
+      || ' limit ' || coalesce(p_mph::text, 'none')
+$$;
+create function kova_import.row_text(c public.enforcement_cameras) returns text
+language sql immutable set search_path = pg_catalog, pg_temp as $$
+  select kova_import.row_text(c.kind, c.lat, c.lon, c.travel_bearing, c.mph)
+$$;
+create function kova_import.row_text(r jsonb) returns text
+language sql immutable set search_path = pg_catalog, pg_temp as $$
+  select kova_import.row_text(r->>'kind', (r->>'lat')::float8, (r->>'lon')::float8,
+                              (r->>'travel_bearing')::float8, (r->>'mph')::int)
+$$;
+-- The line an approval binds for a removed camera ("-id values") and a changed one
+-- ("~id values before -> values after").
+create function kova_import.removed_line(c public.enforcement_cameras) returns text
+language sql immutable set search_path = pg_catalog, pg_temp as $$
+  select '-' || c.id || ' ' || kova_import.row_text(c)
+$$;
+create function kova_import.changed_line(c public.enforcement_cameras, r jsonb) returns text
+language sql immutable set search_path = pg_catalog, pg_temp as $$
+  select '~' || c.id || ' ' || kova_import.row_text(c) || ' -> ' || kova_import.row_text(r)
+$$;
+
+-- The digest an approval names: its lines (removed and changed cameras with their values) sorted
+-- by bytes (collate "C", as the importer sorts), joined by newlines; the first 12 hex of their
+-- sha256 (cameras_import.approval_digest).
+create function kova_import.digest(p_lines text[]) returns text
 language sql immutable set search_path = pg_catalog, pg_temp as $$
   select left(encode(sha256(convert_to(coalesce(string_agg(x, E'\n' order by x collate "C"), ''), 'UTF8')),
               'hex'), 12)
-  from (select unnest(p_removed) x union all select '~' || unnest(p_changed)) l
+  from unnest(p_lines) x
 $$;
 
--- The source's live ids, as a JSON array, so the importer can report what a run removes.
-create function kova_import.live_ids(p_token text, p_source text) returns json language plpgsql
+-- The source's live cameras as [{id, line}], line being the approval line if it were removed.
+create function kova_import.live_rows(p_token text, p_source text) returns json language plpgsql
 security definer set search_path = pg_catalog, pg_temp as $$
 begin
   perform kova_import.check_token(p_token);
-  return (select coalesce(json_agg(id order by id), '[]') from public.enforcement_cameras
-          where source = p_source);
+  return (select coalesce(json_agg(json_build_object('id', c.id, 'line', kova_import.removed_line(c))
+                                   order by c.id collate "C"), '[]')
+          from public.enforcement_cameras c where c.source = p_source);
 end $$;
 
--- Which of p_rows (a batch of a planned import) change a live camera of p_source kept under the
--- same id, and why (change_reason), as a JSON array of {id, why}. Reads; writes nothing.
+-- How p_rows (a batch of a planned import) change the live cameras of p_source kept under the
+-- same ids: {changed: [{id, why, line}] (change_reason, with the approval line), renamed:
+-- [{id, before, after}] (a new name only; not material)}. Refuses a batch repeating an id.
+-- Reads; writes nothing.
 create function kova_import.changes(p_token text, p_source text, p_rows jsonb) returns json language plpgsql
 security definer set search_path = pg_catalog, pg_temp as $$
 begin
   perform kova_import.check_token(p_token);
   if jsonb_typeof(p_rows) is distinct from 'array' then raise exception 'bad arguments'; end if;
-  return (select coalesce(json_agg(json_build_object('id', c.id, 'why', w.why) order by c.id collate "C"), '[]')
-          from jsonb_array_elements(p_rows) r
-          join public.enforcement_cameras c on c.source = p_source and c.id = r->>'id'
-          cross join lateral (select kova_import.change_reason(c, r) why) w
-          where w.why is not null);
+  if (select count(distinct r->>'id') <> count(*) from jsonb_array_elements(p_rows) r) then
+    raise exception 'an id repeated within the batch';
+  end if;
+  return json_build_object(
+    'changed', (select coalesce(json_agg(json_build_object('id', c.id, 'why', w.why,
+                                         'line', kova_import.changed_line(c, r)) order by c.id collate "C"), '[]')
+                from jsonb_array_elements(p_rows) r
+                join public.enforcement_cameras c on c.source = p_source and c.id = r->>'id'
+                cross join lateral (select kova_import.change_reason(c, r) why) w
+                where w.why is not null),
+    'renamed', (select coalesce(json_agg(json_build_object('id', c.id, 'before', c.name, 'after', r->>'name')
+                                         order by c.id collate "C"), '[]')
+                from jsonb_array_elements(p_rows) r
+                join public.enforcement_cameras c on c.source = p_source and c.id = r->>'id'
+                where c.name is distinct from r->>'name' and kova_import.change_reason(c, r) is null));
 end $$;
 
 -- What --plan checks before an upload spends the session: the isolation level publish will see,
--- that this login may stage and publish, and the digest publish would compute for p_removed
--- and p_changed (the importer compares it with its own). Reads nothing but the catalog.
-create function kova_import.preflight(p_token text, p_removed jsonb, p_changed jsonb default '[]')
+-- that this login may stage and publish, and the digest the database computes for p_lines (the
+-- approval lines the importer got from live_rows and changes; it compares it with its own).
+-- Reads nothing but the catalog.
+create function kova_import.preflight(p_token text, p_lines jsonb)
 returns json language plpgsql
 security definer set search_path = pg_catalog, pg_temp as $$
 begin
@@ -156,8 +205,7 @@ begin
                    'kova_import.stage(text, uuid, text, timestamptz, jsonb)', 'execute'),
     'can_publish', has_function_privilege(session_user,
                    'kova_import.publish(text, uuid, text, int, jsonb, text, jsonb)', 'execute'),
-    'digest', kova_import.digest(array(select jsonb_array_elements_text(p_removed)),
-                                 array(select jsonb_array_elements_text(p_changed))));
+    'digest', kova_import.digest(array(select jsonb_array_elements_text(p_lines))));
 end $$;
 
 -- Stages one batch of an import. Re-sending a batch is a no-op. Refused: an import id first
@@ -174,6 +222,7 @@ begin
     raise exception 'bad arguments';
   end if;
   perform pg_advisory_xact_lock(hashtext('kova_import:' || p_import::text));
+  perform kova_import.check_token(p_token);   -- again: the session may have ended while it waited
   if exists (select 1 from kova_import.camera_publish where import_id = p_import) then
     raise exception 'import % already published', p_import;
   end if;
@@ -204,21 +253,27 @@ end $$;
 -- Swaps an import in for its live source in one transaction, under a per-source lock (and the
 -- import's own, so no batch lands while it runs). Refused: an import staged for another source;
 -- one downloaded before an import of the source already published (a stalled run must not put
--- back older rows); a count other than p_expected; a non-finite or out-of-range point; live rows
--- it would remove that are not exactly p_removed, or kept rows it would change materially
--- (change_reason) that are not exactly p_changed (the sets the importer reported, so nothing
--- published since is lost or moved unseen); and removing plus changing more than 10% of the live
--- rows unless p_approved equals kova_import.digest of those two sets, recomputed here. p_approved
--- is whatever the caller sends: the check proves that this publish removes and changes exactly
--- the sets a --plan printed under that digest, not that a person read them. The review is the
--- operator's, between --plan and --upload --allow-removed. It runs only at READ
--- COMMITTED, so each statement after the locks sees what an earlier publish committed (a
--- REPEATABLE READ snapshot taken before the lock could miss it). Calling it again for a
--- published import returns its count without changing anything.
+-- back older rows); a count other than p_expected; a point out of range or a direction that is
+-- not a number in [0, 360); live rows it would remove that are not exactly p_removed, or kept
+-- rows it would change materially (change_reason) that are not exactly p_changed (both
+-- required: the sets the importer reported, so nothing published since is lost or moved unseen);
+-- and removing plus changing more than 10% of the live rows unless p_approved equals
+-- kova_import.digest of their approval lines, which carry each camera's values before and after,
+-- recomputed here. p_approved is whatever the caller sends: the check proves that this publish
+-- removes and changes exactly the cameras, with exactly the values, that a --plan printed under
+-- that digest, not that a person read them. The review is the operator's, between --plan and
+-- --upload --allow-removed.
+-- Locks: the import's and the source's advisory locks (other publishes), then the table in SHARE
+-- ROW EXCLUSIVE mode, so no other writer (a direct admin insert or update included) can change
+-- the source between the checks and the swap; reads go on. The token is checked again after the
+-- locks, so a session that ended while it waited cannot write. It runs only at READ COMMITTED, so
+-- each statement after the locks sees what was committed before them (a REPEATABLE READ snapshot
+-- taken before the lock could miss it). Calling it again for a published import returns its
+-- count without changing anything.
 create function kova_import.publish(p_token text, p_import uuid, p_source text, p_expected int,
-  p_removed jsonb, p_approved text, p_changed jsonb default '[]') returns int language plpgsql security definer
+  p_removed jsonb, p_approved text, p_changed jsonb) returns int language plpgsql security definer
 set search_path = pg_catalog, pg_temp as $$
-declare n int; live int; removing text[]; changing text[]; owner kova_import.camera_import; done kova_import.camera_publish;
+declare n int; live int; removing text[]; changing text[]; lines text[]; owner kova_import.camera_import; done kova_import.camera_publish;
 begin
   perform kova_import.check_token(p_token);
   if p_import is null or p_source is null or p_expected is null
@@ -230,6 +285,8 @@ begin
   end if;
   perform pg_advisory_xact_lock(hashtext('kova_import:' || p_import::text));
   perform pg_advisory_xact_lock(hashtext('enforcement_cameras:' || p_source));
+  lock table public.enforcement_cameras in share row exclusive mode;
+  perform kova_import.check_token(p_token);   -- again: the session may have ended while it waited
   select * into done from kova_import.camera_publish where import_id = p_import;
   if found then
     if done.source <> p_source then raise exception 'import % was %', p_import, done.source; end if;
@@ -248,8 +305,11 @@ begin
   if exists (select 1 from kova_import.camera_stage where import_id = p_import and (
        row->>'source' is distinct from p_source
        or jsonb_typeof(row->'lat') is distinct from 'number' or jsonb_typeof(row->'lon') is distinct from 'number'
-       or not ((row->>'lat')::float8 between -90 and 90 and (row->>'lon')::float8 between -180 and 180))) then
-    raise exception 'a staged row of another source or with a point out of range';
+       or not ((row->>'lat')::float8 between -90 and 90 and (row->>'lon')::float8 between -180 and 180)
+       or jsonb_typeof(row->'travel_bearing') not in ('null', 'number')
+       or (jsonb_typeof(row->'travel_bearing') = 'number'
+           and not ((row->>'travel_bearing')::float8 >= 0 and (row->>'travel_bearing')::float8 < 360)))) then
+    raise exception 'a staged row of another source, with a point out of range or a bad direction';
   end if;
   select count(*) into live from public.enforcement_cameras where source = p_source;
   -- collate "C": byte order, as the importer sorts; the database's own collation may not be
@@ -266,11 +326,17 @@ begin
   where c.source = p_source and kova_import.change_reason(c, s.row) is not null;
   if changing is distinct from (select coalesce(array_agg(x order by x collate "C"), '{}')
                                 from jsonb_array_elements_text(p_changed) x) then
-    raise exception 'the live rows changed: this would move, turn or re-kind % kept rows, not the % reported',
+    raise exception 'the live rows changed: this would change % kept rows, not the % reported',
       cardinality(changing), jsonb_array_length(p_changed);
   end if;
+  select array(select kova_import.removed_line(c) from public.enforcement_cameras c
+               where c.source = p_source and c.id = any(removing)
+               union all
+               select kova_import.changed_line(c, s.row) from public.enforcement_cameras c
+               join kova_import.camera_stage s on s.import_id = p_import and s.id = c.id
+               where c.source = p_source and c.id = any(changing)) into lines;
   if live > 0 and cardinality(removing) + cardinality(changing) > live * 0.1
-     and p_approved is distinct from kova_import.digest(removing, changing) then
+     and p_approved is distinct from kova_import.digest(lines) then
     raise exception 'removes % and changes % of % live rows without approval of those sets',
       cardinality(removing), cardinality(changing), live;
   end if;
@@ -286,8 +352,8 @@ begin
 end $$;
 
 revoke all on all functions in schema kova_import from public, anon, authenticated, service_role;
-grant execute on function kova_import.live_ids(text, text), kova_import.changes(text, text, jsonb),
-  kova_import.preflight(text, jsonb, jsonb),
+grant execute on function kova_import.live_rows(text, text), kova_import.changes(text, text, jsonb),
+  kova_import.preflight(text, jsonb),
   kova_import.stage(text, uuid, text, timestamptz, jsonb),
   kova_import.publish(text, uuid, text, int, jsonb, text, jsonb) to kova_camera_importer;
 commit;

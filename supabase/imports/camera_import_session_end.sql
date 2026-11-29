@@ -7,8 +7,20 @@ do $$ begin
     alter role kova_camera_importer nologin;
   end if;
 end $$;
--- 2. End the open connections; none can come back.
+-- 2. End the open connections; none can come back. (On Supabase this needs pg_signal_backend; see
+-- camera_import_session.sql.) Termination is asynchronous: wait up to 10 s for them to be gone.
 select pg_terminate_backend(pid) from pg_stat_activity where usename = 'kova_camera_importer';
+do $$ declare waited int := 0; begin
+  loop
+    perform pg_stat_clear_snapshot();     -- pg_stat_activity is otherwise read once per transaction
+    exit when not exists (select 1 from pg_stat_activity where usename = 'kova_camera_importer');
+    if waited >= 100 then
+      raise exception 'importer connections still open 10 s after they were ended';
+    end if;
+    perform pg_sleep(0.1);
+    waited := waited + 1;
+  end loop;
+end $$;
 -- 3. Drop everything in one transaction: both go, or neither.
 begin;
 drop schema if exists kova_import cascade;
