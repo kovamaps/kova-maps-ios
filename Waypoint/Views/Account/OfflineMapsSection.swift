@@ -37,6 +37,7 @@ struct OfflineMapsSection: View {
                     Button("Download Map Area", systemImage: "arrow.down.circle") {
                         pendingDownload = currentBounds
                     }
+                    .tint(.settingsAction)
                     .disabled(service.isDownloading)
                     // Asked first: a zoomed-out map is a large download, maybe over cellular, and
                     // a download in progress can't be stopped.

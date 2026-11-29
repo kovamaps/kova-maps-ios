@@ -23,6 +23,7 @@ struct AboutSettingsView: View {
                     } label: {
                         Label("Rate Kova Maps", systemImage: "star")
                     }
+                    .tint(.settingsAction)
                 }
                 NavigationLink {
                     FeedbackForm(isSignedIn: isSignedIn)
@@ -113,7 +114,7 @@ struct AcknowledgementsView: View {
                     }
                 }
             } footer: {
-                Text("Each link opens the project and its full licence text.")
+                Text("Each link opens the project and its full license text.")
             }
 
             Section {

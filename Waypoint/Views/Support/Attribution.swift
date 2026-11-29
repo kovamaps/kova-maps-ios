@@ -66,6 +66,7 @@ struct DataSourcesSection: View {
                                 .accessibilityHidden(true)
                         }
                     }
+                    .tint(.settingsAction)
                 }
             }
         } header: {
