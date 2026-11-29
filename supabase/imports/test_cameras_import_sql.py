@@ -60,10 +60,18 @@ def row(i, lat=38.9, lon=-77.0, source="dc_ddot", bearing=None):
             "travel_bearing": bearing, "mph": 25, "name": f"Camera {i}"}
 
 
-@unittest.skipUnless(INITDB and PG_CTL and PSQL, "Postgres is not installed")
+# Without Postgres these tests fail, so a run that checked nothing cannot pass for one that did;
+# KOVA_SKIP_SQL_TESTS=1 skips them, saying so.
+SKIP_SQL = os.environ.get("KOVA_SKIP_SQL_TESTS") == "1"
+
+
+@unittest.skipIf(SKIP_SQL, "SQL TESTS SKIPPED (KOVA_SKIP_SQL_TESTS=1): the import session was not checked")
 class ImportSession(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        if not (INITDB and PG_CTL and PSQL):
+            raise AssertionError("Postgres is not installed (brew install postgresql@17), so the SQL tests "
+                                 "cannot run; set KOVA_SKIP_SQL_TESTS=1 to skip them knowingly")
         cls.dir = tempfile.mkdtemp(prefix="kcpg-", dir="/tmp")   # short: a socket path is at most 103 bytes
         data = os.path.join(cls.dir, "data")
         with socket.socket() as s:
@@ -167,7 +175,7 @@ class ImportSession(unittest.TestCase):
 
     def test_wrong_token_refused(self):
         with self.assertRaisesRegex(ci.ImportFailed, "refused"):
-            self.importer("select kova_import.live_rows(:'token', 'dc_ddot');", token="x" * 32)
+            self.importer("select kova_import.live_ids(:'token', 'dc_ddot');", token="x" * 32)
 
     def test_an_import_id_keeps_its_source(self):
         imp = "00000000-0000-0000-0000-000000000002"
@@ -221,7 +229,7 @@ class ImportSession(unittest.TestCase):
 
     def test_api_roles_reach_nothing(self):
         for role in ("anon", "authenticated", "service_role"):
-            out = self.admin(f"set role {role}; select kova_import.live_rows('x', 'dc_ddot');", check=False)
+            out = self.admin(f"set role {role}; select kova_import.live_ids('x', 'dc_ddot');", check=False)
             self.assertIn("permission denied", out.stderr)
             out = self.admin(f"set role {role}; select count(*) from public.enforcement_cameras;", check=False)
             self.assertIn("permission denied", out.stderr)
@@ -359,11 +367,80 @@ class ImportSession(unittest.TestCase):
         small[7]["travel_bearing"] = 90                             # gained a direction: material, but 1 of 10
         self.assertEqual(ci.upload(small), ("dc_ddot", 10))
 
+    def test_change_thresholds_are_the_databases(self):
+        base = dict(row(0), lat=38.9, lon=-77.0, travel_bearing=350)
+        ci.upload([base])
+        cases = [                                       # (new row, why or None)
+            (dict(base, lat=38.9 + 9.9 / 111000), None),                        # 9.9 m
+            (dict(base, lat=38.9 + 10.1 / 111000), "moved 10 m"),               # 10.1 m
+            (dict(base, travel_bearing=0), None),                               # 10 degrees over north
+            (dict(base, travel_bearing=0.5), "direction 350 -> 0.5"),           # 10.5 degrees
+            (dict(base, travel_bearing=None), "direction 350 -> none"),
+            (dict(base, kind="red_light"), "speed -> red_light"),
+        ]
+        for new, why in cases:
+            got = json.loads(self.importer(f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal([new])});"))
+            self.assertEqual(got, [{"id": "dc_ddot:0", "why": why}] if why else [], new)
+        out = io.StringIO()
+        with mock.patch("sys.stderr", out):                     # the plan reports the database's reason
+            with self.assertRaisesRegex(ci.ImportFailed, "changes 1 of 1"):
+                ci.upload([dict(base, lat=38.9 + 10.1 / 111000)])
+        self.assertIn("dc_ddot:0 (moved 10 m)", out.getvalue())
+        self.assertEqual(ci.upload([dict(base, lat=38.9 + 9.9 / 111000)]), ("dc_ddot", 1))   # not material
+
+    def test_two_publishes_contending_for_one_source(self):
+        import threading
+        import time
+        ci.upload([row(i) for i in range(3)])
+        a, b = "00000000-0000-0000-0000-0000000000f1", "00000000-0000-0000-0000-0000000000f2"
+        self.importer(f"select kova_import.stage(:'token', '{a}', 'dc_ddot', '{soon(1)}', "
+                      f"{ci._literal([row(i) for i in (0, 1, 2, 5)])});")
+        self.importer(f"select kova_import.stage(:'token', '{b}', 'dc_ddot', '{soon(2)}', "
+                      f"{ci._literal([row(i) for i in (0, 1, 2, 6)])});")
+        # Hold the source's lock so both publishes queue on it, then let them go together.
+        holder = subprocess.Popen([PSQL, "-X", "-At", "-h", self.dir, "-p", str(self.port), "-U", "postgres",
+                                   "postgres", "-c", "select pg_advisory_lock(hashtext('enforcement_cameras:dc_ddot')), "
+                                   "pg_sleep(2)"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.5)
+        results = {}
+
+        def publish(imp):
+            try:
+                results[imp] = self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 4, '[]', null);")
+            except ci.ImportFailed as e:
+                results[imp] = e
+        threads = [threading.Thread(target=publish, args=(imp,)) for imp in (a, b)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        holder.wait(10)
+        won = [imp for imp, r in results.items() if r == "4"]
+        self.assertEqual(len(won), 1, results)                       # exactly one swap, never both
+        lost = results[a if won == [b] else b]
+        self.assertRegex(str(lost), "later download" if won == [b] else "live rows changed")
+        self.assertEqual(self.live(), "dc_ddot:0,dc_ddot:1,dc_ddot:2," + ("dc_ddot:6" if won == [b] else "dc_ddot:5"))
+
+    def test_session_end_is_atomic_and_fails_loudly(self):
+        # The importer owns something outside kova_import, so its role cannot be dropped.
+        self.admin("create table public.leftover (x int); alter table public.leftover owner to kova_camera_importer")
+        out = self.admin(text("camera_import_session_end.sql"), check=False)
+        self.assertNotEqual(out.returncode, 0)
+        self.assertEqual(self.admin("select count(*) from pg_namespace where nspname = 'kova_import'")
+                         .stdout.strip(), "1")                          # rolled back: the schema stays
+        self.assertEqual(self.admin("select rolcanlogin from pg_roles where rolname = 'kova_camera_importer'")
+                         .stdout.strip(), "f")                          # but no one can log in
+        self.admin("drop table public.leftover")
+        out = self.admin(text("camera_import_session_end.sql"))
+        self.assertEqual(out.stdout.split()[-2:], ["0", "0"])
+        self.assertEqual(self.admin(text("camera_import_session_end.sql")).stdout.split()[-2:], ["0", "0"])
+        self.start_session(self.token, self.password, soon())    # for tearDown
+
     def test_open_connection_refused_after_the_session_ends(self):
         self.admin("update kova_import.session set valid_until = clock_timestamp() + interval '2 seconds'")
         with self.assertRaisesRegex(ci.ImportFailed, "session ended"):     # one connection throughout
-            self.importer("select kova_import.live_rows(:'token', 'dc_ddot'); select pg_sleep(3); "
-                          "select kova_import.live_rows(:'token', 'dc_ddot');")
+            self.importer("select kova_import.live_ids(:'token', 'dc_ddot'); select pg_sleep(3); "
+                          "select kova_import.live_ids(:'token', 'dc_ddot');")
 
     def test_session_end_closes_open_connections(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}

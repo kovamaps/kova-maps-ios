@@ -74,8 +74,10 @@ def dc():
             continue
         desc = (a.get("LOCATION_DESCRIPTION") or "").strip()
         mph = a.get("SPEED_LIMIT")
-        # Ids are DDOT's OBJECTIDs; if DDOT republishes the layer they all change at once, and the
-        # upload then reports every row removed and added and needs --allow-removed.
+        # Ids are DDOT's OBJECTIDs. If DDOT republishes the layer they all change at once, and the
+        # upload reports every row removed and added; if it reuses an id for another camera, the
+        # upload reports it changed (moved, turned or re-kinded). Either way, past 10% of the live
+        # rows the upload needs --allow-removed with the digest --plan printed.
         yield {"id": f"dc:{a['OBJECTID']}", "source": "dc_ddot", "kind": kind,
                "lat": a["CAMERA_LATITUDE"], "lon": a["CAMERA_LONGITUDE"],
                "travel_bearing": travel_bearing(desc),     # "N/B and S/B" is both ways: unknown
@@ -737,11 +739,13 @@ SOURCES = {
         "https://services6.arcgis.com/9zKHLCgIwu2HFA5O/arcgis/rest/services/School_Speed_Camera_Locations___Sheet1/FeatureServer/0",
         "speed", lambda a: a["SCHOOL"], texts=("SCHOOL",)),
     # Seattle SDOT Automatic Traffic Safety Cameras (active view): red-light, school-zone and
-    # full-time speed, transit-lane cameras. Block-the-box cameras have no kind and are left out.
+    # full-time speed, transit-lane cameras. Block-the-box cameras (intersection-clearance) are no
+    # driver alert the app has a kind for; they are left out without a warning.
     "wa_seattle": layer("wa_seattle",
         "https://services.arcgis.com/ZOyb2t4B0UYuYNYH/arcgis/rest/services/Automatic_Traffic_Safety_Cameras_(ATSC)_view/FeatureServer/0",
         mapped("wa_seattle", "Camera_Type", {"Red Light": "red_light", "Fixed School Zone": "speed",
-                                             "Full-Time Speed": "speed", "Transit Lane": "bus_lane"}),
+                                             "Full-Time Speed": "speed", "Transit Lane": "bus_lane",
+                                             "Block-the-Box": None}),
         seattle_named, texts=("SPD_Camera_Name",), keep=seattle_keep,
         held_back={f"SEAF{n}": "Full-Time Speed, no name or direction" for n in range(123, 130)},
         held_key=lambda a: (a.get("Site_ID") or "").strip()),
@@ -1235,7 +1239,7 @@ def dsn_env(dsn):
         # A remote server must prove who it is: verify-full with the provider's CA (Supabase:
         # Project Settings > Database > SSL certificate, saved and named by sslrootcert).
         env.setdefault("PGSSLMODE", "verify-full")
-        if env["PGSSLMODE"] not in ("verify-full", "verify-ca"):
+        if env["PGSSLMODE"] != "verify-full":     # verify-ca does not check the host name
             raise ImportFailed(f"KOVA_IMPORT_DSN: sslmode={env['PGSSLMODE']} does not check the server; "
                                "use verify-full with sslrootcert=<the provider's CA file>")
         if "PGSSLROOTCERT" not in env:
@@ -1309,38 +1313,18 @@ def removal_refused(live, affected):
     return live > 0 and affected > live * 0.1
 
 
-# What changes a kept camera materially (kova_import.material_change is the same test).
-MOVED_M, TURNED_DEG = 10, 10
-
-
-def material_change(old, new):
-    """Why a camera kept under its id changes materially (another kind, a direction gained, lost
-    or turned more than TURNED_DEG, a move of more than MOVED_M), or None."""
-    if old["kind"] != new["kind"]:
-        return f"{old['kind']} -> {new['kind']}"
-    a, b = old["travel_bearing"], new["travel_bearing"]
-    if (a is None) != (b is None):
-        return f"direction {a} -> {b}"
-    if a is not None:
-        d = abs(a - b) % 360
-        if min(d, 360 - d) > TURNED_DEG:
-            return f"direction {a:g} -> {b:g}"
-    m = _meters((old["lat"], old["lon"]), (new["lat"], new["lon"]))
-    if m > MOVED_M:
-        return f"moved {m:.0f} m"
-    return None
-
-
 def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=False):
     """Publishes rows through kova_import (camera_import_session.sql) as the temporary importer
     role. It first reads the source's live rows and reports what the run adds, removes and
-    changes materially under a kept id (material_change), with removal_digest of those sets. A run
+    changes materially under a kept id (the database's kova_import.changes, the one definition of
+    a material change), with removal_digest of those sets. A run
     that removes and changes more than 10% of the live rows is refused unless `approved` is that
     digest (from a --plan run whose lists were checked). Every
     batch is staged under one import id (a retried batch is a no-op); publish then swaps the
     staged rows in for the live source in one locked transaction, after checking under the lock
     that the rows it removes and changes are exactly the sets reported here (so nothing published in between
-    is lost unseen), the staged count, sources and bounds, and that no import of the source
+    is lost unseen), the staged count, the rows' source, that each point is a real coordinate (the
+    source's BOUNDS are applied here, in prepared, not by the server), and that no import of the source
     downloaded later (fetched_at) has been published. A failed run leaves the table as it was.
     With plan, nothing is staged."""
     import uuid
@@ -1361,11 +1345,15 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
                     raise
                 time.sleep(2 * (i + 1))
 
-    live = {r["id"]: r for r in json.loads(retried(f"select kova_import.live_rows(:'token', '{source}');"))}
-    new = {r["id"]: r for r in rows}
-    removed, added = sorted(live.keys() - new.keys()), sorted(new.keys() - live.keys())
-    why = {i: material_change(live[i], new[i]) for i in live.keys() & new.keys()}
-    changed = sorted(i for i, w in why.items() if w)
+    live = set(json.loads(retried(f"select kova_import.live_ids(:'token', '{source}');")))
+    new = {r["id"] for r in rows}
+    removed, added = sorted(live - new), sorted(new - live)
+    kept = [r for r in rows if r["id"] in live]
+    why = {}
+    for i in range(0, len(kept), 500):
+        for c in json.loads(retried(f"select kova_import.changes(:'token', '{source}', {_literal(kept[i:i + 500])});")):
+            why[c["id"]] = c["why"]
+    changed = sorted(why, key=lambda i: i.encode())
     digest = removal_digest(removed, changed)
     print(f"  {source}: {len(live)} live, {len(rows)} new: {len(added)} added, {len(removed)} removed, "
           f"{len(changed)} changed (approval {digest})" + (f"; removed: {', '.join(removed)}" if removed else "")
