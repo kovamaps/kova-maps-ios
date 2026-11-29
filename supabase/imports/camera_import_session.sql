@@ -133,21 +133,22 @@ language sql immutable set search_path = pg_catalog, pg_temp as $$
 $$;
 
 -- A camera's values as an approval binds them: kind, point (6 decimals, ~0.1 m), direction
--- (1 decimal) and limit. Approval lines are built only here, so the importer never formats them.
-create function kova_import.row_text(p_kind text, p_lat float8, p_lon float8, p_bearing float8, p_mph int)
-returns text language sql immutable set search_path = pg_catalog, pg_temp as $$
+-- (1 decimal), limit and name (as JSON, so a quote or newline in it cannot split the line).
+-- Approval lines are built only here, so the importer never formats them.
+create function kova_import.row_text(p_kind text, p_lat float8, p_lon float8, p_bearing float8, p_mph int,
+  p_name text) returns text language sql immutable set search_path = pg_catalog, pg_temp as $$
   select coalesce(p_kind, 'none') || ' ' || round(p_lat::numeric, 6) || ',' || round(p_lon::numeric, 6)
       || ' dir ' || coalesce(round(p_bearing::numeric, 1)::text, 'none')
-      || ' limit ' || coalesce(p_mph::text, 'none')
+      || ' limit ' || coalesce(p_mph::text, 'none') || ' ' || coalesce(to_json(p_name)::text, 'null')
 $$;
 create function kova_import.row_text(c public.enforcement_cameras) returns text
 language sql immutable set search_path = pg_catalog, pg_temp as $$
-  select kova_import.row_text(c.kind, c.lat, c.lon, c.travel_bearing, c.mph)
+  select kova_import.row_text(c.kind, c.lat, c.lon, c.travel_bearing, c.mph, c.name)
 $$;
 create function kova_import.row_text(r jsonb) returns text
 language sql immutable set search_path = pg_catalog, pg_temp as $$
   select kova_import.row_text(r->>'kind', (r->>'lat')::float8, (r->>'lon')::float8,
-                              (r->>'travel_bearing')::float8, (r->>'mph')::int)
+                              (r->>'travel_bearing')::float8, (r->>'mph')::int, r->>'name')
 $$;
 -- The line an approval binds for a removed camera ("-id values") and a changed one
 -- ("~id values before -> values after").
@@ -170,15 +171,27 @@ language sql immutable set search_path = pg_catalog, pg_temp as $$
   from unnest(p_lines) x
 $$;
 
--- The source's live cameras as [{id, line}], line being the approval line if it were removed.
+-- A fingerprint of every live camera of p_source with all its values at full precision: publish
+-- refuses unless it is what the importer read, so no edit made since (however small, to any
+-- camera of the source) is overwritten unseen.
+create function kova_import.snapshot(p_source text) returns text language sql stable
+set search_path = pg_catalog, pg_temp as $$
+  select kova_import.digest(array(
+    select jsonb_build_array(c.id, c.kind, c.lat, c.lon, c.travel_bearing, c.mph, c.name)::text
+    from public.enforcement_cameras c where c.source = p_source))
+$$;
+
+-- The source's live cameras, read once: {snapshot, cameras: [{id, line}]}, line being the
+-- approval line if the camera were removed.
 create function kova_import.live_rows(p_token text, p_source text) returns json language plpgsql
 security definer set search_path = pg_catalog, pg_temp as $$
 begin
   perform kova_import.check_token(p_token);
   perform kova_import.check_owner();
-  return (select coalesce(json_agg(json_build_object('id', c.id, 'line', kova_import.removed_line(c))
-                                   order by c.id collate "C"), '[]')
-          from public.enforcement_cameras c where c.source = p_source);
+  return json_build_object('snapshot', kova_import.snapshot(p_source),
+    'cameras', (select coalesce(json_agg(json_build_object('id', c.id, 'line', kova_import.removed_line(c))
+                                         order by c.id collate "C"), '[]')
+                from public.enforcement_cameras c where c.source = p_source));
 end $$;
 
 -- How rows of an import meet the live cameras of p_source, one line each for the approval:
@@ -295,12 +308,12 @@ end $$;
 -- not a number in [0, 360); live rows it would remove that are not exactly p_removed, or kept
 -- rows it would change materially (change_reason) that are not exactly p_changed (both
 -- required: the sets the importer reported, so nothing published since is lost or moved unseen);
--- and removing, changing, adding and renaming more than 10% of the live rows together unless
--- p_approved equals kova_import.digest of their approval lines (removed_line and row_changes),
--- which carry each camera's values before and after, recomputed here. Whatever the share, p_seen must equal that same digest: the cameras it removes
--- and changes, with their values before, are exactly those the importer read and printed, so an
--- edit made to one of them since (a correction to a camera the run moves, say) is not overwritten
--- unseen. p_approved is whatever the caller sends: the check proves that this publish
+-- any live camera of the source edited since the importer read it (p_seen must equal
+-- kova_import.snapshot, whatever the share, so not even a 1 m correction is reverted unseen); and
+-- removing, changing, adding and renaming more than 10% of the live rows together (any at all
+-- when none is live: a source's first import is approved whole) unless p_approved equals
+-- kova_import.digest of their approval lines (removed_line and row_changes), which carry each
+-- camera's values, name included, before and after, recomputed here. p_approved is whatever the caller sends: the check proves that this publish
 -- removes and changes exactly the cameras, with exactly the values, that a --plan printed under
 -- that digest, not that a person read them. The review is the operator's, between --plan and
 -- --upload --allow-removed.
@@ -310,8 +323,13 @@ end $$;
 -- locks, so a session that ended while it waited cannot write. It runs only at READ COMMITTED, so
 -- each statement after the locks sees what was committed before them (a REPEATABLE READ snapshot
 -- taken before the lock could miss it). A deferred trigger on camera_publish checks the deadline
--- again at commit, so a publish that waited on a row lock, or a transaction held open after it,
--- cannot commit once the session has ended. Calling it again for a published import returns its
+-- again at commit, so a publish that waited on a row lock past it cannot commit. What it cannot
+-- stop: a caller holding the login can run SET CONSTRAINTS ... IMMEDIATE inside its own
+-- transaction to pass that check early and commit later. That transaction passed every check
+-- before the deadline, as it could have committed then; the hard end is
+-- camera_import_session_end.sql, which ends every importer connection, so nothing commits after
+-- it (idle_in_transaction_session_timeout, a role default, also aborts an idle one after 60 s).
+-- Calling it again for a published import returns its
 -- count without changing anything.
 create function kova_import.publish(p_token text, p_import uuid, p_source text, p_expected int,
   p_removed jsonb, p_approved text, p_changed jsonb, p_seen text) returns int language plpgsql security definer
@@ -379,10 +397,10 @@ begin
   end if;
   lines := lines || array(select kova_import.removed_line(c) from public.enforcement_cameras c
                           where c.source = p_source and c.id = any(removing));
-  if p_seen is distinct from kova_import.digest(lines) then
-    raise exception 'the live rows changed: a camera this removes, changes, adds or renames was edited since it was read';
+  if p_seen is distinct from kova_import.snapshot(p_source) then
+    raise exception 'the live rows changed: a camera of % was edited since the importer read it', p_source;
   end if;
-  if live > 0 and cardinality(removing) + cardinality(changing) + adding + renaming > live * 0.1
+  if cardinality(removing) + cardinality(changing) + adding + renaming > live * 0.1
      and p_approved is distinct from kova_import.digest(lines) then
     raise exception 'removes %, changes %, adds % and renames % of % live rows without approval of those cameras',
       cardinality(removing), cardinality(changing), adding, renaming, live;
@@ -407,8 +425,8 @@ begin
   return n;
 end $$;
 
--- The deadline, again at commit: deferred, so it runs as the publishing transaction commits (SET
--- CONSTRAINTS ... IMMEDIATE only makes it run sooner).
+-- The deadline, again at commit: deferred, so it runs as the publishing transaction commits (see
+-- publish for what SET CONSTRAINTS ... IMMEDIATE allows).
 create function kova_import.check_deadline() returns trigger language plpgsql
 security definer set search_path = pg_catalog, pg_temp as $$
 begin

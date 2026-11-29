@@ -11,9 +11,10 @@ Usage: cameras_import.py SOURCE [--plan | --upload [--allow-removed=DIGEST]] [--
   add, remove, change materially (a kept id moved over 10 m, turned over 10 degrees, of another
   kind or limit) or only rename, with its values, under a digest of all of them, and runs the
   database's preflight, sending nothing. A run whose added, removed, changed and renamed cameras
-  together exceed 10% of a source's live rows is refused unless --allow-removed=DIGEST names
-  exactly those cameras with exactly those values (the flag's name is historical: it approves
-  all four). Text-list sources are placed only from the
+  together exceed 10% of a source's live rows (any at all on a source's first import), or that
+  removes a camera the publisher still lists without a point, is refused unless
+  --allow-removed=DIGEST names exactly those cameras with exactly those values (the flag's name
+  is historical: it approves all four). Text-list sources are placed only from the
   committed camera_placements.json; --refresh-placements asks Overpass afresh for every entry
   and rewrites it. KOVA_CAMERA_SOURCE_CACHE=<dir> keeps each download for reuse in dry runs (not uploads).
 Only agency-published camera positions are used; nothing is inferred from tickets or guessed.
@@ -216,6 +217,7 @@ def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda 
     a source that wants loose key matching squashes in its held_key."""
     def run():
         notes_seen, held = set(), {k: 0 for k in (held_back or {})}
+        UNPLACED[source] = set()
         feats = arcgis(url, where)
         oid = getattr(feats, "oid", None)
         for f in feats:
@@ -228,6 +230,8 @@ def layer(source, url, kind, name, texts=(), mph=None, where="1=1", keep=lambda 
                                            "on it and add it to the source's notes")
                     notes_seen.add(text)
                 print(f"  {source}: {a.get(oid) if oid else ''} has no point, left out", file=sys.stderr)
+                if oid and a.get(oid) is not None:
+                    UNPLACED[source].add(f"{source}:{a.get(oid)}")
                 continue
             if held_back and held_key(a) in held:
                 held[held_key(a)] += 1
@@ -453,6 +457,7 @@ def unique_slug(entry, seen):
 
 BOUNDS = {}    # source -> s,w,n,e where its cameras can be (filled below)
 SKIPPED = {}   # source -> entries of a text list that could not be placed
+UNPLACED = {}  # source -> ids of layer rows listed without a point in the latest download
 
 
 PLACEMENTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_placements.json")
@@ -1318,27 +1323,29 @@ def approval_digest(lines):
 
 def removal_refused(live, affected):
     """Whether a run removes, materially changes, adds and renames more than 10% of a source's live
-    rows together, which needs those cameras approved (a first import, with none live, does not)."""
-    return live > 0 and affected > live * 0.1
+    rows together, which needs those cameras approved (a first import, with none live, always does)."""
+    return affected > live * 0.1
 
 
 def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=False):
     """Publishes rows through kova_import (camera_import_session.sql) as the temporary importer
-    role. It first asks the database what the run removes (kova_import.live_rows) and which kept
-    cameras it changes materially, and how (kova_import.changes, the one definition of a material
-    change; a new name alone is listed but not material), and prints each with its values before
-    and after, under approval_digest of those lines. A run that removes and changes more than 10%
-    of the live rows is refused unless `approved` is that digest (from a --plan run whose lists
-    were checked). The rows are then staged in batches of 500, all under one import id (a retried
-    batch is a no-op), and publish swaps them in for the live source in one transaction. Under its
-    locks it checks again that the cameras it removes and changes, with their values, are exactly
-    those reported here (so nothing published in between is lost unseen), the staged count, the
-    rows' source, that each point is a real coordinate and each direction in [0, 360) (the
-    source's BOUNDS are applied here, in prepared, not by the server), and that no import of the
-    source downloaded later has been published. The download time is put on the server's clock
-    (its now() less the time since the download), so a host clock that is off cannot reorder
-    imports. A run refused before or by publish leaves the table as it was; if the publish call
-    itself is lost (no answer), the error says so and how to check whether it committed. With
+    role. It first reads the source's live cameras and their snapshot (kova_import.live_rows) and
+    asks the database which rows it adds, changes materially or only renames (kova_import.changes,
+    the one definition of a material change), and prints each with its values, name included,
+    before and after, under approval_digest of those lines. A run whose added, removed, changed and
+    renamed cameras exceed 10% of the live rows (any, when none is live), or that removes a camera
+    the publisher lists without a point, is refused unless `approved` is that digest (from a --plan
+    run whose lists were checked). The rows are then staged in batches of 500, all under one import
+    id (a retried batch is a no-op), and publish swaps them in for the live source in one
+    transaction. Under its locks it checks that no camera of the source was edited since it was
+    read (the snapshot), that the cameras it removes and changes are those reported here, the
+    approval, the staged count, the rows' source, that each point is a real coordinate and each
+    direction in [0, 360) (the source's BOUNDS are applied here, in prepared, not by the server),
+    and that no import of the source downloaded later has been published in the session. The
+    download time is put on the server's clock (its now() less the time since the download,
+    measured after the answer), so a host clock that is off cannot reorder imports. A run refused
+    before or by publish leaves the table as it was; if the publish call itself is lost (no
+    answer), the error says so and how to check whether it committed. With
     plan, nothing is staged."""
     import uuid
     if os.environ.get("KOVA_CAMERA_SOURCE_CACHE"):
@@ -1361,7 +1368,8 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
                     raise
                 time.sleep(2 * (i + 1))
 
-    live = {r["id"]: r["line"] for r in json.loads(retried(f"select kova_import.live_rows(:'token', '{source}');"))}
+    got = json.loads(retried(f"select kova_import.live_rows(:'token', '{source}');"))
+    snapshot, live = got["snapshot"], {r["id"]: r["line"] for r in got["cameras"]}
     new = {r["id"] for r in rows}
     removed = sorted(live.keys() - new, key=str.encode)
     seen = {"added": [], "changed": [], "renamed": []}
@@ -1374,14 +1382,17 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
     digest = approval_digest(lines)
     print(f"  {source}: {len(live)} live, {len(rows)} new: {len(added)} added, {len(removed)} removed, "
           f"{len(changed)} changed, {len(renamed)} renamed (approval {digest})", file=sys.stderr)
+    unplaced = sorted(set(removed) & UNPLACED.get(source, set()), key=str.encode)
     for i in removed:
-        print(f"    removed {live[i]}", file=sys.stderr)
+        print(f"    removed {live[i]}" + (" (listed by the publisher without a point)" if i in unplaced else ""),
+              file=sys.stderr)
     for c in changed:
         print(f"    changed ({c['why']}) {c['line']}", file=sys.stderr)
     for c in added + renamed:
         print(f"    {'added' if c in added else 'renamed'} {c['line']}", file=sys.stderr)
     changed = [c["id"] for c in changed]
-    big = removal_refused(len(live), len(lines))
+    # A camera the publisher still lists, only without a point today, is not silently removed.
+    big = removal_refused(len(live), len(lines)) or bool(unplaced)
     if approved is not None and approved != digest:
         raise ImportFailed(f"{source}: --allow-removed={approved}, but this run's cameras have approval {digest}")
     if plan:
@@ -1405,12 +1416,15 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
                            f"renames {len(renamed)} of {len(live)} live rows; check the lists (--plan) and pass "
                            f"--allow-removed={digest}")
     imp = uuid.uuid4()
+    server_now = datetime.datetime.fromisoformat(json.loads(retried("select to_json(now());")))
+    # The age is taken after the answer, so a slow or retried call makes the download look older,
+    # never newer than it is.
     age = max(datetime.datetime.now(datetime.timezone.utc) - fetched_at, datetime.timedelta(0))
-    at = (datetime.datetime.fromisoformat(json.loads(retried("select to_json(now());"))) - age).isoformat()
+    at = (server_now - age).isoformat()
     for i in range(0, len(rows), 500):
         retried(f"select kova_import.stage(:'token', '{imp}', '{source}', '{at}', {_literal(rows[i:i + 500])});")
     call = (f"select kova_import.publish(:'token', '{imp}', '{source}', {len(rows)}, {_literal(removed)}, "
-            f"{repr(approved) if approved else 'null'}, {_literal(changed)}, '{digest}');")
+            f"{repr(approved) if approved else 'null'}, {_literal(changed)}, '{snapshot}');")
     try:
         total = int(retried(call))
     except ImportFailed as e:

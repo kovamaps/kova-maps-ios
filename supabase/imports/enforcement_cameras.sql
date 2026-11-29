@@ -89,15 +89,16 @@ grant execute on function public.cameras_in_box(double precision,double precisio
 --   delete from public.enforcement_cameras where source = '<source>';
 
 -- Rolling out a change to a source (each step as the importer, inside one session):
---   1. cameras_import.py SOURCE --plan   prints live vs new: how many added, each camera removed
---      and each kept camera changed materially (another kind or limit, a direction gained, lost or
---      turned over 10 degrees, a move over 10 m) with its values before and after, the renamed
---      ones, and a 12-character digest of the removed and changed cameras with their values.
---   2. Check every removed and changed camera. Then cameras_import.py SOURCE --upload, adding
---      --allow-removed=DIGEST when the run removes and changes more than 10% of the live rows
---      together. The upload refuses unless its own pull gives that same digest, and publish
---      checks under its lock that the cameras it deletes and changes, with their values, are
---      exactly those the importer read (at any share), so an edit made since is not overwritten.
+--   1. cameras_import.py SOURCE --plan   prints live vs new: each camera added, removed, changed
+--      materially (another kind or limit, a direction gained, lost or turned over 10 degrees, a
+--      move over 10 m) or only renamed, with its values (name included) before and after, and a
+--      12-character digest of all of them.
+--   2. Check every line. Then cameras_import.py SOURCE --upload, adding --allow-removed=DIGEST
+--      when the added, removed, changed and renamed cameras together exceed 10% of the live rows,
+--      on a source's first import, or when it removes a camera the publisher lists without a
+--      point. The upload refuses unless its own pull gives that same digest; publish refuses if
+--      any camera of the source was edited since the importer read it, and checks the approval
+--      again under its lock.
 --
 -- Import sessions: camera_import_session.sql creates the temporary kova_import schema and
 -- kova_camera_importer login (with an expiry) that cameras_import.py --upload publishes through;

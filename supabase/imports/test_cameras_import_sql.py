@@ -51,7 +51,7 @@ create function public.disabled_regions(p_kind text) returns text[] language sql
 """
 
 
-NOTHING_SEEN = ci.approval_digest([])     # p_seen for a publish that removes and changes nothing
+NOTHING_SEEN = ci.approval_digest([])     # the snapshot (p_seen) of a source with no live rows
 
 
 def fetched(n=0):
@@ -149,51 +149,61 @@ class ImportSession(unittest.TestCase):
                           f"where source = '{source}'").stdout.strip()
 
     def test_upload_end_to_end_and_replace(self):
-        self.assertEqual(ci.upload([row(i) for i in range(3)]), ("dc_ddot", 3))
+        self.assertEqual(self.seed([row(i) for i in range(3)]), ("dc_ddot", 3))
         self.assertEqual(self.live(), "dc_ddot:0,dc_ddot:1,dc_ddot:2")
         self.assertEqual(ci.upload([row(i) for i in range(1, 4)], approved=self.approval(["dc_ddot:0"], [row(i) for i in range(1, 4)])),
                          ("dc_ddot", 3))
         self.assertEqual(self.live(), "dc_ddot:1,dc_ddot:2,dc_ddot:3")
         got = json.loads(self.admin("select cameras_in_box(38, -78, 40, -76)::text").stdout)
-        self.assertEqual([(c["id"], c["mph"]) for c in got], [("dc_ddot:1", 25), ("dc_ddot:2", 25), ("dc_ddot:3", 25)])
+        self.assertEqual(sorted((c["id"], c["mph"]) for c in got), [("dc_ddot:1", 25), ("dc_ddot:2", 25), ("dc_ddot:3", 25)])
         self.admin("insert into public.disabled values ('camera_sources', 'dc_ddot')")   # Tower's switch
         self.assertEqual(self.admin("select cameras_in_box(38, -78, 40, -76)::text").stdout.strip(), "[]")
 
     def test_upload_in_several_batches(self):
         rows = [dict(row(0), id=f"dc_ddot:{i}", lat=38.8 + i * 1e-4, travel_bearing=float(i % 360))
                 for i in range(1200)]   # 11 m apart, each its own direction, so none merge
-        self.assertEqual(ci.upload(rows), ("dc_ddot", 1200))
+        self.assertEqual(self.seed(rows), ("dc_ddot", 1200))
         self.assertEqual(self.admin("select count(*) from public.enforcement_cameras").stdout.strip(), "1200")
 
     def test_shrink_guard_on_the_server(self):
-        ci.upload([row(i) for i in range(10)])
+        self.seed([row(i) for i in range(10)])
         imp = "00000000-0000-0000-0000-000000000001"       # downloaded after the upload above
         self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(6)}', {ci._literal([row(1)])});")
         gone = ci._literal([f"dc_ddot:{i}" for i in range(10) if i != 1])
         digest = self.approval([f"dc_ddot:{i}" for i in range(10) if i != 1])
+        snap = self.snap()
         with self.assertRaisesRegex(ci.ImportFailed, "without approval"):
-            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, {gone}, null, '[]', '{digest}');")
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, {gone}, null, '[]', '{snap}');")
         with self.assertRaisesRegex(ci.ImportFailed, "without approval"):     # another set's digest
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, {gone}, "
-                          f"'{self.approval(['dc_ddot:0'])}', '[]', '{digest}');")
+                          f"'{self.approval(['dc_ddot:0'])}', '[]', '{snap}');")
         with self.assertRaisesRegex(ci.ImportFailed, "live rows changed"):    # not the reported set
-            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, '[]', '{digest}', '[]', '{digest}');")
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, '[]', '{digest}', '[]', '{snap}');")
         with self.assertRaisesRegex(ci.ImportFailed, "edited since"):          # p_seen binds what was read
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, {gone}, '{digest}', '[]', "
                           f"'{NOTHING_SEEN}');")
         self.assertEqual(len(self.live().split(",")), 10)
         self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, {gone}, "
-                                       f"'{digest}', '[]', '{digest}');"), "1")   # the database's digest matches the client's
+                                       f"'{digest}', '[]', '{snap}');"), "1")   # the database's digest matches the client's
         self.assertEqual(self.live(), "dc_ddot:1")
 
     def importer(self, sql, token=None):
         return ci.psql(sql, token or self.token)
 
+    def seed(self, rows):
+        """A first import of rows, approved as a whole (as every first import must be)."""
+        return ci.upload(rows, approved=self.approval([], rows, rows[0]["source"]))
+
+    def snap(self, source="dc_ddot"):
+        """The live rows' snapshot as the importer reads it: the p_seen a publish now needs."""
+        return json.loads(self.importer(f"select kova_import.live_rows(:'token', '{source}');"))["snapshot"]
+
     def approval(self, removed=(), rows=(), source="dc_ddot"):
         """The digest --plan would print for removing these live ids and publishing these rows
         (those added, changed or renamed count), from the database's own approval lines as they
-        stand now; also the p_seen a publish of exactly that needs."""
-        live = {r["id"]: r["line"] for r in json.loads(self.importer(f"select kova_import.live_rows(:'token', '{source}');"))}
+        stand now."""
+        live = {r["id"]: r["line"] for r in json.loads(self.importer(
+            f"select kova_import.live_rows(:'token', '{source}');"))["cameras"]}
         lines = [live[i] for i in removed]
         if rows:
             got = json.loads(self.importer(f"select kova_import.changes(:'token', '{source}', {ci._literal(list(rows))});"))
@@ -225,13 +235,13 @@ class ImportSession(unittest.TestCase):
         self.importer(f"select kova_import.stage(:'token', '{a}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([row(1), row(2)])});")
         self.importer(f"select kova_import.stage(:'token', '{b}', 'va_arlington', '2026-11-28T10:00Z', "
                       f"{ci._literal([row(1, 38.88, -77.1, source='va_arlington')])});")
-        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{a}', 'dc_ddot', 2, '[]', null, '[]', "
-                                       f"'{self.approval([], [row(1), row(2)])}');"), "2")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{a}', 'dc_ddot', 2, '[]', "
+                                       f"'{self.approval([], [row(1), row(2)])}', '[]', '{NOTHING_SEEN}');"), "2")
         self.assertEqual(self.live(), "dc_ddot:1,dc_ddot:2")
         self.assertEqual(self.live("va_arlington"), "")
         seen = self.approval([], [row(1, 38.88, -77.1, source='va_arlington')], 'va_arlington')
-        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{b}', 'va_arlington', 1, '[]', null, '[]', "
-                                       f"'{seen}');"), "1")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{b}', 'va_arlington', 1, '[]', "
+                                       f"'{seen}', '[]', '{NOTHING_SEEN}');"), "1")
         self.assertEqual(self.live("va_arlington"), "va_arlington:1")
 
     def test_count_mismatch_and_repeats_refused(self):
@@ -244,8 +254,8 @@ class ImportSession(unittest.TestCase):
             self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '2026-11-28T10:00Z', {ci._literal([changed])});")
         with self.assertRaisesRegex(ci.ImportFailed, "staged 2, expected 3"):
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 3, '[]', null, '[]', '{NOTHING_SEEN}');")
-        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 2, '[]', null, '[]', "
-                                       f"'{self.approval([], [row(1), row(2)])}');"), "2")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 2, '[]', "
+                                       f"'{self.approval([], [row(1), row(2)])}', '[]', '{NOTHING_SEEN}');"), "2")
         # publishing again is a no-op that returns the count; staging more is refused
         self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 2, '[]', null, '[]', '{NOTHING_SEEN}');"), "2")
         with self.assertRaisesRegex(ci.ImportFailed, "already published"):
@@ -259,7 +269,7 @@ class ImportSession(unittest.TestCase):
             self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, '[]', null, '[]', '{NOTHING_SEEN}');")
 
     def test_api_roles_reach_nothing(self):
-        ci.upload([row(i) for i in range(3)])
+        self.seed([row(i) for i in range(3)])
         for role in ("anon", "authenticated", "service_role"):
             out = self.admin(f"set role {role}; select kova_import.live_rows('x', 'dc_ddot');", check=False)
             self.assertIn("permission denied", out.stderr)
@@ -320,8 +330,8 @@ class ImportSession(unittest.TestCase):
                       f"{ci._literal([row(1)])});")
         self.importer(f"select kova_import.stage(:'token', '{new}', 'dc_ddot', '2026-11-28T10:00Z', "
                       f"{ci._literal([row(2)])});")
-        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{new}', 'dc_ddot', 1, '[]', null, '[]', "
-                                       f"'{self.approval([], [row(2)])}');"), "1")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{new}', 'dc_ddot', 1, '[]', "
+                                       f"'{self.approval([], [row(2)])}', '[]', '{NOTHING_SEEN}');"), "1")
         with self.assertRaisesRegex(ci.ImportFailed, "later download"):
             self.importer(f"select kova_import.publish(:'token', '{old}', 'dc_ddot', 1, '[]', null, '[]', '{NOTHING_SEEN}');")
         self.assertEqual(self.live(), "dc_ddot:2")
@@ -330,7 +340,7 @@ class ImportSession(unittest.TestCase):
                           f"{ci._literal([row(3)])});")
 
     def test_plan_and_exact_shrink(self):
-        ci.upload([row(i) for i in range(10)])
+        self.seed([row(i) for i in range(10)])
         digest = self.approval([f"dc_ddot:{i}" for i in range(10) if i != 1])
         self.assertEqual(ci.upload([row(1)], approved=digest, plan=True), ("dc_ddot", 0))
         self.assertEqual(len(self.live().split(",")), 10)
@@ -344,13 +354,13 @@ class ImportSession(unittest.TestCase):
         self.assertNotEqual(self.admin("select string_agg(x, ',' order by x) from unnest(array"
                                        f"{ids!r}) x").stdout.strip(), ",".join(sorted(ids)))  # it differs here
         rows = [dict(row(i), id=ident, lat=38.9 + i * 1e-3) for i, ident in enumerate(ids)]
-        ci.upload(rows)
+        self.seed(rows)
         digest = self.approval(ids[:4])
         self.assertEqual(ci.upload([rows[4]], approved=digest), ("dc_ddot", 1))
         self.assertEqual(self.live(), "dc_ddot:keep")
 
     def test_plan_runs_the_preflight(self):
-        ci.upload([dict(row(i), id=ident) for i, ident in enumerate(["dc_ddot:B", "dc_ddot:ab-c", "dc_ddot:abb"])])
+        self.seed([dict(row(i), id=ident) for i, ident in enumerate(["dc_ddot:B", "dc_ddot:ab-c", "dc_ddot:abb"])])
         out = io.StringIO()
         with mock.patch("sys.stderr", out):
             self.assertEqual(ci.upload([dict(row(0), id="dc_ddot:keep")], plan=True), ("dc_ddot", 0))
@@ -367,7 +377,7 @@ class ImportSession(unittest.TestCase):
         self.assertEqual(self.live(), "")
 
     def test_rows_published_in_between_are_not_lost_unseen(self):
-        ci.upload([row(i) for i in range(3)])
+        self.seed([row(i) for i in range(3)])
 
         def run(sql, token):          # another import publishes dc_ddot:9 just before ours does
             if "kova_import.publish" in sql:
@@ -380,7 +390,7 @@ class ImportSession(unittest.TestCase):
 
 
     def test_moved_cameras_under_the_same_ids_need_approval(self):
-        ci.upload([row(i) for i in range(10)])
+        self.seed([row(i) for i in range(10)])
         moved = [row(i) for i in range(10)]
         moved[3]["lon"] += 0.01                                     # 865 m east
         moved[4]["kind"] = "red_light"
@@ -393,11 +403,11 @@ class ImportSession(unittest.TestCase):
         changed = '\'["dc_ddot:3", "dc_ddot:4"]\''
         digest = self.approval([], moved[3:5])
         with self.assertRaisesRegex(ci.ImportFailed, "without approval"):  # the server enforces it too
-            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 10, '[]', null, {changed}, '{digest}');")
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 10, '[]', null, {changed}, '{self.snap()}');")
         lines = [c["line"] for c in json.loads(self.importer(
             f"select kova_import.changes(:'token', 'dc_ddot', {ci._literal(moved[3:5])});"))["changed"]]
-        self.assertEqual(lines[0], "~dc_ddot:3 speed 38.903000,-77.000000 dir none limit 25 -> "
-                                   "speed 38.903000,-76.990000 dir none limit 25")
+        self.assertEqual(lines[0], '~dc_ddot:3 speed 38.903000,-77.000000 dir none limit 25 "Camera 3" -> '
+                                   'speed 38.903000,-76.990000 dir none limit 25 "Camera 3"')
         got = json.loads(self.importer(f"select kova_import.preflight(:'token', {ci._literal(lines)});"))
         self.assertEqual(got["digest"], digest)
         self.assertEqual(ci.upload(moved, approved=digest, plan=True), ("dc_ddot", 0))
@@ -409,7 +419,7 @@ class ImportSession(unittest.TestCase):
         self.importer(f"select kova_import.stage(:'token', '{imp2}', 'dc_ddot', '{fetched(3)}', {ci._literal(elsewhere)});")
         with self.assertRaisesRegex(ci.ImportFailed, "without approval"):         # and the server agrees
             self.importer(f"select kova_import.publish(:'token', '{imp2}', 'dc_ddot', 10, '[]', '{digest}', {changed}, "
-                          f"'{self.approval([], elsewhere[3:5])}');")
+                          f"'{self.snap()}');")
         self.assertEqual(self.admin("select kind from public.enforcement_cameras where id = 'dc_ddot:4'").stdout.strip(),
                          "speed")
         self.assertEqual(ci.upload(moved, approved=digest), ("dc_ddot", 10))
@@ -422,7 +432,7 @@ class ImportSession(unittest.TestCase):
 
     def test_change_thresholds_are_the_databases(self):
         base = dict(row(0), lat=38.9, lon=-77.0, travel_bearing=350)
-        ci.upload([base])
+        self.seed([base])
         cases = [                                       # (new row, why or None)
             (dict(base, lat=38.9 + 9.9 / 111000), None),                        # 9.9 m
             (dict(base, lat=38.9 + 10.1 / 111000), "moved 10 m"),               # 10.1 m
@@ -450,7 +460,7 @@ class ImportSession(unittest.TestCase):
     def test_two_publishes_contending_for_one_source(self):
         import threading
         import time
-        ci.upload([row(i) for i in range(3)])
+        self.seed([row(i) for i in range(3)])
         a, b = "00000000-0000-0000-0000-0000000000f1", "00000000-0000-0000-0000-0000000000f2"
         self.importer(f"select kova_import.stage(:'token', '{a}', 'dc_ddot', '{fetched(1)}', "
                       f"{ci._literal([row(i) for i in (0, 1, 2, 5)])});")
@@ -458,6 +468,7 @@ class ImportSession(unittest.TestCase):
                       f"{ci._literal([row(i) for i in (0, 1, 2, 6)])});")
         seen = {a: self.approval([], [row(i) for i in (0, 1, 2, 5)]),       # 1 added to 3: approval
                 b: self.approval([], [row(i) for i in (0, 1, 2, 6)])}
+        snap = self.snap()
         # Hold the source's lock so both publishes queue on it, then let them go together.
         holder = subprocess.Popen([PSQL, "-X", "-At", "-h", self.dir, "-p", str(self.port), "-U", "postgres",
                                    "postgres", "-c", "select pg_advisory_lock(hashtext('enforcement_cameras:dc_ddot')), "
@@ -468,7 +479,7 @@ class ImportSession(unittest.TestCase):
         def publish(imp):
             try:
                 results[imp] = self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 4, '[]', "
-                                             f"'{seen[imp]}', '[]', '{seen[imp]}');")
+                                             f"'{seen[imp]}', '[]', '{snap}');")
             except ci.ImportFailed as e:
                 results[imp] = e
         threads = [threading.Thread(target=publish, args=(imp,)) for imp in (a, b)]
@@ -499,10 +510,10 @@ class ImportSession(unittest.TestCase):
         self.start_session(self.token, self.password, soon())    # for tearDown
 
     def test_an_edit_since_the_plan_is_not_overwritten(self):
-        ci.upload([row(i) for i in range(20)])
+        self.seed([row(i) for i in range(20)])
         moved = [row(i) for i in range(20)]
         moved[3]["lon"] += 0.01                                     # 1 of 20 changed: no approval needed
-        seen = self.approval([], moved[3:4])
+        seen = self.snap()
         imp = "00000000-0000-0000-0000-0000000002a1"
         self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal(moved)});")
         self.admin("update public.enforcement_cameras set lat = 38.95 where id = 'dc_ddot:3'")   # a correction
@@ -513,14 +524,14 @@ class ImportSession(unittest.TestCase):
                          "38.95")
 
     def test_a_publish_cannot_commit_after_the_session_ends(self):
-        ci.upload([row(i) for i in range(3)])
+        self.seed([row(i) for i in range(3)])
         imp = "00000000-0000-0000-0000-0000000002b1"
         self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal([row(0)])});")
-        digest = self.approval(['dc_ddot:1', 'dc_ddot:2'])
+        digest, snap = self.approval(['dc_ddot:1', 'dc_ddot:2']), self.snap()
         self.admin("update kova_import.session set valid_until = clock_timestamp() + interval '1.5 seconds'")
         with self.assertRaisesRegex(ci.ImportFailed, "before the publish could commit"):
             self.importer(f"begin; select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, "
-                          f"{ci._literal(['dc_ddot:1', 'dc_ddot:2'])}, '{digest}', '[]', '{digest}'); "
+                          f"{ci._literal(['dc_ddot:1', 'dc_ddot:2'])}, '{digest}', '[]', '{snap}'); "
                           f"select pg_sleep(2); commit;")
         self.assertEqual(self.live(), "dc_ddot:0,dc_ddot:1,dc_ddot:2")
 
@@ -542,20 +553,20 @@ class ImportSession(unittest.TestCase):
             self.admin("drop function public.kova_open()")
 
     def test_additions_need_approval_too(self):
-        ci.upload([row(i) for i in range(10)])
+        self.seed([row(i) for i in range(10)])
         more = [row(i) for i in range(12)]                          # 2 added to 10
         with self.assertRaisesRegex(ci.ImportFailed, "adds 2 and renames 0 of 10"):
             ci.upload(more)
         imp = "00000000-0000-0000-0000-0000000003a1"
         self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', {ci._literal(more)});")
-        seen = self.approval([], more)
+        digest, snap = self.approval([], more), self.snap()
         with self.assertRaisesRegex(ci.ImportFailed, "adds 2 and renames 0 of 10 live rows without approval"):
-            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 12, '[]', null, '[]', '{seen}');")
-        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 12, '[]', '{seen}', "
-                                       f"'[]', '{seen}');"), "12")
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 12, '[]', null, '[]', '{snap}');")
+        self.assertEqual(self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 12, '[]', '{digest}', "
+                                       f"'[]', '{snap}');"), "12")
 
     def test_unchanged_cameras_keep_updated_at(self):
-        ci.upload([row(i) for i in range(10)])
+        self.seed([row(i) for i in range(10)])
         self.admin("update public.enforcement_cameras set updated_at = '2026-01-01T00:00Z'")
         moved = [row(i) for i in range(10)]
         moved[3]["lon"] += 0.01
@@ -566,7 +577,7 @@ class ImportSession(unittest.TestCase):
         self.assertEqual(set(got.values()), {"f"})
 
     def test_an_id_live_under_another_source_refused(self):
-        ci.upload([row(1, 38.88, -77.1, source="va_arlington")])
+        self.seed([row(1, 38.88, -77.1, source="va_arlington")])
         clash = dict(row(1), id="va_arlington:1")
         with self.assertRaisesRegex(ci.ImportFailed, r"id va_arlington:1 \(va_arlington\) is live under another source"):
             ci.upload([clash, row(2)])
@@ -575,7 +586,8 @@ class ImportSession(unittest.TestCase):
         seen = self.admin(f"select kova_import.digest(array['+va_arlington:1 ' || "
                           f"kova_import.row_text(({ci._literal([clash])})->0)])").stdout.strip()
         with self.assertRaisesRegex(ci.ImportFailed, "live under another source"):
-            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, '[]', null, '[]', '{seen}');")
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 1, '[]', '{seen}', '[]', "
+                          f"'{NOTHING_SEEN}');")
         self.assertEqual(self.live("va_arlington"), "va_arlington:1")
         self.assertEqual(self.admin("select source, lat from public.enforcement_cameras where id = 'va_arlington:1'")
                          .stdout.strip(), "va_arlington|38.881")    # untouched
@@ -597,6 +609,36 @@ class ImportSession(unittest.TestCase):
                             "current_setting('idle_in_transaction_session_timeout');")
         self.assertEqual(got, "4min 1min")
 
+    def test_a_tiny_correction_to_any_camera_is_not_reverted(self):
+        self.seed([row(i) for i in range(10)])
+        snap = self.snap()
+        imp = "00000000-0000-0000-0000-0000000004a1"
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched(1)}', "
+                      f"{ci._literal([row(i) for i in range(10)])});")
+        self.admin("update public.enforcement_cameras set lat = lat + 0.00001 where id = 'dc_ddot:7'")   # ~1 m
+        with self.assertRaisesRegex(ci.ImportFailed, "edited since the importer read it"):
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 10, '[]', null, '[]', '{snap}');")
+
+    def test_names_are_part_of_the_approval(self):
+        self.seed([row(i) for i in range(10)])
+        moved = [row(i) for i in range(10)]
+        moved[3]["lon"] += 0.01
+        moved[4]["lon"] += 0.01
+        digest = self.approval([], moved)
+        renamed = [dict(r) for r in moved]
+        renamed[3]["name"] = "Somewhere Else"                     # the agency renames a moved camera
+        with self.assertRaisesRegex(ci.ImportFailed, "this run's cameras have approval"):
+            ci.upload(renamed, approved=digest)
+        line = json.loads(self.importer(f"select kova_import.changes(:'token', 'dc_ddot', "
+                                        f"{ci._literal([dict(row(1), name='a \"b\"\nc')])});"))["renamed"][0]["line"]
+        self.assertEqual(line, '=dc_ddot:1 "Camera 1" -> "a \\"b\\"\\nc"')   # one line, quoted as JSON
+
+    def test_a_first_import_needs_approval(self):
+        with self.assertRaisesRegex(ci.ImportFailed, "adds 3 and renames 0 of 0"):
+            ci.upload([row(i) for i in range(3)])
+        self.assertEqual(self.live(), "")
+        self.assertEqual(self.seed([row(i) for i in range(3)]), ("dc_ddot", 3))
+
     def test_bad_staged_direction_refused(self):
         for k, b in enumerate(['"north"', "360", "-1"]):
             imp = f"00000000-0000-0000-0000-0000000001{k:02d}"
@@ -608,7 +650,7 @@ class ImportSession(unittest.TestCase):
 
     def test_direct_writer_waits_for_the_swap(self):
         import time
-        ci.upload([row(i) for i in range(3)])
+        self.seed([row(i) for i in range(3)])
         # An admin inserts a camera in an open transaction; publish must wait for it (table lock),
         # then see it and refuse, not swap around it.
         writer = subprocess.Popen([PSQL, "-X", "-At", "-h", self.dir, "-p", str(self.port), "-U", "postgres", "postgres"],
@@ -624,7 +666,7 @@ class ImportSession(unittest.TestCase):
 
     def test_session_ending_while_publish_waits_writes_nothing(self):
         import time
-        ci.upload([row(i) for i in range(3)])
+        self.seed([row(i) for i in range(3)])
         imp = "00000000-0000-0000-0000-0000000000f9"
         self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{fetched()}', {ci._literal([row(0)])});")
         self.admin("update kova_import.session set valid_until = clock_timestamp() + interval '1 second'")
