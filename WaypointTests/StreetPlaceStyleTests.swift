@@ -300,10 +300,12 @@ struct MapboxBaseMapPlaceReadsTests {
         reads.cameraChanged(now: Date(), settled: { settled += 1 }, readPlaces: {})
         clock.fire()                                         // the timer settles first
         #expect(settled == 1)
-        #expect(reads.settledByIdle(readPlaces: {}))         // idle: re-read only
+        let rereadOnly = reads.settledByIdle(readPlaces: {})
+        #expect(rereadOnly)                                  // idle: re-read only
         // A fresh move, and idle before the timer: idle does the whole settle.
         reads.cameraChanged(now: Date(), settled: { settled += 1 }, readPlaces: {})
-        #expect(!reads.settledByIdle(readPlaces: {}))
+        let alreadySettled = reads.settledByIdle(readPlaces: {})
+        #expect(!alreadySettled)
         #expect(clock.delay == MapboxBaseMapPlaceReads.lateTileDelays.first)
         clock.fire()
         #expect(settled == 1)                                // the timer doesn't settle it again
@@ -311,7 +313,8 @@ struct MapboxBaseMapPlaceReadsTests {
 
     @Test func theFirstIdleAfterLoadingSettles() {
         let reads = MapboxBaseMapPlaceReads(clock: ManualSettleClock())
-        #expect(!reads.settledByIdle(readPlaces: {}))
+        let alreadySettled = reads.settledByIdle(readPlaces: {})
+        #expect(!alreadySettled)
     }
 
     @Test func resetDropsWhatIsPendingAndInFlight() {

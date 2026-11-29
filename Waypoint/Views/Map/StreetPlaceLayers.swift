@@ -15,9 +15,9 @@ struct StreetPlaceLayers: MapboxMaps.MapContent {
     /// lifted to the rooftops, to compare the two on a device.)
     static var slot: Slot {
         #if DEBUG
-        if UserDefaults.standard.string(forKey: "WaypointDebugStreetSlot") == "middle" { return .middle }
+        if UserDefaults.standard.string(forKey: "WaypointDebugStreetSlot") == "middle" { return "middle" }
         #endif
-        return .top
+        return "top"
     }
 
     let places: [IndoorPOI]
@@ -59,7 +59,7 @@ struct StreetPlaceLayers: MapboxMaps.MapContent {
             .iconEmissiveStrength(1)
             .textEmissiveStrength(1)
             .slot(Self.slot)
-            .symbolZElevate(Self.slot == .middle)
+            .symbolZElevate(Self.slot.rawValue == "middle")
 
         TapInteraction(.layer(Self.layerID)) { feature, _ in
             guard case let .point(point) = feature.geometry,

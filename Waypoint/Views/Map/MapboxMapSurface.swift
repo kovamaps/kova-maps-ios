@@ -190,6 +190,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
     /// blocks of shops and restaurants blank until the street search took over at zoom 17.
     /// Standard still collides and thins them itself, so nothing overlaps.
     static var explorePlaceDensity: Double { 5 }
+    private var explorePlaceDensityIfExplore: Double? { mode == .explore ? Self.explorePlaceDensity : nil }
 
     private func selectIndoorPlace(_ feature: FeaturesetFeature, _ context: InteractionContext) -> Bool {
         guard let item = MapboxIndoorSelection.mapItem(for: feature.originalFeature) else { return false }
@@ -264,7 +265,7 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                                       showPointOfInterestLabels: mode != .transit && !flattenBuildings && !hidesStylePlaces,
                                       showTransitLabels: mode != .transit,
                                       show3dObjects: mode != .transit && !flattenBuildings,
-                                      densityPointOfInterestLabels: mode == .explore ? Self.explorePlaceDensity : nil,
+                                      densityPointOfInterestLabels: explorePlaceDensityIfExplore,
                                       // Windows and doors on the buildings and the drawn
                                       // landmark icons, where Mapbox has them: the difference
                                       // between blank blocks and a street you recognise.
@@ -351,12 +352,6 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     } else {
                         settled(map, size: size)
                     }
-                }
-                .onChange(of: onBaseMapPlaces == nil) { _, off in
-                    if off { baseMapPlaceReads.reset() }
-                }
-                .onChange(of: baseMapReadRequest) {
-                    if let map = proxy.map { readBaseMapPlaces(from: map, size: geometry.size) }
                 }
                 // The map only goes idle when nothing on it is moving, and the dot gliding along
                 // a drive counts as moving. So for the whole of a drive the screen was never told
@@ -447,6 +442,10 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
                     }
                 }
                 .onChange(of: courseUp) { _, value in glideDriver.courseUp = value }
+                .modifier(MapboxBaseMapReadTriggers(
+                    off: onBaseMapPlaces == nil, request: baseMapReadRequest,
+                    reset: { baseMapPlaceReads.reset() },
+                    reread: { if let map = proxy.map { readBaseMapPlaces(from: map, size: geometry.size) } }))
                 .onChange(of: bottomCoverage) { _, _ in
                     if followsPuck, let camera = position.camera {
                         if glide { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
@@ -1310,6 +1309,22 @@ enum MapboxTrafficLayers {
         } catch {
             Logger.mapStyle.error("Traffic layers failed: \(error.localizedDescription)")
         }
+    }
+}
+
+/// The street search turning off (nothing read may report any more) and the screen asking for
+/// a fresh read of the base map's labels. Its own modifier: the map's body is at the limit of
+/// what the compiler will type-check.
+private struct MapboxBaseMapReadTriggers: ViewModifier {
+    let off: Bool
+    let request: Int
+    let reset: () -> Void
+    let reread: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: off) { _, off in if off { reset() } }
+            .onChange(of: request) { reread() }
     }
 }
 
