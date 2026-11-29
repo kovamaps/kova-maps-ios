@@ -81,7 +81,7 @@ struct NotificationSettingsView: View {
     private func refresh() async {
         // Gives up waiting after 3 seconds, but keeps the answer if it comes later.
         let timeout = Task {
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: NavigationNotificationService.permissionTimeout)
             if !Task.isCancelled, status == nil { isUnavailable = true }
         }
         let answer = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
