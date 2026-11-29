@@ -57,3 +57,4 @@ Secrets.xcconfig
 # Python
 __pycache__/
 *.pyc
+.*.build-lock
