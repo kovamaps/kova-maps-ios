@@ -14,11 +14,12 @@ class FakeR2:
     """Just enough of an S3 client: objects with md5 ETags, conditional PUTs, and a hook that runs
     before each listing (another publisher acting in the middle of this one)."""
     class exceptions: ClientError = Missing
-    def __init__(self): self.objects, self.before_list, self.before_get, self.gets = {}, [], [], 0
+    def __init__(self): self.objects, self.before_list, self.before_get, self.before_index_put, self.gets = {}, [], [], [], 0
     def etag(self, key): return hashlib.md5(self.objects[key]).hexdigest()
     def put(self, key, body): self.objects[key] = body
     def put_object(self, Bucket, Key, Body, IfMatch=None, IfNoneMatch=None, **_):
-        if IfMatch is not None and (Key not in self.objects or self.etag(Key) != IfMatch): raise Conflict()
+        if Key == p.INDEX and self.before_index_put: self.before_index_put.pop(0)()
+        if IfMatch is not None and (Key not in self.objects or f'"{self.etag(Key)}"' != IfMatch): raise Conflict()
         if IfNoneMatch == "*" and Key in self.objects: raise Conflict()
         self.objects[Key] = Body
     def head_object(self, Bucket, Key):
@@ -37,7 +38,7 @@ class FakeR2:
                 return [{"Contents": [{"Key": k, "ETag": f'"{fake.etag(k)}"'} for k in sorted(fake.objects) if k.startswith(Prefix)]}]
         return Pages()
 
-def cell(elements): return json.dumps({"elements": elements}).encode()
+def cell(elements, landside=True): return json.dumps({"landside": landside, "elements": elements}).encode()
 
 class WriteIndexTests(unittest.TestCase):
     def index(self, r2): return json.loads(r2.objects[p.INDEX])["cells"]
@@ -47,7 +48,7 @@ class WriteIndexTests(unittest.TestCase):
         mine, theirs = cell([{"id": 1}]), cell([])
         r2.put(p.PREFIX + "indoor_1_2.json", mine)
         r2.put(p.PREFIX + "indoor_3_-4.json", theirs)
-        self.assertEqual(p.write_index(r2, "b", {hashlib.md5(mine).hexdigest(): True}), 2)
+        self.assertEqual(p.write_index(r2, "b", {hashlib.md5(mine).hexdigest(): (True, True)}), 2)
         self.assertEqual(self.index(r2), {"1_2": True, "3_-4": False})
         self.assertEqual(r2.gets, 1, "only the cell whose bytes this run doesn't know is read back")
 
@@ -73,7 +74,7 @@ class WriteIndexTests(unittest.TestCase):
         r2.before_get = [lambda: r2.put(p.PREFIX + "indoor_1_1.json", new)]
         known = {}
         p.write_index(r2, "b", known)
-        self.assertEqual(known, {hashlib.md5(new).hexdigest(): False, hashlib.md5(old).hexdigest(): True})
+        self.assertEqual(known, {hashlib.md5(new).hexdigest(): (False, True), hashlib.md5(old).hexdigest(): (True, True)})
         self.assertEqual(self.index(r2), {"1_1": False, "2_2": True},
                          "2_2 still has the listed bytes: read for itself, not answered from 1_1's newer copy")
 
@@ -85,6 +86,31 @@ class WriteIndexTests(unittest.TestCase):
         self.assertEqual(self.index(r2), {"1_1": True})
         self.assertIsNone(p.has_elements(b'{"remark":"out of memory","elements":[]}'))
         self.assertFalse(p.has_elements(b'{"elements":[]}'))
+
+    def test_a_run_restoring_the_same_list_still_counts_as_a_change(self):
+        r2 = FakeR2()
+        full, empty = cell([{"id": 1}]), cell([])
+        r2.put(p.PREFIX + "indoor_1_1.json", full)
+        p.write_index(r2, "b", {})
+        # This run replaces 1_1 with an empty copy. Just before its conditional index write, another
+        # run puts the full copy back and writes an index with the same cells as the one read.
+        r2.put(p.PREFIX + "indoor_1_1.json", empty)
+        def other_run():
+            r2.put(p.PREFIX + "indoor_1_1.json", full)
+            p.write_index(r2, "b", {hashlib.md5(full).hexdigest(): (True, True)})
+        r2.before_index_put = [other_run]
+        p.write_index(r2, "b", {hashlib.md5(empty).hexdigest(): (False, True)})
+        self.assertEqual(self.index(r2), {"1_1": True}, "the conflict made this run list again")
+
+    def test_empty_cells_built_without_the_airport_query_are_named(self):
+        r2 = FakeR2()
+        r2.put(p.PREFIX + "indoor_1_1.json", cell([], landside=False))
+        r2.put(p.PREFIX + "indoor_2_2.json", cell([], landside=True))
+        r2.put(p.PREFIX + "indoor_3_3.json", cell([{"id": 3}], landside=False))
+        p.write_index(r2, "b", {})
+        written = json.loads(r2.objects[p.INDEX])
+        self.assertEqual(written["cells"], {"1_1": False, "2_2": False, "3_3": True})
+        self.assertEqual(written["indoorOnly"], ["1_1"], "only empty indoor-only cells: a full one says so itself")
 
     def test_gives_up_when_the_index_keeps_changing(self):
         r2 = FakeR2()

@@ -21,7 +21,7 @@ and remembered under the ETag of the bytes read, not the listing's.
 Needs boto3 with botocore 1.35 or later (conditional writes).
 
 R2_ACCOUNT, R2_BUCKET, R2_KEY_ID and R2_SECRET come from the environment."""
-import hashlib, json, os, pathlib, re, sys
+import hashlib, json, os, pathlib, re, sys, uuid
 from concurrent.futures import ThreadPoolExecutor
 
 SRC = pathlib.Path(__file__).resolve().parent.parent.parent / "IndoorCells"
@@ -34,17 +34,30 @@ CELL_KEY = re.compile(r"indoor_(-?\d+)_(-?\d+)\.json")
 def has_elements(body):
     """Whether a cell has anything in it; None for a partial Overpass answer (a `remark`: it ran
     out of time or memory), which the app refuses and which mustn't be published or listed."""
+    info = cell_info(body)
+    return None if info is None else info[0]
+
+def cell_info(body):
+    """(has elements, answers the airport query) for a cell; None for a partial answer."""
     cell = json.loads(body)
     if cell.get("remark"): return None
-    return bool(cell.get("elements"))
+    return bool(cell.get("elements")), bool(cell.get("landside"))
 
-def manifest(published):
-    """index.json from what is on R2: {"row_column": has elements} for each published cell key."""
-    cells = {}
-    for name, non_empty in published.items():
+def manifest(published, revision=None):
+    """index.json from what is on R2: {"row_column": has elements} for each published cell key,
+    given {name: (has elements, landside)}. `indoorOnly` names the empty cells built without the
+    airport query: the app draws them empty but still asks Overpass for an airport's surroundings
+    there. `rev` is new on every write, so the ETag changes even when the cells don't: a run that
+    wrote the same list in between (restoring what another run read) still makes this If-Match fail."""
+    cells, indoor_only = {}, []
+    for name, (non_empty, landside) in published.items():
         m = CELL_KEY.fullmatch(name)
-        if m: cells[f"{m.group(1)}_{m.group(2)}"] = non_empty
-    return json.dumps({"version": 1, "cells": cells}, separators=(",", ":"), sort_keys=True)
+        if not m: continue
+        key = f"{m.group(1)}_{m.group(2)}"
+        cells[key] = non_empty
+        if not non_empty and not landside: indoor_only.append(key)
+    return json.dumps({"version": 1, "rev": revision or uuid.uuid4().hex, "cells": cells, "indoorOnly": sorted(indoor_only)},
+                      separators=(",", ":"), sort_keys=True)
 
 def list_cells(s3, bucket):
     """{key: etag} of every object under PREFIX."""
@@ -69,7 +82,7 @@ def is_conflict(error):
 
 def write_index(s3, bucket, known):
     """Writes index.json from R2 as it is now; retries when another run wrote it meanwhile.
-    `known`: {etag: has elements} for bytes this run has read. Returns the number of cells listed."""
+    `known`: {etag: cell_info} for bytes this run has read. Returns the number of cells listed."""
     for attempt in range(1, ATTEMPTS + 1):
         expected = index_etag(s3, bucket)
         have = list_cells(s3, bucket)
@@ -84,10 +97,11 @@ def write_index(s3, bucket, known):
             # Read back under the GET's own ETag: another run may have replaced the cell since the
             # listing, and these bytes then aren't the listed ETag's.
             got = s3.get_object(Bucket=bucket, Key=key)
-            non_empty = has_elements(got["Body"].read())
-            known[got["ETag"].strip('"')] = non_empty
-            if non_empty is not None: published[name] = non_empty
-        condition = {"IfMatch": expected} if expected else {"IfNoneMatch": "*"}
+            info = cell_info(got["Body"].read())
+            known[got["ETag"].strip('"')] = info
+            if info is not None: published[name] = info
+        # The ETag quoted, as HTTP sends it (and as S3 and R2 return it).
+        condition = {"IfMatch": f'"{expected}"'} if expected else {"IfNoneMatch": "*"}
         try:
             s3.put_object(Bucket=bucket, Key=INDEX, Body=manifest(published).encode(),
                           ContentType="application/json", CacheControl="public, max-age=3600", **condition)
@@ -122,13 +136,13 @@ def main():
             s3.put_object(Bucket=bucket, Key=key, Body=body, ContentType="application/json",
                           CacheControl="public, max-age=86400")
             sent = len(body)
-        return etag, has_elements(body), sent
+        return etag, cell_info(body), sent
 
     with ThreadPoolExecutor(32) as pool: results = list(pool.map(put, files))
     sent = [size for _, _, size in results if size]
     print(f"{len(files)} cells, {len(sent)} uploaded ({sum(sent) / 1e6:.1f} MB)", flush=True)
     # After the cells, so the list never names one that isn't there yet.
-    count = write_index(s3, bucket, {etag: non_empty for etag, non_empty, _ in results})
+    count = write_index(s3, bucket, {etag: info for etag, info, _ in results})
     print(f"index.json uploaded ({count} cells)", flush=True)
 
 if __name__ == "__main__":

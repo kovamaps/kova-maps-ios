@@ -246,7 +246,7 @@ struct OverpassIndoorResponse: Decodable {
             var tags = try c.decodeIfPresent([String: String].self, forKey: .tags)
             // Live Overpass answers (and cells built before the fix) get the same corrections
             // the build script applies to the cells it writes.
-            if let fixed = Self.levelFixes["\(type)/\(id)"], tags?["level"] != nil { tags?["level"] = fixed }
+            if tags?["level"] != nil, let fixed = Self.levelFixes["\(type)/\(id)"] { tags?["level"] = fixed }
             self.tags = tags
             geometry = try c.decodeIfPresent([Point].self, forKey: .geometry)
             lat = try c.decodeIfPresent(Double.self, forKey: .lat)

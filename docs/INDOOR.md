@@ -156,11 +156,14 @@ Where a cell comes from, in order:
      never replaces a real stale copy already on screen. One whose operation was abandoned (drawn,
      never saved) is asked again by the next load of the cell, a neighbour load included.
 7. Public Overpass servers, as a last resort (they time out under load). When neither CDN
-   answered (rather than both saying 404), Overpass's raw answer never replaces a built copy already
-   on screen (a failed refresh: the copy stays, retried after 60 s; an older raw Overpass copy is
-   refreshed from Overpass), a Pages stand-in left on screen is
-   saved as one instead of Overpass being asked, and for a cell R2's list names, Overpass's answer
-   is saved as a stand-in (stale, R2 owed) rather than as a final 14-day copy.
+   answered (rather than both saying 404), Overpass's raw answer never replaces a built copy or a
+   saved stand-in already on screen (a failed refresh: the copy stays, retried after 60 s, and
+   Overpass isn't asked again; an older raw Overpass copy is refreshed from Overpass), a Pages
+   stand-in left on screen is saved as one instead of Overpass being asked, a cell R2's list says
+   is empty is drawn empty, and any other Overpass answer is saved as a stand-in (stale, the CDN
+   asked again after 60 s and next launch) rather than as a final 14-day copy: with no list on
+   hand yet, the cell may well be on R2. A cell R2's list names that both CDNs still answer 404
+   for (R2's edge lags its list) is the same, asked again once the 404 is 10 minutes old.
 
 R2 and Pages share one 6 s deadline on a monotonic clock that cancels both requests (a
 trickling response can't outlast it). If both fail, Overpass is asked at once. A neighbour takes
@@ -188,13 +191,18 @@ upgrades leave the cell indoor-only for the session; a pan away (a cancelled upg
 failure.
 
 **Manifest.** `publish_indoor.py` uploads `indoor/v1/index.json` last
-(`{"version": 1, "cells": {"row_column": hasElements}}`), built from what is on R2 (including
+(`{"version": 1, "rev": "…", "cells": {"row_column": hasElements}, "indoorOnly": ["row_column"]}`),
+built from what is on R2 (including
 cells kept there that the checkout no longer has). The app reads it from disk, fetches it about
 once a day in the background (not while indoor maps are switched off remotely), and never asks R2
 about a cell missing from it; an empty cell is not
-fetched as a neighbour. Another version is ignored. Past its 24 hours (a refresh failed or is
+fetched as a neighbour. `indoorOnly` names the empty cells built without the airport query: drawn
+empty, but an airport load there still asks Overpass for the surroundings (the others count as
+answering it). Another version is ignored. Past its 24 hours (a refresh failed or is
 still running) it says nothing: every cell is asked, and it never confirms an empty-cell check.
-When a refresh answers a cell around the camera differently, that cell is loaded again. A cell
+When a refresh answers a cell around the camera differently, that cell is loaded again at once
+(its back-offs cleared). An answer is recorded as checked against the list its load started
+under, not one that arrived while it was in flight. A cell
 drawn empty (the index's answer, or an empty download) that the current manifest lists as having
 something is fetched at once, once per manifest (R2's edge may still serve the old empty copy for
 its day of `max-age`), instead of after the rest of its 30 or 14 days. Without a manifest, each
@@ -202,7 +210,8 @@ cell is asked and 404s are remembered for 10 minutes.
 
 Two publishes at once can't leave the list out of step with R2: `publish_indoor.py` builds it
 from a listing of R2 taken after its uploads and writes it with a conditional PUT (If-Match on
-the `index.json` it read just before listing, If-None-Match when there was none); if another
+the `index.json` it read just before listing, If-None-Match when there was none; the ETag sent quoted). `rev` is new on every write, so a
+publish that wrote the same list in between still changes the ETag. If another
 publish wrote it meanwhile, it lists again (up to 5 times, then stops with a message). Cells whose
 bytes it doesn't know (another run's) are read back to see if they're empty, and remembered under
 the ETag the read returned (the cell may have changed since the listing). A partial cell (an

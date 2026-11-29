@@ -52,6 +52,10 @@ actor IndoorMapService {
         /// Set when the last waiter left: the operation is cancelled `abandonGrace` later unless
         /// someone joins meanwhile (a drag back and forth over a cell edge keeps its download).
         var idleToken: UUID?
+        /// The manifest (by its save time) on hand when it started: what its decisions were made
+        /// against, so its answer is recorded as checked against that list, not one that arrived
+        /// while it was in flight (`decidedAgainst`).
+        let manifestStamp: Date?
     }
     private var operations: [Cell: Operation] = [:]
     /// Every operation's task until it has finished, registered or not (an abandoned one winds
@@ -137,6 +141,8 @@ actor IndoorMapService {
     private var changed: (@Sendable () -> Void)?
     /// R2's list of the cells it carries (`indoor/v1/index.json`): "row_column" → has anything in it.
     private var manifest: [String: Bool]?
+    /// Empty cells in the manifest built without the airport query (`indoorOnly`).
+    private var manifestIndoorOnly: Set<String> = []
     private var manifestSavedAt: Date?
     private var manifestReadFromDisk = false
     private var manifestFetch: Task<Void, Never>?
@@ -272,10 +278,10 @@ actor IndoorMapService {
         expiresAt[cell] = expires
         retryAfter[cell] = retryAt
         if provisional { pagesSourced.insert(cell) } else { pagesSourced.remove(cell) }
-        if features.isEmpty, let stamp = manifestSavedAt { emptyCheckedAgainst[cell] = stamp }
+        if features.isEmpty, let stamp = decidedAgainst(cell) { emptyCheckedAgainst[cell] = stamp }
         if fromPages {
             pagesFinal.insert(cell)
-            if let stamp = manifestSavedAt { pagesCheckedAgainst[cell] = stamp }
+            if let stamp = decidedAgainst(cell) { pagesCheckedAgainst[cell] = stamp }
         } else {
             pagesFinal.remove(cell)
         }
@@ -338,6 +344,14 @@ actor IndoorMapService {
     /// An attempt that got no answer (not one that was cancelled): with a copy drawn, it stays
     /// and is tried again after `retryDelay`; with nothing drawn, after a growing back-off.
     /// `cdnOnly`: a neighbour's CDN request, which holds back the CDN only.
+    /// The manifest the running code decided against: its operation's (`Operation.manifestStamp`),
+    /// or the current one outside any operation. A list that arrived meanwhile is still unchecked.
+    private func decidedAgainst(_ cell: Cell) -> Date? {
+        guard let operation = Self.currentOperation else { return manifestSavedAt }
+        guard let running = operations[cell], running.id == operation else { return nil }
+        return running.manifestStamp
+    }
+
     private func noteFailure(_ cell: Cell, cdnOnly: Bool = false) {
         guard owns(cell) else { return }
         let now = Self.now()
@@ -400,7 +414,8 @@ actor IndoorMapService {
             await Self.$currentOperation.withValue(id) { await body(self) }
             self.finished(cell, id)
         }
-        operations[cell] = Operation(id: id, work: work, task: task)
+        if Self.usesManifest { refreshManifestIfDue() }
+        operations[cell] = Operation(id: id, work: work, task: task, manifestStamp: manifestSavedAt)
         tasks[id] = task
         return id
     }
@@ -433,6 +448,9 @@ actor IndoorMapService {
         let waiter = UUID()
         await withTaskCancellationHandler {
             await withCheckedContinuation {
+                // Nothing suspends between the guard above and here today; should that change, a
+                // finished operation resumes the waiter rather than dropping it.
+                guard operations[cell]?.id == id else { $0.resume(); return }
                 operations[cell]?.waiters[waiter] = $0
                 operations[cell]?.idleToken = nil
             }
@@ -535,7 +553,8 @@ actor IndoorMapService {
         if manifestEntry(cell) == .empty {
             // R2 carries it, empty: nothing to draw. Recorded (as an empty download), so the next
             // settle doesn't start the cell again; a list that later names it asks again.
-            commit(Self.emptyCellData, features: [], answersLandside: true, for: cell)
+            let empty = manifestEmptyData(cell)
+            commit(empty.data, features: [], answersLandside: empty.landside, for: cell)
             return
         }
         let skipR2 = r2MissIsKnown(cell) || manifestEntry(cell) == .absent
@@ -563,7 +582,7 @@ actor IndoorMapService {
         let answer: Published = switch manifestEntry(cell) {
         // R2's own list answers without asking R2 about the cell.
         case .absent: await fetchPublished(cell, limited: limited, skipR2: true)
-        case .empty: .hit(Stored(features: [], answersLandside: true, data: Self.emptyCellData))
+        case .empty: .hit(Stored(features: [], answersLandside: manifestEmptyData(cell).landside, data: manifestEmptyData(cell).data))
         case .listed, .unknown: await fetchPublished(cell, limited: limited, pagesOnlyIfR2Lacks: true)
         }
         guard owns(cell) else { return }
@@ -575,7 +594,7 @@ actor IndoorMapService {
         case .hit, .missing:
             Self.markEmptyCellChecked(cell)
             indexRecheckAt[cell] = Self.now().addingTimeInterval(Self.emptyCellRecheckInterval)
-            if let stamp = manifestSavedAt { emptyCheckedAgainst[cell] = stamp }
+            if let stamp = decidedAgainst(cell) { emptyCheckedAgainst[cell] = stamp }
         case .failed:
             noteFailure(cell, cdnOnly: limited)
         }
@@ -592,8 +611,8 @@ actor IndoorMapService {
         // At most: someone else's operation, a recheck, a download, then the landside upgrade.
         for _ in 0..<5 {
             if hasLoaded(cell, includesLandside: includesLandside) { return true }
-            // Cancelled (the camera moved on): nothing new is started or promoted.
-            if Task.isCancelled { return false }
+            // Cancelled (the camera moved on), or shut down meanwhile: nothing new is started or promoted.
+            if Task.isCancelled || stopped { return false }
             // Another operation on this cell: its outcome is this one's when it asked for as much
             // (the airport's surroundings, or just the indoor plan this one wants too).
             if let running = operations[cell] {
@@ -691,8 +710,11 @@ actor IndoorMapService {
     /// A built cell (the bundle's, R2's or Pages'): its `generator` is the build script, not
     /// Overpass, whose raw answers name themselves there.
     static func isBuilt(_ data: Data) -> Bool {
-        guard let top = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let generator = top["generator"] as? String else { return false }
+        ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]).map(isBuilt) ?? false
+    }
+
+    static func isBuilt(_ top: [String: Any]) -> Bool {
+        guard let generator = top["generator"] as? String else { return false }
         return !generator.hasPrefix("Overpass")
     }
 
@@ -711,8 +733,9 @@ actor IndoorMapService {
         // the next load upgrades it from Overpass while this one is already on screen. A cell
         // neither CDN has goes straight to Overpass. A neighbour's CDN back-off doesn't hold this
         // back: the camera's own cell asks the CDN once itself.
-        var cdnFailed = false
+        var cdnFailed = false, cdnLacks = true
         if !unpublishedIsKnown(cell) {
+            cdnLacks = false
             let skipR2 = r2MissIsKnown(cell) || manifestEntry(cell) == .absent
             switch await fetchPublished(cell, skipR2: skipR2, early: { self.drawProvisional($0, for: cell) }) {
             case .hit(let published):
@@ -722,11 +745,19 @@ actor IndoorMapService {
             case .missing:
                 // Neither CDN has it: a Pages copy drawn meanwhile goes before Overpass is asked.
                 dropProvisional(cell)
+                cdnLacks = true
             case .failed: cdnFailed = true
             }
         }
         if Task.isCancelled { return .nothing }
-        if cdnFailed {
+        // R2's list names the cell, yet neither CDN served it: R2's edge lags its list for a while.
+        let listedButMissing = cdnLacks && manifestEntry(cell) == .listed
+        // R2's list says it's empty and R2 didn't answer: the list is the answer, not raw OSM.
+        if cdnFailed, manifestEntry(cell) == .empty {
+            let empty = manifestEmptyData(cell)
+            return .answer(Fetched(features: [], hasLandside: empty.landside, data: empty.data))
+        }
+        if cdnFailed || listedButMissing {
             // No CDN answer, but a Pages stand-in on screen (an abandoned load's): it is saved as
             // one (stale, R2 owed) rather than dropped or replaced by raw OpenStreetMap.
             if provisionalCells.contains(cell), let standIn = standIns[cell] {
@@ -735,17 +766,22 @@ actor IndoorMapService {
             // A built copy on screen: this is a failed refresh, and the copy stays rather than being
             // overwritten by Overpass's raw answer as a fresh final copy. An Overpass answer saved
             // earlier (an older build's file, say) is refreshed from Overpass as before.
-            if cache[cell] != nil, drawnData(cell).map(Self.isBuilt) == true { return .nothing }
+            // A saved stand-in stays too (its CDN retry is still owed): Overpass isn't asked again.
+            if cache[cell] != nil, pagesSourced.contains(cell) || drawnData(cell).map(Self.isBuilt) == true { return .nothing }
         }
         guard let answer = await fetchFromOverpass(cell, includesLandside: includesLandside) else {
             if !Task.isCancelled { dropProvisional(cell) }
             return .nothing
         }
-        // R2 carries the cell but didn't answer: Overpass's copy is drawn and saved as a stand-in
-        // (stale, retried after `retryDelay` and next launch), not as a final 14-day copy.
-        if cdnFailed, manifestEntry(cell) == .listed {
+        // A CDN may carry the cell but didn't answer (R2's list names it, or there's no list yet to
+        // say otherwise, or Pages, which builds what R2 lacks, failed), or R2 lists it and its edge
+        // still says 404: Overpass's copy is drawn and saved as a stand-in (stale; the CDN asked
+        // again after `retryDelay`, or `missLifetime` after a 404, and next launch), not as a final
+        // 14-day copy.
+        if cdnFailed || listedButMissing {
+            let retry = cdnFailed ? Self.retryDelay : Self.missLifetime
             let landed = commit(answer.data, features: answer.features, answersLandside: includesLandside, for: cell,
-                                expires: Date(timeIntervalSince1970: 0), retryAt: Self.now().addingTimeInterval(Self.retryDelay),
+                                expires: Date(timeIntervalSince1970: 0), retryAt: Self.now().addingTimeInterval(retry),
                                 provisional: true)
             return landed ? .provisionalLanded : .nothing
         }
@@ -839,7 +875,9 @@ actor IndoorMapService {
                         if !copy.provisional { return .hit(copy) }
                         pagesCopy = copy
                         if r2 != nil || !r2Asked { return fallback() }   // R2 failed, or slow and not asked
-                        markR2Slow()   // the hedge beat R2
+                        // The hedge beat R2. With R2 already slow the hedge started at once, so Pages
+                        // winning says nothing new: the mark isn't renewed (R2's answer may clear it).
+                        if !r2Slow { markR2Slow() }
                         if limited { return fallback() }
                         early(copy)
                     case .missing:
@@ -874,13 +912,19 @@ actor IndoorMapService {
     nonisolated static let runningTests = NSClassFromString("XCTestCase") != nil
     /// The manifest format this build reads; any other is ignored.
     static let manifestVersion = 1
-    private struct Manifest: Decodable { let version: Int; let cells: [String: Bool] }
+    private struct Manifest: Decodable { let version: Int; let cells: [String: Bool]; var indoorOnly: [String]? = nil }
     private enum ManifestEntry { case unknown, absent, empty, listed }
 
-    private static func decodeManifest(_ data: Data) -> [String: Bool]? {
+    private static func decodeManifest(_ data: Data) -> (cells: [String: Bool], indoorOnly: Set<String>)? {
         guard let manifest = try? JSONDecoder().decode(Manifest.self, from: data),
               manifest.version == manifestVersion else { return nil }
-        return manifest.cells
+        return (manifest.cells, Set(manifest.indoorOnly ?? []))
+    }
+
+    /// The empty copy R2's list stands for: one answering the airport query unless the list says
+    /// the cell was built without it (then an airport's surroundings are still asked of Overpass).
+    private func manifestEmptyData(_ cell: Cell) -> (data: Data, landside: Bool) {
+        manifestIndoorOnly.contains("\(cell.row)_\(cell.column)") ? (Self.emptyIndoorOnlyCellData, false) : (Self.emptyCellData, true)
     }
 
     static func manifestFileURL() -> URL? {
@@ -917,7 +961,8 @@ actor IndoorMapService {
             manifestReadFromDisk = true
             if let url = Self.manifestFileURL(), let data = try? Data(contentsOf: url),
                let saved = Self.decodeManifest(data) {
-                manifest = saved
+                manifest = saved.cells
+                manifestIndoorOnly = saved.indoorOnly
                 manifestSavedAt = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
             }
         }
@@ -937,13 +982,15 @@ actor IndoorMapService {
             if !Task.isCancelled { manifestRetryAfter = Self.now().addingTimeInterval(10 * 60) }
             return
         }
-        manifest = fetched
+        manifest = fetched.cells
+        manifestIndoorOnly = fetched.indoorOnly
         manifestSavedAt = Self.now()
         // Cells it was asked about that it now answers differently: their misses are forgotten and
         // the map asks again (a venue published since the last list shows without a pan).
-        let changedCells = Set(manifestAnswers.filter { Self.entry(in: fetched, for: $0.key) != $0.value }.keys)
+        let changedCells = Set(manifestAnswers.filter { Self.entry(in: fetched.cells, for: $0.key) != $0.value }.keys)
         manifestAnswers = [:]
-        for cell in changedCells { misses[cell] = nil; if pagesSourced.contains(cell) || cache[cell] != nil { retryAfter[cell] = nil } }
+        // Every changed cell is asked at once: its back-offs (drawn or not) were about the old list.
+        for cell in changedCells { misses[cell] = nil; retryAfter[cell] = nil; cdnRetryAfter[cell] = nil; failureCounts[cell] = nil }
         if !changedCells.isEmpty { retry?(changedCells) }
         if let url = Self.manifestFileURL() {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -1047,7 +1094,8 @@ actor IndoorMapService {
     }
 
     /// The airport's surroundings (an Overpass answer to the landside query) added to the copy a
-    /// cell was drawn from. A built cell (the bundle's, R2's or Pages', which carry a `generator`)
+    /// cell was drawn from. A built cell (the bundle's, R2's or Pages', whose `generator` is the
+    /// build script; a raw Overpass answer names Overpass there: `isBuilt`)
     /// was enriched and pruned (`Scripts/indoor_enrich.py`, `indoor_prune.py`: named units, store
     /// points, floors with nothing named taken off), so it keeps every element it has, and gains
     /// only Overpass's landside elements (parking, rental cars, taxis, bus and rail stations,
@@ -1058,7 +1106,7 @@ actor IndoorMapService {
               let kept = top["elements"] as? [[String: Any]],
               let fresh = ((try? JSONSerialization.jsonObject(with: overpass)) as? [String: Any])?["elements"] as? [[String: Any]]
         else { return nil }
-        guard top["generator"] is String else { return mergeElements(new: overpass, base: base) }
+        guard isBuilt(top) else { return mergeElements(new: overpass, base: base) }
         func key(_ element: [String: Any]) -> String { "\(element["type"] ?? "")/\(element["id"] ?? "")" }
         let have = Set(kept.map(key))
         top["elements"] = kept + fresh.filter { !have.contains(key($0)) && isLandsideElement($0) }
