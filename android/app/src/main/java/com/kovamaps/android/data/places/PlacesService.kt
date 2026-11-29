@@ -286,12 +286,16 @@ class PlacesService(
         cached(searchCache, key, ttl)?.let { return it }
         val file = searchFile(key) ?: return null
         if (!file.exists()) return null
-        val age = now() - file.lastModified()
+        val stamp = file.lastModified()
+        val age = now() - stamp
         // Expired: not deleted here, outside the search's lock, where it could be a fresh copy
         // another search just wrote. Pruning after each write clears old files.
         if (age !in 0..ttl) return null
         val places = runCatching { json.decodeFromString<List<Place>>(file.readText()) }.getOrNull() ?: return null
-        searchCache[key] = file.lastModified() to places
+        // Replaced while it was read: what was read may be the old copy under the new date.
+        if (file.lastModified() != stamp) return null
+        // Never over a newer copy in memory (a search that finished meanwhile).
+        searchCache.compute(key) { _, held -> if (held != null && held.first >= stamp) held else stamp to places }
         return places
     }
 

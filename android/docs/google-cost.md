@@ -14,7 +14,9 @@ on the shared OkHttp client. It refuses (and the screen behaves as if offline) w
   which runs Play's pre-launch report on real phones), unless a debug build was made with
   `KOVA_ENABLE_GOOGLE=true` in `android/local.properties` or the environment. Release builds
   never take that setting, so on an emulator or in Test Lab they stay off.
-- Tower's `app_config` row `google` says `{"enabled": false}`: the kill switch. An explicit
+- Tower's `app_config` row `google` says `{"enabled": false}`: the kill switch. While Google is
+  in use the app refetches Tower's row whenever its copy is over 15 minutes old, so a flipped
+  switch reaches an open session within that time. An explicit
   `false` (here or for `photo_cache`) is obeyed even if the rest of the row is malformed.
 - this phone has used up today's allowance: `google.daily_budget` searches and place cards
   (default 300), twice that in autocomplete requests, `google.daily_photo_budget` photos from

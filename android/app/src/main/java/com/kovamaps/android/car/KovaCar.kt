@@ -249,6 +249,7 @@ class SearchScreen(carContext: CarContext, private val renderer: CarMapRenderer)
     private var results: List<Place> = emptyList()
     private var loading = false
     private var failed = false
+    private var failedText: String? = null
     // Each search is a billed Google request: search once typing pauses, not on every key.
     private val typing = TypingSearch(lifecycleScope, onIdle = { loading = false; invalidate() }) { text -> run(text) }
 
@@ -264,8 +265,9 @@ class SearchScreen(carContext: CarContext, private val renderer: CarMapRenderer)
         return SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
             override fun onSearchSubmitted(searchText: String) { typing.submitted(searchText) }
             override fun onSearchTextChanged(searchText: String) {
-                // A new query takes down an old failure message.
-                if (failed) { failed = false; invalidate() }
+                // A new query takes down an old failure message; the same text again (a host
+                // re-sending it as the template is rebuilt) leaves it up.
+                if (failed && searchText.trim() != failedText) { failed = false; invalidate() }
                 typing.typed(searchText)
             }
         }).setHeaderAction(Action.BACK).setShowKeyboardByDefault(true).setItemList(list).setLoading(false).build()
@@ -280,6 +282,7 @@ class SearchScreen(carContext: CarContext, private val renderer: CarMapRenderer)
             .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         results = found.getOrDefault(emptyList())
         failed = found.isFailure
+        failedText = text.takeIf { failed }
         loading = false
         invalidate()
         return found.isSuccess

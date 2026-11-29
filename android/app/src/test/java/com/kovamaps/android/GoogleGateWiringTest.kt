@@ -32,6 +32,8 @@ class GoogleGateWiringTest {
     @Test fun theAppsOwnClientRefusesGoogleInATestRun() {
         assertEquals(GoogleCallGate.Answer.OFF_IN_THIS_BUILD, graph.googleGate.check(GoogleCallGate.Kind.DATA))
         val server = okhttp3.mockwebserver.MockWebServer()
+        // An empty queue answers at once rather than waiting: a broken gate fails, never hangs.
+        server.dispatcher = okhttp3.mockwebserver.QueueDispatcher().apply { setFailFast(true) }
         server.start()
         try {
             val client = graph.http.client.newBuilder().proxy(server.toProxyAddress()).build()

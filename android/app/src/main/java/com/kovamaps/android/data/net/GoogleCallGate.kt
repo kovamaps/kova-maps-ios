@@ -40,6 +40,8 @@ class GoogleCallGate(
     private val limits: () -> RemoteConfig.GoogleSpend = { RemoteFlags.config.googleSpend },
     private val now: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
+    /** Told of each request let through; the app uses it to keep Tower's switches fresh. */
+    private val onUse: () -> Unit = {},
 ) {
     /** The counts that survive a restart: the local day they belong to, and Google's quota pause. */
     interface Store {
@@ -144,7 +146,9 @@ class GoogleCallGate(
     }
 
     /** Checks and, when allowed, counts one request of [kind] against today. */
-    @Synchronized fun spend(kind: Kind = Kind.PHOTO): Answer {
+    fun spend(kind: Kind = Kind.PHOTO): Answer = count(kind).also { if (it == Answer.ALLOWED) runCatching(onUse) }
+
+    @Synchronized private fun count(kind: Kind): Answer {
         val answer = check(kind)
         if (answer != Answer.ALLOWED) return answer
         val day = today()
@@ -172,8 +176,9 @@ class GoogleCallGate(
         val answer = spend(kind)
         if (answer != Answer.ALLOWED) throw GoogleCallRefused(answer)
         chain.proceed(request).also {
-            // Our own photo cache answering 429 is its own limit, not a Cloud Console quota.
-            if (request.url.host == PLACES_HOST && isQuotaError(it.code) { runCatching { it.peekBody(4_096).string() }.getOrDefault("") }) {
+            // Judged by who answered: Kova's cache answering 429 is its own limit, and an image
+            // CDN at the end of a photo redirect is not a Cloud Console quota either.
+            if (it.request.url.host == PLACES_HOST && isQuotaError(it.code) { runCatching { it.peekBody(4_096).string() }.getOrDefault("") }) {
                 reportQuotaExceeded()
             }
         }
@@ -185,14 +190,17 @@ class GoogleCallGate(
      * that the app never asked for directly (a redirect from somewhere else) is checked and
      * counted here like a request of its own, and so is a hop to a different kind than the one
      * asked for (Kova's cache redirecting to a Google photo, say), except a cache photo that fell
-     * back to Google, which the application gate already counted as a photo. Every other hop of
-     * a gated call (a retry, a redirect within the same kind) is checked again against this
-     * build, Tower's switch and Google's quota pause, but not counted twice.
+     * back to Google, which the application gate already counted as a photo. A later hop of a
+     * kind already sent in the same call (a retry, a redirect within the same kind) is counted
+     * too. Only the first hop of the kind the call was asked for (and that marked fallback) is
+     * merely checked again, since the application gate counted it.
      */
     val networkGuard = Interceptor { chain ->
         val request = chain.request()
+        // The fallback marker is for this phone only: off every hop, Google's or the CDN's after it.
+        val clean = if (request.header(FALLBACK_HEADER) != null) request.newBuilder().removeHeader(FALLBACK_HEADER).build() else request
         val wire = request.url
-        val kind = kindOf(wire) ?: return@Interceptor chain.proceed(request)
+        val kind = kindOf(wire) ?: return@Interceptor chain.proceed(clean)
         val askedKind = kindOf(chain.call().request().url)
         val fallback = askedKind == Kind.CACHED_PHOTO && kind == Kind.PHOTO && request.header(FALLBACK_HEADER) != null
         // The application gate counted the first hop of each kind it saw; any later hop of that
@@ -200,8 +208,9 @@ class GoogleCallGate(
         val first = (askedKind == kind || fallback) && firstHop(chain.call(), kind)
         val answer = if (first) recheck(kind) else spend(kind)
         if (answer != Answer.ALLOWED) throw GoogleCallRefused(answer)
-        chain.proceed(request.newBuilder().removeHeader(FALLBACK_HEADER).build()).also {
-            if (wire.host == PLACES_HOST && isQuotaError(it.code) { runCatching { it.peekBody(4_096).string() }.getOrDefault("") }) {
+        chain.proceed(clean).also {
+            // At this level the body is still as sent: gzip is undone before reading it.
+            if (wire.host == PLACES_HOST && isQuotaError(it.code) { runCatching { rawBodyText(it) }.getOrDefault("") }) {
                 reportQuotaExceeded()
             }
         }
@@ -267,6 +276,17 @@ class GoogleCallGate(
          * A Cloud Console quota used up: 429, or the 403 RESOURCE_EXHAUSTED Google documents for
          * photos. Any other 403 is a key or restriction problem, not a reason to pause.
          */
+        /** Up to 4 KB of a network-level reply's body, unzipped if it was sent gzipped. */
+        internal fun rawBodyText(response: okhttp3.Response): String {
+            val peeked = response.peekBody(64 * 1024)
+            if (!response.header("Content-Encoding").equals("gzip", ignoreCase = true)) return peeked.string().take(4_096)
+            return okio.GzipSource(peeked.source()).use { gz ->
+                val out = okio.Buffer()
+                while (out.size < 4_096 && gz.read(out, 4_096) != -1L) Unit
+                out.readUtf8()
+            }
+        }
+
         fun isQuotaError(code: Int, body: () -> String): Boolean =
             code == 429 || code == 403 && body().let { "RESOURCE_EXHAUSTED" in it || "quota" in it.lowercase() }
 

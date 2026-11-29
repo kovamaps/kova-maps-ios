@@ -327,35 +327,26 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     private fun observeQuery() {
         viewModelScope.launch {
             _query.debounce(220).distinctUntilChanged().collectLatest { text ->
-                if (text.length < 2) { _suggestions.value = emptyList(); return@collectLatest }
-                // Text the app put in the box itself (a picked suggestion, a submitted search) is
-                // not typing: asking autocomplete about it would be a billed request for nothing.
-                if (text == quietQuery) { _suggestions.value = emptyList(); return@collectLatest }
+                val asked = autocompleteGuard.begin(text) ?: run { _suggestions.value = emptyList(); return@collectLatest }
                 if (sessionToken == null) sessionToken = UUID.randomUUID().toString()
-                val asked = suggestionsGeneration
                 runCatching { places.autocomplete(text, searchCenter, sessionToken) }
                     // A search submitted or a suggestion picked while this was in flight wins.
-                    .onSuccess { if (asked == suggestionsGeneration) _suggestions.value = it }
+                    .onSuccess { if (autocompleteGuard.isCurrent(asked)) _suggestions.value = it }
                     .onFailure { _suggestions.value = emptyList() }
             }
         }
     }
 
-    /** The last text the app itself put in the search box; see [observeQuery]. */
-    @Volatile private var quietQuery: String? = null
-
-    /** Bumped when the box is answered another way, so a late autocomplete reply is dropped. */
-    @Volatile private var suggestionsGeneration = 0
+    private val autocompleteGuard = AutocompleteGuard()
 
     private fun setQueryQuietly(text: String) {
-        suggestionsGeneration++
+        autocompleteGuard.setByApp(text)
         _suggestions.value = emptyList()
-        quietQuery = text
         _query.value = text
     }
 
     fun setQuery(text: String) {
-        quietQuery = null
+        autocompleteGuard.setByUser()
         _query.value = text
         if (text.isBlank()) {
             _suggestions.value = emptyList()
@@ -969,7 +960,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     private fun friendly(e: Throwable): String = when {
         e is com.kovamaps.android.data.places.PlacesNotConfigured || e is com.kovamaps.android.data.routes.RoutesNotConfigured -> "Add MAPS_API_KEY to android/local.properties to enable Google data"
         e is com.kovamaps.android.data.net.GoogleCallRefused -> when (e.answer) {
-            com.kovamaps.android.data.net.GoogleCallGate.Answer.OFF_IN_THIS_BUILD -> "Google places are off in debug and emulator builds (set KOVA_ENABLE_GOOGLE=true)"
+            com.kovamaps.android.data.net.GoogleCallGate.Answer.OFF_IN_THIS_BUILD -> "Google places are off in debug and emulator builds (debug builds: set KOVA_ENABLE_GOOGLE=true)"
             com.kovamaps.android.data.net.GoogleCallGate.Answer.BUDGET_SPENT -> "Place search is paused for today on this device"
             else -> "Place search is paused right now. Try again later."
         }
@@ -985,4 +976,26 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         NavigationService.stop(getApplication())
         super.onCleared()
     }
+}
+
+/**
+ * When the search box may ask autocomplete, and whether a reply still matters. Text the app put
+ * in the box itself (a picked suggestion, a submitted search) is not typing: asking about it
+ * would be a billed request for nothing. And once the box has been answered another way, a
+ * reply still in flight is dropped.
+ */
+class AutocompleteGuard {
+    @Volatile private var quiet: String? = null
+    @Volatile private var generation = 0
+
+    /** The app set [text] itself. */
+    fun setByApp(text: String) { generation++; quiet = text }
+
+    /** The person typed. */
+    fun setByUser() { quiet = null }
+
+    /** A token to check the reply against, or null when [text] should not be asked about. */
+    fun begin(text: String): Int? = if (text.length < 2 || text == quiet) null else generation
+
+    fun isCurrent(token: Int): Boolean = token == generation
 }

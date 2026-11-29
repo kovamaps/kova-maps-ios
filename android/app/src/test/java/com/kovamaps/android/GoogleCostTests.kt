@@ -424,16 +424,21 @@ class GoogleCostTests {
         val store = MemoryStore()
         val gate = GoogleCallGate(store, GoogleCallGate.Environment())
         val server = okhttp3.mockwebserver.MockWebServer()
+        // A first call leaves a pooled connection; the second call's request lands on it and the
+        // server drops it, which OkHttp answers by retrying on a fresh connection.
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("{}"))
         server.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST))
         server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("{}"))
         server.start()
         try {
             val client = OkHttpClient.Builder().proxy(server.toProxyAddress())
                 .addInterceptor(gate.interceptor).addNetworkInterceptor(gate.networkGuard).build()
-            runCatching { client.newCall(Request.Builder().url("http://places.googleapis.com/v1/places/ChIJ1").build()).execute().close() }
-            // Every request that reached "Google" was counted, the retry included.
-            assertTrue(server.requestCount >= 1)
-            assertEquals(server.requestCount, store.dataCount)
+            fun get() = client.newCall(Request.Builder().url("http://places.googleapis.com/v1/places/ChIJ1").build()).execute().use { it.code }
+            assertEquals(200, get())
+            assertEquals(200, get())
+            // Three requests reached "Google" (the retry among them) and all three were counted.
+            assertEquals(3, server.requestCount)
+            assertEquals(3, store.dataCount)
         } finally {
             server.shutdown()
         }
@@ -473,6 +478,64 @@ class GoogleCostTests {
         c.newCall(Request.Builder().url(url).build()).execute().close()
         assertEquals(listOf("places.googleapis.com"), sent.map { it.url.host })
         assertEquals(1, store.count)
+    }
+
+    @Test fun aGzippedQuotaReplyIsReadAsOne() {
+        val body = """{"error":{"code":403,"status":"RESOURCE_EXHAUSTED"}}"""
+        val zipped = okio.Buffer().also { b -> okio.GzipSink(b).use { it.write(okio.Buffer().writeUtf8(body), body.length.toLong()) } }
+        val request = Request.Builder().url("https://places.googleapis.com/v1/places/A/photos/p/media").build()
+        val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(403).message("")
+            .header("Content-Encoding", "gzip").body(zipped.readByteString().toResponseBody("application/json".toMediaType())).build()
+        assertTrue(GoogleCallGate.isQuotaError(403) { GoogleCallGate.rawBodyText(response) })
+    }
+
+    @Test fun theSearchBoxAsksAutocompleteOnlyAboutTyping() {
+        val guard = com.kovamaps.android.ui.map.AutocompleteGuard()
+        val typed = guard.begin("cof")!!
+        assertNull(guard.begin("c"))
+        // A picked suggestion (or a submitted search) is put in the box by the app: never asked about,
+        // and a reply to what was typed before is dropped.
+        guard.setByApp("Coffee House")
+        assertNull(guard.begin("Coffee House"))
+        assertFalse(guard.isCurrent(typed))
+        // Typing again asks again, and its reply counts.
+        guard.setByUser()
+        val again = guard.begin("Coffee House")!!
+        assertTrue(guard.isCurrent(again))
+    }
+
+    @Test fun theFallbackMarkerNeverReachesTheImageCdnAndACdn429IsNoPlacesQuota() {
+        val store = MemoryStore()
+        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(photoCache = true) })
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.start()
+        try {
+            val placePhotos = PlacePhotos(server.url("/").toString().trimEnd('/'), "anon", "mapskey", cacheAllowed = { true }, googleBase = "http://places.googleapis.com")
+            val client = OkHttpClient.Builder().proxy(server.toProxyAddress())
+                .addInterceptor(placePhotos.interceptor).addInterceptor(gate.interceptor).addNetworkInterceptor(gate.networkGuard).build()
+            val toCdn = okhttp3.mockwebserver.MockResponse().setResponseCode(302).setHeader("Location", "http://lh3.googleusercontent.com/places/AbC=s400")
+            // Cache down, Google's photo redirects to its image CDN, which serves it.
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(500))
+            server.enqueue(toCdn)
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setHeader("Content-Type", "image/jpeg").setBody("img"))
+            assertEquals(200, client.newCall(Request.Builder().url(placePhotos.lead("A", "places/A/photos/p", 400)!!).build()).execute().use { it.code })
+            repeat(3) { val r = server.takeRequest(); assertNull(r.requestUrl.toString(), r.getHeader(GoogleCallGate.FALLBACK_HEADER)) }
+            // A direct photo whose CDN answers 429: that is the CDN, not a Places quota.
+            server.enqueue(toCdn)
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(429))
+            client.newCall(Request.Builder().url("http://places.googleapis.com/v1/places/B/photos/p/media?maxWidthPx=400").build()).execute().close()
+            assertEquals(0L, store.pausedUntil)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun eachRequestLetThroughKeepsTowersSwitchesFresh() {
+        var used = 0
+        val gate = GoogleCallGate(MemoryStore(), GoogleCallGate.Environment(), { GoogleSpend(dailyBudget = 1) }, onUse = { used++ })
+        assertEquals(GoogleCallGate.Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.DATA))
+        assertEquals(GoogleCallGate.Answer.BUDGET_SPENT, gate.spend(GoogleCallGate.Kind.DATA))
+        assertEquals(1, used)
     }
 
     // MARK: The car's search box

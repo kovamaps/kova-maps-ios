@@ -35,10 +35,12 @@ class AppGraph(context: Context) {
      * Every billed Google Places request asks this first: off in debug builds, on emulators and
      * in tests; Tower's switch; per-device daily budgets; a pause after a 429.
      */
-    val googleGate by lazy {
+    val googleGate: com.kovamaps.android.data.net.GoogleCallGate by lazy {
         com.kovamaps.android.data.net.GoogleCallGate(
             com.kovamaps.android.data.net.GoogleCallGate.PrefsStore(context),
             com.kovamaps.android.data.net.GoogleCallGate.Environment.current(context, BuildConfig.DEBUG, BuildConfig.KOVA_ENABLE_GOOGLE),
+            // While Google is in use, Tower's switches are never more than 15 minutes old.
+            onUse = { remote.refreshIfOlderThan(TOWER_MAX_AGE_MS) },
         )
     }
     val config = AppConfig(
@@ -54,7 +56,7 @@ class AppGraph(context: Context) {
             cacheAllowed = { RemoteFlags.config.googleSpend.photoCache },
         )
     }
-    val http by lazy { Http(context, googleGate, placePhotos) }
+    val http: Http by lazy { Http(context, googleGate, placePhotos) }
     val places by lazy { PlacesService(http, config.mapsApiKey, java.io.File(context.cacheDir, "places"), placePhotos) }
     val routes by lazy { RoutesService(http, config.mapsApiKey) }
     val weather by lazy { WeatherService(http) }
@@ -65,7 +67,7 @@ class AppGraph(context: Context) {
     val sync by lazy { SyncCoordinator(store, backend, appScope) }
     val reports by lazy { TrafficReportsRepository(backend) }
     /** Kova Tower's app controls. Created at app start so the cached switches apply before anything runs. */
-    val remote by lazy {
+    val remote: RemoteConfigService by lazy {
         RemoteConfigService(
             transport = SupabaseRemoteTransport({ http }, { backend }, config),
             storage = PrefsRemoteStorage(context),
@@ -132,6 +134,9 @@ class AppGraph(context: Context) {
     // Indoor maps. `allowed` is the remote switch: while it returns false nothing new is fetched.
     val indoor by lazy { com.kovamaps.android.data.indoor.IndoorServices(context, http, config, places, allowed = { RemoteFlags.allows(RemoteConfig.Feature.INDOOR_MAPS) }, switchChanges = RemoteFlags.changes) }
 }
+
+/** How stale Tower's switches may get while Google is being used. */
+const val TOWER_MAX_AGE_MS = 15 * 60_000L
 
 data class AppConfig(
     val mapsApiKey: String,

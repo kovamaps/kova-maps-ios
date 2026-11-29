@@ -194,6 +194,16 @@ class RemoteConfigService(
         scope.launch { refresh() }
     }
 
+    /**
+     * Refreshes in the background when the last fetch is older than [maxAgeMillis]. Called as
+     * Google is used, so a switch Tower flips (the Google kill switch above all) reaches a
+     * session that has been open for hours within that time, not at its next launch.
+     */
+    fun refreshIfOlderThan(maxAgeMillis: Long) {
+        val stale = synchronized(throttleLock) { lastFetch.let { it == null || elapsedMillis() - it >= maxAgeMillis } }
+        if (stale) scope.launch { refresh() }
+    }
+
     /** The maintenance screen's "Try again". */
     fun retry() {
         scope.launch { refresh(force = true) }
