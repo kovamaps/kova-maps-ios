@@ -64,13 +64,22 @@ This holds as long as:
   `max-age=3600`);
 - every writer goes through `upload`. Each run first takes a bucket-wide lock,
   `lanes/v1/.lock`, with a conditional put (`If-None-Match: *`), and holds it until it ends,
-  failed or not. A second upload that finds it taken stops before reading or writing anything,
-  and says since when it has been held. Without it, a rollback landing between another run's
+  failed or not, including when it is stopped by `SIGTERM` or `SIGHUP` (a `kill`, a closed
+  terminal), which end the run through its cleanup. The lock names its holder: host, pid, token
+  and time. A second upload that finds it taken stops before reading or writing anything, and
+  says who holds it and how long ago it was taken. Without it, a rollback landing between another run's
   switch and its prune would leave that prune judging by a history in which the build now live
   was retired days ago, and it would delete the live build's tiles. A run killed mid-way (power,
-  `kill -9`) leaves the lock behind: delete the key once you are sure no upload is running. A
-  run releases the lock only while it still holds its own token, so it never deletes one another
-  run took after a stale one was cleared. Against a writer that skips the lock (a manifest
+  `kill -9`) leaves the lock behind. Once you are sure no upload is running, run
+  `lanes_tile.py unlock`: it shows the holder and age and deletes the lock only after you type
+  `unlock`, and only if it is still the lock it showed (`If-Match` on its ETag). Or pass
+  `upload --take-over-after HOURS`, which replaces a lock older than that, again with `If-Match`
+  on its ETag, so of two runs taking over one stale lock only one gets it. A run releases the
+  lock only while it still holds its own token, deleting it with `If-Match` on the ETag it just
+  read, so it never deletes one another run took over. If the release itself fails it says so
+  (the lock is left behind) without hiding the run's own error. An SDK retry of a put that had
+  in fact landed is refused by its own condition: for the lock, a held token equal to this run's
+  is taken as held; for the manifest, a manifest whose ETag is this body's MD5 is taken as put. Against a writer that skips the lock (a manifest
   put back by hand mid-run) the run follows the manifest's ETag. It switches the manifest only
   if it is still the one the run read (`If-Match` on that ETag, or `If-None-Match: *` when
   there was none). It stops if a `head_object` straight after the put shows any ETag but the
@@ -301,8 +310,12 @@ python supabase/imports/lanes_tile.py upload out --prune
   checks, the hashes and timestamps in the manifest, the scan) reads only those copies. So a
   new download written over an extract or boundary mid-build cannot make the manifest describe
   one snapshot while the tiles come from another. The copies are deleted when the build ends,
-  failed or not; they need as much free disk as the extracts themselves (about 1 GB for New York
-  and Florida).
+  failed or not, as are the copies a killed build left (`.staging-*` found at the start). Before
+  copying, the build checks for room for the copies plus 2 GB for the tiles, and stops with the
+  sizes if there is not (about 1 GB of copies for New York and Florida). A source whose size,
+  mtime or inode changes while it is copied (a download still writing it) is refused. A build
+  that fails removes the build directory if it made it, so a rerun into it is not refused; a
+  cleanup that fails is reported, not hidden.
 - An extract is named by its file name less `-latest` and `.osm.pbf` (`new-york-latest.osm.pbf`
   and `new-york.osm.pbf` are both `new-york`). That name is the source's `name` in the
   manifest, its `coverage-<name>.json`, and its boundary `<name>.poly`.
@@ -363,12 +376,14 @@ before anything is read), and it has `put_object`'s `IfNoneMatch` and `IfMatch` 
 writes), which the claim, the lock and the manifest switch rely on.
 
 **Before the first real upload**, against a scratch R2 bucket (`R2_BUCKET` names the bucket):
-1. Run `check-r2` once. It writes a throwaway key under `lanes/v1/` with `If-None-Match: *`,
-   tries again with other bytes, and passes only if the second put is refused with a
-   precondition error and the first bytes are still there. Then it deletes the key, pass or
-   fail. A bucket that takes the second put, or refuses it after writing it, fails: claims would
-   not be atomic, and
-   neither would the bucket lock, so upload from one machine at a time. Any other error (access denied, a
+1. Run `check-r2` once. On a throwaway key under `lanes/v1/` it checks that: a second put
+   with `If-None-Match: *` is refused with a precondition error and the first bytes are still
+   there (the claim and the lock); a put with `If-Match` on a wrong ETag is refused and the
+   bytes kept, and one on the right ETag lands (the manifest switch and a lock takeover); and a
+   delete with `If-Match` on a wrong ETag is refused (releasing the lock). Then it deletes the
+   key, pass or fail. A bucket that fails any of these, including by refusing a put after
+   writing it, fails as a whole and names each failed check: uploads would not be kept apart,
+   so upload from one machine at a time. Any other error (access denied, a
    network error) is shown as is and proves nothing either way. Run it again on the real bucket
    before its first upload.
 2. Upload a build, upload it again (it should report every tile there), then upload with
@@ -379,7 +394,8 @@ conditional claim, and returns the same ETag and `LastModified` from `head_objec
 `get_object`.
 
 **`upload`**
-0. Takes the bucket lock (see above), and releases it when the run ends.
+Before anything else it takes the bucket lock (see above), and it releases it when the run
+ends.
 1. Checks the build directory before sending anything, and stops on any difference:
    - the manifest is whole: `format` 2, its `tiles` pattern names its own generation,
      `covered` and `populated` are well-formed runs, there is at least one source and each has
@@ -444,7 +460,9 @@ interrupted upload is cleaned up two days after it is first recorded.
 
 `upload <dir> --prune --dry-run` lists what that prune would delete, each generation with its
 file count and recorded retirement, and writes nothing: no lock, tile, manifest or record. It
-completes the live manifest's history in memory as the real run would. If the build is not
+refuses what the real run would refuse before writing (a newer live build without `--rollback`,
+an id held by another build). It completes the live manifest's history in memory as the real
+run would, and lists the generations that run would only record as retired now. If the build is not
 the live one, the live build counts as retired now, which no prune takes for two days. The
 real run can still differ if the bucket changes in between.
 

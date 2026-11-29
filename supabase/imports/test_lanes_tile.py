@@ -1,6 +1,6 @@
 """Tests for lanes_tile.py (needs osmium, pytest):
 python -B -m pytest -p no:cacheprovider supabase/imports/test_lanes_tile.py"""
-import datetime, json, math, os, random, sys
+import datetime, json, math, os, random, shutil, sys
 
 import pytest
 
@@ -576,8 +576,14 @@ class FakeS3:
         for o in Delete["Objects"]:
             if o["Key"] in self.fail_delete: errors.append({"Key": o["Key"], "Code": "AccessDenied"}); continue
             if o["Key"] != lt.LOCK: self.deleted.append(o["Key"])
-            self.objects.pop(o["Key"])
+            self.objects.pop(o["Key"], None)      # S3 takes a delete of a missing key
         return {"Errors": errors} if errors else {}
+    def delete_object(self, Bucket, Key, IfMatch=None):
+        if Key in self.fail_delete: raise Denied()
+        if IfMatch is not None and (Key not in self.objects or etag(self.objects[Key][0]) != IfMatch): raise Taken()
+        if Key != lt.LOCK: self.deleted.append(Key)
+        self.objects.pop(Key, None)
+        return {}
     def generations(self):
         return sorted({k.split("/")[2] for k in self.objects if k.startswith("lanes/v1/g")})
 
@@ -1633,7 +1639,7 @@ class Ignores(FakeS3):
 def test_check_r2_proves_the_conditional_put_and_leaves_nothing(capsys):
     s3 = FakeS3()
     lt.check_r2(s3, "b")
-    assert "claims are atomic" in capsys.readouterr().out and s3.objects == {}
+    assert "the lock and the manifest switch are atomic" in capsys.readouterr().out and s3.objects == {}
     s3 = Ignores()
     with pytest.raises(SystemExit) as e:
         lt.check_r2(s3, "b")
@@ -1887,7 +1893,8 @@ def test_a_held_lock_stops_an_upload_before_it_reads_or_writes(tmp_path, code):
     s3 = S3({lt.LOCK: (held, NOW)})
     with pytest.raises(SystemExit) as e:
         lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
-    assert "since 2026-11-22T17:00:00Z" in str(e.value) and "delete that key" in str(e.value)
+    assert "since 2026-11-22T17:00:00Z" in str(e.value) and "token theirs" in str(e.value)
+    assert "lanes_tile.py unlock" in str(e.value) and "--take-over-after" in str(e.value)
     assert s3.order == [] and s3.objects == {lt.LOCK: (held, NOW)}         # theirs, untouched
 
 
@@ -1898,7 +1905,8 @@ def test_the_lock_is_released_when_a_run_fails_and_never_when_it_is_someone_else
         lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
     assert lt.LOCK not in s3.objects
     s3 = FakeS3()
-    token = lt.take_lock(s3, "b", lambda: NOW)
+    token = lt.new_token()
+    lt.take_lock(s3, "b", lambda: NOW, token)
     s3.objects[lt.LOCK] = (json.dumps({"token": "another run's"}).encode(), NOW)   # deleted as stale, retaken
     lt.release_lock(s3, "b", token)
     assert lt.LOCK in s3.objects
@@ -1954,7 +1962,11 @@ def test_the_staging_copies_are_removed_when_a_build_fails(tmp_path):
     out = tmp_path / "out"
     with pytest.raises(SystemExit):
         lt.build(str(out), [src], now=NOW)
-    assert os.listdir(out) == []
+    assert not out.exists()                          # this run made it, so it is gone
+    out.mkdir()
+    with pytest.raises(SystemExit):
+        lt.build(str(out), [src], now=NOW)
+    assert os.listdir(out) == []                     # made before: left, empty
     (tmp_path / "orlando.poly").write_text(POLY)
     lt.build(str(out), [src], now=NOW)                                      # the same directory, rerun
 
@@ -2045,7 +2057,8 @@ def test_a_dry_run_lists_what_prune_would_delete_and_writes_nothing(tmp_path, ca
     tiles = 1 + len(lt.from_runs(mq["populated"]))
     assert f"would delete {tiles} files of {mq['generation']} (retired 2026-11-17T18:00:00Z)" in said
     assert "dry run: " + f"{tiles} files of 1 generations would be pruned; nothing deleted" in said
-    assert "g20261117T180000Z" not in said                                  # o, live until now: kept
+    assert "would delete" not in said.split("g20261117T180000Z")[0].splitlines()[-1]   # o, live until now: kept
+    assert "would record g20261117T180000Z as retired now (2026-11-22T18:00:00Z)" in said
     assert s3.objects == before and s3.deleted == []
     lt.upload(str(n), prune=True, s3=s3, bucket="b", now=NOW)                # the real run agrees
     assert sorted(set(k.split("/")[2] for k in s3.deleted)) == [mq["generation"]] and len(s3.deleted) == tiles
@@ -2061,7 +2074,7 @@ def test_main_passes_dry_run(monkeypatch):
     seen = {}
     monkeypatch.setattr(lt, "upload", lambda out, prune, **kw: seen.update(out=out, prune=prune, **kw))
     lt.main(["lanes_tile.py", "upload", "d", "--prune", "--dry-run"])
-    assert seen == {"out": "d", "prune": True, "rollback": False, "dry_run": True}
+    assert seen == {"out": "d", "prune": True, "rollback": False, "dry_run": True, "take_over_after": None}
 
 
 def test_build_into_a_file_is_refused_clearly(tmp_path):
@@ -2082,3 +2095,261 @@ def test_an_error_on_the_manifest_put_that_is_not_a_refusal_is_raised(tmp_path):
     with pytest.raises(Denied):
         lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
     assert lt.LOCK not in s3.objects
+
+
+# The lock's holder, takeover, release and unlock; signals; retried puts
+
+def held_lock(token="theirs", host="otherhost", pid=4242, since="2026-11-22T10:00:00Z"):
+    return json.dumps({"token": token, "since": since, "host": host, "pid": pid}).encode()
+
+
+def test_the_lock_names_its_host_and_pid(tmp_path):
+    s3 = FakeS3()
+    lt.take_lock(s3, "b", lambda: NOW, "mine")
+    import socket
+    body = json.loads(s3.objects[lt.LOCK][0])
+    assert body == {"token": "mine", "since": "2026-11-22T18:00:00Z", "host": socket.gethostname(), "pid": os.getpid()}
+
+
+def test_a_stale_lock_is_taken_over_only_past_the_given_age(tmp_path, capsys):
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    s3 = FakeS3({lt.LOCK: (held_lock(), NOW - datetime.timedelta(hours=3))})
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW, take_over_after=4)
+    assert "host otherhost, pid 4242" in str(e.value) and "3.0 hours ago" in str(e.value)
+    assert s3.order == [] and s3.objects[lt.LOCK][0] == held_lock()
+    lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW, take_over_after=2)
+    assert "took over a lock older than 2 hours (host otherhost, pid 4242" in capsys.readouterr().out
+    assert "lanes/v1/manifest.json" in s3.objects and lt.LOCK not in s3.objects
+
+
+def test_of_two_runs_taking_over_one_stale_lock_only_one_gets_it():
+    """The other run's takeover lands between this run reading the lock and replacing it."""
+    class S3(FakeS3):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, IfMatch=None):
+            if Key == lt.LOCK and IfMatch:
+                self.objects[Key] = (held_lock("the other taker"), self.clock)
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch, IfMatch)
+    s3 = S3({lt.LOCK: (held_lock(), NOW - datetime.timedelta(hours=9))})
+    with pytest.raises(SystemExit) as e:
+        lt.take_lock(s3, "b", lambda: NOW, "mine", take_over_after=1)
+    assert "took over" in str(e.value) and "first" in str(e.value)
+    assert json.loads(s3.objects[lt.LOCK][0])["token"] == "the other taker"
+
+
+class LandsThenRefused(FakeS3):
+    """An SDK retry: the first try of a put to `key` lands but its reply is lost, and the retry
+    is refused by its own condition."""
+    key = None
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+        r = super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+        if Key == self.key:
+            self.key = None
+            raise Taken()
+        return r
+
+
+def test_a_retried_lock_put_that_had_landed_is_taken_as_held(tmp_path):
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    s3 = LandsThenRefused()
+    s3.key = lt.LOCK
+    lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert "lanes/v1/manifest.json" in s3.objects and lt.LOCK not in s3.objects
+
+
+def test_a_retried_manifest_put_that_had_landed_is_taken_as_put(tmp_path):
+    out, m = build(tmp_path, [fixture(tmp_path)])
+    s3 = LandsThenRefused()
+    s3.key = "lanes/v1/manifest.json"
+    lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert json.loads(s3.objects["lanes/v1/manifest.json"][0])["generation"] == m["generation"]
+    assert json.loads(s3.objects[lt.RECORD][0]) != {}                          # recorded as put
+
+
+def test_release_is_conditional_on_the_lock_it_read_and_never_raises(capsys):
+    class S3(FakeS3):
+        def get_object(self, Bucket, Key):
+            r = super().get_object(Bucket, Key)
+            if Key == lt.LOCK:            # another run takes it over between the read and the delete
+                self.objects[Key] = (held_lock("taker"), self.clock)
+            return r
+    s3 = S3({lt.LOCK: (held_lock("mine"), NOW)})
+    lt.release_lock(s3, "b", "mine")
+    assert json.loads(s3.objects[lt.LOCK][0])["token"] == "taker"
+    assert "left behind" in capsys.readouterr().err
+
+
+def test_a_failed_release_does_not_hide_the_runs_own_error(tmp_path, capsys):
+    out, m = build(tmp_path, [fixture(tmp_path)])
+    s3 = FakeS3(fail_put=m["tiles"].format(x=tile_of(JUNCTION)[0], y=tile_of(JUNCTION)[1]), fail_delete=[lt.LOCK])
+    with pytest.raises(OSError, match="network"):
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert "could not release lanes/v1/.lock" in capsys.readouterr().err and lt.LOCK in s3.objects
+
+
+@pytest.mark.parametrize("signum", ["SIGTERM", "SIGHUP"])
+def test_a_kill_or_closed_terminal_mid_run_releases_the_lock(tmp_path, signum):
+    import signal
+    sig = getattr(signal, signum)
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    class S3(FakeS3):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, **kw):
+            if Key == "lanes/v1/manifest.json": os.kill(os.getpid(), sig)
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, **kw)
+    before = signal.getsignal(sig)
+    s3 = S3()
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert f"stopped by signal {int(sig)}" in str(e.value)
+    assert lt.LOCK not in s3.objects and signal.getsignal(sig) == before
+
+
+def test_unlock_shows_the_holder_and_deletes_only_once_confirmed(capsys):
+    s3 = FakeS3({lt.LOCK: (held_lock(), NOW - datetime.timedelta(hours=5))})
+    asked = []
+    with pytest.raises(SystemExit) as e:
+        lt.unlock(s3, "b", confirm=lambda q: asked.append(q) or "yes", now=NOW)
+    assert "left as it is" in str(e.value) and lt.LOCK in s3.objects and "unlock" in asked[0]
+    assert "host otherhost, pid 4242, token theirs, since 2026-11-22T10:00:00Z, 5.0 hours ago" in capsys.readouterr().out
+    lt.unlock(s3, "b", confirm=lambda q: "unlock\n", now=NOW)
+    assert lt.LOCK not in s3.objects and "deleted lanes/v1/.lock" in capsys.readouterr().out
+    lt.unlock(s3, "b", confirm=lambda q: pytest.fail("asked with no lock"), now=NOW)
+    assert "nothing to unlock" in capsys.readouterr().out
+
+
+def test_unlock_leaves_a_lock_taken_since_it_was_shown():
+    s3 = FakeS3({lt.LOCK: (held_lock(), NOW - datetime.timedelta(hours=5))})
+    def confirm(q):
+        s3.objects[lt.LOCK] = (held_lock("a new run"), NOW)
+        return "unlock"
+    with pytest.raises(SystemExit) as e:
+        lt.unlock(s3, "b", confirm=confirm, now=NOW)
+    assert "changed since it was shown" in str(e.value)
+    assert json.loads(s3.objects[lt.LOCK][0])["token"] == "a new run"
+
+
+def test_main_runs_unlock_and_rejects_dry_run_without_prune(monkeypatch):
+    called = []
+    monkeypatch.setattr(lt, "unlock", lambda: called.append(True))
+    lt.main(["lanes_tile.py", "unlock"])
+    assert called
+    with pytest.raises(SystemExit) as e:
+        lt.main(["lanes_tile.py", "upload", "d", "--dry-run"])
+    assert e.value.code == 2
+    seen = {}
+    monkeypatch.setattr(lt, "upload", lambda out, prune, **kw: seen.update(kw))
+    lt.main(["lanes_tile.py", "upload", "d", "--take-over-after", "6"])
+    assert seen["take_over_after"] == 6
+
+
+# check-r2's If-Match checks
+
+class IgnoresIfMatch(FakeS3):
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, IfMatch=None):
+        return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch)
+
+
+class RefusesEveryIfMatch(FakeS3):
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, IfMatch=None):
+        if IfMatch: raise Taken()
+        return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch)
+
+
+class IgnoresIfMatchOnDelete(FakeS3):
+    def delete_object(self, Bucket, Key, IfMatch=None):
+        return super().delete_object(Bucket, Key)
+
+
+@pytest.mark.parametrize("bucket, named", [
+    (IgnoresIfMatch, "If-Match on put, with a wrong ETag"),
+    (RefusesEveryIfMatch, "If-Match on put, with the right ETag"),
+    (IgnoresIfMatchOnDelete, "If-Match on delete, with a wrong ETag"),
+])
+def test_check_r2_proves_if_match_on_put_and_delete(bucket, named):
+    s3 = bucket()
+    with pytest.raises(SystemExit) as e:
+        lt.check_r2(s3, "b")
+    assert "does NOT honour" in str(e.value) and named in str(e.value) and s3.objects == {}
+    assert "If-None-Match" not in str(e.value)        # only the checks that failed are named
+
+
+# The dry run refuses what the real run would
+
+def test_a_dry_run_refuses_an_older_build_and_another_builds_id(tmp_path):
+    old, m_old = build(tmp_path, [fixture(tmp_path)], "old", now=NOW - datetime.timedelta(hours=1))
+    new, m = build(tmp_path, [fixture(tmp_path)], "new", now=NOW)
+    s3 = FakeS3()
+    lt.upload(str(new), prune=False, s3=s3, bucket="b", now=NOW)
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(old), prune=True, s3=s3, bucket="b", now=NOW, dry_run=True)
+    assert "pass --rollback" in str(e.value)
+    lt.upload(str(old), prune=True, s3=s3, bucket="b", now=NOW, dry_run=True, rollback=True)
+    assert lt.claim_key(m_old["generation"]) not in s3.objects                  # a dry run claims nothing
+    elsewhere = tmp_path / "z"; elsewhere.mkdir()
+    other, _ = build(tmp_path, [fixture(elsewhere, "orlando", OSM.replace('v="left|through|through;right"', 'v="left|through"'))],
+                     "other", now=NOW)
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(other), prune=True, s3=s3, bucket="b", now=NOW, dry_run=True)
+    assert "different build with the id" in str(e.value)
+
+
+# Staging: torn copies, leftovers, free space, cleanup
+
+def test_a_source_that_changes_while_it_is_copied_is_refused(tmp_path, monkeypatch):
+    src = fixture(tmp_path)
+    real = shutil.copyfile
+    def still_downloading(a, b):
+        r = real(a, b)
+        if a == src:
+            with open(src, "a") as f: f.write("<!-- more -->")
+        return r
+    monkeypatch.setattr(lt.shutil, "copyfile", still_downloading)
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit) as e:
+        lt.build(str(out), [src], now=NOW)
+    assert "changed while it was being copied" in str(e.value) and not out.exists()
+
+
+def test_a_source_replaced_by_a_rename_during_the_copy_is_refused(tmp_path, monkeypatch):
+    """Same size, same bytes even, but a new file (another inode) put in its place."""
+    src = fixture(tmp_path)
+    real = shutil.copyfile
+    def replaced(a, b):
+        r = real(a, b)
+        if a == src:
+            tmp = src + ".new"; real(src, tmp); os.replace(tmp, src)
+        return r
+    monkeypatch.setattr(lt.shutil, "copyfile", replaced)
+    with pytest.raises(SystemExit) as e:
+        lt.build(str(tmp_path / "out"), [src], now=NOW)
+    assert "changed while it was being copied" in str(e.value)
+
+
+def test_a_killed_builds_staging_copies_are_removed(tmp_path):
+    src = fixture(tmp_path)
+    out = tmp_path / "out"
+    (out / ".staging-old1234").mkdir(parents=True)
+    (out / ".staging-old1234" / "orlando-latest.osm").write_text("left by a killed build")
+    lt.build(str(out), [src], now=NOW)
+    assert not any(n.startswith(".staging-") for n in os.listdir(out))
+
+
+def test_too_little_free_space_stops_before_copying(tmp_path, monkeypatch):
+    src = fixture(tmp_path)
+    monkeypatch.setattr(lt.shutil, "disk_usage", lambda p: shutil._ntuple_diskusage(10**12, 10**12 - 1000, 1000))
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit) as e:
+        lt.build(str(out), [src], now=NOW)
+    assert "not enough free space" in str(e.value) and "0.0 GB free" in str(e.value) and not out.exists()
+
+
+def test_a_failed_cleanup_is_reported_without_hiding_the_builds_error(tmp_path, monkeypatch, capsys):
+    src = fixture(tmp_path)
+    (tmp_path / "orlando.poly").write_text("orlando\n1\n  -81.5 28.4\n")       # the build's own error
+    def stuck(path, *a, **kw): raise PermissionError(13, "Permission denied", path)
+    monkeypatch.setattr(lt.shutil, "rmtree", stuck)
+    with pytest.raises(SystemExit) as e:
+        lt.build(str(tmp_path / "out"), [src], now=NOW)
+    assert "not enough" not in str(e.value) and "changed while" not in str(e.value)
+    err = capsys.readouterr().err
+    assert "could not clean up" in err and ".staging-" in err and "Permission denied" in err
