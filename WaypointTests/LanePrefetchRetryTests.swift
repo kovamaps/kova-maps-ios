@@ -18,6 +18,12 @@ final class LanePrefetchRetryTests: XCTestCase {
     override func setUp() {
         super.setUp()
         FailingNetwork.reset()
+        HeldMapboxNetwork.close()
+    }
+
+    override func tearDown() {
+        HeldMapboxNetwork.release()
+        super.tearDown()
     }
 
     private func at(_ east: Double, _ north: Double) -> CLLocationCoordinate2D {
@@ -40,9 +46,9 @@ final class LanePrefetchRetryTests: XCTestCase {
     private final class Uptime { var now: TimeInterval = 1_000 }
 
     /// The service on the stub network and a test clock; `advance` moves that clock five seconds.
-    private func service() -> (LaneGuidanceService, advance: () -> Void) {
+    private func service(network: AnyClass = FailingNetwork.self) -> (LaneGuidanceService, advance: () -> Void) {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [FailingNetwork.self]
+        configuration.protocolClasses = [network]
         let uptime = Uptime()
         let clock = LaneGuidanceService.Clock(now: { uptime.now }, sleep: { uptime.now += $0 })
         let lanes = LaneGuidanceService(session: URLSession(configuration: configuration), clock: clock)
@@ -172,11 +178,63 @@ final class LanePrefetchRetryTests: XCTestCase {
         XCTAssertEqual(overpassRequests(about: ahead), 1)
         XCTAssertEqual(lanes.pendingOSMPrefetchCount, 0)
     }
+
+    /// The live junction's lookup fails and its retry falls due, then the junction is answered
+    /// from a fresh row on disk (a prefetch or another trip stored it): that retry will never
+    /// run, so it no longer holds OpenStreetMap's slot, and the junction ahead is asked on the
+    /// next free slot instead of waiting out the step.
+    func testFreshRowOnDiskEndsTheLiveRetrysHoldOnTheSlot() async throws {
+        let r = route(length: 2_500, steps: [(0, "TURN_RIGHT"), (1_000, "TURN_LEFT"), (1_300, "TURN_RIGHT"), (2_500, nil)])
+        let (lanes, advance) = service()
+        let (navigation, clock) = trip(r, to: 2_500)
+        let live = r.steps[1].startCoordinate!, ahead = r.steps[2].startCoordinate!
+        await drive(navigation, lanes, from: 450, to: 600, clock: clock)
+        XCTAssertEqual(lanes.pendingOSMPrefetchCount, 1)
+        let stored = await lanes.storeFreshRowForLiveJunction()
+        let key = try XCTUnwrap(stored)
+        addTeardownBlock { await lanes.removeRow(forKey: key) }
+
+        // Ten seconds on the retry is due; this fix the live junction answers from disk.
+        advance(); advance()
+        await drive(navigation, lanes, from: 615, to: 615, clock: clock)
+        XCTAssertEqual(overpassRequests(about: live), 1, "answered from disk, not asked again")
+        XCTAssertEqual(overpassRequests(about: ahead), 0, "the retry was still due as this fix's prefetch was scheduled")
+
+        await drive(navigation, lanes, from: 630, to: 630, clock: clock)
+        XCTAssertEqual(overpassRequests(about: ahead), 1, "the junction ahead on the next fix, not held off for the step")
+        XCTAssertEqual(lanes.pendingOSMPrefetchCount, 0)
+        XCTAssertEqual(overpassRequests(about: live), 1)
+    }
+
+    /// A prefetch waiting on Mapbox for the junction ahead when the car passes the junction
+    /// being approached (a new step): let go, its junction takes no OpenStreetMap slot and
+    /// queues nothing once Mapbox fails. That junction is now the one being approached, and
+    /// asks for itself.
+    func testPrefetchLetGoAtANewStepTakesNoSlot() async {
+        let r = route(length: 2_500, steps: [(0, "TURN_RIGHT"), (1_000, "TURN_LEFT"), (1_300, "TURN_RIGHT"), (2_500, nil)])
+        let (lanes, _) = service(network: HeldMapboxNetwork.self)
+        let (navigation, clock) = trip(r, to: 2_500)
+        let ahead = r.steps[2].startCoordinate!
+        let started = expectation(description: "the prefetch's Mapbox request is out")
+        started.assertForOverFulfill = false
+        HeldMapboxNetwork.onStart = { started.fulfill() }
+        move(navigation, from: 450, to: 600, clock: clock)
+        lanes.schedulePrefetch(for: navigation)
+        await fulfillment(of: [started], timeout: 10)
+
+        move(navigation, from: 615, to: 1_050, clock: clock)
+        XCTAssertEqual(navigation.currentStepIndex, 1, "past the junction at 1,000 m")
+        lanes.schedulePrefetch(for: navigation)
+        HeldMapboxNetwork.release()
+        await lanes.prefetchFinished()
+        XCTAssertEqual(overpassRequests(about: ahead), 0, "the old step's prefetch took no slot")
+        XCTAssertEqual(lanes.pendingOSMPrefetchCount, 0, "and queued nothing")
+    }
 }
 
 /// Answers every request with a 500 and records Overpass request bodies. Nothing reaches the
 /// network.
-final class FailingNetwork: URLProtocol {
+class FailingNetwork: URLProtocol {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var bodies: [String] = []
 
@@ -209,4 +267,26 @@ final class FailingNetwork: URLProtocol {
     }
 
     override func stopLoading() {}
+}
+
+/// The stub network, with every Mapbox request held until `release()`: a prefetch can be
+/// caught waiting on Mapbox. `onStart` is called as each one arrives.
+final class HeldMapboxNetwork: FailingNetwork {
+    private static let condition = NSCondition()
+    nonisolated(unsafe) private static var open = true
+    nonisolated(unsafe) static var onStart: (@Sendable () -> Void)?
+
+    static func close() { condition.withLock { open = false; onStart = nil } }
+    static func release() { condition.withLock { open = true; condition.broadcast() } }
+
+    override func startLoading() {
+        if request.url?.host?.contains("overpass") != true {
+            let onStart = Self.condition.withLock { Self.onStart }
+            onStart?()
+            Self.condition.lock()
+            while !Self.open { Self.condition.wait() }
+            Self.condition.unlock()
+        }
+        super.startLoading()
+    }
 }
