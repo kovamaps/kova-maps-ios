@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import UIKit
 import UserNotifications
@@ -19,6 +20,23 @@ final class NavigationNotificationService {
     /// One sequence per kind, so a warning never cancels a turn still waiting on the check.
     @ObservationIgnored private var postSequence = 0
     @ObservationIgnored private var alertSequence = 0
+    /// How long a permission lookup is waited on, here and on Settings → Notifications. A fresh
+    /// iPhone Duo simulator never answered it at all.
+    nonisolated static let permissionTimeout: Duration = .seconds(3)
+
+    /// The notification permission, or nil when iOS hasn't answered within `timeout`. Returns
+    /// on time even if the lookup never completes (an `await` on it alone would not).
+    nonisolated static func authorizationStatus(within timeout: Duration = permissionTimeout) async -> UNAuthorizationStatus? {
+        await withCheckedContinuation { continuation in
+            let once = ResumeOnce(continuation)
+            UNUserNotificationCenter.current().getNotificationSettings { once.resume($0.authorizationStatus) }
+            Task {
+                try? await Task.sleep(for: timeout)
+                once.resume(nil)
+            }
+        }
+    }
+
     /// Asks once, when a trip first starts from the phone; iOS answers at once after that.
     func requestAuthorization() async {
         _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
@@ -33,14 +51,17 @@ final class NavigationNotificationService {
         if isAlert { alertSequence += 1 } else { postSequence += 1 }
         let sequence = isAlert ? alertSequence : postSequence
         Task {
-            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            let status = await Self.authorizationStatus()
             // Two quick updates can come back from the check in either order; only the newest
             // posts, so an older instruction never replaces it.
             // Nor after the trip ended (`clear()` bumps the sequence) or the app came forward.
             guard sequence == (isAlert ? alertSequence : postSequence), Preferences.turnNotifications(),
                   UIApplication.shared.applicationState != .active else { return }
-            switch settings.authorizationStatus {
-            case .authorized, .provisional, .ephemeral: Self.post(text, identifier: isAlert ? Self.alertIdentifier : Self.identifier)
+            switch status {
+            // No answer within 3 s: posted anyway, and iOS drops it if notifications aren't
+            // allowed, rather than the turn waiting on a lookup that may never return.
+            case .authorized, .provisional, .ephemeral, nil:
+                Self.post(text, identifier: isAlert ? Self.alertIdentifier : Self.identifier)
             default: break
             }
         }
@@ -63,5 +84,21 @@ final class NavigationNotificationService {
         let ids = [Self.identifier, Self.alertIdentifier]
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids)
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+    }
+}
+
+/// Resumes a continuation with whichever answer comes first; later ones are dropped.
+private final class ResumeOnce<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Never>?
+
+    init(_ continuation: CheckedContinuation<Value, Never>) { self.continuation = continuation }
+
+    func resume(_ value: Value) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: value)
     }
 }
