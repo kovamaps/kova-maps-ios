@@ -93,7 +93,6 @@ class GoogleCallGateTests {
         gate.reportQuotaExceeded()
         assertEquals(Answer.QUOTA_PAUSED, gate.check(GoogleCallGate.Kind.DATA))
         assertEquals(Answer.QUOTA_PAUSED, gate.check(GoogleCallGate.Kind.AUTOCOMPLETE))
-        assertFalse(gate.isOpen)
         assertEquals(Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.CACHED_PHOTO))
     }
 
@@ -121,7 +120,6 @@ class GoogleCallGateTests {
             environment = env
             val gate = gate()
             for (kind in GoogleCallGate.Kind.entries) assertEquals("$env $kind", Answer.OFF_IN_THIS_BUILD, gate.spend(kind))
-            assertFalse(gate.isOpen)
             assertEquals(0, gate.usedToday + gate.dataUsedToday)
         }
         for (env in listOf(
@@ -303,6 +301,9 @@ class GoogleCallGateTests {
         assertTrue(RemoteConfig.parse("""[{"key":"google","value":{"photo_cache":true}}]""")!!.googleSpend.photoCache)
         val on = RemoteConfig(googleSpend = GoogleSpend(photoCache = true))
         assertEquals(on, RemoteConfig.parse(RemoteConfig.encode(on)))
+        // Its explicit off wins over a broken budget beside it, as Google's own switch does.
+        val off = RemoteConfig.parseReply("""[{"key":"google","value":{"photo_cache":false,"daily_budget":0}}]""", on)!!.config.googleSpend
+        assertEquals(on.googleSpend.copy(photoCache = false), off)
     }
 
     @Test fun theStoredCopyKeepsTheGoogleRow() {

@@ -9,23 +9,31 @@ on every shelf, searches cached only in memory, and photos at every width a scre
 Every `places.googleapis.com` request and every request to Kova's photo cache passes through it
 on the shared OkHttp client. It refuses (and the screen behaves as if offline) when:
 
-- a unit test is running (JUnit or Robolectric). No override.
+- a Robolectric test is running. No override. (Plain JVM unit tests run the debug build, which is off anyway.)
 - the build is a **debug** build or the app runs on an **emulator** (or in Firebase Test Lab,
   which runs Play's pre-launch report on real phones), unless the build was made with
   `KOVA_ENABLE_GOOGLE=true` in `android/local.properties` or the environment.
 - Tower's `app_config` row `google` says `{"enabled": false}`: the kill switch. An explicit
-  `false` is obeyed even if the rest of the row is malformed.
+  `false` (here or for `photo_cache`) is obeyed even if the rest of the row is malformed.
 - this phone has used up today's allowance: `google.daily_budget` searches and place cards
   (default 300), twice that in autocomplete requests, `google.daily_photo_budget` photos from
   Google (default 300), or three times that from Kova's photo cache.
 - Google said a quota is used up (**429**, or a 403 `RESOURCE_EXHAUSTED`) in the last hour.
   Photos from Kova's cache are not held back by this pause.
 
+The gate runs twice on the shared OkHttp client: once per request the app makes, where it
+counts, and again on every hop OkHttp makes itself (redirects, connection retries), where a
+redirect to Google from elsewhere is checked and counted like a request of its own and every
+other hop is re-checked without being counted twice.
+
 Cached searches and cached images never reach the gate. A refused search says why ("off in
 debug and emulator builds", "paused for today"), not "offline".
 
 Picking an autocomplete suggestion sends its session token with the Details call, which ends
-the session, so the typing that led to it is not billed request by request.
+the session, so the typing that led to it is not billed request by request. Text the app puts in the search box itself (a picked suggestion, a submitted search) never
+asks autocomplete. (When the picked
+place is already cached on the phone no Details call goes out, so that session's few requests
+bill one by one; still cheaper than a Details call.)
 
 ## What each call asks for
 
@@ -34,7 +42,7 @@ the session, so the typing that led to it is not billed request by request.
 | Nearby Search: discover shelves, categories, along route, venues, Android Auto | **Pro** (id, name, type, types, photos, address, location) | memory + disk, 6 h, ~1 km grid (~110 m under a 1 km radius) |
 | Text Search: search, map lookups, Android Auto | **Pro** | memory + disk, 2 h |
 | Text Search from the Kova assistant | Enterprise (rating, price, hours: it answers from them) | same, kept apart |
-| Place Details (place card) | Enterprise + Atmosphere, unchanged | memory + disk 6 h |
+| Place Details (place card) | Enterprise + Atmosphere, unchanged | memory + disk 6 h; offline and saved-place copies at most 30 days old |
 | Photos | 400 or 800 px only | Coil disk cache (250 MB), 30 days |
 
 Two screens asking for the same uncached search at once pay for it once.
@@ -55,8 +63,12 @@ with the anon key (`data/places/PlacePhotos.kt`), following the contract in kova
   own `Cache-Control` says;
 - 404 (no photos), 429 (the server's daily cap) or 503 (its kill switch): the placeholder
   shows; the app never goes around these to Google;
-- unreachable or another 5xx: the same photo is asked of Google directly, under the photo
-  budget, and after three in a row the cache is skipped for 15 minutes.
+- anything else (unreachable, another 5xx, a rejected key, a reply that isn't an image): the
+  same photo is asked of Google directly, under the photo budget, and kept on the phone like any
+  Google photo; after three in a row the cache is skipped for 15 minutes.
+
+Turn `photo_cache` on only after the endpoint is deployed: a function that isn't there also
+answers 404, which reads as "no photos" and blanks every lead photo.
 
 **The endpoint is not built**: kova-web's terms check found that Google's Places terms allow no
 storage time for photos, so a shared server copy needs Google's written permission first. The

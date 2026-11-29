@@ -236,7 +236,7 @@ class GoogleCostTests {
 
     @Test fun whenKovasCacheFailsTheSamePhotoComesFromGoogleUnderTheBudget() {
         val store = MemoryStore()
-        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyPhotoBudget = 10) })
+        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyPhotoBudget = 50) })
         var clock = 0L
         val placePhotos = PlacePhotos("https://abc.supabase.co", "anon", "mapskey", cacheAllowed = { true }, now = { clock })
         val sent = ArrayList<Request>()
@@ -264,17 +264,62 @@ class GoogleCostTests {
             cacheCode = answer
             repeat(4) { sent.clear(); assertEquals(answer, get("N$answer$it")); assertEquals(listOf("abc.supabase.co"), sent.map { it.url.host }) }
         }
-        // A 200 that is not an image falls back for that photo without counting as an outage.
-        cacheCode = 200
-        val c2 = client(placePhotos, gate, sent) { r -> if (PlacePhotos.isCachedPhoto(r.url)) reply(r, 200, "text/html") else reply(r, 200) }
-        repeat(4) {
+        // A cache that isn't working (a rejected key, a 200 that is not an image) falls back and
+        // counts as an outage, so it is skipped after three rather than asked twice for every photo.
+        for (broken in listOf<(Request) -> Response>({ reply(it, 401, "application/json") }, { reply(it, 200, "text/html") })) {
+            clock += PlacePhotos.SKIP_MS
+            val c2 = client(placePhotos, gate, sent) { r -> if (PlacePhotos.isCachedPhoto(r.url)) broken(r) else reply(r, 200) }
+            repeat(3) {
+                sent.clear()
+                c2.newCall(Request.Builder().url(placePhotos.lead("H$it", "places/H$it/photos/p", 400)!!).build()).execute().close()
+                assertEquals(listOf("abc.supabase.co", "places.googleapis.com"), sent.map { it.url.host })
+            }
             sent.clear()
-            c2.newCall(Request.Builder().url(placePhotos.lead("H$it", "places/H$it/photos/p", 400)!!).build()).execute().close()
-            assertEquals(listOf("abc.supabase.co", "places.googleapis.com"), sent.map { it.url.host })
+            c2.newCall(Request.Builder().url(placePhotos.lead("H9", "places/H9/photos/p", 400)!!).build()).execute().close()
+            assertEquals(listOf("places.googleapis.com"), sent.map { it.url.host })
         }
+        clock += PlacePhotos.SKIP_MS
         // Without a photo name (a directory row) there is no fallback: the row keeps its icon.
         cacheCode = 500
         assertThrows(IOException::class.java) { c.newCall(Request.Builder().url(placePhotos.lead("G", null, 400)!!).build()).execute() }
+    }
+
+    @Test fun switchingTheCacheOffStopsAddressesAlreadyOnScreen() {
+        var allowed = true
+        val placePhotos = PlacePhotos("https://abc.supabase.co", "anon", "mapskey", cacheAllowed = { allowed })
+        val url = placePhotos.lead("A", "places/A/photos/p", 400)!!
+        allowed = false
+        val sent = ArrayList<Request>()
+        val c = client(placePhotos, GoogleCallGate(MemoryStore(), GoogleCallGate.Environment()), sent) { reply(it, 200) }
+        c.newCall(Request.Builder().url(url).build()).execute().close()
+        assertEquals(listOf("places.googleapis.com"), sent.map { it.url.host })
+        // Without a photo name there is nothing to ask instead.
+        assertThrows(IOException::class.java) { c.newCall(Request.Builder().url("https://abc.supabase.co/functions/v1/google/places/photo-cached?place=B&w=400").build()).execute() }
+    }
+
+    @Test fun theCachesOwnAnswersEndAnOutageStreak() {
+        var clock = 0L
+        val placePhotos = PlacePhotos("https://abc.supabase.co", "anon", "mapskey", cacheAllowed = { true }, now = { clock })
+        val sent = ArrayList<Request>()
+        val codes = ArrayDeque(listOf(500, 404, 500, 429, 500, 503))
+        val c = client(placePhotos, GoogleCallGate(MemoryStore(), GoogleCallGate.Environment()), sent) { r ->
+            if (PlacePhotos.isCachedPhoto(r.url)) reply(r, codes.removeFirst(), "application/json") else reply(r, 200)
+        }
+        repeat(6) { c.newCall(Request.Builder().url(placePhotos.lead("P$it", "places/P$it/photos/p", 400)!!).build()).execute().close() }
+        // Never three outages in a row, so the cache was asked every time.
+        assertEquals(6, sent.count { it.url.host == "abc.supabase.co" })
+    }
+
+    @Test fun aSavedPlaceIsNotShownFromACopyOlderThanThirtyDays() = runTest {
+        val dir = Files.createTempDirectory("places").toFile()
+        val http = StubFetcher { """{"id":"A","displayName":{"text":"Alpha"},"location":{"latitude":40.75,"longitude":-73.98}}""" }
+        val places = PlacesService(http, "key", dir)
+        places.details("A")
+        val at = LatLng(40.75, -73.98)
+        assertEquals("A", places.cachedMatch("Alpha", at)?.id)
+        java.io.File(dir, "place-A.json").setLastModified(System.currentTimeMillis() - 31L * 24 * 3_600_000L)
+        assertNull(places.cachedMatch("Alpha", at))
+        dir.deleteRecursively()
     }
 
     @Test fun aDebugBuildAsksNeitherKovasCacheNorGoogle() {
@@ -291,18 +336,57 @@ class GoogleCostTests {
         // Google's photo answers with a redirect; the image comes from wherever it pointed.
         val image = Request.Builder().url("https://lh3.googleusercontent.com/places/AbC=s400").build()
         val direct = photos.direct("places/A/photos/p1", 400)!!
-        val h = PhotoCacheHeaders.rewrite(direct.toHttpUrl(), reply(image, 200, headers = noCache)).headers
-        assertEquals("public, max-age=${PhotoCacheHeaders.MAX_AGE_SECONDS}", h["Cache-Control"])
+        val kept = "public, max-age=${PhotoCacheHeaders.MAX_AGE_SECONDS}"
+        val h = PhotoCacheHeaders.rewrite(direct.toHttpUrl(), image.url, reply(image, 200, headers = noCache)).headers
+        assertEquals(kept, h["Cache-Control"])
         assertNull(h["Pragma"]); assertNull(h["Expires"])
-        // Kova's photo cache says how long its photo may be kept; that is left as it is.
+        val lead = photos.lead("A", "places/A/photos/p1", 400)!!.toHttpUrl()
+        // Asked of Kova's cache, answered by Google after a fallback: bought from Google, so kept like one.
+        assertEquals(kept, PhotoCacheHeaders.rewrite(lead, image.url, reply(image, 200, headers = noCache)).headers["Cache-Control"])
+        assertEquals(kept, PhotoCacheHeaders.rewrite(lead, direct.toHttpUrl(), reply(image, 200, headers = noCache)).headers["Cache-Control"])
+        // Kova's photo cache (or its signed Storage link) says how long its photo may be kept; that is left as it is.
         val served = mapOf("Cache-Control" to "public, max-age=3600")
-        assertEquals("public, max-age=3600", PhotoCacheHeaders.rewrite(photos.lead("A", "places/A/photos/p1", 400)!!.toHttpUrl(), reply(image, 200, headers = served)).headers["Cache-Control"])
+        assertEquals("public, max-age=3600", PhotoCacheHeaders.rewrite(lead, lead, reply(image, 200, headers = served)).headers["Cache-Control"])
+        assertEquals("public, max-age=3600", PhotoCacheHeaders.rewrite(lead, "https://abc.supabase.co/storage/v1/object/sign/photos/A.jpg".toHttpUrl(), reply(image, 200, headers = served)).headers["Cache-Control"])
         val other = Request.Builder().url("https://tiles.kovamaps.com/lanes/v1/manifest.json").build()
-        assertEquals("private, max-age=0", PhotoCacheHeaders.rewrite(other.url, reply(other, 200, headers = noCache)).headers["Cache-Control"])
+        assertEquals("private, max-age=0", PhotoCacheHeaders.rewrite(other.url, other.url, reply(other, 200, headers = noCache)).headers["Cache-Control"])
         // An error page or a non-image is never kept.
         val photo = photos.direct("places/A/photos/p1", 400)!!.toHttpUrl()
-        assertEquals("private, max-age=0", PhotoCacheHeaders.rewrite(photo, reply(image, 200, "application/json", noCache)).headers["Cache-Control"])
-        assertEquals("private, max-age=0", PhotoCacheHeaders.rewrite(photo, reply(image, 403, headers = noCache)).headers["Cache-Control"])
+        assertEquals("private, max-age=0", PhotoCacheHeaders.rewrite(photo, image.url, reply(image, 200, "application/json", noCache)).headers["Cache-Control"])
+        assertEquals("private, max-age=0", PhotoCacheHeaders.rewrite(photo, image.url, reply(image, 403, headers = noCache)).headers["Cache-Control"])
+    }
+
+    @Test fun aRedirectToGoogleIsCountedAndARetriedHopIsNot() {
+        val store = MemoryStore()
+        val gate = GoogleCallGate(store, GoogleCallGate.Environment(), { GoogleSpend(dailyPhotoBudget = 1) })
+        val server = okhttp3.mockwebserver.MockWebServer()
+        val toGoogle = okhttp3.mockwebserver.MockResponse().setResponseCode(302)
+            .setHeader("Location", "http://places.googleapis.com/v1/places/ChIJ1/photos/AbC/media?maxWidthPx=400")
+        server.enqueue(toGoogle)
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setHeader("Content-Type", "image/jpeg").setBody("img"))
+        server.enqueue(toGoogle)
+        server.start()
+        try {
+            val client = OkHttpClient.Builder().proxy(server.toProxyAddress())
+                .addInterceptor(gate.interceptor).addNetworkInterceptor(gate.networkGuard).build()
+            fun get() = client.newCall(Request.Builder().url("http://images.kova.test/photo.jpg").build()).execute().use { it.code }
+            // The redirected photo is bought, and counted, once.
+            assertEquals(200, get())
+            assertEquals(1, store.count)
+            assertEquals(2, server.requestCount)
+            // The day's one photo is spent: the next redirect to Google stops at the guard.
+            assertThrows(GoogleCallRefused::class.java) { get() }
+            assertEquals(3, server.requestCount)
+            assertEquals(1, store.count)
+            // A Places request the app asked for directly is counted once by the gate, not again per hop.
+            store.count = 0
+            store.dataCount = 0
+            server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("{}"))
+            client.newCall(Request.Builder().url("http://places.googleapis.com/v1/places/ChIJ1").build()).execute().close()
+            assertEquals(1, store.dataCount)
+        } finally {
+            server.shutdown()
+        }
     }
 
     // MARK: The car's search box

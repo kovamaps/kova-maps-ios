@@ -263,10 +263,14 @@ data class RemoteConfig(
                     "announcement" -> config.copy(globalAnnouncement = value?.let(::announcement) ?: last.globalAnnouncement.kept())
                     "google" -> config.copy(
                         googleSpend = value?.let(::googleSpend)
-                            // An explicit off is obeyed even when the rest of the row has a typo:
-                            // the kill switch must never depend on the budgets parsing.
-                            ?: value?.takeIf { it["enabled"].bool() == false }?.let { last.googleSpend.copy(enabled = false).kept() }
-                            ?: last.googleSpend.kept(),
+                            // An explicit off (Google, or the photo cache) is obeyed even when the
+                            // rest of the row has a typo: a switch must never depend on the budgets parsing.
+                            ?: last.googleSpend.let { kept ->
+                                kept.copy(
+                                    enabled = kept.enabled && value?.get("enabled").bool() != false,
+                                    photoCache = kept.photoCache && value?.get("photo_cache").bool() != false,
+                                )
+                            }.kept(),
                     )
                     "platform_overrides" -> {
                         val own = value?.get(PLATFORM)

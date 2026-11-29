@@ -94,7 +94,7 @@ class GoogleCallGate(
                 forceEnabled = forceEnabled,
             )
 
-            private fun isTestLab(context: Context): Boolean = runCatching {
+            internal fun isTestLab(context: Context): Boolean = runCatching {
                 android.provider.Settings.System.getString(context.contentResolver, "firebase.test.lab") == "true"
             }.getOrDefault(false)
 
@@ -142,9 +142,6 @@ class GoogleCallGate(
         }
     }
 
-    /** Whether this build may ask Google at all right now: not off here, not switched off, not paused. */
-    val isOpen: Boolean @Synchronized get() = !environment.blocks && limits().enabled && now() >= store.pausedUntil
-
     /** Checks and, when allowed, counts one request of [kind] against today. */
     @Synchronized fun spend(kind: Kind = Kind.PHOTO): Answer {
         val answer = check(kind)
@@ -179,6 +176,30 @@ class GoogleCallGate(
                 reportQuotaExceeded()
             }
         }
+    }
+
+    /**
+     * The same gate as a network interceptor, which OkHttp runs for every hop of a call:
+     * redirects and connection retries included. A hop to Google Places (or Kova's photo cache)
+     * that the app never asked for directly (a redirect from somewhere else) is checked and
+     * counted here like a request of its own; every other hop of a gated call is checked again
+     * against this build, Tower's switch and Google's quota pause, but not counted twice.
+     */
+    val networkGuard = Interceptor { chain ->
+        val wire = chain.request().url
+        val kind = kindOf(wire) ?: return@Interceptor chain.proceed(chain.request())
+        val askedKind = kindOf(chain.call().request().url)
+        val answer = if (askedKind == null) spend(kind) else recheck(kind)
+        if (answer != Answer.ALLOWED) throw GoogleCallRefused(answer)
+        chain.proceed(chain.request())
+    }
+
+    /** [check] without the daily budgets: for a later hop of a request already counted. */
+    @Synchronized private fun recheck(kind: Kind): Answer = when {
+        environment.blocks -> Answer.OFF_IN_THIS_BUILD
+        !limits().enabled -> Answer.SWITCHED_OFF
+        kind != Kind.CACHED_PHOTO && now() < store.pausedUntil -> Answer.QUOTA_PAUSED
+        else -> Answer.ALLOWED
     }
 
     /** SharedPreferences behind [Store]. The file keeps its old name so today's photo count carries over. */

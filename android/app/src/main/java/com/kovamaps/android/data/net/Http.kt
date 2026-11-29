@@ -62,6 +62,8 @@ class Http(
         .addInterceptor(GoogleHeadersInterceptor(packageName, certSha1))
         // Every Google Places request asks the gate before it goes out.
         .apply { googleGate?.let { addInterceptor(it.interceptor) } }
+        // And again on every hop OkHttp makes itself (redirects, retries), which the line above never sees.
+        .apply { googleGate?.let { addNetworkInterceptor(it.networkGuard) } }
         .addNetworkInterceptor(PhotoCacheHeaders)
         .build()
 
@@ -159,12 +161,18 @@ internal object PhotoCacheHeaders : Interceptor {
     const val MAX_AGE_SECONDS = 30L * 24 * 3600
 
     override fun intercept(chain: Interceptor.Chain): Response =
-        rewrite(chain.call().request().url, chain.proceed(chain.request()))
+        rewrite(chain.call().request().url, chain.request().url, chain.proceed(chain.request()))
 
-    /** [asked] is the address the image was asked for, before any redirect. */
-    fun rewrite(asked: okhttp3.HttpUrl, response: Response): Response {
-        // Only photos bought straight from Google. Kova's photo cache sends its own lifetime, which is kept.
-        val isPlacePhoto = GoogleCallGate.isPhoto(asked)
+    /**
+     * [asked] is the address the image was asked for, before any redirect or fallback; [wire]
+     * the one this reply came from. A photo bought from Google (asked of it directly, or of
+     * Kova's cache that then fell back to Google) gets the bounded lifetime. What Kova's cache
+     * serves itself, or from its own signed Storage link, keeps the lifetime it sent.
+     */
+    fun rewrite(asked: okhttp3.HttpUrl, wire: okhttp3.HttpUrl, response: Response): Response {
+        val fromGoogle = wire.host == GoogleCallGate.PLACES_HOST || wire.host.endsWith(".googleusercontent.com")
+        val isPlacePhoto = GoogleCallGate.isPhoto(asked) ||
+            com.kovamaps.android.data.places.PlacePhotos.isCachedPhoto(asked) && fromGoogle
         if (!isPlacePhoto || !response.isSuccessful || response.body?.contentType()?.type != "image") return response
         return response.newBuilder()
             .header("Cache-Control", "public, max-age=$MAX_AGE_SECONDS")

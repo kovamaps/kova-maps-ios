@@ -248,13 +248,18 @@ class HomeScreen(carContext: CarContext, private val renderer: CarMapRenderer) :
 class SearchScreen(carContext: CarContext, private val renderer: CarMapRenderer) : Screen(carContext) {
     private var results: List<Place> = emptyList()
     private var loading = false
+    private var failed = false
     // Each search is a billed Google request: search once typing pauses, not on every key.
     private val typing = TypingSearch(lifecycleScope, onIdle = { loading = false; invalidate() }) { text -> run(text) }
 
     override fun onGetTemplate(): Template {
         val list = ItemList.Builder().also { b ->
             results.forEach { p -> b.addItem(placeRow(carContext, p) { screenManager.push(PreviewScreen(carContext, renderer, p)) }) }
-            if (results.isEmpty()) b.setNoItemsMessage(if (loading) "Searching…" else "Search for a place or address")
+            if (results.isEmpty()) b.setNoItemsMessage(when {
+                loading -> "Searching…"
+                failed -> "Couldn't search right now"
+                else -> "Search for a place or address"
+            })
         }.build()
         return SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
             override fun onSearchSubmitted(searchText: String) { typing.submitted(searchText) }
@@ -270,6 +275,7 @@ class SearchScreen(carContext: CarContext, private val renderer: CarMapRenderer)
         val found = runCatching { carContext.graph.places.searchText(text, near, maxResults = 6) }
             .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
         results = found.getOrDefault(emptyList())
+        failed = found.isFailure
         loading = false
         invalidate()
         return found.isSuccess

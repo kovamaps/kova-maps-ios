@@ -194,20 +194,26 @@ class PlacesService(
         cached(detailsCache, placeId, SIX_HOURS)?.let { return it }
         val disk = cacheDir?.let { java.io.File(it, "place-" + placeId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json") }
         // A fresh disk copy saves a billed call; a stale one is still better than nothing offline.
-        disk?.takeIf { it.exists() && System.currentTimeMillis() - it.lastModified() < SIX_HOURS }?.let { f ->
-            runCatching { json.decodeFromString<Place>(f.readText()) }.getOrNull()?.let { detailsCache[placeId] = System.currentTimeMillis() to it; index(it); return it }
-        }
+        // (A copy found here means no Details call, so an autocomplete session picked into it is
+        // not closed and its few requests bill one by one: still cheaper than a Details call.)
+        withContext(Dispatchers.IO) {
+            disk?.takeIf { it.exists() && System.currentTimeMillis() - it.lastModified() < SIX_HOURS }
+                ?.let { f -> runCatching { json.decodeFromString<Place>(f.readText()) }.getOrNull() }
+        }?.let { detailsCache[placeId] = System.currentTimeMillis() to it; index(it); return it }
         val text = try {
             val session = sessionToken?.let { "?sessionToken=" + java.net.URLEncoder.encode(it, "UTF-8") }.orEmpty()
             http.get("https://places.googleapis.com/v1/places/$placeId$session", headers(DETAIL_FIELDS))
         } catch (e: java.io.IOException) {
             // Offline, a copy up to 30 days old beats nothing; older ones are never shown.
-            disk?.takeIf { it.exists() && System.currentTimeMillis() - it.lastModified() < THIRTY_DAYS }?.let { f -> runCatching { return json.decodeFromString<Place>(f.readText()) } }
+            withContext(Dispatchers.IO) {
+                disk?.takeIf { it.exists() && System.currentTimeMillis() - it.lastModified() < THIRTY_DAYS }
+                    ?.let { f -> runCatching { json.decodeFromString<Place>(f.readText()) }.getOrNull() }
+            }?.let { return it }
             throw e
         }
         val place = json.decodeFromString<Place>(text)
         detailsCache[placeId] = System.currentTimeMillis() to place
-        disk?.let { runCatching { it.parentFile?.mkdirs(); it.writeText(text) } }
+        withContext(Dispatchers.IO) { disk?.let { runCatching { it.parentFile?.mkdirs(); it.writeText(text) } } }
         index(place)
         return place
     }
@@ -217,6 +223,8 @@ class PlacesService(
         val dir = cacheDir ?: return null
         val id = runCatching { java.io.File(dir, matchKey(name, near)).readText() }.getOrNull() ?: return null
         val f = java.io.File(dir, "place-" + id.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json")
+        // Never older than 30 days, like the offline copy in details().
+        if (!f.exists() || System.currentTimeMillis() - f.lastModified() >= THIRTY_DAYS) return null
         return runCatching { json.decodeFromString<Place>(f.readText()) }.getOrNull()
     }
 
@@ -258,8 +266,12 @@ class PlacesService(
 
     private suspend fun search(key: String, ttl: Long, fetch: suspend () -> List<Place>): List<Place> {
         cachedSearch(key, ttl)?.let { return it }
-        return searchLocks.getOrPut(key) { Mutex() }.withLock {
-            cachedSearch(key, ttl) ?: fetch().also { storeSearch(key, it) }
+        val lock = searchLocks.getOrPut(key) { Mutex() }
+        return try {
+            lock.withLock { cachedSearch(key, ttl) ?: fetch().also { storeSearch(key, it) } }
+        } finally {
+            // Nobody waiting: drop it, so the map doesn't keep a lock for every place ever searched.
+            if (!lock.isLocked) searchLocks.remove(key, lock)
         }
     }
 
@@ -273,7 +285,9 @@ class PlacesService(
         val file = searchFile(key) ?: return null
         if (!file.exists()) return null
         val age = now() - file.lastModified()
-        if (age !in 0..ttl) { runCatching { file.delete() }; return null }
+        // Expired: not deleted here, outside the search's lock, where it could be a fresh copy
+        // another search just wrote. Pruning after each write clears old files.
+        if (age !in 0..ttl) return null
         val places = runCatching { json.decodeFromString<List<Place>>(file.readText()) }.getOrNull() ?: return null
         searchCache[key] = file.lastModified() to places
         return places

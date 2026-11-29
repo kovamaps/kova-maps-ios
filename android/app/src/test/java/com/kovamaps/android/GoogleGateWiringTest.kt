@@ -26,7 +26,6 @@ class GoogleGateWiringTest {
     private val graph = AppGraph(ApplicationProvider.getApplicationContext<Context>())
 
     @Test fun theAppsOwnClientRefusesGoogleInATestRun() {
-        assertFalse(graph.googleGate.isOpen)
         assertEquals(GoogleCallGate.Answer.OFF_IN_THIS_BUILD, graph.googleGate.check(GoogleCallGate.Kind.DATA))
         for (url in listOf(
             "https://places.googleapis.com/v1/places:searchNearby",
@@ -40,6 +39,36 @@ class GoogleGateWiringTest {
         }
         // Nothing was counted against the phone's budgets.
         assertEquals(0, graph.googleGate.usedToday + graph.googleGate.dataUsedToday + graph.googleGate.autocompleteUsedToday)
+    }
+
+    /**
+     * A redirect to Google from somewhere else never reaches the application-level gate; the
+     * network guard catches it. A local server stands in as the HTTP proxy, so the redirect's
+     * "Google" request has nowhere real to go: it either reaches this server or nothing.
+     */
+    @Test fun aRedirectToGoogleIsRefusedToo() {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(302)
+            .setHeader("Location", "http://places.googleapis.com/v1/places/ChIJ1/photos/AbC/media?maxWidthPx=400"))
+        server.enqueue(okhttp3.mockwebserver.MockResponse().setBody("should never be asked for"))
+        server.start()
+        try {
+            val client = graph.http.client.newBuilder().proxy(server.toProxyAddress()).build()
+            val e = assertThrows(GoogleCallRefused::class.java) {
+                client.newCall(Request.Builder().url("http://images.kova.test/photo.jpg").build()).execute()
+            }
+            assertEquals(GoogleCallGate.Answer.OFF_IN_THIS_BUILD, e.answer)
+            assertEquals(1, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test fun firebaseTestLabIsToldApart() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertFalse(GoogleCallGate.Environment.isTestLab(context))
+        android.provider.Settings.System.putString(context.contentResolver, "firebase.test.lab", "true")
+        assertTrue(GoogleCallGate.Environment.isTestLab(context))
     }
 
     @Test fun thisProcessIsSeenAsATestRun() {

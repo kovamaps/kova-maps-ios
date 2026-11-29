@@ -63,9 +63,12 @@ class PlacePhotos(
      *   `Cache-Control` says.
      * - 404 (the place has no photos), 429 (the server's daily cap) or 503 (its kill switch):
      *   the placeholder shows. Going around any of these to Google would defeat them.
-     * - unreachable, or another 5xx: an outage. The same photo is asked of Google instead, if the
-     *   screen knew its name, and after [FAILURES_BEFORE_SKIP] in a row the cache is skipped for
-     *   [SKIP_MS].
+     * - anything else (unreachable, another 5xx, a rejected key, a 200 that is not an image): an
+     *   outage. The same photo is asked of Google instead, if the screen knew its name, and after
+     *   [FAILURES_BEFORE_SKIP] in a row the cache is skipped for [SKIP_MS].
+     *
+     * Turn the cache on only once the endpoint is deployed: a function that isn't there also
+     * answers 404, which reads as "no photos".
      */
     val interceptor = Interceptor { chain ->
         val request = chain.request()
@@ -76,7 +79,8 @@ class PlacePhotos(
         }
         fun google(): Response = fallback?.let { chain.proceed(Request.Builder().url(it).build()) }
             ?: throw IOException("Kova's photo cache is unavailable and the photo has no Google fallback")
-        if (now() < skipCacheUntil) return@Interceptor google()
+        // Tower can switch the cache off after a screen built its address: honoured here too.
+        if (!cacheAllowed() || now() < skipCacheUntil) return@Interceptor google()
         val sent = request.newBuilder()
             .url(request.url.newBuilder().removeAllQueryParameters(FALLBACK_PARAM).build())
             .header("apikey", anonKey)
@@ -96,9 +100,11 @@ class PlacePhotos(
             failures = 0
             return@Interceptor response
         }
-        if (code in ANSWERS) return@Interceptor response
+        if (code in ANSWERS) { failures = 0; return@Interceptor response }
         response.close()
-        if (code >= 500) outage() else failures = 0
+        // Anything else (a 5xx, a rejected key, a 200 that is not an image) means the cache is
+        // not working, not that it answered: it counts towards skipping it.
+        outage()
         google()
     }
 

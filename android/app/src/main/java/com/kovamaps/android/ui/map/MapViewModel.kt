@@ -328,6 +328,9 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _query.debounce(220).distinctUntilChanged().collectLatest { text ->
                 if (text.length < 2) { _suggestions.value = emptyList(); return@collectLatest }
+                // Text the app put in the box itself (a picked suggestion, a submitted search) is
+                // not typing: asking autocomplete about it would be a billed request for nothing.
+                if (text == quietQuery) { _suggestions.value = emptyList(); return@collectLatest }
                 if (sessionToken == null) sessionToken = UUID.randomUUID().toString()
                 runCatching { places.autocomplete(text, searchCenter, sessionToken) }
                     .onSuccess { _suggestions.value = it }
@@ -336,7 +339,16 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** The last text the app itself put in the search box; see [observeQuery]. */
+    @Volatile private var quietQuery: String? = null
+
+    private fun setQueryQuietly(text: String) {
+        quietQuery = text
+        _query.value = text
+    }
+
     fun setQuery(text: String) {
+        quietQuery = null
         _query.value = text
         if (text.isBlank()) {
             _suggestions.value = emptyList()
@@ -347,7 +359,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     fun submitSearch(text: String = _query.value) {
         val q = text.trim()
         if (q.isEmpty()) return
-        _query.value = q
+        setQueryQuietly(q)
         _suggestions.value = emptyList()
         _activeCategory.value = null
         runSearch { places.searchText(q, searchCenter) }
@@ -433,7 +445,7 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
         val session = sessionToken
         sessionToken = null
         _suggestions.value = emptyList()
-        _query.value = suggestion.primaryText
+        setQueryQuietly(suggestion.primaryText)
         openPlaceId(suggestion.placeId, Place(suggestion.placeId, Place.LocalizedText(suggestion.primaryText), formattedAddress = suggestion.secondaryText), sessionToken = session)
     }
 
