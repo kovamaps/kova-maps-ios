@@ -57,7 +57,11 @@ select :'valid_until'::timestamptz between now() and now() + interval '24 hours'
 
 begin;
 create role kova_camera_importer login password :'verifier' valid until :'valid_until'
-  noinherit connection limit 2;
+  noinherit connection limit 3;
+-- A statement is cancelled by the server before psql's own 300 s timeout gives up on it, so a call
+-- the importer reported as lost is not still waiting on a lock to publish later.
+alter role kova_camera_importer set statement_timeout = '240s';
+alter role kova_camera_importer set idle_in_transaction_session_timeout = '60s';
 create schema kova_import;
 revoke all on schema kova_import from public, anon, authenticated, service_role;
 grant usage on schema kova_import to kova_camera_importer;
@@ -89,6 +93,18 @@ begin
   end if;
   if clock_timestamp() >= s.valid_until then
     raise exception 'refused: the session ended at %', s.valid_until;
+  end if;
+end $$;
+
+-- The functions below run as their owner. If row security applied to it, they would see no live
+-- rows: --plan would report every camera as added and publish would find nothing to guard. On
+-- Supabase the owner (postgres) has BYPASSRLS; this refuses to run where it does not.
+create function kova_import.check_owner() returns void language plpgsql
+set search_path = pg_catalog, pg_temp as $$
+begin
+  if row_security_active('public.enforcement_cameras') then
+    raise exception 'refused: row security applies to % on enforcement_cameras, so it would see no rows',
+      current_user;
   end if;
 end $$;
 
@@ -159,35 +175,54 @@ create function kova_import.live_rows(p_token text, p_source text) returns json 
 security definer set search_path = pg_catalog, pg_temp as $$
 begin
   perform kova_import.check_token(p_token);
+  perform kova_import.check_owner();
   return (select coalesce(json_agg(json_build_object('id', c.id, 'line', kova_import.removed_line(c))
                                    order by c.id collate "C"), '[]')
           from public.enforcement_cameras c where c.source = p_source);
 end $$;
 
--- How p_rows (a batch of a planned import) change the live cameras of p_source kept under the
--- same ids: {changed: [{id, why, line}] (change_reason, with the approval line), renamed:
--- [{id, before, after}] (a new name only; not material)}. Refuses a batch repeating an id.
--- Reads; writes nothing.
+-- How rows of an import meet the live cameras of p_source, one line each for the approval:
+-- added ("+id values"), changed materially ("~id values before -> values after", with why) and
+-- renamed only ("=id \"old name\" -> \"new name\""). Rows the same as their live camera are left out.
+create function kova_import.row_changes(p_source text, p_rows jsonb)
+returns table (op text, id text, why text, line text) language sql stable
+set search_path = pg_catalog, pg_temp as $$
+  select case when c.id is null then 'added' when w.why is not null then 'changed' else 'renamed' end,
+         r->>'id', w.why,
+         case when c.id is null then '+' || (r->>'id') || ' ' || kova_import.row_text(r)
+              when w.why is not null then kova_import.changed_line(c, r)
+              else '=' || c.id || ' ' || coalesce(to_json(c.name)::text, 'null') || ' -> '
+                   || coalesce(to_json(r->>'name')::text, 'null') end
+  from jsonb_array_elements(p_rows) r
+  left join public.enforcement_cameras c on c.source = p_source and c.id = r->>'id'
+  left join lateral (select kova_import.change_reason(c, r) why where c.id is not null) w on true
+  where c.id is null or w.why is not null or c.name is distinct from r->>'name'
+$$;
+
+-- p_rows (a batch of a planned import) as kova_import.row_changes sees them: {added, changed,
+-- renamed: [{id, why, line}]}. Refuses a batch repeating an id, or an id live under another
+-- source (the key is global; publish would fail on it). Reads; writes nothing.
 create function kova_import.changes(p_token text, p_source text, p_rows jsonb) returns json language plpgsql
 security definer set search_path = pg_catalog, pg_temp as $$
+declare clash text;
 begin
   perform kova_import.check_token(p_token);
+  perform kova_import.check_owner();
   if jsonb_typeof(p_rows) is distinct from 'array' then raise exception 'bad arguments'; end if;
   if (select count(distinct r->>'id') <> count(*) from jsonb_array_elements(p_rows) r) then
     raise exception 'an id repeated within the batch';
   end if;
-  return json_build_object(
-    'changed', (select coalesce(json_agg(json_build_object('id', c.id, 'why', w.why,
-                                         'line', kova_import.changed_line(c, r)) order by c.id collate "C"), '[]')
-                from jsonb_array_elements(p_rows) r
-                join public.enforcement_cameras c on c.source = p_source and c.id = r->>'id'
-                cross join lateral (select kova_import.change_reason(c, r) why) w
-                where w.why is not null),
-    'renamed', (select coalesce(json_agg(json_build_object('id', c.id, 'before', c.name, 'after', r->>'name')
-                                         order by c.id collate "C"), '[]')
-                from jsonb_array_elements(p_rows) r
-                join public.enforcement_cameras c on c.source = p_source and c.id = r->>'id'
-                where c.name is distinct from r->>'name' and kova_import.change_reason(c, r) is null));
+  select c.id || ' (' || c.source || ')' into clash from jsonb_array_elements(p_rows) r
+  join public.enforcement_cameras c on c.id = r->>'id' and c.source <> p_source limit 1;
+  if found then raise exception 'id % is live under another source', clash; end if;
+  return (select json_build_object(
+    'added', coalesce(json_agg(json_build_object('id', x.id, 'line', x.line) order by x.id collate "C")
+                      filter (where x.op = 'added'), '[]'),
+    'changed', coalesce(json_agg(json_build_object('id', x.id, 'why', x.why, 'line', x.line) order by x.id collate "C")
+                        filter (where x.op = 'changed'), '[]'),
+    'renamed', coalesce(json_agg(json_build_object('id', x.id, 'line', x.line) order by x.id collate "C")
+                        filter (where x.op = 'renamed'), '[]'))
+    from kova_import.row_changes(p_source, p_rows) x);
 end $$;
 
 -- What --plan checks before an upload spends the session: the isolation level publish will see,
@@ -255,14 +290,14 @@ end $$;
 
 -- Swaps an import in for its live source in one transaction, under a per-source lock (and the
 -- import's own, so no batch lands while it runs). Refused: an import staged for another source;
--- one downloaded before an import of the source already published (a stalled run must not put
+-- one downloaded before an import of the source already published in this session (a stalled run must not put
 -- back older rows); a count other than p_expected; a point out of range or a direction that is
 -- not a number in [0, 360); live rows it would remove that are not exactly p_removed, or kept
 -- rows it would change materially (change_reason) that are not exactly p_changed (both
 -- required: the sets the importer reported, so nothing published since is lost or moved unseen);
--- and removing plus changing more than 10% of the live rows unless p_approved equals
--- kova_import.digest of their approval lines, which carry each camera's values before and after,
--- recomputed here. Whatever the share, p_seen must equal that same digest: the cameras it removes
+-- and removing, changing, adding and renaming more than 10% of the live rows together unless
+-- p_approved equals kova_import.digest of their approval lines (removed_line and row_changes),
+-- which carry each camera's values before and after, recomputed here. Whatever the share, p_seen must equal that same digest: the cameras it removes
 -- and changes, with their values before, are exactly those the importer read and printed, so an
 -- edit made to one of them since (a correction to a camera the run moves, say) is not overwritten
 -- unseen. p_approved is whatever the caller sends: the check proves that this publish
@@ -281,7 +316,7 @@ end $$;
 create function kova_import.publish(p_token text, p_import uuid, p_source text, p_expected int,
   p_removed jsonb, p_approved text, p_changed jsonb, p_seen text) returns int language plpgsql security definer
 set search_path = pg_catalog, pg_temp as $$
-declare n int; live int; removing text[]; changing text[]; lines text[]; owner kova_import.camera_import; done kova_import.camera_publish;
+declare n int; k int; live int; adding int; renaming int; removing text[]; changing text[]; lines text[]; owner kova_import.camera_import; done kova_import.camera_publish;
 begin
   perform kova_import.check_token(p_token);
   if p_import is null or p_source is null or p_expected is null
@@ -296,6 +331,7 @@ begin
   perform pg_advisory_xact_lock(hashtext('enforcement_cameras:' || p_source));
   lock table public.enforcement_cameras in share row exclusive mode;
   perform kova_import.check_token(p_token);   -- again: the session may have ended while it waited
+  perform kova_import.check_owner();
   select * into done from kova_import.camera_publish where import_id = p_import;
   if found then
     if done.source <> p_source then raise exception 'import % was %', p_import, done.source; end if;
@@ -330,33 +366,41 @@ begin
     raise exception 'the live rows changed: this would remove % rows, not the % reported',
       cardinality(removing), jsonb_array_length(p_removed);
   end if;
-  select coalesce(array_agg(c.id order by c.id collate "C"), '{}') into changing
-  from public.enforcement_cameras c join kova_import.camera_stage s on s.import_id = p_import and s.id = c.id
-  where c.source = p_source and kova_import.change_reason(c, s.row) is not null;
+  select coalesce(array_agg(x.id order by x.id collate "C") filter (where x.op = 'changed'), '{}'),
+         count(*) filter (where x.op = 'added'), count(*) filter (where x.op = 'renamed'),
+         coalesce(array_agg(x.line), '{}')
+  into changing, adding, renaming, lines
+  from kova_import.row_changes(p_source, (select coalesce(jsonb_agg(row), '[]') from kova_import.camera_stage
+                                          where import_id = p_import)) x;
   if changing is distinct from (select coalesce(array_agg(x order by x collate "C"), '{}')
                                 from jsonb_array_elements_text(p_changed) x) then
     raise exception 'the live rows changed: this would change % kept rows, not the % reported',
       cardinality(changing), jsonb_array_length(p_changed);
   end if;
-  select array(select kova_import.removed_line(c) from public.enforcement_cameras c
-               where c.source = p_source and c.id = any(removing)
-               union all
-               select kova_import.changed_line(c, s.row) from public.enforcement_cameras c
-               join kova_import.camera_stage s on s.import_id = p_import and s.id = c.id
-               where c.source = p_source and c.id = any(changing)) into lines;
+  lines := lines || array(select kova_import.removed_line(c) from public.enforcement_cameras c
+                          where c.source = p_source and c.id = any(removing));
   if p_seen is distinct from kova_import.digest(lines) then
-    raise exception 'the live rows changed: a camera this removes or changes was edited since it was read';
+    raise exception 'the live rows changed: a camera this removes, changes, adds or renames was edited since it was read';
   end if;
-  if live > 0 and cardinality(removing) + cardinality(changing) > live * 0.1
+  if live > 0 and cardinality(removing) + cardinality(changing) + adding + renaming > live * 0.1
      and p_approved is distinct from kova_import.digest(lines) then
-    raise exception 'removes % and changes % of % live rows without approval of those sets',
-      cardinality(removing), cardinality(changing), live;
+    raise exception 'removes %, changes %, adds % and renames % of % live rows without approval of those cameras',
+      cardinality(removing), cardinality(changing), adding, renaming, live;
   end if;
-  delete from public.enforcement_cameras where source = p_source;
-  insert into public.enforcement_cameras (id, source, kind, lat, lon, travel_bearing, mph, name)
+  -- Kept rows are updated in place, so updated_at moves only for a camera whose values changed.
+  delete from public.enforcement_cameras where source = p_source and id = any(removing);
+  insert into public.enforcement_cameras as c (id, source, kind, lat, lon, travel_bearing, mph, name)
   select row->>'id', p_source, row->>'kind', (row->>'lat')::float8, (row->>'lon')::float8,
          (row->>'travel_bearing')::float8, (row->>'mph')::int, row->>'name'
-  from kova_import.camera_stage where import_id = p_import;
+  from kova_import.camera_stage where import_id = p_import
+  on conflict (id) do update set kind = excluded.kind, lat = excluded.lat, lon = excluded.lon,
+    travel_bearing = excluded.travel_bearing, mph = excluded.mph, name = excluded.name,
+    updated_at = case when (c.kind, c.lat, c.lon, c.travel_bearing, c.mph, c.name) is distinct from
+                           (excluded.kind, excluded.lat, excluded.lon, excluded.travel_bearing, excluded.mph, excluded.name)
+                      then now() else c.updated_at end
+  where c.source = p_source;
+  get diagnostics k = row_count;
+  if k <> n then raise exception 'an id of this import is live under another source'; end if;
   delete from kova_import.camera_stage where import_id = p_import;
   insert into kova_import.camera_publish (import_id, source, n, fetched_at)
   values (p_import, p_source, n, owner.fetched_at);

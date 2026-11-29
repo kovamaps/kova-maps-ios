@@ -7,13 +7,13 @@ Usage: cameras_import.py SOURCE [--plan | --upload [--allow-removed=DIGEST]] [--
        cameras_import.py --scram-verifier < password-file   (for camera_import_session.sql)
   SOURCE is a key of SOURCES; without --upload, the rows are printed as JSON. --upload needs
   KOVA_IMPORT_DSN and KOVA_IMPORT_TOKEN for a session's temporary importer role
-  (camera_import_session.sql); --plan reads the live rows and prints what an upload would add,
-  remove and change (a kept id moved over 10 m, turned over 10 degrees or of another kind), with a
-  digest of the removed and changed cameras with their values (or another limit; a new name
-  alone is listed but not material), and runs the database's preflight, sending nothing. A run
-  that removes and changes more than 10% of a source's live rows is refused unless
-  --allow-removed=DIGEST names exactly those cameras with exactly those values (the flag's name
-  is historical: it approves changes too). Text-list sources are placed only from the
+  (camera_import_session.sql); --plan reads the live rows and prints each camera an upload would
+  add, remove, change materially (a kept id moved over 10 m, turned over 10 degrees, of another
+  kind or limit) or only rename, with its values, under a digest of all of them, and runs the
+  database's preflight, sending nothing. A run whose added, removed, changed and renamed cameras
+  together exceed 10% of a source's live rows is refused unless --allow-removed=DIGEST names
+  exactly those cameras with exactly those values (the flag's name is historical: it approves
+  all four). Text-list sources are placed only from the
   committed camera_placements.json; --refresh-placements asks Overpass afresh for every entry
   and rewrites it. KOVA_CAMERA_SOURCE_CACHE=<dir> keeps each download for reuse in dry runs (not uploads).
 Only agency-published camera positions are used; nothing is inferred from tickets or guessed.
@@ -1214,6 +1214,8 @@ def check_rows(source, rows):
     for r in rows:
         if not isinstance(r.get("id"), str) or not r["id"].strip():
             raise ImportFailed(f"{source}: a row without id; nothing replaced")
+        if re.search(r"[\x00-\x1f\x7f]", r["id"]):     # one camera, one line in --plan and the digest
+            raise ImportFailed(f"{source}: id {r['id']!r} has a control character; nothing replaced")
         b = r.get("travel_bearing")
         if b is not None and (isinstance(b, bool) or not isinstance(b, (int, float)) or not 0 <= b < 360):
             raise ImportFailed(f"{source}: {r['id']} has direction {b!r}, not in [0, 360); nothing replaced")
@@ -1285,10 +1287,11 @@ def psql(sql, token):
                              capture_output=True, text=True, timeout=300, env=env)
     except subprocess.TimeoutExpired:
         raise ConnectionLost("psql timed out") from None
+    err = out.stderr.replace(token, "<token>").strip()[-500:]   # an error's LINE 1 can quote it
     if out.returncode == 2:
-        raise ConnectionLost(out.stderr.strip()[-500:])
+        raise ConnectionLost(err)
     if out.returncode:
-        raise ImportFailed(out.stderr.strip()[-500:])
+        raise ImportFailed(err)
     lines = out.stdout.strip().splitlines()
     if not lines:
         raise ImportFailed("psql returned nothing")
@@ -1314,8 +1317,8 @@ def approval_digest(lines):
 
 
 def removal_refused(live, affected):
-    """Whether a run removes or materially changes more than 10% of a source's live rows (whatever
-    it adds), which needs those cameras approved."""
+    """Whether a run removes, materially changes, adds and renames more than 10% of a source's live
+    rows together, which needs those cameras approved (a first import, with none live, does not)."""
     return live > 0 and affected > live * 0.1
 
 
@@ -1360,27 +1363,27 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
 
     live = {r["id"]: r["line"] for r in json.loads(retried(f"select kova_import.live_rows(:'token', '{source}');"))}
     new = {r["id"] for r in rows}
-    removed, added = sorted(live.keys() - new, key=str.encode), sorted(new - live.keys())
-    kept = [r for r in rows if r["id"] in live]
-    changes, renamed = {}, []
-    for i in range(0, len(kept), 500):
-        got = json.loads(retried(f"select kova_import.changes(:'token', '{source}', {_literal(kept[i:i + 500])});"))
-        changes.update({c["id"]: c for c in got["changed"]})
-        renamed += got["renamed"]
-    changed = sorted(changes, key=str.encode)
-    lines = [live[i] for i in removed] + [changes[i]["line"] for i in changed]
+    removed = sorted(live.keys() - new, key=str.encode)
+    seen = {"added": [], "changed": [], "renamed": []}
+    for i in range(0, len(rows), 500):
+        got = json.loads(retried(f"select kova_import.changes(:'token', '{source}', {_literal(rows[i:i + 500])});"))
+        for op in seen:
+            seen[op] += got[op]
+    added, changed, renamed = (sorted(seen[op], key=lambda c: c["id"].encode()) for op in ("added", "changed", "renamed"))
+    lines = [live[i] for i in removed] + [c["line"] for c in added + changed + renamed]
     digest = approval_digest(lines)
     print(f"  {source}: {len(live)} live, {len(rows)} new: {len(added)} added, {len(removed)} removed, "
           f"{len(changed)} changed, {len(renamed)} renamed (approval {digest})", file=sys.stderr)
     for i in removed:
         print(f"    removed {live[i]}", file=sys.stderr)
-    for i in changed:
-        print(f"    changed ({changes[i]['why']}) {changes[i]['line']}", file=sys.stderr)
-    for r in renamed:
-        print(f"    renamed {r['id']}: {r['before']!r} -> {r['after']!r}", file=sys.stderr)
-    big = removal_refused(len(live), len(removed) + len(changed))
+    for c in changed:
+        print(f"    changed ({c['why']}) {c['line']}", file=sys.stderr)
+    for c in added + renamed:
+        print(f"    {'added' if c in added else 'renamed'} {c['line']}", file=sys.stderr)
+    changed = [c["id"] for c in changed]
+    big = removal_refused(len(live), len(lines))
     if approved is not None and approved != digest:
-        raise ImportFailed(f"{source}: --allow-removed={approved}, but this run removes and changes set {digest}")
+        raise ImportFailed(f"{source}: --allow-removed={approved}, but this run's cameras have approval {digest}")
     if plan:
         check = json.loads(retried(f"select kova_import.preflight(:'token', {_literal(lines)});"))
         problems = [p for p, bad in (
@@ -1394,12 +1397,13 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
             raise ImportFailed(f"{source}: preflight: " + "; ".join(problems))
         print(f"  {source}: preflight ok (read committed, may stage and publish, digests agree)", file=sys.stderr)
         if big and approved is None:
-            print(f"  {source}: removes and changes more than 10%: check the lists, then upload with "
+            print(f"  {source}: removes, changes, adds and renames more than 10%: check the lists, then upload with "
                   f"--allow-removed={digest}", file=sys.stderr)
         return source, 0
     if big and approved is None:
-        raise ImportFailed(f"{source}: removes {len(removed)} and changes {len(changed)} of {len(live)} live "
-                           f"rows; check the lists (--plan) and pass --allow-removed={digest}")
+        raise ImportFailed(f"{source}: removes {len(removed)}, changes {len(changed)}, adds {len(added)} and "
+                           f"renames {len(renamed)} of {len(live)} live rows; check the lists (--plan) and pass "
+                           f"--allow-removed={digest}")
     imp = uuid.uuid4()
     age = max(datetime.datetime.now(datetime.timezone.utc) - fetched_at, datetime.timedelta(0))
     at = (datetime.datetime.fromisoformat(json.loads(retried("select to_json(now());"))) - age).isoformat()
@@ -1471,7 +1475,7 @@ def main(argv):
         if a.startswith("--allow-removed="):
             if approved is not None or not re.fullmatch(r"--allow-removed=[0-9a-f]{12}", a):
                 raise SystemExit("--allow-removed=DIGEST, once: the approval digest --plan printed "
-                                 "for the cameras the run removes and changes")
+                                 "for the cameras the run adds, removes, changes and renames")
             approved = a.split("=", 1)[1]
         elif a not in ("--upload", "--plan", "--stale-ok", "--refresh-placements"):
             raise SystemExit(f"unknown argument {a!r}\n" + __doc__)

@@ -297,10 +297,12 @@ def row(i, lat, lon, source="dc_ddot", bearing=None, kind="speed", name=None):
             "travel_bearing": bearing, "mph": None, "name": name}
 
 
-def fake_digest(removed=(), changed=()):
-    """The approval digest for server(): its lines are "-id" for a removed camera and "~id" for
-    a changed one (the database's lines carry the values; tested in the SQL suite)."""
-    return ci.approval_digest([f"-{i}" for i in removed] + [f"~{i}" for i in changed])
+def fake_digest(removed=(), changed=(), added=(), renamed=()):
+    """The approval digest for server(): its lines are "-id", "~id", "+id" and "=id" for a removed,
+    changed, added and renamed camera (the database's lines carry the values; tested in the SQL
+    suite)."""
+    return ci.approval_digest([f"-{i}" for i in removed] + [f"~{i}" for i in changed]
+                              + [f"+{i}" for i in added] + [f"={i}" for i in renamed])
 
 
 SERVER_NOW = "2026-01-01T00:00:00+00:00"
@@ -308,10 +310,10 @@ SERVER_NOW = "2026-01-01T00:00:00+00:00"
 
 def server(live=(), publish=None, log=None):
     """A stand-in for psql: live_rows answers `live` (rows, or ids standing for a speed camera at
-    38.9, -77.0 without direction) with fake_digest's lines; changes, the kept rows whose kind,
-    point or direction differ at all, and those only renamed (the real thresholds are the
-    database's, tested in the SQL suite); stage the staged count; publish `publish` (default: the
-    count asked for)."""
+    38.9, -77.0 without direction) with fake_digest's lines; changes, the rows not live (added),
+    the live ones whose kind, point or direction differ at all (changed) and those only renamed
+    (the real thresholds are the database's, tested in the SQL suite); stage the staged count;
+    publish `publish` (default: the count asked for)."""
     rows = {r["id"]: r for r in (r if isinstance(r, dict) else
                                  {"id": r, "kind": "speed", "lat": 38.9, "lon": -77.0, "travel_bearing": None}
                                  for r in live)}
@@ -322,17 +324,20 @@ def server(live=(), publish=None, log=None):
         if "now()" in sql:
             return json.dumps(SERVER_NOW)
         if "kova_import.changes" in sql:
-            out, renamed = [], []
+            out = {"added": [], "changed": [], "renamed": []}
             for r in json.loads(re.search(r"\$(rows\w*)\$(.*?)\$\1\$", sql).group(2)):
-                c = rows[r["id"]]
+                c = rows.get(r["id"])
+                if c is None:
+                    out["added"].append({"id": r["id"], "line": f"+{r['id']}"})
+                    continue
                 why = (f"{c['kind']} -> {r['kind']}" if c["kind"] != r["kind"] else
                        "moved" if (c["lat"], c["lon"]) != (r["lat"], r["lon"]) else
                        "direction" if c["travel_bearing"] != r["travel_bearing"] else None)
                 if why:
-                    out.append({"id": r["id"], "why": why, "line": f"~{r['id']}"})
+                    out["changed"].append({"id": r["id"], "why": why, "line": f"~{r['id']}"})
                 elif c.get("name") != r.get("name"):
-                    renamed.append({"id": r["id"], "before": c.get("name"), "after": r.get("name")})
-            return json.dumps({"changed": out, "renamed": renamed})
+                    out["renamed"].append({"id": r["id"], "line": f"={r['id']}"})
+            return json.dumps(out)
         if "live_rows" in sql:
             return json.dumps([{"id": i, "line": f"-{i}"} for i in sorted(rows)])
         if "preflight" in sql:
@@ -379,7 +384,7 @@ class Publishing(unittest.TestCase):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             with self.assertRaisesRegex(ci.ImportFailed, f"--allow-removed={digest}"):
                 ci.upload([row(1, 38.9, -77.0)], run=server(live))
-            with self.assertRaisesRegex(ci.ImportFailed, "removes and changes set"):    # another set is refused
+            with self.assertRaisesRegex(ci.ImportFailed, "this run's cameras have approval"):    # another set is refused
                 ci.upload([row(1, 38.9, -77.0)], approved=fake_digest(removed[1:]), run=server(live))
             calls = []
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, run=server(live, log=calls)),
@@ -405,7 +410,7 @@ class Publishing(unittest.TestCase):
         live = ["dc_ddot:1", "dc_ddot:2", "dc_ddot:3"]
         rows = [row(i, 38.9 + i * 0.01, -77.0) for i in (7, 8, 9)]
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
-            with self.assertRaisesRegex(ci.ImportFailed, "removes 3 and changes 0 of 3"):
+            with self.assertRaisesRegex(ci.ImportFailed, "removes 3, changes 0, adds 3 and renames 0 of 3"):
                 ci.upload(rows, run=server(live))
 
     def test_retried_batch_and_publish(self):
@@ -442,12 +447,17 @@ class Publishing(unittest.TestCase):
         for i, r in enumerate(rows):
             r["travel_bearing"] = i % 360 * 1.0                         # every one its own direction
         run = server([dict(r) for r in rows[:1000]], log=calls)
+        digest = fake_digest(added=[r["id"] for r in rows[1000:]])     # 200 added to 1000: approval
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
-            self.assertEqual(ci.upload(rows, run=run), ("dc_ddot", 1200))
+            with self.assertRaisesRegex(ci.ImportFailed, "adds 200 and renames 0 of 1000"):
+                ci.upload(rows, run=run)
+            calls.clear()
+            self.assertEqual(ci.upload(rows, approved=digest, run=run), ("dc_ddot", 1200))
         kinds = [c.split("(")[0].split(".")[-1] for c in calls]
-        self.assertEqual(kinds, ["live_rows", "changes", "changes", "select to_json", "stage", "stage", "stage", "publish"])
-        self.assertTrue(calls[-1].endswith(f", 1200, $rows$[]$rows$::jsonb, null, $rows$[]$rows$::jsonb, '{ci.approval_digest([])}');"))
-        ids = {re.search(r"'([0-9a-f-]{36})'", c).group(1) for c in calls[4:]}
+        self.assertEqual(kinds, ["live_rows", "changes", "changes", "changes", "select to_json", "stage", "stage",
+                                 "stage", "publish"])
+        self.assertTrue(calls[-1].endswith(f", 1200, $rows$[]$rows$::jsonb, '{digest}', $rows$[]$rows$::jsonb, '{digest}');"))
+        ids = {re.search(r"'([0-9a-f-]{36})'", c).group(1) for c in calls[5:]}
         self.assertEqual(len(ids), 1)   # one import id for every batch and the publish
 
     def test_download_time_is_on_the_server_clock(self):
@@ -485,6 +495,27 @@ class Publishing(unittest.TestCase):
                 ci.prepared([row(1, 38.9, -77.0, bearing=b)])
         self.assertEqual(len(ci.prepared([row(1, 38.9, -77.0, bearing=359.9)])[1]), 1)
 
+    def test_an_id_with_a_control_character_refused(self):
+        with self.assertRaisesRegex(ci.ImportFailed, "control character"):
+            ci.prepared([dict(row(1, 38.9, -77.0), id="dc_ddot:1\nx")])
+
+    def test_the_token_is_redacted_from_errors(self):
+        token = "t" * 20 + "SECRETTOKEN"
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_DSN": "postgresql://u:p@127.0.0.1/db"}), \
+                mock.patch.object(ci, "psql_binary", return_value="psql"), \
+                mock.patch("subprocess.run", return_value=mock.Mock(
+                    returncode=3, stdout="", stderr=f"ERROR: x\nLINE 1: select kova_import.live_rows('{token}', 'dc')")):
+            with self.assertRaises(ci.ImportFailed) as e:
+                ci.psql("select 1;", token)
+        self.assertNotIn("SECRETTOKEN", str(e.exception))
+        self.assertIn("<token>", str(e.exception))
+
+    def test_plan_lists_added_cameras(self):
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch("sys.stderr", err):
+            ci.upload([row(1, 38.9, -77.0), row(2, 38.95, -77.0)], plan=True, run=server(["dc_ddot:1"]))
+        self.assertIn("    added +dc_ddot:2", err.getvalue())
+
     def test_upload_refuses_a_short_publish(self):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             with self.assertRaises(ci.ImportFailed):
@@ -497,7 +528,7 @@ class Publishing(unittest.TestCase):
         moved[4]["kind"] = "red_light"
         log, err = [], io.StringIO()
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch("sys.stderr", err):
-            with self.assertRaisesRegex(ci.ImportFailed, "removes 0 and changes 2 of 10"):
+            with self.assertRaisesRegex(ci.ImportFailed, "removes 0, changes 2, adds 0 and renames 0 of 10"):
                 ci.upload(moved, run=server(live, log=log))
             self.assertIn("changed (moved) ~dc_ddot:3", err.getvalue())
             self.assertIn("changed (speed -> red_light) ~dc_ddot:4", err.getvalue())
@@ -506,7 +537,7 @@ class Publishing(unittest.TestCase):
             self.assertEqual(ci.upload(moved, approved=digest, run=server(live, log=log)), ("dc_ddot", 10))
             self.assertIn('["dc_ddot:3", "dc_ddot:4"]', log[-1])   # the server checks the changed set
             moved[5]["lat"] += 0.0001                              # 11 m: one more, another set
-            with self.assertRaisesRegex(ci.ImportFailed, "removes and changes set"):
+            with self.assertRaisesRegex(ci.ImportFailed, "this run.s cameras have approval"):
                 ci.upload(moved, approved=digest, run=server(live))
         self.assertNotEqual(fake_digest(["dc_ddot:3"]), fake_digest([], ["dc_ddot:3"]))
         self.assertEqual(fake_digest(["a", "b"]), fake_digest(["b", "a"], []))
@@ -517,7 +548,7 @@ class Publishing(unittest.TestCase):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch("sys.stderr", err):
             ci.upload([row(1, 38.9, -77.0, name="14th St NW & K St")], plan=True, run=server(live))
         self.assertIn("1 renamed", err.getvalue())
-        self.assertIn("renamed dc_ddot:1: '14th St NW' -> '14th St NW & K St'", err.getvalue())
+        self.assertIn("renamed =dc_ddot:1", err.getvalue())         # the database's line (SQL suite)
 
     def test_repeated_ids_refused_before_the_merge(self):
         a, b = row(1, 38.9, -77.0, name="14th St NW"), row(1, 38.9001, -77.0, name="14th St NW")   # 11 m
@@ -750,6 +781,8 @@ class Secrets(unittest.TestCase):
             calls.append(sql)
             if "stage" in sql:
                 raise ci.ImportFailed("ERROR: rows of another source or without id")
+            if "changes" in sql:
+                return json.dumps({"added": [], "changed": [], "renamed": []})
             return json.dumps(SERVER_NOW) if "now()" in sql else "[]"
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             with self.assertRaises(ci.ImportFailed):

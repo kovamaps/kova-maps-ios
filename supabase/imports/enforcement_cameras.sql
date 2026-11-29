@@ -16,7 +16,8 @@ create table if not exists public.enforcement_cameras (
   updated_at timestamptz not null default now()
 );
 create index if not exists enforcement_cameras_lat_lon on public.enforcement_cameras (lat, lon);
--- RLS on with no policies: the table is read only through the function below.
+-- RLS on with no policies: anon and authenticated read it only through the function below
+-- (service_role, Supabase's server-side key, bypasses RLS here as on every table).
 alter table public.enforcement_cameras enable row level security;
 
 create or replace function public.cameras_in_box(p_south double precision, p_west double precision,
