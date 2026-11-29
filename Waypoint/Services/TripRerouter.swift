@@ -67,6 +67,8 @@ final class TripRerouter {
     /// Longest a route request may take before it counts as failed: the car is moving on.
     nonisolated static let fetchTimeout: TimeInterval = 10
     @ObservationIgnored private weak var owner: NavigationViewModel?
+    /// The request under way, if any (a queued one runs from inside it when it is done).
+    @ObservationIgnored private var runTask: Task<Void, Never>?
 
     init(navigation: NavigationViewModel) { owner = navigation }
 
@@ -146,7 +148,7 @@ final class TripRerouter {
             avoidTolls: defaults.bool(forKey: Preferences.avoidTollsKey),
             avoidHighways: defaults.bool(forKey: Preferences.avoidHighwaysKey),
             avoidFerries: avoidsFerries(), blocked: blocked())
-        Task { [weak self] in
+        runTask = Task { [weak self] in
             guard let self else { return }
             let started = self.owner?.clock() ?? Date()
             let route = await Self.withTimeout(Self.fetchTimeout) { await self.fetch(request) }
@@ -255,7 +257,10 @@ final class TripRerouter {
 
     /// The fetch's answer, or nil once `seconds` pass without one. The fetch is cancelled then;
     /// a provider that ignores cancellation finishes in the background and is not waited for.
-    static func withTimeout(_ seconds: TimeInterval, _ work: @escaping @MainActor () async -> RouteOption?) async -> RouteOption? {
+    /// `sleep` waits out the timeout; tests pass their own, so nothing waits in real time.
+    static func withTimeout(_ seconds: TimeInterval,
+                            sleep: @escaping @MainActor (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
+                            _ work: @escaping @MainActor () async -> RouteOption?) async -> RouteOption? {
         let gate = TimeoutGate()
         let answer = await withCheckedContinuation { (continuation: CheckedContinuation<TimeoutGate.Answer, Never>) in
             MainActor.assumeIsolated {
@@ -265,7 +270,7 @@ final class TripRerouter {
                     gate.finish(TimeoutGate.Answer(route: route))
                 }
                 gate.timer = Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(seconds))
+                    await sleep(seconds)
                     guard !Task.isCancelled else { return }
                     gate.work?.cancel()
                     gate.finish(TimeoutGate.Answer(route: nil))
@@ -314,3 +319,15 @@ final class TripRerouter {
         return options?.first
     }
 }
+
+#if DEBUG
+extension TripRerouter {
+    /// For tests only: until the request under way (and any it queued) has finished.
+    func finished() async {
+        while let task = runTask {
+            await task.value
+            if runTask == task { return }
+        }
+    }
+}
+#endif
