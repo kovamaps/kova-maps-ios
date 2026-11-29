@@ -351,6 +351,8 @@ def extract_name(src):
 
 
 def build(out, sources, now=None):
+    if os.path.exists(out) and not os.path.isdir(out):
+        sys.exit(f"{out} is a file, not a directory: build into a new directory")
     if os.path.exists(out) and visible(out):
         sys.exit(f"{out} is not empty: build into a new directory, so nothing from an old build survives")
     names = [extract_name(s) for s in sources]
@@ -577,16 +579,31 @@ def published_as(body):
 RECORD = "lanes/v1/.published"   # which put of the manifest upload last made, to spot one put back by hand
 
 
-def put_manifest(s3, bucket, body):
+def put_manifest(s3, bucket, body, state):
     """Clears the record, puts the manifest, then records that put: its ETag and its server
     LastModified, so even a byte-identical put by hand (a new LastModified) is told apart. The
     record is cleared first and the run stops if that fails, so a stale record can never vouch
     for a manifest; a crash after the put leaves it cleared, which reads as put back by hand,
-    the safe side."""
+    the safe side.
+
+    The put is conditional on the manifest this run read (If-Match its ETag, or If-None-Match
+    when there was none), so a writer that skipped the lock is never overwritten unseen; and the
+    manifest's head must then show the ETag the put returned, or the run stops before recording
+    it. state["etag"] follows the manifest this run last read or put."""
     s3.put_object(Bucket=bucket, Key=RECORD, Body=b"{}", ContentType="application/json", CacheControl="no-store")
-    s3.put_object(Bucket=bucket, Key="lanes/v1/manifest.json", Body=body, ContentType="application/json",
-                  CacheControl="public, max-age=3600")
+    cond = {"IfMatch": state["etag"]} if state["etag"] else {"IfNoneMatch": "*"}
+    try:
+        put = s3.put_object(Bucket=bucket, Key="lanes/v1/manifest.json", Body=body, ContentType="application/json",
+                            CacheControl="public, max-age=3600", **cond)
+    except Exception as e:
+        if error_code(e) not in REFUSED: raise
+        sys.exit("the live manifest changed since this run read it (a writer outside upload's lock); this build "
+                 "was not made live. Check what is live, then run upload again.")
     h = s3.head_object(Bucket=bucket, Key="lanes/v1/manifest.json")
+    if h["ETag"] != put["ETag"]:
+        sys.exit(f"the manifest in the bucket (ETag {h['ETag']}) is not the one just put ({put['ETag']}): another "
+                 f"writer put one straight after. Its put is not recorded; check what is live, then run upload again.")
+    state["etag"] = h["ETag"]
     modified = stamp_of(h["LastModified"].astimezone(datetime.timezone.utc))
     s3.put_object(Bucket=bucket, Key=RECORD, ContentType="application/json", CacheControl="no-store",
                   Body=json.dumps({"etag": h["ETag"], "modified": modified}).encode())
@@ -732,12 +749,12 @@ def as_landed(manifest, switched):
 
 
 def read_live(s3, bucket):
-    """(live manifest or None, floor). The floor is set when the live manifest is not the very
+    """(live manifest or None, floor, its ETag or None). The floor is set when the live manifest is not the very
     put upload last made (by ETag and LastModified): put back by hand, its `retired` times may
     predate builds that were live since, so none counts as earlier than its put."""
     raw, got = read_object(s3, bucket, "lanes/v1/manifest.json")
     live = check_live(raw)
-    if not live: return None, None
+    if not live: return None, None, (got or {}).get("ETag")
     modified = stamp_of(got["LastModified"].astimezone(datetime.timezone.utc))
     record, _ = read_object(s3, bucket, RECORD)
     try: last = json.loads(record) if record else {}
@@ -747,7 +764,7 @@ def read_live(s3, bucket):
             or last.get("modified") != modified:
         floor = modified
         print("note: the live manifest is not the one upload last put; its history is not trusted", flush=True)
-    return as_landed(live, modified), floor
+    return as_landed(live, modified), floor, got.get("ETag")
 
 
 def resolve_claim(s3, bucket, gen, fp):
@@ -771,7 +788,7 @@ def resolve_claim(s3, bucket, gen, fp):
         reserve(s3, bucket, gen, fp)
 
 
-def repair_live(out, manifest, gen, digests, live, floor, prune, s3, bucket, clock):
+def repair_live(out, manifest, gen, digests, live, floor, prune, s3, bucket, clock, state):
     """This build holds the id (the claim says so) and is live. Puts back any tile that is not
     there under its exact key with this build's bytes (a single-part put's ETag is its MD5), and
     the build's manifest if the live one says otherwise (put back or edited by hand). With prune,
@@ -793,13 +810,13 @@ def repair_live(out, manifest, gen, digests, live, floor, prune, s3, bucket, clo
     if differs or prune or floor:
         retired, body = with_history(manifest if differs else live, live["retired"], s3, bucket, clock, floor=floor)
         if differs or retired != live["retired"] or floor:
-            live = as_landed(published_as(body), put_manifest(s3, bucket, body))
+            live = as_landed(published_as(body), put_manifest(s3, bucket, body, state))
             print(("the live manifest did not match the build; put the build's back" if differs else
                    f"recorded {len(retired)} earlier generations in the live manifest"), flush=True)
     return live
 
 
-def publish_new(out, manifest, gen, digests, live, floor, s3, bucket, clock):
+def publish_new(out, manifest, gen, digests, live, floor, s3, bucket, clock, state):
     """Every tile, then the manifest that makes this build live; its times (`published`, and when
     the build it replaces stopped being live) are taken as it goes up. Returns the live manifest."""
     import time
@@ -809,7 +826,7 @@ def publish_new(out, manifest, gen, digests, live, floor, s3, bucket, clock):
     put_tiles(out, gen, digests, s3, bucket, digests)
     _, body = with_history(manifest, live["retired"] if live else [], s3, bucket, clock,
                            also=[live["generation"]] if live else [], floor=floor)
-    live = as_landed(published_as(body), put_manifest(s3, bucket, body))
+    live = as_landed(published_as(body), put_manifest(s3, bucket, body, state))
     print(f"{gen} live: {len(digests)} tiles and the manifest in {time.time() - t0:.0f}s", flush=True)
     return live
 
@@ -846,25 +863,44 @@ def release_lock(s3, bucket, token):
     if ours: s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": LOCK}]})
 
 
-def still_live(s3, bucket, gen):
-    """Stops before a prune if the live manifest is no longer the build this run left live: a
-    writer that skipped the lock (a manifest put back by hand mid-run) changed what is live, and
-    this run's history no longer says what readers hold."""
-    raw, _ = read_object(s3, bucket, "lanes/v1/manifest.json")
-    try: now_live = json.loads(raw).get("generation") if raw is not None else None
-    except (ValueError, AttributeError): now_live = None
-    if now_live != gen:
-        sys.exit(f"the live manifest changed during this run (it names {now_live}, not {gen}); nothing pruned. "
-                 f"Run upload again on the build that should be live.")
+def still_live(s3, bucket, etag):
+    """Stops a prune if the live manifest is no longer the one this run read or put (by ETag):
+    a writer that skipped the lock (a manifest put back by hand mid-run) changed what is live,
+    and this run's history no longer says what readers hold. Checked before every batch of
+    deletes."""
+    try: now = s3.head_object(Bucket=bucket, Key="lanes/v1/manifest.json").get("ETag")
+    except Exception as e:
+        if error_code(e) not in ("NoSuchKey", "404", "NotFound"): raise
+        now = None
+    if now != etag:
+        sys.exit("the live manifest changed during this run (a writer outside upload's lock); nothing more pruned. "
+                 "Check what is live, then run upload again on that build.")
 
 
-def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=None):
+def prune_dry_run(gen, s3, bucket, clock):
+    """What `upload --prune` of this build would delete, were it run now: the live manifest's
+    history completed from the bucket in memory, with the live build retired now unless it is
+    this one. Reads only: no lock, tile, manifest or record is written."""
+    live, floor, _ = read_live(s3, bucket)
+    t = clock()
+    gens = generations(s3, bucket)
+    if live is None:
+        print(f"no live manifest: a prune would record all {len(gens)} generations as retired now and delete nothing", flush=True)
+        return
+    retired = history(gen, live["retired"], gens, t, floor=floor)   # the live build, if not this one, gets now
+    prune_generations({"generation": gen, "retired": retired}, s3, bucket, t, dry_run=True)
+
+
+def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=None, dry_run=False):
     """Every tile of the build, then the manifest that makes it live, then with prune the
     generations retired over KEEP_DAYS ago. The build directory is never written to. Times are
     taken from `clock` when the manifest actually goes up."""
     clock = clock or ((lambda: now) if now else (lambda: datetime.datetime.now(datetime.timezone.utc)))
     manifest, gen, digests, fp = read_build(out)
     if s3 is None: s3, bucket = connect()
+    if dry_run:
+        if not prune: sys.exit("--dry-run lists what --prune would delete: pass both")
+        return prune_dry_run(gen, s3, bucket, clock)
     token = take_lock(s3, bucket, clock)
     try:
         locked_upload(out, prune, s3, bucket, rollback, clock, manifest, gen, digests, fp)
@@ -873,18 +909,18 @@ def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=Non
 
 
 def locked_upload(out, prune, s3, bucket, rollback, clock, manifest, gen, digests, fp):
-    live, floor = read_live(s3, bucket)
+    live, floor, etag = read_live(s3, bucket)
+    state = {"etag": etag}
     # Generation ids are build times, so they sort by age.
     if live and live["generation"] > gen and not rollback:
         sys.exit(f"the live build ({live['generation']}) is newer than {gen}; pass --rollback to go back to it")
     resolve_claim(s3, bucket, gen, fp)
     if live and live["generation"] == gen:
-        live = repair_live(out, manifest, gen, digests, live, floor, prune, s3, bucket, clock)
+        live = repair_live(out, manifest, gen, digests, live, floor, prune, s3, bucket, clock, state)
     else:
-        live = publish_new(out, manifest, gen, digests, live, floor, s3, bucket, clock)
+        live = publish_new(out, manifest, gen, digests, live, floor, s3, bucket, clock, state)
     if prune:
-        still_live(s3, bucket, live["generation"])
-        prune_generations(live, s3, bucket, clock())
+        prune_generations(live, s3, bucket, clock(), expect=state["etag"])
 
 
 def put_tiles(out, gen, tiles, s3, bucket, digests):
@@ -913,7 +949,7 @@ def put_tiles(out, gen, tiles, s3, bucket, digests):
         pool.shutdown(wait=True, cancel_futures=True)
 
 
-def prune_generations(live, s3, bucket, now):
+def prune_generations(live, s3, bucket, now, expect=None, dry_run=False):
     """Deletes the tiles of generations retired more than KEEP_DAYS ago: only keys inside a
     generation's folder (lanes/v1/<generation>/...), never a key that merely starts with its name.
     `live` has just been completed from the bucket and its times corrected to when it landed (see
@@ -934,8 +970,16 @@ def prune_generations(live, s3, bucket, now):
                 stale.append(o["Key"])
         if not page.get("IsTruncated"): break
         token = page["NextContinuationToken"]
+    if dry_run:
+        by_gen = {}
+        for k in stale: by_gen[k.split("/")[2]] = by_gen.get(k.split("/")[2], 0) + 1
+        for g, n in sorted(by_gen.items()):
+            print(f"would delete {n} files of {g} (retired {retired[g]})", flush=True)
+        print(f"dry run: {len(stale)} files of {len(by_gen)} generations would be pruned; nothing deleted", flush=True)
+        return
     failed = []
     for i in range(0, len(stale), 1000):
+        if expect is not None: still_live(s3, bucket, expect)
         r = s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": k} for k in stale[i:i + 1000]]})
         failed += r.get("Errors", [])
     print(f"pruned {len(stale) - len(failed)} tiles of old generations", flush=True)
@@ -978,11 +1022,13 @@ def main(argv):
     u.add_argument("out"); u.add_argument("--prune", action="store_true",
                                           help=f"delete generations retired over {KEEP_DAYS} days ago")
     u.add_argument("--rollback", action="store_true", help="allow replacing a newer live build with this older one")
+    u.add_argument("--dry-run", action="store_true",
+                   help="with --prune: list the generations the prune would delete, and write nothing")
     sub.add_parser("check-r2", help="check that the R2 bucket refuses a second conditional put (run once per bucket)")
     a = p.parse_args(argv[1:])
     if a.cmd == "build": build(a.out, a.extracts)
     elif a.cmd == "check-r2": check_r2()
-    else: upload(a.out, a.prune, rollback=a.rollback)
+    else: upload(a.out, a.prune, rollback=a.rollback, dry_run=a.dry_run)
 
 
 if __name__ == "__main__":

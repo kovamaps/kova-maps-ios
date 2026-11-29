@@ -70,9 +70,12 @@ This holds as long as:
   was retired days ago, and it would delete the live build's tiles. A run killed mid-way (power,
   `kill -9`) leaves the lock behind: delete the key once you are sure no upload is running. A
   run releases the lock only while it still holds its own token, so it never deletes one another
-  run took after a stale one was cleared. As a second guard against a writer that skips the lock
-  (a manifest put back by hand mid-run), a run reads the live manifest again just before
-  `--prune` and prunes nothing if it no longer names the build the run left live;
+  run took after a stale one was cleared. Against a writer that skips the lock (a manifest
+  put back by hand mid-run) the run follows the manifest's ETag. It switches the manifest only
+  if it is still the one the run read (`If-Match` on that ETag, or `If-None-Match: *` when
+  there was none). It stops if a `head_object` straight after the put shows any ETag but the
+  put's own. It checks the ETag again before every batch of prune deletes and stops, deleting
+  nothing more, if it changed;
 - R2 returns the same ETag and `LastModified` from `head_object` and `get_object`. This is
   checked only against the test stub so far. If it fails, every run reads the manifest as put
   back, prints a note, and pruning is held off: safe, but visible;
@@ -290,7 +293,8 @@ python supabase/imports/lanes_tile.py upload out --prune
 ```
 
 **`build`**
-- Writes only into a new directory, or one holding nothing but dotfiles. A refresh is a fresh
+- Writes only into a new directory, or one holding nothing but dotfiles (a path that is a file
+  is refused by name). A refresh is a fresh
   build, so a way deleted or untagged since last time is not carried over.
 - **Reads only read-only copies.** Every extract and boundary is first copied into a hidden
   `.staging-*` directory inside the build directory, and everything after (the boundary
@@ -416,7 +420,10 @@ conditional claim, and returns the same ETag and `LastModified` from `head_objec
      `--rollback` is given. This is checked before the id is claimed.
 3. Sends every tile under the build's generation.
 4. Sends the manifest last, with `retired` and `published` filled in as it goes up, through
-   the three record steps above. If a tile fails to upload, the queue stops, the manifest is not
+   the three record steps above. The put is conditional on the manifest the run read (see
+   above). If the bucket refuses it, the run stops without making the build live, its tiles
+   stay up, and the record stays cleared, so the next run treats the live manifest as put back.
+   If a tile fails to upload, the queue stops, the manifest is not
    sent, and the live build is untouched. Puts go in windows of 256, so a failure stops the run
    within its window.
 
@@ -435,6 +442,12 @@ missing if it appeared between the history being written and the listing, for ex
 another upload under way. The next upload or prune records it and ages it from then. So an
 interrupted upload is cleaned up two days after it is first recorded.
 
+`upload <dir> --prune --dry-run` lists what that prune would delete, each generation with its
+file count and recorded retirement, and writes nothing: no lock, tile, manifest or record. It
+completes the live manifest's history in memory as the real run would. If the build is not
+the live one, the live build counts as retired now, which no prune takes for two days. The
+real run can still differ if the bucket changes in between.
+
 Failed deletes are listed and the command exits with an error. Only keys under a generation
 folder (`lanes/v1/gYYYYMMDDTHHMMSSZ/`) are ever deleted: never the manifest, the claims, or
 anything else under `lanes/v1/`.
@@ -444,7 +457,7 @@ Geofabrik's US extracts are under `north-america/us/<state>/`. The older
 
 ## Tests
 
-`python -B -m pytest -p no:cacheprovider supabase/imports/test_lanes_tile.py` runs 229 tests,
+`python -B -m pytest -p no:cacheprovider supabase/imports/test_lanes_tile.py` runs 237 tests,
 leaving no cache files in the repo. `supabase/imports/testdata/new-york.poly` is Geofabrik's
 New York boundary as of 2026-11-21, the one this build used. Each of these mutations fails at
 least one test:
@@ -530,6 +543,11 @@ least one test:
 - reading an extract or boundary in place rather than from a staged copy, so one refreshed
   mid-build mixes two snapshots, or leaving the copies behind;
 - naming an extract's coverage file and source after its file name with `.osm.pbf` left on;
+- an unconditional manifest switch, taking any error on it for a refusal, not comparing the
+  head's ETag with the put's, or not following the new ETag after the put;
+- prune not checking the manifest's ETag before every batch of deletes;
+- a `--dry-run` that deletes, or runs without `--prune`;
+- building into a path that is a file without a clear error;
 - `check-r2` passing a bucket that takes the second conditional put without a refusal (whether
   or not it keeps the first bytes), or one that refuses it after writing it, or taking any other
   error (access denied) as a refusal;
@@ -566,7 +584,10 @@ The tests cover:
   stamp with a prune in the same run, and `check-r2` against buckets that honour the condition,
   ignore it, drop the second put silently, refuse it after writing it, or deny it; a rollback
   racing a publish (refused by the lock), a manifest switched mid-run by a writer without the
-  lock, a held, stale or unreadable lock, and an extract or boundary rewritten mid-build.
+  lock, a held, stale or unreadable lock, a manifest put by another writer mid-run (with or
+  without a manifest at the start), straight after this run's put, or between two batches of
+  prune deletes, a prune dry run checked against the real prune, and an extract or boundary
+  rewritten mid-build.
 
 ## Licence
 

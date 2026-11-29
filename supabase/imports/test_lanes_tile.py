@@ -549,9 +549,10 @@ class FakeS3:
     def head_object(self, Bucket, Key):
         if Key not in self.objects: raise Missing()
         return {"LastModified": self.objects[Key][1], "ETag": etag(self.objects[Key][0])}
-    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None):
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, IfMatch=None):
         if Key == self.fail_put: raise OSError("network")
         if IfNoneMatch == "*" and Key in self.objects: raise Taken()
+        if IfMatch is not None and (Key not in self.objects or etag(self.objects[Key][0]) != IfMatch): raise Taken()
         self.objects[Key] = (Body, self.clock); self.headers[Key] = (ContentType, CacheControl)
         if Key not in (lt.RECORD, lt.LOCK): self.order.append(Key)     # tests follow tiles and the manifest
         return {"ETag": etag(Body)}
@@ -1574,9 +1575,9 @@ def test_every_conditional_put_refusal_stops_the_run(tmp_path, code):
     class Refused(Exception):
         response = {"Error": {"Code": code}}
     class S3(FakeS3):
-        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, **kw):
             if IfNoneMatch and Key != lt.LOCK: raise Refused()
-            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch)
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch, **kw)
     out, _ = build(tmp_path, [fixture(tmp_path)])
     s3 = S3()
     with pytest.raises(SystemExit) as e:
@@ -1625,7 +1626,7 @@ def test_prune_takes_only_keys_inside_a_generation_folder():
 
 class Ignores(FakeS3):
     """A bucket that accepts If-None-Match: * but ignores it."""
-    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None):
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, **kw):
         return super().put_object(Bucket, Key, Body, ContentType, CacheControl)
 
 
@@ -1777,14 +1778,14 @@ def test_unicode_digits_never_pass_for_a_tile_column_or_row_on_disk(tmp_path):
 
 class Drops(FakeS3):
     """Takes a second conditional put without an error but keeps the first bytes."""
-    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None):
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, **kw):
         if Key in self.objects: return {"ETag": etag(Body)}
-        return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch)
+        return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch, **kw)
 
 
 class RefusesAfterWriting(FakeS3):
     """Refuses a second conditional put, but only after it has written it."""
-    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None):
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, **kw):
         there = Key in self.objects
         super().put_object(Bucket, Key, Body, ContentType, CacheControl)
         if there and IfNoneMatch == "*": raise Taken()
@@ -1792,9 +1793,9 @@ class RefusesAfterWriting(FakeS3):
 
 
 class DeniesTheSecond(FakeS3):
-    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None):
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, **kw):
         if Key in self.objects: raise Denied()
-        return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch)
+        return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch, **kw)
 
 
 @pytest.mark.parametrize("bucket", [Ignores, Drops, RefusesAfterWriting])
@@ -1819,8 +1820,8 @@ class Interleaved(FakeS3):
     """Runs `hook` once, right after a run's manifest switch is recorded: the moment between this
     run making its build live and its prune."""
     hook = None
-    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None):
-        r = super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch)
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, **kw):
+        r = super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch, **kw)
         if Key == lt.RECORD and Body != b"{}" and self.hook:
             hook, self.hook = self.hook, None
             hook()
@@ -1833,9 +1834,12 @@ def three_builds(tmp_path):
     o, _ = build(tmp_path, [fixture(tmp_path)], "o", now=days_ago(5))
     n, _ = build(tmp_path, [fixture(tmp_path)], "n", now=NOW)
     s3 = Interleaved()
+    s3.clock = days_ago(6)
     lt.upload(str(q), prune=False, s3=s3, bucket="b", now=days_ago(6))
     q_manifest = s3.objects["lanes/v1/manifest.json"][0]
+    s3.clock = days_ago(5)
     lt.upload(str(o), prune=False, s3=s3, bucket="b", now=days_ago(5))
+    s3.clock = NOW
     return q, mq, n, s3, q_manifest
 
 
@@ -1875,9 +1879,9 @@ def test_a_held_lock_stops_an_upload_before_it_reads_or_writes(tmp_path, code):
     class Refused(Exception):
         response = {"Error": {"Code": code}}
     class S3(FakeS3):
-        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, **kw):
             if Key == lt.LOCK and Key in self.objects: raise Refused()
-            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch)
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch, **kw)
     out, _ = build(tmp_path, [fixture(tmp_path)])
     held = json.dumps({"token": "theirs", "since": "2026-11-22T17:00:00Z"}).encode()
     s3 = S3({lt.LOCK: (held, NOW)})
@@ -1906,9 +1910,9 @@ def test_the_lock_is_released_when_a_run_fails_and_never_when_it_is_someone_else
 def test_an_error_taking_the_lock_that_is_not_a_refusal_is_raised(tmp_path):
     out, _ = build(tmp_path, [fixture(tmp_path)])
     class S3(FakeS3):
-        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, **kw):
             if Key == lt.LOCK: raise Denied()
-            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch)
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch, **kw)
     with pytest.raises(Denied):
         lt.upload(str(out), prune=False, s3=S3(), bucket="b", now=NOW)
 
@@ -1963,3 +1967,118 @@ def test_an_extract_named_without_latest_names_its_coverage_and_source_plainly(t
     out, m = build(tmp_path, [str(path)])
     assert (out / "coverage-plain.json").exists() and m["sources"][0]["name"] == "plain"
     assert m["sources"][0]["file"] == "plain.osm.pbf"
+
+
+class WriterMidRun(FakeS3):
+    """Another writer, outside the lock, puts its own manifest while this run sends its tiles."""
+    theirs = b""
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, **kw):
+        if self.theirs and "/14/" in Key:
+            self.objects["lanes/v1/manifest.json"], self.theirs = (self.theirs, self.clock), b""
+        return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch, **kw)
+
+
+@pytest.mark.parametrize("start", ["a live manifest", "no manifest"])
+def test_the_manifest_switch_is_conditional_on_the_manifest_this_run_read(tmp_path, start):
+    old, _ = build(tmp_path, [fixture(tmp_path)], "old", now=NOW - datetime.timedelta(hours=1))
+    new, _ = build(tmp_path, [fixture(tmp_path)], "new", now=NOW)
+    s3 = WriterMidRun()
+    if start == "a live manifest": lt.upload(str(old), prune=False, s3=s3, bucket="b", now=NOW)
+    theirs = live_manifest("g20261001T000000Z", "2026-10-01T00:00:00Z")
+    s3.theirs = theirs
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(new), prune=True, s3=s3, bucket="b", now=NOW)
+    assert "changed since this run read it" in str(e.value)
+    assert s3.objects["lanes/v1/manifest.json"][0] == theirs and s3.objects[lt.RECORD][0] == b"{}"
+    assert lt.LOCK not in s3.objects and s3.deleted == []
+
+
+class OverwrittenAtOnce(FakeS3):
+    """Another writer's manifest lands straight after this run's put, before its head."""
+    def head_object(self, Bucket, Key):
+        if Key == "lanes/v1/manifest.json":
+            self.objects[Key] = (live_manifest("g20261001T000000Z", "2026-10-01T00:00:00Z"), self.clock)
+        return super().head_object(Bucket, Key)
+
+
+def test_a_manifest_overwritten_straight_after_the_put_is_never_recorded(tmp_path):
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    s3 = OverwrittenAtOnce()
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert "is not the one just put" in str(e.value) and s3.objects[lt.RECORD][0] == b"{}"
+
+
+class SwitchedBetweenBatches(FakeS3):
+    """The live manifest is put back by hand after prune's first batch of deletes."""
+    swap = None
+    def delete_objects(self, Bucket, Delete):
+        r = super().delete_objects(Bucket, Delete)
+        if self.swap and Delete["Objects"][0]["Key"] != lt.LOCK:
+            self.objects["lanes/v1/manifest.json"], self.swap = (self.swap, self.clock), None
+        return r
+
+
+def test_prune_checks_the_live_manifest_again_before_every_batch_of_deletes(tmp_path):
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    s3 = SwitchedBetweenBatches()
+    s3.clock = days_ago(5)
+    lt.upload(str(out), prune=False, s3=s3, bucket="b", now=days_ago(5))
+    s3.objects.update({f"lanes/v1/g20261001T000000Z/14/1/{i}.json": (b"x", days_ago(52)) for i in range(1500)})
+    s3.clock = days_ago(4)
+    lt.upload(str(out), prune=True, s3=s3, bucket="b", now=days_ago(4))          # records it as retired
+    s3.clock = NOW
+    s3.swap = live_manifest("g20261001T000000Z", "2026-10-01T00:00:00Z")
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
+    assert "changed during this run" in str(e.value)
+    assert len(s3.deleted) == 1000 and lt.LOCK not in s3.objects
+
+
+def test_a_dry_run_lists_what_prune_would_delete_and_writes_nothing(tmp_path, capsys):
+    q, mq, n, s3, _ = three_builds(tmp_path)
+    s3.objects[f"lanes/v1/{mq['generation']}/14/1/2.json"] = (b"x", days_ago(6))
+    before = dict(s3.objects)
+    capsys.readouterr()
+    lt.upload(str(n), prune=True, s3=s3, bucket="b", now=NOW, dry_run=True)
+    said = capsys.readouterr().out
+    tiles = 1 + len(lt.from_runs(mq["populated"]))
+    assert f"would delete {tiles} files of {mq['generation']} (retired 2026-11-17T18:00:00Z)" in said
+    assert "dry run: " + f"{tiles} files of 1 generations would be pruned; nothing deleted" in said
+    assert "g20261117T180000Z" not in said                                  # o, live until now: kept
+    assert s3.objects == before and s3.deleted == []
+    lt.upload(str(n), prune=True, s3=s3, bucket="b", now=NOW)                # the real run agrees
+    assert sorted(set(k.split("/")[2] for k in s3.deleted)) == [mq["generation"]] and len(s3.deleted) == tiles
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(n), prune=False, s3=s3, bucket="b", now=NOW, dry_run=True)
+    assert "pass both" in str(e.value)
+    capsys.readouterr()
+    lt.upload(str(n), prune=True, s3=FakeS3(), bucket="b", now=NOW, dry_run=True)
+    assert "no live manifest" in capsys.readouterr().out
+
+
+def test_main_passes_dry_run(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(lt, "upload", lambda out, prune, **kw: seen.update(out=out, prune=prune, **kw))
+    lt.main(["lanes_tile.py", "upload", "d", "--prune", "--dry-run"])
+    assert seen == {"out": "d", "prune": True, "rollback": False, "dry_run": True}
+
+
+def test_build_into_a_file_is_refused_clearly(tmp_path):
+    f = tmp_path / "out"
+    f.write_text("x")
+    with pytest.raises(SystemExit) as e:
+        lt.build(str(f), [fixture(tmp_path)], now=NOW)
+    assert "is a file" in str(e.value)
+
+
+def test_an_error_on_the_manifest_put_that_is_not_a_refusal_is_raised(tmp_path):
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    class S3(FakeS3):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, **kw):
+            if Key == "lanes/v1/manifest.json": raise Denied()
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch, **kw)
+    s3 = S3()
+    with pytest.raises(Denied):
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert lt.LOCK not in s3.objects
