@@ -23,16 +23,16 @@ class GoogleCallRefused(val answer: GoogleCallGate.Answer) : IOException("Google
  *   `KOVA_ENABLE_GOOGLE=true` (local.properties or the environment). Development runs were most
  *   of November's bill;
  * - Tower's `google.enabled` is false (the remote kill switch);
- * - this phone has already made `google.daily_budget` billed data calls (searches, place cards)
- *   or bought `google.daily_photo_budget` photos from Google today;
- * - Google answered 429 (a Cloud Console quota is used up) within the last hour.
+ * - this phone has already made `google.daily_budget` billed data calls (searches, place cards),
+ *   twice that many autocomplete requests, or bought `google.daily_photo_budget` photos from
+ *   Google today;
+ * - Google said a quota is used up (429, or a 403 RESOURCE_EXHAUSTED) within the last hour.
  *
  * It sits on the shared OkHttp client, so it sees a request only when it really goes to the
  * network: a cached search or image never reaches it and is never counted or refused. A refused
  * request fails like a lost connection; search shows its error line and a photo its grey
- * placeholder. Autocomplete is gated but not counted (a session ending in a place card is billed
- * as that card), and so are photos from Kova's own photo cache, which bill Google at most once
- * per place for every phone together.
+ * placeholder. Photos from Kova's own photo cache have their own, larger allowance: they bill
+ * Google at most once per place and size for every phone together, under the server's limits.
  */
 class GoogleCallGate(
     private val store: Store,
@@ -46,6 +46,8 @@ class GoogleCallGate(
         var day: String
         var count: Int
         var dataCount: Int
+        var autocompleteCount: Int
+        var cachedPhotoCount: Int
         var pausedUntil: Long
     }
 
@@ -54,8 +56,17 @@ class GoogleCallGate(
         DATA,
         /** A photo bought from Google: counted against `daily_photo_budget`. */
         PHOTO,
-        /** Autocomplete and Kova's photo cache: gated, never counted. */
-        UNCOUNTED,
+        /**
+         * Autocomplete, counted against twice `daily_budget`. Free when its session ends in a
+         * place card; billed one by one when it doesn't, so a phone can't type without limit.
+         */
+        AUTOCOMPLETE,
+        /**
+         * A photo from Kova's shared photo cache. Counted against three times
+         * `daily_photo_budget` (a miss there buys from Google once for every phone), and not held
+         * back by Google's quota pause, since a hit never reaches Google.
+         */
+        CACHED_PHOTO,
     }
 
     enum class Answer { ALLOWED, OFF_IN_THIS_BUILD, SWITCHED_OFF, BUDGET_SPENT, QUOTA_PAUSED }
@@ -70,17 +81,22 @@ class GoogleCallGate(
         val blocks: Boolean get() = isRunningTests || ((isDebugBuild || isEmulator) && !forceEnabled)
 
         companion object {
-            fun current(isDebugBuild: Boolean, forceEnabled: Boolean) = Environment(
-                isRunningTests = isRunningTests(),
+            /**
+             * Robolectric reports itself in the fingerprint (JVM unit tests run the debug build
+             * too, which is off anyway). Firebase Test Lab, which runs Play's pre-launch report
+             * on real phones for every upload, counts as an emulator.
+             */
+            fun current(context: Context?, isDebugBuild: Boolean, forceEnabled: Boolean) = Environment(
+                isRunningTests = Build.FINGERPRINT == "robolectric",
                 isDebugBuild = isDebugBuild,
-                isEmulator = isEmulator(Build.FINGERPRINT, Build.MODEL, Build.HARDWARE, Build.PRODUCT, Build.MANUFACTURER),
+                isEmulator = isEmulator(Build.FINGERPRINT, Build.MODEL, Build.HARDWARE, Build.PRODUCT, Build.MANUFACTURER) ||
+                    context?.let(::isTestLab) == true,
                 forceEnabled = forceEnabled,
             )
 
-            /** JUnit is never on the app's own class path; Robolectric reports itself in the fingerprint. */
-            private fun isRunningTests(): Boolean =
-                runCatching { Class.forName("org.junit.Test"); true }.getOrDefault(false) ||
-                    Build.FINGERPRINT == "robolectric"
+            private fun isTestLab(context: Context): Boolean = runCatching {
+                android.provider.Settings.System.getString(context.contentResolver, "firebase.test.lab") == "true"
+            }.getOrDefault(false)
 
             /** The Android Studio emulator, Genymotion and similar; a few checks because vendors vary. */
             fun isEmulator(fingerprint: String?, model: String?, hardware: String?, product: String?, manufacturer: String?): Boolean {
@@ -105,32 +121,44 @@ class GoogleCallGate(
     /** How many billed searches and place cards this phone has made today. */
     val dataUsedToday: Int @Synchronized get() = if (store.day == today()) store.dataCount else 0
 
+    /** How many autocomplete requests this phone has made today. */
+    val autocompleteUsedToday: Int @Synchronized get() = if (store.day == today()) store.autocompleteCount else 0
+
+    /** How many photos this phone has had from Kova's photo cache today. */
+    val cachedPhotosUsedToday: Int @Synchronized get() = if (store.day == today()) store.cachedPhotoCount else 0
+
     /** Whether one more request of [kind] may go now, without counting it. */
     @Synchronized fun check(kind: Kind = Kind.PHOTO): Answer {
         if (environment.blocks) return Answer.OFF_IN_THIS_BUILD
         val config = limits()
         return when {
             !config.enabled -> Answer.SWITCHED_OFF
-            now() < store.pausedUntil -> Answer.QUOTA_PAUSED
+            kind != Kind.CACHED_PHOTO && now() < store.pausedUntil -> Answer.QUOTA_PAUSED
             kind == Kind.PHOTO && usedToday >= config.dailyPhotoBudget -> Answer.BUDGET_SPENT
             kind == Kind.DATA && dataUsedToday >= config.dailyBudget -> Answer.BUDGET_SPENT
+            kind == Kind.AUTOCOMPLETE && autocompleteUsedToday >= config.dailyBudget * AUTOCOMPLETE_FACTOR -> Answer.BUDGET_SPENT
+            kind == Kind.CACHED_PHOTO && cachedPhotosUsedToday >= config.dailyPhotoBudget * CACHED_PHOTO_FACTOR -> Answer.BUDGET_SPENT
             else -> Answer.ALLOWED
         }
     }
 
-    /** Whether Google may be asked for anything right now: for deciding whether to even build a request. */
-    val isOpen: Boolean get() = check(Kind.UNCOUNTED) == Answer.ALLOWED
+    /** Whether this build may ask Google at all right now: not off here, not switched off, not paused. */
+    val isOpen: Boolean @Synchronized get() = !environment.blocks && limits().enabled && now() >= store.pausedUntil
 
     /** Checks and, when allowed, counts one request of [kind] against today. */
     @Synchronized fun spend(kind: Kind = Kind.PHOTO): Answer {
         val answer = check(kind)
-        if (answer != Answer.ALLOWED || kind == Kind.UNCOUNTED) return answer
+        if (answer != Answer.ALLOWED) return answer
         val day = today()
         val photos = usedToday
         val data = dataUsedToday
+        val typed = autocompleteUsedToday
+        val cached = cachedPhotosUsedToday
         store.day = day
         store.count = photos + if (kind == Kind.PHOTO) 1 else 0
         store.dataCount = data + if (kind == Kind.DATA) 1 else 0
+        store.autocompleteCount = typed + if (kind == Kind.AUTOCOMPLETE) 1 else 0
+        store.cachedPhotoCount = cached + if (kind == Kind.CACHED_PHOTO) 1 else 0
         return answer
     }
 
@@ -147,7 +175,9 @@ class GoogleCallGate(
         if (answer != Answer.ALLOWED) throw GoogleCallRefused(answer)
         chain.proceed(request).also {
             // Our own photo cache answering 429 is its own limit, not a Cloud Console quota.
-            if (it.code == 429 && request.url.host == PLACES_HOST) reportQuotaExceeded()
+            if (request.url.host == PLACES_HOST && isQuotaError(it.code) { runCatching { it.peekBody(4_096).string() }.getOrDefault("") }) {
+                reportQuotaExceeded()
+            }
         }
     }
 
@@ -163,6 +193,12 @@ class GoogleCallGate(
         override var dataCount: Int
             get() = prefs.getInt("data_count", 0)
             set(value) = prefs.edit().putInt("data_count", value).apply()
+        override var autocompleteCount: Int
+            get() = prefs.getInt("autocomplete_count", 0)
+            set(value) = prefs.edit().putInt("autocomplete_count", value).apply()
+        override var cachedPhotoCount: Int
+            get() = prefs.getInt("cached_photo_count", 0)
+            set(value) = prefs.edit().putInt("cached_photo_count", value).apply()
         override var pausedUntil: Long
             get() = prefs.getLong("paused_until", 0)
             set(value) = prefs.edit().putLong("paused_until", value).apply()
@@ -177,16 +213,29 @@ class GoogleCallGate(
 
         const val PLACES_HOST = "places.googleapis.com"
 
+        /** Autocomplete may run to this many times `daily_budget`: it is typed a key at a time. */
+        const val AUTOCOMPLETE_FACTOR = 2
+
+        /** Photos from Kova's cache may run to this many times `daily_photo_budget`. */
+        const val CACHED_PHOTO_FACTOR = 3
+
+        /**
+         * A Cloud Console quota used up: 429, or the 403 RESOURCE_EXHAUSTED Google documents for
+         * photos. Any other 403 is a key or restriction problem, not a reason to pause.
+         */
+        fun isQuotaError(code: Int, body: () -> String): Boolean =
+            code == 429 || code == 403 && body().let { "RESOURCE_EXHAUSTED" in it || "quota" in it.lowercase() }
+
         /** `https://places.googleapis.com/v1/places/<id>/photos/<ref>/media`: the billed photo request. */
         fun isPhoto(url: HttpUrl): Boolean =
             url.host == PLACES_HOST && url.encodedPath.endsWith("/media") && "/photos/" in url.encodedPath
 
         /** What a request costs, or null when it is not one the gate looks at. */
         fun kindOf(url: HttpUrl): Kind? = when {
-            com.kovamaps.android.data.places.PlacePhotos.isCachedPhoto(url) -> Kind.UNCOUNTED
+            com.kovamaps.android.data.places.PlacePhotos.isCachedPhoto(url) -> Kind.CACHED_PHOTO
             url.host != PLACES_HOST -> null
             isPhoto(url) -> Kind.PHOTO
-            url.encodedPath.endsWith(":autocomplete") -> Kind.UNCOUNTED
+            url.encodedPath.endsWith(":autocomplete") -> Kind.AUTOCOMPLETE
             else -> Kind.DATA
         }
     }

@@ -41,12 +41,15 @@ data class RemoteConfig(
      * reads too. `enabled: false` stops every Google Places request (searches, place cards,
      * photos); [dailyBudget] is how many billed searches and place cards one phone may make in a
      * local day, and [dailyPhotoBudget] how many photos it may buy straight from Google. Photos
-     * from Kova's own photo cache are not counted. See `GoogleCallGate`.
+     * from Kova's own photo cache are not counted. [photoCache] (`"photo_cache": true`) turns on
+     * Kova's shared photo cache; it is off until Tower says so, so a build never depends on an
+     * endpoint that is not deployed yet. See `GoogleCallGate` and `PlacePhotos`.
      */
     data class GoogleSpend(
         val enabled: Boolean = true,
         val dailyPhotoBudget: Int = DEFAULT_DAILY_PHOTO_BUDGET,
         val dailyBudget: Int = DEFAULT_DAILY_BUDGET,
+        val photoCache: Boolean = false,
     ) {
         companion object {
             /** A day of normal browsing with photos on every visible card, once Kova's cache is in front. */
@@ -129,11 +132,6 @@ data class RemoteConfig(
         ANDROID_AUTO("android_auto", false),
         /** Toll points and NYC DOT's traffic cameras on a drive. They ask OpenStreetMap and NYC DOT, not our servers. */
         TOLL_TRAFFIC_CAMERAS("toll_traffic_cameras", false),
-        /**
-         * Place photos through Kova's shared photo cache (the `google` edge function's
-         * `/places/photo-cached`). Off: photos come straight from Google, under the photo budget.
-         */
-        PHOTO_CACHE("photo_cache", true),
     }
 
     /**
@@ -263,7 +261,13 @@ data class RemoteConfig(
                         config.copy(disabledFeatures = switches?.off ?: last.disabledFeatures)
                     }
                     "announcement" -> config.copy(globalAnnouncement = value?.let(::announcement) ?: last.globalAnnouncement.kept())
-                    "google" -> config.copy(googleSpend = value?.let(::googleSpend) ?: last.googleSpend.kept())
+                    "google" -> config.copy(
+                        googleSpend = value?.let(::googleSpend)
+                            // An explicit off is obeyed even when the rest of the row has a typo:
+                            // the kill switch must never depend on the budgets parsing.
+                            ?: value?.takeIf { it["enabled"].bool() == false }?.let { last.googleSpend.copy(enabled = false).kept() }
+                            ?: last.googleSpend.kept(),
+                    )
                     "platform_overrides" -> {
                         val own = value?.get(PLATFORM)
                         val entry = own as? JsonObject
@@ -321,7 +325,8 @@ data class RemoteConfig(
             val enabled = value["enabled"].let { if (it == null || it is JsonNull) true else it.bool() ?: return null }
             val photos = budget(value["daily_photo_budget"], GoogleSpend.DEFAULT_DAILY_PHOTO_BUDGET) ?: return null
             val data = budget(value["daily_budget"], GoogleSpend.DEFAULT_DAILY_BUDGET) ?: return null
-            return GoogleSpend(enabled, photos, data)
+            val photoCache = value["photo_cache"].let { if (it == null || it is JsonNull) false else it.bool() ?: return null }
+            return GoogleSpend(enabled, photos, data, photoCache)
         }
 
         /** Missing is [default]; there but not a whole number above zero is null (does not parse). */
@@ -400,6 +405,7 @@ data class RemoteConfig(
                     put("enabled", config.googleSpend.enabled)
                     put("daily_photo_budget", config.googleSpend.dailyPhotoBudget)
                     put("daily_budget", config.googleSpend.dailyBudget)
+                    put("photo_cache", config.googleSpend.photoCache)
                 })
             }
             config.platformOverride?.let { own ->

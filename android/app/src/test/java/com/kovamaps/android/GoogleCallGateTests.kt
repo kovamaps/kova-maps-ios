@@ -30,6 +30,8 @@ class GoogleCallGateTests {
         override var day = ""
         override var count = 0
         override var dataCount = 0
+        override var autocompleteCount = 0
+        override var cachedPhotoCount = 0
         override var pausedUntil = 0L
     }
 
@@ -86,6 +88,15 @@ class GoogleCallGateTests {
         assertEquals(Answer.ALLOWED, gate.spend())
     }
 
+    @Test fun googlesQuotaPauseLeavesKovasPhotoCacheAlone() {
+        val gate = gate()
+        gate.reportQuotaExceeded()
+        assertEquals(Answer.QUOTA_PAUSED, gate.check(GoogleCallGate.Kind.DATA))
+        assertEquals(Answer.QUOTA_PAUSED, gate.check(GoogleCallGate.Kind.AUTOCOMPLETE))
+        assertFalse(gate.isOpen)
+        assertEquals(Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.CACHED_PHOTO))
+    }
+
     @Test fun aQuotaErrorFromGoogleStopsPhotosForAnHour() {
         val gate = gate()
         gate.reportQuotaExceeded()
@@ -139,9 +150,13 @@ class GoogleCallGateTests {
         assertEquals(Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.DATA))
         assertEquals(Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.DATA))
         assertEquals(Answer.BUDGET_SPENT, gate.spend(GoogleCallGate.Kind.DATA))
-        // Photos are counted apart, and autocomplete and Kova's photo cache not at all.
+        // Photos are counted apart, autocomplete at twice the data budget, Kova's photo cache at three times the photo one.
         assertEquals(Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.PHOTO))
-        repeat(5) { assertEquals(Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.UNCOUNTED)) }
+        repeat(3) { assertEquals(Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.CACHED_PHOTO)) }
+        assertEquals(Answer.BUDGET_SPENT, gate.spend(GoogleCallGate.Kind.CACHED_PHOTO))
+        repeat(4) { assertEquals(Answer.ALLOWED, gate.spend(GoogleCallGate.Kind.AUTOCOMPLETE)) }
+        assertEquals(Answer.BUDGET_SPENT, gate.spend(GoogleCallGate.Kind.AUTOCOMPLETE))
+        assertEquals(4, gate.autocompleteUsedToday)
         assertEquals(2, gate.dataUsedToday)
         assertEquals(1, gate.usedToday)
         // Both start again at local midnight.
@@ -149,6 +164,7 @@ class GoogleCallGateTests {
         assertEquals(Answer.ALLOWED, gate().spend(GoogleCallGate.Kind.DATA))
         assertEquals(1, store.dataCount)
         assertEquals(0, store.count)
+        assertEquals(0, store.autocompleteCount)
         // Tower's switch stops every kind, cached photos included.
         spend = GoogleSpend(enabled = false)
         for (kind in GoogleCallGate.Kind.entries) assertEquals(Answer.SWITCHED_OFF, gate().spend(kind))
@@ -160,8 +176,8 @@ class GoogleCallGateTests {
         assertEquals(GoogleCallGate.Kind.DATA, kind("https://places.googleapis.com/v1/places:searchNearby"))
         assertEquals(GoogleCallGate.Kind.DATA, kind("https://places.googleapis.com/v1/places:searchText"))
         assertEquals(GoogleCallGate.Kind.DATA, kind("https://places.googleapis.com/v1/places/ChIJ1"))
-        assertEquals(GoogleCallGate.Kind.UNCOUNTED, kind("https://places.googleapis.com/v1/places:autocomplete"))
-        assertEquals(GoogleCallGate.Kind.UNCOUNTED, kind("https://abc.supabase.co/functions/v1/google/places/photo-cached?place=ChIJ1&w=400"))
+        assertEquals(GoogleCallGate.Kind.AUTOCOMPLETE, kind("https://places.googleapis.com/v1/places:autocomplete"))
+        assertEquals(GoogleCallGate.Kind.CACHED_PHOTO, kind("https://abc.supabase.co/functions/v1/google/places/photo-cached?place=ChIJ1&w=400"))
         for (other in listOf(
             "https://routes.googleapis.com/directions/v2:computeRoutes",
             "https://lh3.googleusercontent.com/places/AbC=s660",
@@ -228,6 +244,19 @@ class GoogleCallGateTests {
         assertTrue(store.pausedUntil > 0)
         status = 200
         assertThrows(GoogleCallRefused::class.java) { get("https://places.googleapis.com/v1/places:searchNearby") }
+        // Google's documented photo-quota 403 pauses too; a key problem (any other 403) does not.
+        store.pausedUntil = 0
+        status = 403
+        var body = """{"error":{"code":403,"status":"PERMISSION_DENIED","message":"Requests from this Android client application are blocked."}}"""
+        val c403 = OkHttpClient.Builder().addInterceptor(gate().interceptor).addInterceptor(Interceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(status).message("")
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }).build()
+        c403.newCall(Request.Builder().url(photo).build()).execute().close()
+        assertEquals(0L, store.pausedUntil)
+        body = """{"error":{"code":403,"status":"RESOURCE_EXHAUSTED","message":"Quota exceeded"}}"""
+        c403.newCall(Request.Builder().url(photo).build()).execute().close()
+        assertTrue(store.pausedUntil > 0)
         // A 429 from anything else (a route, Kova's photo cache) is not a Places quota.
         store.pausedUntil = 0
         status = 429
@@ -262,6 +291,18 @@ class GoogleCallGateTests {
             assertEquals(bad, GoogleSpend(), RemoteConfig.parse("""[{"key":"google","value":$bad}]""")!!.googleSpend)
         }
         assertEquals(good.googleSpend, RemoteConfig.parseReply("""[{"key":"google","value":"off"}]""", good)!!.config.googleSpend)
+        // An explicit off is obeyed even when a budget beside it is broken: the budgets stay as they were.
+        for (bad in listOf("""{"enabled":false,"daily_budget":0}""", """{"enabled":false,"daily_photo_budget":"lots"}""", """{"enabled":false,"photo_cache":"yes"}""")) {
+            assertEquals(bad, good.googleSpend.copy(enabled = false), RemoteConfig.parseReply("""[{"key":"google","value":$bad}]""", good)!!.config.googleSpend)
+        }
+    }
+
+    @Test fun kovasPhotoCacheIsOffUntilTowerTurnsItOn() {
+        assertFalse(GoogleSpend().photoCache)
+        assertFalse(RemoteConfig.parse("""[{"key":"google","value":{"enabled":true}}]""")!!.googleSpend.photoCache)
+        assertTrue(RemoteConfig.parse("""[{"key":"google","value":{"photo_cache":true}}]""")!!.googleSpend.photoCache)
+        val on = RemoteConfig(googleSpend = GoogleSpend(photoCache = true))
+        assertEquals(on, RemoteConfig.parse(RemoteConfig.encode(on)))
     }
 
     @Test fun theStoredCopyKeepsTheGoogleRow() {

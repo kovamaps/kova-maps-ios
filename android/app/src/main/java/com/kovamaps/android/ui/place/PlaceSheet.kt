@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -60,6 +61,11 @@ import com.kovamaps.android.ui.theme.KovaYellow
 
 /** How many of a place's photos its card shows, all loaded as it opens. */
 const val CARD_PHOTO_COUNT = 10
+
+/** The line credited under a place photo: its authors as Google names them, or null when it names none. */
+fun photoCredit(photo: Place.Photo): String? =
+    photo.authorAttributions.orEmpty().mapNotNull { it.displayName?.takeIf(String::isNotBlank) }.distinct()
+        .takeIf { it.isNotEmpty() }?.joinToString(", ")
 
 /** The photos a place card shows, each once: a repeated name would be asked for (and keyed) twice. */
 fun cardPhotos(place: Place): List<Place.Photo> = place.photos.orEmpty().distinctBy { it.name }.take(CARD_PHOTO_COUNT)
@@ -128,6 +134,14 @@ fun PlaceSheet(
                         val url = photoUrl(place, photo, 800)
                         Box(Modifier.size(220.dp, 160.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
                             if (url != null) AsyncImage(url, null, contentScale = ContentScale.Crop, modifier = Modifier.size(220.dp, 160.dp))
+                            // Google asks for each photo's author to be shown with it.
+                            photoCredit(photo)?.let { credit ->
+                                Text(
+                                    credit, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.align(Alignment.BottomStart).fillMaxWidth()
+                                        .background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
                         }
                     }
                 }

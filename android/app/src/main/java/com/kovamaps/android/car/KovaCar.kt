@@ -249,7 +249,7 @@ class SearchScreen(carContext: CarContext, private val renderer: CarMapRenderer)
     private var results: List<Place> = emptyList()
     private var loading = false
     // Each search is a billed Google request: search once typing pauses, not on every key.
-    private val typing = TypingSearch(lifecycleScope) { text -> run(text) }
+    private val typing = TypingSearch(lifecycleScope, onIdle = { loading = false; invalidate() }) { text -> run(text) }
 
     override fun onGetTemplate(): Template {
         val list = ItemList.Builder().also { b ->
@@ -262,61 +262,77 @@ class SearchScreen(carContext: CarContext, private val renderer: CarMapRenderer)
         }).setHeaderAction(Action.BACK).setShowKeyboardByDefault(true).setItemList(list).setLoading(false).build()
     }
 
-    private suspend fun run(text: String) {
+    /** True when the search came back; a failed one may be typed again and retried. */
+    private suspend fun run(text: String): Boolean {
         loading = true
         invalidate()
         val near = carContext.graph.location.lastKnown()?.toLatLng()
-        results = runCatching { carContext.graph.places.searchText(text, near, maxResults = 6) }
+        val found = runCatching { carContext.graph.places.searchText(text, near, maxResults = 6) }
             .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
-            .getOrDefault(emptyList())
+        results = found.getOrDefault(emptyList())
         loading = false
         invalidate()
+        return found.isSuccess
     }
 }
 
 /**
  * The car's search box. Typing searches only once the driver has paused for [pauseMs] with at
  * least [minChars] characters, and never twice in a row for the same text; Search on the
- * keyboard searches at once. A newer search cancels one still waiting or running.
+ * keyboard searches at once. A newer search cancels one still waiting or running; [onIdle] is
+ * called when one was cancelled and nothing replaced it (the box was cleared), so the screen
+ * stops showing "Searching…".
  */
 class TypingSearch(
     private val scope: kotlinx.coroutines.CoroutineScope,
     private val pauseMs: Long = PAUSE_MS,
     private val minChars: Int = 3,
-    private val search: suspend (String) -> Unit,
+    private val onIdle: () -> Unit = {},
+    /** True when the search came back; only then is the same text not searched again. */
+    private val search: suspend (String) -> Boolean,
 ) {
     private var job: Job? = null
     /** The text waiting or being searched for. */
     private var pending: String? = null
     /** The text whose search last finished: the results on screen. */
     private var last: String? = null
+    /** True while [pending] is still in its pause, not yet asked for. */
+    private var waiting = false
 
     fun typed(text: String) {
         val t = text.trim()
         if (t == pending && job?.isActive == true) return
-        job?.cancel()
-        pending = null
-        if (t.length < minChars || t == last) return
+        val stopped = cancel()
+        if (t.length < minChars || t == last) { if (stopped) onIdle(); return }
         start(t, pauseMs)
     }
 
     fun submitted(text: String) {
         val t = text.trim()
-        // Already on its way (at most a pause away): restarting could pay for it twice.
-        if (t == pending && job?.isActive == true) return
+        // Already asked for: restarting could pay for it twice. Still in its pause: go now.
+        if (t == pending && job?.isActive == true && !waiting) return
+        val stopped = cancel()
+        if (t.isEmpty()) { if (stopped) onIdle(); return }
+        start(t, 0)
+    }
+
+    /** Cancels what is waiting or running; true when there was something. */
+    private fun cancel(): Boolean {
+        val active = job?.isActive == true
         job?.cancel()
         pending = null
-        if (t.isEmpty()) return
-        start(t, 0)
+        waiting = false
+        return active
     }
 
     private fun start(t: String, wait: Long) {
         pending = t
+        waiting = wait > 0
         job = scope.launch {
             if (wait > 0) kotlinx.coroutines.delay(wait)
-            search(t)
-            // Only a search that finished stands for what is on screen; a cancelled one does not.
-            last = t
+            waiting = false
+            // Only a search that came back stands for what is on screen; a cancelled or failed one does not.
+            last = if (search(t)) t else null
             if (pending == t) pending = null
         }
     }

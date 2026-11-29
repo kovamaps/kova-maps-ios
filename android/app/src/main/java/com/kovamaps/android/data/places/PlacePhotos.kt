@@ -58,10 +58,14 @@ class PlacePhotos(
 
     /**
      * Goes before the Google gate on the app's client. Sends a cache request with the project's
-     * anon key; when the cache is unreachable or answers with a server error or "not found", the
-     * same photo is asked of Google instead. After [FAILURES_BEFORE_SKIP] failures in a row the
-     * cache is skipped for [SKIP_MS], so an endpoint that is down (or not yet deployed) costs one
-     * wasted round trip per photo for a few photos, not for every one.
+     * anon key, per kova-web `docs/photo-cache.md`:
+     * - 200 (or a redirect to one) with an image: shown, kept for as long as its own
+     *   `Cache-Control` says.
+     * - 404 (the place has no photos), 429 (the server's daily cap) or 503 (its kill switch):
+     *   the placeholder shows. Going around any of these to Google would defeat them.
+     * - unreachable, or another 5xx: an outage. The same photo is asked of Google instead, if the
+     *   screen knew its name, and after [FAILURES_BEFORE_SKIP] in a row the cache is skipped for
+     *   [SKIP_MS].
      */
     val interceptor = Interceptor { chain ->
         val request = chain.request()
@@ -83,7 +87,7 @@ class PlacePhotos(
         } catch (e: GoogleCallRefused) {
             throw e // switched off, or a debug build: Google directly would be refused too
         } catch (e: IOException) {
-            failed()
+            outage()
             return@Interceptor google()
         }
         val code = response.code
@@ -92,14 +96,13 @@ class PlacePhotos(
             failures = 0
             return@Interceptor response
         }
-        // A 429 is the cache's own limit: going around it to Google would defeat it.
-        if (code == 429) return@Interceptor response
+        if (code in ANSWERS) return@Interceptor response
         response.close()
-        failed()
+        if (code >= 500) outage() else failures = 0
         google()
     }
 
-    @Synchronized private fun failed() {
+    @Synchronized private fun outage() {
         failures += 1
         if (failures >= FAILURES_BEFORE_SKIP) {
             skipCacheUntil = now() + SKIP_MS
@@ -112,6 +115,8 @@ class PlacePhotos(
         const val FALLBACK_PARAM = "kova_photo"
         const val FAILURES_BEFORE_SKIP = 3
         const val SKIP_MS = 15 * 60_000L
+        /** The cache's own answers: no photos, its daily cap, its kill switch. Never gone around. */
+        val ANSWERS = setOf(404, 429, 503)
 
         /** The two sizes every photo is asked for at. Billing is per request, not per pixel. */
         fun bucket(widthPx: Int): Int = if (widthPx <= 400) 400 else 800

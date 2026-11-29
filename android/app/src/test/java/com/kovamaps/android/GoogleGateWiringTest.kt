@@ -1,0 +1,48 @@
+package com.kovamaps.android
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.kovamaps.android.data.AppGraph
+import com.kovamaps.android.data.net.GoogleCallGate
+import com.kovamaps.android.data.net.GoogleCallRefused
+import okhttp3.Request
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * The app's real graph and HTTP client, not a stand-in: in a test run (and a debug build, and on
+ * an emulator) no Google Places request, and no request to Kova's photo cache, leaves the phone.
+ * Every request here is refused before any connection is made.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class GoogleGateWiringTest {
+    private val graph = AppGraph(ApplicationProvider.getApplicationContext<Context>())
+
+    @Test fun theAppsOwnClientRefusesGoogleInATestRun() {
+        assertFalse(graph.googleGate.isOpen)
+        assertEquals(GoogleCallGate.Answer.OFF_IN_THIS_BUILD, graph.googleGate.check(GoogleCallGate.Kind.DATA))
+        for (url in listOf(
+            "https://places.googleapis.com/v1/places:searchNearby",
+            "https://places.googleapis.com/v1/places:autocomplete",
+            "https://places.googleapis.com/v1/places/ChIJ1",
+            "https://places.googleapis.com/v1/places/ChIJ1/photos/AbC/media?maxWidthPx=400&key=k",
+            "https://abc.supabase.co/functions/v1/google/places/photo-cached?place=ChIJ1&w=400&kova_photo=places/ChIJ1/photos/AbC",
+        )) {
+            val e = assertThrows(url, GoogleCallRefused::class.java) { graph.http.client.newCall(Request.Builder().url(url).build()).execute() }
+            assertEquals(url, GoogleCallGate.Answer.OFF_IN_THIS_BUILD, e.answer)
+        }
+        // Nothing was counted against the phone's budgets.
+        assertEquals(0, graph.googleGate.usedToday + graph.googleGate.dataUsedToday + graph.googleGate.autocompleteUsedToday)
+    }
+
+    @Test fun thisProcessIsSeenAsATestRun() {
+        assertTrue(GoogleCallGate.Environment.current(ApplicationProvider.getApplicationContext(), isDebugBuild = false, forceEnabled = true).blocks)
+    }
+}

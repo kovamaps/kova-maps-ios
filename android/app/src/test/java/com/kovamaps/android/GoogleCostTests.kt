@@ -12,6 +12,7 @@ import com.kovamaps.android.data.places.PlacesService
 import com.kovamaps.android.data.remote.RemoteConfig.GoogleSpend
 import com.kovamaps.android.ui.map.MapViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -110,6 +111,47 @@ class GoogleCostTests {
         dir.deleteRecursively()
     }
 
+    @Test fun twoScreensAskingForTheSameSearchPayOnce() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val http = object : HttpFetcher {
+            var calls = 0
+            override suspend fun get(url: String, headers: Map<String, String>, timeoutMs: Long) = error("unused")
+            override suspend fun post(url: String, body: String, contentType: String, headers: Map<String, String>, timeoutMs: Long): String {
+                calls++; gate.await(); return twoPlaces
+            }
+        }
+        val places = PlacesService(http, "key")
+        val a = async { places.searchNearby(listOf("cafe"), here) }
+        val b = async { places.searchNearby(listOf("cafe"), here) }
+        testScheduler.runCurrent()
+        gate.complete(Unit)
+        assertEquals(a.await(), b.await())
+        assertEquals(1, http.calls)
+    }
+
+    @Test fun aLookupAroundOnePinIsNotAnsweredForAnotherPinNearby() = runTest {
+        val http = StubFetcher { twoPlaces }
+        val places = PlacesService(http, "key")
+        // 330 m apart: one ~1 km cell for an area search, two cells for a 250 m lookup.
+        val a = LatLng(40.7480, -73.9860)
+        val b = LatLng(40.7480, -73.9899)
+        places.searchText("Joe's", a, radiusMeters = 250.0, maxResults = 1)
+        places.searchText("Joe's", b, radiusMeters = 250.0, maxResults = 1)
+        assertEquals(2, http.calls.size)
+        places.searchNearby(listOf("cafe"), a)
+        places.searchNearby(listOf("cafe"), b)
+        assertEquals(3, http.calls.size)
+    }
+
+    @Test fun aPlacePickedFromAutocompleteEndsItsSession() = runTest {
+        val http = StubFetcher { """{"id":"A","displayName":{"text":"Alpha"}}""" }
+        val places = PlacesService(http, "key")
+        places.details("A", sessionToken = "tok 1")
+        assertEquals("https://places.googleapis.com/v1/places/A?sessionToken=tok+1", http.calls.single().first)
+        places.details("B")
+        assertEquals("https://places.googleapis.com/v1/places/B", http.calls.last().first)
+    }
+
     @Test fun aFailedSearchIsNotCached() = runTest {
         val dir = Files.createTempDirectory("places").toFile()
         val http = StubFetcher { throw IOException("offline") }
@@ -170,6 +212,8 @@ class GoogleCostTests {
         override var day = ""
         override var count = 0
         override var dataCount = 0
+        override var autocompleteCount = 0
+        override var cachedPhotoCount = 0
         override var pausedUntil = 0L
     }
 
@@ -196,7 +240,7 @@ class GoogleCostTests {
         var clock = 0L
         val placePhotos = PlacePhotos("https://abc.supabase.co", "anon", "mapskey", cacheAllowed = { true }, now = { clock })
         val sent = ArrayList<Request>()
-        var cacheCode = 404
+        var cacheCode = 500
         val c = client(placePhotos, gate, sent) { r -> if (PlacePhotos.isCachedPhoto(r.url)) reply(r, cacheCode, if (cacheCode == 200) "image/jpeg" else "application/json") else reply(r, 200) }
         fun get(id: String) = c.newCall(Request.Builder().url(placePhotos.lead(id, "places/$id/photos/p", 800)!!).build()).execute().use { it.code }
         assertEquals(200, get("A"))
@@ -204,7 +248,7 @@ class GoogleCostTests {
         assertEquals("/v1/places/A/photos/p/media", sent[1].url.encodedPath)
         assertEquals("800", sent[1].url.queryParameter("maxWidthPx"))
         assertEquals(1, store.count)
-        // After three failures in a row the cache is skipped for a while: straight to Google.
+        // After three outages in a row the cache is skipped for a while: straight to Google.
         get("B"); get("C")
         sent.clear()
         get("D")
@@ -214,11 +258,20 @@ class GoogleCostTests {
         sent.clear()
         get("E")
         assertEquals(listOf("abc.supabase.co"), sent.map { it.url.host })
-        // The cache's own 429 is respected, not gone around.
-        cacheCode = 429
-        sent.clear()
-        assertEquals(429, get("F"))
-        assertEquals(1, sent.size)
+        // The cache's own answers (no photos, its daily cap, its kill switch) are respected, not
+        // gone around, and are no outage: the cache keeps being asked.
+        for (answer in listOf(404, 429, 503)) {
+            cacheCode = answer
+            repeat(4) { sent.clear(); assertEquals(answer, get("N$answer$it")); assertEquals(listOf("abc.supabase.co"), sent.map { it.url.host }) }
+        }
+        // A 200 that is not an image falls back for that photo without counting as an outage.
+        cacheCode = 200
+        val c2 = client(placePhotos, gate, sent) { r -> if (PlacePhotos.isCachedPhoto(r.url)) reply(r, 200, "text/html") else reply(r, 200) }
+        repeat(4) {
+            sent.clear()
+            c2.newCall(Request.Builder().url(placePhotos.lead("H$it", "places/H$it/photos/p", 400)!!).build()).execute().close()
+            assertEquals(listOf("abc.supabase.co", "places.googleapis.com"), sent.map { it.url.host })
+        }
         // Without a photo name (a directory row) there is no fallback: the row keeps its icon.
         cacheCode = 500
         assertThrows(IOException::class.java) { c.newCall(Request.Builder().url(placePhotos.lead("G", null, 400)!!).build()).execute() }
@@ -233,15 +286,17 @@ class GoogleCostTests {
         assertTrue(sent.isEmpty())
     }
 
-    @Test fun placePhotosAreKeptForThirtyDaysAndNothingElseIsTouched() {
+    @Test fun googlePhotosAreKeptOnThePhoneForABoundedTimeAndNothingElseIsTouched() {
         val noCache = mapOf("Cache-Control" to "private, max-age=0", "Pragma" to "no-cache", "Expires" to "0")
         // Google's photo answers with a redirect; the image comes from wherever it pointed.
         val image = Request.Builder().url("https://lh3.googleusercontent.com/places/AbC=s400").build()
-        for (asked in listOf(photos.lead("A", "places/A/photos/p1", 400)!!, photos.direct("places/A/photos/p1", 400)!!)) {
-            val h = PhotoCacheHeaders.rewrite(asked.toHttpUrl(), reply(image, 200, headers = noCache)).headers
-            assertEquals(asked, "public, max-age=${30L * 24 * 3600}", h["Cache-Control"])
-            assertNull(h["Pragma"]); assertNull(h["Expires"])
-        }
+        val direct = photos.direct("places/A/photos/p1", 400)!!
+        val h = PhotoCacheHeaders.rewrite(direct.toHttpUrl(), reply(image, 200, headers = noCache)).headers
+        assertEquals("public, max-age=${PhotoCacheHeaders.MAX_AGE_SECONDS}", h["Cache-Control"])
+        assertNull(h["Pragma"]); assertNull(h["Expires"])
+        // Kova's photo cache says how long its photo may be kept; that is left as it is.
+        val served = mapOf("Cache-Control" to "public, max-age=3600")
+        assertEquals("public, max-age=3600", PhotoCacheHeaders.rewrite(photos.lead("A", "places/A/photos/p1", 400)!!.toHttpUrl(), reply(image, 200, headers = served)).headers["Cache-Control"])
         val other = Request.Builder().url("https://tiles.kovamaps.com/lanes/v1/manifest.json").build()
         assertEquals("private, max-age=0", PhotoCacheHeaders.rewrite(other.url, reply(other, 200, headers = noCache)).headers["Cache-Control"])
         // An error page or a non-image is never kept.
@@ -256,7 +311,7 @@ class GoogleCostTests {
     @Test fun theCarSearchesWhenTypingPausesNotOnEveryKey() = runTest {
         val scope = TestScope(StandardTestDispatcher(testScheduler))
         val searched = ArrayList<String>()
-        val typing = TypingSearch(scope) { searched += it }
+        val typing = TypingSearch(scope) { searched += it; true }
         for (text in listOf("c", "co", "cof", "coff", "coffe", "coffee")) { typing.typed(text); scope.advanceTimeBy(150) }
         scope.advanceUntilIdle()
         assertEquals(listOf("coffee"), searched)
@@ -274,8 +329,44 @@ class GoogleCostTests {
         assertEquals(listOf("coffee", "pizza"), searched)
         scope.advanceUntilIdle()
         assertEquals(listOf("coffee", "pizza"), searched)
-        // Submitting what is already waiting doesn't start a second search.
-        typing.typed("tacos"); typing.submitted("tacos"); scope.advanceUntilIdle()
+        // Submitting what is still in its pause searches at once, and only once.
+        typing.typed("tacos"); typing.submitted("tacos"); scope.runCurrent()
         assertEquals(listOf("coffee", "pizza", "tacos"), searched)
+        scope.advanceUntilIdle()
+        assertEquals(listOf("coffee", "pizza", "tacos"), searched)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun aFailedCarSearchCanBeTypedAgain() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        val searched = ArrayList<String>()
+        var online = false
+        val typing = TypingSearch(scope) { searched += it; online }
+        typing.typed("coffee"); scope.advanceUntilIdle()
+        typing.typed("coffee "); scope.advanceUntilIdle()
+        assertEquals(listOf("coffee", "coffee"), searched)
+        online = true
+        typing.typed("coffee"); scope.advanceUntilIdle()
+        typing.typed("coffee"); scope.advanceUntilIdle()
+        assertEquals(listOf("coffee", "coffee", "coffee"), searched)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun clearingTheCarSearchBoxStopsTheSpinner() = runTest {
+        val scope = TestScope(StandardTestDispatcher(testScheduler))
+        var idle = 0
+        val searched = ArrayList<String>()
+        val typing = TypingSearch(scope, onIdle = { idle++ }) { searched += it; kotlinx.coroutines.delay(5_000); true }
+        typing.typed("coffee")
+        scope.advanceTimeBy(TypingSearch.PAUSE_MS + 100)
+        assertEquals(listOf("coffee"), searched)
+        // Still searching when the driver clears the box: the search stops and the screen hears of it.
+        typing.typed("co")
+        assertEquals(1, idle)
+        // Nothing waiting: clearing again says nothing.
+        typing.typed("")
+        assertEquals(1, idle)
+        scope.advanceUntilIdle()
+        assertEquals(listOf("coffee"), searched)
     }
 }

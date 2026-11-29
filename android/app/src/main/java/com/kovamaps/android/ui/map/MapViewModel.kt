@@ -428,10 +428,13 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun open(suggestion: PlacesService.Suggestion) {
+        // The pick ends the autocomplete session: its Details call carries the token, so the
+        // typing that led here is not billed request by request.
+        val session = sessionToken
         sessionToken = null
         _suggestions.value = emptyList()
         _query.value = suggestion.primaryText
-        openPlaceId(suggestion.placeId, Place(suggestion.placeId, Place.LocalizedText(suggestion.primaryText), formattedAddress = suggestion.secondaryText))
+        openPlaceId(suggestion.placeId, Place(suggestion.placeId, Place.LocalizedText(suggestion.primaryText), formattedAddress = suggestion.secondaryText), sessionToken = session)
     }
 
     fun open(place: Place) {
@@ -445,13 +448,13 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
     /** A reply that comes back after the person has moved on is dropped; see [PlaceLookupGuard]. */
     private val placeLookups = PlaceLookupGuard()
 
-    fun openPlaceId(placeId: String, placeholder: Place? = null, moveCamera: Boolean = true) {
+    fun openPlaceId(placeId: String, placeholder: Place? = null, moveCamera: Boolean = true, sessionToken: String? = null) {
         val token = placeLookups.begin()
         val atStart = _sheet.value
         placeholder?.let { _sheet.value = Sheet.PlaceDetail(it, loading = true); if (moveCamera) it.coordinate?.let { c -> _camera.tryEmit(CameraRequest.Center(c, 16f)) } }
         viewModelScope.launch {
             try {
-                val full = places.details(placeId)
+                val full = places.details(placeId, sessionToken)
                 if (placeLookups.accepts(token, placeholder?.id, atStart, _sheet.value)) showPlace(full, moveCamera = moveCamera)
             } catch (e: Exception) {
                 if (!placeLookups.accepts(token, placeholder?.id, atStart, _sheet.value)) return@launch
@@ -946,6 +949,11 @@ class MapViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun friendly(e: Throwable): String = when {
         e is com.kovamaps.android.data.places.PlacesNotConfigured || e is com.kovamaps.android.data.routes.RoutesNotConfigured -> "Add MAPS_API_KEY to android/local.properties to enable Google data"
+        e is com.kovamaps.android.data.net.GoogleCallRefused -> when (e.answer) {
+            com.kovamaps.android.data.net.GoogleCallGate.Answer.OFF_IN_THIS_BUILD -> "Google places are off in debug and emulator builds (set KOVA_ENABLE_GOOGLE=true)"
+            com.kovamaps.android.data.net.GoogleCallGate.Answer.BUDGET_SPENT -> "Place search is paused for today on this device"
+            else -> "Place search is paused right now. Try again later."
+        }
         e is com.kovamaps.android.data.net.HttpException && e.code == 403 -> "Google rejected the API key (403). Check the key's app and API restrictions."
         e is com.kovamaps.android.data.net.HttpException -> "Request failed (${e.code})"
         e is java.io.IOException -> "You're offline"

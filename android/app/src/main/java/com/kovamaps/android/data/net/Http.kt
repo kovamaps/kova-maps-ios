@@ -149,9 +149,11 @@ class Http(
 }
 
 /**
- * Place photos are kept in the image disk cache for [MAX_AGE_SECONDS] (30 days, the longest
- * Google's terms allow for Places content) and then fetched again. Google's own replies say
- * not to cache at all; the image loader reads this header instead (`respectCacheHeaders`).
+ * Place photos are kept in the image disk cache for at most [MAX_AGE_SECONDS] and then fetched
+ * again; the image loader reads this header (`respectCacheHeaders`). Google's own replies say
+ * not to cache, which would buy every photo again on every view. 30 days is the longest period
+ * Google's Places terms name for any cached content (coordinates); whether photo images may be
+ * kept that long is for the owner to confirm, and this one constant is the only place to change.
  */
 internal object PhotoCacheHeaders : Interceptor {
     const val MAX_AGE_SECONDS = 30L * 24 * 3600
@@ -161,7 +163,8 @@ internal object PhotoCacheHeaders : Interceptor {
 
     /** [asked] is the address the image was asked for, before any redirect. */
     fun rewrite(asked: okhttp3.HttpUrl, response: Response): Response {
-        val isPlacePhoto = GoogleCallGate.isPhoto(asked) || com.kovamaps.android.data.places.PlacePhotos.isCachedPhoto(asked)
+        // Only photos bought straight from Google. Kova's photo cache sends its own lifetime, which is kept.
+        val isPlacePhoto = GoogleCallGate.isPhoto(asked)
         if (!isPlacePhoto || !response.isSuccessful || response.body?.contentType()?.type != "image") return response
         return response.newBuilder()
             .header("Cache-Control", "public, max-age=$MAX_AGE_SECONDS")

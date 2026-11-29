@@ -38,7 +38,7 @@ class AppGraph(context: Context) {
     val googleGate by lazy {
         com.kovamaps.android.data.net.GoogleCallGate(
             com.kovamaps.android.data.net.GoogleCallGate.PrefsStore(context),
-            com.kovamaps.android.data.net.GoogleCallGate.Environment.current(BuildConfig.DEBUG, BuildConfig.KOVA_ENABLE_GOOGLE),
+            com.kovamaps.android.data.net.GoogleCallGate.Environment.current(context, BuildConfig.DEBUG, BuildConfig.KOVA_ENABLE_GOOGLE),
         )
     }
     val config = AppConfig(
@@ -51,7 +51,7 @@ class AppGraph(context: Context) {
     val placePhotos by lazy {
         com.kovamaps.android.data.places.PlacePhotos(
             SupabaseBackend.projectUrl(config.supabaseUrl), config.supabaseAnonKey, config.mapsApiKey,
-            cacheAllowed = { RemoteFlags.allows(RemoteConfig.Feature.PHOTO_CACHE) },
+            cacheAllowed = { RemoteFlags.config.googleSpend.photoCache },
         )
     }
     val http by lazy { Http(context, googleGate, placePhotos) }

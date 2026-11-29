@@ -24,9 +24,10 @@ class KovaApp : Application(), ImageLoaderFactory {
     /**
      * Coil shares the app's OkHttp client so Google photo requests carry the Android key headers
      * and pass the Google gate. Images are kept on disk ([PHOTO_DISK_CACHE_BYTES]) so a photo is
-     * bought once per phone, not once per screen or launch. Place photos carry a 30-day
-     * `Cache-Control` set on this phone (`PhotoCacheHeaders`, the longest Google's terms allow),
-     * which Coil honours: after that they are fetched again.
+     * bought once per phone, not once per screen or launch. Place photos carry a bounded
+     * `Cache-Control` set on this phone (`PhotoCacheHeaders`), which Coil honours: after that
+     * they are fetched again. (Before, they were kept with no limit at all.) The folder is
+     * Coil's default, so photos already on the phone are not orphaned.
      */
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
@@ -34,7 +35,7 @@ class KovaApp : Application(), ImageLoaderFactory {
             .crossfade(true)
             .diskCache {
                 DiskCache.Builder()
-                    .directory(cacheDir.resolve("photo_cache"))
+                    .directory(cacheDir.resolve("image_cache"))
                     .maxSizeBytes(PHOTO_DISK_CACHE_BYTES)
                     .build()
             }

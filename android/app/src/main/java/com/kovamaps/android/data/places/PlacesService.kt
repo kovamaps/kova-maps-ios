@@ -3,6 +3,10 @@ package com.kovamaps.android.data.places
 import com.kovamaps.android.data.model.LatLng
 import com.kovamaps.android.data.model.Place
 import com.kovamaps.android.data.net.HttpFetcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.Serializable
@@ -54,6 +58,8 @@ class PlacesService(
     private val detailsCache = ConcurrentHashMap<String, Pair<Long, Place>>()
     private val searchCache = ConcurrentHashMap<String, Pair<Long, List<Place>>>()
     private val searchDir: java.io.File? get() = cacheDir?.let { java.io.File(it, "search") }
+    /** One lock per search key: two screens asking for the same uncached search pay for it once. */
+    private val searchLocks = ConcurrentHashMap<String, Mutex>()
 
     private suspend fun postJson(url: String, body: String, headers: Map<String, String>): String =
         http.post(url, body, "application/json; charset=utf-8", headers)
@@ -114,8 +120,11 @@ class PlacesService(
         fields: ListFields = ListFields.PRO,
     ): List<Place> {
         if (!isConfigured) throw PlacesNotConfigured()
-        val key = "text|${query.lowercase().trim()}|${near?.rounded(2)}|${radiusMeters.toInt()}|$maxResults|$fields"
-        cachedSearch(key, TEXT_TTL)?.let { return it }
+        val key = "text|${query.lowercase().trim()}|${near?.rounded(gridDigits(radiusMeters))}|${radiusMeters.toInt()}|$maxResults|$fields"
+        return search(key, TEXT_TTL) { fetchText(query, near, radiusMeters, maxResults, fields) }
+    }
+
+    private suspend fun fetchText(query: String, near: LatLng?, radiusMeters: Double, maxResults: Int, fields: ListFields): List<Place> {
         val body = buildJsonObject {
             put("textQuery", query)
             put("maxResultCount", maxResults.coerceIn(1, 20))
@@ -133,9 +142,7 @@ class PlacesService(
             body.toString(),
             headers(fields.mask),
         )
-        val places = json.decodeFromString<PlacesResponse>(text).places.orEmpty()
-        storeSearch(key, places)
-        return places
+        return json.decodeFromString<PlacesResponse>(text).places.orEmpty()
     }
 
     suspend fun searchNearby(
@@ -147,8 +154,18 @@ class PlacesService(
         fields: ListFields = ListFields.PRO,
     ): List<Place> {
         if (!isConfigured) throw PlacesNotConfigured()
-        val key = "nearby|${includedTypes.joinToString(",")}|${near.rounded(2)}|${radiusMeters.toInt()}|$maxResults|$primaryTypesOnly|$fields"
-        cachedSearch(key, NEARBY_TTL)?.let { return it }
+        val key = "nearby|${includedTypes.joinToString(",")}|${near.rounded(gridDigits(radiusMeters))}|${radiusMeters.toInt()}|$maxResults|$primaryTypesOnly|$fields"
+        return search(key, NEARBY_TTL) { fetchNearby(includedTypes, near, radiusMeters, maxResults, primaryTypesOnly, fields) }
+    }
+
+    private suspend fun fetchNearby(
+        includedTypes: List<String>,
+        near: LatLng,
+        radiusMeters: Double,
+        maxResults: Int,
+        primaryTypesOnly: Boolean,
+        fields: ListFields,
+    ): List<Place> {
         val body = buildJsonObject {
             put(if (primaryTypesOnly) "includedPrimaryTypes" else "includedTypes", buildJsonArray { includedTypes.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
             put("maxResultCount", maxResults.coerceIn(1, 20))
@@ -165,12 +182,14 @@ class PlacesService(
             body.toString(),
             headers(fields.mask),
         )
-        val places = json.decodeFromString<PlacesResponse>(text).places.orEmpty()
-        storeSearch(key, places)
-        return places
+        return json.decodeFromString<PlacesResponse>(text).places.orEmpty()
     }
 
-    suspend fun details(placeId: String): Place {
+    /**
+     * [sessionToken] is the autocomplete session the place was picked from: sending it ends the
+     * session, so its autocomplete requests are not billed one by one.
+     */
+    suspend fun details(placeId: String, sessionToken: String? = null): Place {
         if (!isConfigured) throw PlacesNotConfigured()
         cached(detailsCache, placeId, SIX_HOURS)?.let { return it }
         val disk = cacheDir?.let { java.io.File(it, "place-" + placeId.replace(Regex("[^A-Za-z0-9_-]"), "_") + ".json") }
@@ -179,9 +198,11 @@ class PlacesService(
             runCatching { json.decodeFromString<Place>(f.readText()) }.getOrNull()?.let { detailsCache[placeId] = System.currentTimeMillis() to it; index(it); return it }
         }
         val text = try {
-            http.get("https://places.googleapis.com/v1/places/$placeId", headers(DETAIL_FIELDS))
+            val session = sessionToken?.let { "?sessionToken=" + java.net.URLEncoder.encode(it, "UTF-8") }.orEmpty()
+            http.get("https://places.googleapis.com/v1/places/$placeId$session", headers(DETAIL_FIELDS))
         } catch (e: java.io.IOException) {
-            disk?.takeIf { it.exists() }?.let { f -> runCatching { return json.decodeFromString<Place>(f.readText()) } }
+            // Offline, a copy up to 30 days old beats nothing; older ones are never shown.
+            disk?.takeIf { it.exists() && System.currentTimeMillis() - it.lastModified() < THIRTY_DAYS }?.let { f -> runCatching { return json.decodeFromString<Place>(f.readText()) } }
             throw e
         }
         val place = json.decodeFromString<Place>(text)
@@ -235,7 +256,19 @@ class PlacesService(
 
     // MARK: - Search cache
 
-    private fun cachedSearch(key: String, ttl: Long): List<Place>? {
+    private suspend fun search(key: String, ttl: Long, fetch: suspend () -> List<Place>): List<Place> {
+        cachedSearch(key, ttl)?.let { return it }
+        return searchLocks.getOrPut(key) { Mutex() }.withLock {
+            cachedSearch(key, ttl) ?: fetch().also { storeSearch(key, it) }
+        }
+    }
+
+    private suspend fun cachedSearch(key: String, ttl: Long): List<Place>? {
+        cached(searchCache, key, ttl)?.let { return it }
+        return withContext(Dispatchers.IO) { diskSearch(key, ttl) }
+    }
+
+    private fun diskSearch(key: String, ttl: Long): List<Place>? {
         cached(searchCache, key, ttl)?.let { return it }
         val file = searchFile(key) ?: return null
         if (!file.exists()) return null
@@ -246,13 +279,18 @@ class PlacesService(
         return places
     }
 
-    private fun storeSearch(key: String, places: List<Place>) {
+    private suspend fun storeSearch(key: String, places: List<Place>) {
         val at = now()
         searchCache[key] = at to places
         val file = searchFile(key) ?: return
+        withContext(Dispatchers.IO) { writeSearch(file, places, at) }
+    }
+
+    private fun writeSearch(file: java.io.File, places: List<Place>, at: Long) {
         runCatching {
             file.parentFile?.mkdirs()
-            val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+            // Its own temporary file, so two writers never truncate each other's copy.
+            val tmp = java.io.File.createTempFile(file.nameWithoutExtension, ".tmp", file.parentFile)
             tmp.writeText(json.encodeToString(places))
             tmp.setLastModified(at)
             if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
@@ -263,12 +301,16 @@ class PlacesService(
 
     /** Keeps the newest [MAX_SEARCH_FILES]; anything past the longest TTL is gone anyway. */
     private fun pruneSearchDir() {
+        searchDir?.listFiles { f -> f.name.endsWith(".tmp") && f.lastModified() < now() - 3_600_000L }?.forEach { it.delete() }
         val files = searchDir?.listFiles { f -> f.name.endsWith(".json") } ?: return
         val stale = now() - NEARBY_TTL
         files.filter { it.lastModified() < stale }.forEach { it.delete() }
         val left = files.filter { it.exists() }
         if (left.size > MAX_SEARCH_FILES) left.sortedBy { it.lastModified() }.take(left.size - MAX_SEARCH_FILES).forEach { it.delete() }
     }
+
+    /** About 1 km cells for area searches; about 110 m for a lookup around one pin. */
+    private fun gridDigits(radiusMeters: Double): Int = if (radiusMeters < 1_000) 3 else 2
 
     private fun searchFile(key: String): java.io.File? {
         val dir = searchDir ?: return null
@@ -316,10 +358,11 @@ class PlacesService(
 
     companion object {
         private const val SIX_HOURS = 6 * 3_600_000L
+        private const val THIRTY_DAYS = 30L * 24 * 3_600_000L
         /** Free-text results: what people type changes, and a result list goes stale faster. */
         const val TEXT_TTL = 2 * 3_600_000L
-        /** Shelves, categories and venue lists: the same few searches for an area all day. */
-        const val NEARBY_TTL = 12 * 3_600_000L
+        /** Shelves, categories and venue lists: the same few searches for an area; as long as a place card is kept. */
+        const val NEARBY_TTL = 6 * 3_600_000L
         private const val MAX_SEARCH_FILES = 200
 
         /** Nearby/Text Search Pro: no rating, count, price or hours (each of those makes a call Enterprise). */
