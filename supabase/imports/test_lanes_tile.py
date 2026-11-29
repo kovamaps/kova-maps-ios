@@ -553,7 +553,7 @@ class FakeS3:
         if Key == self.fail_put: raise OSError("network")
         if IfNoneMatch == "*" and Key in self.objects: raise Taken()
         self.objects[Key] = (Body, self.clock); self.headers[Key] = (ContentType, CacheControl)
-        if Key != lt.RECORD: self.order.append(Key)     # tests follow tiles and the manifest
+        if Key not in (lt.RECORD, lt.LOCK): self.order.append(Key)     # tests follow tiles and the manifest
         return {"ETag": etag(Body)}
     def list_objects_v2(self, Bucket, Prefix, ContinuationToken=None, Delimiter=None):
         keys = sorted(k for k in self.objects if k.startswith(Prefix))
@@ -574,7 +574,8 @@ class FakeS3:
         errors = []
         for o in Delete["Objects"]:
             if o["Key"] in self.fail_delete: errors.append({"Key": o["Key"], "Code": "AccessDenied"}); continue
-            self.deleted.append(o["Key"]); self.objects.pop(o["Key"])
+            if o["Key"] != lt.LOCK: self.deleted.append(o["Key"])
+            self.objects.pop(o["Key"])
         return {"Errors": errors} if errors else {}
     def generations(self):
         return sorted({k.split("/")[2] for k in self.objects if k.startswith("lanes/v1/g")})
@@ -1574,8 +1575,8 @@ def test_every_conditional_put_refusal_stops_the_run(tmp_path, code):
         response = {"Error": {"Code": code}}
     class S3(FakeS3):
         def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None):
-            if IfNoneMatch: raise Refused()
-            return super().put_object(Bucket, Key, Body, ContentType, CacheControl)
+            if IfNoneMatch and Key != lt.LOCK: raise Refused()
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch)
     out, _ = build(tmp_path, [fixture(tmp_path)])
     s3 = S3()
     with pytest.raises(SystemExit) as e:
@@ -1812,3 +1813,153 @@ def test_check_r2_raises_an_error_that_is_not_a_refusal():
     with pytest.raises(Denied):
         lt.check_r2(s3, "b")
     assert s3.objects == {}
+
+
+class Interleaved(FakeS3):
+    """Runs `hook` once, right after a run's manifest switch is recorded: the moment between this
+    run making its build live and its prune."""
+    hook = None
+    def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None):
+        r = super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch)
+        if Key == lt.RECORD and Body != b"{}" and self.hook:
+            hook, self.hook = self.hook, None
+            hook()
+        return r
+
+
+def three_builds(tmp_path):
+    """q live six days ago, replaced by o five days ago; n is the new build."""
+    q, mq = build(tmp_path, [fixture(tmp_path)], "q", now=days_ago(6))
+    o, _ = build(tmp_path, [fixture(tmp_path)], "o", now=days_ago(5))
+    n, _ = build(tmp_path, [fixture(tmp_path)], "n", now=NOW)
+    s3 = Interleaved()
+    lt.upload(str(q), prune=False, s3=s3, bucket="b", now=days_ago(6))
+    q_manifest = s3.objects["lanes/v1/manifest.json"][0]
+    lt.upload(str(o), prune=False, s3=s3, bucket="b", now=days_ago(5))
+    return q, mq, n, s3, q_manifest
+
+
+def test_a_rollback_racing_a_publish_is_stopped_by_the_lock_so_prune_never_takes_the_live_build(tmp_path):
+    """Publishing n with --prune while another run rolls back to q (retired five days ago): were
+    the rollback to land between n's switch and its prune, the prune would delete q's tiles with
+    q live. The lock refuses the rollback outright."""
+    q, mq, n, s3, _ = three_builds(tmp_path)
+    refused = []
+    def rollback():
+        with pytest.raises(SystemExit) as e:
+            lt.upload(str(q), prune=False, s3=s3, bucket="b", now=NOW, rollback=True)
+        refused.append(str(e.value))
+    s3.hook = rollback
+    lt.upload(str(n), prune=True, s3=s3, bucket="b", now=NOW)
+    assert refused and "another upload holds lanes/v1/.lock" in refused[0]
+    assert json.loads(s3.objects["lanes/v1/manifest.json"][0])["generation"] == "g20261122T180000Z"
+    assert lt.LOCK not in s3.objects                                      # released when the run ends
+    lt.upload(str(q), prune=False, s3=s3, bucket="b", now=NOW, rollback=True)   # and taken again after
+    assert json.loads(s3.objects["lanes/v1/manifest.json"][0])["generation"] == mq["generation"]
+
+
+def test_a_manifest_switched_mid_run_without_the_lock_stops_the_prune(tmp_path):
+    """A writer that skips the lock (q's manifest put back by hand) between n's switch and its
+    prune: the run sees the live manifest is not n's and prunes nothing, so q's tiles stay."""
+    q, mq, n, s3, q_manifest = three_builds(tmp_path)
+    def put_back(): s3.objects["lanes/v1/manifest.json"] = (q_manifest, NOW)
+    s3.hook = put_back
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(n), prune=True, s3=s3, bucket="b", now=NOW)
+    assert "changed during this run" in str(e.value) and s3.deleted == []
+    assert mq["generation"] in s3.generations() and lt.LOCK not in s3.objects
+
+
+@pytest.mark.parametrize("code", ["PreconditionFailed", "412", "ConditionalRequestConflict", "409"])
+def test_a_held_lock_stops_an_upload_before_it_reads_or_writes(tmp_path, code):
+    class Refused(Exception):
+        response = {"Error": {"Code": code}}
+    class S3(FakeS3):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None):
+            if Key == lt.LOCK and Key in self.objects: raise Refused()
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch)
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    held = json.dumps({"token": "theirs", "since": "2026-11-22T17:00:00Z"}).encode()
+    s3 = S3({lt.LOCK: (held, NOW)})
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
+    assert "since 2026-11-22T17:00:00Z" in str(e.value) and "delete that key" in str(e.value)
+    assert s3.order == [] and s3.objects == {lt.LOCK: (held, NOW)}         # theirs, untouched
+
+
+def test_the_lock_is_released_when_a_run_fails_and_never_when_it_is_someone_elses(tmp_path):
+    out, m = build(tmp_path, [fixture(tmp_path)])
+    s3 = FakeS3(fail_put=m["tiles"].format(x=tile_of(JUNCTION)[0], y=tile_of(JUNCTION)[1]))
+    with pytest.raises(OSError):
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert lt.LOCK not in s3.objects
+    s3 = FakeS3()
+    token = lt.take_lock(s3, "b", lambda: NOW)
+    s3.objects[lt.LOCK] = (json.dumps({"token": "another run's"}).encode(), NOW)   # deleted as stale, retaken
+    lt.release_lock(s3, "b", token)
+    assert lt.LOCK in s3.objects
+    s3.objects[lt.LOCK] = (b"<html>", NOW)          # unreadable: not provably this run's, so left
+    lt.release_lock(s3, "b", token)
+    assert lt.LOCK in s3.objects
+
+
+def test_an_error_taking_the_lock_that_is_not_a_refusal_is_raised(tmp_path):
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    class S3(FakeS3):
+        def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None):
+            if Key == lt.LOCK: raise Denied()
+            return super().put_object(Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch)
+    with pytest.raises(Denied):
+        lt.upload(str(out), prune=False, s3=S3(), bucket="b", now=NOW)
+
+
+def test_an_extract_refreshed_in_place_mid_build_cannot_mix_snapshots(tmp_path, monkeypatch):
+    """A new download written over the extract after it was hashed and before it was scanned:
+    the build scans its staged copy, so the manifest's hash is of the bytes scanned, and the
+    copies are gone afterwards."""
+    import hashlib
+    src = fixture(tmp_path)
+    real = lt.scan
+    def refreshed(path):
+        with open(src, "w") as f: f.write('<?xml version="1.0"?><osm version="0.6"></osm>')
+        return real(path)
+    monkeypatch.setattr(lt, "scan", refreshed)
+    out, m = build(tmp_path, [src])
+    assert m["sources"][0]["sha256"] == hashlib.sha256(OSM.encode()).hexdigest()
+    assert m["sources"][0]["file"] == "orlando-latest.osm" and m["tile_count"] > 0
+    assert sorted(os.listdir(out)) == ["coverage-orlando.json", "lanes"]
+
+
+def test_a_boundary_refreshed_in_place_mid_build_cannot_mix_snapshots(tmp_path, monkeypatch):
+    """The boundary rewritten after it was read: its recorded hash is of the copy that was read."""
+    import hashlib
+    src = fixture(tmp_path)
+    real = lt.read_poly
+    def refreshed(path):
+        rings = real(path)
+        (tmp_path / "orlando.poly").write_text(POLY.replace("-81.50", "-81.60"))
+        return rings
+    monkeypatch.setattr(lt, "read_poly", refreshed)
+    out, m = build(tmp_path, [src])
+    assert m["sources"][0]["boundary_sha256"] == hashlib.sha256(POLY.encode()).hexdigest()
+
+
+def test_the_staging_copies_are_removed_when_a_build_fails(tmp_path):
+    src = fixture(tmp_path)
+    (tmp_path / "orlando.poly").write_text("orlando\n1\n  -81.5 28.4\n")       # cut short
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit):
+        lt.build(str(out), [src], now=NOW)
+    assert os.listdir(out) == []
+    (tmp_path / "orlando.poly").write_text(POLY)
+    lt.build(str(out), [src], now=NOW)                                      # the same directory, rerun
+
+
+def test_an_extract_named_without_latest_names_its_coverage_and_source_plainly(tmp_path):
+    import osmium
+    path = tmp_path / "plain.osm.pbf"
+    w = osmium.SimpleWriter(str(path)); w.add_node(osmium.osm.mutable.Node(id=1, location=(-81.3, 28.5))); w.close()
+    (tmp_path / "plain.poly").write_text(POLY)
+    out, m = build(tmp_path, [str(path)])
+    assert (out / "coverage-plain.json").exists() and m["sources"][0]["name"] == "plain"
+    assert m["sources"][0]["file"] == "plain.osm.pbf"

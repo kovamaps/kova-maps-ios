@@ -33,7 +33,7 @@ bucket for good (a different build under the same id is refused), sends the tile
 
 Coverage, written to out/coverage-<extract>.json: drivable roads and how much carries lanes,
 by class; and traffic signal and motorway exit nodes near a tagged way's end (see the doc)."""
-import argparse, bisect, datetime, hashlib, json, math, os, re, sys
+import argparse, bisect, datetime, hashlib, json, math, os, re, shutil, sys, tempfile
 
 Z = 14
 N = 1 << Z
@@ -362,6 +362,28 @@ def build(out, sources, now=None):
         if not os.path.exists(poly):
             sys.exit(f"no boundary file {poly}: get it from Geofabrik beside the extract")
         polys.append(poly)
+    os.makedirs(out, exist_ok=True)
+    stage = tempfile.mkdtemp(prefix=".staging-", dir=out)   # a dotfile: ignored by upload and by a rerun's check
+    try:
+        _build(out, stage, sources, names, polys, now)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def stage_copy(src, stage):
+    """A read-only copy of src in the staging directory, under its own name (osmium reads the
+    format from it). Everything after reads only the copy, so an extract or boundary refreshed in
+    place mid-build (a new download over the old file) cannot mix two snapshots: the hash and
+    timestamp in the manifest are of the bytes scanned."""
+    dst = os.path.join(stage, os.path.basename(src))
+    shutil.copyfile(src, dst)
+    os.chmod(dst, 0o444)
+    return dst
+
+
+def _build(out, stage, sources, names, polys, now):
+    sources = [stage_copy(s, stage) for s in sources]
+    polys = [stage_copy(p, stage) for p in polys]
     rings = [read_poly(p) for p in polys]     # every boundary checked before minutes of scanning
     infos = [extract_info(src, poly) for src, poly in zip(sources, polys)]
     stamps = [i["timestamp"] for i in infos]
@@ -373,10 +395,8 @@ def build(out, sources, now=None):
                  f"which carry their replication timestamp, on the same day")
     now = now or datetime.datetime.now(datetime.timezone.utc)
     generation = "g" + now.strftime("%Y%m%dT%H%M%SZ")
-    os.makedirs(out, exist_ok=True)
     ways, covered, uncover, manifest = {}, {}, set(), {"format": 2, "generation": generation, "sources": []}
-    for src, poly, ring, info in zip(sources, polys, rings, infos):
-        name = os.path.basename(src).split("-latest")[0]
+    for src, name, ring, info in zip(sources, names, rings, infos):
         found, junctions, roads, skipped = scan(src)
         report = coverage(found, junctions, roads)
         report["skipped_incomplete_ways"] = skipped
@@ -794,6 +814,50 @@ def publish_new(out, manifest, gen, digests, live, floor, s3, bucket, clock):
     return live
 
 
+LOCK = "lanes/v1/.lock"   # held by the one upload allowed to touch the bucket at a time
+
+
+def take_lock(s3, bucket, clock):
+    """Claims the bucket for this run with a conditional put, so no two uploads ever interleave:
+    a rollback racing a publish could otherwise leave the other run's prune judging by a history
+    that no longer says which build is live, and delete the live build's tiles. Returns this
+    run's token."""
+    import uuid
+    token = uuid.uuid4().hex
+    try:
+        s3.put_object(Bucket=bucket, Key=LOCK, Body=json.dumps({"token": token, "since": stamp_of(clock())}).encode(),
+                      ContentType="application/json", CacheControl="no-store", IfNoneMatch="*")
+    except Exception as e:
+        if error_code(e) not in REFUSED: raise
+        held, _ = read_object(s3, bucket, LOCK)
+        try: since = json.loads(held).get("since")
+        except (TypeError, ValueError, AttributeError): since = None
+        sys.exit(f"another upload holds {LOCK} (since {since or 'an unknown time'}). Wait for it. If none is "
+                 f"running (a run killed mid-way), delete that key and run again.")
+    return token
+
+
+def release_lock(s3, bucket, token):
+    """Deletes the lock only if it is still this run's (someone may have deleted a lock they took
+    for stale and another run taken it since)."""
+    held, _ = read_object(s3, bucket, LOCK)
+    try: ours = held is not None and json.loads(held).get("token") == token
+    except (ValueError, AttributeError): ours = False
+    if ours: s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": LOCK}]})
+
+
+def still_live(s3, bucket, gen):
+    """Stops before a prune if the live manifest is no longer the build this run left live: a
+    writer that skipped the lock (a manifest put back by hand mid-run) changed what is live, and
+    this run's history no longer says what readers hold."""
+    raw, _ = read_object(s3, bucket, "lanes/v1/manifest.json")
+    try: now_live = json.loads(raw).get("generation") if raw is not None else None
+    except (ValueError, AttributeError): now_live = None
+    if now_live != gen:
+        sys.exit(f"the live manifest changed during this run (it names {now_live}, not {gen}); nothing pruned. "
+                 f"Run upload again on the build that should be live.")
+
+
 def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=None):
     """Every tile of the build, then the manifest that makes it live, then with prune the
     generations retired over KEEP_DAYS ago. The build directory is never written to. Times are
@@ -801,6 +865,14 @@ def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=Non
     clock = clock or ((lambda: now) if now else (lambda: datetime.datetime.now(datetime.timezone.utc)))
     manifest, gen, digests, fp = read_build(out)
     if s3 is None: s3, bucket = connect()
+    token = take_lock(s3, bucket, clock)
+    try:
+        locked_upload(out, prune, s3, bucket, rollback, clock, manifest, gen, digests, fp)
+    finally:
+        release_lock(s3, bucket, token)
+
+
+def locked_upload(out, prune, s3, bucket, rollback, clock, manifest, gen, digests, fp):
     live, floor = read_live(s3, bucket)
     # Generation ids are build times, so they sort by age.
     if live and live["generation"] > gen and not rollback:
@@ -810,7 +882,9 @@ def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=Non
         live = repair_live(out, manifest, gen, digests, live, floor, prune, s3, bucket, clock)
     else:
         live = publish_new(out, manifest, gen, digests, live, floor, s3, bucket, clock)
-    if prune: prune_generations(live, s3, bucket, clock())
+    if prune:
+        still_live(s3, bucket, live["generation"])
+        prune_generations(live, s3, bucket, clock())
 
 
 def put_tiles(out, gen, tiles, s3, bucket, digests):

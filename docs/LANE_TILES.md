@@ -62,9 +62,17 @@ This holds as long as:
 
 - no cache along the way keeps the manifest for more than two days (it is sent with
   `max-age=3600`);
-- one person uploads at a time. Two uploads interleaving could each record a history the
-  other overwrites, and one's prune could run against the other's half-written history. Nothing
-  locks the bucket. Only the claim on a generation id is atomic (see "Generation ids");
+- every writer goes through `upload`. Each run first takes a bucket-wide lock,
+  `lanes/v1/.lock`, with a conditional put (`If-None-Match: *`), and holds it until it ends,
+  failed or not. A second upload that finds it taken stops before reading or writing anything,
+  and says since when it has been held. Without it, a rollback landing between another run's
+  switch and its prune would leave that prune judging by a history in which the build now live
+  was retired days ago, and it would delete the live build's tiles. A run killed mid-way (power,
+  `kill -9`) leaves the lock behind: delete the key once you are sure no upload is running. A
+  run releases the lock only while it still holds its own token, so it never deletes one another
+  run took after a stale one was cleared. As a second guard against a writer that skips the lock
+  (a manifest put back by hand mid-run), a run reads the live manifest again just before
+  `--prune` and prunes nothing if it no longer names the build the run left live;
 - R2 returns the same ETag and `LastModified` from `head_object` and `get_object`. This is
   checked only against the test stub so far. If it fails, every run reads the manifest as put
   back, prints a note, and pruning is held off: safe, but visible;
@@ -122,7 +130,9 @@ boundary is in the extract, whole. The case that breaks the promise is a way wit
 nodes outside the boundary whose segment cuts across a concave corner. If it comes about 10 m
 inside the boundary (the 40 m margin less the 30 m reach), it can lie within 30 m of a junction
 in a covered tile without being in the extract. That needs a single long segment at a sharp
-bend in the boundary, so it is rare, but the margin does not rule it out.
+bend or a narrow part of the boundary (a bridge over a river border, say), so it is rare, but
+the margin does not rule it out. Such a tile then wrongly says "no lanes", and nothing reports
+it today: **a known gap.** If it shows up, widen the margin along water borders.
 
 An extract with any tagged way skipped for a missing node covers nothing at all. Such a way
 could run anywhere inside the boundary, so the extract is not taken as complete. Its tiles are
@@ -270,7 +280,7 @@ What the numbers show:
 ## Building and publishing
 
 ```sh
-pip install osmium 'boto3>=1.35'   # put_object's IfNoneMatch (conditional writes) came in 1.35
+pip install osmium 'boto3>=1.36'   # see "The R2 client" below
 G=https://download.geofabrik.de/north-america/us
 for s in new-york florida; do curl -LO $G/$s/$s-latest.osm.pbf -LO $G/$s/$s.poly; done
 python supabase/imports/lanes_tile.py build out new-york-latest.osm.pbf florida-latest.osm.pbf
@@ -282,6 +292,16 @@ python supabase/imports/lanes_tile.py upload out --prune
 **`build`**
 - Writes only into a new directory, or one holding nothing but dotfiles. A refresh is a fresh
   build, so a way deleted or untagged since last time is not carried over.
+- **Reads only read-only copies.** Every extract and boundary is first copied into a hidden
+  `.staging-*` directory inside the build directory, and everything after (the boundary
+  checks, the hashes and timestamps in the manifest, the scan) reads only those copies. So a
+  new download written over an extract or boundary mid-build cannot make the manifest describe
+  one snapshot while the tiles come from another. The copies are deleted when the build ends,
+  failed or not; they need as much free disk as the extracts themselves (about 1 GB for New York
+  and Florida).
+- An extract is named by its file name less `-latest` and `.osm.pbf` (`new-york-latest.osm.pbf`
+  and `new-york.osm.pbf` are both `new-york`). That name is the source's `name` in the
+  manifest, its `coverage-<name>.json`, and its boundary `<name>.poly`.
 - Each extract needs its Geofabrik boundary (`<state>.poly`) beside it. Every boundary is read
   before any extract is scanned. A boundary is refused if it:
   - is cut short (no final `END`, or a hole without its `END`);
@@ -333,15 +353,18 @@ are cached for a year, so no other build may ever serve different bytes under th
 `R2_BUCKET` from the environment. The client sends request checksums, and checks response
 ones, only where S3 requires them (`request_checksum_calculation` and
 `response_checksum_validation` set to `when_required`). boto3 1.36 began sending new default
-integrity headers on every put, which R2 did not accept at first; this keeps any boto3 from
-1.35 on sending what R2 takes.
+integrity headers on every put, which R2 did not accept at first. **boto3 1.36 is the
+minimum:** the two checksum settings came in with it (an older boto3 fails when connecting,
+before anything is read), and it has `put_object`'s `IfNoneMatch` and `IfMatch` (conditional
+writes), which the claim, the lock and the manifest switch rely on.
 
 **Before the first real upload**, against a scratch R2 bucket (`R2_BUCKET` names the bucket):
 1. Run `check-r2` once. It writes a throwaway key under `lanes/v1/` with `If-None-Match: *`,
    tries again with other bytes, and passes only if the second put is refused with a
    precondition error and the first bytes are still there. Then it deletes the key, pass or
    fail. A bucket that takes the second put, or refuses it after writing it, fails: claims would
-   not be atomic, so upload from one machine at a time. Any other error (access denied, a
+   not be atomic, and
+   neither would the bucket lock, so upload from one machine at a time. Any other error (access denied, a
    network error) is shown as is and proves nothing either way. Run it again on the real bucket
    before its first upload.
 2. Upload a build, upload it again (it should report every tile there), then upload with
@@ -349,9 +372,10 @@ integrity headers on every put, which R2 did not accept at first; this keeps any
 
 That checks what the tests can only check against a stub: that R2 refuses a second
 conditional claim, and returns the same ETag and `LastModified` from `head_object` and
-`get_object`. A boto3 too old for `IfNoneMatch` fails at the claim, before any tile is written.
+`get_object`.
 
 **`upload`**
+0. Takes the bucket lock (see above), and releases it when the run ends.
 1. Checks the build directory before sending anything, and stops on any difference:
    - the manifest is whole: `format` 2, its `tiles` pattern names its own generation,
      `covered` and `populated` are well-formed runs, there is at least one source and each has
@@ -420,7 +444,7 @@ Geofabrik's US extracts are under `north-america/us/<state>/`. The older
 
 ## Tests
 
-`python -B -m pytest -p no:cacheprovider supabase/imports/test_lanes_tile.py` runs 217 tests,
+`python -B -m pytest -p no:cacheprovider supabase/imports/test_lanes_tile.py` runs 229 tests,
 leaving no cache files in the repo. `supabase/imports/testdata/new-york.poly` is Geofabrik's
 New York boundary as of 2026-11-21, the one this build used. Each of these mutations fails at
 least one test:
@@ -499,6 +523,13 @@ least one test:
 - pruning a key that only starts with a generation's name rather than lying inside its folder;
 - re-putting a live manifest that differs from the build's only in description (file names,
   way counts);
+- no bucket lock, an unconditional one, taking any error on it for "held", never releasing it,
+  or releasing one that is not this run's, so a rollback racing a publish lets the publish's
+  prune delete the build the rollback made live;
+- pruning without first checking the live manifest still names this run's build;
+- reading an extract or boundary in place rather than from a staged copy, so one refreshed
+  mid-build mixes two snapshots, or leaving the copies behind;
+- naming an extract's coverage file and source after its file name with `.osm.pbf` left on;
 - `check-r2` passing a bucket that takes the second conditional put without a refusal (whether
   or not it keeps the first bytes), or one that refuses it after writing it, or taking any other
   error (access denied) as a refusal;
@@ -533,12 +564,11 @@ The tests cover:
   manifest switch (then a newer build, or a history rewrite), a damaged claim, every
   conditional-put refusal code, missing R2 settings, a manifest put landing two days after its
   stamp with a prune in the same run, and `check-r2` against buckets that honour the condition,
-  ignore it, drop the second put silently, refuse it after writing it, or deny it.
+  ignore it, drop the second put silently, refuse it after writing it, or deny it; a rollback
+  racing a publish (refused by the lock), a manifest switched mid-run by a writer without the
+  lock, a held, stale or unreadable lock, and an extract or boundary rewritten mid-build.
 
 ## Licence
 
 The data is OpenStreetMap, © OpenStreetMap contributors, under the ODbL. The app's attribution
 screen already credits OSM for lane guidance (`Views/Support/Attribution.swift`).
-
-## Known gap: segments that cross the boundary
-Geofabrik extracts hold only ways with a node inside the boundary. A long segment with both ends outside that cuts across a narrow part of the boundary (a bridge over a river border, say) can pass through a covered tile and still be missing from it, so that tile wrongly says "no lanes". Nothing reports this today; widen the edge buffer for water borders if it shows up.
