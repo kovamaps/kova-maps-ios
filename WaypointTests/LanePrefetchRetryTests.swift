@@ -4,8 +4,11 @@ import XCTest
 
 /// The OpenStreetMap prefetch for junctions ahead, against a fake network: a junction whose
 /// Overpass request found the slot busy is asked again on a later fix, while the junction
-/// being approached waits after a failed lookup, and with two junctions already queued.
-/// Every request goes to the stub; Mapbox and Overpass both fail, so nothing is cached.
+/// being approached waits after a failed lookup, and with two junctions already queued; and a
+/// live retry that is due keeps the slot even when the prefetch is scheduled first.
+/// Every request goes to the stub; Mapbox and Overpass both fail, so nothing is cached. The
+/// service runs on a clock of the test's own (its sleeps move that clock, not real time), and
+/// each step waits for the live load and the prefetch to finish rather than polling.
 @MainActor
 final class LanePrefetchRetryTests: XCTestCase {
     /// Open ocean, so no row the app stored for a real road can answer from disk.
@@ -33,21 +36,34 @@ final class LanePrefetchRetryTests: XCTestCase {
         return option
     }
 
-    private func service() -> (LaneGuidanceService, clock: () -> Void) {
+    /// The service's uptime, in seconds.
+    private final class Uptime { var now: TimeInterval = 1_000 }
+
+    /// The service on the stub network and a test clock; `advance` moves that clock five seconds.
+    private func service() -> (LaneGuidanceService, advance: () -> Void) {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FailingNetwork.self]
-        let lanes = LaneGuidanceService(session: URLSession(configuration: configuration))
-        var now: TimeInterval = 1_000
-        lanes.uptime = { now }
-        return (lanes, { now += 5 })
+        let uptime = Uptime()
+        let clock = LaneGuidanceService.Clock(now: { uptime.now }, sleep: { uptime.now += $0 })
+        let lanes = LaneGuidanceService(session: URLSession(configuration: configuration), clock: clock)
+        return (lanes, { uptime.now += 5 })
     }
 
     /// The trip's clock, in seconds from `base`: the fix being taken is the time now.
-    private final class Clock { var second = 0.0 }
+    private final class TripClock { var second = 0.0 }
 
-    /// Drives the car along the route to `east`, then asks the lane service once.
-    private func drive(_ navigation: NavigationViewModel, _ lanes: LaneGuidanceService, from start: Double, to east: Double,
-                       clock: Clock) async {
+    private func trip(_ r: RouteOption, to end: Double) -> (NavigationViewModel, TripClock) {
+        let navigation = NavigationViewModel()
+        navigation.coastsAutomatically = false
+        navigation.rerouter.fetch = { _ in nil }
+        let clock = TripClock()
+        navigation.clock = { [base] in base.addingTimeInterval(clock.second) }
+        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(end, 0))
+        return (navigation, clock)
+    }
+
+    /// Drives the car along the route to `east`, one fix a second.
+    private func move(_ navigation: NavigationViewModel, from start: Double, to east: Double, clock: TripClock) {
         var e = start
         while e <= east {
             navigation.update(with: CLLocation(coordinate: at(e, 0), altitude: 0, horizontalAccuracy: 5, verticalAccuracy: 5,
@@ -55,19 +71,20 @@ final class LanePrefetchRetryTests: XCTestCase {
             e += 15
             clock.second += 1
         }
+    }
+
+    /// Drives to `east`, then asks the lane service once and waits for the live load and the
+    /// prefetch it scheduled to finish.
+    private func drive(_ navigation: NavigationViewModel, _ lanes: LaneGuidanceService, from start: Double, to east: Double,
+                       clock: TripClock) async {
+        move(navigation, from: start, to: east, clock: clock)
         await lanes.refresh(for: navigation, course: 90)
+        await lanes.prefetchFinished()
     }
 
-    /// Until the prefetch has finished, or two seconds.
-    private func settle(_ lanes: LaneGuidanceService, until done: () -> Bool = { true }) async {
-        for _ in 0..<100 {
-            if !lanes.isPrefetching, done() { return }
-            try? await Task.sleep(for: .milliseconds(20))
-        }
-    }
-
-    private func overpassAsked(about coordinate: CLLocationCoordinate2D) -> Bool {
-        FailingNetwork.overpassBodies().contains { $0.contains("around:30,\(coordinate.latitude),\(coordinate.longitude)") }
+    /// How many Overpass requests asked about the junction at `coordinate`.
+    private func overpassRequests(about coordinate: CLLocationCoordinate2D) -> Int {
+        FailingNetwork.overpassBodies().filter { $0.contains("around:30,\(coordinate.latitude),\(coordinate.longitude)") }.count
     }
 
     /// The junction being approached fails (both sources down) and waits eight seconds; the one
@@ -76,25 +93,20 @@ final class LanePrefetchRetryTests: XCTestCase {
     func testPendingOSMPrefetchRunsWhileTheLiveLookupWaits() async {
         let r = route(length: 2_500, steps: [(0, "TURN_RIGHT"), (1_000, "TURN_LEFT"), (1_300, "TURN_RIGHT"), (2_500, nil)])
         let (lanes, advance) = service()
-        let navigation = NavigationViewModel()
-        navigation.coastsAutomatically = false
-        navigation.rerouter.fetch = { _ in nil }
-        let clock = Clock()
-        navigation.clock = { [base] in base.addingTimeInterval(clock.second) }
-        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(2_500, 0))
+        let (navigation, clock) = trip(r, to: 2_500)
+        let live = r.steps[1].startCoordinate!, ahead = r.steps[2].startCoordinate!
         await drive(navigation, lanes, from: 450, to: 600, clock: clock)
-        await settle(lanes) { lanes.pendingOSMPrefetchCount == 1 }
         XCTAssertEqual(FailingNetwork.overpassBodies().count, 1, "only the junction being approached asked OSM")
+        XCTAssertEqual(overpassRequests(about: live), 1)
         XCTAssertEqual(lanes.pendingOSMPrefetchCount, 1, "the junction ahead found the slot busy and waits")
-        let ahead = r.steps[2].startCoordinate!
-        XCTAssertFalse(overpassAsked(about: ahead))
+        XCTAssertEqual(overpassRequests(about: ahead), 0)
 
         advance()
         await drive(navigation, lanes, from: 615, to: 615, clock: clock)
-        await settle(lanes) { self.overpassAsked(about: ahead) }
-        XCTAssertTrue(overpassAsked(about: ahead), "retried while the live junction waits out its failure")
+        XCTAssertEqual(overpassRequests(about: ahead), 1, "retried while the live junction waits out its failure")
         XCTAssertEqual(lanes.pendingOSMPrefetchCount, 0)
-        XCTAssertEqual(FailingNetwork.overpassBodies().count, 2, "the live junction is not asked again before its wait")
+        XCTAssertEqual(overpassRequests(about: live), 1, "the live junction is not asked again before its wait")
+        XCTAssertEqual(FailingNetwork.overpassBodies().count, 2)
     }
 
     /// Two junctions ahead queued, both waiting for the slot: queuing two stops the search for
@@ -103,37 +115,61 @@ final class LanePrefetchRetryTests: XCTestCase {
         let r = route(length: 3_000, steps: [(0, "TURN_RIGHT"), (1_000, "TURN_LEFT"), (1_300, "TURN_RIGHT"),
                                              (1_500, "TURN_LEFT"), (3_000, nil)])
         let (lanes, advance) = service()
-        let navigation = NavigationViewModel()
-        navigation.coastsAutomatically = false
-        navigation.rerouter.fetch = { _ in nil }
-        let clock = Clock()
-        navigation.clock = { [base] in base.addingTimeInterval(clock.second) }
-        navigation.start(route: r, destinationName: "End", destinationCoordinate: at(3_000, 0))
+        let (navigation, clock) = trip(r, to: 3_000)
+        let live = r.steps[1].startCoordinate!, first = r.steps[2].startCoordinate!, second = r.steps[3].startCoordinate!
         await drive(navigation, lanes, from: 450, to: 600, clock: clock)
-        await settle(lanes) { lanes.pendingOSMPrefetchCount == 2 }
         XCTAssertEqual(lanes.pendingOSMPrefetchCount, 2, "both junctions ahead wait for the slot")
-        let first = r.steps[2].startCoordinate!, second2 = r.steps[3].startCoordinate!
 
         advance()
         await drive(navigation, lanes, from: 615, to: 615, clock: clock)
-        await settle(lanes) { self.overpassAsked(about: first) && lanes.pendingOSMPrefetchCount == 1 }
-        XCTAssertTrue(overpassAsked(about: first), "retried with two junctions queued")
-        XCTAssertFalse(overpassAsked(about: second2), "one request per four-second slot")
+        XCTAssertEqual(overpassRequests(about: first), 1, "retried with two junctions queued")
+        XCTAssertEqual(overpassRequests(about: second), 0, "one request per four-second slot")
         XCTAssertEqual(lanes.pendingOSMPrefetchCount, 1)
 
         // Ten seconds on, the junction being approached is due its retry and keeps priority.
         advance()
         await drive(navigation, lanes, from: 630, to: 630, clock: clock)
-        await settle(lanes) { lanes.pendingOSMPrefetchCount == 1 }
-        XCTAssertTrue(overpassAsked(about: r.steps[1].startCoordinate!))
-        XCTAssertEqual(FailingNetwork.overpassBodies().count, 3, "the live junction's retry, not the one ahead")
-        XCTAssertFalse(overpassAsked(about: second2))
+        XCTAssertEqual(overpassRequests(about: live), 2, "the live junction's retry")
+        XCTAssertEqual(overpassRequests(about: second), 0, "not the junction ahead")
+        XCTAssertEqual(lanes.pendingOSMPrefetchCount, 1)
+        XCTAssertEqual(FailingNetwork.overpassBodies().count, 3)
 
         // Failed twice, it waits five minutes: the next free slot is the junction ahead's.
         advance()
         await drive(navigation, lanes, from: 645, to: 645, clock: clock)
-        await settle(lanes) { self.overpassAsked(about: second2) }
-        XCTAssertTrue(overpassAsked(about: second2), "the second on the next free slot")
+        XCTAssertEqual(overpassRequests(about: second), 1, "the second on the next free slot")
+        XCTAssertEqual(overpassRequests(about: live), 2)
+        XCTAssertEqual(lanes.pendingOSMPrefetchCount, 0)
+    }
+
+    /// The live junction's eight-second wait is over, but its retry has not claimed anything
+    /// yet: the prefetch is scheduled at the start of each fix, before the live load reads the
+    /// disk. Scheduled on its own (the live load held back at that point), the prefetch leaves
+    /// the pending junction pending; then the live retry asks first.
+    func testDueLiveRetryKeepsTheSlotWhenThePrefetchIsScheduledFirst() async {
+        let r = route(length: 2_500, steps: [(0, "TURN_RIGHT"), (1_000, "TURN_LEFT"), (1_300, "TURN_RIGHT"), (2_500, nil)])
+        let (lanes, advance) = service()
+        let (navigation, clock) = trip(r, to: 2_500)
+        let live = r.steps[1].startCoordinate!, ahead = r.steps[2].startCoordinate!
+        await drive(navigation, lanes, from: 450, to: 600, clock: clock)
+        XCTAssertEqual(lanes.pendingOSMPrefetchCount, 1)
+
+        advance(); advance()
+        move(navigation, from: 615, to: 615, clock: clock)
+        lanes.schedulePrefetch(for: navigation)
+        await lanes.prefetchFinished()
+        XCTAssertEqual(overpassRequests(about: ahead), 0, "the due live retry keeps OpenStreetMap's slot")
+        XCTAssertEqual(lanes.pendingOSMPrefetchCount, 1, "still pending, not dropped")
+
+        await lanes.refresh(for: navigation, course: 90)
+        await lanes.prefetchFinished()
+        XCTAssertEqual(overpassRequests(about: live), 2, "the live junction asked first")
+        XCTAssertEqual(overpassRequests(about: ahead), 0)
+
+        // Failed twice, the live junction waits five minutes: the junction ahead on the next slot.
+        advance()
+        await drive(navigation, lanes, from: 630, to: 630, clock: clock)
+        XCTAssertEqual(overpassRequests(about: ahead), 1)
         XCTAssertEqual(lanes.pendingOSMPrefetchCount, 0)
     }
 }

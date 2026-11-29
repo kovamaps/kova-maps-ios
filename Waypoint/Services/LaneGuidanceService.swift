@@ -119,13 +119,19 @@ final class LaneGuidanceService {
     private var liveKey: Key?
     /// The junction being approached whose lookup failed and is waiting to retry.
     private var liveWaiting: Key?
+    /// When the junction being approached may be asked again after its lookup (or its stale
+    /// strip's refresh) failed.
+    private var liveRetry: (key: Key, at: TimeInterval)?
     /// Nothing about to ask OpenStreetMap for the junction being approached: it has its answer,
     /// or its lookup failed and waits (a Mapbox outage, when OSM matters most for the next).
-    private var liveSettled: Bool { liveKey == nil || loaded == liveKey || liveWaiting == liveKey }
-    /// Junctions ahead waiting for OpenStreetMap's slot, and whether a prefetch is running:
-    /// read by tests of the retry.
-    var pendingOSMPrefetchCount: Int { osmPending.count }
-    var isPrefetching: Bool { prefetchTask != nil }
+    /// A wait that is over counts as about to ask, whether or not the retry has started yet:
+    /// the live load reads the disk before it claims the slot, and a prefetch scheduled on the
+    /// same fix must not take OpenStreetMap's slot in that gap.
+    private var liveSettled: Bool {
+        guard let liveKey else { return true }
+        if let retry = liveRetry, retry.key == liveKey, clock.now() >= retry.at { return false }
+        return loaded == liveKey || liveWaiting == liveKey
+    }
 
     /// The lanes, only if they are the ones loaded for this trip and step: a lookup still
     /// out for the junction just passed must not label the next one.
@@ -162,9 +168,18 @@ final class LaneGuidanceService {
     private var mapboxRequests: [String: (token: UUID, task: Task<MapboxResult, Never>)] = [:]
     /// Mapbox answers already in, for ten minutes (the trip's junctions just ahead).
     private var mapboxAnswers: [String: (result: MapboxResult, at: TimeInterval)] = [:]
-    /// Seconds on a clock that never steps backwards (uptime). Replaceable by tests, which run
-    /// the four-second Overpass gap and the retry waits without waiting for them.
-    @ObservationIgnored var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// Seconds on a clock that never steps backwards (uptime), and sleeping on it: the
+    /// four-second Overpass gap and the retry waits. Given at init, so tests run both on a
+    /// clock of their own.
+    struct Clock {
+        var now: @MainActor () -> TimeInterval
+        var sleep: @MainActor (TimeInterval) async -> Void
+
+        static var uptime: Clock {
+            Clock(now: { ProcessInfo.processInfo.systemUptime }, sleep: { try? await Task.sleep(for: .seconds($0)) })
+        }
+    }
+    private let clock: Clock
     /// Junctions whose lookup failed, and when they may be asked again.
     private var retryAfter: [String: TimeInterval] = [:]
     private var staleRetry: Key?
@@ -289,8 +304,9 @@ final class LaneGuidanceService {
         (speed ?? 0) >= 20 ? 800 : 400
     }
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = .shared, clock: Clock = .uptime) {
         self.session = session
+        self.clock = clock
     }
 
     func reset() {
@@ -308,6 +324,7 @@ final class LaneGuidanceService {
         prefetchSignature = nil
         liveKey = nil
         liveWaiting = nil
+        liveRetry = nil
         prefetchQueued = []
         prefetchJunctions = []
         prefetchQueue = []
@@ -359,7 +376,7 @@ final class LaneGuidanceService {
         for request in mapboxRequests.values { request.task.cancel() }
         mapboxRequests = [:]
         prefetchQueue = []; prefetchQueued = []; prefetchJunctions = []; osmPending = []; prefetchSignature = nil
-        liveKey = nil; liveWaiting = nil
+        liveKey = nil; liveWaiting = nil; liveRetry = nil
         activeLoad = nil
         lanes = []; loaded = nil; staleRetry = nil
     }
@@ -438,7 +455,7 @@ final class LaneGuidanceService {
         // A junction whose OSM fallback found the slot busy: tried again once it is free and
         // the junction being approached has nothing running (Mapbox's answer is reused).
         if !osmPending.isEmpty, prefetchTask == nil, inFlight == nil, liveSettled,
-           uptime() >= lastOverpassRequest + 4 {
+           clock.now() >= lastOverpassRequest + 4 {
             prefetchQueue.append(contentsOf: osmPending)
             osmPending = []
         }
@@ -479,13 +496,14 @@ final class LaneGuidanceService {
     /// once and the junction being approached has no lookup running (it keeps priority); a
     /// usable row is stored as the live lookup would store it.
     private func warmFromOSM(_ junction: Junction) async {
-        guard Self.osmCanPaint(junction.maneuver) else { return }
-        guard inFlight == nil, liveSettled, uptime() >= lastOverpassRequest + 4 else {
+        // A prefetch cancelled (off the route, a new step) takes no slot and queues nothing.
+        guard Self.osmCanPaint(junction.maneuver), !Task.isCancelled else { return }
+        guard inFlight == nil, liveSettled, clock.now() >= lastOverpassRequest + 4 else {
             // Busy: kept for a later fix, not dropped.
             if !osmPending.contains(where: { $0.cacheKey == junction.cacheKey }) { osmPending.append(junction) }
             return
         }
-        lastOverpassRequest = uptime()
+        lastOverpassRequest = clock.now()
         let osm = await fetch(at: junction.coordinate, bearing: junction.trace.inBearing, approach: junction.trace.approach)
         guard !Task.isCancelled, case .answered(let raw?) = osm,
               !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty else { return }
@@ -541,7 +559,7 @@ final class LaneGuidanceService {
     private func mapboxShared(_ junction: Junction) async -> MapboxResult {
         // A prefetch that finished a moment before the junction became current: its answer is
         // used, not bought again.
-        if let done = mapboxAnswers[junction.cacheKey], uptime() - done.at < 600 { return done.result }
+        if let done = mapboxAnswers[junction.cacheKey], clock.now() - done.at < 600 { return done.result }
         if let running = mapboxRequests[junction.cacheKey] { return await running.task.value }
         let token = UUID()
         let session = session
@@ -553,8 +571,8 @@ final class LaneGuidanceService {
         if mapboxRequests[junction.cacheKey]?.token == token {
             mapboxRequests[junction.cacheKey] = nil
             if case .failed = result {} else if !Task.isCancelled {
-                mapboxAnswers = mapboxAnswers.filter { uptime() - $0.value.at < 600 }
-                mapboxAnswers[junction.cacheKey] = (result, uptime())
+                mapboxAnswers = mapboxAnswers.filter { clock.now() - $0.value.at < 600 }
+                mapboxAnswers[junction.cacheKey] = (result, clock.now())
             }
         }
         return result
@@ -634,10 +652,10 @@ final class LaneGuidanceService {
     private func waitForOverpassSlot() async {
         // The slot is reserved before waiting for it, so the live lookup and a prefetch that
         // both wait cannot wake together and send two requests at once.
-        let start = max(uptime(), lastOverpassRequest + 4)
+        let start = max(clock.now(), lastOverpassRequest + 4)
         lastOverpassRequest = start
-        let wait = start - uptime()
-        if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+        let wait = start - clock.now()
+        if wait > 0 { await clock.sleep(wait) }
     }
 
     /// Called on each fix during a drive. Everything it needs about the trip is passed in so this
@@ -747,7 +765,7 @@ final class LaneGuidanceService {
         let cacheKey = junction.cacheKey
         if staleRetry == key {
             // Only the refresh is due; the stale strip is already up.
-            if let until = retryAfter[cacheKey], uptime() < until { return }
+            if let until = retryAfter[cacheKey], clock.now() < until { return }
         }
         var showingStale = staleRetry == key
         let cached = staleRetry != key ? await Self.laneCache.cached(forKey: cacheKey) : nil
@@ -766,7 +784,7 @@ final class LaneGuidanceService {
             staleRetry = key
         }
         // Checked after the disk: a junction whose refresh failed still shows what is stored.
-        if let until = retryAfter[cacheKey], uptime() < until { return }
+        if let until = retryAfter[cacheKey], clock.now() < until { return }
 
         loaded = key
         if !showingStale {
@@ -798,11 +816,13 @@ final class LaneGuidanceService {
                 self.liveWaiting = key
                 // Mapbox bills each request: a junction that failed waits 8 s, then 5 min.
                 let wait: TimeInterval = self.retryAfter[cacheKey] == nil ? 8 : 300
-                self.retryAfter[cacheKey] = self.uptime() + wait
+                self.retryAfter[cacheKey] = self.clock.now() + wait
+                self.liveRetry = (key, self.clock.now() + wait)
                 return
             }
             // Only the request that still owns the slot, for the line still on show, publishes.
             let owns = !Task.isCancelled && self.inFlightToken == token && self.loadedGeometry == geometry
+            if owns, self.liveRetry?.key == key { self.liveRetry = nil }
             if owns, self.staleRetry == key, self.loaded == key { self.staleRetry = nil }
             // An answer for a line no longer on show is not written down either.
             if owns {
@@ -1661,3 +1681,23 @@ final class LaneGuidanceService {
         }
     }
 }
+
+#if DEBUG
+/// For the retry tests only, never in a release build: how many junctions ahead wait for
+/// OpenStreetMap's slot, the prefetch scheduled on its own (as it is at the start of each fix,
+/// before the live load claims anything), and waiting for the prefetch to finish.
+extension LaneGuidanceService {
+    var pendingOSMPrefetchCount: Int { osmPending.count }
+
+    func schedulePrefetch(for navigation: NavigationViewModel) {
+        prefetchUpcoming(for: navigation)
+    }
+
+    func prefetchFinished() async {
+        while let task = prefetchTask {
+            await task.value
+            if prefetchTask == task { return }
+        }
+    }
+}
+#endif
