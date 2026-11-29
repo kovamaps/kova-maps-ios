@@ -63,36 +63,42 @@ This holds as long as:
 - no cache along the way keeps the manifest for more than two days (it is sent with
   `max-age=3600`);
 - every writer goes through `upload`. Each run first takes a bucket-wide lock,
-  `lanes/v1/.lock`, with a conditional put (`If-None-Match: *`), and holds it until it ends,
-  failed or not, including when it is stopped by `SIGTERM` or `SIGHUP` (a `kill`, a closed
-  terminal), which end the run through its cleanup. The lock names its holder: host, pid, token
-  and time. A second upload that finds it taken stops before reading or writing anything, and
-  says who holds it and how long ago it was taken. The lock is let go only once no request of
-  the run can still land after it: a signal that comes while the manifest put or a batch of
-  prune deletes is under way takes effect when that request returns, and if one of those fails
-  with its outcome unknown (no answer, a timeout, a 5xx: the bucket may have carried it out, or
-  may yet), the run keeps the lock and says so. A 4xx answer (a refusal, access denied) is a
-  definite outcome and the lock is released as usual. Without it, a rollback landing between another run's
-  switch and its prune would leave that prune judging by a history in which the build now live
-  was retired days ago, and it would delete the live build's tiles. A run killed mid-way (power,
-  `kill -9`) leaves the lock behind. Once you are sure no upload is running, run
-  `lanes_tile.py unlock`: it shows the holder and age, refuses while the holder's pid is still
-  running on this machine, and deletes the lock only after you type `unlock`, and only if it is
-  still the lock it showed (`If-Match` on its ETag). Run it only once the holder has stopped,
-  and a few minutes after, so none of its requests can still land. A lock is never taken over
-  for being old: an old lock can belong to a run still going (a prune paused mid-batch, a
-  laptop asleep), and a run that took it over and rolled back would have its live build deleted
-  by that prune when it resumed. A run releases the
-  lock only while it still holds its own token, deleting it with `If-Match` on the ETag it just
-  read, so it never deletes one taken since. Where the bucket takes no `If-Match` on delete
-  (`check-r2` notes it), the release and `unlock` read the lock again and delete it only if
-  unchanged: a window of milliseconds, between one operator's runs, rather than a lock that
-  could never be released. Signals are ignored while the run releases the lock, so a second
-  `kill` or a closed terminal cannot cut the release short. If the release itself fails it says so
-  (the lock is left behind) without hiding the run's own error. An SDK retry of a put that had
-  in fact landed is refused by its own condition: for the lock, a held token equal to this run's
-  is taken as held; for the manifest, a manifest whose ETag is this body's MD5 is taken as put. Against a writer that skips the lock (a manifest
-  put back by hand mid-run) the run follows the manifest's ETag. It switches the manifest only
+  `lanes/v1/.lock`, and holds it until it ends, failed or not. Without it, a rollback landing
+  between another run's switch and its prune would leave that prune judging by a history in
+  which the build now live was retired days ago, and it would delete the live build's tiles.
+  - **Held and free, never deleted.** The key, once made, stays. Taking the lock puts a held
+    body (host, pid, token, time) over a free one, or makes the key, on condition that it is
+    still what the run read (`If-Match` on its ETag, or `If-None-Match: *`). Releasing puts a
+    free body over the run's own held one, again with `If-Match`. Every body carries a token
+    and a time, so every change is a new ETag. The lock therefore changes only through
+    conditional puts, which `check-r2` proves, and never through a delete: a delete's SDK retry
+    could remove the next run's lock. If a put is refused and the lock turns out to hold this
+    run's own body (an SDK retry of a put that had landed), the put is taken as done.
+  - **A second upload** that finds the lock held stops before reading or writing anything, and
+    says who holds it and how long ago it was taken.
+  - **Stopping.** `SIGTERM`, `SIGHUP` and `SIGINT` (a `kill`, a closed terminal, Ctrl-C) end
+    the run through its cleanup, which releases the lock. Signals are ignored while the lock
+    is released, so a second one cannot cut the release short. If the release fails, the run
+    says so (the lock stays held) without hiding its own error.
+  - **No request may land after the lock is let go.** A signal that comes while the manifest
+    put or a batch of prune deletes is under way takes effect when that request returns. If one
+    of those ends with its outcome unknown (no answer, a timeout, a 5xx, an interrupt that got
+    through: the bucket may have carried it out, or may yet), the run keeps the lock and says
+    so. A 4xx answer (a refusal, access denied) is definite. The prune deletes are the only
+    unconditional writes, so they go through a client with no SDK retries: a retry that
+    succeeded would hide a first attempt still on its way.
+  - **A run killed outright** (power, `kill -9`) leaves the lock held. Once you are sure no
+    upload is running, run `lanes_tile.py unlock`. It shows the holder and age, refuses while
+    the holder's pid is still running on this machine, and frees the lock only after you type
+    `unlock`, and only if it is still the lock it showed (`If-Match` on its ETag). Run it only
+    once the holder has stopped, and a few minutes after, so none of its requests can still
+    land.
+  - **Never taken over for being old.** An old lock can belong to a run still going (a prune
+    paused mid-batch, a laptop asleep). A run that took it over and rolled back would have its
+    live build deleted by that prune when it resumed.
+
+  - **A writer that skips the lock** (a manifest put back by hand mid-run): the run follows
+    the manifest's ETag. It switches the manifest only
   if it is still the one the run read (`If-Match` on that ETag, or `If-None-Match: *` when
   there was none). It stops if a `head_object` straight after the put shows any ETag but the
   put's own. It checks the ETag again before every batch of prune deletes and stops, deleting
@@ -315,9 +321,11 @@ python supabase/imports/lanes_tile.py upload out --prune
 
 **`build`**
 - Writes only into a new directory, or one holding nothing but dotfiles (a path that is a file
-  is refused by name). One build at a time per directory: a build holds an exclusive lock on
-  `<dir>/.build-lock` (`flock`) from before it clears leftovers until it ends, and a second
-  build started on the same directory stops at once, touching nothing. A refresh is a fresh
+  is refused by name). One build at a time per directory: a build holds an exclusive `flock` on a
+  file beside the directory, `.<dir>.build-lock`, from before it checks the directory until it
+  ends, and a second build started on the same directory stops at once, touching nothing. The
+  lock file is never removed, so it stays one file even when a failed build removes the
+  directory. A refresh is a fresh
   build, so a way deleted or untagged since last time is not carried over.
 - **Reads only read-only copies.** Every extract and boundary is first copied into a hidden
   `.staging-*` directory inside the build directory, and everything after (the boundary
@@ -394,11 +402,9 @@ writes), which the claim, the lock and the manifest switch rely on.
 1. Run `check-r2` once. On a throwaway key under `lanes/v1/` it checks that: a second put
    with `If-None-Match: *` is refused with a precondition error and the first bytes are still
    there (the claim and the lock); a put with `If-Match` on a wrong ETag is refused and the
-   bytes kept, and one on the right ETag lands (the manifest switch); and a delete with
-   `If-Match` on a wrong ETag is refused and one on the right ETag deletes. The put checks are
-   required. The delete checks only add a note when they fail, since the lock's release then
-   falls back to reading it and deleting it if unchanged. Then it deletes the
-   key, pass or fail, and says so if it could not. A bucket that fails any put check, including
+   bytes kept, and one on the right ETag lands (the manifest switch, and the lock going from
+   held to free and back). Then it deletes the key, pass or fail, and says so if it could not.
+   No conditional delete is needed anywhere. A bucket that fails any check, including
    by refusing a put after writing it, fails as a whole and names each failed check: uploads would not be kept apart,
    so upload from one machine at a time. Any other error (access denied, a
    network error) is shown as is and proves nothing either way. Run it again on the real bucket

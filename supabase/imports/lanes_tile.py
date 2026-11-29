@@ -356,6 +356,22 @@ STAGE_MARGIN = 2 * 10**9   # room left for the tiles and coverage files, beyond 
 
 
 def build(out, sources, now=None):
+    for src in sources:
+        if not os.path.isfile(src): sys.exit(f"no extract {src}")
+    # One build per directory: a second one started on it would delete this one's staging copies.
+    # The lock file sits beside the directory, not in it, and is never removed, so every build of
+    # that path locks the same file even when a failed one removes the directory.
+    import fcntl
+    target = os.path.abspath(out)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    with open(os.path.join(os.path.dirname(target), f".{os.path.basename(target)}.build-lock"), "a") as lock:
+        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(f"another build is writing into {out}: wait for it, or build into a new directory")
+        locked_build(out, sources, now)
+
+
+def locked_build(out, sources, now):
     if os.path.exists(out) and not os.path.isdir(out):
         sys.exit(f"{out} is a file, not a directory: build into a new directory")
     if os.path.exists(out) and visible(out):
@@ -365,27 +381,15 @@ def build(out, sources, now=None):
         sys.exit(f"two extracts share a name ({names}): each needs its own coverage file and boundary")
     polys = []
     for src in sources:
-        if not os.path.isfile(src): sys.exit(f"no extract {src}")
         poly = os.path.join(os.path.dirname(src), extract_name(src) + ".poly")
         if not os.path.exists(poly):
             sys.exit(f"no boundary file {poly}: get it from Geofabrik beside the extract")
         polys.append(poly)
     made = not os.path.exists(out)
     os.makedirs(out, exist_ok=True)
-    stage = lock = None
-    ok = locked = False
+    stage = None
+    ok = False
     try:
-        # One build per directory: a second one started on it would delete this one's staging copies.
-        import fcntl
-        lock = open(os.path.join(out, ".build-lock"), "w")
-        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            made = False                                   # the other build's directory, not this run's to remove
-            sys.exit(f"another build is writing into {out}: wait for it, or build into a new directory")
-        locked = True
-        if visible(out):                                   # a build that finished between the check above and the lock
-            made = False
-            sys.exit(f"{out} is not empty: build into a new directory, so nothing from an old build survives")
         for left in glob.glob(os.path.join(out, ".staging-*")):   # a killed build's copies
             shutil.rmtree(left)
         need = sum(os.path.getsize(f) for f in sources + polys)
@@ -401,17 +405,13 @@ def build(out, sources, now=None):
         try:
             if stage: shutil.rmtree(stage)
             if made and not ok: shutil.rmtree(out)   # this run made it: nothing in it is worth keeping
-            elif locked:                             # only by the build holding it
-                if not ok:                           # it had nothing visible when locked: all of it is this run's
-                    for f in visible(out):
-                        path = os.path.join(out, f)
-                        shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
-                os.remove(lock.name)
+            elif not ok:                             # it held nothing visible when this build began: all of it is this run's
+                for f in visible(out):
+                    path = os.path.join(out, f)
+                    shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
         except OSError as e:
             print(f"warning: could not clean up {e.filename or out} ({e.strerror or e}); delete it by hand",
                   file=sys.stderr, flush=True)
-        finally:
-            if lock: lock.close()
 
 
 def fingerprint_file(path):
@@ -783,11 +783,16 @@ def connect():
     from botocore.config import Config
     # Checksums only where S3 requires them: boto3 1.36 began sending new default integrity
     # headers, which R2 did not accept at first.
-    s3 = boto3.client("s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT']}.r2.cloudflarestorage.com",
-                      aws_access_key_id=os.environ["R2_KEY_ID"], aws_secret_access_key=os.environ["R2_SECRET"],
-                      region_name="auto", config=Config(max_pool_connections=32, retries={"max_attempts": 8, "mode": "adaptive"},
-                                                        request_checksum_calculation="when_required",
-                                                        response_checksum_validation="when_required"))
+    client = lambda attempts: boto3.client(
+        "s3", endpoint_url=f"https://{os.environ['R2_ACCOUNT']}.r2.cloudflarestorage.com",
+        aws_access_key_id=os.environ["R2_KEY_ID"], aws_secret_access_key=os.environ["R2_SECRET"],
+        region_name="auto", config=Config(max_pool_connections=32, retries={"total_max_attempts": attempts, "mode": "adaptive"},
+                                          request_checksum_calculation="when_required",
+                                          response_checksum_validation="when_required"))
+    s3 = client(9)            # the first try and up to eight retries
+    # For the prune deletes, which are not conditional: a failed attempt keeps the lock rather than
+    # being retried (see inflight).
+    s3.lanes_single_attempt = client(1)
     return s3, os.environ["R2_BUCKET"]
 
 
@@ -926,9 +931,9 @@ def inflight(call, **kw):
     INFLIGHT.depth += 1
     try:
         r = call(**kw)
-    except Exception as e:
-        if not answered(e) and INFLIGHT.unknown is None:
-            INFLIGHT.unknown = f"{kw.get('Key') or 'a batch of prune deletes'} ({e})"
+    except BaseException as e:      # an interrupt that got through is no answer either
+        if not (isinstance(e, Exception) and answered(e)) and INFLIGHT.unknown is None:
+            INFLIGHT.unknown = f"{kw.get('Key') or 'a batch of prune deletes'} ({e!r})"
         raise
     finally:
         INFLIGHT.depth -= 1
@@ -942,12 +947,19 @@ def new_token():
 
 
 def read_lock(s3, bucket):
-    """(holder fields, ETag, LastModified) of the lock, or (None, None, None) when there is none."""
+    """(fields, ETag, LastModified) of the lock, or (None, None, None) when there is none. The key
+    stays once made: a release puts a free body over a held one, so the lock only ever changes by
+    conditional puts (which check-r2 proves) and never by a delete, whose retry could take the
+    next run's lock. An unreadable body counts as held, by an unknown holder."""
     held, got = read_object(s3, bucket, LOCK)
     if held is None: return None, None, None
     try: info = json.loads(held)
     except ValueError: info = None
     return (info if isinstance(info, dict) else {}), got.get("ETag"), got.get("LastModified")
+
+
+def is_free(info):
+    return info is None or info.get("free") is True
 
 
 def holder(info, modified, now):
@@ -956,61 +968,64 @@ def holder(info, modified, now):
             f"since {info.get('since', 'an unknown time')}{age}")
 
 
+def put_lock(s3, bucket, fields, etag):
+    """Puts the lock body, on condition that the lock is still the one read: If-Match its ETag, or
+    If-None-Match when there was none. Every body names a token and a time, so each put is a new
+    revision with a new ETag."""
+    cond = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
+    s3.put_object(Bucket=bucket, Key=LOCK, Body=json.dumps(fields).encode(), ContentType="application/json",
+                  CacheControl="no-store", **cond)
+
+
 def take_lock(s3, bucket, clock, token):
-    """Claims the bucket for this run with a conditional put, so no two uploads ever interleave:
-    a rollback racing a publish could otherwise leave the other run's prune judging by a history
-    that no longer says which build is live, and delete the live build's tiles. The lock names
-    its holder (host, pid, token, time). A refusal that turns out to be this run's own put (an
-    SDK retry after the first try landed) is taken as held. A lock is never taken over by age:
-    its holder may still be running (a prune paused mid-batch), so only `unlock`, run by someone
-    who has made sure that run is gone, frees it."""
+    """Claims the bucket for this run, so no two uploads ever interleave: a rollback racing a
+    publish could otherwise leave the other run's prune judging by a history that no longer says
+    which build is live, and delete the live build's tiles. The lock goes from free (or absent)
+    to held by a conditional put, and names its holder (host, pid, token, time). A refusal that
+    turns out to be this run's own put (an SDK retry after the first try landed) is taken as
+    held. A lock is never taken over by age: its holder may still be running (a prune paused
+    mid-batch), so only `unlock`, run by someone who has made sure that run is gone, frees it."""
     import socket
-    body = json.dumps({"token": token, "since": stamp_of(clock()), "host": socket.gethostname(),
-                       "pid": os.getpid()}).encode()
-    try:
-        s3.put_object(Bucket=bucket, Key=LOCK, Body=body, ContentType="application/json",
-                      CacheControl="no-store", IfNoneMatch="*")
-        return
-    except Exception as e:
-        if error_code(e) not in REFUSED: raise
     info, etag, modified = read_lock(s3, bucket)
-    if info is not None and info.get("token") == token: return
-    who = holder(info, modified, clock()) if info is not None else "released just now"
+    if is_free(info):
+        try:
+            put_lock(s3, bucket, {"token": token, "since": stamp_of(clock()), "host": socket.gethostname(),
+                                  "pid": os.getpid()}, etag)
+            return
+        except Exception as e:
+            if error_code(e) not in REFUSED: raise
+        info, etag, modified = read_lock(s3, bucket)
+        if info is not None and info.get("token") == token and not is_free(info): return
+    who = holder(info, modified, clock()) if not is_free(info) else "freed and taken again just now"
     sys.exit(f"another upload holds {LOCK} ({who}). Wait for it. If it is not running (killed mid-way), "
              f"run `lanes_tile.py unlock` and run again.")
 
 
-def delete_lock(s3, bucket, etag):
-    """Deletes the lock if it is still the one read (by ETag); False if it is not. Conditional
-    (If-Match) where the bucket takes it. Where it does not (an error other than a refusal: R2 or
-    an older SDK rejecting the header), the lock is read again and deleted only if unchanged,
-    which leaves a window of milliseconds, between runs of one operator, instead of a lock that
-    can never be released."""
+def free_lock(s3, bucket, etag, by, clock):
+    """Puts a free body over the lock read with this ETag; False if it changed since. A refusal
+    that turns out to be this same release (an SDK retry after the first try landed) is True."""
     try:
-        s3.delete_object(Bucket=bucket, Key=LOCK, IfMatch=etag)
+        put_lock(s3, bucket, {"free": True, "by": by, "at": stamp_of(clock()), "nonce": new_token()}, etag)
         return True
     except Exception as e:
-        if error_code(e) in REFUSED: return False
-        print(f"note: the conditional delete of {LOCK} failed ({e}); deleting it after reading it again",
-              file=sys.stderr, flush=True)
-    _, again, _ = read_lock(s3, bucket)
-    if again != etag: return False
-    r = s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": LOCK}]})
-    if r.get("Errors"): raise RuntimeError(f"delete refused: {r['Errors'][0].get('Code')}")
-    return True
+        if error_code(e) not in REFUSED: raise
+    info, _, _ = read_lock(s3, bucket)
+    return is_free(info) and info is not None and info.get("by") == by
 
 
-def release_lock(s3, bucket, token):
-    """Deletes the lock only if it is still this run's, by the ETag just read. Never raises an
+def release_lock(s3, bucket, token, clock=None):
+    """Frees the lock only if this run still holds it, by the ETag just read. Never raises an
     error: called as a run ends, it must not hide the run's own, so a failure is reported and the
-    lock left behind (an interrupt is reported too, then raised)."""
+    lock left held (an interrupt is reported too, then raised)."""
+    clock = clock or (lambda: datetime.datetime.now(datetime.timezone.utc))
     try:
         info, etag, _ = read_lock(s3, bucket)
-        if info is not None and info.get("token") == token and not delete_lock(s3, bucket, etag):
+        if info is not None and not is_free(info) and info.get("token") == token \
+                and not free_lock(s3, bucket, etag, token, clock):
             print(f"note: {LOCK} changed while this run was releasing it (another writer); left as it is",
                   file=sys.stderr, flush=True)
     except BaseException as e:
-        print(f"warning: could not release {LOCK} ({e!r}); it is left behind. Once no upload is running, "
+        print(f"warning: could not release {LOCK} ({e!r}); it is left held. Once no upload is running, "
               f"run `lanes_tile.py unlock`.", file=sys.stderr, flush=True)
         if not isinstance(e, Exception): raise
 
@@ -1023,12 +1038,12 @@ def alive(pid):
 
 
 def unlock(s3=None, bucket=None, confirm=input, now=None):
-    """Shows who holds the lock and how long ago it was taken, and deletes it once confirmed,
+    """Shows who holds the lock and how long ago it was taken, and frees it once confirmed,
     conditional on the ETag shown (a lock taken since is left alone)."""
     if s3 is None: s3, bucket = connect()
     info, etag, modified = read_lock(s3, bucket)
-    if info is None:
-        print(f"no {LOCK}: nothing to unlock", flush=True)
+    if is_free(info):
+        print(f"{LOCK} is free: nothing to unlock", flush=True)
         return
     now = now or datetime.datetime.now(datetime.timezone.utc)
     print(f"{LOCK} is held by {holder(info, modified, now)}", flush=True)
@@ -1037,15 +1052,15 @@ def unlock(s3=None, bucket=None, confirm=input, now=None):
         sys.exit(f"process {info['pid']} on this machine is still running: if it is that upload, let it finish or "
                  f"stop it (it releases the lock itself), then run unlock again only if the lock is still there")
     try:
-        said = confirm("Delete it? Only once that upload has stopped (on its own machine), and a few minutes after, "
-                       "so no request of its can still land. Type 'unlock' to delete: ")
+        said = confirm("Free it? Only once that upload has stopped (on its own machine), and a few minutes after, "
+                       "so no request of its can still land. Type 'unlock' to free it: ")
     except EOFError:
         said = ""                                          # no terminal to answer from
     if said.strip() != "unlock":
         sys.exit("left as it is")
-    if not delete_lock(s3, bucket, etag):
+    if not free_lock(s3, bucket, etag, "unlock-" + new_token(), lambda: now):
         sys.exit(f"{LOCK} changed since it was shown (another run took it); left as it is")
-    print(f"deleted {LOCK}", flush=True)
+    print(f"freed {LOCK}", flush=True)
 
 
 def still_live(s3, bucket, etag):
@@ -1100,8 +1115,8 @@ def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=Non
                f"Run upload again.")
         if INFLIGHT.depth: INFLIGHT.signal = msg      # raised once the request under way returns
         else: raise SystemExit(msg)
-    # A kill or a closed terminal ends the run through its finally blocks, releasing the lock.
-    caught = (signal.SIGTERM, signal.SIGHUP)
+    # A kill, Ctrl-C or a closed terminal ends the run through its finally blocks, releasing the lock.
+    caught = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
     before = {n: signal.signal(n, stop) for n in caught} if threading.current_thread() is threading.main_thread() else {}
     token = new_token()     # known before the put, so a signal mid-put still releases it
     try:
@@ -1115,7 +1130,7 @@ def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=Non
                   f"still land. Check what is live; once this run is gone and a few minutes have passed, run "
                   f"`lanes_tile.py unlock`, then upload again.", file=sys.stderr, flush=True)
         else:
-            release_lock(s3, bucket, token)
+            release_lock(s3, bucket, token, clock)
         for n, h in before.items(): signal.signal(n, h)
 
 
@@ -1195,7 +1210,9 @@ def prune_generations(live, s3, bucket, now, expect=None, dry_run=False):
     failed = []
     for i in range(0, len(stale), 1000):
         if expect is not None: still_live(s3, bucket, expect)
-        r = inflight(s3.delete_objects, Bucket=bucket, Delete={"Objects": [{"Key": k} for k in stale[i:i + 1000]]})
+        # One attempt: a retry that succeeds would hide a first attempt still on its way.
+        once = getattr(s3, "lanes_single_attempt", s3)
+        r = inflight(once.delete_objects, Bucket=bucket, Delete={"Objects": [{"Key": k} for k in stale[i:i + 1000]]})
         failed += r.get("Errors", [])
     print(f"pruned {len(stale) - len(failed)} tiles of old generations", flush=True)
     if failed:
@@ -1206,10 +1223,8 @@ def check_r2(s3=None, bucket=None):
     """Proves the bucket honours the conditions upload relies on, on a throwaway key: a second
     put with If-None-Match: * is refused and the first bytes kept (the claim and the lock); a put
     with If-Match on a wrong ETag is refused and one on the right ETag lands (the manifest
-    switch). Any of these failing fails the check. It also tries a delete with If-Match on a
-    wrong ETag (should be refused) and on the right one (should delete), and only notes it if
-    either does not behave: the lock's release then falls back to read-then-delete. The key is
-    deleted whatever happens; a failure to delete it is reported."""
+    switch, and the lock going from held to free and back). Any of these failing fails the
+    check. The key is deleted whatever happens; a failure to delete it is reported."""
     import uuid
     if s3 is None: s3, bucket = connect()
     key = f"lanes/v1/.probe-{uuid.uuid4().hex}"
@@ -1223,26 +1238,16 @@ def check_r2(s3=None, bucket=None):
         return False
     body = lambda: read_object(s3, bucket, key)[0]
     wrong = '"%s"' % ("0" * 32)
-    failures, notes = [], []
+    failures = []
     try:
         put(b"first", IfNoneMatch="*")
         if not (refused(lambda: put(b"second", IfNoneMatch="*")) and body() == b"first"):
             failures.append("If-None-Match: * on put (the claim on an id and the upload lock)")
         if not (refused(lambda: put(b"second", IfMatch=wrong)) and body() == b"first"):
-            failures.append("If-Match on put, with a wrong ETag (the manifest switch)")
+            failures.append("If-Match on put, with a wrong ETag (the manifest switch and the lock)")
         right = s3.head_object(Bucket=bucket, Key=key)["ETag"]
         if refused(lambda: put(b"third", IfMatch=right)) or body() != b"third":
-            failures.append("If-Match on put, with the right ETag: refused or not written (the manifest switch)")
-        # Deletes: the lock's release falls back to read-then-delete (see delete_lock), so these only note.
-        try:
-            if not (refused(lambda: s3.delete_object(Bucket=bucket, Key=key, IfMatch=wrong)) and body() is not None):
-                notes.append("a delete with If-Match on a wrong ETag was not refused")
-            right = (read_object(s3, bucket, key)[1] or {}).get("ETag")    # none if the wrong-ETag delete took it
-            if right is not None and (refused(lambda: s3.delete_object(Bucket=bucket, Key=key, IfMatch=right))
-                                      or body() is not None):
-                notes.append("a delete with If-Match on the right ETag was refused or did not delete")
-        except Exception as e:                       # not a refusal: refused() raised it
-            notes.append(f"a delete with If-Match failed ({e})")
+            failures.append("If-Match on put, with the right ETag: refused or not written (the manifest switch and the lock)")
     finally:
         try:
             r = s3.delete_objects(Bucket=bucket, Delete={"Objects": [{"Key": key}]})
@@ -1254,11 +1259,6 @@ def check_r2(s3=None, bucket=None):
                  "do not upload to this bucket from more than one machine, and never hand-edit it mid-run.")
     print("the bucket honours If-None-Match and If-Match on put: claims, the lock and the manifest switch are "
           "atomic", flush=True)
-    if notes:
-        print("note: " + "; ".join(notes) + ". The lock is released by reading it and deleting it if unchanged "
-              "instead: safe for one operator's runs, a window of milliseconds otherwise.", flush=True)
-    else:
-        print("the bucket honours If-Match on delete: the lock is released atomically", flush=True)
 
 
 def main(argv):
