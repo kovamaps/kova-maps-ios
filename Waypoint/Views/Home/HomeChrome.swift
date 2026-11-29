@@ -291,7 +291,6 @@ struct YouTabView: View {
                 }
             }
             .navigationTitle("You")
-            .readableListWidth()
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Profile", systemImage: "person.crop.circle") { isShowingProfile = true }
@@ -301,6 +300,8 @@ struct YouTabView: View {
                 ProfileSheet(coordinator: searchViewModel.syncCoordinator, favorites: searchViewModel.favoritesStore, recents: searchViewModel.recentsStore)
             }
         }
+        // On the stack, so pages pushed inside it keep the column too.
+        .readableListWidth()
     }
 
     private func row(title: String, subtitle: String, symbol: String, tint: Color) -> some View {
@@ -389,7 +390,6 @@ struct DiscoverTabView: View {
             }
             .listStyle(.plain)
             .navigationTitle("Discover")
-            .readableListWidth()
             .refreshable { searchViewModel.loadDiscover(fallback: currentLocation?.coordinate) }
             .onAppear {
                 searchViewModel.loadDiscover(fallback: currentLocation?.coordinate)
@@ -421,6 +421,8 @@ struct DiscoverTabView: View {
                 )
             }
         }
+        // On the stack, so pages pushed inside it keep the column too.
+        .readableListWidth()
     }
 
     private func show(_ place: DetailedPlace) {

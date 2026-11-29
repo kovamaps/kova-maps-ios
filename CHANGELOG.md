@@ -5,6 +5,14 @@ Keeping track of what I've added/changed/fixed as I go. Loosely follows [Keep a 
 Versions follow [docs/VERSIONING.md](docs/VERSIONING.md): one version shared by every Kova app, plus a build number per upload. Each upload gets a heading here (`## [1.0.0] build 5 - date`) and a tag (`ios-v1.0.0-b5`).
 
 ## [Unreleased]
+- Transit trips: the Mapbox wordmark and (i) sit above the transit card instead of overlapping it (iPhone in landscape and the open Duo).
+- iPhone Duo, open: a fitted route is framed again when the docked place card's width is known or changes (first showing, fold, rotation), unless you've moved the map.
+- iPhone in landscape: You, Discover and Settings keep the system margins; only the open Duo on its side gets the readable middle column.
+- iPhone Duo, open in landscape: pages opened from You and Discover keep the readable column too.
+- iPhone Duo, open: during a trip on a window too narrow for the corner, the Mapbox wordmark and (i) ride above the trip bar instead of overlapping it; the road camera counts the gap above the turn banner.
+- Right-to-left languages: the Mapbox wordmark and (i), and a route fitted beside the docked card, follow the leading side.
+- iPhone: the right-hand map buttons move with the sheet's detent again; only a sheet taller than its detent (the open Duo) uses its measured height.
+- Map controls stop checking for the Duo's status bar regions once a window shows it has none.
 - iPhone Duo, open: during a trip the Mapbox wordmark and (i) sit in the empty bottom-right corner instead of halfway up the right edge under the report button.
 - iPhone Duo, open: on the search page the Mapbox wordmark and (i) ride above the keyboard instead of disappearing under it.
 - iPhone Duo, open: the category chips stop short of the clock instead of running under it, and the search pill no longer touches the top edge in landscape.
