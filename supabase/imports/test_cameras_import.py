@@ -298,17 +298,20 @@ def row(i, lat, lon, source="dc_ddot", bearing=None, kind="speed", name=None):
 
 
 def server(live=(), publish=None, log=None):
-    """A stand-in for psql: live_ids answers `live`, stage the staged count, publish `publish`
-    (default: the count asked for)."""
+    """A stand-in for psql: live_rows answers `live` (rows, or ids standing for a speed camera at
+    38.9, -77.0 without direction), stage the staged count, publish `publish` (default: the count
+    asked for)."""
     def run(sql, token):
         if log is not None:
             log.append(sql)
-        if "live_ids" in sql:
-            return json.dumps(sorted(live))
+        if "live_rows" in sql:
+            return json.dumps([r if isinstance(r, dict) else
+                               {"id": r, "kind": "speed", "lat": 38.9, "lon": -77.0, "travel_bearing": None}
+                               for r in live])
         if "preflight" in sql:
-            removed = json.loads(re.search(r"\$(rows\w*)\$(.*)\$\1\$", sql).group(2))
+            removed, changed = (json.loads(m.group(2)) for m in re.finditer(r"\$(rows\w*)\$(.*?)\$\1\$", sql))
             return json.dumps({"isolation": "read committed", "can_stage": True, "can_publish": True,
-                               "digest": ci.removal_digest(removed)})
+                               "digest": ci.removal_digest(removed, changed)})
         if "stage" in sql:
             return str(sql.count('"id"'))
         return str(publish if publish is not None else int(re.search(r"publish\(:'token', '[^']+', '[^']+', (\d+),", sql).group(1)))
@@ -349,17 +352,17 @@ class Publishing(unittest.TestCase):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             with self.assertRaisesRegex(ci.ImportFailed, f"--allow-removed={digest}"):
                 ci.upload([row(1, 38.9, -77.0)], run=server(live))
-            with self.assertRaisesRegex(ci.ImportFailed, "removes set"):    # another set is refused
+            with self.assertRaisesRegex(ci.ImportFailed, "removes and changes set"):    # another set is refused
                 ci.upload([row(1, 38.9, -77.0)], approved=ci.removal_digest(removed[1:]), run=server(live))
             calls = []
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, run=server(live, log=calls)),
                              ("dc_ddot", 1))
-            self.assertTrue(calls[-1].endswith(f"::jsonb, '{digest}');"))
+            self.assertTrue(calls[-1].endswith(f"::jsonb, '{digest}', $rows$[]$rows$::jsonb);"))
             self.assertIn(json.dumps(sorted(removed)), calls[-1])          # the server checks the set
             calls = []                                                       # a plan sends nothing
             self.assertEqual(ci.upload([row(1, 38.9, -77.0)], approved=digest, plan=True,
                                        run=server(live, log=calls)), ("dc_ddot", 0))
-            self.assertEqual([c.split("(")[0].split(".")[-1] for c in calls], ["live_ids", "preflight"])
+            self.assertEqual([c.split("(")[0].split(".")[-1] for c in calls], ["live_rows", "preflight"])
 
     def test_plan_fails_on_a_bad_preflight(self):
         def run(sql, token):
@@ -375,7 +378,7 @@ class Publishing(unittest.TestCase):
         live = ["dc_ddot:1", "dc_ddot:2", "dc_ddot:3"]
         rows = [row(i, 38.9 + i * 0.01, -77.0) for i in (7, 8, 9)]
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
-            with self.assertRaisesRegex(ci.ImportFailed, "removes 3 of 3"):
+            with self.assertRaisesRegex(ci.ImportFailed, "removes 3 and changes 0 of 3"):
                 ci.upload(rows, run=server(live))
 
     def test_retried_batch_and_publish(self):
@@ -408,15 +411,15 @@ class Publishing(unittest.TestCase):
 
     def test_upload_batches_stage_then_publish_once(self):
         calls = []
-        run = server([f"dc_ddot:{i}" for i in range(1000)], log=calls)
         rows = [row(i, 38.8 + i * 1e-4, -77.0) for i in range(1200)]   # 11 m apart
         for i, r in enumerate(rows):
             r["travel_bearing"] = i % 360 * 1.0                         # every one its own direction
+        run = server([dict(r) for r in rows[:1000]], log=calls)
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             self.assertEqual(ci.upload(rows, run=run), ("dc_ddot", 1200))
         kinds = [c.split("(")[0].split(".")[-1] for c in calls]
-        self.assertEqual(kinds, ["live_ids", "stage", "stage", "stage", "publish"])
-        self.assertTrue(calls[-1].endswith(", 1200, $rows$[]$rows$::jsonb, null);"))
+        self.assertEqual(kinds, ["live_rows", "stage", "stage", "stage", "publish"])
+        self.assertTrue(calls[-1].endswith(", 1200, $rows$[]$rows$::jsonb, null, $rows$[]$rows$::jsonb);"))
         ids = {re.search(r"'([0-9a-f-]{36})'", c).group(1) for c in calls[1:]}
         self.assertEqual(len(ids), 1)   # one import id for every batch and the publish
 
@@ -424,6 +427,42 @@ class Publishing(unittest.TestCase):
         with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}):
             with self.assertRaises(ci.ImportFailed):
                 ci.upload([row(1, 38.9, -77.0)], run=server(publish=2))
+
+    def test_material_change(self):
+        old = {"id": "dc_ddot:1", "kind": "speed", "lat": 38.9, "lon": -77.0, "travel_bearing": 350}
+        self.assertIsNone(ci.material_change(old, dict(old, lat=38.90008, travel_bearing=358)))  # 9 m, 8 deg
+        self.assertIn("moved", ci.material_change(old, dict(old, lat=38.9001)))                  # 11 m
+        self.assertIn("direction", ci.material_change(old, dict(old, travel_bearing=5)))         # 15 deg over north
+        self.assertIn("direction", ci.material_change(old, dict(old, travel_bearing=None)))
+        self.assertIn("red_light", ci.material_change(old, dict(old, kind="red_light")))
+
+    def test_moved_cameras_under_the_same_ids_need_approval(self):
+        live = [row(i, 38.9 + i * 0.01, -77.0) for i in range(10)]
+        moved = [dict(r) for r in live]
+        moved[3]["lat"] += 0.005                                   # 555 m
+        moved[4]["kind"] = "red_light"
+        log, err = [], io.StringIO()
+        with mock.patch.dict(os.environ, {"KOVA_IMPORT_TOKEN": "t"}), mock.patch("sys.stderr", err):
+            with self.assertRaisesRegex(ci.ImportFailed, "removes 0 and changes 2 of 10"):
+                ci.upload(moved, run=server(live, log=log))
+            self.assertIn("dc_ddot:3 (moved 555 m)", err.getvalue())
+            self.assertIn("dc_ddot:4 (speed -> red_light)", err.getvalue())
+            digest = ci.removal_digest([], ["dc_ddot:3", "dc_ddot:4"])
+            self.assertEqual(ci.upload(moved, approved=digest, plan=True, run=server(live)), ("dc_ddot", 0))
+            self.assertEqual(ci.upload(moved, approved=digest, run=server(live, log=log)), ("dc_ddot", 10))
+            self.assertIn('["dc_ddot:3", "dc_ddot:4"]', log[-1])   # the server checks the changed set
+            moved[5]["lat"] += 0.0001                              # 11 m: one more, another set
+            with self.assertRaisesRegex(ci.ImportFailed, "removes and changes set"):
+                ci.upload(moved, approved=digest, run=server(live))
+        self.assertNotEqual(ci.removal_digest(["dc_ddot:3"]), ci.removal_digest([], ["dc_ddot:3"]))
+        self.assertEqual(ci.removal_digest(["a", "b"]), ci.removal_digest(["b", "a"], []))
+
+    def test_repeated_ids_refused_before_the_merge(self):
+        a, b = row(1, 38.9, -77.0, name="14th St NW"), row(1, 38.9001, -77.0, name="14th St NW")   # 11 m
+        with self.assertRaisesRegex(ci.ImportFailed, "repeated ids"):
+            ci.prepared([a, b])
+        with self.assertRaisesRegex(ci.ImportFailed, "without id"):
+            ci.prepared([dict(a, id=None)])
 
     def test_conflicting_limits_become_unknown(self):
         a, b = row(1, 39.0, -77.1), row(2, 39.0, -77.1)
@@ -444,6 +483,17 @@ class Layer(unittest.TestCase):
                                  mph=lambda a: a["Lim"])())
         self.assertEqual([(r["id"], r["travel_bearing"], r["mph"], r["name"]) for r in rows],
                          [("wa_seattle:7", 0, 25, "NB 45th St NE"), ("wa_seattle:9", 180, None, "SB Main")])
+
+    def test_dc_bearing_only_for_one_direction(self):
+        def feat(oid, desc):
+            return {"attributes": {"OBJECTID": oid, "ENFORCEMENT_TYPE": "Speed", "CAMERA_STATUS": "Live",
+                                   "DEVICE_MOBILITY": "Fixed", "CAMERA_LATITUDE": 38.9 + oid * 0.01,
+                                   "CAMERA_LONGITUDE": -77.0, "LOCATION_DESCRIPTION": desc, "SPEED_LIMIT": 25}}
+        feats = [feat(1, "1400 BLK 14TH ST NW N/B AND S/B"), feat(2, "BENNING RD NE E/B"),
+                 feat(3, "Southbound 3RD ST TUNNEL"), feat(4, "K ST NW")]
+        with mock.patch.object(ci, "arcgis", return_value=feats):
+            rows = list(ci.dc())
+        self.assertEqual([r["travel_bearing"] for r in rows], [None, 90, 180, None])
 
     def test_seattle_deactivation_and_boulder_citation(self):
         import datetime

@@ -7,10 +7,11 @@ Usage: cameras_import.py SOURCE [--plan | --upload [--allow-removed=DIGEST]] [--
        cameras_import.py --scram-verifier < password-file   (for camera_import_session.sql)
   SOURCE is a key of SOURCES; without --upload, the rows are printed as JSON. --upload needs
   KOVA_IMPORT_DSN and KOVA_IMPORT_TOKEN for a session's temporary importer role
-  (camera_import_session.sql); --plan reads the live ids and prints what an upload would add and
-  remove, with a digest of the removed set, and runs the database's preflight, sending nothing.
-  A run that removes more than 10% of a source's live rows is refused unless
-  --allow-removed=DIGEST names exactly that set. Text-list sources are placed only from the
+  (camera_import_session.sql); --plan reads the live rows and prints what an upload would add,
+  remove and change (a kept id moved over 10 m, turned over 10 degrees or of another kind), with a
+  digest of the removed and changed sets, and runs the database's preflight, sending nothing.
+  A run that removes and changes more than 10% of a source's live rows is refused unless
+  --allow-removed=DIGEST names exactly those sets. Text-list sources are placed only from the
   committed camera_placements.json; --refresh-placements asks Overpass afresh for every entry
   and rewrites it. KOVA_CAMERA_SOURCE_CACHE=<dir> keeps each download for reuse in dry runs (not uploads).
 Only agency-published camera positions are used; nothing is inferred from tickets or guessed.
@@ -72,13 +73,12 @@ def dc():
         if not a.get("CAMERA_LATITUDE") or not a.get("CAMERA_LONGITUDE"):
             continue
         desc = (a.get("LOCATION_DESCRIPTION") or "").strip()
-        m = re.search(r"\b(NE|NW|SE|SW|N|S|E|W)\s*/\s*B\b", desc, re.I)
         mph = a.get("SPEED_LIMIT")
         # Ids are DDOT's OBJECTIDs; if DDOT republishes the layer they all change at once, and the
         # upload then reports every row removed and added and needs --allow-removed.
         yield {"id": f"dc:{a['OBJECTID']}", "source": "dc_ddot", "kind": kind,
                "lat": a["CAMERA_LATITUDE"], "lon": a["CAMERA_LONGITUDE"],
-               "travel_bearing": BOUND[m.group(1).upper()] if m else None,
+               "travel_bearing": travel_bearing(desc),     # "N/B and S/B" is both ways: unknown
                "mph": int(mph) if kind == "speed" and mph else None, "name": nice(desc)}
 
 
@@ -1189,19 +1189,24 @@ def collapse(rows, near=NEAR_METERS, near_undirected=NEAR_UNDIRECTED):
 
 
 def prepared(rows):
-    """Rows ready to publish: one canonical source, inside bounds, duplicates merged, no repeats."""
+    """Rows ready to publish: one canonical source, no repeated ids, inside bounds, duplicates
+    merged. Ids are checked first: two rows under one id are a broken pull, and the spatial merge
+    must not hide one of them by folding it into the other."""
     source = canonical_source(rows)
+    check_rows(source, rows)
     rows = collapse(in_bounds(source, rows))
     check_rows(source, rows)
     return source, rows
 
 
 def check_rows(source, rows):
-    """Refuses an empty pull or one with repeated ids, before anything is sent."""
+    """Refuses an empty pull or one with missing or repeated ids, before anything is sent."""
     if not rows:
         raise ImportFailed(f"{source}: no rows; nothing replaced")
     seen, dupes = set(), set()
     for r in rows:
+        if not isinstance(r.get("id"), str) or not r["id"].strip():
+            raise ImportFailed(f"{source}: a row without id; nothing replaced")
         (dupes if r["id"] in seen else seen).add(r["id"])
     if dupes:
         raise ImportFailed(f"{source}: repeated ids {sorted(dupes)[:5]}; nothing replaced")
@@ -1288,28 +1293,53 @@ def _literal(rows):
     return f"${tag}${body}${tag}$::jsonb"
 
 
-def removal_digest(removed):
-    """A short fingerprint of a set of removed ids, printed by --plan and given back to
-    --allow-removed, so an upload can remove only the exact set that was reviewed. Ids are sorted
-    by their UTF-8 bytes, as publish sorts them (collate "C")."""
+def removal_digest(removed, changed=()):
+    """A short fingerprint of the removed ids and the materially changed ones (prefixed "~"),
+    printed by --plan and given back to --allow-removed, so an upload can remove and change only
+    the exact sets that were reviewed. Lines are sorted by their UTF-8 bytes, as kova_import.digest
+    sorts them (collate "C")."""
     import hashlib
-    return hashlib.sha256("\n".join(sorted(removed, key=lambda i: i.encode())).encode()).hexdigest()[:12]
+    lines = list(removed) + ["~" + i for i in changed]
+    return hashlib.sha256("\n".join(sorted(lines, key=lambda i: i.encode())).encode()).hexdigest()[:12]
 
 
-def removal_refused(live, removed):
-    """Whether a run removes more than 10% of a source's live rows (whatever it adds), which
-    needs the removed set approved."""
-    return live > 0 and removed > live * 0.1
+def removal_refused(live, affected):
+    """Whether a run removes or materially changes more than 10% of a source's live rows (whatever
+    it adds), which needs those sets approved."""
+    return live > 0 and affected > live * 0.1
+
+
+# What changes a kept camera materially (kova_import.material_change is the same test).
+MOVED_M, TURNED_DEG = 10, 10
+
+
+def material_change(old, new):
+    """Why a camera kept under its id changes materially (another kind, a direction gained, lost
+    or turned more than TURNED_DEG, a move of more than MOVED_M), or None."""
+    if old["kind"] != new["kind"]:
+        return f"{old['kind']} -> {new['kind']}"
+    a, b = old["travel_bearing"], new["travel_bearing"]
+    if (a is None) != (b is None):
+        return f"direction {a} -> {b}"
+    if a is not None:
+        d = abs(a - b) % 360
+        if min(d, 360 - d) > TURNED_DEG:
+            return f"direction {a:g} -> {b:g}"
+    m = _meters((old["lat"], old["lon"]), (new["lat"], new["lon"]))
+    if m > MOVED_M:
+        return f"moved {m:.0f} m"
+    return None
 
 
 def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=False):
     """Publishes rows through kova_import (camera_import_session.sql) as the temporary importer
-    role. It first reads the source's live ids and reports what the run adds and removes, with
-    removal_digest of the removed set. A run that removes more than 10% of the live rows is
-    refused unless `approved` is that digest (from a --plan run whose list was checked). Every
+    role. It first reads the source's live rows and reports what the run adds, removes and
+    changes materially under a kept id (material_change), with removal_digest of those sets. A run
+    that removes and changes more than 10% of the live rows is refused unless `approved` is that
+    digest (from a --plan run whose lists were checked). Every
     batch is staged under one import id (a retried batch is a no-op); publish then swaps the
     staged rows in for the live source in one locked transaction, after checking under the lock
-    that the rows it removes are exactly the set reported here (so nothing published in between
+    that the rows it removes and changes are exactly the sets reported here (so nothing published in between
     is lost unseen), the staged count, sources and bounds, and that no import of the source
     downloaded later (fetched_at) has been published. A failed run leaves the table as it was.
     With plan, nothing is staged."""
@@ -1331,17 +1361,21 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
                     raise
                 time.sleep(2 * (i + 1))
 
-    live = set(json.loads(retried(f"select kova_import.live_ids(:'token', '{source}');")))
-    new = {r["id"] for r in rows}
-    removed, added = sorted(live - new), sorted(new - live)
-    digest = removal_digest(removed)
-    print(f"  {source}: {len(live)} live, {len(rows)} new: {len(added)} added, {len(removed)} removed"
-          f" (removal {digest})" + (f": {', '.join(removed)}" if removed else ""), file=sys.stderr)
-    big = removal_refused(len(live), len(removed))
+    live = {r["id"]: r for r in json.loads(retried(f"select kova_import.live_rows(:'token', '{source}');"))}
+    new = {r["id"]: r for r in rows}
+    removed, added = sorted(live.keys() - new.keys()), sorted(new.keys() - live.keys())
+    why = {i: material_change(live[i], new[i]) for i in live.keys() & new.keys()}
+    changed = sorted(i for i, w in why.items() if w)
+    digest = removal_digest(removed, changed)
+    print(f"  {source}: {len(live)} live, {len(rows)} new: {len(added)} added, {len(removed)} removed, "
+          f"{len(changed)} changed (approval {digest})" + (f"; removed: {', '.join(removed)}" if removed else "")
+          + (f"; changed: {', '.join(f'{i} ({why[i]})' for i in changed)}" if changed else ""), file=sys.stderr)
+    big = removal_refused(len(live), len(removed) + len(changed))
     if approved is not None and approved != digest:
-        raise ImportFailed(f"{source}: --allow-removed={approved}, but this run removes set {digest}")
+        raise ImportFailed(f"{source}: --allow-removed={approved}, but this run removes and changes set {digest}")
     if plan:
-        check = json.loads(retried(f"select kova_import.preflight(:'token', {_literal(removed)});"))
+        check = json.loads(retried(f"select kova_import.preflight(:'token', {_literal(removed)}, "
+                                   f"{_literal(changed)});"))
         problems = [p for p, bad in (
             (f"publish would run at {check.get('isolation')}, not read committed",
              check.get("isolation") != "read committed"),
@@ -1353,18 +1387,18 @@ def upload(rows, approved=None, fetched_at=None, run=psql, attempts=3, plan=Fals
             raise ImportFailed(f"{source}: preflight: " + "; ".join(problems))
         print(f"  {source}: preflight ok (read committed, may stage and publish, digests agree)", file=sys.stderr)
         if big and approved is None:
-            print(f"  {source}: removes more than 10%: check the list, then upload with "
+            print(f"  {source}: removes and changes more than 10%: check the lists, then upload with "
                   f"--allow-removed={digest}", file=sys.stderr)
         return source, 0
     if big and approved is None:
-        raise ImportFailed(f"{source}: removes {len(removed)} of {len(live)} live rows; check the list "
-                           f"(--plan) and pass --allow-removed={digest}")
+        raise ImportFailed(f"{source}: removes {len(removed)} and changes {len(changed)} of {len(live)} live "
+                           f"rows; check the lists (--plan) and pass --allow-removed={digest}")
     imp = uuid.uuid4()
     at = fetched_at.isoformat()
     for i in range(0, len(rows), 500):
         retried(f"select kova_import.stage(:'token', '{imp}', '{source}', '{at}', {_literal(rows[i:i + 500])});")
     total = int(retried(f"select kova_import.publish(:'token', '{imp}', '{source}', {len(rows)}, "
-                        f"{_literal(removed)}, {repr(approved) if approved else 'null'});"))
+                        f"{_literal(removed)}, {repr(approved) if approved else 'null'}, {_literal(changed)});"))
     if total != len(rows):
         raise ImportFailed(f"{source}: published {total} rows, expected {len(rows)}")
     return source, total

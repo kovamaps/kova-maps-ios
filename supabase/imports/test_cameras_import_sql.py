@@ -25,6 +25,19 @@ def pg_bin(name):
 
 INITDB, PG_CTL, PSQL = pg_bin("initdb"), pg_bin("pg_ctl"), pg_bin("psql")
 
+
+def server_locale():
+    """en_US.UTF-8 where the system has it, else C.UTF-8 (the collation the tests need is ICU's)."""
+    import locale
+    saved = locale.setlocale(locale.LC_ALL)
+    try:
+        locale.setlocale(locale.LC_ALL, "en_US.UTF-8")
+        return "en_US.UTF-8"
+    except locale.Error:
+        return "C.UTF-8"
+    finally:
+        locale.setlocale(locale.LC_ALL, saved)
+
 # What Supabase has and the local server lacks: the API roles and Tower's per-source switch read
 # by cameras_in_box. (The session needs no extension: it hashes with the built-in sha256.)
 SUPABASE_STUBS = """
@@ -59,10 +72,10 @@ class ImportSession(unittest.TestCase):
         # ICU en-US, as a hosted database may be: it sorts "x:abb" before "x:ab-c" and "x:a" before
         # "x:B", unlike byte order, so the removal digest must not depend on the default collation.
         subprocess.run([INITDB, "-D", data, "-U", "postgres", "--auth-local=trust", "--auth-host=scram-sha-256",
-                        "--locale-provider=icu", "--icu-locale=en-US", "--locale=en_US.UTF-8"],
+                        "--locale-provider=icu", "--icu-locale=en-US", f"--locale={server_locale()}"],
                        check=True, capture_output=True)
         # A shell with no locale set makes the postmaster refuse to start ("became multithreaded").
-        env = {**os.environ, "LC_ALL": "en_US.UTF-8"}
+        env = {**os.environ, "LC_ALL": server_locale()}
         subprocess.run([PG_CTL, "-D", data, "-l", os.path.join(cls.dir, "log"), "-w", "-o",
                         f"-p {cls.port} -k {cls.dir} -c listen_addresses=127.0.0.1", "start"],
                        capture_output=True, env=env)
@@ -154,7 +167,7 @@ class ImportSession(unittest.TestCase):
 
     def test_wrong_token_refused(self):
         with self.assertRaisesRegex(ci.ImportFailed, "refused"):
-            self.importer("select kova_import.live_ids(:'token', 'dc_ddot');", token="x" * 32)
+            self.importer("select kova_import.live_rows(:'token', 'dc_ddot');", token="x" * 32)
 
     def test_an_import_id_keeps_its_source(self):
         imp = "00000000-0000-0000-0000-000000000002"
@@ -208,7 +221,7 @@ class ImportSession(unittest.TestCase):
 
     def test_api_roles_reach_nothing(self):
         for role in ("anon", "authenticated", "service_role"):
-            out = self.admin(f"set role {role}; select kova_import.live_ids('x', 'dc_ddot');", check=False)
+            out = self.admin(f"set role {role}; select kova_import.live_rows('x', 'dc_ddot');", check=False)
             self.assertIn("permission denied", out.stderr)
             out = self.admin(f"set role {role}; select count(*) from public.enforcement_cameras;", check=False)
             self.assertIn("permission denied", out.stderr)
@@ -273,7 +286,7 @@ class ImportSession(unittest.TestCase):
         digest = ci.removal_digest([f"dc_ddot:{i}" for i in range(10) if i != 1])
         self.assertEqual(ci.upload([row(1)], approved=digest, plan=True), ("dc_ddot", 0))
         self.assertEqual(len(self.live().split(",")), 10)
-        with self.assertRaisesRegex(ci.ImportFailed, "removes set"):
+        with self.assertRaisesRegex(ci.ImportFailed, "removes and changes set"):
             ci.upload([row(2)], approved=digest)
         self.assertEqual(ci.upload([row(1)], approved=digest), ("dc_ddot", 1))
         self.assertEqual(self.live(), "dc_ddot:1")
@@ -316,6 +329,56 @@ class ImportSession(unittest.TestCase):
         with self.assertRaisesRegex(ci.ImportFailed, "live rows changed"):
             ci.upload([row(i) for i in range(3)], run=run)
         self.assertEqual(self.live(), "dc_ddot:0,dc_ddot:1,dc_ddot:2,dc_ddot:9")
+
+
+    def test_moved_cameras_under_the_same_ids_need_approval(self):
+        ci.upload([row(i) for i in range(10)])
+        moved = [row(i) for i in range(10)]
+        moved[3]["lon"] += 0.01                                     # 865 m east
+        moved[4]["kind"] = "red_light"
+        with self.assertRaisesRegex(ci.ImportFailed, "removes 0 and changes 2 of 10"):
+            ci.upload(moved)
+        imp = "00000000-0000-0000-0000-0000000000e1"
+        self.importer(f"select kova_import.stage(:'token', '{imp}', 'dc_ddot', '{soon()}', {ci._literal(moved)});")
+        with self.assertRaisesRegex(ci.ImportFailed, "move, turn or re-kind 2 kept rows, not the 0"):
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 10, '[]', null);")
+        changed = '\'["dc_ddot:3", "dc_ddot:4"]\''
+        with self.assertRaisesRegex(ci.ImportFailed, "without approval"):  # the server enforces it too
+            self.importer(f"select kova_import.publish(:'token', '{imp}', 'dc_ddot', 10, '[]', null, {changed});")
+        digest = ci.removal_digest([], ["dc_ddot:3", "dc_ddot:4"])
+        got = json.loads(self.importer(f"select kova_import.preflight(:'token', '[]', {changed});"))
+        self.assertEqual(got["digest"], digest)
+        self.assertEqual(ci.upload(moved, approved=digest, plan=True), ("dc_ddot", 0))
+        self.assertEqual(self.admin("select kind from public.enforcement_cameras where id = 'dc_ddot:4'").stdout.strip(),
+                         "speed")
+        self.assertEqual(ci.upload(moved, approved=digest), ("dc_ddot", 10))
+        self.assertEqual(self.admin("select kind from public.enforcement_cameras where id = 'dc_ddot:4'").stdout.strip(),
+                         "red_light")
+        small = [dict(r) for r in moved]
+        small[5]["lat"] += 0.00005                                  # 5.5 m: not material
+        small[7]["travel_bearing"] = 90                             # gained a direction: material, but 1 of 10
+        self.assertEqual(ci.upload(small), ("dc_ddot", 10))
+
+    def test_open_connection_refused_after_the_session_ends(self):
+        self.admin("update kova_import.session set valid_until = clock_timestamp() + interval '2 seconds'")
+        with self.assertRaisesRegex(ci.ImportFailed, "session ended"):     # one connection throughout
+            self.importer("select kova_import.live_rows(:'token', 'dc_ddot'); select pg_sleep(3); "
+                          "select kova_import.live_rows(:'token', 'dc_ddot');")
+
+    def test_session_end_closes_open_connections(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
+        env.update(ci.dsn_env(os.environ["KOVA_IMPORT_DSN"]))
+        held = subprocess.Popen([PSQL, "-X", "-At", "-c", "select pg_sleep(30)"], env=env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for _ in range(50):
+            if self.admin("select count(*) from pg_stat_activity where usename = 'kova_camera_importer'").stdout.strip() == "1":
+                break
+            import time; time.sleep(0.1)
+        out = self.admin(text("camera_import_session_end.sql"))
+        self.assertEqual(out.stdout.split()[-2:], ["0", "0"])
+        self.assertNotEqual(held.wait(10), 0)
+        held.stdout.close(); held.stderr.close()
+        self.start_session(self.token, self.password, soon())    # for tearDown
 
 
 if __name__ == "__main__":
