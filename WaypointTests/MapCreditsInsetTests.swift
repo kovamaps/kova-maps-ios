@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Waypoint
 
@@ -116,6 +117,20 @@ final class MapCreditsInsetTests: XCTestCase {
         XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: .zero, windowWidth: 951, windowHeight: 669), 0)
         XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 0, y: 0, width: 300, height: 600),
                                                          windowWidth: 0, windowHeight: 0), 0)
+    }
+
+    func testACentredInsetSheetIsNotDocked() {
+        // A bottom sheet inset from both sides on a wide window: centred, so not docked.
+        XCTAssertEqual(MapOrnamentLayout.dockedCardReach(frame: CGRect(x: 155, y: 0, width: 640, height: 400),
+                                                         windowWidth: 951, windowHeight: 669), 0)
+    }
+
+    func testDetentChangesThatGiveTheMapRoomRefitTheRoute() {
+        XCTAssertTrue(MapOrnamentLayout.detentChangeRefitsRoute(from: .large, to: .directionsRest))
+        XCTAssertTrue(MapOrnamentLayout.detentChangeRefitsRoute(from: .directionsRest, to: .directionsCollapsed))
+        XCTAssertTrue(MapOrnamentLayout.detentChangeRefitsRoute(from: .directionsCollapsed, to: .directionsRest))
+        XCTAssertFalse(MapOrnamentLayout.detentChangeRefitsRoute(from: .directionsRest, to: .large))
+        XCTAssertFalse(MapOrnamentLayout.detentChangeRefitsRoute(from: .directionsRest, to: .directionsRest))
     }
 
     func testAnUprightWindowNeverDocks() {

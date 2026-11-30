@@ -579,7 +579,14 @@ struct MapboxMapSurface<Content: MapboxMaps.MapContent>: View {
             guard refitsFramedRoute, position.rect != nil, !followsPuck, !movedSinceFit else { return }
             apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion)
         }
-        .onChange(of: bottomCoverage) { _, _ in
+        .onChange(of: bottomCoverage) { _, coverage in
+            // A framed route follows the sheet's measured height when it settles at a resting
+            // height (it lands a frame after the detent); not near full height, where no
+            // framing fits, nor once the map has been moved off it.
+            if refitsFramedRoute, position.rect != nil, !followsPuck, !movedSinceFit,
+               coverage < geometry.size.height * 0.6 {
+                apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion)
+            }
             if followsPuck, let camera = position.camera {
                 if glide { glideDriver.setTarget(cameraOptions(camera, height: geometry.size.height), fix: puck) }
                 else { apply(position, proxy: proxy, size: geometry.size, animated: !reduceMotion) }
@@ -2142,6 +2149,14 @@ enum MapOrnamentLayout {
 
     /// Converts a screen-edge margin to Mapbox's safe-area coordinates. The bottom of the
     /// Duo's status column is empty, so this can place an ornament inside the column.
+    /// Whether a change of the directions card's detent should frame the whole route again:
+    /// any change that gives the map more room (down from full height, or to collapsed), and
+    /// lifting it from collapsed back to rest. Not going up to full height, where nothing fits.
+    static func detentChangeRefitsRoute(from old: PresentationDetent, to new: PresentationDetent) -> Bool {
+        guard new != .large, old != new else { return false }
+        return old == .large || new == .directionsCollapsed || old == .directionsCollapsed
+    }
+
     static func ornamentMargin(_ wanted: CGFloat, statusColumn: CGFloat) -> CGFloat {
         wanted - statusColumn
     }
@@ -2163,9 +2178,11 @@ enum MapOrnamentLayout {
     /// A card that isn't docked down a side reaches nowhere sideways: on an upright window iOS
     /// gives a bottom sheet (the open Duo held upright measured nearly full width), and on any
     /// window a card spanning nearly the whole width is one.
+    /// A card centred in the window is an inset bottom sheet, not one docked to a side.
     static func dockedCardReach(frame: CGRect, windowWidth: CGFloat, windowHeight: CGFloat) -> CGFloat {
         guard windowWidth > 0, frame.width > 0, windowWidth > windowHeight,
-              frame.width < windowWidth * 0.9 else { return 0 }
+              frame.width < windowWidth * 0.9,
+              abs(frame.midX - windowWidth / 2) > windowWidth * 0.05 else { return 0 }
         let reach = frame.midX <= windowWidth / 2 ? frame.maxX : windowWidth - frame.minX
         return (min(max(0, reach), windowWidth * 0.75) / 4).rounded() * 4
     }

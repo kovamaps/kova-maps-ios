@@ -968,8 +968,7 @@ struct MapScreen: View {
             // Pulling the card down is how you ask to see the route, so give the whole thing back
             // rather than leaving the map wherever the expanded card had it. Lifting it from
             // there back to rest keeps the whole route in view above the taller card.
-            let asksForRoute = detent == .directionsCollapsed
-                || (detent == .directionsRest && old == .directionsCollapsed)
+            let asksForRoute = MapOrnamentLayout.detentChangeRefitsRoute(from: old, to: detent)
             guard asksForRoute, !navigationViewModel.isActive,
                   let selected = directionsViewModel.selectedRoute else { return }
             viewModel.fitCamera(toRoute: selected.boundingMapRect)
@@ -2839,7 +2838,10 @@ struct MapScreen: View {
         } else {
             height = HomeDetent.height(forWindow: screenHeight)
         }
-        return min(max(height / max(screenHeight, 1), 0), 0.9)
+        // The sheet's measured height once it has one: the detents floor at ~430pt, so on a
+        // short window the nominal height left the credits and the route fit under the card.
+        let covered = !usesInlineCard && searchSheetHeight > 0 ? searchSheetHeight : height
+        return min(max(covered / max(screenHeight, 1), 0), 0.9)
     }
 
     /// On a wide window the map stays live beside the search panel, and the search page opens
@@ -3077,6 +3079,9 @@ struct MapScreen: View {
                     // just above the sheet, and on a short window (iPhone Duo unfolded) these
                     // buttons sat right on top of them.
                     .padding(.bottom, navigationViewModel.isActive ? 0 : Self.creditsClearance)
+                    // Past a card docked down the leading edge, which otherwise covered them.
+                    .padding(.leading, isSheetDockedLeading && isSearchSheetPresented
+                             ? max(0, (searchSheetReach ?? dockedCardFallbackEdge) - 4) : 0)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
