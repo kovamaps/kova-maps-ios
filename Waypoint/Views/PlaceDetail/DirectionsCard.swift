@@ -653,7 +653,7 @@ struct DirectionsCard: View {
             // Checked again before each link and before reporting a failure: the preview can
             // move on while iOS handles a link, and the provider's row can go (its pickup's
             // country arriving, say).
-            let opened = await RideLinkBuilder.open(link, while: { isStillOffered(link, for: trip, preview: preview, ignoringPending: true) }) { url, appOnly in
+            let opened = await RideLinkBuilder.open(link, while: { isStillOffered(link, for: trip, preview: preview) }) { url, appOnly in
                 #if DEBUG
                 if Self.logsRideAttempts { rideAttemptLog.append(url.scheme ?? "?") }
                 #endif
@@ -687,8 +687,9 @@ struct DirectionsCard: View {
 
     /// Whether the card still shows `link`, exactly as it was (not a Get turned Open, nor an
     /// Open now waiting on the pickup's country), in the preview its row was drawn in.
-    /// `ignoringPending`: for the fallback link mid-open, a row that only went pending (the
-    /// rider moved) still counts; the alert wants the row exactly as it was.
+    /// Every link opened needs the row ready, exactly as tapped (a pending row never hands
+    /// the trip over, fallback included). `ignoringPending`: only for reporting a failure, where
+    /// a row that merely went pending is still the same row.
     private func isStillOffered(_ link: RideLink, for trip: RideRequest, preview: Int,
                                 ignoringPending: Bool = false) -> Bool {
         guard isCurrentRide(trip, preview: preview) else { return false }

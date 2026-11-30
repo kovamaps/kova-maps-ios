@@ -304,7 +304,14 @@ final class DirectionsViewModel {
         guard let request = MKReverseGeocodingRequest(location: location) else { return nil }
         let items: [MKMapItem]
         do {
-            items = try await request.mapItems
+            // Cancelling the task cancels Apple's request too (a timeout, the card closing),
+            // so no request is left running behind a new one.
+            nonisolated(unsafe) let pending = request
+            items = try await withTaskCancellationHandler {
+                try await pending.mapItems
+            } onCancel: {
+                pending.cancel()
+            }
         } catch let error as MKError where error.code == .placemarkNotFound {
             return nil  // Nowhere (out at sea): a definite answer.
         }
@@ -419,6 +426,14 @@ final class DirectionsViewModel {
         // Whatever came in may make another lookup worth asking: the drop-off's country decides
         // whether the pickup's matters, and a fix may have arrived or moved on meanwhile.
         guard failed else { resolveRideCountryIfNeeded(); return }
+        // The failure was for a place the rider has since left (they moved on while it was out):
+        // ask about where they are now, as soon as the interval allows, rather than leaving
+        // Open waiting through the retry delay.
+        if let fix = ridePickupLocation, let failedAt = ridePickupFailedAt,
+           fix.distance(from: failedAt) > Self.ridePickupRefreshDistance, pickupNeedsLookUp {
+            resolveRideCountryIfNeeded()
+            if rideCountryTask != nil || intervalRetryTask != nil { return }
+        }
         if rideCountryRetryAfterFailure {
             resolveRideCountryIfNeeded()
         } else {
@@ -462,27 +477,26 @@ final class DirectionsViewModel {
     #endif
 
     /// Runs `operation`, throwing `URLError(.timedOut)` if it takes longer than `limit`. Not a
-    /// task group, which would wait for an operation that ignores cancellation (the geocoder's
-    /// request may): whichever finishes first resumes the caller, and the other is dropped.
+    /// task group, which would wait for an operation that ignores cancellation: whichever of the
+    /// operation and the timer finishes first resumes the caller and cancels the other, and
+    /// cancelling the caller (the card closing, a new trip) cancels both and returns at once.
     static func withTimeout<T: Sendable>(_ limit: Duration,
                                          _ operation: @escaping @MainActor @Sendable () async throws -> T) async throws -> T {
-        let once = ResumeOnce()
-        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
-            let work = Task { @MainActor in
-                do {
-                    let value = try await operation()
-                    if once.claim() { continuation.resume(returning: value) }
-                } catch {
-                    if once.claim() { continuation.resume(throwing: error) }
+        let race = TimeoutRace<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
+                let work = Task { @MainActor in
+                    do { race.finish(.success(try await operation())) } catch { race.finish(.failure(error)) }
                 }
-            }
-            Task { @MainActor in
-                try? await Task.sleep(for: limit)
-                if once.claim() {
-                    work.cancel()
-                    continuation.resume(throwing: URLError(.timedOut))
+                let timer = Task {
+                    try? await Task.sleep(for: limit)
+                    guard !Task.isCancelled else { return }
+                    race.finish(.failure(URLError(.timedOut)))
                 }
+                race.start(continuation, work: work, timer: timer)
             }
+        } onCancel: {
+            race.finish(.failure(CancellationError()))
         }
     }
 
@@ -920,13 +934,40 @@ final class DirectionsViewModel {
     }
 }
 
-/// Lets exactly one of two racing tasks resume a continuation.
-@MainActor
-private final class ResumeOnce {
-    private var done = false
-    func claim() -> Bool {
-        guard !done else { return false }
-        done = true
-        return true
+/// The state of one `withTimeout` race: the first result resumes the caller, and both tasks
+/// are cancelled (the loser's result is dropped). Locked, since cancellation arrives off the
+/// main actor.
+private final class TimeoutRace<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T, Error>?
+    private var work: Task<Void, Never>?
+    private var timer: Task<Void, Never>?
+    private var result: Result<T, Error>?
+
+    func start(_ continuation: CheckedContinuation<T, Error>, work: Task<Void, Never>, timer: Task<Void, Never>) {
+        lock.lock()
+        if let result {
+            // Cancelled before the race began.
+            lock.unlock()
+            work.cancel(); timer.cancel()
+            continuation.resume(with: result)
+            return
+        }
+        self.continuation = continuation
+        self.work = work
+        self.timer = timer
+        lock.unlock()
+    }
+
+    func finish(_ outcome: Result<T, Error>) {
+        lock.lock()
+        guard result == nil else { lock.unlock(); return }
+        result = outcome
+        let continuation = self.continuation, work = self.work, timer = self.timer
+        self.continuation = nil
+        lock.unlock()
+        work?.cancel()
+        timer?.cancel()
+        continuation?.resume(with: outcome)
     }
 }
