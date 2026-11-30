@@ -447,6 +447,13 @@ writes), which the claim, the lock and the manifest switch rely on.
    kept apart, so upload from one machine at a time. Any other error (access denied, a network
    error) is shown as is and proves nothing either way. Run it again on the real bucket before
    its first upload.
+   **Run on 2026-11-29 against a scratch R2 bucket (boto3 1.44): passed.** R2 refused a second
+   `If-None-Match: *` put and an `If-Match` put on a wrong ETag (412, bytes kept), took one on
+   the right ETag, gave a single put's MD5 as its ETag with the same ETag from put, head and
+   get and the same `LastModified` from head and get, sent a `Date` (on a 404 too), and
+   `delete_objects` deleted. Outside `check-r2`: R2 also honours `If-Match` on `delete_object`
+   (wrong ETag refused with 412, right one deleted), though nothing here relies on it, and an
+   `If-Match` put on a missing key is refused with 412. `SlowDown`/429 was not provoked.
 2. Upload a build, upload it again (it should report every tile there), then upload with
    `--prune`.
 
