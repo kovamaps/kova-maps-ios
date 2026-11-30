@@ -78,6 +78,24 @@ struct MapScreen: View {
     @State private var screenHeight: CGFloat = 956
     /// Measured height of the presented search/place/directions sheet; 0 when none is up.
     @State private var searchSheetHeight: CGFloat = 0
+    /// How far from the leading edge the card docked on a wide window ends (see `isSheetDockedLeading`).
+    @State private var searchSheetFrame: CGRect = .zero
+    /// `searchSheetHeight` once it has held still for a moment: what the map's coverage (route
+    /// fit, credits, centring) follows, so a drag doesn't re-fit the map every 4pt.
+    @State private var settledSheetHeight: CGFloat = 0
+    /// The one route fit owed once the sheet settles (see `PendingRouteFit`), and the deadline
+    /// that makes it if the settled height never changes.
+    @State private var pendingRouteFit = PendingRouteFit()
+    @State private var routeFitDeadline: Task<Void, Never>?
+    @State private var layoutRefitRevision = 0
+    /// Bumped on a rotation or fold, so the sheet's height settles again for the new layout
+    /// even if it measures the same as before.
+    @State private var layoutEpoch = 0
+    /// The window's larger horizontal safe-area inset (a Pro iPhone on its side: 62pt).
+    @State private var horizontalSafeInset: CGFloat = 0
+    /// The window width `searchSheetFrame` was measured at; a frame from another width is
+    /// the old layout's and doesn't count.
+    @State private var searchSheetFrameWindowWidth: CGFloat = 0
     /// iPhone Duo's closed screen reserves a status rail down the right edge; its width, and
     /// whether this window has ever shown it (see `usesInlineCard`).
     @State private var railWidth: CGFloat = 0
@@ -119,6 +137,10 @@ struct MapScreen: View {
     @State private var navBannerHeight: CGFloat = 140
     @State private var topSafeArea: CGFloat = 62
     @State private var bottomSafeArea: CGFloat = 34
+    /// The bottom safe area with the keyboard ignored (`bottomSafeArea` grows by the keyboard).
+    @State private var keyboardFreeBottomSafeArea: CGFloat = 34
+    /// The bottom safe area with the keyboard, held up until a hiding keyboard has slid away.
+    @State private var keyboardBottomSafeArea: CGFloat = 34
     /// Measured from the transit card, which replaces the driving bottom bar during a transit
     /// trip — without this the map controls were spaced off a bar that wasn't on screen and ended
     /// up sitting directly on the card.
@@ -851,7 +873,29 @@ struct MapScreen: View {
             searchSheetContent
             // The sheet's real height, not the detent's nominal one: the detents floor at
             // ~430pt, and on a short window the sheet is taller than the fraction suggests.
-            .onGeometryChange(for: CGFloat.self) { ($0.size.height / 4).rounded() * 4 } action: { searchSheetHeight = $0 }
+            // Not while it is going away: a reading from the dismiss animation would outlive the
+            // reset and place the next card's buttons off this one.
+            .onGeometryChange(for: CGFloat.self) { ($0.size.height / 4).rounded() * 4 } action: {
+                if isSearchSheetPresented { searchSheetHeight = $0 }
+            }
+            // How far the card reaches in from its edge, not how wide it is: the docked card sits
+            // in from the edge, and its content width alone left the route and credits a margin
+            // short. Taken from whichever side the card is on, so it holds whether right-to-left
+            // frames come back mirrored or physical; never more than most of the window.
+            // The frame is kept and the reach worked out against the current window width
+            // (`searchSheetReach`): the sheet's own update can land before the window's on a
+            // rotation, and a reach taken then was never corrected.
+            // Only its horizontal extent, rounded: the full frame changed with every point of a
+            // drag and re-ran this whole screen's body each time.
+            .onGeometryChange(for: CGRect.self) { proxy in
+                let frame = proxy.frame(in: .global)
+                return CGRect(x: frame.minX.rounded(), y: 0, width: frame.width.rounded(), height: 1)
+            } action: { frame in
+                if isSearchSheetPresented {
+                    searchSheetFrame = frame
+                    searchSheetFrameWindowWidth = screenWidth
+                }
+            }
             .presentationDetents(sheetDetents, selection: $searchDetent)
             .presentationDragIndicator(.visible)
             .horizontalStatusBarOnDuo(true)
@@ -960,12 +1004,17 @@ struct MapScreen: View {
                 openVenueIfArrived(newValue)
             }
         }
-        .onChange(of: searchDetent) { _, detent in
+        .onChange(of: searchDetent) { old, detent in
             // Pulling the card down is how you ask to see the route, so give the whole thing back
-            // rather than leaving the map wherever the expanded card had it.
-            guard detent == .directionsCollapsed, !navigationViewModel.isActive,
-                  let selected = directionsViewModel.selectedRoute else { return }
-            viewModel.fitCamera(toRoute: selected.boundingMapRect)
+            // rather than leaving the map wherever the expanded card had it. Lifting it from
+            // there back to rest keeps the whole route in view above the taller card.
+            // Made when the sheet's settled height lands (`SheetAndKeyboardTracking` waits for
+            // it to hold still), however late, so the fit is framed against the card where it
+            // came to rest; once per settle.
+            guard MapOrnamentLayout.detentChangeRefitsRoute(from: old, to: detent),
+                  !navigationViewModel.isActive else { return }
+            // Down from full height keeps a pan; to or from collapsed asks for the route.
+            owesRouteFit(old == .large ? .layout : .explicit)
         }
         .onChange(of: navigationViewModel.isActive, initial: true) { _, active in
             // Both Apple and Google keep the screen on for a trip; Settings can turn it off.
@@ -978,6 +1027,10 @@ struct MapScreen: View {
                 searchDetent = .directionsRest
             } else if oldValue == true {
                 searchDetent = .home
+                // A fit owed to the directions card is void once it has closed.
+                pendingRouteFit.cancel()
+                routeFitDeadline?.cancel()
+                viewModel.releaseRouteFraming(at: currentCamera)
                 // A car-screen trip that ended a Ride preview has its follow camera being set
                 // up right now; flattening the map would fight it. Only that close skips it (a
                 // one-shot flag): a phone Go, or a card closed during a car trip for any other
@@ -1042,8 +1095,28 @@ struct MapScreen: View {
         // the 466pt outer one and kept the wide layout. This fires on every size change.
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { screenWidth = $0 }
         // Folding or unfolding puts the vertical rail back whatever was asked before; ask again.
-        .onChange(of: screenWidth) { _, _ in DuoStatusBar.reassert() }
+        .onChange(of: screenWidth) { _, _ in
+            DuoStatusBar.reassert()
+            // A rotation or fold: the old settled height may be a side card's, not this
+            // layout's. Settle it again for the new layout (even at the same height), then
+            // frame the route once for it (a panned map is left alone).
+            layoutEpoch &+= 1
+            if directionsViewModel.isActive, !navigationViewModel.isActive { owesRouteFit(.layout) }
+        }
         .onChange(of: prefers3DMap) { _, _ in applyPreferredTilt() }
+        // The card's frame is kept across a rotation: its reach is worked out against the
+        // current width (`searchSheetReach`), and a reset could wipe a reading that landed
+        // first. Its height goes when the inline card and the sheet trade places (below).
+        .modifier(SheetAndKeyboardTracking(isSheetPresented: isSearchSheetPresented, usesInlineCard: usesInlineCard,
+                                           sheetHeight: $searchSheetHeight, settledSheetHeight: $settledSheetHeight,
+                                           layoutEpoch: layoutEpoch,
+                                           horizontalSafeInset: $horizontalSafeInset,
+                                           onSettleStarted: { pendingRouteFit.heightStartedSettling() },
+                                           onSettleAbandoned: { pendingRouteFit.heightSettleAbandoned() },
+                                           onSettled: makeOwedRouteFit(measuredAt:),
+                                           sheetFrame: $searchSheetFrame,
+                                           keyboardBottomInset: $keyboardBottomSafeArea,
+                                           keyboardFreeBottomInset: $keyboardFreeBottomSafeArea))
         .background {
             GeometryReader { proxy in
                 Color.clear.onAppear {
@@ -1078,13 +1151,22 @@ struct MapScreen: View {
     /// How much room the bottom controls need to clear whatever is docked below them — the
     /// driving bar, or the transit card when a transit trip is running.
     private var bottomControlClearance: CGFloat {
-        let isTransit = navigationViewModel.route.map { !$0.transitSteps.isEmpty } ?? false
-        return (isTransit ? transitCardHeight : navBarHeight) + 14
+        (isTransitTrip ? transitCardHeight : navBarHeight) + 14
     }
+
+    private var isTransitTrip: Bool { navigationViewModel.route.map { !$0.transitSteps.isEmpty } ?? false }
 
     /// Bottom edge of the turn banner in the trip overlay's own (safe-area) space.
     private var navigationBannerBottom: CGFloat {
-        max(0, navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin - topSafeArea : 0))
+        max(0, navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin - topSafeArea : 0) + bannerTopGap)
+    }
+
+    /// Extra room above the banner beside the rail or on a wide window, where the window can
+    /// report little or no top inset (the unfolded Duo on its side reports none, and the
+    /// banner touched the top edge of the glass). The rail column is never wide, and neither
+    /// uses the corner banner with a short top inset, so this never adds up with the others.
+    private var bannerTopGap: CGFloat {
+        usesRailColumn || isWideLayout ? max(0, Self.cornerBannerTopMargin - topSafeArea) : 0
     }
 
     /// Whether the floating trip buttons (three stacked on the right) have room between the
@@ -1301,6 +1383,9 @@ struct MapScreen: View {
             ? streetPlaces.layerContent(dark: mapLook.drawsDark(in: colorScheme)) : nil
         return MapboxMapSurface(
             position: viewModel.cameraPosition,
+            fitRevision: viewModel.fitRevision,
+            layoutRefitRevision: layoutRefitRevision,
+            layoutFitOwed: pendingRouteFit.pending != nil,
             flight: cameraFlight,
             mode: navigationViewModel.isActive
                 ? (tripMode == .automobile ? .driving : .explore) : mapMode,
@@ -1324,10 +1409,24 @@ struct MapScreen: View {
             shows3DBuildings: shows3DBuildings,
             showsStyleTrees: showsTreesSetting,
             widensRoads: navigationViewModel.isActive && tripMode == .automobile,
-            topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + 8,
-            ornamentBottomInset: isSearchSheetPresented
+            topCoverage: navBannerHeight + (usesCornerBanner ? Self.cornerBannerTopMargin : topSafeArea) + bannerTopGap + 8,
+            // Unfolded Duo: the card docked down the leading edge covered half the route it framed.
+            leadingCoverage: isSheetDockedLeading && isSearchSheetPresented
+                ? (searchSheetReach ?? dockedCardFallbackEdge) : 0,
+            refitsFramedRoute: directionsViewModel.isActive && !navigationViewModel.isActive,
+            ornamentBottomInset: max(keyboardOrnamentLift, isSearchSheetPresented
                 ? screenHeight * sheetCoveredFraction + 8
-                : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8),
+                : (searchViewModel.activeGuide != nil ? 8 + Self.guideStripHeight : 8)),
+            ornamentLeadingInset: ornamentLeadingInset,
+            // Measured from the map's safe area (Mapbox pins ornaments to its layout guide), so
+            // 8 already clears the home indicator on an iPhone on its side. Above the transit
+            // card when one is up (its measured height includes its gap off the safe area).
+            navigationOrnamentBottom: MapOrnamentLayout.tripCreditsBottom(
+                isWide: isWideLayout, windowWidth: screenWidth, tripBarWidth: Self.wideNavigationWidth,
+                transitCardTop: isTransitTrip ? transitCardHeight : nil),
+            navigationOrnamentTrailingInset: MapOrnamentLayout.tripCreditsTrailingInset(
+                onTransitCard: isTransitTrip, buttonsBeside: !usesRailColumn && navigationControlsFit,
+                buttonColumnWidth: Self.navSideButtonSize),
             onImageryUnavailable: { if mapMode == .satellite { isImageryUnavailable = true } },
             onCameraChange: updateMapCamera,
             onBearingChange: { bearing in
@@ -2825,13 +2924,83 @@ struct MapScreen: View {
         } else {
             height = HomeDetent.height(forWindow: screenHeight)
         }
-        return min(max(height / max(screenHeight, 1), 0), 0.9)
+        // The sheet's measured height once it has one: the detents floor at ~430pt, so on a
+        // short window the nominal height left the credits and the route fit under the card.
+        // Never less than the detent's own height: the content measures short of the home
+        // indicator (and the keyboard), which left ordinary iPhones a little under-covered.
+        let covered = !usesInlineCard && settledSheetHeight > 0 ? max(settledSheetHeight, height) : height
+        return min(max(covered / max(screenHeight, 1), 0), 0.9)
     }
 
-    /// The sheet docks to the leading edge on a wide window (iOS 27's leading placement).
+    /// On a wide window the map stays live beside the search panel, and the search page opens
+    /// with the keyboard up across the whole width; the credits ride above it instead of
+    /// sitting underneath, where the unfolded Duo showed no wordmark at all.
+    private var keyboardOrnamentLift: CGFloat {
+        MapOrnamentLayout.keyboardLift(bottomInset: keyboardBottomSafeArea, keyboardFreeBottomInset: keyboardFreeBottomSafeArea,
+                                       isWide: isWideLayout, isNavigating: navigationViewModel.isActive)
+    }
+
+    /// The credits start past a panel or card down the leading edge of a wide window. Bottom
+    /// left, the unfolded Duo's search page and docked place card both covered the wordmark
+    /// and (i), which Mapbox's terms need visible.
+    private var ornamentLeadingInset: CGFloat {
+        MapOrnamentLayout.leadingInset(isWide: isWideLayout, isNavigating: navigationViewModel.isActive,
+                                       searchPanelWidth: isShowingSearchScreen ? wideSearchPanelWidth : nil,
+                                       hasDockedCard: isSheetDockedLeading && isSearchSheetPresented,
+                                       measuredCardEdge: searchSheetReach, fallbackCardEdge: dockedCardFallbackEdge)
+    }
+
+    /// How far the docked card reaches into the window, from its last measured frame.
+    /// Nil before the card has been measured; 0 when it turned out not to be docked.
+    private var searchSheetReach: CGFloat? {
+        searchSheetFrame == .zero || abs(searchSheetFrameWindowWidth - screenWidth) > 1 ? nil
+            : MapOrnamentLayout.dockedCardReach(frame: searchSheetFrame, windowWidth: screenWidth,
+                                                windowHeight: screenHeight, sideInset: horizontalSafeInset)
+    }
+
+    private func owesRouteFit(_ kind: PendingRouteFit.Kind) {
+        pendingRouteFit.request(kind, at: .now)
+        // If the settled height never changes (the same height again), no settle arrives.
+        routeFitDeadline?.cancel()
+        routeFitDeadline = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(800))
+            // While a height is still settling, look again shortly rather than give up: its
+            // settle normally makes the fit, and this catches one that never lands.
+            while !Task.isCancelled, pendingRouteFit.pending != nil {
+                if let kind = pendingRouteFit.deadline(at: .now) { makeRouteFit(kind); return }
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+        }
+    }
+
+    private func makeOwedRouteFit(measuredAt: Date) {
+        guard let kind = pendingRouteFit.settle(measuredAt: measuredAt) else { return }
+        routeFitDeadline?.cancel()
+        makeRouteFit(kind)
+    }
+
+    private func makeRouteFit(_ kind: PendingRouteFit.Kind) {
+        guard directionsViewModel.isActive, !navigationViewModel.isActive,
+              let selected = directionsViewModel.selectedRoute else { return }
+        switch kind {
+        case .explicit: viewModel.fitCamera(toRoute: selected.boundingMapRect)
+        case .layout: layoutRefitRevision &+= 1
+        }
+    }
+
+    /// The docked card's trailing edge before it has been measured: its share of the open Duo on its
+    /// side (about 660 of 951pt), so the first frame's credits and route fit aren't under it.
+    private var dockedCardFallbackEdge: CGFloat { (screenWidth * 0.7).rounded() }
+
+    /// iOS can resolve leading placement to a bottom sheet, as on the open Duo in portrait.
     private var isSheetDockedLeading: Bool {
-        guard #available(iOS 27.0, *) else { return false }
-        return isWideLayout
+        guard #available(iOS 27.0, *), isWideLayout else { return false }
+        // Before the card is measured, judge by the window: iOS docks it down a side only on a
+        // window wider than tall, and gives an upright one a bottom sheet.
+        guard isSearchSheetPresented, let reach = searchSheetReach else {
+            return MapOrnamentLayout.windowDocksCards(width: screenWidth, height: screenHeight)
+        }
+        return reach > 0
     }
 
     private var mapControlsBottomPadding: CGFloat {
@@ -2841,12 +3010,19 @@ struct MapScreen: View {
             // the search bar's row instead of a bottom offset that'd sit under the sheet.
             return screenHeight - 140
         }
-        if directionsViewModel.isActive {
-            if searchDetent == .directionsCollapsed { return 78 + 12 }
-            return DirectionsRestDetent.height(forWindow: screenHeight) + 12
+        if directionsViewModel.isActive, searchDetent == .directionsCollapsed { return 78 + 12 }
+        if !directionsViewModel.isActive, searchDetent == .collapsedBar { return collapsedHeight + 12 }
+        let nominal = directionsViewModel.isActive
+            ? DirectionsRestDetent.height(forWindow: screenHeight) : HomeDetent.height(forWindow: screenHeight)
+        // The system sheet's measured height only where it outgrows the detent: the detents
+        // floor at ~430pt, so on a short window (iPhone Duo, open) the nominal fraction put the
+        // buttons under the sheet's top edge. Elsewhere the nominal height moves with the detent
+        // change and its animation; the measurement lands a frame later. The closed Duo's
+        // inline card keeps its own heights.
+        if isSearchSheetPresented, !usesInlineCard, searchSheetHeight > nominal + 4 {
+            return min(searchSheetHeight, screenHeight - 140) + 12
         }
-        if searchDetent == .collapsedBar { return collapsedHeight + 12 }
-        return HomeDetent.height(forWindow: screenHeight) + 12
+        return nominal + 12
     }
 
     /// The search sheet only comes up when there's something for it to show: a search session,
@@ -2892,8 +3068,12 @@ struct MapScreen: View {
                         isShowingSearchScreen = true
                     }
                 }
+                // Unfolded iPhone Duo: the clock and signal ring sit in the top-right corner, and
+                // the chip row ran on underneath them.
+                .clearsReservedRegions(isWideLayout)
             }
-            .padding(.top, 8)
+            // Unfolded Duo in landscape has no top inset, and the pill sat on the glass's edge.
+            .padding(.top, isWideLayout ? max(8, Self.wideCornerInset / 2 - topSafeArea) : 8)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { homeChromeHeight = $0 }
 
             HStack(alignment: .top) {
@@ -3019,6 +3199,10 @@ struct MapScreen: View {
                     // just above the sheet, and on a short window (iPhone Duo unfolded) these
                     // buttons sat right on top of them.
                     .padding(.bottom, navigationViewModel.isActive ? 0 : Self.creditsClearance)
+                    // Past a card docked down the leading edge, which otherwise covered them.
+                    .padding(.leading, isSheetDockedLeading && isSearchSheetPresented
+                             ? max(0, (searchSheetReach ?? dockedCardFallbackEdge) - 4) : 0)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchSheetReach)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
@@ -3068,6 +3252,7 @@ struct MapScreen: View {
             .padding(.bottom, mapControlsBottomPadding)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: directionsViewModel.isActive)
             .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchDetent)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: searchSheetHeight)
             .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: isCloseEnoughForStreetControls)
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.isShowing)
             .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: indoor.browseTitle)
@@ -3545,6 +3730,10 @@ struct MapScreen: View {
                                                                      step: navigationViewModel.currentStepIndex + 1) {
                             LaneGuidanceBar(lanes: stepLanes)
                                 .padding(.top, 6)
+                                // Under the banner and no wider than it on a wide window; the
+                                // row was stretched across the whole unfolded Duo.
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
                         // The route already in hand keeps working with no signal — the line, the
@@ -3553,6 +3742,8 @@ struct MapScreen: View {
                         if !networkMonitor.isConnected {
                             OfflineBanner(message: "Offline · Navigating on the saved route")
                                 .padding(.top, 6)
+                                .frame(maxWidth: isWideLayout ? Self.wideNavigationWidth : .infinity)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
 
                         // In the stack, under whatever else is showing (a camera alert, the
@@ -3582,7 +3773,7 @@ struct MapScreen: View {
                     .padding(.top, usesCornerBanner ? Self.cornerBannerTopMargin - topSafeArea : 0)
                     // Beside the rail, as far from the top and the rail as Apple's banner is.
                     .padding(.trailing, usesRailColumn ? Self.railBannerTrailing : 0)
-                    .padding(.top, usesRailColumn ? max(0, Self.cornerBannerTopMargin - topSafeArea) : 0)
+                    .padding(.top, bannerTopGap)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: speedLimitService.display?.value)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.signature)
                     .animation(reduceMotion ? nil : .smooth(duration: 0.25), value: laneGuidance.shownKey)
@@ -4403,6 +4594,123 @@ private extension View {
             presentationPlacement(isWide ? .leading : .automatic)
         } else {
             self
+        }
+    }
+}
+
+/// Two measurements for the map's credits, kept out of `MapScreen.body`'s long chain.
+private struct SheetAndKeyboardTracking: ViewModifier {
+    let isSheetPresented: Bool
+    let usesInlineCard: Bool
+    @Binding var sheetHeight: CGFloat
+    @Binding var settledSheetHeight: CGFloat
+    let layoutEpoch: Int
+    @Binding var horizontalSafeInset: CGFloat
+    let onSettleStarted: () -> Void
+    /// A settle under way was dropped without landing (height 0, a keyboard came up).
+    let onSettleAbandoned: () -> Void
+    /// Called each time a settled height lands, with when that height was reached.
+    let onSettled: (Date) -> Void
+    @Binding var sheetFrame: CGRect
+    @Binding var keyboardBottomInset: CGFloat
+    @Binding var keyboardFreeBottomInset: CGFloat
+
+    /// Until when a keyboard is sliding away; only then is a falling inset held back.
+    @State private var keyboardHidesUntil: Date = .distantPast
+    @State private var settle: Task<Void, Never>?
+    @State private var pendingBottom: CGFloat?
+    @State private var heightSettle: Task<Void, Never>?
+
+    func body(content: Content) -> some View {
+        content
+            // A dismissed sheet's last measurement would otherwise outlive it, and the next one
+            // would place the buttons and credits off the old card until it measured itself.
+            // The settled height follows the live one once it has held still for 150ms.
+            .onChange(of: sheetHeight) { _, height in settle(height) }
+            .onChange(of: layoutEpoch) { _, _ in settle(sheetHeight) }
+            // Settled again once a keyboard has gone, as settles are skipped while it is up.
+            .onChange(of: keyboardBottomInset <= keyboardFreeBottomInset + 1) { _, clear in
+                if clear { settle(sheetHeight) }
+            }
+            // The closed Duo's inline card and the sheet trading places: one's height means
+            // nothing for the other.
+            .onChange(of: usesInlineCard) { _, _ in sheetHeight = 0 }
+            .onChange(of: isSheetPresented) { _, presented in
+                guard !presented else { return }
+                sheetHeight = 0
+                sheetFrame = .zero
+            }
+            // The keyboard's reach comes from this screen's own geometry: the bottom inset with
+            // it against the same inset ignoring it. That is this view's window and coordinate
+            // space by construction, only a keyboard over this window counts, and a keyboard on
+            // a pushed page or in another scene never moves the credits.
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.onChange(of: proxy.safeAreaInsets.bottom, initial: true) { _, bottom in
+                        followKeyboard(to: bottom)
+                    }
+                }
+            }
+            .background {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onChange(of: proxy.safeAreaInsets.bottom, initial: true) { _, bottom in keyboardFreeBottomInset = bottom }
+                        .onChange(of: max(proxy.safeAreaInsets.leading, proxy.safeAreaInsets.trailing), initial: true) { _, inset in
+                            horizontalSafeInset = inset
+                        }
+                }
+                .ignoresSafeArea(.keyboard)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { note in
+                let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
+                keyboardHidesUntil = .now + duration + 0.1
+            }
+            // Off screen (another tab), a held reading would land on a map nobody can see and
+            // then be stale when it comes back; settle it now.
+            .onDisappear { settleNow() }
+    }
+
+    /// Settles `height` once it has held still for 150ms. Not while a keyboard is up: the
+    /// sheet's content measures short of it, which isn't where the card rests.
+    private func settle(_ height: CGFloat) {
+        heightSettle?.cancel()
+        guard height > 0 else { settledSheetHeight = 0; onSettleAbandoned(); return }
+        guard keyboardBottomInset <= keyboardFreeBottomInset + 1 else { onSettleAbandoned(); return }
+        let reachedAt = Date.now
+        onSettleStarted()
+        heightSettle = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            settledSheetHeight = height
+            onSettled(reachedAt)
+        }
+    }
+
+    private func settleNow() {
+        settle?.cancel()
+        settle = nil
+        if let pendingBottom { keyboardBottomInset = pendingBottom }
+        pendingBottom = nil
+    }
+
+    /// The inset jumps to its new value as the keyboard starts moving. Rising, the credits go
+    /// up at once, ahead of the keyboard; falling while a keyboard hides, they wait for it to
+    /// finish sliding away instead of dropping underneath it (Mapbox repositions ornaments
+    /// without animation). Any other change, such as a rotation, is taken at once.
+    private func followKeyboard(to bottom: CGFloat) {
+        settle?.cancel()
+        pendingBottom = nil
+        guard bottom < keyboardBottomInset, Date.now < keyboardHidesUntil else {
+            keyboardBottomInset = bottom
+            return
+        }
+        pendingBottom = bottom
+        let delay = max(0, keyboardHidesUntil.timeIntervalSinceNow)
+        settle = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            keyboardBottomInset = bottom
+            pendingBottom = nil
         }
     }
 }
