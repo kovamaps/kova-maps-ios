@@ -68,9 +68,10 @@ This holds as long as:
   between another run's switch and its prune would leave that prune judging by a history in
   which the build now live was retired days ago, and it would delete the live build's tiles.
   - **Held and free, never deleted.** The key, once made, stays. Taking the lock puts a held
-    body (host, pid, token, time) over a free one, or makes the key, on condition that it is
-    still what the run read (`If-Match` on its ETag, or `If-None-Match: *`). Releasing puts a
-    free body over the run's own held one, again with `If-Match`. Every body carries a token
+    body over a free one, or makes the key, on condition that it is still what the run read
+    (`If-Match` on its ETag, or `If-None-Match: *`). Releasing puts a free body over the run's
+    own held one, again with `If-Match`. A held body names the host
+    (as a hash, since the bucket is public), pid, token and time. Every body carries a token
     and a time, so every change is a new ETag. The lock therefore changes only through
     conditional puts, which `check-r2` proves, and never through a delete: a delete's SDK retry
     could remove the next run's lock. If a put is refused and the lock turns out to hold this
@@ -82,7 +83,8 @@ This holds as long as:
     request says so. Requests time out after 10 s to connect and 30 s to read (120 s for a
     batch of prune deletes, which has no retry). Signals are ignored while the lock is
     released, so a second one cannot cut the release short. If the release fails, the run
-    says so (the lock stays held) without hiding its own error.
+    says so (the lock stays held) without hiding its own error. A run that stopped before its
+    lock put (the bucket unreachable, say) says nothing about the lock: it never had it.
   - **No request may land after the lock is let go.** A signal that comes while the lock put,
     the manifest switch or a batch of prune deletes is under way takes effect when that request
     returns. For the switch, that means once the manifest is put, checked by `head_object` and
@@ -90,12 +92,15 @@ This holds as long as:
     those requests ends with its outcome unknown (no answer, a timeout, a 5xx, an interrupt
     that got through: the bucket may have carried it out, or may yet), the run keeps the lock
     and says so. A 4xx answer (a refusal, access denied) is definite. So is a request turned
-    away to slow down (`SlowDown`, HTTP 429): nothing was carried out.
-  - **Prune deletes get one attempt each.** They are the only unconditional writes, so they go
-    through a client with no SDK retries: a retry that succeeded would hide a first attempt
-    still on its way. A batch turned away to slow down is sent again after the `Retry-After`
-    it asks for (1 to 60 s, 5 s if none), up to six times. Any other 5xx on a delete keeps the
-    lock held: free it with `unlock` once you have checked what is live.
+    away to slow down (`SlowDown`, HTTP 429): nothing was carried out. So is one that never
+    left (no connection could be made, or the SDK refused its parameters).
+  - **One attempt each.** The lock put, the manifest switch and each batch of prune deletes
+    go through a client with no SDK retries: a retry that ended in an answer (a 403, a 412)
+    would hide a first attempt still on its way, and the run would let the lock go while it
+    lands. One turned away to slow down is sent again after the `Retry-After` it asks for (1 to
+    60 s, 5 s if none), up to six attempts in all, and for deletes the live manifest is checked
+    again before each. Any other 5xx keeps the lock held: free it with `unlock` once you have
+    checked what is live.
   - **A run killed outright** (power, `kill -9`) leaves the lock held. Once you are sure no
     upload is running, run `lanes_tile.py unlock`. It shows the holder and age, refuses while
     the holder's pid is still running on this machine, and frees the lock only after you type
@@ -116,8 +121,10 @@ This holds as long as:
     `head_object` straight after the put shows any ETag but the put's own. It checks the ETag
     again before every batch of prune deletes and stops, deleting nothing more, if it changed;
 - R2 returns the same ETag from `put_object`, `head_object` and `get_object`, and the same
-  `LastModified` from the last two. `check-r2` checks this. If it failed, every run would read
-  the manifest as put back, print a note, and hold pruning off: safe, but visible;
+  `LastModified` from the last two. `check-r2` checks this. If put and head disagreed, every
+  upload would make its build live and then stop at the check after the switch ("another writer
+  put one straight after"), leaving it unrecorded; if head and get disagreed, every run would
+  read the manifest as put back and hold pruning off. Safe, but loud;
 - `LastModified` is compared to the second. A byte-identical copy put back by hand within the
   same second as `upload`'s own put would pass as `upload`'s. Nobody does that by accident.
 
@@ -505,14 +512,16 @@ again under the same keys. Whether Cloudflare's edge cached the 404s those keys 
 meantime has not been checked. Rebuilding is the safer way back.
 
 **`--prune`** then deletes the tiles of generations that are not live and whose `retired` time
-is more than two days old. "Two days" is counted on this machine's clock, so a run with
-`--prune` (and a dry run) first compares it with the `Date` the bucket sends, straight after
-taking the lock and before writing anything, and refuses if the two differ by more than five
-minutes: a clock days fast would otherwise prune what readers may still hold. It reads the
-`Date` from an error reply too (no manifest yet), and says so if the bucket sent none. A
-generation missing from `retired` is never deleted. It can only be missing if it appeared
-between the history being written and the listing, for example from another upload under way.
-The next upload or prune records it and ages it from then. So an
+is more than two days old. "Two days" is counted back from the bucket's own time, read from
+the `Date` of a reply at the moment of the prune, not from this machine's clock, so a local
+clock that jumps during the run cannot bring the cutoff forward. A bucket that sends no `Date`
+gets no prune at all. A run with `--prune` (and a dry run) also compares this machine's clock
+with the bucket's straight after taking the lock, before writing anything, and refuses if they
+differ by more than five minutes, since times it stamps (a build retired now) come from this
+machine. It reads the `Date` from an error reply too (no manifest yet). A generation missing
+from `retired` is never deleted. It can only be missing if it appeared between the history
+being written and the listing, for example from another upload under way. The next upload or
+prune records it and ages it from then. So an
 interrupted upload is cleaned up two days after it is first recorded.
 
 `upload <dir> --prune --dry-run` lists what that prune would delete, each generation with its

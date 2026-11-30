@@ -697,13 +697,14 @@ class FakeS3:
         if self.read_error: raise self.read_error
         if Key not in self.objects: raise Missing()
         return {"Body": Body(self.objects[Key][0]), "LastModified": self.objects[Key][1], "ETag": etag(self.objects[Key][0])}
+    def dated(self):
+        import email.utils           # the bucket's own time, which prune counts two days back on
+        return {"HTTPHeaders": {"date": email.utils.format_datetime(self.clock, usegmt=True)}}
     def head_object(self, Bucket, Key):
-        if Key not in self.objects: raise Missing()
-        h = {"LastModified": self.objects[Key][1], "ETag": etag(self.objects[Key][0])}
-        if "/.probe-" in Key:        # check-r2 looks for a Date; prune's clock tests set their own
-            import email.utils
-            h["ResponseMetadata"] = {"HTTPHeaders": {"date": email.utils.format_datetime(self.clock, usegmt=True)}}
-        return h
+        if Key not in self.objects:
+            e = Missing(); e.response = {**Missing.response, "ResponseMetadata": self.dated()}; raise e
+        return {"LastModified": self.objects[Key][1], "ETag": etag(self.objects[Key][0]),
+                "ResponseMetadata": self.dated()}
     def put_object(self, Bucket, Key, Body, ContentType, CacheControl, IfNoneMatch=None, IfMatch=None):
         if Key == self.fail_put: raise OSError("network")
         if IfNoneMatch == "*" and Key in self.objects: raise Taken()
@@ -795,7 +796,7 @@ def test_a_failed_tile_upload_never_makes_the_build_live(tmp_path):
     X, Y = tile_of(JUNCTION)
     s3 = FakeS3(fail_put=m["tiles"].format(x=X, y=Y))
     with pytest.raises(OSError):
-        lt.upload(str(out), prune=True, s3=s3, bucket="b")
+        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
     assert "lanes/v1/manifest.json" not in s3.order and s3.deleted == []
 
 
@@ -803,10 +804,10 @@ def test_an_unreadable_live_manifest_stops_everything(tmp_path):
     out, _ = build(tmp_path, [fixture(tmp_path)])
     s3 = FakeS3(read_error=Denied())
     with pytest.raises(Denied):
-        lt.upload(str(out), prune=True, s3=s3, bucket="b")
+        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
     s3 = FakeS3({"lanes/v1/manifest.json": (b"<html>oops</html>", days_ago(1))})
     with pytest.raises(SystemExit) as e:
-        lt.upload(str(out), prune=True, s3=s3, bucket="b")
+        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
     assert "not a manifest" in str(e.value)
     assert s3.order == [] and s3.deleted == []
 
@@ -842,7 +843,7 @@ def test_quick_republishes_keep_every_generation_a_reader_may_hold(tmp_path, cap
     assert [r["generation"] for r in live["retired"]] == ["g20261022T000000Z", "g20261122T180000Z"]
     # Re-running the live build with --prune two days later uploads nothing and prunes the rest.
     later = t + datetime.timedelta(days=2, hours=1)
-    s3.order = []
+    s3.order, s3.clock = [], later
     lt.upload(str(c), prune=True, s3=s3, bucket="b", now=later)
     assert s3.order == []
     assert s3.generations() == ["g20261122T180500Z"] and "trees/v1/14/1/1.json" in s3.objects
@@ -861,7 +862,8 @@ def test_a_generation_that_appears_later_is_recorded_then_pruned_two_days_on(tmp
     assert s3.deleted == []
     assert json.loads(s3.objects["lanes/v1/manifest.json"][0])["retired"] == [
         {"generation": "g20261001T000000Z", "retired": "2026-11-22T18:00:00Z"}]
-    lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW + datetime.timedelta(days=2, hours=1))
+    s3.clock = NOW + datetime.timedelta(days=2, hours=1)
+    lt.upload(str(out), prune=True, s3=s3, bucket="b", now=s3.clock)
     assert sorted(s3.deleted) == sorted(stray)
 
 
@@ -870,8 +872,9 @@ def test_prune_reports_failed_deletes_from_any_batch(tmp_path):
     s3 = FakeS3(fail_delete=["lanes/v1/g20261001T000000Z/14/1/0000.json"])
     s3.objects.update({"lanes/v1/g20261001T000000Z/14/1/%04d.json" % i: (b"x", days_ago(52)) for i in range(1001)})
     lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)               # records it as retired now
+    s3.clock = NOW + datetime.timedelta(days=3)
     with pytest.raises(SystemExit) as e:
-        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW + datetime.timedelta(days=3))
+        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=s3.clock)
     assert "1 deletes failed" in str(e.value) and len(s3.deleted) == 1000
 
 
@@ -948,6 +951,7 @@ def test_a_rollback_retires_the_newer_build_and_prune_keeps_both(tmp_path):
     lt.upload(str(old), prune=False, s3=s3, bucket="b", now=NOW)
     lt.upload(str(new), prune=False, s3=s3, bucket="b", now=NOW + datetime.timedelta(hours=1))
     later = NOW + datetime.timedelta(days=5)
+    s3.clock = later
     lt.upload(str(old), prune=True, s3=s3, bucket="b", now=later, rollback=True)
     live = json.loads(s3.objects["lanes/v1/manifest.json"][0])
     assert live["generation"] == "g20261122T180000Z"
@@ -958,7 +962,8 @@ def test_a_rollback_retires_the_newer_build_and_prune_keeps_both(tmp_path):
 def test_prune_leaves_the_manifest_and_anything_not_a_generation(tmp_path):
     out, _ = build(tmp_path, [fixture(tmp_path)])
     s3 = bucket_with(None, extra=["lanes/v1/geojson-notes.txt", "lanes/v1/gallery/a.json"])
-    lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW + datetime.timedelta(days=30))
+    s3.clock = NOW + datetime.timedelta(days=30)
+    lt.upload(str(out), prune=True, s3=s3, bucket="b", now=s3.clock)
     assert {"lanes/v1/manifest.json", "lanes/v1/geojson-notes.txt", "lanes/v1/gallery/a.json"} <= set(s3.objects)
 
 
@@ -2268,7 +2273,8 @@ def test_the_lock_names_its_host_and_pid(tmp_path):
     lt.take_lock(s3, "b", lambda: NOW, "mine")
     import socket
     body = json.loads(s3.objects[lt.LOCK][0])
-    assert body == {"token": "mine", "since": "2026-11-22T18:00:00Z", "host": socket.gethostname(), "pid": os.getpid()}
+    assert body == {"token": "mine", "since": "2026-11-22T18:00:00Z", "host": lt.host_id(), "pid": os.getpid()}
+    assert socket.gethostname() not in s3.objects[lt.LOCK][0].decode()      # the bucket is public
 
 
 def test_a_lock_is_never_taken_over_by_age(tmp_path):
@@ -2277,7 +2283,7 @@ def test_a_lock_is_never_taken_over_by_age(tmp_path):
     s3 = FakeS3({lt.LOCK: (held_lock(), NOW - datetime.timedelta(days=30))})
     with pytest.raises(SystemExit) as e:
         lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
-    assert "host otherhost, pid 4242" in str(e.value) and "720.0 hours ago" in str(e.value)
+    assert "machine otherhost, pid 4242" in str(e.value) and "720.0 hours ago" in str(e.value)
     assert s3.order == [] and s3.objects == {lt.LOCK: (held_lock(), NOW - datetime.timedelta(days=30))}
     with pytest.raises(SystemExit):
         lt.main(["lanes_tile.py", "upload", str(out), "--take-over-after", "1"])
@@ -2360,7 +2366,7 @@ def test_unlock_shows_the_holder_and_frees_only_once_confirmed(capsys):
     with pytest.raises(SystemExit) as e:
         lt.unlock(s3, "b", confirm=lambda q: asked.append(q) or "yes", now=NOW)
     assert "left as it is" in str(e.value) and not free(s3) and "unlock" in asked[0]
-    assert "host otherhost, pid 4242, token theirs, since 2026-11-22T10:00:00Z, 5.0 hours ago" in capsys.readouterr().out
+    assert "machine otherhost, pid 4242, token theirs, since 2026-11-22T10:00:00Z, 5.0 hours ago" in capsys.readouterr().out
     lt.unlock(s3, "b", confirm=lambda q: "unlock\n", now=NOW)
     assert free(s3) and "freed lanes/v1/.lock" in capsys.readouterr().out
     lt.unlock(s3, "b", confirm=lambda q: pytest.fail("asked with no lock"), now=NOW)
@@ -2587,13 +2593,13 @@ def test_a_refused_switch_is_a_known_outcome_and_releases_the_lock(tmp_path):
 
 def test_unlock_refuses_while_the_holder_runs_on_this_machine(capsys):
     import socket
-    s3 = FakeS3({lt.LOCK: (held_lock(host=socket.gethostname(), pid=os.getpid()), NOW)})
+    s3 = FakeS3({lt.LOCK: (held_lock(host=lt.host_id(), pid=os.getpid()), NOW)})
     with pytest.raises(SystemExit) as e:
         lt.unlock(s3, "b", confirm=lambda q: pytest.fail("asked while it runs"), now=NOW)
     assert f"process {os.getpid()} on this machine is still running" in str(e.value) and not free(s3)
     gone = 2 ** 22 + 12345
     while lt.alive(gone): gone += 1
-    s3.objects[lt.LOCK] = (held_lock(host=socket.gethostname(), pid=gone), NOW)
+    s3.objects[lt.LOCK] = (held_lock(host=lt.host_id(), pid=gone), NOW)
     lt.unlock(s3, "b", confirm=lambda q: "unlock", now=NOW)
     assert free(s3)
 
@@ -2791,6 +2797,7 @@ def test_prune_deletes_go_through_the_single_attempt_client(tmp_path):
         def delete_objects(self, **kw):
             calls.append(kw)
             return s3.delete_objects(**kw)
+        def __getattr__(self, name): return getattr(s3, name)
     s3.lanes_single_attempt = Once()
     lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
     assert len(calls) == 1 and s3.deleted == ["lanes/v1/g20261001T000000Z/14/1/1.json"]
@@ -2828,7 +2835,7 @@ def test_a_failed_build_removing_its_directory_still_holds_off_a_second_one(tmp_
 
 def test_unlock_force_frees_a_lock_whose_pid_a_restart_gave_to_another_program(capsys):
     import socket
-    s3 = FakeS3({lt.LOCK: (held_lock(host=socket.gethostname(), pid=os.getpid()), NOW)})
+    s3 = FakeS3({lt.LOCK: (held_lock(host=lt.host_id(), pid=os.getpid()), NOW)})
     with pytest.raises(SystemExit) as e:
         lt.unlock(s3, "b", confirm=lambda q: "unlock", now=NOW)
     assert "unlock --force" in str(e.value) and "python" in str(e.value).lower() and not free(s3)
@@ -2985,7 +2992,7 @@ def test_a_lock_put_of_unknown_outcome_is_reported(tmp_path, capsys):
     with pytest.raises(OSError):
         lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
     err = capsys.readouterr().err
-    assert "the lock put" in err and "unlock" in err and not free(s3)
+    assert "lanes/v1/.lock (OSError('read timeout'))" in err and "unlock" in err and not free(s3)
 
 
 def test_check_r2_needs_a_single_puts_etag_to_be_its_md5():
@@ -3278,7 +3285,10 @@ def test_the_clock_is_checked_from_a_404_and_a_missing_date_is_said(capsys):
     with pytest.raises(SystemExit) as e:
         lt.check_clock(NoManifest(), "b", NOW)
     assert "+48.0 hours off" in str(e.value)
-    lt.check_clock(FakeS3(), "b", NOW)                         # the stub sends no Date
+    class NoDate(FakeS3):
+        def head_object(self, Bucket, Key):
+            h = super().head_object(Bucket, Key); h.pop("ResponseMetadata"); return h
+    lt.check_clock(NoDate({"lanes/v1/manifest.json": (b"{}", NOW)}), "b", NOW)
     assert "sent no Date" in capsys.readouterr().err
 
 
@@ -3392,3 +3402,156 @@ def test_a_dry_run_says_which_retirement_times_move_up_to_the_floor(tmp_path, ca
     said = capsys.readouterr().out
     assert (f"would move {mq['generation']}'s retirement from 2026-11-10T00:00:00Z up to 2026-11-22T16:00:00Z"
             in said)
+
+
+
+# Round 5 (Sol): single-attempt switch and lock, prune on the bucket's clock, retried deletes recheck, no huge sets
+
+def test_the_lock_put_and_the_manifest_switch_go_through_the_single_attempt_client(tmp_path):
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    s3 = FakeS3()
+    once_keys = []
+    class Once:
+        def put_object(self, **kw):
+            once_keys.append(kw["Key"])
+            return s3.put_object(**kw)
+        def __getattr__(self, name): return getattr(s3, name)
+    s3.lanes_single_attempt = Once()
+    lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    assert once_keys == [lt.LOCK, "lanes/v1/manifest.json"]       # the free put of the release may retry
+
+
+def test_a_local_clock_that_jumps_between_switch_and_prune_takes_nothing_just_retired(tmp_path):
+    """The run starts with the right time; by the prune, this machine's clock reads three days
+    on, the bucket's has not moved. The build just replaced stays."""
+    old, mo = build(tmp_path, [fixture(tmp_path)], "old", now=NOW - datetime.timedelta(hours=1))
+    new, _ = build(tmp_path, [fixture(tmp_path)], "new", now=NOW)
+    s3 = FakeS3()
+    lt.upload(str(old), prune=False, s3=s3, bucket="b", now=NOW)
+    reads = iter([NOW] * 3)
+    clock = lambda: next(reads, NOW + datetime.timedelta(days=3))
+    lt.upload(str(new), prune=True, s3=s3, bucket="b", clock=clock)
+    assert mo["generation"] in s3.generations() and s3.deleted == []
+
+
+def test_prune_deletes_nothing_when_the_bucket_sends_no_date(capsys):
+    class NoDate(FakeS3):
+        def head_object(self, Bucket, Key):
+            h = super().head_object(Bucket, Key); h.pop("ResponseMetadata"); return h
+    s3 = NoDate({"lanes/v1/manifest.json": (b"{}", NOW), "lanes/v1/g20261001T000000Z/14/1/1.json": (b"x", days_ago(52))})
+    live = {"generation": "g20261101T000000Z", "retired": [{"generation": "g20261001T000000Z", "retired": "2026-10-02T00:00:00Z"}]}
+    lt.prune_generations(live, s3, "b", NOW)
+    assert s3.deleted == [] and "prune skipped: the bucket sent no Date" in capsys.readouterr().out
+
+
+def test_a_throttled_delete_checks_the_live_manifest_again_before_it_is_resent(tmp_path, monkeypatch):
+    """While prune waits out a SlowDown, the manifest is put back by hand: the resend never goes."""
+    s3 = FakeS3()
+    out = prune_ready(tmp_path, s3)
+    real = s3.delete_objects
+    turned = []
+    def slow(Bucket, Delete):
+        if not turned:
+            turned.append(1)
+            raise Throttled("2")
+        return real(Bucket=Bucket, Delete=Delete)
+    s3.delete_objects = slow
+    def meanwhile(seconds):
+        s3.objects["lanes/v1/manifest.json"] = (live_manifest("g20261001T000000Z", "2026-10-01T00:00:00Z"), NOW)
+    monkeypatch.setattr(lt, "pause", meanwhile)
+    with pytest.raises(SystemExit) as e:
+        lt.upload(str(out), prune=True, s3=s3, bucket="b", now=NOW)
+    assert "changed during this run" in str(e.value) and s3.deleted == []
+
+
+def test_a_build_manifest_naming_every_tile_is_refused_without_listing_them(tmp_path):
+    out, m = build(tmp_path, [fixture(tmp_path)])
+    every = {str(y): [[0, lt.N - 1]] for y in range(lt.N)}
+    (out / "lanes/v1/manifest.json").write_text(json.dumps({**m, "populated": every, "tile_count": lt.N * lt.N}))
+    real = lt.from_runs
+    def never(runs):
+        if len(runs) > 1000: raise AssertionError("listed every tile")
+        return real(runs)
+    import unittest.mock
+    with unittest.mock.patch.object(lt, "from_runs", never):
+        with pytest.raises(SystemExit) as e:
+            lt.upload(str(out), prune=False, s3=FakeS3(), bucket="b", now=NOW)
+    assert "does not match its manifest" in str(e.value)
+
+
+
+# Round 5 (Opus, Fable)
+
+def test_a_run_that_never_reached_the_lock_put_says_nothing_about_a_lock(tmp_path, capsys):
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    class Down(FakeS3):
+        def get_object(self, Bucket, Key): raise ConnectionError("no route to host")
+    s3 = Down({lt.LOCK: (held_lock("another run"), NOW)})
+    with pytest.raises(ConnectionError):
+        lt.upload(str(out), prune=False, s3=s3, bucket="b", now=NOW)
+    err = capsys.readouterr().err
+    assert "release" not in err and "unlock" not in err
+
+
+def test_a_connection_that_never_opened_is_a_definite_outcome():
+    for name in ("EndpointConnectionError", "ParamValidationError"):
+        assert lt.answered(type(name, (Exception,), {})())
+    assert not lt.answered(type("ReadTimeoutError", (Exception,), {})())
+    assert not lt.answered(type("ConnectTimeoutError", (Exception,), {})())
+
+
+def test_signal_handlers_are_put_back_even_when_the_run_stops_at_once(tmp_path):
+    import signal
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    before = signal.getsignal(signal.SIGTERM)
+    with pytest.raises(SystemExit):
+        lt.upload(str(out), prune=False, s3=FakeS3({lt.LOCK: (held_lock(), NOW)}), bucket="b", now=NOW)
+    assert signal.getsignal(signal.SIGTERM) == before
+
+
+def test_a_cleanup_whose_listing_fails_is_reported_not_raised_over_the_builds_error(tmp_path, monkeypatch, capsys):
+    src = fixture(tmp_path)
+    out = tmp_path / "out"; out.mkdir()
+    def fails(*a): raise RuntimeError("scan failed")
+    monkeypatch.setattr(lt, "build_tiles", fails)
+    real = lt.visible
+    calls = []
+    def flaky(path):
+        calls.append(path)
+        if len(calls) > 2 and str(path) == str(out): raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+    monkeypatch.setattr(lt, "visible", flaky)
+    with pytest.raises(RuntimeError, match="scan failed"):
+        lt.build(str(out), [src], now=NOW)
+    assert "could not clean up" in capsys.readouterr().err
+
+
+def test_the_clock_is_read_after_the_buckets_reply():
+    s3 = FakeS3({"lanes/v1/manifest.json": (b"{}", NOW)})
+    real = s3.head_object
+    order = []
+    def head(Bucket, Key):
+        order.append("reply"); return real(Bucket, Key)
+    s3.head_object = head
+    lt.check_clock(s3, "b", lambda: order.append("clock") or NOW)
+    assert order == ["reply", "clock"]
+
+
+def test_a_stop_while_the_handlers_go_in_still_puts_back_the_ones_already_in(tmp_path, monkeypatch):
+    """A signal can come between installing one handler and the next: the ones already in are
+    put back, because they go in inside the try that restores them."""
+    import signal
+    out, _ = build(tmp_path, [fixture(tmp_path)])
+    real = signal.signal
+    before = signal.getsignal(signal.SIGTERM)
+    installed = []
+    def interrupted(n, h):
+        if callable(h) and h not in (signal.SIG_IGN, signal.SIG_DFL) and getattr(h, "__name__", "") == "stop":
+            installed.append(n)
+            if len(installed) == 2: raise SystemExit("stopped while the handlers go in")
+        return real(n, h)
+    monkeypatch.setattr(signal, "signal", interrupted)
+    with pytest.raises(SystemExit):
+        lt.upload(str(out), prune=False, s3=FakeS3(), bucket="b", now=NOW)
+    monkeypatch.undo()
+    assert signal.getsignal(signal.SIGTERM) == before

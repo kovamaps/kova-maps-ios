@@ -456,9 +456,11 @@ def locked_build(out, sources, now):
             if stage: tidy(lambda: shutil.rmtree(stage))     # each on its own: one failing never skips the other
             if made and not ok: tidy(lambda: shutil.rmtree(out))   # this run made it: nothing in it is worth keeping
             elif not ok:                             # it held nothing visible when this build began: all of it is this run's
-                for f in visible(out):
-                    path = os.path.join(out, f)
-                    tidy(lambda: shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path))
+                def written():
+                    for f in visible(out):
+                        path = os.path.join(out, f)
+                        tidy(lambda: shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path))
+                tidy(written)                        # listing it can fail too
 
 
 def fingerprint_file(path):
@@ -563,6 +565,15 @@ def good_runs(runs):
                 for r in rs)
         and all(a[1] + 1 < b[0] for a, b in zip(rs, rs[1:]))
         for y, rs in runs.items())
+
+
+def in_runs(runs, tile):
+    """Whether well-formed runs name this (x, y); a name that is not a tile never is."""
+    x, y = tile
+    if type(x) is not int or type(y) is not int: return False
+    rs = runs.get(str(y), [])
+    i = bisect.bisect_right([r[0] for r in rs], x) - 1
+    return i >= 0 and rs[i][0] <= x <= rs[i][1]
 
 
 def run_count(runs):
@@ -714,8 +725,8 @@ def put_manifest(s3, bucket, body, state):
 def switch_and_record(s3, bucket, body, state):
     cond = {"IfMatch": state["etag"]} if state["etag"] else {"IfNoneMatch": "*"}
     try:
-        put = inflight(s3.put_object, Bucket=bucket, Key="lanes/v1/manifest.json", Body=body,
-                       ContentType="application/json", CacheControl="public, max-age=3600", **cond)
+        put = write_once(s3, "put_object", Bucket=bucket, Key="lanes/v1/manifest.json", Body=body,
+                         ContentType="application/json", CacheControl="public, max-age=3600", **cond)
     except Exception as e:
         if error_code(e) not in REFUSED: raise
         # An SDK retry of a put that had landed is refused too: then the manifest is this body.
@@ -875,10 +886,12 @@ def read_build(out):
     except ValueError:
         sys.exit(f"{out}/lanes/v1/manifest.json does not parse. Rebuild rather than upload this.")
     gen = check_local(out, manifest)
-    on_disk, listed = local_tiles(out, gen), from_runs(manifest["populated"])
-    if on_disk != listed:
-        sys.exit(f"{out} does not match its manifest: {len(listed - on_disk)} tiles missing, "
-                 f"{len(on_disk - listed)} not listed. Rebuild rather than upload this.")
+    # Checked without listing every tile the runs name: a damaged manifest could name all 268M.
+    on_disk = local_tiles(out, gen)
+    listed = {t for t in on_disk if in_runs(manifest["populated"], t)}
+    if len(listed) != len(on_disk) or len(on_disk) != manifest["tile_count"]:
+        sys.exit(f"{out} does not match its manifest: {manifest['tile_count'] - len(listed)} tiles missing, "
+                 f"{len(on_disk) - len(listed)} not listed. Rebuild rather than upload this.")
     digests = read_tiles(out, gen, on_disk)
     return manifest, gen, digests, fingerprint(manifest, digests)
 
@@ -992,7 +1005,7 @@ class Inflight:
     the manifest put and the prune deletes. A signal that comes during one waits for it to return,
     and one that fails with an unknown outcome (a timeout, a dropped connection: the request may
     yet land) keeps the lock, so no other run starts until an operator has checked."""
-    def __init__(self): self.depth, self.signal, self.unknown = 0, None, None
+    def __init__(self): self.depth, self.signal, self.unknown, self.lock_tried = 0, None, None, False
 
 
 RUNS = []   # one Inflight per upload under way, innermost last: each run's state is its own
@@ -1009,6 +1022,8 @@ def answered(e):
     have been, or may yet be."""
     status = ((getattr(e, "response", None) or {}).get("ResponseMetadata") or {}).get("HTTPStatusCode")
     if throttled(e): return True     # turned away before it was carried out
+    if type(e).__name__ in ("EndpointConnectionError", "ParamValidationError"):
+        return True                  # never sent: no connection made, or refused by the SDK itself
     return error_code(e) is not None and not (status and status >= 500) \
         and error_code(e) not in ("InternalError", "ServiceUnavailable")
 
@@ -1030,6 +1045,26 @@ def retry_after(e):
 def pause(seconds):
     import time
     time.sleep(seconds)
+
+
+def write_once(s3, method, before=None, **kw):
+    """A write whose late landing could harm another run (the lock put, the manifest switch, a
+    batch of prune deletes), sent through the client with no SDK retries: a retry that ends in an
+    answer (a 403, a 412) would hide a first attempt still on its way, and the run would let the
+    lock go while it lands. Turned away to slow down (SlowDown, 429) is a definite answer, so it
+    is sent again after the wait asked for, up to six times; `before` runs before every attempt.
+    Any other failure is left to inflight to judge (an unknown outcome keeps the lock)."""
+    client = getattr(s3, "lanes_single_attempt", s3)
+    for attempt in range(6):
+        if before: before()
+        try:
+            return inflight(getattr(client, method), **kw)
+        except Exception as e:
+            if not throttled(e) or attempt == 5: raise
+            wait = retry_after(e)
+            print(f"note: the bucket asked to slow down; sending {kw.get('Key') or 'this batch of deletes'} again "
+                  f"in {wait:g}s", flush=True)
+            pause(wait)
 
 
 def honour_signal():
@@ -1077,19 +1112,31 @@ def is_free(info):
     return info is None or info.get("free") is True
 
 
+def host_id(name=None):
+    """This machine, as the lock names it: a hash, since the bucket is served to anyone and the
+    lock is in it. `unlock` only compares it with its own."""
+    import socket
+    return hashlib.sha256((name or socket.gethostname()).encode()).hexdigest()[:12]
+
+
 def holder(info, modified, now):
     age = f", {(now - modified).total_seconds() / 3600:.1f} hours ago" if modified else ""
-    return (f"host {info.get('host', '?')}, pid {info.get('pid', '?')}, token {str(info.get('token', '?'))[:8]}, "
+    host = info.get("host", "?")
+    where = "this machine" if host == host_id() else f"machine {host}"
+    return (f"{where}, pid {info.get('pid', '?')}, token {str(info.get('token', '?'))[:8]}, "
             f"since {info.get('since', 'an unknown time')}{age}")
 
 
-def put_lock(s3, bucket, fields, etag):
+def put_lock(s3, bucket, fields, etag, once=False):
     """Puts the lock body, on condition that the lock is still the one read: If-Match its ETag, or
     If-None-Match when there was none. Every body names a token and a time, so each put is a new
-    revision with a new ETag."""
+    revision with a new ETag. Taking it (once) is a single attempt (see write_once); a release can
+    be retried, since nobody can take the lock until it lands."""
     cond = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
-    s3.put_object(Bucket=bucket, Key=LOCK, Body=json.dumps(fields).encode(), ContentType="application/json",
-                  CacheControl="no-store", **cond)
+    kw = dict(Bucket=bucket, Key=LOCK, Body=json.dumps(fields).encode(), ContentType="application/json",
+              CacheControl="no-store", **cond)
+    if once: write_once(s3, "put_object", **kw)
+    else: s3.put_object(**kw)
 
 
 def take_lock(s3, bucket, clock, token):
@@ -1107,8 +1154,9 @@ def take_lock(s3, bucket, clock, token):
         try:
             # Like the manifest put: a signal waits for it, and an unknown outcome keeps (may
             # have taken) the lock, which upload then reports rather than leaving it silently.
-            inflight(put_lock, s3=s3, bucket=bucket, etag=etag, fields={
-                "token": token, "since": stamp_of(clock()), "host": socket.gethostname(), "pid": os.getpid()})
+            current().lock_tried = True     # from here a held lock may be this run's
+            put_lock(s3, bucket, {"token": token, "since": stamp_of(clock()), "host": host_id(),
+                                  "pid": os.getpid()}, etag, once=True)
             return
         except Exception as e:
             if error_code(e) not in REFUSED: raise
@@ -1168,7 +1216,7 @@ def unlock(s3=None, bucket=None, confirm=input, now=None, force=False):
     now = now or datetime.datetime.now(datetime.timezone.utc)
     print(f"{LOCK} is held by {holder(info, modified, now)}", flush=True)
     import socket
-    if info.get("host") == socket.gethostname() and isinstance(info.get("pid"), int) and alive(info["pid"]):
+    if info.get("host") == host_id() and isinstance(info.get("pid"), int) and alive(info["pid"]):
         import subprocess
         try: what = subprocess.run(["ps", "-o", "command=", "-p", str(info["pid"])], capture_output=True,
                                    text=True, timeout=5).stdout.strip()
@@ -1211,7 +1259,7 @@ def prune_dry_run(gen, fp, s3, bucket, clock, rollback=False):
     this one. Refuses what the real run would refuse before writing (a newer live build without
     --rollback, an id held by another build). Reads only: no lock, tile, manifest or record is
     written."""
-    check_clock(s3, bucket, clock())             # what a real prune on this clock would take
+    check_clock(s3, bucket, clock)               # what a real prune on this clock would take
     live, floor, _ = read_live(s3, bucket)
     refuse_newer(live, gen, rollback)
     resolve_claim(s3, bucket, gen, fp, claim_unused=False)
@@ -1254,16 +1302,20 @@ def upload(out, prune, s3=None, bucket=None, now=None, rollback=False, clock=Non
         else: raise SystemExit(msg)
     # A kill, Ctrl-C or a closed terminal ends the run through its finally blocks, releasing the lock.
     caught = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
-    before = {n: signal.signal(n, stop) for n in caught} if threading.current_thread() is threading.main_thread() else {}
+    before = {}
     token = new_token()     # known before the put, so a signal mid-put still releases it
     RUNS.append(run)
     try:
+        if threading.current_thread() is threading.main_thread():
+            for n in caught: before[n] = signal.signal(n, stop)     # inside the try: always put back
         take_lock(s3, bucket, clock, token)
         locked_upload(out, prune, s3, bucket, rollback, clock, manifest, gen, digests, fp)
     finally:
         # A second signal must not cut the release short.
         for n in before: signal.signal(n, signal.SIG_IGN)
-        if run.unknown:
+        if not run.lock_tried:
+            pass                        # never got as far as the lock put: nothing of this run's to release
+        elif run.unknown:
             print(f"warning: {LOCK} is kept (or may have been taken): the outcome of {run.unknown} is unknown, "
                   f"and the request may still land. Check what is live; once this run is gone and a few minutes have passed, run "
                   f"`lanes_tile.py unlock`, then upload again.", file=sys.stderr, flush=True)
@@ -1280,7 +1332,7 @@ def refuse_newer(live, gen, rollback):
 
 
 def locked_upload(out, prune, s3, bucket, rollback, clock, manifest, gen, digests, fp):
-    if prune: check_clock(s3, bucket, clock())   # before anything is written, not just before the deletes
+    if prune: check_clock(s3, bucket, clock)     # before anything is written, not just before the deletes
     live, floor, etag = read_live(s3, bucket)
     state = {"etag": etag}
     refuse_newer(live, gen, rollback)
@@ -1322,20 +1374,30 @@ def put_tiles(out, gen, tiles, s3, bucket, digests):
 CLOCK_SKEW = 300     # seconds the local clock may be off the bucket's before prune refuses
 
 
-def check_clock(s3, bucket, now):
-    """Prune counts two days back from the local clock; a clock days fast would prune what readers
-    may still hold. Compares it with the Date the bucket sends (when it sends one)."""
+def bucket_now(s3, bucket):
+    """The bucket's own time, from the Date of a reply (an error reply carries one too); None if
+    it sends none."""
     try: h = s3.head_object(Bucket=bucket, Key="lanes/v1/manifest.json")
     except Exception as e:
         if error_code(e) not in ("NoSuchKey", "404", "NotFound"): raise
-        h = getattr(e, "response", None) or {}      # an error reply carries the Date too
+        h = getattr(e, "response", None) or {}
     date = ((h.get("ResponseMetadata") or {}).get("HTTPHeaders") or {}).get("date")
-    if not date:
-        print("warning: the bucket sent no Date, so this machine's clock was not checked against it; prune counts "
-              "two days back from the clock as it is", file=sys.stderr, flush=True)
-        return
+    if not date: return None
     import email.utils
-    off = (now - email.utils.parsedate_to_datetime(date)).total_seconds()
+    return email.utils.parsedate_to_datetime(date)
+
+
+def check_clock(s3, bucket, clock):
+    """Refuses a run with --prune early, before it writes anything, if this machine's clock is far
+    from the bucket's: times it stamps (a build retired now) would be off. Prune itself then counts
+    two days back on the bucket's clock (see prune_generations)."""
+    there = bucket_now(s3, bucket)
+    if there is None:
+        print("warning: the bucket sent no Date, so this machine's clock was not checked against it, and prune will "
+              "delete nothing", file=sys.stderr, flush=True)
+        return
+    now = clock() if callable(clock) else clock      # read after the reply: a slow reply is not skew
+    off = (now - there).total_seconds()
     if abs(off) > CLOCK_SKEW:
         sys.exit(f"this machine's clock is {off / 3600:+.1f} hours off the bucket's; prune refused. Set the clock "
                  f"right and run again.")
@@ -1346,8 +1408,15 @@ def prune_generations(live, s3, bucket, now, expect=None, dry_run=False):
     generation's folder (lanes/v1/<generation>/...), never a key that merely starts with its name.
     `live` has just been completed from the bucket and its times corrected to when it landed (see
     landed), so a generation missing from its `retired` appeared since (an upload under way or
-    interrupted): it is left for the next prune to record and age."""
-    stamp = stamp_of(now - datetime.timedelta(days=KEEP_DAYS))
+    interrupted): it is left for the next prune to record and age. "Two days ago" is counted on
+    the bucket's clock, read now, not on this machine's: a local clock that jumps between the
+    switch and the prune cannot bring the cutoff forward. With no Date from the bucket, nothing is
+    deleted."""
+    there = bucket_now(s3, bucket)
+    if there is None:
+        print(f"prune skipped: the bucket sent no Date, so two days back cannot be counted on its clock", flush=True)
+        return
+    stamp = stamp_of(there.astimezone(datetime.timezone.utc) - datetime.timedelta(days=KEEP_DAYS))
     retired = {r["generation"]: r["retired"] for r in live.get("retired", [])}
     stale, token = [], None
     while True:
@@ -1371,20 +1440,12 @@ def prune_generations(live, s3, bucket, now, expect=None, dry_run=False):
         return
     failed = []
     for i in range(0, len(stale), 1000):
-        if expect is not None: still_live(s3, bucket, expect)
         # One attempt: a retry that succeeds would hide a first attempt still on its way.
         # Turned away to slow down (SlowDown, 429) is a definite answer: nothing was deleted, so the
         # batch is sent again after the wait asked for. Any other 5xx, or no answer, keeps the lock.
-        once = getattr(s3, "lanes_single_attempt", s3)
-        for attempt in range(6):
-            try:
-                r = inflight(once.delete_objects, Bucket=bucket, Delete={"Objects": [{"Key": k} for k in stale[i:i + 1000]]})
-                break
-            except Exception as e:
-                if not throttled(e) or attempt == 5: raise
-                wait = retry_after(e)
-                print(f"note: the bucket asked to slow down; sending this batch of deletes again in {wait:g}s", flush=True)
-                pause(wait)
+        # The live manifest is checked again before every attempt, a resend after a wait included.
+        r = write_once(s3, "delete_objects", before=(lambda: still_live(s3, bucket, expect)) if expect is not None else None,
+                       Bucket=bucket, Delete={"Objects": [{"Key": k} for k in stale[i:i + 1000]]})
         failed += r.get("Errors", [])
     print(f"pruned {len(stale) - len(failed)} tiles of old generations", flush=True)
     if failed:
