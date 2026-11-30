@@ -581,10 +581,11 @@ final class NavigationViewModel {
             .formatted(date: .omitted, time: .shortened)
     }
 
-    var formattedRemainingMinutes: String {
-        let minutes = max(1, Int((remainingTime / 60).rounded()))
-        return "\(minutes)"
-    }
+    /// Whole minutes left, as every screen and widget is given them.
+    var remainingMinutes: Int { TripDuration.minutes(seconds: remainingTime) }
+
+    /// The trip bar's time column: ("45", "min") below an hour, ("1:20", "hr") from one.
+    var formattedRemainingDuration: (value: String, label: String) { TripDuration.stat(minutes: remainingMinutes) }
 
     var formattedRemainingDistance: String {
         Units.formatDistance(meters: remainingDistance)

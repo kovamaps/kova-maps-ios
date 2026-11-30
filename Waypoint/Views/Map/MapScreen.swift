@@ -564,7 +564,7 @@ struct MapScreen: View {
                     if Date().timeIntervalSince(lastLiveActivityUpdate) > 20 {
                         lastLiveActivityUpdate = Date()
                         let arrival = Date().addingTimeInterval(navigationViewModel.remainingTime)
-                        let minutes = max(1, Int((navigationViewModel.remainingTime / 60).rounded()))
+                        let minutes = navigationViewModel.remainingMinutes
                         liveActivity.update(
                             instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
                             remainingMinutes: minutes,
@@ -1915,7 +1915,7 @@ struct MapScreen: View {
                         if directionsViewModel.mode == .automobile { Task { await speedLimitService.refreshIfNeeded(at: location) } }
                     }
                     let arrival = Date().addingTimeInterval(route.travelTime)
-                    let minutes = max(1, Int((route.travelTime / 60).rounded()))
+                    let minutes = TripDuration.minutes(seconds: route.travelTime)
                     liveActivity.start(
                         destinationName: name,
                         instruction: navigationViewModel.currentStep?.instruction ?? "Head to \(name)",
@@ -2152,7 +2152,7 @@ struct MapScreen: View {
         // A reroute changes the ETA/instruction enough that it's worth refreshing right
         // away rather than waiting out the normal GPS-driven throttle window.
         let arrival = Date().addingTimeInterval(newRoute.travelTime)
-        let minutes = max(1, Int((newRoute.travelTime / 60).rounded()))
+        let minutes = TripDuration.minutes(seconds: newRoute.travelTime)
         liveActivity.update(
             instruction: navigationViewModel.currentStep?.instruction ?? navigationViewModel.destinationName,
             remainingMinutes: minutes,
@@ -3361,7 +3361,7 @@ struct MapScreen: View {
                         }
                         NavigationBottomBar(
                             arrival: navigationViewModel.formattedArrival,
-                            minutes: navigationViewModel.formattedRemainingMinutes,
+                            minutes: navigationViewModel.remainingMinutes,
                             distance: navigationViewModel.formattedRemainingDistance,
                             destinationName: navigationViewModel.destinationName,
                             isMuted: voiceGuidance.isMuted,
