@@ -2276,14 +2276,25 @@ struct PendingRouteFit: Equatable {
     }
 
     private(set) var pending: Kind?
+    private(set) var requestedAt: Date?
 
-    mutating func request(_ kind: Kind) { pending = max(pending ?? kind, kind) }
+    mutating func request(_ kind: Kind, at time: Date) {
+        pending = max(pending ?? kind, kind)
+        requestedAt = time
+    }
 
-    /// The sheet has settled: the fit to make now, if one is owed. Cleared once taken.
-    mutating func settle() -> Kind? {
-        defer { pending = nil }
+    /// The sheet has settled on a height it reached at `measuredAt`: the fit to make now, if
+    /// one is owed. A settle on a reading taken before the request (one already under way when
+    /// the detent changed) is the old layout's and is ignored. Cleared once taken.
+    mutating func settle(measuredAt: Date) -> Kind? {
+        guard let pending, let requestedAt, measuredAt >= requestedAt else { return nil }
+        self.pending = nil
+        self.requestedAt = nil
         return pending
     }
 
-    mutating func cancel() { pending = nil }
+    mutating func cancel() {
+        pending = nil
+        requestedAt = nil
+    }
 }

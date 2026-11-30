@@ -155,23 +155,41 @@ final class MapCreditsInsetTests: XCTestCase {
     // MARK: Route fit once the sheet settles
 
     func testADetentFitWaitsForTheSettleHoweverLate() {
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000)
         var fit = PendingRouteFit()
-        fit.request(.explicit)
-        // Nothing until the settled height lands, then exactly one fit.
-        XCTAssertEqual(fit.pending, .explicit)
-        XCTAssertEqual(fit.settle(), .explicit)
-        XCTAssertNil(fit.settle())
+        fit.request(.explicit, at: t0)
+        // A height reached well after the request still makes the fit, exactly once.
+        XCTAssertEqual(fit.settle(measuredAt: t0.addingTimeInterval(0.9)), .explicit)
+        XCTAssertNil(fit.settle(measuredAt: t0.addingTimeInterval(1)))
+    }
+
+    func testASettleFromBeforeTheRequestDoesNotUseUpTheFit() {
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000)
+        var fit = PendingRouteFit()
+        fit.request(.explicit, at: t0)
+        // Reached before the detent changed: the old height, ignored.
+        XCTAssertNil(fit.settle(measuredAt: t0.addingTimeInterval(-0.1)))
+        XCTAssertEqual(fit.settle(measuredAt: t0.addingTimeInterval(0.2)), .explicit)
     }
 
     func testARotationRefitsOnceAndAnExplicitAskWins() {
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000)
         var fit = PendingRouteFit()
-        fit.request(.layout)
-        XCTAssertEqual(fit.settle(), .layout)
-        fit.request(.layout)
-        fit.request(.explicit)
-        fit.request(.layout)
-        XCTAssertEqual(fit.settle(), .explicit)
-        XCTAssertNil(fit.settle())
+        fit.request(.layout, at: t0)
+        XCTAssertEqual(fit.settle(measuredAt: t0), .layout)
+        fit.request(.layout, at: t0)
+        fit.request(.explicit, at: t0)
+        fit.request(.layout, at: t0)
+        XCTAssertEqual(fit.settle(measuredAt: t0), .explicit)
+        XCTAssertNil(fit.settle(measuredAt: t0))
+    }
+
+    func testClosingDirectionsCancelsTheOwedFit() {
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000)
+        var fit = PendingRouteFit()
+        fit.request(.explicit, at: t0)
+        fit.cancel()
+        XCTAssertNil(fit.settle(measuredAt: t0.addingTimeInterval(1)))
     }
 
     func testAnUprightIPadStillDocks() {
