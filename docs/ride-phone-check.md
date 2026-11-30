@@ -51,7 +51,7 @@ Set up: sign in to Uber and Lyft beforehand, so their apps can show a destinatio
 4. Set the app's location access to **Never**, then open Ride for a US place. Check:
    - [ ] Both rows are tappable, and Lyft opens with the drop-off filled in (Lyft asks for your pickup itself).
 5. Set location access back to While Using, with **Precise** off, then start a new trip and tap **Ride**. Check:
-   - [ ] Any "Checking where you are…" on Lyft clears within a few seconds, and Lyft opens.
+   - [ ] Any "Checking where you are…" on Lyft clears within about 10 seconds, and Lyft opens.
 6. With Lyft tappable, leave the app for over a minute, then return while standing still. Check:
    - [ ] Lyft shows "Checking where you are…" for no more than about 5 seconds, then is tappable.
 

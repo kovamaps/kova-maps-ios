@@ -139,9 +139,12 @@ final class DirectionsViewModel {
             // alone; otherwise one is on its way and Open waits for its country.
             pickupCountry: !hasRidePickupFix ? (locationIsAvailable() && !noFixWaitIsOver ? .lookingUp : .noFix)
                 : ridePickupCountryAnswered && !ridePickupAnswerIsStale ? .known(ridePickupCountryCode)
-                // The geocoder keeps failing for where the rider is: rather than Open waiting
-                // through every retry, the drop-off decides (retries go on in the background).
-                : ridePickupFailures >= Self.pickupFailuresBeforeGivingWay ? .noFix : .lookingUp
+                // The geocoder failed for where the rider is now: rather than Open waiting through
+                // every retry, the last answer counts if there is one, else the drop-off decides
+                // (retries go on). Not while waiting on a fresh fix after returning to the app.
+                : ridePickupFailures >= Self.pickupFailuresBeforeGivingWay && !ridePickupAwaitsFreshFix
+                    ? (ridePickupCountryAnswered ? .known(ridePickupCountryCode) : .noFix)
+                    : .lookingUp
         )
     }
 
@@ -220,7 +223,7 @@ final class DirectionsViewModel {
     private var noFixWaitIsOver = false
     /// Failed pickup lookups this trip (see `rideRequest`).
     private var ridePickupFailures = 0
-    private static let pickupFailuresBeforeGivingWay = 3
+    private static let pickupFailuresBeforeGivingWay = 1
     @ObservationIgnored private var noFixWaitTask: Task<Void, Never>?
     var noFixWait: Duration = .seconds(8)
     /// Where the pickup's country was last looked up. A fix this far from it asks again, keeping
@@ -450,6 +453,8 @@ final class DirectionsViewModel {
     private func resetRideCountry() {
         ridePickupFailures = 0
         freshFixTask?.cancel()
+        // Its timer was what would have cleared this on a still phone.
+        ridePickupAwaitsFreshFix = false
         intervalRetryTask?.cancel()
         intervalRetryTask = nil
         rideCountryTask?.cancel()
