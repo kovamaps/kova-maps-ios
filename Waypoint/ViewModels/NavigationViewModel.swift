@@ -1233,11 +1233,16 @@ final class NavigationViewModel {
                         fixInterval = fixInterval * 0.8 + interval * 0.2
                     }
                     lastIntervalWasGap = gap
+                } else {
+                    lastIntervalWasGap = false
                 }
             }
             lastFixWasUsable = true
         } else {
+            // Long intervals count as the stream slowing only back to back: a vague stretch
+            // between two gaps does not join them.
             lastFixWasUsable = false
+            lastIntervalWasGap = false
         }
         lastFixAt = location.timestamp
         currentLocation = location
@@ -1315,7 +1320,9 @@ final class NavigationViewModel {
         // single 10 m glitch over 0.2 s would read 50 m/s. Faster streams are measured by the
         // window instead. The fade still runs over any gap: a stalled 10 Hz stream must not
         // hold its old speed.
-        if seconds >= 0.8, moved > doubt { return min(moved / seconds, 70) }
+        // And only from a usable fix before: a 150 m tunnel fix's coordinate can sit 170 m from
+        // the exit fix, clear of both doubts, and read 70 m/s from a car that moved 20 m.
+        if seconds >= 0.8, moved > doubt, previous.horizontalAccuracy <= poorAccuracy { return min(moved / seconds, 70) }
         return last.map { $0 * pow(0.8, seconds) }
     }
 
@@ -1324,7 +1331,8 @@ final class NavigationViewModel {
     /// seconds or more is plain. Worked out here once, for both screens.
     /// Movement is looked for first, so a car creeping on sharp fixes keeps its slow rate; only
     /// without it is the car judged stopped, by every fix of the last two seconds staying put.
-    /// Neither (the fixes' doubt hides which): nil, and the last speed fades.
+    /// Neither (the fixes' doubt hides which): nil, and the last speed fades, until ten seconds
+    /// without a measurement let it go (nil: no speed shown).
     /// "Two seconds back" and "a second back" carry a fifth of a second's slack, so a stream a
     /// little faster or slower than 1 Hz (0.98 s) is judged at the same moments as an exact one.
     nonisolated static func windowSpeed(of location: CLLocation, window: [CLLocation]) -> Double? {
@@ -1360,7 +1368,7 @@ final class NavigationViewModel {
     /// or more, so a car that has just stopped is not given its old rate. Less a tenth of the
     /// fixes' doubt, the wander one fix to the next: on jittery 1 Hz fixes one short step is
     /// not a stop, and the speed does not saw down on it.
-    /// At 5 Hz or faster, the window starts from the fix of the middle rate among those within
+    /// At about 4 Hz or faster, the window starts from the fix of the middle rate among those within
     /// half a second of two seconds back: one glitched fix there is not taken as the start,
     /// which read a 10 m/s car at 4.4 for a fix.
     nonisolated static func sustainedRate(of location: CLLocation, window: [CLLocation], recent: CLLocation) -> Double? {
@@ -1369,8 +1377,8 @@ final class NavigationViewModel {
         var recent = recent
         let peers = window.filter { $0.timestamp <= recent.timestamp && age($0) <= age(recent) + 0.5 }
         if peers.count >= 3 {
-            func rate(_ fix: CLLocation) -> Double { location.distance(from: fix) / age(fix) }
-            recent = peers.sorted { rate($0) < rate($1) }[peers.count / 2]
+            func rateFrom(_ fix: CLLocation) -> Double { location.distance(from: fix) / age(fix) }
+            recent = peers.sorted { rateFrom($0) < rateFrom($1) }[peers.count / 2]
         }
         let recentSeconds = age(recent)
         let recentMoved = location.distance(from: recent)
@@ -1380,12 +1388,28 @@ final class NavigationViewModel {
             rate = recentMoved / recentSeconds
             from = recent
         } else {
-            guard let oldest = window.first(where: { age($0) >= 1.8 }) else { return nil }
+            // Movement judged from the oldest fix (the longest stretch, so a slow creep on sharp
+            // fixes still clears the doubt). The rate from the middle rate of the window's three
+            // oldest fixes (any cadence), so one glitched fix at the far end does not set it,
+            // but only when that fix is itself clear of the doubt: one from just after a stop
+            // would give the car a crawl it does not have.
+            let early = window.filter { age($0) >= 1.8 }.prefix(3)
+            guard let oldest = early.first else { return nil }
             let moved = location.distance(from: oldest)
             guard moved > doubt(oldest) else { return nil }
-            rate = moved / age(oldest)
-            guard recentMoved / recentSeconds >= rate / 2 else { return nil }
-            from = oldest
+            var start = oldest
+            if early.count == 3 {
+                func rateFrom(_ fix: CLLocation) -> Double { location.distance(from: fix) / age(fix) }
+                let middle = early.sorted { rateFrom($0) < rateFrom($1) }[1]
+                if location.distance(from: middle) > doubt(middle) { start = middle }
+            }
+            rate = location.distance(from: start) / age(start)
+            // The last two seconds keep half of both rates: from the middle fix, and from the
+            // oldest. A car that stopped after the oldest has middle fixes already at the stop,
+            // whose tiny rate the wander alone would keep.
+            let oldestRate = moved / age(oldest)
+            guard recentMoved / recentSeconds >= max(rate, oldestRate) / 2 else { return nil }
+            from = start
         }
         let heading = RouteGeometry.bearing(from.coordinate, location.coordinate)
         // With no fix between `recent` and this one (sparse fixes), the stretch is one step,
@@ -1433,7 +1457,15 @@ final class NavigationViewModel {
     /// coasting clock keeps its arrival), and what it adds to the recent windows replaces what
     /// it added the first time rather than counting twice.
     private func match(_ location: CLLocation, now: Date, rematch: Bool = false) {
-        if !rematch { untrustedStreakBeforeFix = untrustedStreak }
+        if !rematch {
+            // A run of doubtful fixes ends at a gap in usable fixes, as every run judged here
+            // does: one either side of an outage is not two in a row.
+            if location.horizontalAccuracy <= Self.poorAccuracy, let last = lastUsableFixAt,
+               location.timestamp.timeIntervalSince(last) > Self.threeFixes(cadence: cadence) {
+                untrustedStreak = 0
+            }
+            untrustedStreakBeforeFix = untrustedStreak
+        }
         guard let route, !geometry.isEmpty else {
             updateTravelCourse(from: location)
             return

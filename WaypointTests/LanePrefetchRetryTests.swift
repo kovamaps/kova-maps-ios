@@ -12,7 +12,7 @@ import XCTest
 @MainActor
 final class LanePrefetchRetryTests: XCTestCase {
     /// Open ocean, so no row the app stored for a real road can answer from disk.
-    private let origin = CLLocationCoordinate2D(latitude: 10.0, longitude: -40.0)
+    private var origin = CLLocationCoordinate2D(latitude: 10.0, longitude: -40.0)
     private let base = Date(timeIntervalSince1970: 2_000_000_000)
 
     override func setUp() {
@@ -184,6 +184,9 @@ final class LanePrefetchRetryTests: XCTestCase {
     /// run, so it no longer holds OpenStreetMap's slot, and the junction ahead is asked on the
     /// next free slot instead of waiting out the step.
     func testFreshRowOnDiskEndsTheLiveRetrysHoldOnTheSlot() async throws {
+        // Its own patch of ocean each run: a row left on disk by a crash before teardown can
+        // never answer this or any other test's junction later.
+        origin = CLLocationCoordinate2D(latitude: 11 + .random(in: 0..<1), longitude: -41 - .random(in: 0..<1))
         let r = route(length: 2_500, steps: [(0, "TURN_RIGHT"), (1_000, "TURN_LEFT"), (1_300, "TURN_RIGHT"), (2_500, nil)])
         let (lanes, advance) = service()
         let (navigation, clock) = trip(r, to: 2_500)
@@ -208,9 +211,11 @@ final class LanePrefetchRetryTests: XCTestCase {
 
     /// A prefetch waiting on Mapbox for the junction ahead when the car passes the junction
     /// being approached (a new step): let go, its junction takes no OpenStreetMap slot and
-    /// queues nothing once Mapbox fails. That junction is now the one being approached, and
-    /// asks for itself.
-    func testPrefetchLetGoAtANewStepTakesNoSlot() async {
+    /// queues nothing once Mapbox fails. (That junction is now the one being approached, whose
+    /// own lookup is not run here.)
+    func testPrefetchLetGoAtANewStepTakesNoSlot() async throws {
+        // The held network only sees a Mapbox request the app can build, which needs its token.
+        try XCTSkipIf((Bundle.main.object(forInfoDictionaryKey: "MBXAccessToken") as? String ?? "").isEmpty, "no Mapbox token")
         let r = route(length: 2_500, steps: [(0, "TURN_RIGHT"), (1_000, "TURN_LEFT"), (1_300, "TURN_RIGHT"), (2_500, nil)])
         let (lanes, _) = service(network: HeldMapboxNetwork.self)
         let (navigation, clock) = trip(r, to: 2_500)
@@ -229,6 +234,27 @@ final class LanePrefetchRetryTests: XCTestCase {
         await lanes.prefetchFinished()
         XCTAssertEqual(overpassRequests(about: ahead), 0, "the old step's prefetch took no slot")
         XCTAssertEqual(lanes.pendingOSMPrefetchCount, 0, "and queued nothing")
+    }
+
+    /// A reroute while the live junction waits out its failure: the same junction comes back
+    /// under the new route's key, and its backoff (kept by junction) stops the lookup without
+    /// any record of it waiting. It is marked waiting again, so the junction ahead is asked on
+    /// the next free slot rather than after the backoff.
+    func testBackoffCarriedOverAReRouteDoesNotHoldThePrefetch() async {
+        let steps: [(Double, String?)] = [(0, "TURN_RIGHT"), (1_000, "TURN_LEFT"), (1_300, "TURN_RIGHT"), (2_500, nil)]
+        let r = route(length: 2_500, steps: steps)
+        let (lanes, advance) = service()
+        let (navigation, clock) = trip(r, to: 2_500)
+        let live = r.steps[1].startCoordinate!, ahead = r.steps[2].startCoordinate!
+        await drive(navigation, lanes, from: 450, to: 600, clock: clock)
+        XCTAssertEqual(lanes.pendingOSMPrefetchCount, 1)
+        navigation.reroute(to: route(length: 2_500, steps: steps))
+        // Five seconds on: inside the eight-second wait.
+        advance()
+        await drive(navigation, lanes, from: 615, to: 630, clock: clock)
+        await drive(navigation, lanes, from: 645, to: 645, clock: clock)
+        XCTAssertEqual(overpassRequests(about: live), 1, "the live junction waits out its backoff")
+        XCTAssertEqual(overpassRequests(about: ahead), 1, "the junction ahead is not held off by it")
     }
 }
 

@@ -151,6 +151,10 @@ final class LaneGuidanceService {
     /// Seconds on a clock that never steps backwards (uptime), for the Overpass gap: a wall
     /// clock set back mid-drive must not block lookups until it catches up. Mapbox has no gap.
     private var lastOverpassRequest: TimeInterval = -.infinity
+    /// The last Overpass request actually sent, and the slots reserved by waits still under
+    /// way: a cancelled wait hands its slot back to whichever of these is latest.
+    private var lastOverpassSent: TimeInterval = -.infinity
+    private var overpassReservations: [UUID: TimeInterval] = [:]
     /// The trip and step whose row is on show. Latched: on once the junction is close enough,
     /// off only past 850 m or at another step, so slowing for the exit (below the highway
     /// speed that set the 800 m range) does not take the arrows away when they matter.
@@ -158,8 +162,8 @@ final class LaneGuidanceService {
     /// The upcoming junctions already warmed into the disk cache this session.
     private var prefetchSignature: String?
     private var prefetchTask: Task<Void, Never>?
-    /// The last prefetch let go at a new step, still finishing (tests wait for it).
-    private var retiredPrefetchTask: Task<Void, Never>?
+    /// Prefetches let go at a new step, still finishing (tests wait for them).
+    private var retiredPrefetchTasks: [UUID: Task<Void, Never>] = [:]
     /// Steps of this signature already queued or skipped, and the junctions still to warm.
     /// Steps already looked at for prefetching (duplicates included).
     private var prefetchQueued: Set<Int> = []
@@ -327,8 +331,8 @@ final class LaneGuidanceService {
         inFlight = nil
         prefetchTask?.cancel()
         prefetchTask = nil
-        retiredPrefetchTask?.cancel()
-        retiredPrefetchTask = nil
+        for task in retiredPrefetchTasks.values { task.cancel() }
+        retiredPrefetchTasks = [:]
         prefetchSignature = nil
         liveKey = nil
         liveWaiting = nil
@@ -377,10 +381,11 @@ final class LaneGuidanceService {
 
     /// Stops the work under way for the route's junctions, keeping what is cached.
     private func suspend() {
-        guard inFlight != nil || prefetchTask != nil || retiredPrefetchTask != nil || !mapboxRequests.isEmpty || !lanes.isEmpty || loaded != nil else { return }
+        guard inFlight != nil || prefetchTask != nil || !retiredPrefetchTasks.isEmpty || !mapboxRequests.isEmpty || !lanes.isEmpty || loaded != nil else { return }
         inFlight?.cancel(); inFlight = nil; inFlightKey = nil; inFlightToken = nil
         prefetchTask?.cancel(); prefetchTask = nil
-        retiredPrefetchTask?.cancel(); retiredPrefetchTask = nil
+        for task in retiredPrefetchTasks.values { task.cancel() }
+        retiredPrefetchTasks = [:]
         // The network requests themselves, not only the tasks waiting on them.
         for request in mapboxRequests.values { request.task.cancel() }
         mapboxRequests = [:]
@@ -438,8 +443,8 @@ final class LaneGuidanceService {
             // request it waits on may be the new step's own lookup, shared. Its junction takes
             // no OpenStreetMap slot and queues nothing (it no longer holds the token); one
             // still ahead is queued afresh below, and Mapbox's answer is reused.
+            if let running = prefetchTask, let old = prefetchToken { retiredPrefetchTasks[old] = running }
             prefetchToken = nil
-            retiredPrefetchTask = prefetchTask
             prefetchTask = nil
         }
         // (Two junctions queued stops only the search below: a pending OSM retry still runs.)
@@ -483,7 +488,10 @@ final class LaneGuidanceService {
                 let junction = service.prefetchQueue.removeFirst()
                 await service.warm(junction, token: token)
             }
-            if let service = self, service.prefetchToken == token { service.prefetchTask = nil }
+            guard let service = self else { return }
+            if service.prefetchToken == token { service.prefetchTask = nil }
+            // Let go at a new step: off that list once done.
+            service.retiredPrefetchTasks[token] = nil
         }
     }
 
@@ -492,6 +500,9 @@ final class LaneGuidanceService {
         if let cached = await Self.laneCache.cached(forKey: junction.cacheKey), cached.isFresh { return }
         if await Self.notMatchedCache.cached(forKey: junction.cacheKey)?.isFresh == true { return }
         if await Self.rowFailsTurnCache.cached(forKey: junction.cacheKey)?.isFresh == true { return }
+        // Let go (a new step, route or line) during the disk reads: no Mapbox request is
+        // bought for the old junction. One still ahead is queued afresh.
+        guard !Task.isCancelled, prefetchToken == token else { return }
         // Mapbox only: OpenStreetMap's four-second slot is kept for the junction being
         // approached, which asks it itself if Mapbox has nothing. Only a usable row is stored:
         // Mapbox's "no lanes" alone is not the final answer for a turn OSM may paint.
@@ -521,6 +532,7 @@ final class LaneGuidanceService {
             return
         }
         lastOverpassRequest = clock.now()
+        lastOverpassSent = lastOverpassRequest
         let osm = await fetch(at: junction.coordinate, bearing: junction.trace.inBearing, approach: junction.trace.approach)
         guard !Task.isCancelled, case .answered(let raw?) = osm,
               !Self.parse(raw, for: junction.maneuver, bend: junction.bend).isEmpty else { return }
@@ -669,14 +681,21 @@ final class LaneGuidanceService {
     private func waitForOverpassSlot() async {
         // The slot is reserved before waiting for it, so the live lookup and a prefetch that
         // both wait cannot wake together and send two requests at once.
-        let previous = lastOverpassRequest
         let start = max(clock.now(), lastOverpassRequest + 4)
         lastOverpassRequest = start
+        let reservation = UUID()
+        overpassReservations[reservation] = start
         let wait = start - clock.now()
         if wait > 0 { await clock.sleep(wait) }
-        // Cancelled while waiting (left the route, a new step): nothing is sent, so the slot
-        // is handed back, unless a later wait has reserved after it.
-        if Task.isCancelled, lastOverpassRequest == start { lastOverpassRequest = previous }
+        overpassReservations[reservation] = nil
+        if Task.isCancelled {
+            // Cancelled while waiting (left the route, a new step): nothing is sent, so the
+            // slot is handed back to the latest request sent or still waiting. Two overlapping
+            // cancellations do not restore each other's abandoned slots.
+            lastOverpassRequest = max(lastOverpassSent, overpassReservations.values.max() ?? -.infinity)
+        } else {
+            lastOverpassSent = max(lastOverpassSent, start)
+        }
     }
 
     /// Called on each fix during a drive. Everything it needs about the trip is passed in so this
@@ -791,7 +810,7 @@ final class LaneGuidanceService {
         let cacheKey = junction.cacheKey
         if staleRetry == key {
             // Only the refresh is due; the stale strip is already up.
-            if let until = retryAfter[cacheKey], clock.now() < until { return }
+            if let until = retryAfter[cacheKey], clock.now() < until { holdForRetry(key, until: until); return }
         }
         var showingStale = staleRetry == key
         let cached = staleRetry != key ? await Self.laneCache.cached(forKey: cacheKey) : nil
@@ -814,7 +833,7 @@ final class LaneGuidanceService {
             staleRetry = key
         }
         // Checked after the disk: a junction whose refresh failed still shows what is stored.
-        if let until = retryAfter[cacheKey], clock.now() < until { return }
+        if let until = retryAfter[cacheKey], clock.now() < until { holdForRetry(key, until: until); return }
 
         loaded = key
         if !showingStale {
@@ -865,6 +884,15 @@ final class LaneGuidanceService {
         }
         inFlight = task
         await task.value
+    }
+
+    /// The junction being approached is waiting out a failed lookup's backoff, perhaps one
+    /// recorded before a suspension (off the route and back) or for the same junction under an
+    /// earlier step's key (a reroute): marked waiting, with its retry due when the backoff ends,
+    /// so the prefetch ahead is not held off meanwhile and does not take the slot as it ends.
+    private func holdForRetry(_ key: Key, until: TimeInterval) {
+        liveWaiting = key
+        liveRetry = (key, until)
     }
 
     private func fetch(
@@ -1740,11 +1768,11 @@ extension LaneGuidanceService {
     }
 
     func prefetchFinished() async {
-        while true {
-            if let retired = retiredPrefetchTask { await retired.value; if retiredPrefetchTask == retired { retiredPrefetchTask = nil } }
-            guard let task = prefetchTask else { if retiredPrefetchTask == nil { return } else { continue } }
+        while let task = prefetchTask ?? retiredPrefetchTasks.values.first {
             await task.value
-            if prefetchTask == task, retiredPrefetchTask == nil { return }
+            // A task let go is taken off its list as it ends; one still current clears itself.
+            if prefetchTask == task { prefetchTask = nil }
+            retiredPrefetchTasks = retiredPrefetchTasks.filter { $0.value != task }
         }
     }
 }
