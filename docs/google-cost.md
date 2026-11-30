@@ -42,12 +42,17 @@ to MapKit exactly as they do when Google is down — when:
   (console quota): it pauses for an hour instead of retrying into the wall.
 
 Tower row (`app_config`, key `google`):
-`{"enabled": true, "daily_budget": 300, "daily_photo_budget": 300, "daily_lookup_budget": 600, "daily_fallback_photo_budget": 60, "photo_endpoint": true, "photo_direct_fallback": true, "photo_cache_days": 14}`.
-**Ops:** if the live row still says `"daily_photo_budget": 800`, it overrides the new default;
-update it with this release.
-`photo_endpoint: false` skips the shared endpoint; `photo_direct_fallback: false` shows
-placeholders when the endpoint fails instead of buying from the phone; `photo_cache_days` is
-clamped to 1–30.
+`{"enabled": true, "daily_budget": 300, "daily_photo_budget": 300, "daily_lookup_budget": 600, "daily_fallback_photo_budget": 60, "photo_endpoint": false, "photo_direct_fallback": true, "photo_cache_days": 14}`.
+**Ops:**
+- If the live row still says `"daily_photo_budget": 800`, it overrides the new default; update it
+  with this release.
+- `photo_endpoint` is off by default. Leave it off until Google allows a shared photo cache and
+  the route is deployed.
+- Numbers and switches may be typed as JSON numbers/bools or as strings.
+`photo_endpoint: true` reads through the shared endpoint first (off: not deployed);
+`photo_direct_fallback: false` shows placeholders when the endpoint fails instead of buying from
+the phone; `photo_cache_days` is
+clamped to 0–30 (0: no disk cache).
 A missing row, or a missing/zero/non-number budget, keeps the defaults and Google on.
 
 Cache hits never reach the gate. Transit is the one feature with no free fallback; it shows
@@ -88,23 +93,29 @@ Every list, card and shelf asks for a place's cover through a `kova-photo:` URL:
 Loading, first answer wins:
 
 1. Phone cache at this width or larger, or the card's direct copy of the same photo. Free.
-2. `GET <SUPABASE_URL>/functions/v1/google/places/photo-cached?place=<id>&w=<400|800>` with the
-   anon key (`apikey`, `Authorization: Bearer`), never through `URLCache`. Contract: kova-web
-   `docs/photo-cache.md`. What the app relies on:
-   - 200 with image bytes (redirects are followed).
-   - **204, or 404 with `X-Kova-Photo: none`: the place has no photo** (kept a week, no fallback).
-     400/422: the endpoint refused the id (same, no fallback, not an outage).
-   - **429: the server's own cap.** The endpoint rests 10 minutes and nothing is bought from
-     Google meanwhile.
-   - A bare 404 (route not deployed), 5xx or network error is a failure; three in a row rest the
-     endpoint for 10 minutes.
-   - `X-Kova-Cache: hit` (or `X-Cache`/`CF-Cache-Status: HIT`) hands the photo back to the day's
-     budget.
-   - **Past the day's photo budget the app still asks, with `X-Kova-Cache-Only: 1`**: the server
-     should answer only from its cache (200) and otherwise return 404 without calling Google.
-3. Only on failure and only with `photo_direct_fallback`: Google directly, at most
-   `daily_fallback_photo_budget` (60) a day per phone, also counted in the photo budget. With no
-   photo name known, one Place Details call with mask `photos` (free IDs Only SKU) finds it.
+2. **Default: Google directly**, on the day's photo budget (300). With no photo name known, or a
+   stored name that has expired (Google answers 400/404), one Place Details call with mask
+   `photos` (free IDs Only SKU) finds it. A 429 on these free lookups pauses only the lookups,
+   for 5 minutes, not place cards.
+3. **Only with Tower `photo_endpoint: true`:** the shared endpoint
+   `GET <SUPABASE_URL>/functions/v1/google/places/photo-cached?place=<id>&w=<400|800>` comes first.
+   kova-web `docs/photo-cache.md` (PR #41) has the contract and says it is **not built**: Google's
+   terms allow no shared photo cache today. Switch it on only once permission exists and the
+   route is live. As the client reads the contract:
+   - 200: image bytes. `Cache-Control: max-age` caps how long the phone keeps it.
+   - **404 (or 204): the place has no photos.** Kept a week, no fallback.
+   - **429 / 503: the server's cap or kill switch.** The endpoint rests for its `Retry-After`
+     (10 minutes if none, at most an hour), and nothing is bought from Google meanwhile.
+   - 400/422: the endpoint refused the id. That place rests 5 minutes with no fallback.
+   - Other 5xx is a failure; three in a row rest the endpoint for 10 minutes. A 5xx stays
+     counted against the budget (the server may have paid Google first).
+   - A timeout, or a 200 that isn't an image, may have bought the photo upstream: it stays
+     counted, and nothing else is bought for that place for 5 minutes. An offline phone spends
+     nothing, isn't an outage, and doesn't fall back.
+   - The contract has no "served from cache" signal, so every endpoint photo counts against the
+     phone's budget. `X-Kova-Cache: hit`, if the server adds it, hands it back.
+   - On failure, Google directly with `photo_direct_fallback`, at most
+     `daily_fallback_photo_budget` (60) a day per phone. That cap is checked before anything else.
 
 A row or place whose last try failed rests 5 minutes; a refused or unanswered request is handed
 back to the budget. A cover is bought only once its row has stayed on screen 250 ms, so a fling
@@ -123,9 +134,16 @@ ids indefinitely (General Terms §3). Unlike the older terms, they give **no** c
 for other Places content, photos included. The old "up to 30 days for performance" clause is
 gone. So:
 
-- **Owner decision pending:** the phone's photo cache stays at 14 days (as shipped since build
-  82), capped at 30 by code, and expired files are now deleted. That is an accepted risk under
-  the strict reading above. Tower's `photo_cache_days` can shorten it to 1 without a release.
+- **Owner decision pending:** the phone's photo cache keeps the 14 days it has had since build 82,
+  capped at 30 by code. Expired files are now deleted, including copies in memory. Tower's
+  `photo_cache_days` lowers it without a release: 1 keeps a day, 0 keeps nothing on disk (and
+  purges what's there) with photos held in memory for an hour only.
+- **Known gap: author attributions.** Google asks that photo authors be credited where a photo is
+  shown. The place card's lightbox shows them; list thumbnails and covers never have, before
+  this change or since. The endpoint contract carries `X-Kova-Photo-Attribution` for this; the
+  direct path would need the photo's `authorAttributions` from Nearby or Details.
+- kova-web's check (docs/photo-cache.md) also flags §15.2: Places content must not be used with
+  a non-Google map, and Kova shows it beside Apple and Mapbox maps. That is a separate decision.
 - A server cache of photo bytes shared across users is the riskier part. The kova-web change keeps
   photo TTL at 0 in its own policy for this reason. Settle this with the terms (or Google)
   before relying on server hits. The app works either way: with no server cache every endpoint
@@ -160,17 +178,17 @@ caps any single device at about $10/day worst case (300 Pro Nearby calls), typic
 ## Expected photo calls per 1,000 users (this change)
 
 Assumed active day: ~40 covers come on screen (shelves, guides, search results, a directory),
-about half already on the phone from earlier days (14-day cache). That's ~20 endpoint requests
-per active user-day. A typical monthly user is active ~8 days.
+about half already on the phone from earlier days (14-day cache). That's ~20 photo requests per
+active user-day. A typical monthly user is active ~8 days.
 
 | Per 1,000 monthly users, per month | Requests | Google cost (list) |
 |---|---|---|
-| Endpoint requests (phone-cache misses) | ~160,000 | — |
-| Google photo calls, no server cache | ~160,000 | ~$1,100 |
-| Google photo calls, server cache at 65% hits | ~56,000 | ~$385 |
-| Id lookups (Text Search IDs Only, Details `photos` only) | ~40,000, once per new Apple row | $0 (free SKUs) |
+| Cover photos that miss the phone's cache (default: straight to Google) | ~160,000 | ~$1,100 |
+| The same, if the shared endpoint is ever allowed and hits 65% | ~56,000 Google calls | ~$385 |
+| Id lookups (Text Search IDs Only; Details `photos` only) | ~40,000, once per new Apple row | $0 (free SKUs) |
 | Worst case per device per day | 300 photos | $2.10 |
 
 Before this change the search rows had no photos at all (that was the bug), so this is more photo
-traffic than build 82, not less. The savings over the pre-82 app come from fewer photos per
-screen and the caches. Simulators, Debug and tests: 0.
+traffic than build 82, not less. The savings over the pre-82 app come from fewer photos per screen
+and the caches. Simulators, Debug and tests: 0. kova-web's estimate for the web place panel is in
+its docs/photo-cache.md.

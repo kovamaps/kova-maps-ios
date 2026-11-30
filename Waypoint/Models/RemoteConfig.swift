@@ -184,22 +184,25 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         var dailyPhotoBudget = GoogleCallGate.defaultDailyPhotoBudget
         var dailyLookupBudget = GoogleCallGate.defaultDailyLookupBudget
         var dailyFallbackPhotoBudget = GoogleCallGate.defaultDailyFallbackPhotoBudget
-        /// Read photos through the shared cached endpoint (`/places/photo-cached`) first.
-        var photoEndpoint = true
+        /// Read photos through the shared cached endpoint (`/places/photo-cached`) first. Off by
+        /// default: the route isn't deployed, and Google's terms don't allow a shared photo cache
+        /// today (kova-web docs/photo-cache.md). Switch on in Tower once both change.
+        var photoEndpoint = false
         /// When that endpoint fails (or is switched off), fetch from Google directly, at most
         /// `dailyFallbackPhotoBudget` a day. Off means a failed endpoint shows placeholders
         /// instead of spending from this device.
         var photoDirectFallback = true
-        /// How long a photo stays on the phone. Clamped to 1...30 days (`photoCacheDaysRange`).
+        /// How long a photo stays on the phone. Clamped to 0...30 days (`photoCacheDaysRange`); 0
+        /// keeps nothing on disk and deletes what is there.
         var photoCacheDays = PhotoCache.defaultDays
 
-        static let photoCacheDaysRange = 1...30
+        static let photoCacheDaysRange = 0...30
 
         init(enabled: Bool = true, dailyBudget: Int = GoogleCallGate.defaultDailyBudget,
              dailyPhotoBudget: Int = GoogleCallGate.defaultDailyPhotoBudget,
              dailyLookupBudget: Int = GoogleCallGate.defaultDailyLookupBudget,
              dailyFallbackPhotoBudget: Int = GoogleCallGate.defaultDailyFallbackPhotoBudget,
-             photoEndpoint: Bool = true, photoDirectFallback: Bool = true,
+             photoEndpoint: Bool = false, photoDirectFallback: Bool = true,
              photoCacheDays: Int = PhotoCache.defaultDays) {
             self.enabled = enabled
             self.dailyBudget = dailyBudget
@@ -219,7 +222,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             dailyPhotoBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyPhotoBudget)) ?? GoogleCallGate.defaultDailyPhotoBudget
             dailyLookupBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyLookupBudget)) ?? GoogleCallGate.defaultDailyLookupBudget
             dailyFallbackPhotoBudget = (try? c.decodeIfPresent(Int.self, forKey: .dailyFallbackPhotoBudget)) ?? GoogleCallGate.defaultDailyFallbackPhotoBudget
-            photoEndpoint = (try? c.decodeIfPresent(Bool.self, forKey: .photoEndpoint)) ?? true
+            photoEndpoint = (try? c.decodeIfPresent(Bool.self, forKey: .photoEndpoint)) ?? false
             photoDirectFallback = (try? c.decodeIfPresent(Bool.self, forKey: .photoDirectFallback)) ?? true
             photoCacheDays = (try? c.decodeIfPresent(Int.self, forKey: .photoCacheDays)) ?? PhotoCache.defaultDays
         }
@@ -233,7 +236,7 @@ struct RemoteConfig: Codable, Equatable, Sendable {
             }
         }
 
-        /// The on-phone photo lifetime in seconds, never past Google's 30 days.
+        /// The on-phone photo lifetime in seconds, never past 30 days. 0: no disk cache.
         var photoCacheLifetime: TimeInterval {
             TimeInterval(min(max(photoCacheDays, Self.photoCacheDaysRange.lowerBound), Self.photoCacheDaysRange.upperBound)) * 86_400
         }
@@ -295,6 +298,15 @@ struct RemoteConfig: Codable, Equatable, Sendable {
         }
     }
 
+    /// A Tower number typed as a JSON number or a string ("1"). Anything else is nil.
+    static func number(_ value: Any?) -> Int? {
+        switch value {
+        case let n as NSNumber where CFGetTypeID(n) != CFBooleanGetTypeID(): return n.intValue
+        case let s as String: return Int(s.trimmingCharacters(in: .whitespaces))
+        default: return nil
+        }
+    }
+
     /// Builds a config from the REST response: an array of `{key, value}` rows. Unknown keys are
     /// ignored and each known key is decoded on its own, so one bad value can't spoil the rest.
     static func parse(_ data: Data) -> RemoteConfig? {
@@ -347,13 +359,13 @@ struct RemoteConfig: Codable, Equatable, Sendable {
                     spend.enabled = v["enabled"] as? Bool ?? true
                     // A missing, zero-or-less or non-number budget keeps the default: a typo
                     // in Tower must not switch Google off for everyone.
-                    if let budget = (v["daily_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyBudget = budget }
-                    if let budget = (v["daily_photo_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyPhotoBudget = budget }
-                    if let budget = (v["daily_lookup_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyLookupBudget = budget }
-                    if let budget = (v["daily_fallback_photo_budget"] as? NSNumber)?.intValue, budget > 0 { spend.dailyFallbackPhotoBudget = budget }
-                    spend.photoEndpoint = Self.flag(v["photo_endpoint"]) ?? true
+                    if let budget = Self.number(v["daily_budget"]), budget > 0 { spend.dailyBudget = budget }
+                    if let budget = Self.number(v["daily_photo_budget"]), budget > 0 { spend.dailyPhotoBudget = budget }
+                    if let budget = Self.number(v["daily_lookup_budget"]), budget > 0 { spend.dailyLookupBudget = budget }
+                    if let budget = Self.number(v["daily_fallback_photo_budget"]), budget > 0 { spend.dailyFallbackPhotoBudget = budget }
+                    spend.photoEndpoint = Self.flag(v["photo_endpoint"]) ?? false
                     spend.photoDirectFallback = Self.flag(v["photo_direct_fallback"]) ?? true
-                    if let days = (v["photo_cache_days"] as? NSNumber)?.intValue, days > 0 { spend.photoCacheDays = days }
+                    if let days = Self.number(v["photo_cache_days"]), days >= 0 { spend.photoCacheDays = days }
                     config.googleSpend = spend
                 }
             case "announcement":

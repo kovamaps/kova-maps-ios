@@ -23,6 +23,26 @@ actor PhotoCache {
     private let lifetime: @Sendable () -> TimeInterval
     /// Expired files are swept once per launch, the first time the cache is read.
     private var swept = false
+    /// When each decoded image entered memory, so a long session can't show a photo past its
+    /// lifetime. With a lifetime of 0 (no disk cache), memory still holds photos for an hour.
+    private var memoryStoredAt: [String: Date] = [:]
+    static let minimumMemoryLifetime: TimeInterval = 3600
+
+    private func memoryHit(_ key: String) -> UIImage? {
+        guard let hit = memory.object(forKey: key as NSString) else { return nil }
+        let age = memoryStoredAt[key].map { Date().timeIntervalSince($0) } ?? 0
+        guard age < max(lifetime(), Self.minimumMemoryLifetime) else {
+            memory.removeObject(forKey: key as NSString)
+            memoryStoredAt[key] = nil
+            return nil
+        }
+        return hit
+    }
+
+    private func remember(_ image: UIImage, key: String, storedAt: Date = Date()) {
+        memory.setObject(image, forKey: key as NSString, cost: Self.cost(of: image))
+        memoryStoredAt[key] = storedAt
+    }
 
     init(folderName: String = "waypoint-photos",
          lifetime: @escaping @Sendable () -> TimeInterval = { RemoteFlags.config.googleSpendOrDefault.photoCacheLifetime }) {
@@ -87,6 +107,7 @@ actor PhotoCache {
     func removeAll() -> Bool {
         generation += 1
         memory.removeAllObjects()
+        memoryStoredAt = [:]
         guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return true }
         return CacheMaintenance.remove(base.appendingPathComponent(folderName, isDirectory: true))
     }
@@ -104,6 +125,7 @@ actor PhotoCache {
                 at: directory, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
         for file in files {
             let modified = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            // Read just before deleting: a photo rewritten since the folder was listed is fresh.
             if let modified, now.timeIntervalSince(modified) < ttl { continue }
             try? FileManager.default.removeItem(at: file)
         }
@@ -112,7 +134,7 @@ actor PhotoCache {
     /// Whether a photo is on disk and still fresh, without decoding it. Costs nothing.
     func contains(_ url: URL) -> Bool {
         let key = filename(for: url)
-        if memory.object(forKey: key as NSString) != nil { return true }
+        if memoryHit(key) != nil { return true }
         guard let file = directory?.appendingPathComponent(key),
               let modified = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
         else { return false }
@@ -122,7 +144,7 @@ actor PhotoCache {
     func image(for url: URL) async -> UIImage? {
         let key = filename(for: url)
         // A memory hit is already decoded, so it can go straight back without another pass.
-        if let hit = memory.object(forKey: key as NSString) { return hit }
+        if let hit = memoryHit(key) { return hit }
         if !swept {
             // Off the actor and the first photo's path: listing a full folder takes a moment.
             swept = true
@@ -144,7 +166,7 @@ actor PhotoCache {
         let started = generation
         let ready = await Self.decoded(image)
         guard generation == started else { return ready }
-        memory.setObject(ready, forKey: key as NSString, cost: Self.cost(of: ready))
+        remember(ready, key: key)
         return ready
     }
 
@@ -153,14 +175,25 @@ actor PhotoCache {
     /// `startedAt`: the `generation` when the photo was asked for, so one fetched across a clear
     /// isn't kept. Defaults to now.
     @discardableResult
-    func store(_ data: Data, image: UIImage, for url: URL, startedAt: Int? = nil) async -> UIImage {
+    /// `maxAge`: how long the source allows this copy (a `Cache-Control: max-age`). Kept no longer
+    /// than that nor than the cache's own lifetime: the file is dated back so it ages out on time.
+    func store(_ data: Data, image: UIImage, for url: URL, startedAt: Int? = nil, maxAge: TimeInterval? = nil) async -> UIImage {
         let key = filename(for: url)
         let started = startedAt ?? generation
         let ready = await Self.decoded(image)
         guard generation == started else { return ready }
-        memory.setObject(ready, forKey: key as NSString, cost: Self.cost(of: ready))
+        let ttl = lifetime()
+        let backdate = maxAge.map { max(ttl - $0, 0) } ?? 0
+        remember(ready, key: key, storedAt: Date().addingTimeInterval(-backdate))
         guard let directory else { return ready }
-        try? data.write(to: directory.appendingPathComponent(key), options: .atomic)
+        // Tower's `photo_cache_days: 0`, or a source allowing no time at all: nothing on disk
+        // (the sweep clears what's there).
+        guard ttl > 0, maxAge.map({ $0 > 0 }) ?? true else { return ready }
+        let file = directory.appendingPathComponent(key)
+        try? data.write(to: file, options: .atomic)
+        if backdate > 0 {
+            try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-backdate)], ofItemAtPath: file.path)
+        }
         return ready
     }
 }

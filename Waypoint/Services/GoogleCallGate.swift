@@ -114,12 +114,6 @@ enum GoogleCallGate {
         allows(environment: environment, config: RemoteConfig.GoogleSpend(), usedToday: 0)
     }
 
-    /// Google is allowed here and not switched off, whatever is left of today's budgets. A
-    /// request that can't cost a Google call (the photo endpoint asked for cached copies only)
-    /// may go when the budget is spent, never when this is false.
-    static var isSwitchedOn: Bool {
-        environmentAllowsGoogle && RemoteFlags.config.googleSpendOrDefault.enabled && !isPaused(.places)
-    }
 
     /// Pure decision, for tests.
     static func allows(environment: Environment, config: RemoteConfig.GoogleSpend,
@@ -131,32 +125,41 @@ enum GoogleCallGate {
     }
 
     /// Checks and spends one call of the budget. Throws `.disabled` when the call may not go.
-    static func spend(_ kind: Kind) throws {
+    /// One spent call: what to hand back with `refund` if it turns out not to have cost anything.
+    struct Reservation: Sendable, Equatable {
+        let kind: Kind
+        /// The local day it was spent on. A refund only ever credits that day.
+        let day: String
+    }
+
+    @discardableResult
+    static func spend(_ kind: Kind) throws -> Reservation {
         if isPaused(kind.api) { throw GooglePlacesError.disabled }
         let config = RemoteFlags.config.googleSpendOrDefault
         let env = environment
         let bucket = kind.bucket
-        let (ok, used) = counters.withLock { state -> (Bool, Int) in
+        let (ok, used, day) = counters.withLock { state -> (Bool, Int, String) in
             let day = today()
             let used = state[bucket, default: Counter()].used(on: day)
-            guard allows(environment: env, config: config, bucket: bucket, usedToday: used) else { return (false, used) }
+            guard allows(environment: env, config: config, bucket: bucket, usedToday: used) else { return (false, used, day) }
             state[bucket, default: Counter()].record(on: day, bucket: bucket)
-            return (true, used + 1)
+            return (true, used + 1, day)
         }
         guard ok else {
-            if used >= config.budget(for: bucket), used > 0, loggedBudgetHit.withLock({ $0.insert("\(bucket.rawValue)|\(today())").inserted }) {
+            if used >= config.budget(for: bucket), used > 0, loggedBudgetHit.withLock({ $0.insert("\(bucket.rawValue)|\(day)").inserted }) {
                 Logger.googleGate.notice("Daily Google \(bucket.rawValue, privacy: .public) budget reached (\(used, privacy: .public)); using free fallbacks")
             }
             throw GooglePlacesError.disabled
         }
+        return Reservation(kind: kind, day: day)
     }
 
-    /// Gives back one call of today's budget: the request was answered from a cache after all
-    /// (the shared server cache said HIT), or it never reached Google. Never below zero, and a
-    /// refund that lands after midnight is dropped rather than eating into the new day.
-    static func refund(_ kind: Kind) {
+    /// Gives back one spent call: the request was answered from the server's own cache, or it
+    /// never reached Google. Never below zero, and only ever to the day it was spent on: a
+    /// refund landing after midnight can't credit the new day.
+    static func refund(_ reservation: Reservation) {
         counters.withLock { state in
-            state[kind.bucket, default: Counter()].refund(on: today(), bucket: kind.bucket)
+            state[reservation.kind.bucket, default: Counter()].refund(on: reservation.day, bucket: reservation.kind.bucket)
         }
     }
 
@@ -196,17 +199,19 @@ enum GoogleCallGate {
     struct Counter {
         var day = ""
         var count = 0
+        /// Where the count persists (tests pass their own).
+        var defaults: UserDefaults = .standard
         func used(on d: String) -> Int { d == day ? count : 0 }
         mutating func record(on d: String, bucket: Bucket) {
             if d != day { day = d; count = 0 }
             count += 1
-            UserDefaults.standard.set(day, forKey: GoogleCallGate.dayKey(bucket))
-            UserDefaults.standard.set(count, forKey: GoogleCallGate.countKey(bucket))
+            defaults.set(day, forKey: GoogleCallGate.dayKey(bucket))
+            defaults.set(count, forKey: GoogleCallGate.countKey(bucket))
         }
         mutating func refund(on d: String, bucket: Bucket) {
             guard d == day, count > 0 else { return }
             count -= 1
-            UserDefaults.standard.set(count, forKey: GoogleCallGate.countKey(bucket))
+            defaults.set(count, forKey: GoogleCallGate.countKey(bucket))
         }
     }
 

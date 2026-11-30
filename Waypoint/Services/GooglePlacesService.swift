@@ -112,11 +112,14 @@ struct GooglePlacesService {
         let (data, response) = try await session.data(for: request)
         try Self.validate(response)
         guard let placeID = try JSONDecoder().decode(TextSearchResponse.self, from: data).places?.first?.id else {
+            // Checked: Google has nothing here. The list row's photo lookup won't guess one.
+            await PlaceIDStore.shared.remember(nil, name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
             throw GooglePlacesError.noMatch
         }
 
         let place = try await details(placeID: placeID)
         guard Self.resolved(place, matches: name, near: coordinate) else {
+            await PlaceIDStore.shared.remember(nil, name: name, latitude: coordinate.latitude, longitude: coordinate.longitude)
             throw GooglePlacesError.noMatch
         }
         await DetailsCache.store(place, forKey: key)
